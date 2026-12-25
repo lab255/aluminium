@@ -5,9 +5,29 @@ export const schema = {
     "expanded": 1000,
     "medium": 600
   },
+  "clientProps": {
+    "AccessibilityHelp": "a11yHelp",
+    "AccessibilityHidden": "a11yHidden",
+    "AccessibilityIdentifier": "testId",
+    "AccessibilityLabel": "a11yLabel",
+    "AccessibilityRequired": "a11yRequired",
+    "AccessibilitySelected": "a11ySelected",
+    "Hidden": "hidden",
+    "Tooltip": "tooltip"
+  },
   "composites": [
     {
       "builder": "view::Button",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A push button. Reports `Invoked` when pressed.",
       "events": [
         "Invoked"
@@ -21,6 +41,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -36,6 +58,8 @@ export const schema = {
             "Cancel",
             "Destructive"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -52,6 +76,8 @@ export const schema = {
             "Plain",
             "Link"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -62,6 +88,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -77,6 +105,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -87,6 +117,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -101,6 +133,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -110,6 +144,16 @@ export const schema = {
     },
     {
       "builder": "view::TextInput",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A single-line text field. Reports `TextChanged` and `Submitted`.",
       "events": [
         "TextChanged",
@@ -124,6 +168,8 @@ export const schema = {
           "fields": [],
           "name": "text",
           "names": [],
+          "reportedBy": "TextChanged",
+          "required": false,
           "stream": false,
           "type": "Text"
         },
@@ -134,6 +180,8 @@ export const schema = {
           "fields": [],
           "name": "placeholder",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Text"
         },
@@ -144,6 +192,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -159,6 +209,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -169,6 +221,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -183,6 +237,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -192,6 +248,16 @@ export const schema = {
     },
     {
       "builder": "view::SecureInput",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A password field. Reports `TextChanged` and `Submitted`.",
       "events": [
         "TextChanged",
@@ -206,6 +272,8 @@ export const schema = {
           "fields": [],
           "name": "text",
           "names": [],
+          "reportedBy": "TextChanged",
+          "required": false,
           "stream": false,
           "type": "Text"
         },
@@ -216,6 +284,8 @@ export const schema = {
           "fields": [],
           "name": "placeholder",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Text"
         },
@@ -226,6 +296,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -241,6 +313,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -251,6 +325,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -265,6 +341,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -274,6 +352,11 @@ export const schema = {
     },
     {
       "builder": "controls::SearchField",
+      "clientProps": [
+        "Hidden",
+        "AccessibilityLabel",
+        "AccessibilityIdentifier"
+      ],
       "doc": "A search field. Reports `TextChanged` and `Submitted`.",
       "events": [
         "TextChanged",
@@ -288,6 +371,8 @@ export const schema = {
           "fields": [],
           "name": "text",
           "names": [],
+          "reportedBy": "TextChanged",
+          "required": false,
           "stream": false,
           "type": "Text"
         },
@@ -298,6 +383,8 @@ export const schema = {
           "fields": [],
           "name": "placeholder",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Text"
         },
@@ -308,6 +395,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -318,6 +407,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -327,6 +418,16 @@ export const schema = {
     },
     {
       "builder": "view::Checkbox",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A checkbox with a label. Reports `Toggled`.",
       "events": [
         "Toggled"
@@ -340,6 +441,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -350,6 +453,8 @@ export const schema = {
           "fields": [],
           "name": "checked",
           "names": [],
+          "reportedBy": "Toggled",
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -360,6 +465,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -375,6 +482,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -385,6 +494,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -399,6 +510,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -408,6 +521,16 @@ export const schema = {
     },
     {
       "builder": "view::Switch",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "An on/off switch. Reports `Toggled`.",
       "events": [
         "Toggled"
@@ -421,6 +544,8 @@ export const schema = {
           "fields": [],
           "name": "on",
           "names": [],
+          "reportedBy": "Toggled",
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -431,6 +556,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -446,6 +573,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -456,6 +585,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -470,6 +601,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -479,6 +612,16 @@ export const schema = {
     },
     {
       "builder": "view::Select",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A pop-up menu of choices. Reports `SelectionChanged`.",
       "events": [
         "SelectionChanged"
@@ -492,6 +635,8 @@ export const schema = {
           "fields": [],
           "name": "items",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "TextList"
         },
@@ -502,6 +647,8 @@ export const schema = {
           "fields": [],
           "name": "selected",
           "names": [],
+          "reportedBy": "SelectionChanged",
+          "required": false,
           "stream": false,
           "type": "Int"
         },
@@ -512,6 +659,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -527,6 +676,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -537,6 +688,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -551,6 +704,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -560,6 +715,16 @@ export const schema = {
     },
     {
       "builder": "view::RadioGroup",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A column of radio buttons. Reports `SelectionChanged`.",
       "events": [
         "SelectionChanged"
@@ -573,6 +738,8 @@ export const schema = {
           "fields": [],
           "name": "items",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "TextList"
         },
@@ -583,6 +750,8 @@ export const schema = {
           "fields": [],
           "name": "selected",
           "names": [],
+          "reportedBy": "SelectionChanged",
+          "required": false,
           "stream": false,
           "type": "Int"
         },
@@ -593,6 +762,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -608,6 +779,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -618,6 +791,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -632,6 +807,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -641,6 +818,11 @@ export const schema = {
     },
     {
       "builder": "controls::Segmented",
+      "clientProps": [
+        "Hidden",
+        "AccessibilityLabel",
+        "AccessibilityIdentifier"
+      ],
       "doc": "A segmented control. Reports `SelectionChanged`.",
       "events": [
         "SelectionChanged"
@@ -654,6 +836,8 @@ export const schema = {
           "fields": [],
           "name": "items",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "TextList"
         },
@@ -664,6 +848,8 @@ export const schema = {
           "fields": [],
           "name": "selected",
           "names": [],
+          "reportedBy": "SelectionChanged",
+          "required": false,
           "stream": false,
           "type": "Int"
         },
@@ -674,6 +860,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -689,6 +877,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -699,6 +889,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -708,6 +900,16 @@ export const schema = {
     },
     {
       "builder": "view::Slider",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A slider over a range. Reports `ValueChanged`.",
       "events": [
         "ValueChanged"
@@ -721,6 +923,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -731,6 +935,20 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The steps the user moves in, from `min` (0: every value can be chosen).",
+          "fields": [],
+          "name": "step",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -741,6 +959,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": "ValueChanged",
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -751,6 +971,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -766,6 +988,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -776,6 +1000,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -790,6 +1016,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -799,6 +1027,16 @@ export const schema = {
     },
     {
       "builder": "view::NumberInput",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A numeric field with a stepper. Reports `ValueChanged`.",
       "events": [
         "ValueChanged"
@@ -812,6 +1050,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -822,6 +1062,8 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -832,6 +1074,8 @@ export const schema = {
           "fields": [],
           "name": "step",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -842,6 +1086,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": "ValueChanged",
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -852,6 +1098,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -867,6 +1115,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -877,6 +1127,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -891,6 +1143,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -900,6 +1154,16 @@ export const schema = {
     },
     {
       "builder": "view::ProgressBar",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A progress bar.",
       "events": [],
       "name": "ProgressBar",
@@ -911,6 +1175,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -921,6 +1187,8 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -931,6 +1199,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -941,6 +1211,8 @@ export const schema = {
           "fields": [],
           "name": "indeterminate",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -955,6 +1227,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -964,6 +1238,16 @@ export const schema = {
     },
     {
       "builder": "view::Divider",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
       "doc": "A separator line.",
       "events": [],
       "name": "Divider",
@@ -979,6 +1263,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -988,6 +1274,10 @@ export const schema = {
     },
     {
       "builder": "controls::date::DatePicker",
+      "clientProps": [
+        "Hidden",
+        "AccessibilityLabel"
+      ],
       "doc": "A date picker. Reports `DateChanged`, and `TextChanged` with an empty text when the user clears an optional one.",
       "events": [
         "DateChanged",
@@ -1002,6 +1292,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": "TextChanged",
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1012,6 +1304,8 @@ export const schema = {
           "fields": [],
           "name": "optional",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1022,6 +1316,8 @@ export const schema = {
           "fields": [],
           "name": "emptyLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1032,6 +1328,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1042,6 +1340,8 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1052,6 +1352,8 @@ export const schema = {
           "fields": [],
           "name": "disabledWeekdays",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -1062,6 +1364,8 @@ export const schema = {
           "fields": [],
           "name": "disabledDates",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -1076,6 +1380,8 @@ export const schema = {
             "Field",
             "Calendar"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1095,6 +1401,8 @@ export const schema = {
             "Saturday",
             "Sunday"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1108,6 +1416,8 @@ export const schema = {
             "OnChange",
             "OnEnd"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1122,6 +1432,8 @@ export const schema = {
             "Yes",
             "No"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1132,6 +1444,8 @@ export const schema = {
           "fields": [],
           "name": "weekNumbers",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1142,6 +1456,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1157,6 +1473,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1167,6 +1485,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1181,6 +1501,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1190,6 +1512,10 @@ export const schema = {
     },
     {
       "builder": "controls::date::TimePicker",
+      "clientProps": [
+        "Hidden",
+        "AccessibilityLabel"
+      ],
       "doc": "A time picker. Reports `DateChanged`, whose date means nothing.",
       "events": [
         "DateChanged"
@@ -1203,6 +1529,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1213,6 +1541,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1223,6 +1553,8 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1233,6 +1565,8 @@ export const schema = {
           "fields": [],
           "name": "seconds",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1246,6 +1580,8 @@ export const schema = {
             "OnChange",
             "OnEnd"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1256,6 +1592,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1271,6 +1609,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1281,6 +1621,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1295,6 +1637,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1304,6 +1648,10 @@ export const schema = {
     },
     {
       "builder": "controls::date::DateTimePicker",
+      "clientProps": [
+        "Hidden",
+        "AccessibilityLabel"
+      ],
       "doc": "A date and time picker, without a time zone. Reports `DateChanged`.",
       "events": [
         "DateChanged"
@@ -1317,6 +1665,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1327,6 +1677,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1337,6 +1689,8 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1347,6 +1701,8 @@ export const schema = {
           "fields": [],
           "name": "seconds",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1357,6 +1713,8 @@ export const schema = {
           "fields": [],
           "name": "disabledWeekdays",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -1367,6 +1725,8 @@ export const schema = {
           "fields": [],
           "name": "disabledDates",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -1381,6 +1741,8 @@ export const schema = {
             "Field",
             "Calendar"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1400,6 +1762,8 @@ export const schema = {
             "Saturday",
             "Sunday"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1413,6 +1777,8 @@ export const schema = {
             "OnChange",
             "OnEnd"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1427,6 +1793,8 @@ export const schema = {
             "Yes",
             "No"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1437,6 +1805,8 @@ export const schema = {
           "fields": [],
           "name": "weekNumbers",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1447,6 +1817,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1462,6 +1834,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1472,6 +1846,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1486,6 +1862,8 @@ export const schema = {
             "Native",
             "Themed"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1495,6 +1873,9 @@ export const schema = {
     },
     {
       "builder": "components::layout::VStack",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A vertical stack.",
       "events": [],
       "name": "VStack",
@@ -1506,6 +1887,8 @@ export const schema = {
           "fields": [],
           "name": "gap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1516,6 +1899,8 @@ export const schema = {
           "fields": [],
           "name": "spacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1533,6 +1918,8 @@ export const schema = {
             "Stretch",
             "Baseline"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1550,6 +1937,8 @@ export const schema = {
             "SpaceAround",
             "SpaceEvenly"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1560,6 +1949,8 @@ export const schema = {
           "fields": [],
           "name": "grow",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1575,6 +1966,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1582,13 +1975,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The stack's children, in order.",
-          "name": "children"
+          "name": "children",
+          "single": false
         }
       ],
       "tag": 1487339523
     },
     {
       "builder": "components::layout::HStack",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A horizontal stack.",
       "events": [],
       "name": "HStack",
@@ -1600,6 +1997,8 @@ export const schema = {
           "fields": [],
           "name": "gap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1610,6 +2009,8 @@ export const schema = {
           "fields": [],
           "name": "spacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1627,6 +2028,8 @@ export const schema = {
             "Stretch",
             "Baseline"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1644,6 +2047,8 @@ export const schema = {
             "SpaceAround",
             "SpaceEvenly"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1654,6 +2059,8 @@ export const schema = {
           "fields": [],
           "name": "grow",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -1669,6 +2076,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1676,13 +2085,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The stack's children, in order.",
-          "name": "children"
+          "name": "children",
+          "single": false
         }
       ],
       "tag": 1780117481
     },
     {
       "builder": "components::layout::Grid",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A grid: children fill its columns row by row.",
       "events": [],
       "name": "Grid",
@@ -1694,6 +2107,8 @@ export const schema = {
           "fields": [],
           "name": "columns",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -1704,6 +2119,8 @@ export const schema = {
           "fields": [],
           "name": "gap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1714,6 +2131,8 @@ export const schema = {
           "fields": [],
           "name": "rowGap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1724,6 +2143,8 @@ export const schema = {
           "fields": [],
           "name": "columnGap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1734,6 +2155,8 @@ export const schema = {
           "fields": [],
           "name": "spacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1744,6 +2167,8 @@ export const schema = {
           "fields": [],
           "name": "rowSpacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1754,6 +2179,8 @@ export const schema = {
           "fields": [],
           "name": "columnSpacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1771,6 +2198,8 @@ export const schema = {
             "Stretch",
             "Baseline"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1786,6 +2215,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1793,13 +2224,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The stack's children, in order.",
-          "name": "children"
+          "name": "children",
+          "single": false
         }
       ],
       "tag": 800286385
     },
     {
       "builder": "components::layout::Inset",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "Content inset by a margin on every edge.",
       "events": [],
       "name": "Inset",
@@ -1811,6 +2246,8 @@ export const schema = {
           "fields": [],
           "name": "insets",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         }
@@ -1818,13 +2255,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The inset content.",
-          "name": "content"
+          "name": "content",
+          "single": true
         }
       ],
       "tag": 621513670
     },
     {
       "builder": "components::layout::Page",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A window's or pane's content: margins, spacing and scrolling.",
       "events": [],
       "name": "Page",
@@ -1836,6 +2277,8 @@ export const schema = {
           "fields": [],
           "name": "margin",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1846,6 +2289,8 @@ export const schema = {
           "fields": [],
           "name": "gap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1856,6 +2301,8 @@ export const schema = {
           "fields": [],
           "name": "spacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -1869,6 +2316,8 @@ export const schema = {
             "Automatic",
             "Never"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1884,6 +2333,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1891,13 +2342,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The stack's children, in order.",
-          "name": "children"
+          "name": "children",
+          "single": false
         }
       ],
       "tag": 3896349078
     },
     {
       "builder": "components::layout::ControlSizeScope",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "Gives the controls in its content a size class.",
       "events": [],
       "name": "ControlSizeScope",
@@ -1914,6 +2369,8 @@ export const schema = {
             "Regular",
             "Large"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1921,13 +2378,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The scoped content.",
-          "name": "content"
+          "name": "content",
+          "single": true
         }
       ],
       "tag": 2715390109
     },
     {
       "builder": "components::content::Form",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A form of sections of labelled fields, in the idiom's form style. Its `sections` slot takes `Section`s; a `Field`, `LabeledContent` or `NavigableRow` there joins the last section.",
       "events": [],
       "name": "Form",
@@ -1944,6 +2405,8 @@ export const schema = {
             "Columns",
             "Stacked"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -1957,6 +2420,8 @@ export const schema = {
             "Page",
             "Dialog"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         }
@@ -1964,13 +2429,15 @@ export const schema = {
       "slots": [
         {
           "doc": "The form's sections, in order.",
-          "name": "sections"
+          "name": "sections",
+          "single": false
         }
       ],
       "tag": 3229946727
     },
     {
       "builder": "components::content::Section",
+      "clientProps": [],
       "doc": "A form section: an optional title and footer around rows. Its `rows` slot takes `Field`s, `LabeledContent`s and `NavigableRow`s (any other node is a row without a label). Outside a `Form` it renders as a form of one section.",
       "events": [],
       "name": "Section",
@@ -1982,6 +2449,8 @@ export const schema = {
           "fields": [],
           "name": "title",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -1992,6 +2461,8 @@ export const schema = {
           "fields": [],
           "name": "footer",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2005,6 +2476,8 @@ export const schema = {
             "Automatic",
             "PerRow"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -2015,6 +2488,8 @@ export const schema = {
           "fields": [],
           "name": "enabled",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         }
@@ -2022,13 +2497,15 @@ export const schema = {
       "slots": [
         {
           "doc": "The section's rows, in order.",
-          "name": "rows"
+          "name": "rows",
+          "single": false
         }
       ],
       "tag": 763853676
     },
     {
       "builder": "components::content::Field",
+      "clientProps": [],
       "doc": "A labelled control: label, control, help, error and a required mark. The first control in its `control` slot is labelled by the field for assistive technology.",
       "events": [],
       "name": "Field",
@@ -2040,6 +2517,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -2050,6 +2529,8 @@ export const schema = {
           "fields": [],
           "name": "help",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2060,6 +2541,8 @@ export const schema = {
           "fields": [],
           "name": "error",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2070,6 +2553,8 @@ export const schema = {
           "fields": [],
           "name": "required",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -2080,6 +2565,8 @@ export const schema = {
           "fields": [],
           "name": "icon",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2090,6 +2577,8 @@ export const schema = {
           "fields": [],
           "name": "iconColor",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Color"
         },
@@ -2100,6 +2589,8 @@ export const schema = {
           "fields": [],
           "name": "subtitle",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2110,6 +2601,8 @@ export const schema = {
           "fields": [],
           "name": "subtitleLines",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Int"
         }
@@ -2117,13 +2610,15 @@ export const schema = {
       "slots": [
         {
           "doc": "The field's control.",
-          "name": "control"
+          "name": "control",
+          "single": true
         }
       ],
       "tag": 263732487
     },
     {
       "builder": "components::content::LabeledContent",
+      "clientProps": [],
       "doc": "A label beside or above read-only content: a form row that is not a field.",
       "events": [],
       "name": "LabeledContent",
@@ -2135,6 +2630,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -2145,6 +2642,8 @@ export const schema = {
           "fields": [],
           "name": "icon",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2155,6 +2654,8 @@ export const schema = {
           "fields": [],
           "name": "iconColor",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Color"
         },
@@ -2165,6 +2666,8 @@ export const schema = {
           "fields": [],
           "name": "subtitle",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2175,6 +2678,8 @@ export const schema = {
           "fields": [],
           "name": "subtitleLines",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Int"
         }
@@ -2182,13 +2687,15 @@ export const schema = {
       "slots": [
         {
           "doc": "The labelled content.",
-          "name": "content"
+          "name": "content",
+          "single": true
         }
       ],
       "tag": 2064409553
     },
     {
       "builder": "components::content::NavigableRow",
+      "clientProps": [],
       "doc": "A form row that opens something: its label, an optional value and a disclosure chevron. The whole row is one button; reports `Invoked` when it is pressed.",
       "events": [
         "Invoked"
@@ -2202,6 +2709,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -2212,6 +2721,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2222,6 +2733,8 @@ export const schema = {
           "fields": [],
           "name": "icon",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2232,6 +2745,8 @@ export const schema = {
           "fields": [],
           "name": "iconColor",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Color"
         },
@@ -2242,6 +2757,8 @@ export const schema = {
           "fields": [],
           "name": "subtitle",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2252,6 +2769,8 @@ export const schema = {
           "fields": [],
           "name": "subtitleLines",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Int"
         }
@@ -2261,6 +2780,9 @@ export const schema = {
     },
     {
       "builder": "components::content::Group",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A titled group box around content.",
       "events": [],
       "name": "Group",
@@ -2272,6 +2794,8 @@ export const schema = {
           "fields": [],
           "name": "title",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2282,6 +2806,8 @@ export const schema = {
           "fields": [],
           "name": "padding",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -2292,6 +2818,8 @@ export const schema = {
           "fields": [],
           "name": "gap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -2302,6 +2830,8 @@ export const schema = {
           "fields": [],
           "name": "spacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         }
@@ -2309,13 +2839,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The group's content, in order.",
-          "name": "children"
+          "name": "children",
+          "single": false
         }
       ],
       "tag": 91525164
     },
     {
       "builder": "components::content::List",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A list of rows from data. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return.",
       "events": [
         "Selected",
@@ -2326,42 +2860,55 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, a `testId` for UI tests, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
           "fields": [
             {
               "fields": [],
               "name": "key",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "title",
+              "required": true,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "subtitle",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "icon",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "titleLines",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "subtitleLines",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "disabled",
+              "required": false,
               "type": "Bool"
+            },
+            {
+              "fields": [],
+              "name": "testId",
+              "required": false,
+              "type": "Text"
             }
           ],
           "name": "items",
@@ -2372,8 +2919,11 @@ export const schema = {
             "icon",
             "titleLines",
             "subtitleLines",
-            "disabled"
+            "disabled",
+            "testId"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Records"
         },
@@ -2385,11 +2935,13 @@ export const schema = {
             {
               "fields": [],
               "name": "at",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "remove",
+              "required": false,
               "type": "Int"
             },
             {
@@ -2397,55 +2949,72 @@ export const schema = {
                 {
                   "fields": [],
                   "name": "key",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "title",
+                  "required": true,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "subtitle",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "icon",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "titleLines",
+                  "required": false,
                   "type": "Int"
                 },
                 {
                   "fields": [],
                   "name": "subtitleLines",
+                  "required": false,
                   "type": "Int"
                 },
                 {
                   "fields": [],
                   "name": "disabled",
+                  "required": false,
                   "type": "Bool"
+                },
+                {
+                  "fields": [],
+                  "name": "testId",
+                  "required": false,
+                  "type": "Text"
                 }
               ],
               "name": "insert",
+              "required": false,
               "type": "Records"
             },
             {
               "fields": [],
               "name": "from",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "count",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "to",
+              "required": false,
               "type": "Int"
             },
             {
@@ -2453,45 +3022,60 @@ export const schema = {
                 {
                   "fields": [],
                   "name": "key",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "title",
+                  "required": true,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "subtitle",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "icon",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "titleLines",
+                  "required": false,
                   "type": "Int"
                 },
                 {
                   "fields": [],
                   "name": "subtitleLines",
+                  "required": false,
                   "type": "Int"
                 },
                 {
                   "fields": [],
                   "name": "disabled",
+                  "required": false,
                   "type": "Bool"
+                },
+                {
+                  "fields": [],
+                  "name": "testId",
+                  "required": false,
+                  "type": "Text"
                 }
               ],
               "name": "set",
+              "required": false,
               "type": "Records"
             },
             {
               "fields": [],
               "name": "order",
+              "required": false,
               "type": "IntList"
             }
           ],
@@ -2506,6 +3090,8 @@ export const schema = {
             "set",
             "order"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": true,
           "type": "Records"
         },
@@ -2519,6 +3105,8 @@ export const schema = {
             "All",
             "Visible"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -2529,6 +3117,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2543,6 +3133,8 @@ export const schema = {
             "Single",
             "Multiple"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -2553,6 +3145,8 @@ export const schema = {
           "fields": [],
           "name": "selected",
           "names": [],
+          "reportedBy": "Selected",
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -2563,6 +3157,8 @@ export const schema = {
           "fields": [],
           "name": "accessoryKeys",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -2573,6 +3169,8 @@ export const schema = {
           "fields": [],
           "name": "gap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -2583,6 +3181,8 @@ export const schema = {
           "fields": [],
           "name": "spacing",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Length"
         },
@@ -2593,6 +3193,8 @@ export const schema = {
           "fields": [],
           "name": "titleLines",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Int"
         },
@@ -2603,6 +3205,8 @@ export const schema = {
           "fields": [],
           "name": "subtitleLines",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Int"
         }
@@ -2610,17 +3214,22 @@ export const schema = {
       "slots": [
         {
           "doc": "Shown instead of the rows while there are none.",
-          "name": "empty"
+          "name": "empty",
+          "single": true
         },
         {
           "doc": "Trailing views for data rows, matched to rows by `accessoryKeys`.",
-          "name": "accessory"
+          "name": "accessory",
+          "single": false
         }
       ],
       "tag": 2368288673
     },
     {
       "builder": "components::content::Table",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A table of rows from data, under column headers. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return. A header click sorts by that column.",
       "events": [
         "Selected",
@@ -2636,26 +3245,31 @@ export const schema = {
             {
               "fields": [],
               "name": "key",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "title",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "width",
+              "required": false,
               "type": "Number"
             },
             {
               "fields": [],
               "name": "align",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "sortable",
+              "required": false,
               "type": "Bool"
             }
           ],
@@ -2667,6 +3281,8 @@ export const schema = {
             "align",
             "sortable"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Records"
         },
@@ -2678,16 +3294,19 @@ export const schema = {
             {
               "fields": [],
               "name": "key",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "cells",
+              "required": false,
               "type": "TextList"
             },
             {
               "fields": [],
               "name": "disabled",
+              "required": false,
               "type": "Bool"
             }
           ],
@@ -2697,6 +3316,8 @@ export const schema = {
             "cells",
             "disabled"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Records"
         },
@@ -2708,11 +3329,13 @@ export const schema = {
             {
               "fields": [],
               "name": "at",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "remove",
+              "required": false,
               "type": "Int"
             },
             {
@@ -2720,35 +3343,42 @@ export const schema = {
                 {
                   "fields": [],
                   "name": "key",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "cells",
+                  "required": false,
                   "type": "TextList"
                 },
                 {
                   "fields": [],
                   "name": "disabled",
+                  "required": false,
                   "type": "Bool"
                 }
               ],
               "name": "insert",
+              "required": false,
               "type": "Records"
             },
             {
               "fields": [],
               "name": "from",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "count",
+              "required": false,
               "type": "Int"
             },
             {
               "fields": [],
               "name": "to",
+              "required": false,
               "type": "Int"
             },
             {
@@ -2756,25 +3386,30 @@ export const schema = {
                 {
                   "fields": [],
                   "name": "key",
+                  "required": false,
                   "type": "Text"
                 },
                 {
                   "fields": [],
                   "name": "cells",
+                  "required": false,
                   "type": "TextList"
                 },
                 {
                   "fields": [],
                   "name": "disabled",
+                  "required": false,
                   "type": "Bool"
                 }
               ],
               "name": "set",
+              "required": false,
               "type": "Records"
             },
             {
               "fields": [],
               "name": "order",
+              "required": false,
               "type": "IntList"
             }
           ],
@@ -2789,6 +3424,8 @@ export const schema = {
             "set",
             "order"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": true,
           "type": "Records"
         },
@@ -2799,6 +3436,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2813,6 +3452,8 @@ export const schema = {
             "Single",
             "Multiple"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -2823,6 +3464,8 @@ export const schema = {
           "fields": [],
           "name": "selected",
           "names": [],
+          "reportedBy": "Selected",
+          "required": false,
           "stream": false,
           "type": "TextList"
         },
@@ -2836,6 +3479,8 @@ export const schema = {
             "All",
             "Visible"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -2846,6 +3491,8 @@ export const schema = {
           "fields": [],
           "name": "header",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         }
@@ -2853,13 +3500,17 @@ export const schema = {
       "slots": [
         {
           "doc": "Shown instead of the rows while there are none.",
-          "name": "empty"
+          "name": "empty",
+          "single": false
         }
       ],
       "tag": 3607948159
     },
     {
       "builder": "components::content::EmptyState",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A placeholder for empty content. Reports `Invoked` when its action is pressed.",
       "events": [
         "Invoked"
@@ -2873,6 +3524,8 @@ export const schema = {
           "fields": [],
           "name": "title",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -2883,6 +3536,8 @@ export const schema = {
           "fields": [],
           "name": "message",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2893,6 +3548,8 @@ export const schema = {
           "fields": [],
           "name": "icon",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2903,6 +3560,8 @@ export const schema = {
           "fields": [],
           "name": "action",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -2912,6 +3571,9 @@ export const schema = {
     },
     {
       "builder": "components::content::Banner",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "An inline message with a severity. Reports `Invoked` for its action and `Dismissed` for its close button.",
       "events": [
         "Invoked",
@@ -2931,6 +3593,8 @@ export const schema = {
             "Warning",
             "Error"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -2941,6 +3605,8 @@ export const schema = {
           "fields": [],
           "name": "title",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -2951,6 +3617,8 @@ export const schema = {
           "fields": [],
           "name": "message",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2961,6 +3629,8 @@ export const schema = {
           "fields": [],
           "name": "icon",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2971,6 +3641,8 @@ export const schema = {
           "fields": [],
           "name": "action",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -2981,6 +3653,8 @@ export const schema = {
           "fields": [],
           "name": "dismissible",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -2991,6 +3665,8 @@ export const schema = {
           "fields": [],
           "name": "dismissTitle",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -3000,6 +3676,9 @@ export const schema = {
     },
     {
       "builder": "components::content::ProgressView",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A labelled progress bar.",
       "events": [],
       "name": "ProgressView",
@@ -3011,6 +3690,8 @@ export const schema = {
           "fields": [],
           "name": "value",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3021,6 +3702,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3031,6 +3714,8 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3041,6 +3726,8 @@ export const schema = {
           "fields": [],
           "name": "indeterminate",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3051,6 +3738,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -3061,6 +3750,8 @@ export const schema = {
           "fields": [],
           "name": "valueLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -3070,6 +3761,9 @@ export const schema = {
     },
     {
       "builder": "view::SplitView",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "Side-by-side panes with draggable dividers. Its `panes` slot takes two or three `Pane`s (any other node is a pane with the default size; missing panes are empty, a fourth and later are not shown). Reports `SplitChanged` when the user drags a divider or collapses a pane.",
       "events": [
         "SplitChanged"
@@ -3083,6 +3777,8 @@ export const schema = {
           "fields": [],
           "name": "collapseBelow",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3093,6 +3789,8 @@ export const schema = {
           "fields": [],
           "name": "autosave",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -3100,13 +3798,15 @@ export const schema = {
       "slots": [
         {
           "doc": "The panes, leading to trailing.",
-          "name": "panes"
+          "name": "panes",
+          "single": false
         }
       ],
       "tag": 1690228038
     },
     {
       "builder": "view::Pane",
+      "clientProps": [],
       "doc": "One pane of a `SplitView`, read as data by its split view (outside one, just its content).",
       "events": [],
       "name": "Pane",
@@ -3118,6 +3818,8 @@ export const schema = {
           "fields": [],
           "name": "size",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3128,6 +3830,8 @@ export const schema = {
           "fields": [],
           "name": "min",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3138,6 +3842,8 @@ export const schema = {
           "fields": [],
           "name": "max",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3148,6 +3854,8 @@ export const schema = {
           "fields": [],
           "name": "collapsible",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3158,6 +3866,8 @@ export const schema = {
           "fields": [],
           "name": "collapsed",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         }
@@ -3165,14 +3875,18 @@ export const schema = {
       "slots": [
         {
           "doc": "The pane's content.",
-          "name": "content"
+          "name": "content",
+          "single": true
         }
       ],
       "tag": 3559369675
     },
     {
       "builder": "view::WebView",
-      "doc": "A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
+      "clientProps": [
+        "Hidden"
+      ],
+      "doc": "A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page, and each `true` written to `reload` loads the page again (both dropped while the page is not shown, as `WebViewHandle` does).",
       "events": [
         "Navigated",
         "TitleChanged",
@@ -3188,6 +3902,8 @@ export const schema = {
           "fields": [],
           "name": "url",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -3198,8 +3914,34 @@ export const schema = {
           "fields": [],
           "name": "postMessage",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": true,
           "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Each write of `true` loads the page again, in order with `postMessage`.",
+          "fields": [],
+          "name": "reload",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": true,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "How many times in a row the page starts again after its process ended (the platform view's default, 3, when unset).",
+          "fields": [],
+          "name": "maxRestarts",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
         }
       ],
       "slots": [],
@@ -3207,7 +3949,10 @@ export const schema = {
     },
     {
       "builder": "view::LogView",
-      "doc": "A scrolling, append-only log. Each write to `append` adds its text at the end, including writes made before the log is shown.",
+      "clientProps": [
+        "Hidden"
+      ],
+      "doc": "A scrolling, append-only log. Each write to `append` adds its text at the end, and each `true` written to `clear` empties it, in the order of the writes and including those made before the log is shown.",
       "events": [],
       "name": "LogView",
       "props": [
@@ -3218,8 +3963,22 @@ export const schema = {
           "fields": [],
           "name": "append",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": true,
           "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Each write of `true` empties the log, in order with `append`.",
+          "fields": [],
+          "name": "clear",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": true,
+          "type": "Bool"
         },
         {
           "bound": false,
@@ -3228,6 +3987,8 @@ export const schema = {
           "fields": [],
           "name": "maxLines",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3238,6 +3999,8 @@ export const schema = {
           "fields": [],
           "name": "followTail",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3248,6 +4011,8 @@ export const schema = {
           "fields": [],
           "name": "wrap",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         }
@@ -3257,6 +4022,9 @@ export const schema = {
     },
     {
       "builder": "view::CellGrid",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Reports `CellInput` (what the user typed, pasted or did with the pointer) and `CellsResized` (how many whole cells fit).",
       "events": [
         "CellInput",
@@ -3271,6 +4039,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -3285,6 +4055,8 @@ export const schema = {
             "interactive",
             "readOnly"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -3295,6 +4067,8 @@ export const schema = {
           "fields": [],
           "name": "columns",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3305,6 +4079,8 @@ export const schema = {
           "fields": [],
           "name": "rows",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3315,6 +4091,8 @@ export const schema = {
           "fields": [],
           "name": "history",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3329,6 +4107,8 @@ export const schema = {
             "always",
             "never"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -3339,6 +4119,8 @@ export const schema = {
           "fields": [],
           "name": "scrollOnInput",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3349,6 +4131,8 @@ export const schema = {
           "fields": [],
           "name": "fontSize",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3359,6 +4143,8 @@ export const schema = {
           "fields": [],
           "name": "selectable",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3369,6 +4155,8 @@ export const schema = {
           "fields": [],
           "name": "copyOnSelect",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3379,6 +4167,8 @@ export const schema = {
           "fields": [],
           "name": "tabMovesFocus",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3389,6 +4179,8 @@ export const schema = {
           "fields": [],
           "name": "optionAsMeta",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3399,6 +4191,8 @@ export const schema = {
           "fields": [],
           "name": "mouseReport",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         },
@@ -3409,6 +4203,8 @@ export const schema = {
           "fields": [],
           "name": "announce",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Bool"
         }
@@ -3418,6 +4214,11 @@ export const schema = {
     },
     {
       "builder": "view::IconView",
+      "clientProps": [
+        "Hidden",
+        "AccessibilityLabel",
+        "AccessibilityIdentifier"
+      ],
       "doc": "A standard icon: the platform's symbol where it has one, else the drawn fallback. Unknown names render nothing.",
       "events": [],
       "name": "Icon",
@@ -3429,6 +4230,8 @@ export const schema = {
           "fields": [],
           "name": "icon",
           "names": [],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Text"
         },
@@ -3439,6 +4242,8 @@ export const schema = {
           "fields": [],
           "name": "size",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3449,6 +4254,8 @@ export const schema = {
           "fields": [],
           "name": "color",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Color"
         },
@@ -3459,6 +4266,8 @@ export const schema = {
           "fields": [],
           "name": "a11yLabel",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -3468,17 +4277,28 @@ export const schema = {
     },
     {
       "builder": "view::Surface",
-      "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's.",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
+      "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is.",
       "events": [],
       "name": "Surface",
       "props": [
         {
           "bound": false,
           "default": "Group",
-          "doc": "What the surface is.",
+          "doc": "What the surface is: a group unless set. `None` for a plain container, which is what Rust's `Surface::new()` makes.",
           "fields": [],
           "name": "role",
           "names": [
+            "None",
             "Group",
             "Sidebar",
             "Toolbar",
@@ -3486,22 +4306,261 @@ export const schema = {
             "Banner",
             "Popover"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The fill (the role's when unset).",
+          "fields": [],
+          "name": "background",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Color"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The border's colour (the role's when unset).",
+          "fields": [],
+          "name": "borderColor",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Color"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The border's width (the role's when unset).",
+          "fields": [],
+          "name": "borderWidth",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Every corner's radius (the role's when unset).",
+          "fields": [],
+          "name": "cornerRadius",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name.",
+          "fields": [],
+          "name": "a11yLabel",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
         }
       ],
       "slots": [
         {
           "doc": "The surface's content.",
-          "name": "children"
+          "name": "children",
+          "single": false
         }
       ],
       "tag": 1984122524
     },
     {
-      "builder": "components::shell::NavigationSplit",
-      "doc": "A sidebar, content and an optional inspector on a split view. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it.",
+      "builder": "view::Text",
+      "clientProps": [
+        "Hidden",
+        "Tooltip",
+        "AccessibilityLabel",
+        "AccessibilityHelp",
+        "AccessibilityHidden",
+        "AccessibilityIdentifier",
+        "AccessibilitySelected",
+        "AccessibilityRequired"
+      ],
+      "doc": "Text, in a role of the theme's type scale and a colour of its palette.",
       "events": [],
+      "name": "Text",
+      "props": [
+        {
+          "bound": true,
+          "default": "",
+          "doc": "The text; a new one is patched in place.",
+          "fields": [],
+          "name": "text",
+          "names": [],
+          "reportedBy": null,
+          "required": true,
+          "stream": false,
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "None",
+          "doc": "The role in the type scale: its size, weight and family.",
+          "fields": [],
+          "name": "role",
+          "names": [
+            "None",
+            "LargeTitle",
+            "Title1",
+            "Title2",
+            "Title3",
+            "Headline",
+            "Body",
+            "Callout",
+            "Footnote",
+            "Caption"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The colour (the platform's label colour when unset).",
+          "fields": [],
+          "name": "color",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Color"
+        },
+        {
+          "bound": false,
+          "default": "Start",
+          "doc": "How the lines align within the text's width.",
+          "fields": [],
+          "name": "align",
+          "names": [
+            "Start",
+            "Center",
+            "End"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A numeric weight from 1 to 1000 (400 is regular, 700 bold), over the role's.",
+          "fields": [],
+          "name": "weight",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Wrap onto more lines at the available width.",
+          "fields": [],
+          "name": "wrap",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": 0,
+          "doc": "Show at most this many lines (0 for no limit).",
+          "fields": [],
+          "name": "lineLimit",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": "None",
+          "doc": "Where an ellipsis goes in text that does not fit.",
+          "fields": [],
+          "name": "truncation",
+          "names": [
+            "None",
+            "End",
+            "Middle"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Let the user select and copy the text.",
+          "fields": [],
+          "name": "selectable",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the text is not enough.",
+          "fields": [],
+          "name": "a11yLabel",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Leave it out of the accessibility tree (decoration only).",
+          "fields": [],
+          "name": "a11yHidden",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        }
+      ],
+      "slots": [],
+      "tag": 1041509726
+    },
+    {
+      "builder": "components::shell::NavigationSplit",
+      "clientProps": [
+        "Hidden"
+      ],
+      "doc": "A sidebar, content, an optional detail pane and an optional inspector on a split view. With a `detail`, the content and the detail stack below `collapseBelow`: `detailShown` chooses, and its Back button clears it and reports `Toggled`. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it.",
+      "events": [
+        "Toggled"
+      ],
       "name": "NavigationSplit",
       "props": [
         {
@@ -3511,6 +4570,8 @@ export const schema = {
           "fields": [],
           "name": "collapseBelow",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3521,6 +4582,8 @@ export const schema = {
           "fields": [],
           "name": "inspectorCollapseBelow",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Number"
         },
@@ -3531,28 +4594,158 @@ export const schema = {
           "fields": [],
           "name": "autosave",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The sidebar's width range (the theme's when unset).",
+          "fields": [
+            {
+              "fields": [],
+              "name": "min",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "ideal",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "max",
+              "required": false,
+              "type": "Number"
+            }
+          ],
+          "name": "sidebarWidth",
+          "names": [
+            "min",
+            "ideal",
+            "max"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Record"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The content's width range beside a detail (the theme's sidebar width when unset).",
+          "fields": [
+            {
+              "fields": [],
+              "name": "min",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "ideal",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "max",
+              "required": false,
+              "type": "Number"
+            }
+          ],
+          "name": "contentWidth",
+          "names": [
+            "min",
+            "ideal",
+            "max"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Record"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The inspector's width range (the theme's sidebar width when unset).",
+          "fields": [
+            {
+              "fields": [],
+              "name": "min",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "ideal",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "max",
+              "required": false,
+              "type": "Number"
+            }
+          ],
+          "name": "inspectorWidth",
+          "names": [
+            "min",
+            "ideal",
+            "max"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Record"
+        },
+        {
+          "bound": true,
+          "default": false,
+          "doc": "Whether the detail is shown rather than the content while they stack; the Back button writes `false` back.",
+          "fields": [],
+          "name": "detailShown",
+          "names": [],
+          "reportedBy": "Toggled",
+          "required": false,
+          "stream": false,
+          "type": "Bool"
         }
       ],
       "slots": [
         {
           "doc": "The sidebar (a `Sidebar`, usually).",
-          "name": "sidebar"
+          "name": "sidebar",
+          "single": true
         },
         {
           "doc": "The content pane.",
-          "name": "content"
+          "name": "content",
+          "single": true
+        },
+        {
+          "doc": "A third pane after the content, if any.",
+          "name": "detail",
+          "single": true
         },
         {
           "doc": "The trailing inspector pane, if any.",
-          "name": "inspector"
+          "name": "inspector",
+          "single": true
         }
       ],
       "tag": 1710884505
     },
     {
       "builder": "components::shell::Sidebar",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one.",
       "events": [
         "Selected"
@@ -3562,31 +4755,42 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The destinations: records with a `key` (its index when unset), `title`, `icon` (a symbol name), `badge` and `section` (consecutive items with the same section title share a section; none: untitled).",
+          "doc": "The destinations: records with a `key` (its index when unset), `title`, `icon` (a symbol name), `badge`, `testId` (`nav.<key>` when unset) and `section` (consecutive items with the same section title share a section; none: untitled).",
           "fields": [
             {
               "fields": [],
               "name": "key",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "title",
+              "required": true,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "icon",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "badge",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "section",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "testId",
+              "required": false,
               "type": "Text"
             }
           ],
@@ -3596,8 +4800,11 @@ export const schema = {
             "title",
             "icon",
             "badge",
-            "section"
+            "section",
+            "testId"
           ],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Records"
         },
@@ -3609,26 +4816,37 @@ export const schema = {
             {
               "fields": [],
               "name": "key",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "title",
+              "required": true,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "icon",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "badge",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "section",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "testId",
+              "required": false,
               "type": "Text"
             }
           ],
@@ -3638,8 +4856,11 @@ export const schema = {
             "title",
             "icon",
             "badge",
-            "section"
+            "section",
+            "testId"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Records"
         },
@@ -3650,6 +4871,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -3660,6 +4883,8 @@ export const schema = {
           "fields": [],
           "name": "selected",
           "names": [],
+          "reportedBy": "Selected",
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -3669,6 +4894,9 @@ export const schema = {
     },
     {
       "builder": "components::shell::Tabs",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "Peer views, one current. Each tab's content is kept while another is current. Reports `Selected` with the tab's key when the user switches.",
       "events": [
         "Selected"
@@ -3683,16 +4911,19 @@ export const schema = {
             {
               "fields": [],
               "name": "key",
+              "required": false,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "title",
+              "required": true,
               "type": "Text"
             },
             {
               "fields": [],
               "name": "icon",
+              "required": false,
               "type": "Text"
             }
           ],
@@ -3702,6 +4933,8 @@ export const schema = {
             "title",
             "icon"
           ],
+          "reportedBy": null,
+          "required": true,
           "stream": false,
           "type": "Records"
         },
@@ -3712,6 +4945,8 @@ export const schema = {
           "fields": [],
           "name": "selected",
           "names": [],
+          "reportedBy": "Selected",
+          "required": false,
           "stream": false,
           "type": "Text"
         },
@@ -3726,6 +4961,8 @@ export const schema = {
             "Segmented",
             "Bar"
           ],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Enum"
         },
@@ -3736,6 +4973,8 @@ export const schema = {
           "fields": [],
           "name": "label",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "Text"
         }
@@ -3743,13 +4982,17 @@ export const schema = {
       "slots": [
         {
           "doc": "The tabs' contents, in the order of `tabs`.",
-          "name": "content"
+          "name": "content",
+          "single": false
         }
       ],
       "tag": 2395243085
     },
     {
       "builder": "components::shell::StatusBar",
+      "clientProps": [
+        "Hidden"
+      ],
       "doc": "Leading and trailing status items along the bottom of a window. Not shown on GNOME, which has no status bars.",
       "events": [],
       "name": "StatusBar",
@@ -3761,6 +5004,8 @@ export const schema = {
           "fields": [],
           "name": "text",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         },
@@ -3771,6 +5016,8 @@ export const schema = {
           "fields": [],
           "name": "trailingText",
           "names": [],
+          "reportedBy": null,
+          "required": false,
           "stream": false,
           "type": "OptText"
         }
@@ -3778,17 +5025,81 @@ export const schema = {
       "slots": [
         {
           "doc": "Leading status items.",
-          "name": "leading"
+          "name": "leading",
+          "single": false
         },
         {
           "doc": "Trailing status items.",
-          "name": "trailing"
+          "name": "trailing",
+          "single": false
         }
       ],
       "tag": 515319088
     }
   ],
   "defaults": {
+    "alertOptions": {
+      "behavior": "Block",
+      "buttons": [],
+      "message": "",
+      "presentation": "Auto",
+      "style": "Informational",
+      "suppression": null,
+      "title": ""
+    },
+    "designKit": {
+      "accent": "#0070E6",
+      "contrast": "system",
+      "control_height": 28.0,
+      "density": "regular",
+      "elevation": "shadow",
+      "fit_hit_target": false,
+      "focus_ring": {
+        "color": null,
+        "offset": 2.0,
+        "style": "outline",
+        "width": 2.0
+      },
+      "motion": {
+        "easing": {
+          "cubic_bezier": [
+            0.20000000298023224,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "speed": 1.0
+      },
+      "name": "",
+      "neutral": {
+        "chroma": 0.0,
+        "contrast": 0.5,
+        "hue": 0.0
+      },
+      "radius": {
+        "base": 6.0,
+        "style": "rounded"
+      },
+      "status": {
+        "danger": null,
+        "info": null,
+        "success": null,
+        "warning": null
+      },
+      "stroke": {
+        "contrast": 0.5,
+        "width": 1.0
+      },
+      "type_scale": {
+        "base": 13.0,
+        "emphasis": 600,
+        "family": "System",
+        "ratio": 1.2000000476837158,
+        "regular": 400,
+        "relative_to_platform_body": false
+      }
+    },
     "style": {
       "align_items": null,
       "align_self": null,
@@ -3868,6 +5179,161 @@ export const schema = {
     "TOGGLED": 8,
     "VALUE": 16
   },
+  "handlers": {
+    "Activated": {
+      "handler": "onActivate",
+      "mask": "ACTIVATED"
+    },
+    "Dismissed": {
+      "handler": "onDismiss",
+      "mask": "DISMISSED"
+    },
+    "Invoked": {
+      "handler": "onInvoke",
+      "mask": "INVOKED"
+    },
+    "LoadFailed": {
+      "handler": "onLoadFailed",
+      "mask": "CONTENT"
+    },
+    "Message": {
+      "handler": "onMessage",
+      "mask": "CONTENT"
+    },
+    "Navigated": {
+      "handler": "onNavigate",
+      "mask": "CONTENT"
+    },
+    "Selected": {
+      "handler": "onSelect",
+      "mask": "SELECTION"
+    },
+    "SelectionChanged": {
+      "handler": "onSelect",
+      "mask": "SELECTION"
+    },
+    "SplitChanged": {
+      "handler": "onSplitChange",
+      "mask": "CONTENT"
+    },
+    "Submitted": {
+      "handler": "onSubmit",
+      "mask": "SUBMITTED"
+    },
+    "TextChanged": {
+      "handler": "onInput",
+      "mask": "TEXT"
+    },
+    "TitleChanged": {
+      "handler": "onTitleChange",
+      "mask": "CONTENT"
+    },
+    "Toggled": {
+      "handler": "onToggle",
+      "mask": "TOGGLED"
+    },
+    "ValueChanged": {
+      "handler": "onChange",
+      "mask": "VALUE"
+    }
+  },
+  "icons": [
+    "add",
+    "remove",
+    "close",
+    "check",
+    "delete",
+    "edit",
+    "search",
+    "settings",
+    "share",
+    "refresh",
+    "download",
+    "upload",
+    "copy",
+    "cut",
+    "paste",
+    "undo",
+    "redo",
+    "save",
+    "print",
+    "filter",
+    "sort",
+    "more",
+    "more-vertical",
+    "menu",
+    "sidebar",
+    "inspector",
+    "chevron-left",
+    "chevron-right",
+    "chevron-up",
+    "chevron-down",
+    "arrow-left",
+    "arrow-right",
+    "arrow-up",
+    "arrow-down",
+    "home",
+    "info",
+    "warning",
+    "error",
+    "success",
+    "help",
+    "star",
+    "heart",
+    "bookmark",
+    "flag",
+    "tag",
+    "folder",
+    "folder-open",
+    "file",
+    "document",
+    "image",
+    "link",
+    "external-link",
+    "mail",
+    "send",
+    "calendar",
+    "clock",
+    "user",
+    "users",
+    "lock",
+    "unlock",
+    "key",
+    "eye",
+    "eye-off",
+    "bell",
+    "play",
+    "pause",
+    "stop",
+    "skip-forward",
+    "skip-back",
+    "volume",
+    "volume-off",
+    "microphone",
+    "camera",
+    "location",
+    "globe",
+    "cloud",
+    "sun",
+    "moon",
+    "grid",
+    "list",
+    "zoom-in",
+    "zoom-out",
+    "fullscreen",
+    "exit-fullscreen",
+    "pin",
+    "terminal",
+    "code",
+    "bug",
+    "power",
+    "log-out",
+    "attachment",
+    "chat",
+    "phone",
+    "wifi",
+    "bolt"
+  ],
   "nodeEvents": [
     "Clicked",
     "TextChanged",
@@ -9294,6 +10760,84 @@ export const schema = {
     "Op",
     "AppEvent"
   ],
+  "tokens": {
+    "colors": [
+      "Label",
+      "SecondaryLabel",
+      "TertiaryLabel",
+      "Accent",
+      "OnAccent",
+      "WindowBackground",
+      "ControlBackground",
+      "ElevatedBackground",
+      "Separator",
+      "FillHover",
+      "FillPressed",
+      "FillDisabled",
+      "FocusRing",
+      "Danger",
+      "Warning",
+      "Success",
+      "Link",
+      "SelectedBackground",
+      "SelectedLabel",
+      "GroupBackground",
+      "SidebarBackground",
+      "Placeholder",
+      "Scrim",
+      "Info",
+      "DangerBackground",
+      "WarningBackground",
+      "SuccessBackground",
+      "InfoBackground",
+      "Border",
+      "StrongBorder",
+      "AccentText",
+      "GroupBorder"
+    ],
+    "metrics": [
+      "SpacingXxs",
+      "SpacingXs",
+      "SpacingSm",
+      "SpacingMd",
+      "SpacingLg",
+      "SpacingXl",
+      "SpacingXxl",
+      "RadiusSmall",
+      "RadiusMedium",
+      "RadiusLarge",
+      "RadiusXl",
+      "RadiusFull",
+      "BorderWidth",
+      "StrokeHairline",
+      "StrokeRegular",
+      "StrokeStrong",
+      "ControlHeightSmall",
+      "ControlHeightRegular",
+      "ControlHeightLarge",
+      "FocusRingWidth",
+      "FocusRingOffset",
+      "RadiusGroup"
+    ],
+    "spaces": [
+      "WindowMargin",
+      "Control",
+      "Related",
+      "Group",
+      "SectionHeader",
+      "Button",
+      "RowInsetHorizontal",
+      "RowInsetVertical",
+      "WindowMarginBlock",
+      "Xxs",
+      "Xs",
+      "Sm",
+      "Md",
+      "Lg",
+      "Xl",
+      "Xxl"
+    ]
+  },
   "windowEvents": [
     "CloseRequested",
     "Resized",

@@ -345,6 +345,7 @@ impl From<CellGrid> for View {
                 // grid, or a waiting view's hidden placeholder, which
                 // then takes no slot at all.
                 control: Some((ScopedControl::Kind(ElementKind::CellGrid), width)),
+                inline: None,
             }),
         }
     }
@@ -413,8 +414,10 @@ fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
                 target.push_static_prop(Prop::AccessibilityHidden(true));
                 column.into()
             }),
-            style: Style::default(),
+            style: Box::new(Style::default()),
             transparent: true,
+            inline: None,
+            roots: Default::default(),
         }),
     }
 }

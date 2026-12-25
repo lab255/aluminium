@@ -57,6 +57,14 @@ impl UiCore {
 
     /// Run an entry point under the panic policy.
     pub(super) fn contain(&self, f: impl FnOnce() -> Vec<Mutation>) -> Vec<Mutation> {
+        let batch = self.contained(f);
+        if cfg!(debug_assertions) {
+            crate::headless::detached::trace_batch(&batch);
+        }
+        batch
+    }
+
+    fn contained(&self, f: impl FnOnce() -> Vec<Mutation>) -> Vec<Mutation> {
         if self.inner.borrow().panic_policy == PanicPolicy::Unwind {
             return f();
         }

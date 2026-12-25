@@ -6,7 +6,7 @@
 //! the machine needs its sources (Ubuntu's `locales` package) and not the
 //! locales.
 
-use crate::harness::Case;
+use crate::harness::{self, Case};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::metrics::{CalendarLocale, DateOrder, HourCycle, Weekday};
 use aluminium_core::prelude::*;
@@ -20,11 +20,25 @@ use std::time::Duration;
 
 #[path = "../../../../tests/native/adjustable.rs"]
 mod adjustable;
+#[path = "../../../../tests/native/own_name.rs"]
+mod own_name;
 
 pub const CASES: &[Case] = &[
     (
         "an_assistive_client_adjusts_a_surface_and_a_dates_segments",
         an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
+    (
+        "a_control_has_its_own_name_back_when_the_app_stops_naming_it",
+        a_control_has_its_own_name_back_when_the_app_stops_naming_it,
+    ),
+    (
+        "a_cleared_identifier_leaves_the_widget_name_of_a_new_widget",
+        a_cleared_identifier_leaves_the_widget_name_of_a_new_widget,
+    ),
+    (
+        "a_cleared_identifier_is_no_css_id",
+        a_cleared_identifier_is_no_css_id,
     ),
     ("a_locale_is_what_glibc_says", a_locale_is_what_glibc_says),
     ("the_time_is_the_users", the_time_is_the_users),
@@ -415,6 +429,163 @@ fn only_a_day_keeps_the_keyboard_while_disabled() {
 
 /// A client on the accessibility bus.
 struct Client(GtkTestDriver);
+
+impl own_name::Named for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        use gtk4::prelude::WidgetExt as _;
+        // The control may be inside the widget: a switch's, a text area's.
+        fn named(widget: &gtk4::Widget, name: &str) -> bool {
+            let mut inside =
+                std::iter::successors(widget.first_child(), gtk4::Widget::next_sibling);
+            widget.widget_name() == name || inside.any(|child| named(&child, name))
+        }
+        let ids = self.0.widgets().into_iter().map(|(id, _)| id);
+        // A container comes before its content: the last is the control.
+        let holds = |id: &WidgetId| {
+            let widget = self.0.native_widget(*id);
+            widget.is_some_and(|widget| named(&widget, test_id))
+        };
+        ids.rev().find(holds)
+    }
+
+    fn name(&self, id: WidgetId, _: &str) -> String {
+        let read = self.0.table_atspi(id, 0, &|_| true).expect("AT-SPI");
+        read[0].name.clone()
+    }
+
+    fn apply(&mut self, mutations: Vec<aluminium_core::protocol::Mutation>) {
+        self.0.apply_mutations(mutations);
+        self.0.pump(SETTLE);
+    }
+}
+
+/// An `AccessibilityLabel` cleared in place leaves the name GTK gives the
+/// control: a drop-down's is its displayed item, by a relation the label
+/// takes away.
+fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let mut driver = GtkTestDriver::new(own_name::app()).expect("a driver");
+    driver.pump(SETTLE);
+    own_name::run(&mut Client(driver));
+}
+
+/// GTK names a widget after its type until it has a name of its own, and
+/// again when an `AccessibilityIdentifier` is cleared.
+fn a_cleared_identifier_leaves_the_widget_name_of_a_new_widget() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    use gtk4::prelude::WidgetExt as _;
+    let app = App::new().window(Window::new("Names", || {
+        Column::new()
+            .child(Text::new("Text"))
+            .child(Button::new("Button"))
+            .child(TextInput::new())
+            .child(Checkbox::new("Checkbox"))
+            .child(Switch::new())
+            .child(Select::new(["A", "B"]))
+            .child(Slider::new(0.0, 1.0))
+            .child(Surface::new().child(Text::new("Inside")))
+            .into()
+    }));
+    let mut driver = GtkTestDriver::new(app).expect("a driver");
+    driver.pump(SETTLE);
+    // With what is in it: a switch's name is on the control in its box.
+    fn read(widget: &gtk4::Widget) -> Vec<String> {
+        let inside = std::iter::successors(widget.first_child(), gtk4::Widget::next_sibling);
+        let inside = inside.flat_map(|child| read(&child));
+        [widget.widget_name().to_string()]
+            .into_iter()
+            .chain(inside)
+            .collect()
+    }
+    let names = |driver: &GtkTestDriver| -> Vec<(WidgetId, Vec<String>)> {
+        let widgets = driver.widgets().into_iter();
+        widgets
+            .filter_map(|(id, _)| Some((id, read(&driver.native_widget(id)?))))
+            .collect()
+    };
+    let fresh = names(&driver);
+    assert!(fresh.len() >= 8, "{fresh:?}");
+    for identifier in ["mine", ""] {
+        let set = |(id, _): &(WidgetId, Vec<String>)| Mutation::SetProp {
+            id: *id,
+            prop: Prop::AccessibilityIdentifier(identifier.into()),
+        };
+        driver.apply_mutations(fresh.iter().map(set).collect());
+        driver.pump(SETTLE);
+        if !identifier.is_empty() {
+            for (id, names) in names(&driver) {
+                assert!(
+                    names.iter().any(|name| name == identifier),
+                    "{id:?}: {names:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(names(&driver), fresh);
+}
+
+/// A cleared identifier is no CSS id either: a rule for `#GtkButton` leaves
+/// a button that had one as it leaves a new one, and an identifier still
+/// answers to its own.
+fn a_cleared_identifier_is_no_css_id() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    use gtk4::prelude::WidgetExt as _;
+    struct Rules(gtk4::gdk::Display, gtk4::CssProvider);
+    impl Drop for Rules {
+        fn drop(&mut self) {
+            gtk4::style_context_remove_provider_for_display(&self.0, &self.1);
+        }
+    }
+    let app = App::new().window(Window::new("Rules", || {
+        Column::new()
+            .child(Button::new("fresh"))
+            .child(Button::new("cleared"))
+            .child(Button::new("named"))
+            .into()
+    }));
+    let mut driver = GtkTestDriver::new(app).expect("a driver");
+    let display = gtk4::gdk::Display::default().expect("a display");
+    let css = gtk4::CssProvider::new();
+    css.load_from_string(
+        "button { color: rgb(0, 0, 255); transition: none; }
+         #GtkButton { color: rgb(255, 0, 0); }
+         #mine { color: rgb(0, 255, 0); }",
+    );
+    let priority = gtk4::STYLE_PROVIDER_PRIORITY_USER + 1;
+    gtk4::style_context_add_provider_for_display(&display, &css, priority);
+    let _rules = Rules(display, css);
+    driver.pump(SETTLE);
+    let buttons = driver.widgets().into_iter();
+    let buttons: Vec<WidgetId> = buttons
+        .filter(|(_, kind)| *kind == WidgetKind::Button)
+        .map(|(id, _)| id)
+        .collect();
+    let [fresh, cleared, named] = buttons[..] else {
+        panic!("{buttons:?}");
+    };
+    let identify = |id, identifier: &str| Mutation::SetProp {
+        id,
+        prop: Prop::AccessibilityIdentifier(identifier.into()),
+    };
+    let colour = |driver: &GtkTestDriver, id| {
+        let colour = driver.native_widget(id).expect("a widget").color();
+        [colour.red(), colour.green(), colour.blue()]
+    };
+    driver.apply_mutations(vec![identify(cleared, "mine"), identify(named, "mine")]);
+    driver.pump(SETTLE);
+    assert_eq!(
+        colour(&driver, cleared),
+        [0.0, 1.0, 0.0],
+        "while it has one"
+    );
+    driver.apply_mutations(vec![identify(cleared, "")]);
+    driver.pump(SETTLE);
+    assert_eq!(colour(&driver, fresh), [0.0, 0.0, 1.0], "fresh");
+    assert_eq!(colour(&driver, cleared), [0.0, 0.0, 1.0], "cleared");
+    assert_eq!(colour(&driver, named), [0.0, 1.0, 0.0], "named");
+}
 
 impl adjustable::Assistive for Client {
     fn find(&self, test_id: &str) -> Option<WidgetId> {

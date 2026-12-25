@@ -30,6 +30,8 @@ pub(super) fn attach(
         // Taken by `attach_style_tokens`.
         restyle: _,
         shown_width,
+        // The mount's and the reconciler's.
+        client: _,
     } = interaction;
     {
         // A reused node may have published to its previous element's.

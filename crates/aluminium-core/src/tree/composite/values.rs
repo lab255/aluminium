@@ -52,6 +52,11 @@ pub(crate) const METRIC_TOKENS: [MetricToken; 22] = [
     MetricToken::RadiusGroup,
 ];
 
+/// Every metric token, in declaration order (`MetricToken` has no `ALL`).
+pub fn metric_tokens() -> &'static [MetricToken] {
+    &METRIC_TOKENS
+}
+
 /// The metric token named `name` (its variant name).
 pub fn metric_token_named(name: &str) -> Option<MetricToken> {
     METRIC_TOKENS

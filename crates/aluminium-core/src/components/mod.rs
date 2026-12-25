@@ -77,6 +77,7 @@ pub const COMPOSITES: &[&CompositeSpec] = &[
     &k::cells::CELL_GRID,
     &k::views::ICON,
     &k::views::SURFACE,
+    &k::views::TEXT,
     // App shell views.
     &k::shell::NAVIGATION_SPLIT,
     &k::shell::SIDEBAR,

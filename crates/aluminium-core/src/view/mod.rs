@@ -16,6 +16,89 @@ pub struct View {
     pub(crate) node: ViewNode,
 }
 
+impl View {
+    /// The ops client's node this view stands for: one a composite adopted,
+    /// or a composite rendered as part of the one whose slot holds it.
+    /// Reconciliation matches such a view by this identity rather than by
+    /// position; an app's own views have none. A scope around the view (a
+    /// theme, a control size) is no part of it; one that has yet to build
+    /// its content does not know.
+    pub(crate) fn stands_for(&self) -> Option<StandsFor> {
+        match &self.node {
+            ViewNode::Element(el) => el.inline.map(StandsFor::Inline),
+            ViewNode::Dyn(dv) => dv.inline.map(StandsFor::Inline),
+            ViewNode::Scoped(sv) => sv.inline,
+            ViewNode::Adopt(adopt) => Some(StandsFor::Adopted(adopt.id)),
+            ViewNode::Keyed(_) => None,
+        }
+    }
+
+    /// Make this view stand for the composite `id`. An adopted node stands
+    /// for itself, whatever is around it, and a keyed list keeps its place.
+    pub(crate) fn inlined(mut self, id: crate::runtime::tree::NodeId) -> View {
+        match &mut self.node {
+            ViewNode::Element(el) => el.inline = Some(id),
+            ViewNode::Dyn(dv) => dv.inline = Some(id),
+            ViewNode::Scoped(sv) if !matches!(sv.inline, Some(StandsFor::Adopted(_))) => {
+                sv.inline = Some(StandsFor::Inline(id));
+            }
+            ViewNode::Scoped(_) => {}
+            ViewNode::Keyed(_) | ViewNode::Adopt(_) => {}
+        }
+        self
+    }
+
+    /// Mark this view as the root of the composite `id`, whose `Hidden`
+    /// then hides it, over its own (`Tree::veil`). A view can be the root
+    /// of several, one inside the other.
+    pub(crate) fn root_of(mut self, id: crate::runtime::tree::NodeId) -> View {
+        match &mut self.node {
+            ViewNode::Element(el) => el.roots.push(id),
+            ViewNode::Dyn(dv) => dv.roots.push(id),
+            ViewNode::Adopt(adopt) => adopt.roots.push(id),
+            ViewNode::Scoped(sv) => {
+                let build = std::mem::replace(&mut sv.build, Box::new(|| unreachable!()));
+                sv.build = Box::new(move || build().root_of(id));
+            }
+            // No kind's root is a list.
+            ViewNode::Keyed(_) => debug_assert!(false, "a list as the root of {id:?}"),
+        }
+        self
+    }
+
+    /// Mark this view as the control of the composite `id`, unless it holds
+    /// one that is marked (`Interaction::client`): for a kind whose builder
+    /// is not an element's.
+    pub(crate) fn control_of(mut self, id: crate::runtime::tree::NodeId) -> View {
+        match &mut self.node {
+            ViewNode::Element(el) => {
+                el.interaction.client.get_or_insert(id);
+            }
+            ViewNode::Scoped(sv) => {
+                let build = std::mem::replace(&mut sv.build, Box::new(|| unreachable!()));
+                sv.build = Box::new(move || build().control_of(id));
+            }
+            ViewNode::Dyn(dv) => {
+                let build = dv.builder.clone();
+                dv.builder = std::rc::Rc::new(move || build().control_of(id));
+            }
+            ViewNode::Keyed(_) | ViewNode::Adopt(_) => {}
+        }
+        self
+    }
+
+    /// The composites [`View::root_of`] marked this view with; a scope's are
+    /// those of what it builds.
+    pub(crate) fn roots(&self) -> element::Roots {
+        match &self.node {
+            ViewNode::Element(el) => el.roots.clone(),
+            ViewNode::Dyn(dv) => dv.roots.clone(),
+            ViewNode::Adopt(adopt) => adopt.roots.clone(),
+            ViewNode::Scoped(_) | ViewNode::Keyed(_) => element::Roots::default(),
+        }
+    }
+}
+
 pub(crate) enum ViewNode {
     // Boxed: an Element is ~360 bytes of style + prop vectors, and Views
     // travel by value through `children` vectors while being assembled.
@@ -38,6 +121,8 @@ pub(crate) enum ViewNode {
 pub(crate) struct AdoptView {
     pub id: crate::runtime::tree::NodeId,
     pub defaults: Vec<AdoptDefault>,
+    /// See [`View::root_of`].
+    pub roots: element::Roots,
 }
 
 impl AdoptView {
@@ -45,6 +130,7 @@ impl AdoptView {
         Self {
             id,
             defaults: Vec::new(),
+            roots: element::Roots::default(),
         }
     }
 }
@@ -304,7 +390,7 @@ pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver,
-    KeyedView, Restyle, ScopedControl, ScopedView,
+    KeyedView, Restyle, ScopedControl, ScopedView, StandsFor,
 };
 pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};

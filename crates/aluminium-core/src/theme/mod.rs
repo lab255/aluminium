@@ -900,6 +900,10 @@ fn modified_theme(around: &ThemeReader, edit: &dyn Fn(&mut Theme)) -> Box<Theme>
 impl From<ThemeScope> for View {
     fn from(scope: ThemeScope) -> View {
         let ThemeScope { theme, child } = scope;
+        let inline = match &child {
+            ScopeChild::Built(view) => view.stands_for(),
+            ScopeChild::Build(_) => None,
+        };
         View {
             node: ViewNode::Scoped(ScopedView {
                 // Runs at mount, in the scope's own reactive scope.
@@ -913,6 +917,7 @@ impl From<ThemeScope> for View {
                 }),
                 scope: None,
                 control: None,
+                inline,
             }),
         }
     }

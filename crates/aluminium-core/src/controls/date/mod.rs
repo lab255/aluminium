@@ -233,6 +233,7 @@ impl Builder {
                 }),
                 scope: None,
                 control,
+                inline: None,
             }),
         }
     }
@@ -305,6 +306,7 @@ fn itself(at: DateTime) -> DateTime {
 /// and reporting the user's value to `write`.
 pub(crate) fn from_props(
     props: DatePickerProps,
+    client: crate::runtime::tree::NodeId,
     label: Option<String>,
     focus: &crate::view::FocusHandle,
     write: impl Fn(Option<DateTime>) + 'static,
@@ -314,6 +316,7 @@ pub(crate) fn from_props(
         builder.el.push_static_prop(Prop::AccessibilityLabel(label));
     }
     builder.el.interaction.focus_handle = Some(focus.clone());
+    builder.el.interaction.client = Some(client);
     builder.view()
 }
 

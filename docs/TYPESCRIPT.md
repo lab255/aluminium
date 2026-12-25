@@ -14,14 +14,14 @@ see [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md), and for the per-widget
 reference see [WIDGETS.md](WIDGETS.md).
 
 ```ts
-import { signal, Column, Text, Button, run } from 'aluminium';
+import { run, signal, ui } from 'aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);
-  return Column(
-    Text(() => `Count: ${count.get()}`).fontSize(28).bold(),
-    Button('+1').onClick(() => count.update(c => c + 1)),
-  ).padding(20).gap(12).align('center').justify('center');
+  return ui.Page({},
+    ui.Text({ text: () => `Count: ${count.get()}`, role: 'largeTitle' }),
+    ui.Button({ label: '+1', onInvoke: () => count.update((c) => c + 1) }),
+  );
 });
 ```
 
@@ -125,7 +125,13 @@ Consequences worth knowing:
 * The graph is glitch-free: a diamond of computed values updates each node
   once, and no effect sees a half-updated graph.
 
-**Widgets** — see [WIDGETS.md](WIDGETS.md) for each widget's behavior:
+**Components** — `ui.<Name>(props, ...children)`: the design system's
+controls, forms, pages and panes. Start here; the next section is about
+them.
+
+**Widgets** — the layer below: the bare native widgets and stacks, for
+what no component covers. See [WIDGETS.md](WIDGETS.md) for each widget's
+behavior:
 
 ```ts
 Column(...children)   Row(...children)      Scroll(content)
@@ -188,12 +194,13 @@ Two rules that trip up newcomers:
   handler runs and sees the new value.
 
 **Window hooks** — call while building UI (inside the `run` root or a `Dyn`
-builder), keep the handle, and `get()` inside any reactive closure:
+builder), keep the result, and `get()` a signal inside any reactive closure:
 
 ```ts
 function useWindowSize(): ReadonlySignal<{ width: number; height: number }>;
 function useBreakpoint(): ReadonlySignal<'compact' | 'medium' | 'expanded'>;
 function useAppearance(): ReadonlySignal<'light' | 'dark'>;
+function useWindow(): WindowHandle; // .setTitle(t) .setAppearance(a) .focus() .isOpen
 ```
 
 Breakpoints: compact < 600 pt ≤ medium < 1000 pt ≤ expanded, with a change
@@ -203,6 +210,7 @@ cutoff — dependents re-run on breakpoint changes, not every resize pixel.
 
 ```ts
 run({ title, width?, height?, minWidth?, minHeight?,
+      theme?, autosave?, placement?, activation?, controls?, style?, subtitle?,
       titlebarTransparent?, movableByBackground?, appearance?, background?,
       onCloseRequested? }, root);
 ```
@@ -211,6 +219,10 @@ run({ title, width?, height?, minWidth?, minHeight?,
 480 × 360 with a 200 × 150 minimum (identical to Rust's `Window` defaults).
 `appearance` forces `'light'` or `'dark'` (default `'system'`);
 `background` is `'default'`, `'glass'` or `{ solid: colour }`;
+`theme` is the window's [theme](#themes); `autosave` names the place and
+size to save and open at next time (each window its own name; a platform
+that does not place windows ignores it); `activation` is whether opening
+the window brings the app forward (`'auto'`: at launch, yes);
 `onCloseRequested` may return `false` to keep the window open. The
 defaults come from the core's exported schema, so they cannot drift from
 Rust's. `root` runs **once**, when the app starts, inside the window's
@@ -227,6 +239,156 @@ file (a path, relative to the entry module, or its bytes) under a family
 name, at any time; `fontFamily('Typable Sans')` then draws text in it, and
 `figures('tabular')` gives digits one advance. A family never registered
 is the system font. See [FONTS.md](FONTS.md) and `examples/fonts.ts`.
+
+## Components: `ui`
+
+`ui` has the design-system components of the Rust API, drawn by the same
+code: the platform's look by default, or [a theme](#themes). Its functions
+and types ([`ui.js`](../packages/aluminium-ts/ui.js),
+[`ui.d.ts`](../packages/aluminium-ts/ui.d.ts)) are generated from the
+core's schema, so their names, defaults and documentation are the core's.
+
+```ts
+import { run, signal, ui } from 'aluminium';
+
+run({ title: 'Profile', autosave: 'profile' }, () => {
+  const name = signal('');
+  const wantsNews = signal(true);
+  const missing = () => (name.get() === '' ? 'Enter a name.' : '');
+  return ui.Page({},
+    ui.Form({},
+      ui.Field({ label: 'Name', error: missing, required: true },
+        ui.TextInput({ text: name, placeholder: 'Ada Lovelace' })),
+      ui.Field({ label: 'Newsletter' }, ui.Switch({ on: wantsNews })),
+    ),
+    ui.HStack({ justify: 'end' },
+      ui.Button({ label: 'Save', buttonStyle: 'prominent', enabled: () => missing() === '', onInvoke: () => console.log(name.peek()) })),
+  );
+});
+```
+
+| Kind | Components |
+|---|---|
+| Controls | `Button`, `TextInput`, `SecureInput`, `SearchField`, `Checkbox`, `Switch`, `Select`, `RadioGroup`, `Segmented`, `Slider`, `NumberInput`, `ProgressBar` |
+| Layout | `Page`, `VStack`, `HStack`, `Grid`, `Inset`, `Divider`, `Surface`, `ControlSizeScope`, `ThemeScope` |
+| Content | `Text`, `Icon`, `Form`, `Section`, `Field`, `LabeledContent`, `NavigableRow`, `Group`, `EmptyState`, `Banner`, `ProgressView` |
+| Panes and views | `NavigationSplit`, `Sidebar`, `Tabs`, `SplitView`, `Pane`, `StatusBar`, `WebView`, `LogView` |
+
+**Props.** One object, first; `{}` when there is nothing to say. Any prop
+takes a value, a signal, or a closure to follow. A prop documented as
+*two-way* (`text`, `on`, `checked`, `value`, `selected`, …) given a signal
+also writes the user's change back to it, before its handler (`onInput`,
+`onChange`, …) runs; given a closure or a value, it only shows it. Unknown
+props throw, and are type errors. What the types require (`Field`'s
+`label`) has no sensible default.
+
+**Every component** also takes the outer layout (`width`, `height`, their
+`min` and `max`, `grow`, `margin`, `alignSelf`), `hidden`, `tooltip`,
+`testId` and the `a11y…` props where the component has a view for them;
+its props type lists exactly those.
+
+**Slots.** The main slot is the children after the props. Any other slot is
+a prop holding a view: `ui.Banner({ …, action: ui.Button(…) })`. `null`,
+`undefined` and `false` children are left out, and a string is a `ui.Text`.
+
+**Children that change.** Give the children as one closure, and each a
+`key`:
+
+```ts
+import { run, signal, ui } from 'aluminium';
+
+run({ title: 'Names' }, () => {
+  const names = signal(['Ada', 'Grace']);
+  return ui.Page({},
+    ui.VStack({}, () => names.get().map((name) =>
+      ui.TextInput({ key: name, text: name, a11yLabel: name }))),
+    ui.Button({ label: 'Turn round', onInvoke: () => names.update((n) => [...n].reverse()) }),
+  );
+});
+```
+
+A child whose key survives keeps its native widget, with its focus and
+typed text, wherever it moves; one whose key goes is removed, and its
+signals and handlers with it. Children without keys are rebuilt when the
+closure runs again.
+
+**Handles** act on a component from outside its props:
+`handle: createHandle()` for any, with `focus()`; `ui.LogView.handle()`
+adds `append` and `clear`, and `ui.WebView.handle()` adds `postMessage`
+and `reload`.
+
+### Themes
+
+`run({ theme })` themes a window and `ThemeScope({ theme }, view)` (also
+`ui.ThemeScope`) one part of it. A theme is `'system'` (the platform's own
+look, the default), a preset (`'macos'`, `'fluent'`, `'adwaita'`,
+`'aluminium'`) or a design kit; [THEMING.md](THEMING.md) says what a kit
+derives from its few choices.
+
+```ts
+import { designKit, run, signal, ui } from 'aluminium';
+import type { Theme } from 'aluminium';
+
+const calm = designKit({ accent: '#0F766E', radius: 10 });
+const theme = signal<Theme>(calm);
+
+run({ title: 'Themed', theme }, () =>
+  ui.Page({},
+    ui.Button({ label: 'Rounder', onInvoke: () => theme.set(designKit({ accent: '#0F766E', radius: 18 })) })));
+```
+
+Changing from one kit to another recolours and resizes the widgets there
+are; none is created. To and from `'system'`, controls change between the
+platform's and the drawn ones. Colour and length props take the theme's
+tokens by name (`color: 'secondaryLabel'`, `gap: 'group'`), or
+`['group', 2]` for a multiple.
+
+### Alerts
+
+```ts
+import { run, showAlert, signal, ui } from 'aluminium';
+
+run({ title: 'List' }, () => {
+  const items = signal(['One', 'Two']);
+  const clear = async () => {
+    const answer = await showAlert({
+      title: 'Delete the list?',
+      message: 'This cannot be undone.',
+      style: 'warning',
+      buttons: [{ title: 'Delete', role: 'destructive' }, { title: 'Cancel', role: 'cancel' }],
+    });
+    if (answer === 0) items.set([]);
+  };
+  return ui.Page({},
+    ui.Text({ text: () => items.get().join(', ') }),
+    ui.Button({ label: 'Delete all…', onInvoke: clear }),
+  );
+});
+```
+
+The promise resolves once: to the index of the button chosen, or to `null`
+when the alert went away without one (Escape when no button has the
+`cancel` role, its window closed, the app quit). It blocks its window until
+it is answered, unless `behavior` says otherwise: `'blockApp'` blocks every
+window, `'nonBlocking'` none.
+
+The alert belongs to the window whose handler is running. After an `await`
+or in a timer no handler is: it belongs to the app's window if exactly one
+is open, and with several open it is the app's own, tied to no window. Pass
+`window` to choose one, or `window: null` for the app's own on purpose:
+
+```ts
+import { run, showAlert, ui, useWindow } from 'aluminium';
+
+run({ title: 'Export' }, () => {
+  const window = useWindow();
+  const save = async () => {
+    await new Promise<void>((done) => setTimeout(done, 500));
+    await showAlert({ title: 'Exported', window });
+  };
+  return ui.Page({}, ui.Button({ label: 'Export', onInvoke: save }));
+});
+```
 
 ## The execution environment
 
@@ -315,8 +477,8 @@ Three kinds of specifier resolve; everything else fails with `only
 'aluminium' and relative './…' or '../…' imports are supported`:
 
 * `'aluminium'` — the embedded built-in module. The only bare specifier.
-  (Its own relative imports, `./reactive.js` and `./schema.js`, resolve to
-  embedded modules too.)
+  (Its own relative imports, `./ui.js`, `./reactive.js` and `./schema.js`,
+  resolve to embedded modules too.)
 * `./x`, `../x` — resolved against the **importing module's** directory.
 * Absolute paths.
 
@@ -531,6 +693,7 @@ JavaScript reactive runtime. Rust first:
 | `update` | `count.update(\|c\| *c += 1)` mutates in place | `count.update(c => c + 1)` returns the new value |
 | Signal values | any Rust type, statically typed | any JS value, stored as-is (same object on every read) |
 | Structural views | `Dyn` / `show` / `list` | `Dyn` / `Show` / `List` |
+| Components | `Field::new("Name", TextInput::new().bind(name))` | `ui.Field({ label: 'Name' }, ui.TextInput({ text: name }))` |
 | Style access | full `Style` struct via `.style(...)` | the chainable methods of each widget's builder type |
 | Headless in code | `app.run_with(HeadlessBackend)` | `--headless` flag or env var; `open(entry)` on Node and Bun |
 
@@ -600,15 +763,56 @@ frame and then not update after input until something else made it drain.
 
 ## Gaps: what the ops vocabulary does not carry yet
 
-These Rust features have no ops yet, so TypeScript cannot reach them:
+The core has these, and its ops do not, so TypeScript cannot reach them:
 
-* native file dialogs, alerts, menus and context-menu contents (a view can
-  ask for a context menu with `contextMenu()`, but its items cannot be
-  supplied);
-* changing a window's appearance after it opened (`set_window_appearance`);
-* pointer events (press, drag) for an ops client;
-* a node kind that draws shapes — the `path`, `fill` and `stroke` props
-  exist and are accepted, but nothing draws them.
+* status items (`StatusItem`), and windows placed at one;
+* the app's activation *policy* (an app without a Dock icon). Each window's
+  `activation` is there;
+* popovers holding an app's own content;
+* the Settings window (`App::settings`), and so a standard Settings command
+  that opens it;
+* `quit_on_last_window_closed`: an app quits with its last window;
+* `standard_menu_bar(false)` and `App::menu_presentation`: a script gets
+  the standard menu bar, presented as the platform does;
+* a web view's navigation decisions: it opens links in place and denies new
+  windows;
+* panic hooks and the panic policy;
+* a node kind that draws shapes on its own: the `path`, `fill` and `stroke`
+  props exist and are accepted, but nothing draws them.
 
-Each is a request to the core's owners; the JS surface will follow the
-vocabulary as it grows, checked by the parity test.
+These have ops, and no TypeScript yet (W6-L2): commands and keyboard
+shortcuts, the toolbar, context-menu contents, file dialogs, `Dialog`,
+toasts, `List` and `Table` with their row stores, the date, time and colour
+pickers, `CellGrid`, `Shape`, and pointer events. A parity test holds that
+list and fails when it is wrong either way.
+
+Within `ui`:
+
+* A widget prop cannot undo what its component sets: an empty `a11yLabel`
+  or `tooltip`, or `a11yHidden: false`, means "not given".
+* The rows of a `ui.Form` or `ui.Section`, the cells of a `ui.Grid`, the
+  panes of a `ui.SplitView` and other children a component builds something
+  around are matched by position, keys or not. Adding, removing or moving
+  one gives the controls after it to their neighbours or mounts them again.
+  In a form, a removed field can move the focus to its neighbour, and so
+  put typing into the wrong field. A
+  `Field`'s `error`, `help` and `subtitle` can come and go freely if they
+  are given from the start (as a closure that returns `''`).
+* The layout props a component takes from outside (`width`, `margin`,
+  `grow` and the others) have no effect yet on `ui.Button`,
+  `ui.TextInput`, `ui.SecureInput`, `ui.Checkbox`, `ui.Switch`, `ui.Select`,
+  `ui.RadioGroup`, `ui.Slider`, `ui.NumberInput` and `ui.ProgressBar`
+  while their `controlStyle` is `'Auto'`, the default; with `'Native'` or
+  `'Themed'` they work. Put the control in a stack that has them.
+* A prop that changes what a component is made of mounts its content again:
+  `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
+  becomes empty or stops being; `scroll` of `ui.Page`; `role` of
+  `ui.Surface` to or from `'None'` (`'Group'` is the default, unlike
+  Rust's `Surface::new()`); `autosave` of a split; `label` of `ui.Sidebar`,
+  and of a `ui.Table` the platform does not draw, when it comes or goes;
+  `controlSize` of a stack, grid or page that is itself in a cell of a
+  `ui.Grid`.
+* `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
+  the widget props.
+* The parts of `ui.Select`'s and the pickers' popups have no `testId`.
+* `ui.TextInput` has no `borderless`, and `ui.Button` no shortcut.

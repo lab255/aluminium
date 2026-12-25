@@ -1,7 +1,8 @@
 //! What a kind's build function sees: the composite's props, slots and
 //! event emitters.
 
-use super::{values, CompositeSpec, Value};
+use super::{values, ColorSpec, CompositeSpec, Value};
+use crate::protocol::Prop;
 use crate::reactive::{effect, signal, untrack, Scope, Signal};
 use crate::runtime::tree::{NodeEventKind, NodeId};
 use crate::runtime::CoreInner;
@@ -33,6 +34,9 @@ pub(crate) struct CompositeState {
     /// The layout style the client set (`Op::SetStyle`): its outer layout
     /// (size, flex, margins, alignment) is applied to the expansion's root.
     pub style: RefCell<Option<Style>>,
+    /// The widget props the client set on the node (`Op::SetProp`), at most
+    /// one of a kind: laid over what the expansion mounts, if it is mounted.
+    pub client_props: RefCell<Vec<Prop>>,
     /// Bound to the control the kind renders, across renders: the client's
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
@@ -139,7 +143,7 @@ impl Composite {
     /// set or cleared later re-renders the owner.
     pub fn in_own_theme(&self, view: impl FnOnce() -> View + 'static) -> View {
         match super::host::data_theme(&self.core, &self.state) {
-            Some(theme) => crate::theme::ThemeScope::new_with(theme, view).into(),
+            Some(theme) => super::host::themed(theme, view),
             None => view(),
         }
     }
@@ -152,6 +156,12 @@ impl Composite {
     /// The prop `name` as sent (its default when unset).
     pub fn value(&self, name: &str) -> Value {
         self.state.value(name)
+    }
+
+    /// Whether the client ever wrote the prop `name` (one that is not bound),
+    /// be it with `Null`: one it may write again.
+    pub(crate) fn written(&self, name: &str) -> bool {
+        self.state.props.borrow().contains_key(name)
     }
 
     /// A text prop (empty when unset or not text).
@@ -197,6 +207,19 @@ impl Composite {
         }
     }
 
+    /// The bound colour prop `name`, for a builder's reactive colour: a new
+    /// colour is patched in place. `None` while it is unset; setting and
+    /// clearing it re-render the composite (`host::set_prop`).
+    pub fn bound_color(&self, name: &str) -> Option<impl Fn() -> Color + 'static> {
+        let first = self.color(name)?;
+        let color = self.bound::<Option<ColorSpec>>(name);
+        Some(move || {
+            color
+                .with(|c| c.as_ref().and_then(values::color))
+                .unwrap_or(first)
+        })
+    }
+
     /// A length prop, tokens included.
     pub fn length(&self, name: &str) -> Option<Length> {
         values::length_value(&self.value(name))
@@ -213,6 +236,14 @@ impl Composite {
                 })
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// A single record.
+    pub fn record(&self, name: &str) -> Option<Record> {
+        match self.value(name) {
+            Value::Record(fields) => Some(Record(fields)),
+            _ => None,
         }
     }
 
@@ -286,25 +317,38 @@ impl Composite {
     /// Pass each write to the stream prop `name` (see
     /// [`super::PropSpec::stream`]) to `sink`, in order: those made before
     /// this render (before the node was shown, too), then each later one.
-    pub fn stream(&self, name: &str, sink: impl Fn(Value) + 'static) {
-        let spec = self
-            .state
-            .spec
-            .prop(name)
-            .filter(|p| p.stream)
-            .unwrap_or_else(|| panic!("{} has no stream prop {name:?}", self.state.spec.name));
-        let (state, name) = (self.state.clone(), spec.name);
+    pub fn stream(&self, name: &'static str, sink: impl Fn(Value) + 'static) {
+        self.streams(&[name], move |_, value| sink(value));
+    }
+
+    /// [`Composite::stream`] for several props whose writes act on the same
+    /// thing (a log's `append` and `clear`): `sink` gets them in the order
+    /// they were made, whichever prop each was to. A write is passed on
+    /// once, and never again by a later render.
+    pub fn streams(&self, names: &[&'static str], sink: impl Fn(&str, Value) + 'static) {
+        for name in names {
+            assert!(
+                self.state.spec.prop(name).is_some_and(|p| p.stream),
+                "{} has no stream prop {name:?}",
+                self.state.spec.name
+            );
+        }
+        let (state, names) = (self.state.clone(), names.to_vec());
         effect(move || {
             state.streamed.get();
-            let taken: Vec<Value> = {
+            let taken: Vec<(&'static str, Value)> = {
                 let mut queue = state.queue.borrow_mut();
                 let (taken, rest) = std::mem::take(&mut *queue)
                     .into_iter()
-                    .partition::<Vec<_>, _>(|(n, _)| *n == name);
+                    .partition(|(n, _)| names.contains(n));
                 *queue = rest;
-                taken.into_iter().map(|(_, v)| v).collect()
+                taken
             };
-            untrack(|| taken.into_iter().for_each(&sink));
+            untrack(|| {
+                for (name, value) in taken {
+                    sink(name, value);
+                }
+            });
         });
     }
 
@@ -336,6 +380,21 @@ impl Composite {
         self.slot(name).into_iter().next()
     }
 
+    /// Mark `builder`'s element as this composite's control: the widget the
+    /// client's own props go to (`Op::SetProp` on the node), and which goes
+    /// back to the default of a prop the kind stops setting. Every kind with
+    /// client props other than `Hidden` marks one.
+    ///
+    /// Only the mark: the client's values are laid over what is built
+    /// (`Tree::set_client_props`), so no builder sees them and none runs when
+    /// one changes. An empty text or `false` means "not set", and the kind's
+    /// own value shows: a client cannot show what the kind hides from
+    /// assistive technology.
+    pub(crate) fn control<B: crate::view::ElementBuilder>(&self, mut builder: B) -> B {
+        builder.el_mut().interaction.client = Some(self.state.id);
+        builder
+    }
+
     /// Report `kind` for this composite now (if the client listens for it).
     pub fn emit(&self, kind: NodeEventKind) {
         super::host::emit(&self.core, self.state.id, kind);
@@ -362,6 +421,75 @@ impl Composite {
     }
 }
 
+/// The name of a widget prop a client may set on some composite, as
+/// [`super::CompositeSpec::client_props`] lists it.
+pub(crate) fn client_prop_name(prop: &Prop) -> Option<&'static str> {
+    Some(match prop {
+        Prop::Hidden(_) => "Hidden",
+        Prop::Tooltip(_) => "Tooltip",
+        Prop::AccessibilityLabel(_) => "AccessibilityLabel",
+        Prop::AccessibilityHelp(_) => "AccessibilityHelp",
+        Prop::AccessibilityHidden(_) => "AccessibilityHidden",
+        Prop::AccessibilityIdentifier(_) => "AccessibilityIdentifier",
+        Prop::AccessibilitySelected(_) => "AccessibilitySelected",
+        Prop::AccessibilityRequired(_) => "AccessibilityRequired",
+        _ => return None,
+    })
+}
+
+/// The widget prop a kind's own prop `name` sets on its control.
+pub(crate) fn widget_prop(name: &str) -> Option<Prop> {
+    Some(match name {
+        "a11yLabel" => Prop::AccessibilityLabel(String::new()),
+        "a11yHidden" => Prop::AccessibilityHidden(false),
+        "controlSize" => Prop::ControlSize(Default::default()),
+        _ => return None,
+    })
+}
+
+/// Whether `spec` is a container (a list, a table, a sidebar) whose optional
+/// `label` is the accessible name of the widget at its root, which is then
+/// its control as [`Composite::control`] has it. The kinds of one widget
+/// mark theirs themselves.
+pub(crate) fn names_its_root(spec: &super::CompositeSpec) -> bool {
+    let label = spec.props.iter().find(|p| p.name == "label");
+    spec.client_props == super::CONTAINER_PROPS
+        && label.is_some_and(|p| p.ty == super::PropType::OptText)
+}
+
+/// Whether a build of `spec`'s control may set `prop`, and the next one not:
+/// from a prop of the kind, or handed down by what is around it (a `Field`
+/// names, describes and marks its control; a stack or a scope sizes it).
+pub(crate) fn kind_sets(spec: &super::CompositeSpec, prop: &Prop) -> bool {
+    let kind = std::mem::discriminant(prop);
+    matches!(
+        prop,
+        Prop::AccessibilityLabel(_)
+            | Prop::AccessibilityHelp(_)
+            | Prop::AccessibilityRequired(_)
+            | Prop::ControlSize(_)
+    ) || spec
+        .props
+        .iter()
+        .filter_map(|p| widget_prop(p.name))
+        .any(|p| std::mem::discriminant(&p) == kind)
+}
+
+impl CompositeState {
+    /// The client's widget props that are set, but for `Hidden`.
+    pub(crate) fn widget_props(&self) -> Vec<Prop> {
+        let props = self.client_props.borrow();
+        let set =
+            |p: &&Prop| crate::runtime::tree::store::prop_default(p).is_some_and(|d| d != **p);
+        props.iter().filter(set).cloned().collect()
+    }
+
+    /// Whether the client hid it.
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.client_props.borrow().contains(&Prop::Hidden(true))
+    }
+}
+
 /// One node in a composite's slot.
 pub struct SlotChild {
     id: NodeId,
@@ -370,7 +498,7 @@ pub struct SlotChild {
 }
 
 impl SlotChild {
-    fn new(id: NodeId, core: &Weak<RefCell<CoreInner>>) -> Self {
+    pub(super) fn new(id: NodeId, core: &Weak<RefCell<CoreInner>>) -> Self {
         let composite = core
             .upgrade()
             .and_then(|rc| rc.borrow().composite.composites.get(&id).cloned());
@@ -408,7 +536,7 @@ impl SlotChild {
     /// other node is placed as it is, keeping its widgets.
     pub fn view(&self) -> View {
         match &self.composite {
-            Some(state) => super::host::inline_view(&self.core, state.clone()),
+            Some(state) => super::host::inline_view(&self.core, state.clone()).inlined(self.id),
             None => View {
                 node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(self.id)),
             },
@@ -541,6 +669,25 @@ impl Bindable for Option<String> {
     fn to_value(&self) -> Value {
         match self {
             Some(t) => Value::Text(t.clone()),
+            None => Value::Null,
+        }
+    }
+    fn fallback() -> Self {
+        None
+    }
+}
+
+impl Bindable for Option<ColorSpec> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Color(color) => Some(Some(color.clone())),
+            Value::Null => Some(None),
+            _ => None,
+        }
+    }
+    fn to_value(&self) -> Value {
+        match self {
+            Some(color) => Value::Color(color.clone()),
             None => Value::Null,
         }
     }

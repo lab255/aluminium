@@ -364,6 +364,8 @@ fn an_unavailable_day_is_disabled_and_reachable() {
 
 #[path = "../../../../tests/native/adjustable.rs"]
 mod adjustable;
+#[path = "../../../../tests/native/own_name.rs"]
+mod own_name;
 
 /// A UI Automation client.
 struct Client {
@@ -466,6 +468,36 @@ impl adjustable::Assistive for Client {
         ids.into_iter()
             .any(|id| self.driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
     }
+}
+
+impl own_name::Named for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        adjustable::Assistive::find(self, test_id)
+    }
+
+    fn name(&self, id: WidgetId, _: &str) -> String {
+        let hwnd = self.driver.hwnd(id).expect("a window");
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            let element = self.automation.ElementFromHandle(hwnd).expect("an element");
+            element.CurrentName().expect("Name").to_string()
+        }
+    }
+
+    fn apply(&mut self, mutations: Vec<aluminium_core::protocol::Mutation>) {
+        let applied = self.driver.apply_mutations(mutations);
+        applied.expect("the backend takes them");
+        self.driver.pump(SETTLE);
+    }
+}
+
+/// An `AccessibilityLabel` cleared in place leaves the name UI Automation
+/// has for the control.
+#[test]
+fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    own_name::run(&mut Client::start(own_name::app()));
 }
 
 /// `AccessibilityRange` through UI Automation: `RangeValue` reads, limits,

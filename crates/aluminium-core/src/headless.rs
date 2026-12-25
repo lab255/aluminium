@@ -33,9 +33,12 @@ use std::time::Duration;
 
 mod cells;
 mod chrome;
+pub(crate) mod detached;
 mod table;
 pub use cells::{HeadlessGrid, Wave6Props};
 pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+#[doc(hidden)]
+pub use detached::rust_views_ignore_an_ops_client;
 pub use table::{HeadlessTable, RowStepReport, ROW_STEP_ROUNDS};
 
 /// In-memory stand-in for a native widget.

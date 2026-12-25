@@ -28,9 +28,15 @@ import {
   Surface,
   SecureInput,
   useAppearance,
+  useWindow,
+  createHandle,
+  designKit,
+  showAlert,
+  ThemeScope,
+  ui,
   run,
 } from 'aluminium';
-import type { Child, View } from 'aluminium';
+import type { Child, Theme, View } from 'aluminium';
 import * as reactive from '../reactive.js';
 
 const text = signal('');
@@ -250,3 +256,110 @@ TextArea().scrollBars('classic').scrollBars(() => bars.get());
 Scroll(Column()).scrollBars('thin');
 // @ts-expect-error — a function returns a presentation.
 TextArea().scrollBars(() => 'thin');
+
+// ---------------------------------------------------------------------------
+// Components (`ui`): what each takes, and what it refuses.
+
+const name = signal('');
+const on = signal(false);
+const amount = signal(0);
+const tab = signal('one');
+const place = signal<string | null>(null);
+const log = ui.LogView.handle();
+const page = ui.WebView.handle();
+const field = createHandle();
+log.append('a line\n');
+log.clear();
+page.postMessage('hi');
+page.reload();
+field.focus();
+
+const components: View[] = [
+  ui.Page({ margin: 'windowMargin', gap: ['group', 2], scroll: 'never' }, 'text', null, on.get() && ui.Divider()),
+  ui.VStack({ gap: 8, align: 'center', grow: true, hidden: () => on.get() }, () => [ui.Text({ key: 1, text: 'a' })]),
+  ui.Form({ style: 'grouped' }, ui.Section({ title: 'S' }, ui.Field({ label: 'Name', error: () => null, icon: 'user' }, ui.TextInput({ text: name, handle: field, onSubmit: () => {} })))),
+  ui.Switch({ on, onToggle: (v: boolean) => v }),
+  ui.Slider({ min: 0, max: 10, step: 1, value: amount, onChange: (v: number) => v }),
+  ui.Checkbox({ label: 'c', checked: computed(() => on.get()) }),
+  ui.Tabs({ tabs: [{ key: 'one', title: 'One', icon: 'home' }], selected: tab }, ui.Text({ text: 'one' })),
+  ui.Sidebar({ items: [{ title: 'Inbox' }], selected: place, onSelect: (key) => place.set(key) }),
+  ui.NavigationSplit({ sidebar: 'side', content: ui.Page({}), sidebarWidth: { ideal: 200 }, detailShown: on }),
+  ui.StatusBar({ text: 'ok', leading: ['a', ui.Divider()], trailing: () => 'b' }),
+  ui.Surface({ role: 'none', background: '#336699', borderColor: { light: '#000000', dark: '#ffffff' }, cornerRadius: 'radiusLarge', width: '50%', margin: [4, 2] }),
+  ui.Text({ text: 't', role: 'largeTitle', color: 'accent', testId: 'id', a11yLabel: 'l', tooltip: 'tip' }),
+  ui.LogView({ handle: log, wrap: false }),
+  ui.WebView({ url: 'https://example.com', handle: page, onLoadFailed: (f) => f.reason === 'timedOut' }),
+  ui.SplitView({ onSplitChange: ({ sizes }) => sizes.length }, ui.Pane({ size: 100 }, 'left'), 'right'),
+  ThemeScope({ theme: 'fluent' }, ui.Button({ label: 'b', onInvoke: () => {} })),
+  ui.ThemeScope({ theme: () => designKit({ name: 'k', accent: '#336699', radius: 8, density: 'compact' }) }, 'x'),
+];
+const theme = signal<Theme>('system');
+run(
+  { title: 'types', theme, autosave: 'main', activation: 'never', placement: { x: 0, y: 0 }, controls: { zoomable: false } },
+  () => {
+    const win = useWindow();
+    win.setTitle('t');
+    win.setAppearance('dark');
+    win.focus();
+    void showAlert({
+      title: 'Sure?',
+      window: win,
+      behavior: 'nonBlocking',
+      buttons: [{ title: 'Yes', role: 'default' }, { title: 'No' }],
+      suppression: { title: "Don't ask again", checked: on },
+    }).then((answer: number | null) => answer);
+    return ui.Page({}, ...components);
+  },
+);
+
+// @ts-expect-error — a field needs its label.
+ui.Field({}, ui.TextInput());
+// @ts-expect-error — a field holds one control.
+ui.Field({ label: 'x' }, ui.TextInput(), ui.TextInput());
+// @ts-expect-error — props come first.
+ui.VStack(ui.TextInput());
+// @ts-expect-error — a button has no children.
+ui.Button({ label: 'x' }, 'y');
+// @ts-expect-error — a button needs a label.
+ui.Button({});
+// @ts-expect-error — a text input has no label.
+ui.TextInput({ label: 'x' });
+// @ts-expect-error — a text input's text is a string signal.
+ui.TextInput({ text: on });
+// @ts-expect-error — a slider's value is a number.
+ui.Slider({ value: name });
+// @ts-expect-error — not a text role.
+ui.Text({ text: 'x', role: 'huge' });
+// @ts-expect-error — not a colour token.
+ui.Text({ text: 'x', color: 'red' });
+// @ts-expect-error — not a length token.
+ui.VStack({ gap: 'huge' });
+// @ts-expect-error — not an icon.
+ui.Icon({ icon: 'unicorn' });
+// @ts-expect-error — a stack does not report presses.
+ui.VStack({ onInvoke: () => {} });
+// @ts-expect-error — a log takes a log's handle.
+ui.LogView({ handle: page });
+// @ts-expect-error — a log is written through its handle.
+ui.LogView({ append: 'x' });
+// @ts-expect-error — a text's handle has no append().
+field.append('x');
+// @ts-expect-error — a tab needs a title.
+ui.Tabs({ tabs: [{ key: 'one' }] });
+// @ts-expect-error — not a theme.
+run({ title: 'x', theme: 'windows95' }, () => 'x');
+// @ts-expect-error — not an activation.
+run({ title: 'x', activation: 'sometimes' }, () => 'x');
+// @ts-expect-error — not a control of a window.
+run({ title: 'x', controls: { rollable: true } }, () => 'x');
+// @ts-expect-error — not a behavior.
+void showAlert({ title: 'x', behavior: 'blockEverything' });
+void showAlert({ title: 'x', window: null });
+// @ts-expect-error — a window comes from useWindow().
+void showAlert({ title: 'x', window: 1 });
+// @ts-expect-error — an alert needs a title.
+void showAlert({ message: 'x' });
+// @ts-expect-error — a kit has no such option.
+designKit({ roundness: 4 });
+// @ts-expect-error — a kit is made by designKit().
+run({ title: 'x', theme: { accent: '#336699' } }, () => 'x');

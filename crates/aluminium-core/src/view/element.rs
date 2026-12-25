@@ -130,6 +130,26 @@ pub(crate) struct Element {
     /// Visibility and focus behaviour the runtime manages itself rather
     /// than as plain props.
     pub interaction: Interaction,
+    /// See [`View::stands_for`].
+    pub inline: Option<crate::runtime::tree::NodeId>,
+    /// See [`View::root_of`].
+    pub roots: Roots,
+}
+
+/// The ops client's composites a view is the root of (see
+/// [`View::root_of`]), innermost first. One word, empty for an app's own.
+#[derive(Clone, Default)]
+#[allow(clippy::box_collection)] // a `View` travels by value
+pub(crate) struct Roots(Option<Box<Vec<crate::runtime::tree::NodeId>>>);
+
+impl Roots {
+    pub fn push(&mut self, id: crate::runtime::tree::NodeId) {
+        self.0.get_or_insert_default().push(id);
+    }
+
+    pub fn ids(&self) -> &[crate::runtime::tree::NodeId] {
+        self.0.as_ref().map_or(&[], |ids| ids.as_slice())
+    }
 }
 
 /// Element state handled by the runtime rather than sent as props.
@@ -151,6 +171,14 @@ pub(crate) struct Interaction {
     /// changed it is sent (`UiCore::settle_widths`); 0 while it is hidden.
     /// Used by `NavigationSplit`'s panes.
     pub shown_width: Option<crate::reactive::Signal<f32>>,
+    /// The ops client's composite whose control this is, `None` for an
+    /// app's own. The widget props the client sets on the composite go to
+    /// the widget mounted from this element, over the element's own
+    /// (`Tree::set_client_props`), and a prop its kind can set goes back to
+    /// its default when a build no longer sets it. Here because it goes
+    /// where the control goes: a themed composition hands it to the part
+    /// assistive technology reads as the control.
+    pub client: Option<crate::runtime::tree::NodeId>,
 }
 
 /// A web view's navigation policy: `true` allows.
@@ -171,6 +199,8 @@ impl Element {
             reserve_bold: false,
             min_lines: 0,
             interaction: Interaction::default(),
+            inline: None,
+            roots: Roots::default(),
         }
     }
 
@@ -245,12 +275,17 @@ impl Element {
 pub(crate) struct DynView {
     pub builder: Rc<dyn Fn() -> View>,
     /// Style of the virtual container that hosts the rebuilt subtree.
-    pub style: Style,
+    /// Boxed, as an [`Element`] is: a [`View`] travels by value.
+    pub style: Box<Style>,
     /// The host lays out as if absent (`Tree::set_layout_transparent`): it
     /// takes its one child's outer layout, and `style` is unused. For a
     /// rebuild boundary around one view, such as a control that swaps its
     /// tier on a theme change (`controls::dispatch`).
     pub transparent: bool,
+    /// See [`View::stands_for`].
+    pub inline: Option<crate::runtime::tree::NodeId>,
+    /// See [`View::root_of`].
+    pub roots: Roots,
 }
 
 /// A view built at mount inside a reactive scope of its own: `build` runs
@@ -271,6 +306,26 @@ pub(crate) struct ScopedView {
     /// and the width the app gave it, so a container can lay it out by kind
     /// before it is built (a stacked form stretches a text entry).
     pub control: Option<(ScopedControl, crate::style::Dim)>,
+    /// The client's node this view stands for, as far as it is known before
+    /// `build` runs.
+    pub inline: Option<StandsFor>,
+}
+
+/// The ops client's node a view stands for (see [`View::stands_for`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum StandsFor {
+    /// The node itself, adopted in its place.
+    Adopted(crate::runtime::tree::NodeId),
+    /// A composite rendered as part of the one whose slot holds it.
+    Inline(crate::runtime::tree::NodeId),
+}
+
+impl StandsFor {
+    pub fn id(self) -> crate::runtime::tree::NodeId {
+        match self {
+            StandsFor::Adopted(id) | StandsFor::Inline(id) => id,
+        }
+    }
 }
 
 /// What a [`ScopedView`] says it builds.
