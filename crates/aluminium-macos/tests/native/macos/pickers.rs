@@ -20,7 +20,10 @@ use objc2_app_kit::{
     NSColorSpace, NSColorWell, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
     NSEventModifierFlags, NSEventType, NSView, NSWindow,
 };
-use objc2_foundation::{NSDateFormatter, NSPoint, NSProcessInfo, NSString};
+use objc2_foundation::{
+    NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSString,
+    NSSystemTimeZoneDidChangeNotification, NSTimeZone,
+};
 
 use super::common::{
     click_native, driver, find_text, force_appearance, make_key, only, visible_windows, QUIET,
@@ -95,6 +98,30 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::an_alert_blocks_the_pickers_and_the_panel",
         an_alert_blocks_the_pickers_and_the_panel,
+    ),
+    (
+        "pickers::one_choice_in_the_panel_reaches_one_well",
+        one_choice_in_the_panel_reaches_one_well,
+    ),
+    (
+        "pickers::a_choice_does_not_outlive_a_disable_or_an_alert",
+        a_choice_does_not_outlive_a_disable_or_an_alert,
+    ),
+    (
+        "pickers::an_app_that_refuses_a_live_colour_hears_of_one_final_one",
+        an_app_that_refuses_a_live_colour_hears_of_one_final_one,
+    ),
+    (
+        "pickers::the_apps_own_panel_is_left_as_it_was",
+        the_apps_own_panel_is_left_as_it_was,
+    ),
+    (
+        "pickers::the_pickers_follow_the_time_zone_and_the_day",
+        the_pickers_follow_the_time_zone_and_the_day,
+    ),
+    (
+        "pickers::a_date_before_the_gregorian_calendar_is_not_another_one",
+        a_date_before_the_gregorian_calendar_is_not_another_one,
     ),
     (
         "pickers::fields_line_up_with_text_fields",
@@ -585,8 +612,6 @@ fn any_date_goes_through_appkit_unchanged() {
     let mut driver = app(|| {
         let at = signal("2026-03-05T21:05:00".parse::<DateTime>().unwrap());
         let texts = [
-            "0001-01-01T00:00:00",
-            "1500-02-28T23:59:00",
             "1582-10-15T12:00:00",
             "1901-12-13T00:00:00",
             "2026-03-29T02:30:00",
@@ -1193,7 +1218,7 @@ fn clicks_that_change_the_value_are_reported() {
                 .child(
                     DatePicker::new(signal(day("2024-10-16")))
                         .style(style)
-                        .on_change(|d| log(d.to_string())),
+                        .on_change(|d| log(d.unwrap().to_string())),
                 )
                 .into()
         });
@@ -1209,23 +1234,275 @@ fn clicks_that_change_the_value_are_reported() {
                 text_of(&picker)
             );
         };
-        let (mut x, step) = (4.0, 9.0);
+        // The calendar has a day every 20pt or so; the field its parts, the
+        // stepper and the edges.
+        let mut x = 4.0;
         while x < size.width {
-            for y in [6.0, size.height / 2.0, size.height - 6.0] {
+            for y in [size.height / 4.0, size.height - 6.0] {
                 click(&mut driver, &picker, x, y);
                 check(&format!("click {x},{y}"));
                 if style == DatePickerStyle::Field {
-                    let id = only(&driver, WidgetKind::DatePicker);
-                    let _ = driver.perform(
-                        id,
-                        NativeAction::Key {
-                            key: Key::Char('2'),
-                            modifiers: Modifiers::default(),
-                        },
-                    );
+                    driver
+                        .send_key(WINDOW, Key::Character('2'), Modifiers::NONE)
+                        .unwrap();
                 }
             }
-            x += step;
+            x += 17.0;
         }
     }
+}
+
+/// A colour of the user's in the panel for the well `id`; `committed`: they
+/// have let go.
+fn choose(driver: &mut MacosTestDriver, id: WidgetId, color: Rgba, committed: bool) {
+    driver.perform(id, NativeAction::SetColor { color, committed });
+    driver.run_for(QUIET);
+}
+
+/// AppKit can have several wells active, all of which the panel writes to.
+fn one_choice_in_the_panel_reaches_one_well() {
+    let mut driver = two_wells(ColorUpdate::Live);
+    let (a, b) = (well(&driver, 0), well(&driver, 1));
+    a.activate(false);
+    b.activate(false);
+    driver.run_for(QUIET);
+    assert_eq!((a.isActive(), b.isActive()), (false, true));
+    panel().setColor(&ns(GREEN));
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["B 00FF00FF"]);
+    assert!(shows(&a, RED));
+}
+
+/// A colour of a drag that the app has not heard, as the well is disabled
+/// and enabled again, or an alert goes up, before the pointer is let go.
+fn a_choice_does_not_outlive_a_disable_or_an_alert() {
+    let mut driver = app(|| {
+        let (color, enabled) = (signal(RED), signal(true));
+        let mut column = Column::new()
+            .padding(20.0)
+            .gap(8.0)
+            .child(
+                ColorPicker::new(color)
+                    .update(ColorUpdate::OnCommit)
+                    .enabled(enabled)
+                    .on_change(|c| log(hex(c))),
+            )
+            .child(Button::new("disable").on_click(move || enabled.set(false)))
+            .child(Button::new("enable").on_click(move || enabled.set(true)));
+        for (name, behavior) in [
+            ("sheet", AlertBehavior::Block),
+            ("app", AlertBehavior::BlockApp),
+        ] {
+            column = column.child(Button::new(name).on_click(move || {
+                show_alert(AlertOptions::new(name).behavior(behavior), |_| {});
+            }));
+        }
+        column.into()
+    });
+    let id = only(&driver, WidgetKind::ColorWell);
+    let well = well(&driver, 0);
+    click_well(&mut driver, &well);
+    choose(&mut driver, id, GREEN, false);
+    for name in ["disable", "enable"] {
+        let button = find_text(&driver, name);
+        driver.perform(button, NativeAction::Click);
+    }
+    driver.run_for(QUIET);
+    assert!(shows(&well, RED), "it shows the app's colour");
+    click_well(&mut driver, &well);
+    panel().close();
+    driver.run_for(QUIET);
+    assert_eq!(take_log(), [""; 0], "disabled");
+
+    for name in ["sheet", "app"] {
+        click_well(&mut driver, &well);
+        choose(&mut driver, id, GREEN, false);
+        driver.hold_next_alert();
+        let button = find_text(&driver, name);
+        driver.perform(button, NativeAction::Click);
+        driver.run_for(Duration::from_millis(600));
+        let alert = driver.last_alert().expect("an alert");
+        assert!(alert.window().isVisible(), "{name}");
+        // The pointer is let go of, and the panel closed.
+        choose(&mut driver, id, GREEN, true);
+        panel().close();
+        driver.run_for(QUIET);
+        assert_eq!(take_log(), [""; 0], "{name}");
+        assert!(shows(&well, RED), "{name}: put back");
+        let ok = alert.buttons().firstObject().expect("a button");
+        click_native(&mut driver, &ok);
+        driver.run_for(Duration::from_millis(600));
+        assert_eq!(take_log(), [""; 0], "{name}: nor afterwards");
+    }
+}
+
+/// An app that answers a colour of a drag with the one it had, or another:
+/// one report for each colour, none for the answer, and one final one.
+fn an_app_that_refuses_a_live_colour_hears_of_one_final_one() {
+    for (name, answer) in [("refuses", RED), ("clamps", Rgba::rgb(1, 100, 1))] {
+        let mut driver = app(move || {
+            let color = signal(RED);
+            Column::new()
+                .padding(20.0)
+                .child(ColorPicker::new(color).on_change(move |c| {
+                    log(hex(c));
+                    color.set(answer);
+                }))
+                .into()
+        });
+        let id = only(&driver, WidgetKind::ColorWell);
+        let well = well(&driver, 0);
+        click_well(&mut driver, &well);
+        driver.take_color_reports(id);
+        for color in [GREEN, BLUE] {
+            choose(&mut driver, id, color, false);
+            assert!(shows(&well, answer), "{name}: the answer is shown");
+            // Nor does the panel's own view of the answer come back.
+            driver.run_for(QUIET);
+        }
+        choose(&mut driver, id, BLUE, false);
+        driver.perform(
+            id,
+            NativeAction::SetColor {
+                color: answer,
+                committed: true,
+            },
+        );
+        driver.run_for(QUIET);
+        panel().close();
+        driver.run_for(QUIET);
+        let told = driver.take_color_reports(id);
+        let expected = [(GREEN, false), (BLUE, false), (answer, true)];
+        assert_eq!(told, expected, "{name}");
+        assert_eq!(take_log().len(), 2, "{name}: what the app hears");
+    }
+}
+
+fn the_apps_own_panel_is_left_as_it_was() {
+    let mut driver = two_wells(ColorUpdate::Live);
+    let (a, b) = (well(&driver, 0), well(&driver, 1));
+    let panel = panel();
+    for (continuous, alpha) in [(false, true), (true, false)] {
+        panel.setContinuous(continuous);
+        panel.setShowsAlpha(alpha);
+        panel.orderFront(None);
+        click_well(&mut driver, &b);
+        assert!(panel.isContinuous() && panel.showsAlpha());
+        // From one of ours to another it is still not the app's.
+        click_well(&mut driver, &a);
+        assert!(panel.isContinuous() && !panel.showsAlpha());
+        let disable = find_text(&driver, "disable");
+        driver.perform(disable, NativeAction::Click);
+        driver.run_for(QUIET);
+        assert!(!a.isActive());
+        assert!(panel.isVisible(), "the app had it open");
+        assert_eq!(
+            (panel.isContinuous(), panel.showsAlpha()),
+            (continuous, alpha)
+        );
+        let back = find_text(&driver, "back");
+        driver.perform(back, NativeAction::Click);
+        driver.run_for(QUIET);
+        panel.close();
+    }
+    panel.setContinuous(true);
+}
+
+/// The day it is now at `hours` from UTC.
+fn today(hours: i64) -> Date {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let hours = now.as_secs() as i64 / 3600 + hours;
+    day("1970-01-01").add_days(hours / 24).unwrap()
+}
+
+/// The user's zone changes while the pickers are up: the same date and time
+/// are shown, and "today" is the new zone's.
+fn the_pickers_follow_the_time_zone_and_the_day() {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NSTimeZone::setDefaultTimeZone(&NSTimeZone::systemTimeZone());
+        }
+    }
+    let _restore = Restore;
+    let set_zone = |driver: &mut MacosTestDriver, name: &str| {
+        let zone = NSTimeZone::timeZoneWithName(&NSString::from_str(name)).expect("a zone");
+        NSTimeZone::setDefaultTimeZone(&zone);
+        // SAFETY: the name is a constant Foundation exports; no object.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSSystemTimeZoneDidChangeNotification, None);
+        }
+        driver.run_for(SETTLE);
+    };
+    let mut driver = app(|| {
+        let at = signal("2024-10-16T09:30".parse::<DateTime>().unwrap());
+        // The drawn ones say in the tree which day is today.
+        let drawn = |hours: i64| {
+            DatePicker::new(signal(today(hours)))
+                .style(DatePickerStyle::Calendar)
+                .control_style(ControlStyle::Themed)
+                .test_id("drawn")
+        };
+        Column::new()
+            .padding(20.0)
+            .child(DateTimePicker::new(at).on_change(|d| log(d.to_string())))
+            .child(drawn(14))
+            .child(drawn(-11))
+            .into()
+    });
+    let field = date_picker(&driver);
+    // 25 hours apart: never the same day.
+    for (zone, hours) in [("Pacific/Kiritimati", 14), ("Pacific/Pago_Pago", -11)] {
+        set_zone(&mut driver, zone);
+        let offset = field.timeZone().expect("a zone").secondsFromGMT();
+        assert_eq!(offset, hours * 3600, "{zone}");
+        assert_eq!(text_of(&field), "AD 2024-10-16 09:30:00", "{zone}");
+        let tree = driver.accessibility_tree().expect("a tree");
+        let found = tree.lines().find(|line| line.contains("Today"));
+        let found = found.unwrap_or_else(|| panic!("no today in\n{tree}"));
+        let id = format!("drawn.{}", today(i64::try_from(hours).unwrap()));
+        assert!(found.contains(&id), "{zone}: {found} for {id}");
+    }
+    assert_eq!(take_log(), [""; 0], "no choice");
+}
+
+/// Foundation's calendar is Julian before 15 October 1582, the protocol's is
+/// not: that day is shown for an earlier one, and the date is kept.
+fn a_date_before_the_gregorian_calendar_is_not_another_one() {
+    let mut driver = app(|| {
+        let at = signal("1500-02-28T23:59:00".parse::<DateTime>().unwrap());
+        Column::new()
+            .padding(20.0)
+            .child(DateTimePicker::new(at).on_change(|d| log(d.to_string())))
+            .child(
+                Button::new("oldest")
+                    .on_click(move || at.set("0001-01-01T00:00:00".parse().unwrap())),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    let id = only(&driver, WidgetKind::DatePicker);
+    assert_eq!(text_of(&field), "AD 1582-10-15 23:59:00");
+    let choose = |driver: &mut MacosTestDriver, at: &str| {
+        driver.perform(id, NativeAction::SetDate(at.parse().unwrap()));
+        driver.pump(SETTLE);
+        take_log()
+    };
+    // Its time is another; the day is what it was.
+    assert_eq!(
+        choose(&mut driver, "1582-10-15T22:58:00"),
+        ["1500-02-28T22:58:00"]
+    );
+    let oldest = find_text(&driver, "oldest");
+    driver.perform(oldest, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(text_of(&field), "AD 1582-10-15 00:00:00");
+    assert_eq!(take_log(), [""; 0], "showing it is no choice");
+    assert_eq!(
+        choose(&mut driver, "1582-10-16T00:00:00"),
+        ["1582-10-16T00:00:00"]
+    );
 }

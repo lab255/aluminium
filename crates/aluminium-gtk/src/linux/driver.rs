@@ -348,6 +348,11 @@ impl GtkTestDriver {
         self.shared.metrics.table()
     }
 
+    /// Whether a colour well was measured: only an app with one pays for it.
+    pub fn has_measured_a_color_well(&self) -> bool {
+        self.shared.metrics.has_measured_a_well()
+    }
+
     /// GTK's minimum size for `id`'s native root, as its parent measures
     /// it (width, then height for that width).
     pub fn minimum_size(&self, id: WidgetId) -> Option<Size> {

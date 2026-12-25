@@ -47,6 +47,31 @@ pub const CASES: &[Case] = &[
         "pickers_an_optional_date_empties_and_comes_back",
         an_optional_date_empties_and_comes_back,
     ),
+    (
+        "pickers_return_in_a_calendar_does_not_answer_the_alert_it_opens",
+        return_in_a_calendar_does_not_answer_the_alert_it_opens,
+    ),
+    (
+        "pickers_the_apps_colour_under_an_open_dialog",
+        the_apps_colour_under_an_open_dialog,
+    ),
+    (
+        "pickers_a_choice_of_transparency_alone_is_reported",
+        a_choice_of_transparency_alone_is_reported,
+    ),
+    ("pickers_a_calendar_takes_no_drop", a_calendar_takes_no_drop),
+    (
+        "pickers_a_date_gtk_does_not_have_is_shown_as_the_nearest",
+        a_date_gtk_does_not_have_is_shown_as_the_nearest,
+    ),
+    (
+        "pickers_a_calendar_marks_the_day_it_is",
+        a_calendar_marks_the_day_it_is,
+    ),
+    (
+        "pickers_a_colour_well_is_measured_for_the_first_one",
+        a_colour_well_is_measured_for_the_first_one,
+    ),
 ];
 
 const WINDOW: WindowId = WindowId(1);
@@ -361,7 +386,7 @@ fn the_dialog_reports_on_select_only() {
     answer(&mut driver, &open, GREEN, false);
     assert_eq!(take_log(), [""; 0], "cancelled");
     let open = open_dialog(&mut driver);
-    // The app's colour while it is open is shown; the dialog keeps its own.
+    // The app's colour is shown while it is open.
     press(&mut driver, "blue");
     assert_eq!(well(&driver).rgba(), gtk4::gdk::RGBA::BLUE);
     assert_eq!(take_log(), [""; 0]);
@@ -536,4 +561,222 @@ fn an_optional_date_empties_and_comes_back() {
         assert_eq!(take_log().len(), 1);
         press(&mut driver, "empty");
     }
+}
+
+/// Return in a calendar ends the choice. The key is that calendar's where
+/// the handler of the choice asked something: not the question's too.
+fn return_in_a_calendar_does_not_answer_the_alert_it_opens() {
+    let mut driver = app(|| {
+        let date = signal(day("2026-03-10"));
+        Column::new()
+            .padding(20.0)
+            .child(
+                DatePicker::new(date)
+                    .style(DatePickerStyle::Calendar)
+                    .commit(aluminium_core::DateCommit::OnEnd)
+                    .on_change(|d| {
+                        log(d.unwrap().to_string());
+                        show_alert(AlertOptions::new("Sure?"), |_| log("answered"));
+                    }),
+            )
+            .into()
+    });
+    let calendar = calendar(&driver);
+    click(&mut driver, &day_label(&calendar, "20"));
+    assert_eq!(take_log(), [""; 0], "it is not over");
+    driver
+        .send_key(WINDOW, Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["2026-03-20"]);
+    let up = driver.alerts();
+    assert_eq!(up.len(), 1, "the alert is still up");
+    driver.respond_to_alert(up[0].0, Some(0)).unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["answered"]);
+}
+
+/// What the colour chooser in `dialog` has.
+#[allow(deprecated)]
+fn chosen_in(dialog: &gtk4::Window) -> gtk4::gdk::RGBA {
+    dialog
+        .dynamic_cast_ref::<gtk4::ColorChooser>()
+        .unwrap()
+        .rgba()
+}
+
+/// Press Select in `dialog` with the colour it has.
+#[allow(deprecated)]
+fn select(driver: &mut GtkTestDriver, dialog: &gtk4::Window) {
+    dialog
+        .downcast_ref::<gtk4::Dialog>()
+        .unwrap()
+        .response(gtk4::ResponseType::Ok);
+    driver.run_for(SETTLE);
+}
+
+/// The app's colour changes while the dialog is open.
+#[allow(deprecated)]
+fn the_apps_colour_under_an_open_dialog() {
+    let mut driver = color_app(false);
+    // Untouched, it follows: Select writes nothing over the app's.
+    let open = open_dialog(&mut driver);
+    press(&mut driver, "blue");
+    assert_eq!(chosen_in(&open), gtk4::gdk::RGBA::BLUE);
+    select(&mut driver, &open);
+    assert_eq!(take_log(), [""; 0]);
+    assert!(with_text(&driver, "0000FFFF").is_some());
+    drop(driver);
+    // The user's choice in it stays, and wins.
+    let mut driver = color_app(false);
+    let open = open_dialog(&mut driver);
+    let chooser = open.dynamic_cast_ref::<gtk4::ColorChooser>().unwrap();
+    chooser.set_rgba(&gtk4::gdk::RGBA::GREEN);
+    press(&mut driver, "blue");
+    assert!(with_text(&driver, "0000FFFF").is_some());
+    assert_eq!(chosen_in(&open), gtk4::gdk::RGBA::GREEN);
+    select(&mut driver, &open);
+    assert_eq!(take_log(), ["00FF00FF"]);
+    assert!(with_text(&driver, "00FF00FF").is_some());
+}
+
+fn a_choice_of_transparency_alone_is_reported() {
+    let mut driver = app(|| {
+        let color = signal(Rgba { a: 0x40, ..RED });
+        Column::new()
+            .padding(20.0)
+            .align(Align::Start)
+            .child(Text::dynamic(move || hex(color.get())))
+            .child(
+                ColorPicker::new(color)
+                    .alpha(true)
+                    .on_change(|c| log(hex(c))),
+            )
+            .into()
+    });
+    let shown = |driver: &GtkTestDriver| (well(driver).rgba().alpha() * 255.0).round();
+    assert_eq!(shown(&driver), 64.0);
+    for (color, says) in [(RED, "FF0000FF"), (Rgba { a: 0x80, ..RED }, "FF000080")] {
+        let open = open_dialog(&mut driver);
+        answer(&mut driver, &open, color, true);
+        assert_eq!(take_log(), [says]);
+        assert!(with_text(&driver, says).is_some());
+        assert_eq!(shown(&driver), f32::from(color.a));
+    }
+}
+
+/// GTK's own calendar takes a dropped date and tells nobody.
+fn a_calendar_takes_no_drop() {
+    let mut driver = app(|| {
+        let date = signal(day("2026-03-10"));
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(date).style(DatePickerStyle::Calendar))
+            .into()
+    });
+    let targets = |calendar: &gtk4::Calendar| {
+        let all = calendar.observe_controllers();
+        let all = all.iter::<gtk4::glib::Object>().flatten();
+        all.filter(|c| c.is::<gtk4::DropTarget>() || c.is::<gtk4::DropTargetAsync>())
+            .count()
+    };
+    assert!(targets(&gtk4::Calendar::new()) > 0, "GTK still has one");
+    let calendar = calendar(&driver);
+    assert_eq!(targets(&calendar), 0);
+    driver.run_for(SETTLE);
+    assert_eq!(date_of(&calendar), "2026-03-10");
+}
+
+/// GLib has the years 1 to 9999. The nearest date is shown for one outside,
+/// and the app keeps its own.
+fn a_date_gtk_does_not_have_is_shown_as_the_nearest() {
+    let mut driver = app(|| {
+        let date = signal(day("2026-12-25"));
+        let mut column = Column::new()
+            .padding(20.0)
+            .child(Text::dynamic(move || format!("{:?}", date.get())))
+            .child(
+                DatePicker::new(date)
+                    .style(DatePickerStyle::Calendar)
+                    .on_change(|d| log(d.unwrap().to_string())),
+            );
+        for (name, year) in [("late", 10_000), ("early", -44)] {
+            column = column.child(
+                Button::new(name).on_click(move || date.set(Date::new(year, 3, 15).unwrap())),
+            );
+        }
+        column.into()
+    });
+    let calendar = calendar(&driver);
+    for (name, shows, number, chosen) in [
+        ("late", "9999-12-31", "30", "9999-12-30"),
+        ("early", "0001-01-01", "2", "0001-01-02"),
+    ] {
+        press(&mut driver, name);
+        let date = calendar.date();
+        let (y, m, d) = (date.year(), date.month(), date.day_of_month());
+        assert_eq!(format!("{y:04}-{m:02}-{d:02}"), shows);
+        assert!(!calendar.has_css_class("alu-browsed"), "{name}");
+        let first = day_label(&calendar, shows[8..].trim_start_matches('0'));
+        click(&mut driver, &first);
+        assert_eq!(take_log(), [""; 0], "{name}: it is no other date");
+        click(&mut driver, &day_label(&calendar, number));
+        assert_eq!(take_log(), [chosen], "{name}");
+    }
+}
+
+/// Today is another day once the user is in another zone, or at midnight:
+/// looked for as the calendar is shown again, and by a timer.
+fn a_calendar_marks_the_day_it_is() {
+    let marked = |calendar: &gtk4::Calendar| {
+        let all = inside(calendar.upcast_ref()).into_iter();
+        let today = all.filter(|w| w.has_css_class("today"));
+        let labels = today.filter_map(|w| w.downcast::<gtk4::Label>().ok());
+        labels.map(|l| l.text().to_string()).collect::<Vec<_>>()
+    };
+    let before = std::env::var("TZ").ok();
+    let mut numbers = Vec::new();
+    // 25 hours apart: never the same day.
+    std::env::set_var("TZ", "<+14>-14");
+    let mut driver = app(|| {
+        let now = gtk4::glib::DateTime::now_local().unwrap();
+        let of = |n: i32| u8::try_from(n).unwrap();
+        let today = Date::new(now.year(), of(now.month()), of(now.day_of_month())).unwrap();
+        let (date, hidden) = (signal(today), signal(false));
+        Column::new()
+            .padding(20.0)
+            .child(
+                DatePicker::new(date)
+                    .style(DatePickerStyle::Calendar)
+                    .hidden(hidden),
+            )
+            .child(Button::new("hide").on_click(move || hidden.set(true)))
+            .child(Button::new("west").on_click(move || {
+                let west = today.add_days(-1).unwrap();
+                date.set(west);
+                hidden.set(false);
+            }))
+            .into()
+    });
+    let calendar = calendar(&driver);
+    numbers.push(marked(&calendar));
+    press(&mut driver, "hide");
+    std::env::set_var("TZ", "<-11>11");
+    press(&mut driver, "west");
+    numbers.push(marked(&calendar));
+    match before {
+        Some(zone) => std::env::set_var("TZ", zone),
+        None => std::env::remove_var("TZ"),
+    }
+    assert!(numbers.iter().all(|n| n.len() == 1), "{numbers:?}");
+    assert_ne!(numbers[0], numbers[1]);
+}
+
+/// An app without a colour well does not pay for measuring one.
+fn a_colour_well_is_measured_for_the_first_one() {
+    let driver = app(|| Button::new("no picker").into());
+    assert!(!driver.has_measured_a_color_well());
+    drop(driver);
+    let driver = color_app(false);
+    assert!(driver.has_measured_a_color_well());
 }

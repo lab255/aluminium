@@ -36,6 +36,23 @@ pub(super) struct StatusMenuAnswer {
 const WHEEL_REST: Duration = Duration::from_millis(250);
 
 impl MacosTestDriver {
+    /// The colours the colour well `id` reported since the last call, and
+    /// whether each was final.
+    pub fn take_color_reports(&self, id: WidgetId) -> Vec<(aluminium_core::Rgba, bool)> {
+        let well = match self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.widget)
+        {
+            Some(super::widget::NativeWidget::ColorWell(well)) => well.clone(),
+            _ => panic!("{id} is no colour well"),
+        };
+        well.take_told()
+    }
+
     // ---- status items, quitting, reopening -------------------------------
 
     /// The native status item the core shows as `id`.

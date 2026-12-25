@@ -230,7 +230,7 @@ fn each_option_selects_the_control_the_table_names() {
         (
             "closes_on_choice of a calendar",
             || month().closes_on_choice(false).into(),
-            CALENDAR,
+            "Calendar Date",
             "Calendar Date",
         ),
         (

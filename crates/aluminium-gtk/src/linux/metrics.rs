@@ -30,6 +30,9 @@
 //! System colours come from the theme's named colours (see
 //! [`palette`](super::palette)).
 //!
+//! A colour well and a calendar are measured as the first is laid out: few
+//! apps have one.
+//!
 //! The numbers depend on the theme: the backend measures once per run. A
 //! theme change while running keeps the startup metrics (the core has no way
 //! to take new metrics after `init` yet).
@@ -50,7 +53,7 @@ use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::theme::{LayoutMetrics, Platform};
 use aluminium_core::Edges;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 /// The sizes every control is measured at.
@@ -92,6 +95,8 @@ enum Table {
         palette: Box<Palette>,
         /// A calendar's size, and the language it was measured in.
         calendar: RefCell<Option<(String, Size)>>,
+        /// A colour well's, at each of [`SIZES`].
+        well: OnceCell<[ControlMetrics; SIZES.len()]>,
     },
 }
 
@@ -117,6 +122,7 @@ impl Metrics {
             layout: super::layout::measured(),
             palette: Box::new(palette),
             calendar: RefCell::default(),
+            well: OnceCell::new(),
         }))
     }
 
@@ -137,12 +143,22 @@ impl Metrics {
                     })
                 })
                 .collect(),
-            Table::Measured { controls, .. } => controls.clone(),
+            Table::Measured { controls, well, .. } => {
+                let wells = SIZES.into_iter().zip(*well.get_or_init(color_well));
+                let wells = wells.map(|(size, m)| (WidgetKind::ColorWell, size, m));
+                controls.iter().copied().chain(wells).collect()
+            }
         }
+    }
+
+    /// Whether a colour well was measured, for the test driver.
+    pub(crate) fn has_measured_a_well(&self) -> bool {
+        matches!(&*self.0, Table::Measured { well, .. } if well.get().is_some())
     }
 }
 
-const KINDS: [WidgetKind; 17] = [
+/// Measured as the backend starts.
+const KINDS: [WidgetKind; 16] = [
     WidgetKind::Label,
     WidgetKind::Button,
     WidgetKind::TextInput,
@@ -159,7 +175,6 @@ const KINDS: [WidgetKind; 17] = [
     WidgetKind::Divider,
     WidgetKind::Surface,
     WidgetKind::SecureInput,
-    WidgetKind::ColorWell,
 ];
 
 impl PlatformMetrics for Metrics {
@@ -213,6 +228,11 @@ impl PlatformMetrics for Metrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         match &*self.0 {
             Table::CoreDefault => DefaultMetrics.control_metrics(kind, size),
+            Table::Measured { well, .. } if kind == WidgetKind::ColorWell => {
+                // An unknown size class gets the regular metrics.
+                let at = SIZES.iter().position(|of| *of == size).unwrap_or(1);
+                well.get_or_init(color_well)[at]
+            }
             Table::Measured { controls, .. } => controls
                 .iter()
                 .find(|(k, s, _)| *k == kind && *s == size)
@@ -297,32 +317,8 @@ impl<'a> Lab<'a> {
         size: ControlSize,
         target: &gtk4::Widget,
     ) -> Measured {
-        match size {
-            ControlSize::Small => root.add_css_class(SMALL_CLASS),
-            ControlSize::Large => root.add_css_class(LARGE_CLASS),
-            _ => {}
-        }
-        self.canvas.put(root, Rect::default());
         self.css.flush();
-        let (min_w, nat_w, _, _) = target.measure(gtk4::Orientation::Horizontal, -1);
-        let (min_h, nat_h, _, _) = target.measure(gtk4::Orientation::Vertical, -1);
-        target.allocate(nat_w, nat_h, -1, None);
-        let insets = match (
-            target.downcast_ref::<gtk4::CheckButton>(),
-            target.downcast_ref::<gtk4::Scale>(),
-        ) {
-            (Some(check), _) => edges::check(check),
-            (_, Some(scale)) => edges::scale(scale),
-            _ => edges::border_box(target),
-        };
-        self.canvas.remove(root);
-        Measured {
-            insets: insets.unwrap_or_default(),
-            min_w: min_w as f32,
-            nat_w: nat_w as f32,
-            min_h: min_h as f32,
-            nat_h: nat_h as f32,
-        }
+        measure_on(&self.canvas, root, size, target)
     }
 
     /// A fixed default height for a single-line text control built by
@@ -426,13 +422,6 @@ impl<'a> Lab<'a> {
                 let inner = self.measure_in(&wrap(&switch), size, switch.upcast_ref());
                 ControlMetrics::fixed(inner.nat_w, inner.nat_h).with_alignment_insets(inner.insets)
             }
-            WidgetKind::ColorWell => {
-                let well = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
-                let m = self.measure(well.upcast_ref(), size);
-                ControlMetrics::fixed(m.nat_w, m.nat_h)
-                    .with_min_size(m.min_w, m.min_h)
-                    .with_alignment_insets(m.insets)
-            }
             WidgetKind::ProgressBar => {
                 let m = self.measure(gtk4::ProgressBar::new().upcast_ref(), size);
                 ControlMetrics::fixed(m.min_w.max(MIN_PROGRESS_WIDTH), m.nat_h.max(m.min_h))
@@ -452,6 +441,57 @@ impl<'a> Lab<'a> {
             _ => ControlMetrics::default(),
         }
     }
+}
+
+/// Place `root` (with the size class) on `canvas`, in a window, and measure
+/// `target`, `root` itself or a control inside it.
+fn measure_on(
+    canvas: &Canvas,
+    root: &gtk4::Widget,
+    size: ControlSize,
+    target: &gtk4::Widget,
+) -> Measured {
+    match size {
+        ControlSize::Small => root.add_css_class(SMALL_CLASS),
+        ControlSize::Large => root.add_css_class(LARGE_CLASS),
+        _ => {}
+    }
+    canvas.put(root, Rect::default());
+    let (min_w, nat_w, _, _) = target.measure(gtk4::Orientation::Horizontal, -1);
+    let (min_h, nat_h, _, _) = target.measure(gtk4::Orientation::Vertical, -1);
+    target.allocate(nat_w, nat_h, -1, None);
+    let insets = match (
+        target.downcast_ref::<gtk4::CheckButton>(),
+        target.downcast_ref::<gtk4::Scale>(),
+    ) {
+        (Some(check), _) => edges::check(check),
+        (_, Some(scale)) => edges::scale(scale),
+        _ => edges::border_box(target),
+    };
+    canvas.remove(root);
+    Measured {
+        insets: insets.unwrap_or_default(),
+        min_w: min_w as f32,
+        nat_w: nat_w as f32,
+        min_h: min_h as f32,
+        nat_h: nat_h as f32,
+    }
+}
+
+/// A colour well's metrics at each of [`SIZES`].
+fn color_well() -> [ControlMetrics; SIZES.len()] {
+    let window = gtk4::Window::new();
+    let canvas = Canvas::new();
+    window.set_child(Some(&canvas));
+    let metrics = SIZES.map(|size| {
+        let well = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
+        let m = measure_on(&canvas, well.upcast_ref(), size, well.upcast_ref());
+        ControlMetrics::fixed(m.nat_w, m.nat_h)
+            .with_min_size(m.min_w, m.min_h)
+            .with_alignment_insets(m.insets)
+    });
+    window.destroy();
+    metrics
 }
 
 /// The measurement style at `size`.

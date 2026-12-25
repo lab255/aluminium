@@ -12,7 +12,15 @@
 //! the user is only browsing, no day is drawn as chosen.
 //!
 //! GTK has no limits, no unavailable days and no other first weekday: the
-//! core draws a calendar that needs one.
+//! core draws a calendar that needs one. Nor has it a date outside the
+//! years 1 to 9999: it shows the nearest it has, and the app keeps its own
+//! until the user chooses another ([`displayed`]).
+//!
+//! A `GtkCalendar` takes a date dropped on it, and says nothing. That is
+//! turned off: the drawn calendar has no such thing either.
+//!
+//! It looks for today only as it changes its month, so it is made to at
+//! midnight, and as it is shown again ([`Calendar::watch_today`]).
 //!
 //! # The colour well
 //!
@@ -20,15 +28,21 @@
 //! and would stay open, and still set the colour, as the well is disabled
 //! or hidden: it is closed then ([`Well::close_dialog`]). GTK closes it as
 //! the well goes.
+//!
+//! The app may change the colour while the dialog is open. One the user has
+//! not touched follows, so that Select in it changes nothing. A colour they
+//! picked there stays, and wins on Select ([`Well::show`]). One picked that
+//! is the same as the dialog opened with counts as untouched.
 
 use super::native::Native;
 use super::{dispatch, Shared, WidgetEntry};
-use aluminium_core::protocol::{Date, DateTime, Event, Prop, Rgba, WidgetId};
+use aluminium_core::protocol::{Date, DateTime, Event, Prop, Rgba, Time, WidgetId};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// On a calendar whose month the user is only looking at (see the module
 /// docs and `css::BASE_RULES`).
@@ -42,6 +56,17 @@ struct CalendarState {
     view: gtk4::Calendar,
     /// The value the core knows: the app's, or the user's as reported.
     shown: Cell<DateTime>,
+    /// Runs at midnight, while the calendar is on screen.
+    midnight: RefCell<Option<glib::SourceId>>,
+}
+
+/// How long until today is looked for again, at most: the timer stands
+/// still while the computer sleeps, and the user may set the clock.
+const LOOK_AGAIN: Duration = Duration::from_secs(600);
+
+fn until_midnight(now: Time) -> Duration {
+    let past = 3600 * u64::from(now.hour) + 60 * u64::from(now.minute) + u64::from(now.second);
+    Duration::from_secs(24 * 3600 - past).min(LOOK_AGAIN)
 }
 
 impl Calendar {
@@ -53,8 +78,11 @@ impl Calendar {
                 .property("accessible-role", gtk4::AccessibleRole::Group)
                 .build(),
             shown: Cell::new(DateTime::UNIX_EPOCH),
+            midnight: RefCell::default(),
         }));
         calendar.connect(shared);
+        calendar.refuse_drops();
+        calendar.watch_today();
         calendar
     }
 
@@ -111,6 +139,58 @@ impl Calendar {
         }
     }
 
+    /// Take GTK's own drop target away (see the module docs).
+    fn refuse_drops(&self) {
+        let controllers = self.0.view.observe_controllers();
+        let drops: Vec<gtk4::EventController> = controllers
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|it| it.downcast::<gtk4::EventController>().ok())
+            .filter(|it| it.is::<gtk4::DropTarget>() || it.is::<gtk4::DropTargetAsync>())
+            .collect();
+        for drop in drops {
+            self.0.view.remove_controller(&drop);
+        }
+    }
+
+    /// Mark another day as today, once it is.
+    fn watch_today(&self) {
+        let state = Rc::downgrade(&self.0);
+        self.0.view.connect_map(move |_| {
+            if let Some(state) = state.upgrade() {
+                Calendar(state).look_for_today();
+            }
+        });
+        let state = Rc::downgrade(&self.0);
+        self.0.view.connect_unmap(move |_| {
+            if let Some(timer) = state.upgrade().and_then(|state| state.midnight.take()) {
+                timer.remove();
+            }
+        });
+    }
+
+    /// Have GTK look for today again, and at the next midnight.
+    fn look_for_today(&self) {
+        let view = &self.0.view;
+        // It does as it goes to another month, which is not seen.
+        let date = view.date();
+        if let Ok(other) = date.add_months(if date.year() < 9999 { 1 } else { -1 }) {
+            view.select_day(&other);
+            view.select_day(&date);
+        }
+        let state = Rc::downgrade(&self.0);
+        let wait = super::locale::now().map_or(LOOK_AGAIN, |now| until_midnight(now.time));
+        let timer = glib::timeout_add_local_once(wait, move || {
+            if let Some(state) = state.upgrade() {
+                state.midnight.take();
+                Calendar(state).look_for_today();
+            }
+        });
+        if let Some(before) = self.0.midnight.replace(Some(timer)) {
+            before.remove();
+        }
+    }
+
     fn date(&self) -> Option<Date> {
         let date = self.0.view.date();
         Date::new(
@@ -129,7 +209,7 @@ impl Calendar {
     /// The user chose the date it has: report it, once.
     fn report(&self, shared: &Rc<Shared>) {
         let shown = self.shown();
-        let Some(date) = self.date().filter(|date| *date != shown.date) else {
+        let Some(date) = self.date().filter(|date| *date != displayed(shown.date)) else {
             return;
         };
         let value = DateTime::new(date, shown.time);
@@ -146,7 +226,7 @@ impl Calendar {
 
     fn mark_browsed(&self) {
         let view = &self.0.view;
-        match self.date() == Some(self.shown().date) {
+        match self.date() == Some(displayed(self.shown().date)) {
             true => view.remove_css_class(BROWSED_CLASS),
             false => view.add_css_class(BROWSED_CLASS),
         }
@@ -156,8 +236,9 @@ impl Calendar {
     /// month.
     fn show(&self, value: DateTime) {
         self.0.shown.set(value);
-        if self.date() != Some(value.date) {
-            if let Some(date) = glib_date(value.date) {
+        let date = displayed(value.date);
+        if self.date() != Some(date) {
+            if let Some(date) = glib_date(date) {
                 self.0.view.select_day(&date);
             }
         }
@@ -171,6 +252,16 @@ impl Calendar {
         }
         self.report(shared);
     }
+}
+
+/// What a calendar shows for `date`: the nearest that GLib has.
+fn displayed(date: Date) -> Date {
+    let nearest = match date.year {
+        ..1 => Date::new(1, 1, 1),
+        10_000.. => Date::new(9999, 12, 31),
+        _ => return date,
+    };
+    nearest.unwrap_or(date)
 }
 
 /// `None` outside the years 1 to 9999, which GLib has no date for.
@@ -208,6 +299,8 @@ struct WellState {
     dialog: gtk4::ColorDialog,
     /// The colour the core knows: the app's, or the user's as reported.
     shown: Cell<Rgba>,
+    /// The button's colour is being set from here: no choice of the user's.
+    writing: Cell<bool>,
 }
 
 impl Well {
@@ -222,6 +315,7 @@ impl Well {
             root,
             dialog,
             shown: Cell::new(black),
+            writing: Cell::new(false),
         }));
         let (weak, state) = (Rc::downgrade(shared), Rc::downgrade(&well.0));
         well.0.root.connect_rgba_notify(move |_| {
@@ -256,23 +350,26 @@ impl Well {
         self.0.shown.get()
     }
 
+    /// The colour the button has.
     fn color(&self) -> Rgba {
-        let color = self.0.root.rgba();
-        let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Rgba {
-            r: part(color.red()),
-            g: part(color.green()),
-            b: part(color.blue()),
-            a: match self.0.dialog.is_with_alpha() {
-                true => part(color.alpha()),
-                false => 255,
-            },
+        self.as_offered(rgba8(self.0.root.rgba()))
+    }
+
+    /// `color` as the dialog offers it: opaque unless it has an alpha.
+    fn as_offered(&self, color: Rgba) -> Rgba {
+        match self.0.dialog.is_with_alpha() {
+            true => color,
+            false => Rgba { a: 255, ..color },
         }
     }
 
     fn report(&self, shared: &Rc<Shared>) {
+        if self.0.writing.get() {
+            return;
+        }
         let color = self.color();
-        if self.0.shown.replace(color) != color {
+        if self.as_offered(self.0.shown.get()) != color {
+            self.0.shown.set(color);
             let committed = true;
             dispatch(
                 shared,
@@ -285,12 +382,30 @@ impl Well {
         }
     }
 
-    /// The app's colour, or a refused choice's undoing.
+    /// The app's colour, or a refused choice's undoing. A dialog that the
+    /// user has not touched goes along (see the module docs).
     fn show(&self, color: Rgba) {
+        let was = self.color();
         self.0.shown.set(color);
-        if self.color() != color {
+        if rgba8(self.0.root.rgba()) != color {
+            self.0.writing.set(true);
             self.0.root.set_rgba(&super::props::gdk_rgba(color));
+            self.0.writing.set(false);
         }
+        if self.color() == was {
+            return;
+        }
+        if let Some(dialog) = self.dialog() {
+            let in_dialog = rgba8(dialog.property::<gdk::RGBA>("rgba"));
+            if self.as_offered(in_dialog) == was {
+                let color = self.as_offered(color);
+                dialog.set_property("rgba", super::props::gdk_rgba(color));
+            }
+        }
+    }
+
+    fn set_alpha(&self, alpha: bool) {
+        self.0.dialog.set_with_alpha(alpha);
     }
 
     /// Choose `color` as Select in the dialog does, for the test driver.
@@ -298,23 +413,24 @@ impl Well {
         self.0.root.set_rgba(&super::props::gdk_rgba(color));
     }
 
-    /// Close the dialog the button opened, without a choice. GTK keeps the
-    /// button itself insensitive while there is one.
-    fn close_dialog(&self) {
-        let waiting = !self.button().property::<bool>("sensitive");
-        let Some(window) = self.0.root.root().and_downcast::<gtk4::Window>() else {
-            return;
-        };
-        if !waiting {
-            return;
+    /// The dialog the button opened, while it is open. GTK keeps the button
+    /// itself insensitive as long.
+    fn dialog(&self) -> Option<gtk4::Window> {
+        if self.button().property::<bool>("sensitive") {
+            return None;
         }
-        let dialog = gtk4::Window::list_toplevels().into_iter().find_map(|top| {
+        let window = self.0.root.root().and_downcast::<gtk4::Window>()?;
+        gtk4::Window::list_toplevels().into_iter().find_map(|top| {
             let top = top.downcast::<gtk4::Window>().ok()?;
             let ours = top.type_().name() == "GtkColorChooserDialog"
                 && top.transient_for().as_ref() == Some(&window);
             ours.then_some(top)
-        });
-        let Some(dialog) = dialog else { return };
+        })
+    }
+
+    /// Close the dialog, without a choice.
+    fn close_dialog(&self) {
+        let Some(dialog) = self.dialog() else { return };
         // Not from inside a batch, or GTK's own unmapping. A well that has
         // gone by then took its dialog along: GTK must not answer it twice.
         let (dialog, state) = (dialog.downgrade(), Rc::downgrade(&self.0));
@@ -324,6 +440,16 @@ impl Well {
             }
             glib::ControlFlow::Break
         });
+    }
+}
+
+fn rgba8(color: gdk::RGBA) -> Rgba {
+    let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Rgba {
+        r: part(color.red()),
+        g: part(color.green()),
+        b: part(color.blue()),
+        a: part(color.alpha()),
     }
 }
 
@@ -337,7 +463,7 @@ pub(super) fn apply_prop(entry: &WidgetEntry, prop: &Prop) -> bool {
             Prop::DateLimits { .. } | Prop::DateParts(_) | Prop::DateStyle(_),
         ) => {}
         (Native::ColorWell(well), Prop::WellColor(color)) => well.show(*color),
-        (Native::ColorWell(well), Prop::WellAlpha(alpha)) => well.0.dialog.set_with_alpha(*alpha),
+        (Native::ColorWell(well), Prop::WellAlpha(alpha)) => well.set_alpha(*alpha),
         // The dialog reports on Select only (`color_live` is off).
         (Native::ColorWell(_), Prop::WellUpdate(_)) => {}
         _ => return false,

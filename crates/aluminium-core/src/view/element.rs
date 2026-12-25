@@ -418,3 +418,15 @@ pub(crate) trait KeyedDriver {
 pub(crate) trait ElementBuilder {
     fn el_mut(&mut self) -> &mut Element;
 }
+
+#[cfg(test)]
+mod tests {
+    /// Each element pays for these, so a control few apps have keeps what it
+    /// needs behind one pointer ([`super::PickerHandlers`]).
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_picker_costs_the_other_elements_one_pointer() {
+        assert!(std::mem::size_of::<super::Handlers>() <= 408);
+        assert!(std::mem::size_of::<super::Interaction>() <= 80);
+    }
+}

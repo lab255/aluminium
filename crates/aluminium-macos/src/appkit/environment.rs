@@ -9,7 +9,10 @@
 //! so `text_scale` stays 1.0.
 //!
 //! `NSCurrentLocaleDidChangeNotification` reports the environment again even
-//! though it is the same: the core re-reads `calendar_locale` then.
+//! though it is the same: the core re-reads `calendar_locale` then. So do
+//! `NSSystemTimeZoneDidChangeNotification` and
+//! `NSCalendarDayChangedNotification` (midnight, or a clock that was set):
+//! today is another day, and a date picker shows which.
 
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
@@ -23,8 +26,9 @@ use objc2_app_kit::{
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSCurrentLocaleDidChangeNotification, NSNotification, NSNotificationCenter, NSObjectProtocol,
-    NSOperationQueue,
+    NSCalendarDayChangedNotification, NSCurrentLocaleDidChangeNotification, NSNotification,
+    NSNotificationCenter, NSObjectProtocol, NSOperationQueue,
+    NSSystemTimeZoneDidChangeNotification,
 };
 
 use super::app::Shared;
@@ -120,6 +124,24 @@ impl Shared {
                     default_center.clone(),
                     default_center.addObserverForName_object_queue_usingBlock(
                         Some(NSCurrentLocaleDidChangeNotification),
+                        None,
+                        Some(&NSOperationQueue::mainQueue()),
+                        &locale_block,
+                    ),
+                ),
+                (
+                    default_center.clone(),
+                    default_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSSystemTimeZoneDidChangeNotification),
+                        None,
+                        Some(&NSOperationQueue::mainQueue()),
+                        &locale_block,
+                    ),
+                ),
+                (
+                    default_center.clone(),
+                    default_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSCalendarDayChangedNotification),
                         None,
                         Some(&NSOperationQueue::mainQueue()),
                         &locale_block,

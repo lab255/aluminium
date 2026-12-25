@@ -13,8 +13,14 @@
 //! calendar in a zone fixed at the user's current offset from UTC: "today"
 //! is the user's, and no hour is missing or doubled where their clocks
 //! change. Values go through that calendar both ways, so the day shown is
-//! the day meant in any year. The text follows the system's locale, again
-//! when it changes ([`Shared::follow_locale`]).
+//! the day meant. The text follows the system's locale, and the zone the
+//! user's, again when either changes ([`Shared::follow_locale`]).
+//!
+//! The protocol's calendar is Gregorian in every year. Foundation's becomes
+//! the Julian one before 15 October 1582, with other days under the same
+//! names, and has no public way not to. So a picker goes no further back
+//! than that day: it shows it for an earlier date, which the app keeps
+//! until the user chooses another ([`displayed`]).
 //!
 //! `NSDatePicker` moves a value outside its limits onto them without
 //! saying so. The app may show such a value: the native limits are widened
@@ -25,16 +31,29 @@
 //! then ([`AluDatePicker::set_enabled`]); hiding or removing the field
 //! closes it.
 //!
+//! No mouse method may be overridden here: AppKit draws the stepper of such
+//! a subclass 4pt outside the frame.
+//!
 //! # The colour panel
 //!
-//! There is one panel for the app, and it writes to the active well. A
-//! session is the time a well is active. While the user drags in the panel
-//! each colour is on its way (`committed: false`, for a `Live` well only),
-//! and AppKit does not say when they let go: a timer looks for it, and
-//! commits then. A session that ends with a colour on its way commits it,
-//! before the next well's begins. A well that is disabled or hidden, or
-//! goes, takes the panel down with it, so the panel never writes to one
-//! that cannot answer; one that has gone reports nothing.
+//! There is one panel for the app, and it writes to the active well: one of
+//! ours at a time, also where AppKit would have several. A session is the
+//! time a well is active. While the user drags in the panel each colour is
+//! on its way (`committed: false`, for a `Live` well only), and AppKit does
+//! not say when they let go: a timer looks for it, and commits then. A
+//! session that ends with a colour on its way commits it, before the next
+//! well's begins. One the well can no longer answer for, as it is disabled,
+//! hidden or gone or an alert blocks it, is dropped, and the well shows the
+//! app's again.
+//!
+//! The app may answer a colour with another, or with the one it had. That
+//! is written back once the panel is done with its own action, and hears of
+//! nothing; the choice still ends with one final colour, the app's.
+//!
+//! A well that is disabled or hidden, or goes, takes the panel down with
+//! it, so the panel never writes to one that cannot answer. The app may use
+//! the panel itself: it stays if it was there before, and has its settings
+//! back once no well of ours is active ([`PanelState`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -118,6 +137,7 @@ impl AluDatePicker {
     fn show(&self, value: DateTime) {
         self.ivars().shown.set(value);
         self.apply_limits();
+        let value = displayed(value);
         // Setting the value it has would end the typing of a part.
         if self.value() != value {
             let calendar = self.calendar().unwrap_or_else(gregorian);
@@ -128,20 +148,24 @@ impl AluDatePicker {
     }
 
     /// Limit the native control to the app's limits, or to the app's value
-    /// where that is outside them (see the module docs).
+    /// where that is outside them, and to the days it can show (see the
+    /// module docs).
     fn apply_limits(&self) {
         let ivars = self.ivars();
-        let shown = ivars.shown.get();
+        let shown = displayed(ivars.shown.get());
         let (min, max) = ivars.limits.get();
+        let earliest = DateTime::new(EARLIEST, DateTime::UNIX_EPOCH.time);
+        let min = min.map_or(earliest, |min| min.max(earliest));
+        let max = max.map(|max| max.max(earliest));
         let calendar = self.calendar().unwrap_or_else(gregorian);
         let date = |at: Option<DateTime>| at.and_then(|at| ns_date(&calendar, at));
-        self.setMinDate(date(min.map(|min| min.min(shown))).as_deref());
+        self.setMinDate(date(Some(min.min(shown))).as_deref());
         self.setMaxDate(date(max.map(|max| max.max(shown))).as_deref());
     }
 
     /// Send the action if the user has changed the value.
     fn send_change(&self) {
-        if self.value() != self.ivars().shown.get() {
+        if self.value() != displayed(self.ivars().shown.get()) {
             // SAFETY: sending a control's own action to its own target is
             // what its own handling does.
             unsafe { self.sendAction_to(self.action(), self.target().as_deref()) };
@@ -150,8 +174,18 @@ impl AluDatePicker {
 
     /// The user's change, once.
     fn take_change(&self) -> Option<Event> {
-        let value = self.value();
-        (self.ivars().shown.replace(value) != value).then_some(Event::DateChanged {
+        let mut value = self.value();
+        let shown = self.ivars().shown.get();
+        let was = displayed(shown);
+        if value == was {
+            return None;
+        }
+        // Another time on a day it cannot show is on that day.
+        if value.date == was.date {
+            value.date = shown.date;
+        }
+        self.ivars().shown.set(value);
+        Some(Event::DateChanged {
             id: self.ivars().id,
             value,
         })
@@ -167,6 +201,8 @@ impl AluDatePicker {
         self.setTimeZone(Some(&calendar.timeZone()));
         self.setCalendar(Some(&calendar));
         self.show(shown);
+        // Another day is today, maybe with nothing else changed.
+        self.setNeedsDisplay();
     }
 
     /// Whether it is a calendar in the page.
@@ -257,6 +293,17 @@ fn is_overlay(window: &NSWindow) -> bool {
             .name()
             .to_bytes()
             .ends_with(b"DatePickerOverlayPanel")
+}
+
+/// The first day `NSCalendar` has as the protocol does.
+const EARLIEST: Date = match Date::new(1582, 10, 15) {
+    Ok(date) => date,
+    Err(_) => panic!("a date"),
+};
+
+/// What a picker shows for `value`: the first day it can for an earlier one.
+fn displayed(value: DateTime) -> DateTime {
+    DateTime::new(value.date.max(EARLIEST), value.time)
 }
 
 /// The Gregorian calendar in a zone fixed at the user's offset from UTC now.
@@ -394,16 +441,71 @@ pub(super) fn date_picker_size(
 pub(super) struct WellIvars {
     shared: Weak<Shared>,
     id: WidgetId,
-    /// The colour the core knows, or that is on its way to it.
-    shown: Cell<Rgba>,
+    /// The colour the core knows: the app's, or the user's as reported.
+    known: Cell<Rgba>,
+    /// The colour last put in the well, or taken from it.
+    seen: Cell<Rgba>,
     alpha: Cell<bool>,
     update: Cell<ColorUpdate>,
-    /// A colour of a drag that is not over yet.
-    going: Cell<Option<Rgba>>,
+    /// The last colour of the drag going on.
+    chosen: Cell<Option<Rgba>>,
+    /// `chosen` is on its way: the core does not have it.
+    going: Cell<bool>,
+    /// The core heard of a colour that was not final, and of no final one
+    /// since.
+    owed: Cell<bool>,
+    /// The well's colour is being set from here: no choice of the user's.
+    writing: Cell<bool>,
+    /// The panel may still be in its own action: what the well should show
+    /// waits for the next turn of the run loop.
+    handling: Cell<bool>,
     /// Looks for the end of the drag.
     release: RefCell<Option<Retained<NSTimer>>>,
     /// The test driver holds the pointer down.
     held: Cell<bool>,
+    /// What was reported, for the test driver.
+    told: RefCell<Vec<(Rgba, bool)>>,
+}
+
+/// The app's colour panel as it was before a well of ours took it.
+#[derive(Clone, Copy)]
+struct PanelState {
+    visible: bool,
+    continuous: bool,
+    shows_alpha: bool,
+}
+
+thread_local! {
+    /// While a well of ours is active.
+    static PANEL_BEFORE: Cell<Option<PanelState>> = const { Cell::new(None) };
+    /// A well is being activated: it takes the panel from the one that was.
+    static TAKING_OVER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Remember how the panel is, for [`give_panel_back`].
+fn take_panel(mtm: MainThreadMarker) {
+    if PANEL_BEFORE.get().is_none() {
+        // Made here, it is as a new one is.
+        let there = NSColorPanel::sharedColorPanelExists(mtm);
+        let panel = NSColorPanel::sharedColorPanel(mtm);
+        PANEL_BEFORE.set(Some(PanelState {
+            visible: there && panel.isVisible(),
+            continuous: panel.isContinuous(),
+            shows_alpha: panel.showsAlpha(),
+        }));
+    }
+}
+
+/// No well of ours is active any more: the panel's settings are the app's.
+/// Returns whether it was visible before.
+fn give_panel_back(mtm: MainThreadMarker) -> bool {
+    let Some(before) = PANEL_BEFORE.take() else {
+        return false;
+    };
+    let panel = NSColorPanel::sharedColorPanel(mtm);
+    panel.setContinuous(before.continuous);
+    panel.setShowsAlpha(before.shows_alpha);
+    before.visible
 }
 
 define_class!(
@@ -422,14 +524,19 @@ define_class!(
     impl AluColorWell {
         // SAFETY: the signature matches `NSColorWell`'s `activate:`.
         #[unsafe(method(activate:))]
-        fn activate_well(&self, exclusive: bool) {
+        fn activate_well(&self, _exclusive: bool) {
             // An assistive app can press what is disabled or hidden.
             if !self.isEnabled() || self.isHiddenOrHasHiddenAncestor() {
                 return;
             }
+            let mtm = self.mtm();
+            take_panel(mtm);
+            let outer = TAKING_OVER.replace(true);
+            // Always the only one: a colour chosen is one well's.
             // SAFETY: AppKit's own handling of the same call.
-            let _: () = unsafe { msg_send![super(self), activate: exclusive] };
-            let panel = NSColorPanel::sharedColorPanel(self.mtm());
+            let _: () = unsafe { msg_send![super(self), activate: true] };
+            TAKING_OVER.set(outer);
+            let panel = NSColorPanel::sharedColorPanel(mtm);
             // Off, it would not report at all, not even as a drag ends.
             panel.setContinuous(true);
             panel.setShowsAlpha(self.ivars().alpha.get());
@@ -438,9 +545,7 @@ define_class!(
         // SAFETY: the signature matches `NSColorWell`'s `deactivate`.
         #[unsafe(method(deactivate))]
         fn deactivate_well(&self) {
-            // SAFETY: AppKit's own handling of the same call.
-            let _: () = unsafe { msg_send![super(self), deactivate] };
-            self.settle();
+            self.let_go();
         }
 
         // Itself or anything around it. Runs as it loses its window, too.
@@ -459,35 +564,59 @@ impl AluColorWell {
         let this = Self::alloc(mtm).set_ivars(WellIvars {
             shared,
             id,
-            shown: Cell::new(Rgba::rgb(0, 0, 0)),
+            known: Cell::new(Rgba::rgb(0, 0, 0)),
+            seen: Cell::new(Rgba::rgb(0, 0, 0)),
             alpha: Cell::new(false),
             update: Cell::new(ColorUpdate::Live),
-            going: Cell::new(None),
+            chosen: Cell::new(None),
+            going: Cell::new(false),
+            owed: Cell::new(false),
+            writing: Cell::new(false),
+            handling: Cell::new(false),
             release: RefCell::new(None),
             held: Cell::new(false),
+            told: RefCell::default(),
         });
         // SAFETY: the designated initializer, on an allocated instance
         // with ivars.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
 
-    /// The app's colour, or a refused change's undoing. A drag that goes on
-    /// starts again from it.
+    /// The app's colour. A drag that goes on starts again from it.
     fn show(&self, color: Rgba) {
-        self.ivars().shown.set(color);
-        self.ivars().going.set(None);
-        if self.value() != Some(color) {
-            self.setColor(&super::color::srgb(color));
+        self.ivars().known.set(color);
+        self.ivars().going.set(false);
+        // Written later where the panel is busy, or it would go on to write
+        // its own over it.
+        if !self.ivars().handling.get() || !self.isActive() {
+            self.write();
         }
+    }
+
+    /// Show the colour the core knows. Nobody chose it: it is not heard of,
+    /// though the panel sends its action, and may bring back a rounded one.
+    fn write(&self) {
+        let ivars = self.ivars();
+        let color = self.without_alpha(ivars.known.get());
+        let outer = ivars.writing.replace(true);
+        if self.value() != Some(color) {
+            self.setColor(&super::color::srgb(ivars.known.get()));
+        }
+        ivars.writing.set(outer);
+        ivars.seen.set(self.value().unwrap_or(color));
     }
 
     /// The colour the native well has.
     fn value(&self) -> Option<Rgba> {
-        let mut color = super::environment::rgba(&self.color())?;
-        if !self.ivars().alpha.get() {
-            color.a = 255;
+        super::environment::rgba(&self.color()).map(|color| self.without_alpha(color))
+    }
+
+    /// `color` as the well can have it.
+    fn without_alpha(&self, color: Rgba) -> Rgba {
+        match self.ivars().alpha.get() {
+            true => color,
+            false => Rgba { a: 255, ..color },
         }
-        Some(color)
     }
 
     fn set_alpha(&self, alpha: bool) {
@@ -496,7 +625,7 @@ impl AluColorWell {
             self.setSupportsAlpha(alpha);
         }
         // Set without it, the app's colour became opaque.
-        self.show(self.ivars().shown.get());
+        self.write();
         if self.isActive() {
             NSColorPanel::sharedColorPanel(self.mtm()).setShowsAlpha(alpha);
         }
@@ -506,20 +635,70 @@ impl AluColorWell {
     fn take_change(&self) -> Option<Event> {
         let ivars = self.ivars();
         let color = self.value()?;
-        if ivars.shown.replace(color) == color {
+        if ivars.writing.get() || ivars.seen.replace(color) == color {
             return None;
         }
+        self.write_later();
         if !self.in_drag() {
             self.drop_timer();
-            ivars.going.set(None);
+            self.forget_choice();
+            ivars.known.set(color);
             return Some(self.event(color, true));
         }
-        ivars.going.set(Some(color));
         self.watch_release();
-        (ivars.update.get() == ColorUpdate::Live).then(|| self.event(color, false))
+        // The pointer is still where it was as the app answered.
+        if ivars.chosen.replace(Some(color)) == Some(color) {
+            return None;
+        }
+        if ivars.update.get() != ColorUpdate::Live {
+            ivars.going.set(true);
+            return None;
+        }
+        ivars.known.set(color);
+        ivars.owed.set(true);
+        Some(self.event(color, false))
+    }
+
+    /// Its action was refused: back to what it had.
+    fn put_back(&self) {
+        if !self.ivars().writing.get() {
+            self.ivars().going.set(false);
+            self.write_later();
+        }
+    }
+
+    /// Once the panel's own action is over, show the colour the core knows,
+    /// unless a choice is on its way.
+    fn write_later(&self) {
+        if self.ivars().handling.replace(true) {
+            return;
+        }
+        let well = objc2::rc::Weak::from_retained(&self.retain());
+        let block = RcBlock::new(move |_: NonNull<NSTimer>| {
+            let Some(well) = well.load() else { return };
+            if well.ivars().handling.replace(false) && !well.ivars().going.get() {
+                well.write();
+            }
+        });
+        // SAFETY: as in `watch_release`; the timer goes once it has fired.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.0, false, &block);
+            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+    }
+
+    /// Drop what is on its way.
+    fn forget_choice(&self) {
+        self.ivars().chosen.set(None);
+        self.ivars().going.set(false);
+        self.ivars().owed.set(false);
     }
 
     fn event(&self, color: Rgba, committed: bool) -> Event {
+        let shared = self.ivars().shared.upgrade();
+        if shared.is_some_and(|shared| shared.state.borrow().test_driver) {
+            self.ivars().told.borrow_mut().push((color, committed));
+        }
         Event::ColorChanged {
             id: self.ivars().id,
             color,
@@ -576,29 +755,65 @@ impl AluColorWell {
         }
     }
 
-    /// The choice is over: report the colour that was on its way.
+    /// The choice is over: report the colour that was on its way, or the
+    /// app's own answer as the final one.
     fn settle(&self) {
-        self.drop_timer();
-        let Some(color) = self.ivars().going.take() else {
-            return;
+        let ivars = self.ivars();
+        let color = match (ivars.going.get(), ivars.owed.get()) {
+            (true, _) => ivars.chosen.get(),
+            (false, true) => Some(ivars.known.get()),
+            (false, false) => None,
         };
-        let Some(shared) = self.ivars().shared.upgrade() else {
-            return;
+        let (Some(color), Some(shared)) = (color, ivars.shared.upgrade()) else {
+            self.drop_timer();
+            return self.forget_choice();
         };
-        let event = self.event(color, true);
-        if shared.state.borrow().applying {
-            super::app_alert::report_when_idle(Rc::downgrade(&shared), Some(event));
-        } else {
-            shared.dispatch(event);
+        if !self.can_answer(&shared) {
+            self.drop_timer();
+            self.forget_choice();
+            return self.write();
         }
+        if shared.state.borrow().applying {
+            // The core hears nothing now: look again, at all of this.
+            return self.watch_release();
+        }
+        self.drop_timer();
+        self.forget_choice();
+        ivars.known.set(color);
+        shared.dispatch(self.event(color, true));
     }
 
-    /// End the session, and take the panel down: it would write to nothing.
-    fn close_panel(&self) {
-        if self.isActive() {
-            self.deactivate();
-            NSColorPanel::sharedColorPanel(self.mtm()).orderOut(None);
+    /// Whether the user may choose a colour for it now.
+    fn can_answer(&self, shared: &Shared) -> bool {
+        self.isEnabled() && !self.isHiddenOrHasHiddenAncestor() && !shared.is_blocked(self.window())
+    }
+
+    /// The session is over: the panel closed, or is another's, or the well
+    /// goes. Returns whether the panel was there before the session.
+    fn let_go(&self) -> bool {
+        let was_active = self.isActive();
+        // SAFETY: AppKit's own handling of the same call.
+        let _: () = unsafe { msg_send![super(self), deactivate] };
+        self.settle();
+        // What waits for the core still is shown until it answers.
+        if self.ivars().handling.replace(false) && !self.ivars().going.get() {
+            self.write();
         }
+        was_active && !TAKING_OVER.get() && give_panel_back(self.mtm())
+    }
+
+    /// End the session without a choice, and take the panel down unless it
+    /// was the app's: it would write to nothing.
+    fn close_panel(&self) {
+        self.drop_timer();
+        self.forget_choice();
+        if self.isActive() {
+            let was_there = self.let_go();
+            if !was_there {
+                NSColorPanel::sharedColorPanel(self.mtm()).orderOut(None);
+            }
+        }
+        self.write();
     }
 
     pub(super) fn set_enabled(&self, enabled: bool) {
@@ -611,9 +826,13 @@ impl AluColorWell {
     /// The widget is destroyed, or its window: what was on its way goes
     /// with it.
     pub(super) fn destroy(&self) {
-        self.ivars().going.set(None);
-        self.drop_timer();
         self.close_panel();
+    }
+
+    /// The colours reported since the last look and whether each was final,
+    /// for the test driver.
+    pub(super) fn take_told(&self) -> Vec<(Rgba, bool)> {
+        self.ivars().told.take()
     }
 
     /// Choose `color` in the panel as the user does, for the test driver;
@@ -707,7 +926,7 @@ pub(super) fn put_back(sender: &AnyObject) -> bool {
     if let Some(picker) = sender.downcast_ref::<AluDatePicker>() {
         picker.show(picker.ivars().shown.get());
     } else if let Some(well) = sender.downcast_ref::<AluColorWell>() {
-        well.show(well.ivars().shown.get());
+        well.put_back();
     } else {
         return false;
     }
@@ -715,8 +934,9 @@ pub(super) fn put_back(sender: &AnyObject) -> bool {
 }
 
 impl Shared {
-    /// The system's locale or clock changed: the native pickers write dates
-    /// its way from now on.
+    /// The system's locale, clock or time zone changed, or the day did: the
+    /// native pickers write dates its way from now on, and today is another
+    /// day.
     pub(super) fn follow_locale(&self) {
         if let Some(metrics) = &self.metrics {
             metrics.clear_dates();
