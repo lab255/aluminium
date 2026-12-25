@@ -313,6 +313,7 @@ function emit(op) {
 
 function flushOps() {
   flushQueued = false;
+  sendFocus();
   if (pending.length === 0) return;
   const ops = pending;
   pending = [];
@@ -1335,7 +1336,13 @@ class Handle {
   }
   /** Give the component's control the keyboard. */
   focus() {
-    if (this._node) emit({ Focus: { id: this._node.id } });
+    // One request waits, until its component is mounted in an open window.
+    waitingFocus.delete(this);
+    waitingFocus.add(this);
+    if (!flushQueued) {
+      flushQueued = true;
+      Promise.resolve().then(flushOps);
+    }
   }
   _write(name, value) {
     if (this._node) {
@@ -1350,7 +1357,26 @@ class Handle {
     for (const [name, value] of this._waiting.splice(0)) this._write(name, value);
   }
   _detach(m) {
-    if (this._node === m) this._node = null;
+    if (this._node !== m) return;
+    this._node = null;
+    // A request made for the component that went is not the next one's.
+    waitingFocus.delete(this);
+  }
+}
+
+/** The handles asked for the keyboard since the last flush, or while they
+ *  had no component, in order. */
+const waitingFocus = new Set();
+
+/** Send the requests whose component is mounted. Not while UI is being
+ *  built: its nodes may not be in their window yet. */
+function sendFocus() {
+  if (buildDepth > 0) return;
+  for (const handle of [...waitingFocus]) {
+    const m = handle._node;
+    if (!m || m.win.afterOpen) continue;
+    waitingFocus.delete(handle);
+    if (m.win.open) pending.push({ Focus: { id: m.id } });
   }
 }
 
@@ -1620,9 +1646,13 @@ let nextAlert = 1;
 export function showAlert(options) {
   return new Promise((resolve) => {
     const wire = alertOptions(options);
-    let win = currentWindow || handlerWindow;
-    if (options.window !== undefined) {
-      if (!(options.window instanceof WindowHandle)) throw new TypeError('showAlert(): window must come from useWindow()');
+    let win = null; // the app's
+    if (options.window === undefined) {
+      win = currentWindow || handlerWindow || onlyWindow();
+    } else if (options.window !== null) {
+      if (!(options.window instanceof WindowHandle)) {
+        throw new TypeError('showAlert(): window must come from useWindow(), or be null');
+      }
       win = options.window._win;
     }
     if (win && !win.open) {
@@ -1641,6 +1671,12 @@ export function showAlert(options) {
     if (win && win.afterOpen) win.afterOpen.push(show);
     else show();
   });
+}
+
+/** The app's window, if it has exactly one open. */
+function onlyWindow() {
+  const [only, another] = windows.values();
+  return only && !another ? only : null;
 }
 
 function alertOptions(o) {

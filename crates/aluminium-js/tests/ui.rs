@@ -655,6 +655,114 @@ fn a_handle_writes_to_its_component_and_focuses_it() {
     no_errors(&errors);
 }
 
+/// A request for the keyboard made before its component is mounted waits
+/// for it: in a window's root, and for a component a closure shows later.
+/// One made for a component that went away is not the next one's.
+#[test]
+fn a_focus_request_waits_for_its_component() {
+    let (mut ui, errors, _) = start(
+        "const early = createHandle(); const never = createHandle(); const later = createHandle();\n\
+         const shown = signal(false);\n\
+         const press = (label, onInvoke) => ui.Button({ label, onInvoke });\n\
+         early.focus(); never.focus();\n\
+         run({ title: 'T' }, () => {\n\
+           early.focus();\n\
+           return ui.Page({},\n\
+             ui.TextInput({ a11yLabel: 'first' }),\n\
+             ui.TextInput({ handle: early, a11yLabel: 'early' }),\n\
+             ui.VStack({}, () => shown.get() ? [ui.TextInput({ handle: later, a11yLabel: 'later' })] : []),\n\
+             press('show and focus', () => { shown.set(true); later.focus(); }),\n\
+             press('focus, then show', () => { later.focus(); shown.set(true); }),\n\
+             press('ask', () => later.focus()),\n\
+             press('focus and hide', () => { later.focus(); shown.set(false); }),\n\
+             press('show', () => shown.set(true)),\n\
+             press('hide', () => shown.set(false)),\n\
+             press('early', () => early.focus()));\n\
+         });",
+    );
+    let on = |ui: &ScriptUi, label: &str| ui.focused() == Some(labelled(ui, label));
+    assert!(on(&ui, "early"), "asked for in the root");
+    for both in ["show and focus", "focus, then show"] {
+        press(&mut ui, both);
+        assert!(on(&ui, "later"), "{both}");
+        press(&mut ui, "hide");
+        press(&mut ui, "early");
+        assert!(on(&ui, "early"));
+    }
+    press(&mut ui, "ask");
+    assert!(on(&ui, "early"), "nothing to focus yet");
+    press(&mut ui, "show");
+    assert!(on(&ui, "later"), "it waited");
+    press(&mut ui, "focus and hide");
+    press(&mut ui, "early");
+    press(&mut ui, "show");
+    assert!(on(&ui, "early"), "the old request went with its component");
+    no_errors(&errors);
+}
+
+/// A window's theme is there from its first frame: the first batch creates
+/// each widget once, in the theme's look, and nothing follows it.
+#[test]
+fn a_window_opens_in_its_theme() {
+    use aluminium_core::{Backend, Mutation, UiCore};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Keeps the first batch, and what the core still had to say after it.
+    #[derive(Clone, Default)]
+    struct First(Rc<RefCell<Vec<Vec<Mutation>>>>);
+    impl Backend for First {
+        fn run(self, core: UiCore) -> Result<(), aluminium_core::AluError> {
+            core.set_capabilities(aluminium_core::headless::headless_capabilities());
+            let mut batches = vec![core.init()];
+            while core.has_posted_work() {
+                batches.push(core.flush());
+            }
+            *self.0.borrow_mut() = batches;
+            Ok(())
+        }
+    }
+    let open = |options: &str, content: &str| {
+        let source = format!(
+            "import {{ ui, run, designKit, ThemeScope, signal }} from 'aluminium';\n\
+             const kit = designKit({{ name: 'K', accent: '#aa3355', radius: 9, density: 'comfortable' }});\n\
+             run({{ title: 'T'{options} }}, () => {content});"
+        );
+        let app = load_app(&script(&source)).unwrap_or_else(|e| panic!("{e}"));
+        let first = First::default();
+        app.app.run_with(first.clone()).expect("runs");
+        no_errors(&app.errors);
+        let batches = first.0.take();
+        assert!(
+            batches[1..].iter().all(Vec::is_empty),
+            "{:?}",
+            &batches[1..]
+        );
+        batches.into_iter().next().expect("a batch")
+    };
+    let content = "ui.Page({}, ui.Form({}, ui.Section({ title: 'S' },\n\
+           ui.Field({ label: 'Name' }, ui.TextInput({})), ui.Field({ label: 'On' }, ui.Switch({ on: true })))),\n\
+         ui.Button({ label: 'go', buttonStyle: 'prominent' }), ui.Slider({ value: 0.5 }), ui.Select({ items: ['a'] }),\n\
+         ui.Surface({ role: 'card' }, ui.Text({ text: 't', role: 'title1', color: 'accent' })))";
+    let plain = format!("{:?}", open("", content));
+    for theme in ["kit", "'fluent'"] {
+        let batch = open(&format!(", theme: {theme}"), content);
+        assert_ne!(format!("{batch:?}"), plain, "{theme} has a look of its own");
+        let mut made = BTreeSet::new();
+        for mutation in &batch {
+            match mutation {
+                Mutation::Create { id, .. } => assert!(made.insert(*id), "{id:?} twice"),
+                Mutation::Destroy { id } => panic!("{theme}: {id:?} was made for nothing"),
+                // Its look is in its `Create`, not put right afterwards.
+                Mutation::SetProp { id, prop } => panic!("{theme}: {id:?} got {prop:?} later"),
+                _ => {}
+            }
+        }
+        let last = made.iter().next_back().map(|id| id.0);
+        assert_eq!(last, Some(made.len() as u64), "{theme}: no id is missing");
+    }
+}
+
 /// A slot given as a closure follows it: children with keys keep their
 /// widgets through moves, and those that go are removed.
 #[test]

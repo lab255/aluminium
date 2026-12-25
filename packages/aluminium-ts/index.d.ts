@@ -347,7 +347,10 @@ export type LengthValue = number | LengthTokenName | readonly [token: LengthToke
 
 /** Acts on the component it is given to, as its `handle` prop. */
 export interface Handle {
-  /** Give the component's control the keyboard. */
+  /**
+   * Give the component's control the keyboard. Before the component is
+   * mounted the request waits for it, so it works in a window's root.
+   */
   focus(): void;
 }
 
@@ -433,10 +436,11 @@ export interface AlertOptions {
   suppression?: { title: string; checked?: boolean | Signal<boolean> };
   /**
    * The window it is about, from {@link useWindow}. By default the one
-   * whose handler or root is running; from anywhere else (a timer, or after
-   * an `await`) it is the app's.
+   * whose handler or root is running. From anywhere else (a timer, or after
+   * an `await`) it is the app's only window, or with several open, the
+   * app's own. `null` makes it the app's own on purpose.
    */
-  window?: WindowHandle;
+  window?: WindowHandle | null;
 }
 
 /**

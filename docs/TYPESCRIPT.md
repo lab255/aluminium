@@ -373,7 +373,9 @@ it is answered, unless `behavior` says otherwise: `'blockApp'` blocks every
 window, `'nonBlocking'` none.
 
 The alert belongs to the window whose handler is running. After an `await`
-no handler is, so pass `window` for a second alert, or it is the app's:
+or in a timer no handler is: it belongs to the app's window if exactly one
+is open, and with several open it is the app's own, tied to no window. Pass
+`window` to choose one, or `window: null` for the app's own on purpose:
 
 ```ts
 import { run, showAlert, ui, useWindow } from 'aluminium';

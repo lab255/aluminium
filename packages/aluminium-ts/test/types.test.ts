@@ -354,6 +354,9 @@ run({ title: 'x', activation: 'sometimes' }, () => 'x');
 run({ title: 'x', controls: { rollable: true } }, () => 'x');
 // @ts-expect-error — not a behavior.
 void showAlert({ title: 'x', behavior: 'blockEverything' });
+void showAlert({ title: 'x', window: null });
+// @ts-expect-error — a window comes from useWindow().
+void showAlert({ title: 'x', window: 1 });
 // @ts-expect-error — an alert needs a title.
 void showAlert({ message: 'x' });
 // @ts-expect-error — a kit has no such option.

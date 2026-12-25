@@ -40,11 +40,16 @@
     { "cmd": "alert", "title": "once", "button": 0 },
     { "check": "text", "is": "silent true" },
     { "check": "text", "is": "once: 0" }] },
-  { "name": "outside a handler the alert is the app's", "do": [
+  { "name": "after an await, with several windows open, the alert is the app's", "do": [
     { "cmd": "click", "label": "Ask later" },
     { "check": "alerts", "is": [{ "title": "later", "window": null, "behavior": "Block", "buttons": ["One", "Two"] }] },
     { "cmd": "alert", "title": "later", "button": 0 },
     { "check": "text", "is": "later: 0" }] },
+  { "name": "window: null is the app's, in a handler", "do": [
+    { "cmd": "click", "label": "Ask the app" },
+    { "check": "alerts", "is": [{ "title": "own", "window": null, "behavior": "Block", "buttons": ["One", "Two"] }] },
+    { "cmd": "alert", "title": "own", "button": 1 },
+    { "check": "text", "is": "own: 1" }] },
   { "name": "null when its window closes first", "do": [
     { "cmd": "click", "label": "Ask here" },
     { "check": "alerts", "is": [{ "title": "here", "window": 2, "behavior": "NonBlocking", "buttons": ["One", "Two"] }] },
@@ -55,6 +60,16 @@
     { "cmd": "click", "label": "Ask about second" },
     { "check": "alerts", "is": [] },
     { "check": "text", "is": "elsewhere: null" }] },
+  { "name": "after an await, with one window open, the alert is that window's", "do": [
+    { "cmd": "click", "label": "Ask later" },
+    { "check": "alerts", "is": [{ "title": "later", "window": 1, "behavior": "Block", "buttons": ["One", "Two"] }] },
+    { "cmd": "alert", "title": "later", "button": 1 },
+    { "check": "text", "is": "later: 1" }] },
+  { "name": "window: null is the app's, with one window open", "do": [
+    { "cmd": "click", "label": "Ask the app later" },
+    { "check": "alerts", "is": [{ "title": "app later", "window": null, "behavior": "Block", "buttons": ["One", "Two"] }] },
+    { "cmd": "alert", "title": "app later", "button": 0 },
+    { "check": "text", "is": "app later: 0" }] },
   { "name": "each alert was answered once", "do": [
-    { "check": "count", "of": ": ", "is": 10 }] }
+    { "check": "count", "of": ": ", "is": 13 }] }
 ]

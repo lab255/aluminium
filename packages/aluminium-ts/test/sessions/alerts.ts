@@ -32,6 +32,14 @@ run({ title: 'Main', width: 500, height: 600 }, () =>
         ask('later', { buttons: PLAIN })();
       },
     }),
+    ui.Button({
+      label: 'Ask the app later',
+      onInvoke: async () => {
+        await Promise.resolve();
+        ask('app later', { buttons: PLAIN, window: null })();
+      },
+    }),
+    ui.Button({ label: 'Ask the app', onInvoke: ask('own', { buttons: PLAIN, window: null }) }),
     ui.Button({ label: 'Click', onInvoke: () => clicks.update((n) => n + 1) }),
     ui.Text({ text: () => `clicks ${clicks.get()}` }),
     ui.Text({ text: () => `silent ${silent.get()}` }),
