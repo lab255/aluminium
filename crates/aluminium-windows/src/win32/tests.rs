@@ -34,8 +34,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetParent,
     GetWindowRect, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW, HWND_MESSAGE, MSG,
-    PM_NOREMOVE, PM_REMOVE, WA_ACTIVE, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
-    WM_APP, WM_CLOSE, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_QUIT,
+    PM_REMOVE, WA_ACTIVE, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CLOSE, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_QUIT,
 };
 
 /// Long enough for any posted message chain to settle; [`pump`] returns as
@@ -1186,12 +1186,6 @@ impl Drop for HostWindow {
     }
 }
 
-fn quit_pending() -> bool {
-    let mut msg = MSG::default();
-    // SAFETY: msg is valid for writes; PM_NOREMOVE leaves the queue as is.
-    unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_NOREMOVE) }.as_bool()
-}
-
 #[test]
 fn dropping_a_driver_leaves_the_hosts_queued_messages_alone() {
     let _serial = serial();
@@ -1224,8 +1218,8 @@ fn an_app_quitting_under_the_driver_posts_no_quit_into_the_host_queue() {
     assert!(driver.is_stopped());
     host.post(2);
     drop(driver);
-    assert!(!quit_pending(), "a stale WM_QUIT was left behind");
     assert_eq!(host.take_posted(), vec![2]);
+    assert_eq!(take_quit(), None, "a stale WM_QUIT was left behind");
 }
 
 #[test]
@@ -1263,8 +1257,9 @@ fn run_removes_only_its_own_quit_message() {
         .size(200.0, 100.0),
     );
     super::run(aluminium_core::UiCore::new(app)).expect("run");
-    assert_eq!(take_quit(), None, "run() left its WM_QUIT behind");
+    // The host's message first: looking for a WM_QUIT takes what is before it.
     let posted = host.take_posted();
+    assert_eq!(take_quit(), None, "run() left its WM_QUIT behind");
     assert!(
         posted.contains(&3),
         "the host's message was drained: {posted:?}"
@@ -1336,7 +1331,7 @@ fn another_session_closing_its_last_window_does_not_end_run() {
         "A quitting ended B's run() after {} of {TICKS} ticks",
         ticks.get()
     );
-    assert!(!quit_pending(), "a stale WM_QUIT was left behind");
+    assert_eq!(take_quit(), None, "a stale WM_QUIT was left behind");
     assert!(a.take_error().is_none());
 }
 
