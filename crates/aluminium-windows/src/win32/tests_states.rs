@@ -387,14 +387,16 @@ fn focus_during_a_drag_does_not_scroll_until_the_pointer_is_let_go() {
         let target = inner.clone();
         let app = window(move || {
             let (handle, focus) = (target.clone(), target.clone());
+            // The scroll view fills the window, whatever its own height: the
+            // inner surface starts below the window's 360 points.
             let tall = Surface::new()
-                .height(600.0)
+                .height(700.0)
                 .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, move |event| {
                     if event.phase == PointerPhase::Move {
                         focus.focus();
                     }
                 })
-                .child(Surface::new().height(300.0))
+                .child(Surface::new().height(600.0))
                 .child(
                     Surface::new()
                         .height(40.0)
@@ -402,9 +404,7 @@ fn focus_during_a_drag_does_not_scroll_until_the_pointer_is_let_go() {
                         .focusable(true)
                         .focus_handle(&handle),
                 );
-            // In a column: the window's own root would fill the window, and
-            // show the inner surface from the start.
-            Column::new().child(Scroll::new(tall).height(200.0)).into()
+            Scroll::new(tall).into()
         });
         let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
         driver.pump(SETTLE);
