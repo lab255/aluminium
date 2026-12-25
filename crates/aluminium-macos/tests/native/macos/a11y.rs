@@ -6,13 +6,28 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::runtime::UiCore;
 
+use aluminium_core::{WidgetId, WidgetKind};
+use aluminium_macos::MacosTestDriver;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::sel;
+use objc2_app_kit::{NSAccessibility, NSView};
+use objc2_foundation::NSNumber;
+
 use super::common::{driver, SETTLE};
 
 #[allow(dead_code)]
 #[path = "../../../../../examples/gallery-rs/src/main.rs"]
 mod gallery;
 
+#[path = "../../../../../tests/native/adjustable.rs"]
+mod adjustable;
+
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "a11y::an_assistive_client_adjusts_a_surface_and_a_dates_segments",
+        an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
     (
         "a11y::the_gallerys_accessibility_tree_is_the_headless_one",
         the_gallerys_accessibility_tree_is_the_headless_one,
@@ -38,6 +53,95 @@ pub const TESTS: &[(&str, fn())] = &[
         a_form_rows_icon_is_not_read,
     ),
 ];
+
+/// A client of NSAccessibility: it asks an element whether a selector is
+/// allowed before it uses it, as AppKit does for one in another process.
+struct Client(MacosTestDriver);
+
+impl Client {
+    fn element(&self, id: WidgetId) -> Retained<NSView> {
+        self.0.view(id).expect("a view")
+    }
+
+    fn allows(&self, id: WidgetId, selector: Sel) -> bool {
+        // SAFETY: any selector may be asked about.
+        unsafe { self.element(id).isAccessibilitySelectorAllowed(selector) }
+    }
+}
+
+impl adjustable::Assistive for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        self.0.widget_ids().into_iter().find(|&id| {
+            self.0
+                .view(id)
+                .and_then(|view| view.accessibilityIdentifier())
+                .is_some_and(|at| at.to_string() == test_id)
+        })
+    }
+
+    fn read(&self, id: WidgetId) -> adjustable::Reading {
+        let element = self.element(id);
+        let number = |value: Option<Retained<AnyObject>>| {
+            let value = value.expect("a value").downcast::<NSNumber>();
+            value.expect("a number").doubleValue()
+        };
+        adjustable::Reading {
+            value: number(element.accessibilityValue()),
+            min: number(element.accessibilityMinValue()),
+            max: number(element.accessibilityMaxValue()),
+            words: element
+                .accessibilityValueDescription()
+                .map(|s| s.to_string()),
+        }
+    }
+
+    fn set(&mut self, id: WidgetId, value: f64) -> bool {
+        self.0.adjust_accessibility(id, value).is_ok()
+    }
+
+    fn step(&mut self, id: WidgetId, up: bool, _by: f64) -> bool {
+        let selector = match up {
+            true => sel!(accessibilityPerformIncrement),
+            false => sel!(accessibilityPerformDecrement),
+        };
+        let element = self.element(id);
+        self.allows(id, selector)
+            && match up {
+                true => element.accessibilityPerformIncrement(),
+                false => element.accessibilityPerformDecrement(),
+            }
+    }
+
+    fn settable(&self, id: WidgetId) -> Option<bool> {
+        Some(self.allows(id, sel!(setAccessibilityValue:)))
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.0
+            .pump_until(std::time::Duration::from_secs(5), |driver| {
+                driver
+                    .widget_ids()
+                    .into_iter()
+                    .any(|id| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+            })
+    }
+}
+
+/// `AccessibilityRange` through NSAccessibility: the value, its limits and
+/// words, setting it, and the increment and decrement actions.
+fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
+    let mut client = Client(driver(adjustable::app()));
+    adjustable::run(&mut client);
+    // A surface that is no slider offers clients none of this, and its
+    // press as before.
+    let plain = client.0.widget_ids().into_iter().find(|id| {
+        let kind = client.0.snapshot(*id).map(|s| s.kind);
+        kind == Some(WidgetKind::Surface) && client.element(*id).accessibilityMinValue().is_none()
+    });
+    let plain = plain.expect("the field's own surface");
+    assert!(!client.allows(plain, sel!(accessibilityPerformIncrement)));
+    assert!(client.allows(plain, sel!(accessibilityPerformPress)));
+}
 
 /// The gallery as `main` runs it, in the light appearance so the tree
 /// reads the same on any system setting.

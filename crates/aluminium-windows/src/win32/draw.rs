@@ -26,14 +26,16 @@
 //! * **Shapes.** A `Shape` is a surface-class window that paints what is
 //!   behind it, then the path (`ID2D1PathGeometry`, the view box
 //!   scaled to the frame on each axis; stroke widths are points, not
-//!   scaled) filled, then stroked, inside a layer at the shape's opacity.
+//!   scaled) filled, with a colour or the gradient that replaces it (an
+//!   `ID2D1LinearGradientBrush`), then stroked, inside a layer at the
+//!   shape's opacity.
 //!
 //! This is Direct2D drawing into each window's DC (an `ID2D1DCRenderTarget`
 //! the session keeps), not a DirectComposition visual tree.
 
 use aluminium_core::protocol::{
-    ColorValue, CornerRadii, FillRule, LineCap, LineJoin, PathCommand, Rgba, ShapePath, Stroke,
-    WidgetId,
+    ColorValue, CornerRadii, FillRule, LineCap, LineJoin, LinearGradient, PathCommand, Rgba,
+    ShapePath, Stroke, WidgetId,
 };
 
 use super::appearance::{resolve, Palette};
@@ -49,16 +51,16 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry,
-    ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_SQUARE,
-    D2D1_COMBINE_MODE_INTERSECT, D2D1_DASH_STYLE_SOLID, D2D1_DEFAULT_FLATTENING_TOLERANCE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_BEVEL, D2D1_LINE_JOIN_MITER_OR_BEVEL,
-    D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1GeometrySink,
+    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT,
+    D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_SQUARE, D2D1_COMBINE_MODE_INTERSECT,
+    D2D1_DASH_STYLE_SOLID, D2D1_DEFAULT_FLATTENING_TOLERANCE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_LINE_JOIN_BEVEL, D2D1_LINE_JOIN_MITER_OR_BEVEL, D2D1_LINE_JOIN_ROUND,
+    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, HDC};
@@ -73,6 +75,8 @@ use windows_numerics::Vector2 as D2D_POINT_2F;
 pub(super) struct ShapeData {
     pub(super) path: Option<ShapePath>,
     pub(super) fill: Option<ColorValue>,
+    /// Drawn in the fill's place while set.
+    pub(super) gradient: Option<LinearGradient>,
     pub(super) stroke: Option<Stroke>,
 }
 
@@ -96,6 +100,24 @@ pub(super) fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
 
 pub(super) fn point(x: f32, y: f32) -> D2D_POINT_2F {
     D2D_POINT_2F { X: x, Y: y }
+}
+
+/// A render target for any DC, in device pixels.
+fn dc_target(factory: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
+    let props = D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        // Device pixels: the callers convert points themselves.
+        dpiX: 96.0,
+        dpiY: 96.0,
+        usage: D2D1_RENDER_TARGET_USAGE_NONE,
+        minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+    };
+    // SAFETY: props is fully initialized.
+    unsafe { factory.CreateDCRenderTarget(&props) }
 }
 
 /// Paint into `hdc` (whose client area is `rect`, pixels) with `draw`,
@@ -126,20 +148,7 @@ pub(super) fn with_target(
         return false;
     };
     if d2d.target.is_none() {
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            // Device pixels: the callers convert points themselves.
-            dpiX: 96.0,
-            dpiY: 96.0,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        // SAFETY: props is fully initialized.
-        match unsafe { d2d.factory.CreateDCRenderTarget(&props) } {
+        match dc_target(&d2d.factory) {
             Ok(target) => d2d.target = Some(target),
             Err(_) => return false,
         }
@@ -550,6 +559,7 @@ pub(super) fn paint_shape(
     behind: Option<&Behind>,
     path: Option<&ShapePath>,
     fill: Option<Rgba>,
+    gradient: Option<&LinearGradient>,
     stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
     opacity: f32,
 ) -> bool {
@@ -591,8 +601,13 @@ pub(super) fn paint_shape(
                 },
                 &layer,
             );
-            if let Some(fill) = fill {
+            // A gradient with no line to run along is one colour.
+            let solid = gradient.map_or(fill, LinearGradient::solid);
+            if let Some(fill) = solid {
                 let brush = target.CreateSolidColorBrush(&color(fill, 1.0), None)?;
+                target.FillGeometry(&geometry, &brush, None);
+            } else if let Some(gradient) = gradient {
+                let brush = gradient_brush(target, gradient, w, h)?;
                 target.FillGeometry(&geometry, &brush, None);
             }
             if let Some((c, width, cap, join)) = stroke {
@@ -606,6 +621,39 @@ pub(super) fn paint_shape(
         }
         Ok(())
     })
+}
+
+/// `gradient` across a frame of `w` by `h` pixels: interpolated in sRGB
+/// (`GAMMA_2_2`), alpha apart from the colours as a stop collection made by
+/// a Direct2D 1.0 target does, and its end colours running on.
+fn gradient_brush(
+    target: &ID2D1RenderTarget,
+    gradient: &LinearGradient,
+    w: f32,
+    h: f32,
+) -> Result<ID2D1LinearGradientBrush> {
+    let stops: Vec<D2D1_GRADIENT_STOP> = gradient
+        .stops
+        .iter()
+        .map(|stop| D2D1_GRADIENT_STOP {
+            position: stop.offset,
+            color: color(stop.color, 1.0),
+        })
+        .collect();
+    let at = |(x, y): (f32, f32)| D2D_POINT_2F { X: x * w, Y: y * h };
+    // SAFETY: the stops and the properties outlive the calls that copy them.
+    unsafe {
+        let stops =
+            target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        target.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: at(gradient.from),
+                endPoint: at(gradient.to),
+            },
+            None,
+            &stops,
+        )
+    }
 }
 
 fn stroke_style(factory: &ID2D1Factory, cap: LineCap, join: LineJoin) -> Result<ID2D1StrokeStyle> {
@@ -1402,4 +1450,127 @@ pub(super) fn paint_marks(shared: &Shared, hdc: HDC, rect: &RECT, marks: &[Mark]
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Drawing into a bitmap in memory: no window, and nothing on screen.
+
+    use super::*;
+    use aluminium_core::protocol::GradientStop;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
+        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+
+    /// `gradient` filling a white `w` by `h` bitmap: its `[r, g, b]`s.
+    fn filled(gradient: &LinearGradient, w: i32, h: i32) -> Vec<[u8; 3]> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: a memory DC and a DIB section made, drawn on, read and
+        // deleted here; `bits` is the section's `w * h * 4` bytes.
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let dib = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+                .expect("a bitmap");
+            let old = SelectObject(dc, dib.into());
+            let factory: ID2D1Factory =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).expect("Direct2D");
+            let target = dc_target(&factory).expect("a target");
+            let rect = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            target.BindDC(dc, &rect).expect("bound");
+            target.BeginDraw();
+            target.Clear(Some(&color(Rgba::rgb(255, 255, 255), 1.0)));
+            let (fw, fh) = (w as f32, h as f32);
+            let brush = gradient_brush(&target, gradient, fw, fh).expect("a brush");
+            let whole = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: fw,
+                bottom: fh,
+            };
+            target.FillRectangle(&whole, &brush);
+            target.EndDraw(None, None).expect("drawn");
+            let _ = GdiFlush();
+            let bytes = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            let pixels = bytes.as_chunks::<4>().0.iter();
+            let pixels = pixels.map(|&[b, g, r, _]| [r, g, b]).collect();
+            SelectObject(dc, old);
+            let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(dc);
+            pixels
+        }
+    }
+
+    fn near(found: [u8; 3], expected: [u8; 3]) -> bool {
+        found.iter().zip(expected).all(|(f, e)| f.abs_diff(e) <= 5)
+    }
+
+    /// Every pixel of a row is the colour the contract gives there: sRGB
+    /// interpolation, alpha not premultiplied (half red at half alpha over
+    /// white is `[191, 128, 128]`), hard edges, and end colours running on.
+    #[test]
+    fn a_gradient_brush_has_the_contracts_colours() {
+        let (red, blue) = (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 255));
+        let across = |from: f32, to: f32, stops: &[(f32, Rgba)]| {
+            let stops = stops.iter().map(|&(at, c)| GradientStop::new(at, c));
+            LinearGradient::new((from, 0.0), (to, 0.0), stops.collect())
+        };
+        let (w, h) = (100, 4);
+        for gradient in [
+            across(0.0, 1.0, &[(0.0, red), (1.0, blue)]),
+            across(0.0, 1.0, &[(0.0, Rgba::new(0, 0, 0, 0)), (1.0, red)]),
+            across(0.25, 0.75, &[(0.0, red), (1.0, blue)]),
+            across(
+                0.0,
+                1.0,
+                &[(0.0, red), (0.5, red), (0.5, blue), (1.0, blue)],
+            ),
+        ] {
+            let pixels = filled(&gradient, w, h);
+            for x in 0..w as usize {
+                let along = (x as f32 + 0.5) / w as f32;
+                let at = (along - gradient.from.0) / (gradient.to.0 - gradient.from.0);
+                let c = gradient.color_at(at).expect("a colour");
+                let alpha = f32::from(c.a) / 255.0;
+                let over = |v: u8| (f32::from(v) * alpha + 255.0 * (1.0 - alpha)).round() as u8;
+                let expected = [over(c.r), over(c.g), over(c.b)];
+                let found = pixels[2 * w as usize + x];
+                assert!(
+                    near(found, expected),
+                    "{gradient:?} at {x}: {found:?}, not {expected:?}"
+                );
+            }
+        }
+    }
+
+    /// The bands are at right angles to the line in points, not in
+    /// fractions of the frame.
+    #[test]
+    fn a_diagonal_gradients_bands_are_at_right_angles_to_it() {
+        let stops = vec![
+            GradientStop::new(0.0, Rgba::rgb(255, 0, 0)),
+            GradientStop::new(1.0, Rgba::rgb(0, 0, 255)),
+        ];
+        let gradient = LinearGradient::new((0.0, 0.0), (1.0, 1.0), stops);
+        let pixels = filled(&gradient, 100, 30);
+        let lower_left = pixels[29 * 100];
+        assert!(near(lower_left, [234, 0, 21]), "{lower_left:?}");
+    }
 }

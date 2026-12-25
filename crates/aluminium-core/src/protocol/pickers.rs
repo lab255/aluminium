@@ -398,8 +398,10 @@ impl GradientStop {
 /// A linear gradient that fills a `Shape` in place of its `Fill`
 /// ([`Prop::Gradient`](super::Prop::Gradient)). The points are fractions of
 /// the shape's frame, from 0 to 1. Stops are 2 to 16, in ascending order,
-/// interpolated in sRGB without premultiplied alpha. Gradients do not
-/// animate.
+/// interpolated in sRGB without premultiplied alpha; the first and last colours
+/// run on before and after them. A band of one colour lies at right angles to
+/// the line as drawn, in points, not in fractions. With both points the same,
+/// the last stop's colour fills the shape. Gradients do not animate.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -430,6 +432,44 @@ impl LinearGradient {
         let ordered = self.stops.iter().all(|s| (0.0..=1.0).contains(&s.offset))
             && self.stops.windows(2).all(|w| w[0].offset <= w[1].offset);
         finite && count && ordered
+    }
+
+    /// The one colour that fills the whole shape when the two points are
+    /// the same, so that there is no line to run along: the last stop's.
+    pub fn solid(&self) -> Option<Rgba> {
+        (self.from == self.to)
+            .then(|| self.stops.last())
+            .flatten()
+            .map(|stop| stop.color)
+    }
+
+    /// The colour at `offset` along the line (0 to 1): sRGB components and
+    /// alpha each interpolated on their own, and the first and last stops'
+    /// colours before and after them. `None` without stops.
+    pub fn color_at(&self, offset: f32) -> Option<Rgba> {
+        let (first, last) = (self.stops.first()?, self.stops.last()?);
+        // The last of several stops at one offset wins, as from there on.
+        let Some(after) = self.stops.iter().position(|s| s.offset > offset) else {
+            return Some(last.color);
+        };
+        if after == 0 {
+            return Some(first.color);
+        }
+        let (a, b) = (self.stops[after - 1], self.stops[after]);
+        let t = (offset - a.offset) / (b.offset - a.offset);
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+        Some(Rgba::new(
+            mix(a.color.r, b.color.r),
+            mix(a.color.g, b.color.g),
+            mix(a.color.b, b.color.b),
+            mix(a.color.a, b.color.a),
+        ))
+    }
+
+    /// The colour a backend without `Capabilities::shape_gradients` fills
+    /// the shape with: the one half way along.
+    pub fn middle(&self) -> Option<Rgba> {
+        self.solid().or_else(|| self.color_at(0.5))
     }
 }
 
@@ -464,6 +504,24 @@ impl AccessibilityRange {
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.text = text.into();
         self
+    }
+
+    /// `value` within the range: what the core hands on for a value an
+    /// assistive client asks for. `None` for one that is no number.
+    pub fn clamp(&self, value: f64) -> Option<f64> {
+        // Not `f64::clamp`, which panics on a range that is empty.
+        (!value.is_nan()).then(|| value.min(self.max).max(self.min))
+    }
+
+    /// The value one step up or down, within the range.
+    pub fn stepped(&self, up: bool) -> Option<f64> {
+        self.clamp(self.value + if up { self.step } else { -self.step })
+    }
+
+    /// The value in words, unless they only repeat the number: what a
+    /// platform reads out in the number's place.
+    pub fn words(&self) -> Option<&str> {
+        (!self.text.is_empty() && self.text != self.value.to_string()).then_some(&self.text)
     }
 }
 
@@ -742,6 +800,57 @@ mod tests {
         assert!(!g((0..17).map(|i| stop(i as f32 / 16.0)).collect()).is_valid());
         assert!(!g(vec![stop(0.6), stop(0.4)]).is_valid());
         assert!(!g(vec![stop(0.0), stop(1.5)]).is_valid());
+    }
+
+    #[test]
+    fn a_gradients_colours_run_between_its_stops() {
+        let g = LinearGradient::new(
+            (0.0, 0.0),
+            (1.0, 0.0),
+            vec![
+                GradientStop::new(0.25, Rgba::new(255, 0, 0, 0)),
+                GradientStop::new(0.75, Rgba::new(0, 0, 255, 200)),
+                GradientStop::new(0.75, Rgba::rgb(0, 255, 0)),
+                GradientStop::new(0.9, Rgba::rgb(0, 0, 0)),
+            ],
+        );
+        assert_eq!(
+            g.color_at(0.0),
+            Some(Rgba::new(255, 0, 0, 0)),
+            "before the first"
+        );
+        // Not premultiplied: the clear end keeps its red.
+        assert_eq!(g.color_at(0.5), Some(Rgba::new(128, 0, 128, 100)));
+        assert_eq!(g.color_at(0.75), Some(Rgba::rgb(0, 255, 0)), "a hard edge");
+        assert_eq!(g.color_at(1.0), Some(Rgba::rgb(0, 0, 0)), "after the last");
+        assert_eq!(g.solid(), None);
+        let mut point = g.clone();
+        point.to = point.from;
+        assert_eq!(point.solid(), Some(Rgba::rgb(0, 0, 0)));
+        assert_eq!(point.middle(), point.solid());
+        assert_eq!(g.middle(), Some(Rgba::new(128, 0, 128, 100)));
+    }
+
+    #[test]
+    fn an_accessible_range_clamps_what_is_asked() {
+        let r = AccessibilityRange::new(0.95, 0.0, 1.0, 0.1).text("95%");
+        assert_eq!(r.clamp(7.0), Some(1.0));
+        assert_eq!(r.clamp(f64::NEG_INFINITY), Some(0.0));
+        assert_eq!(r.clamp(f64::NAN), None);
+        assert_eq!(r.stepped(true), Some(1.0));
+        assert_eq!(r.stepped(false), Some(0.85));
+        assert_eq!(r.words(), Some("95%"));
+        assert_eq!(
+            AccessibilityRange::new(3.0, 1.0, 9.0, 1.0)
+                .text("3")
+                .words(),
+            None
+        );
+        // An empty range does not panic.
+        assert_eq!(
+            AccessibilityRange::new(0.0, 2.0, 1.0, 1.0).clamp(5.0),
+            Some(2.0)
+        );
     }
 
     #[test]

@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, ButtonStyle, CornerRadii, Event, Figures, FontFamily, ImageFit, NativeParent,
-    PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, ButtonStyle, CornerRadii, Event, Figures, FontFamily, ImageFit, LinearGradient,
+    NativeParent, PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId,
+    WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -1091,7 +1092,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 _ => {}
             }
         }
-        Prop::Path(_) | Prop::Fill(_) | Prop::Stroke(_) => {
+        Prop::Path(_) | Prop::Fill(_) | Prop::Gradient(_) | Prop::Stroke(_) => {
             if let Some(shape) = shared
                 .state
                 .borrow_mut()
@@ -1102,6 +1103,8 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 match prop {
                     Prop::Path(path) => shape.path = path.validate().is_ok().then_some(path),
                     Prop::Fill(fill) => shape.fill = fill,
+                    // An invalid one draws nothing, as an invalid path.
+                    Prop::Gradient(g) => shape.gradient = g.filter(LinearGradient::is_valid),
                     Prop::Stroke(stroke) => shape.stroke = stroke,
                     _ => {}
                 }

@@ -448,9 +448,9 @@ pub(super) fn handle_surface_message(
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
     if msg == super::uia_provider::set_value_message() {
-        // A themed slider's UIA SetValue (`uia_provider.rs`).
+        // A range surface's UIA SetValue (`uia_provider.rs`).
         if usable(hwnd) {
-            super::uia_provider::press_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
+            super::uia_provider::set_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
         }
         return Some(LRESULT(0));
     }
@@ -611,10 +611,11 @@ pub(super) fn focus_cues_shown(hwnd: HWND) -> bool {
 /// drawn with Direct2D, and as a rectangle with GDI if that fails.
 fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
     use super::draw::SurfacePaint;
-    use aluminium_core::protocol::{LineCap, LineJoin, ShapePath};
+    use aluminium_core::protocol::{LineCap, LineJoin, LinearGradient, ShapePath};
     struct ShapeJob {
         path: Option<ShapePath>,
         fill: Option<Rgba>,
+        gradient: Option<LinearGradient>,
         stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
         opacity: f32,
     }
@@ -650,6 +651,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         let shape = w.shape.as_deref().map(|shape| ShapeJob {
             path: shape.path.clone(),
             fill: shape.fill.map(|c| super::appearance::resolve(c, palette)),
+            gradient: shape.gradient.clone(),
             stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
             opacity: w.opacity,
         });
@@ -669,6 +671,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
                 Some(&job.behind),
                 s.path.as_ref(),
                 s.fill,
+                s.gradient.as_ref(),
                 s.stroke,
                 s.opacity,
             ),

@@ -169,6 +169,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.surface_opacity = true;
     capabilities.surface_corner_radii = true;
     capabilities.shapes = true;
+    capabilities.shape_gradients = true;
     capabilities.transactions = true;
     capabilities.environment = true;
     capabilities.symbol_images = true;
@@ -178,6 +179,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.sibling_order = true;
     capabilities.hidden = true;
     capabilities.accessibility = true;
+    capabilities.accessibility_range = true;
     capabilities.focus = true;
     capabilities.key_events = true;
     capabilities.key_equivalents = true;

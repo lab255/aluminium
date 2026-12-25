@@ -481,6 +481,10 @@ listed as expected failures).
 | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | `Field::Indeterminate` |
 | `fn opacity(&self, id: WidgetId) -> Option<f64>` | `Field::Opacity`: the opacity the platform presents a surface at, two decimals (GTK's driver has it; on AppKit the test kit reads the `NSView`'s `alphaValue`) |
 
+The `adjust_accessibility` step sets a surface's `AccessibilityRange` through
+`BackendTestDriver::adjust_accessibility`, a trait method, which goes in by
+the platform's own assistive interface. A driver without it fails the step.
+
 The WS-1 Phase D chrome inputs go to the core trait's methods directly
 (`click_toolbar_item`, `click_status_item`, `drag_divider`,
 `simulate_reopen`, `simulate_quit_request`; the toolbar and status item ids

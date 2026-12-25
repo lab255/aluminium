@@ -39,6 +39,11 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGEventTypes",
     # The cell grid draws with Core Graphics (`src/appkit/cell_grid.rs`).
     "CGContext",
+    # A shape's gradient, drawn into an image for its layer.
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGGradient",
+    "CGImage",
     "CGFont",
 ] }
 # App-bundled fonts (`src/fonts.rs`): a face's descriptor from its data,

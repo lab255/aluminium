@@ -534,6 +534,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         Prop::Fill(fill) => update_paint(shared, id, entry, |paint| {
             paint.fill = fill.map(|c| gdk_rgba(resolve_color(c)))
         }),
+        Prop::Gradient(gradient) => {
+            if let Some(bad) = gradient.as_ref().filter(|g| !g.is_valid()) {
+                aluminium_core::unhandled!("gtk", "invalid Gradient", bad);
+            } else if let Native::Shape { shape, .. } = &entry.native {
+                shape.set_gradient(gradient);
+            }
+        }
         Prop::Stroke(stroke) => update_paint(shared, id, entry, |paint| {
             paint.stroke = stroke.map(|stroke| StrokeStyle {
                 color: gdk_rgba(resolve_color(stroke.color)),

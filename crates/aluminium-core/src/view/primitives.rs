@@ -10,8 +10,8 @@ use super::{
     Text, TextArea, TextInput,
 };
 use crate::protocol::{
-    CornerRadii, CursorKind, PathCommand, PointerEvent, PointerMask, Prop, Shadow, ShapePath, Size,
-    Stroke,
+    AccessibilityRange, CornerRadii, CursorKind, LinearGradient, PathCommand, PointerEvent,
+    PointerMask, Prop, Shadow, ShapePath, Size, Stroke,
 };
 use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
@@ -76,6 +76,37 @@ impl Shape {
     /// Draw no fill (the default).
     pub fn no_fill(mut self) -> Self {
         self.el.push_static_prop(Prop::Fill(None));
+        self
+    }
+
+    /// Fill the path with a gradient, in place of its `fill`. A backend
+    /// that draws none (`Capabilities::shape_gradients`) fills it with the
+    /// gradient's middle colour.
+    ///
+    /// ```
+    /// use aluminium_core::protocol::{GradientStop, LinearGradient};
+    /// use aluminium_core::view::{PathBuilder, Shape};
+    /// use aluminium_core::Rgba;
+    /// // From red at the leading edge to blue at the trailing one.
+    /// let bar = Shape::new(PathBuilder::rect(120.0, 8.0)).gradient(LinearGradient::new(
+    ///     (0.0, 0.0),
+    ///     (1.0, 0.0),
+    ///     vec![
+    ///         GradientStop::new(0.0, Rgba::rgb(255, 0, 0)),
+    ///         GradientStop::new(1.0, Rgba::rgb(0, 0, 255)),
+    ///     ],
+    /// ));
+    /// # let _ = bar;
+    /// ```
+    pub fn gradient(mut self, gradient: LinearGradient) -> Self {
+        self.el.push_static_prop(Prop::Gradient(Some(gradient)));
+        self
+    }
+
+    /// The gradient computed reactively; `None` shows the `fill`.
+    pub fn dynamic_gradient(mut self, f: impl Fn() -> Option<LinearGradient> + 'static) -> Self {
+        self.el
+            .push_dyn_prop(Prop::Gradient(None), Rc::new(move || Prop::Gradient(f())));
         self
     }
 
@@ -211,6 +242,17 @@ impl PathBuilder {
         self
     }
 
+    /// A rectangle filling the view box.
+    pub fn rect(width: f32, height: f32) -> ShapePath {
+        Self::new(width, height)
+            .move_to(0.0, 0.0)
+            .line_to(width, 0.0)
+            .line_to(width, height)
+            .line_to(0.0, height)
+            .close()
+            .build()
+    }
+
     /// An ellipse filling the view box, as four cubic Béziers.
     pub fn ellipse(width: f32, height: f32) -> ShapePath {
         // The standard circle approximation: control points at 0.5523 of
@@ -258,6 +300,22 @@ impl Surface {
         self
     }
 
+    /// Let assistive technology read a value on this surface and set it: a
+    /// drawn slider or a stepped field. `range` is read reactively, and
+    /// `on_adjust` hears each value asked for, already within the range.
+    /// The surface needs the `Slider` or `SpinButton` role
+    /// ([`Surface::a11y_role`]), and does its own pointer and key input.
+    ///
+    /// Without `Capabilities::accessibility_range` the value is read only.
+    pub fn a11y_range(
+        mut self,
+        range: impl Fn() -> AccessibilityRange + 'static,
+        on_adjust: impl Fn(f64) + 'static,
+    ) -> Self {
+        push_a11y_range(self.el_mut(), Rc::new(range), Rc::new(on_adjust));
+        self
+    }
+
     /// Report pointer events with the default mask: press (down, up,
     /// cancel) and drag (moves while this surface holds the capture).
     pub fn on_pointer(self, f: impl Fn(PointerEvent) + 'static) -> Self {
@@ -276,6 +334,40 @@ impl Surface {
         el.push_static_prop(Prop::PointerEvents(mask));
         self
     }
+}
+
+/// [`Surface::a11y_range`] on any surface's element. Where the backend has
+/// no adjustable surfaces the number goes in the props a themed control
+/// gives its own in, which backends read back, and its words in the help.
+pub(crate) fn push_a11y_range(
+    el: &mut Element,
+    range: Rc<dyn Fn() -> AccessibilityRange>,
+    on_adjust: Rc<dyn Fn(f64)>,
+) {
+    let adjustable =
+        crate::runtime::with_current_host(|host, _, _| host.capabilities().accessibility_range)
+            // Built before there is a core to ask: the tree leaves the
+            // range out where the backend cannot take it.
+            .unwrap_or(true);
+    if adjustable {
+        el.push_dyn_prop(
+            Prop::AccessibilityRange(None),
+            Rc::new(move || Prop::AccessibilityRange(Some(Box::new(range())))),
+        );
+        el.handlers.on_adjust = Some(on_adjust);
+        return;
+    }
+    let r = range.clone();
+    el.push_dynamic(Prop::Value, move || r().value);
+    let r = range.clone();
+    el.push_dynamic(
+        |(min, max)| Prop::Range { min, max },
+        move || {
+            let range = r();
+            (range.min, range.max)
+        },
+    );
+    el.push_dynamic(Prop::AccessibilityHelp, move || range().text);
 }
 
 impl Shape {

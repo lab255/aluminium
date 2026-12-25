@@ -13,6 +13,7 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.sibling_order = true;
     c.hidden = true;
     c.accessibility = true;
+    c.accessibility_range = true;
     c.focus = true;
     c.key_events = true;
     c.key_equivalents = true;
@@ -48,6 +49,7 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.surface_corner_radii = true;
     c.surface_shadow = true;
     c.shapes = true;
+    c.shape_gradients = true;
     c.transactions = true;
     // Layered child windows need the executable to declare Windows 8.
     c.surface_opacity = surface_opacity;
