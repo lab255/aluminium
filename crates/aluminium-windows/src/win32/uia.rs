@@ -219,7 +219,16 @@ impl Dumper<'_> {
             }
         }
         let name = unsafe { element.CurrentName() }?.to_string();
-        if !name.is_empty() {
+        // The name an unnamed clickable surface has from its text is one
+        // the reference tree does not have (as in AppKit's dump).
+        let from_content = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id.0)
+            .is_some_and(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable));
+        if !name.is_empty() && !from_content {
             let _ = write!(out, " {name:?}");
         }
         let automation_id = unsafe { element.CurrentAutomationId() }?.to_string();

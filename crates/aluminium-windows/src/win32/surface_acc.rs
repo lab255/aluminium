@@ -12,12 +12,19 @@
 //! the Invoke pattern, so `IInvokeProvider::Invoke` reaches the same path.
 //! The action is posted, not run, because Invoke must return before the
 //! application handles it.
+//!
+//! A button needs a name: a clickable surface the app has not named is
+//! called by the text inside it, as on macOS. The text is read when it is
+//! asked for, so it is always what the surface shows.
 
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use super::state::Shared;
 use super::util::key;
+use super::widgets::get_window_text;
+
+use aluminium_core::protocol::WidgetKind;
 
 use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -29,7 +36,8 @@ use windows::Win32::UI::Accessibility::{
     CreateStdAccessibleObject, IAccessible, IAccessible_Impl, LresultFromObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, RegisterWindowMessageW, CHILDID_SELF, OBJID_CLIENT, WM_NULL,
+    GetWindow, GetWindowLongW, PostMessageW, RegisterWindowMessageW, CHILDID_SELF, GWL_STYLE,
+    GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WM_NULL, WS_VISIBLE,
 };
 
 /// The private message a pressed surface posts to itself.
@@ -114,9 +122,65 @@ impl PressableSurface {
         })
         .unwrap_or(0)
     }
+
+    /// The text inside the surface, if that is what it is called by
+    /// (`a11y::content_names`). Empty with no text inside: the standard
+    /// object would then answer with a label beside the surface.
+    fn content_name(&self) -> Option<String> {
+        let hwnd = self.hwnd;
+        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
+            let hwnd = HWND(hwnd as *mut _);
+            let unnamed = {
+                let st = shared.state.try_borrow().ok()?;
+                let id = st.widget_ids.get(&key(hwnd))?;
+                let w = st.widgets.get(&id.0)?;
+                super::a11y::content_names(w.kind, &w.a11y, w.clickable)
+            };
+            unnamed.then(|| {
+                let mut texts = Vec::new();
+                collect_texts(shared, hwnd, &mut texts);
+                texts.join(" ")
+            })
+        })
+        .flatten()
+    }
 }
 
-// Every method but the default action delegates to the standard object.
+/// The text of the labels under `parent`, in sibling order, without what
+/// is hidden from the user or from assistive technology.
+fn collect_texts(shared: &Shared, parent: HWND, texts: &mut Vec<String>) {
+    // SAFETY: plain window-manager queries (here and below).
+    let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
+    while let Some(child) = next {
+        let label = {
+            let Ok(st) = shared.state.try_borrow() else {
+                return;
+            };
+            let widget = st
+                .widget_ids
+                .get(&key(child))
+                .and_then(|id| st.widgets.get(&id.0));
+            // A window that is no widget is part of a control.
+            widget
+                .filter(|w| !w.a11y.hidden)
+                .map(|w| w.kind == WidgetKind::Label)
+        };
+        // SAFETY: as above.
+        let shown = unsafe { GetWindowLongW(child, GWL_STYLE) } as u32 & WS_VISIBLE.0 != 0;
+        // The text is read with no borrow held: it sends the label a message.
+        match label.filter(|_| shown) {
+            Some(true) => {
+                texts.extend(Some(get_window_text(child)).filter(|text| !text.is_empty()));
+            }
+            Some(false) => collect_texts(shared, child, texts),
+            None => {}
+        }
+        // SAFETY: as above.
+        next = unsafe { GetWindow(child, GW_HWNDNEXT) }.ok();
+    }
+}
+
+// Every method but the name, the state and the default action delegates to the standard object.
 #[allow(non_snake_case)]
 impl IDispatch_Impl for PressableSurface_Impl {
     fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
@@ -181,6 +245,11 @@ impl IAccessible_Impl for PressableSurface_Impl {
         unsafe { self.inner.get_accChild(varchild) }
     }
     fn get_accName(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
+        if is_self(varchild) {
+            if let Some(name) = self.content_name() {
+                return Ok(BSTR::from(name));
+            }
+        }
         unsafe { self.inner.get_accName(varchild) }
     }
     fn get_accValue(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {

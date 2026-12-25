@@ -500,6 +500,59 @@ fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
     own_name::run(&mut Client::start(own_name::app()));
 }
 
+/// A clickable surface the app has not named is called by the text it
+/// shows now, without what is hidden; one with no text has no name, not
+/// that of the label beside it, and neither has a group that takes clicks
+/// for its parts. The dump leaves the made-up name out, as
+/// the reference has none.
+#[test]
+fn an_unnamed_clickable_surface_is_called_by_the_text_inside_it() {
+    use own_name::Named;
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    let (what, secret) = (signal("Report"), signal(true));
+    let mut client = Client::start(window(move || {
+        let card = Column::new()
+            .child(Text::dynamic(move || what.get().to_string()))
+            .child(Text::new("secret").a11y_hidden(true))
+            .child(Text::new("gone").hidden(move || !secret.get()))
+            .child(Row::new().child(Text::new("Ready & waiting")));
+        Column::new()
+            .child(Surface::new().on_click(|| {}).test_id("card").child(card))
+            .child(Text::new("Beside"))
+            .child(
+                Surface::new()
+                    .on_click(|| {})
+                    .width(20.0)
+                    .height(20.0)
+                    .test_id("bare"),
+            )
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Group)
+                    .on_click(|| {})
+                    .test_id("group")
+                    .child(Text::new("Not a button")),
+            )
+            .into()
+    }));
+    let id = |client: &Client, at: &str| Named::find(client, at).expect(at);
+    let (card, bare, group) = (
+        id(&client, "card"),
+        id(&client, "bare"),
+        id(&client, "group"),
+    );
+    assert_eq!(client.name(card, ""), "Report gone Ready & waiting");
+    assert_eq!(client.name(bare, ""), "");
+    assert_eq!(client.name(group, ""), "");
+    what.set("Plan");
+    secret.set(false);
+    client.apply(Vec::new());
+    assert_eq!(client.name(card, ""), "Plan Ready & waiting");
+    let tree = client.driver.a11y_tree().expect("the dump");
+    assert!(tree.contains("button id=\"card\""), "{tree}");
+}
+
 /// `AccessibilityRange` through UI Automation: `RangeValue` reads, limits,
 /// steps and sets the value, and `Value` reads its words.
 #[test]
