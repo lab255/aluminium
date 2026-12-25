@@ -20,7 +20,10 @@ run({ title: TITLE, width: 360, height: 240, autosave: 'aluminium-test-autosave'
   return ui.Page({}, ui.Text({ text: MARKER }));
 });
 
-setTimeout(async () => {
+void (async () => {
+  // A restored frame is reported once the window is open, later on a busy
+  // machine: a window still at its first size after this has none.
+  for (let i = 0; i < 100 && (!size || size.get().width === 360); i++) await sleep(20);
   const show = (what: string) => {
     const { width, height } = size!.get();
     console.log(`autosave: ${what} ${width}x${height}`);
@@ -30,4 +33,4 @@ setTimeout(async () => {
   native.__resizeProbe(workerData.handle, TITLE, 140, 60, MARKER);
   for (let i = 0; i < 100 && size!.get().width === 360; i++) await sleep(20);
   show('resized');
-}, 500);
+})();

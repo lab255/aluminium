@@ -38,7 +38,7 @@ runNativeSuite({
       name: 'a window with autosave reopens as the last run left it',
       body(run) {
         const opened = () => {
-          const result = run(join(here, 'fixtures', 'autosave.ts'), 2500);
+          const result = run(join(here, 'fixtures', 'autosave.ts'), 6000);
           assert.equal(result.status, 0, `exit ${result.status}\n${result.stdout}\n${result.stderr}`);
           return result.stdout.split('\n').filter((l) => l.startsWith('autosave: '));
         };
