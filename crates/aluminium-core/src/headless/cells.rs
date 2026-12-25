@@ -116,6 +116,9 @@ pub(super) fn wave6_prop(w: &mut FakeWidget, prop: &Prop) -> bool {
         }
         Prop::Gradient(g) => {
             super::expect_kind(w, "Gradient", &[WidgetKind::Shape]);
+            if let Some(g) = g {
+                assert!(g.is_valid(), "invalid gradient {g:?}");
+            }
             w.wave6.gradient = g.clone();
         }
         Prop::AccessibilityRange(r) => {

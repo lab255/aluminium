@@ -1189,6 +1189,18 @@ impl BackendTestDriver for HeadlessUi {
             .ok_or_else(|| format!("{id} is not a table"))
     }
 
+    fn adjust_accessibility(&mut self, id: WidgetId, value: f64) -> DriverResult {
+        match self.widgets.get(&id) {
+            Some(w) if w.wave6.range.is_none() => Err(format!("{id} has no AccessibilityRange")),
+            Some(w) if !w.enabled => Err(format!("{id} is disabled")),
+            None => Err(format!("{id} is gone")),
+            Some(_) => {
+                HeadlessUi::adjust_accessibility(self, id, value);
+                Ok(())
+            }
+        }
+    }
+
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
         let count = self
             .tables

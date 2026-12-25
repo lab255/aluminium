@@ -316,6 +316,7 @@ pub use overlay::{
     OverlayPlacement, Popover, POPOVER_GAP,
 };
 pub use presentation::Animation;
+pub(crate) use primitives::push_a11y_range;
 pub use primitives::{PathBuilder, Shape};
 pub use split::{Pane, SplitView};
 pub use text::Text;

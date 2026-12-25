@@ -285,6 +285,24 @@ impl GtkTestDriver {
         a11y::atspi::do_action(&self.shared, id, index)
     }
 
+    /// `id`'s value over AT-SPI, as a screen reader reads it: the current,
+    /// least and greatest, and the text that stands for the number.
+    pub fn a11y_value(&self, id: WidgetId) -> Result<(f64, f64, f64, Option<String>), String> {
+        let client = a11y::atspi::client(&self.shared, id)?;
+        let number = |name: &str| {
+            let value = client.property("org.a11y.atspi.Value", name)?;
+            value.get::<f64>().ok_or(format!("{name} is no number"))
+        };
+        let text = client.property("org.a11y.atspi.Value", "Text").ok();
+        Ok((
+            number("CurrentValue")?,
+            number("MinimumValue")?,
+            number("MaximumValue")?,
+            text.and_then(|t| t.get::<String>())
+                .filter(|t| !t.is_empty()),
+        ))
+    }
+
     /// Set `id`'s value over AT-SPI, as a screen reader does.
     pub fn a11y_set_value(&mut self, id: WidgetId, value: f64) -> Result<(), String> {
         a11y::atspi::set_value(&self.shared, id, value)
@@ -1074,6 +1092,28 @@ impl BackendTestDriver for GtkTestDriver {
 
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> aluminium_core::inspect::DriverResult {
         self.scroll_table_to(id, top)
+    }
+
+    /// `CurrentValue` set over AT-SPI, which has no refusal: what was not
+    /// taken is what sent no event.
+    fn adjust_accessibility(
+        &mut self,
+        id: WidgetId,
+        value: f64,
+    ) -> aluminium_core::inspect::DriverResult {
+        let heard = |driver: &Self| {
+            let adjusted =
+                |e: &&Event| matches!(e, Event::AccessibilityAdjusted { id: at, .. } if *at == id);
+            let log = driver.shared.event_log.borrow();
+            log.iter().flatten().filter(adjusted).count()
+        };
+        let before = heard(self);
+        self.a11y_set_value(id, value)?;
+        if heard(self) > before {
+            Ok(())
+        } else {
+            Err(format!("{id} did not take an accessible value"))
+        }
     }
 
     fn table_rows_in_view(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<Vec<u32>> {

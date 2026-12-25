@@ -9,7 +9,7 @@ use super::super::shell::{Activate, Keys, Shell};
 use super::super::state::{control_cap, Flags, Painter};
 use super::locale::{digit, CalendarWords, Written};
 use super::model::{Part, Typed};
-use super::state::{adjustable, Picker, Spot};
+use super::state::{Picker, Spot};
 use crate::components::layout::{Grid, GridCollapse, GridColumn, GridItem};
 use crate::protocol::{
     AccessibilityRange, AccessibilityRole, Icon, Key, Modifiers, PointerButton, PointerMask,
@@ -368,34 +368,16 @@ fn segment(p: &Rc<Picker>, part: Part) -> View {
             .clone()
         })
     });
-    if adjustable() {
-        let q = p.clone();
-        el.push_dyn_prop(
-            Prop::AccessibilityRange(None),
-            Rc::new(move || Prop::AccessibilityRange(Some(Box::new(range(&q, part))))),
-        );
-        let q = p.clone();
-        el.handlers.on_adjust = Some(Rc::new(move |value| {
-            if q.is_enabled() {
-                q.edit(|e| e.set(part, value.round() as i32));
+    let (q, set) = (p.clone(), p.clone());
+    crate::view::push_a11y_range(
+        el,
+        Rc::new(move || range(&q, part)),
+        Rc::new(move |value| {
+            if set.is_enabled() {
+                set.edit(|e| e.set(part, value.round() as i32));
             }
-        }));
-    } else {
-        // The number as a themed number field gives its own, which these
-        // backends read back; and in words ("October") beside the name.
-        let q = p.clone();
-        el.push_dynamic(Prop::Value, move || range(&q, part).value);
-        let q = p.clone();
-        el.push_dynamic(
-            |(min, max)| Prop::Range { min, max },
-            move || {
-                let range = range(&q, part);
-                (range.min, range.max)
-            },
-        );
-        let q = p.clone();
-        el.push_dynamic(Prop::AccessibilityHelp, move || spoken_part(&q, part));
-    }
+        }),
+    );
     if let Some(id) = p.id(match part {
         Part::Year => "year",
         Part::Month => "month",

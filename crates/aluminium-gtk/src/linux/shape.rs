@@ -2,17 +2,19 @@
 //!
 //! It draws a `ShapePath` with cairo in a snapshot cairo node: the path's
 //! view box is scaled to the widget's size on each axis independently, the
-//! fill is drawn first, then the stroke, centred on the path, with a width
-//! in logical points that the view box does not scale. Everything is
-//! clipped to the frame (the parent canvas also clips each child to its
-//! frame). GSK renders a cairo node at the surface's scale, so the result
-//! is crisp at any backing scale.
+//! fill, or the gradient that replaces it, is drawn first, then the stroke,
+//! centred on the path, with a width in logical points that the view box does
+//! not scale. Everything is clipped to the frame (the parent canvas also clips
+//! each child to its frame). GSK renders a cairo node at the surface's scale,
+//! so the result is crisp at any backing scale.
 //!
 //! A shape takes no focus. It takes pointer input only while it reports
 //! pointer events (`set_can_target`); otherwise a press goes through to
 //! what is beneath, per the contract's hit-testing rule.
 
-use aluminium_core::protocol::{FillRule, LineCap, LineJoin, PathCommand, ShapePath};
+use aluminium_core::protocol::{
+    FillRule, LineCap, LineJoin, LinearGradient, PathCommand, ShapePath,
+};
 use gtk4::cairo;
 use gtk4::gdk;
 use gtk4::glib;
@@ -44,6 +46,8 @@ mod imp {
     pub struct Shape {
         pub(super) path: RefCell<Option<ShapePath>>,
         pub(super) paint: Cell<ShapePaint>,
+        /// Drawn in the fill's place while set. It does not animate.
+        pub(super) gradient: RefCell<Option<LinearGradient>>,
     }
 
     #[glib::object_subclass]
@@ -81,18 +85,53 @@ mod imp {
                 return;
             };
             let paint = self.paint.get();
-            if (paint.fill.is_none() && paint.stroke.is_none()) || width <= 0.0 || height <= 0.0 {
+            let gradient = self.gradient.borrow();
+            let empty = paint.fill.is_none() && paint.stroke.is_none() && gradient.is_none();
+            if empty || width <= 0.0 || height <= 0.0 {
                 return;
             }
             let bounds = graphene::Rect::new(0.0, 0.0, width, height);
             let cr = snapshot.append_cairo(&bounds);
-            draw(&cr, path, paint, width, height);
+            draw(&cr, path, paint, gradient.as_ref(), width, height);
         }
     }
 }
 
+/// `gradient` across a frame of `width` × `height`. Cairo interpolates each
+/// component, and alpha, on its own, as the contract has it.
+fn pattern(gradient: &LinearGradient, width: f32, height: f32) -> cairo::LinearGradient {
+    let at = |(x, y): (f32, f32)| (f64::from(x * width), f64::from(y * height));
+    let ((x0, y0), (x1, y1)) = (at(gradient.from), at(gradient.to));
+    let pattern = cairo::LinearGradient::new(x0, y0, x1, y1);
+    // The first and last colours run on.
+    pattern.set_extend(cairo::Extend::Pad);
+    let unit = |channel: u8| f64::from(channel) / 255.0;
+    let stop = |offset: f32, c: aluminium_core::Rgba| {
+        pattern.add_color_stop_rgba(
+            f64::from(offset),
+            unit(c.r),
+            unit(c.g),
+            unit(c.b),
+            unit(c.a),
+        )
+    };
+    match gradient.solid() {
+        // No line to run along, which cairo draws as its average colour.
+        Some(color) => stop(0.0, color),
+        None => gradient.stops.iter().for_each(|s| stop(s.offset, s.color)),
+    }
+    pattern
+}
+
 /// Trace `path` scaled to `width` × `height`, then fill and stroke it.
-fn draw(cr: &cairo::Context, path: &ShapePath, paint: ShapePaint, width: f32, height: f32) {
+fn draw(
+    cr: &cairo::Context,
+    path: &ShapePath,
+    paint: ShapePaint,
+    gradient: Option<&LinearGradient>,
+    width: f32,
+    height: f32,
+) {
     let sx = f64::from(width / path.view_box.width);
     let sy = f64::from(height / path.view_box.height);
     cr.rectangle(0.0, 0.0, f64::from(width), f64::from(height));
@@ -160,7 +199,10 @@ fn draw(cr: &cairo::Context, path: &ShapePath, paint: ShapePaint, width: f32, he
             f64::from(color.alpha()),
         )
     };
-    if let Some(fill) = paint.fill {
+    if let Some(gradient) = gradient {
+        let _ = cr.set_source(pattern(gradient, width, height));
+        let _ = cr.fill_preserve();
+    } else if let Some(fill) = paint.fill {
         source(fill);
         let _ = cr.fill_preserve();
     }
@@ -196,6 +238,11 @@ impl Shape {
 
     pub(crate) fn set_path(&self, path: ShapePath) {
         self.imp().path.replace(Some(path));
+        self.queue_draw();
+    }
+
+    pub(crate) fn set_gradient(&self, gradient: Option<LinearGradient>) {
+        self.imp().gradient.replace(gradient);
         self.queue_draw();
     }
 

@@ -1424,3 +1424,27 @@ fn a_switch_draws_as_a_fluent_toggle_switch() {
     assert!(near(toggled, on_fill), "toggled on: {toggled:06x}");
     ACCENT_OVERRIDE.with(|a| a.set(None));
 }
+
+// ---- Gradients ---------------------------------------------------------------
+
+#[path = "../../../../tests/native/gradients.rs"]
+mod gradients;
+
+/// Interpolation, straight alpha, hard edges, the colours that run on, the
+/// outline over the gradient, stacked gradients, and the changes: none (the
+/// fill again), other colours, another size.
+#[test]
+fn gradients_have_the_contracts_pixels() {
+    let _serial = serial();
+    // A background app: its window never activates or takes the foreground.
+    let mut driver = start(gradients::app().activation_policy(ActivationPolicy::Prohibited));
+    let shot = driver.capture(W).expect("a capture");
+    gradients::check(&shot, false).unwrap_or_else(|e| panic!("before:\n{e}"));
+    // Reported, not clicked: a click would activate the window.
+    let id = nth(&driver, WidgetKind::Button, 0);
+    let shared = driver.session().shared.clone();
+    super::dispatch::dispatch_event(&shared, Event::Clicked { id });
+    driver.pump(SETTLE);
+    let shot = driver.capture(W).expect("a capture");
+    gradients::check(&shot, true).unwrap_or_else(|e| panic!("after:\n{e}"));
+}

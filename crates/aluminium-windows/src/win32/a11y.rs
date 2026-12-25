@@ -111,8 +111,9 @@ fn services(shared: &Shared) -> Option<IAccPropServices> {
 
 /// Whether `prop` is a state this module annotates: `AccessibilitySelected`
 /// and `AccessibilityRequired` on any widget, and on a surface the themed
-/// control state (`Enabled`, `Checked`, `Value`, `Range`, `Items`,
-/// `Selected`), which a native widget shows itself.
+/// control state (`Enabled`, `Checked`, `Value`, `Range`,
+/// `AccessibilityRange`, `Items`, `Selected`), which a native widget shows
+/// itself.
 pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
     match prop {
         Prop::AccessibilitySelected(_) | Prop::AccessibilityRequired(_) => true,
@@ -120,6 +121,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
         | Prop::Checked(_)
         | Prop::Value(_)
         | Prop::Range { .. }
+        | Prop::AccessibilityRange(_)
         | Prop::Items(_)
         | Prop::Selected(_)
         | Prop::Text(_) => kind == WidgetKind::Surface,
@@ -130,6 +132,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
 /// Apply a state prop ([`is_state_prop`]) to widget `id`.
 pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     let selection = matches!(prop, Prop::Selected(_));
+    let mut was = None;
     let mut options = false;
     {
         let mut st = shared.state.borrow_mut();
@@ -144,6 +147,9 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             Prop::Checked(on) => a.themed.checked = on,
             Prop::Value(v) => a.themed.value = Some(v),
             Prop::Range { min, max } => a.themed.range = Some((min, max)),
+            Prop::AccessibilityRange(range) => {
+                was = Some(std::mem::replace(&mut a.themed.adjustable, range));
+            }
             Prop::Items(items) => {
                 options = a.themed.items != items;
                 a.themed.items = items;
@@ -156,6 +162,9 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     refresh(shared, id);
     if options {
         super::uia_choice::options_changed(shared, id);
+    }
+    if let Some(was) = was {
+        super::uia_provider::range_changed(shared, id, was.as_deref());
     }
     if selection {
         super::uia_choice::selection_changed(shared, id);
@@ -204,15 +213,19 @@ pub(super) fn annotated_state(
     state
 }
 
-/// The accessible value a themed control's surface reports: its number
-/// for a slider, progress indicator or spin button, its selected item's
-/// text for a pop-up button or radio group, its text for a group (a date
-/// picker's date in words).
+/// The accessible value a themed control's surface reports: its number,
+/// or its words (`AccessibilityRange`), for a slider, progress indicator or
+/// spin button, its selected item's text for a pop-up button or radio group,
+/// its text for a group (a date picker's date in words).
 fn annotated_value(a: &A11yData, role: Option<AccessibilityRole>) -> Option<String> {
     match role? {
         AccessibilityRole::Slider
         | AccessibilityRole::ProgressIndicator
-        | AccessibilityRole::SpinButton => a.themed.value.map(|v| v.to_string()),
+        | AccessibilityRole::SpinButton => a
+            .themed
+            .words()
+            .map(str::to_owned)
+            .or_else(|| a.themed.current().map(|v| v.to_string())),
         AccessibilityRole::PopUpButton | AccessibilityRole::RadioGroup => Some(
             a.themed
                 .items

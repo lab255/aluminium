@@ -11,14 +11,21 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::metrics::{CalendarLocale, DateOrder, HourCycle, Weekday};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::Date;
-use aluminium_core::{DatePicker, DatePickerStyle, WidgetKind, WindowId};
+use aluminium_core::{DatePicker, DatePickerStyle, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+#[path = "../../../../tests/native/adjustable.rs"]
+mod adjustable;
+
 pub const CASES: &[Case] = &[
+    (
+        "an_assistive_client_adjusts_a_surface_and_a_dates_segments",
+        an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
     ("a_locale_is_what_glibc_says", a_locale_is_what_glibc_says),
     ("the_time_is_the_users", the_time_is_the_users),
     (
@@ -404,4 +411,59 @@ fn only_a_day_keeps_the_keyboard_while_disabled() {
     driver.pump(SETTLE);
     assert!(!widget.is_sensitive(), "it is insensitive");
     assert!(!widget.grab_focus(), "it takes no focus");
+}
+
+/// A client on the accessibility bus.
+struct Client(GtkTestDriver);
+
+impl adjustable::Assistive for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        use gtk4::prelude::WidgetExt as _;
+        let ids = self.0.widgets().into_iter().map(|(id, _)| id);
+        ids.into_iter().find(|&id| {
+            let widget = self.0.native_widget(id);
+            widget.is_some_and(|widget| widget.widget_name() == test_id)
+        })
+    }
+
+    fn read(&self, id: WidgetId) -> adjustable::Reading {
+        let (value, min, max, words) = self.0.a11y_value(id).expect("a value");
+        adjustable::Reading {
+            value,
+            min,
+            max,
+            words,
+        }
+    }
+
+    fn set(&mut self, id: WidgetId, value: f64) -> bool {
+        self.0.adjust_accessibility(id, value).is_ok()
+    }
+
+    /// AT-SPI has no step: a client sets the value one step away.
+    fn step(&mut self, id: WidgetId, up: bool, by: f64) -> bool {
+        let value = self.read(id).value;
+        self.set(id, value + if up { by } else { -by })
+    }
+
+    /// AT-SPI does not say.
+    fn settable(&self, _id: WidgetId) -> Option<bool> {
+        None
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.0.pump(SETTLE);
+        self.0
+            .widgets()
+            .into_iter()
+            .any(|(id, _)| self.0.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+    }
+}
+
+/// `AccessibilityRange` over AT-SPI's Value: the value, its limits and
+/// words, and setting it.
+fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
+    let mut driver = GtkTestDriver::new(adjustable::app()).expect("a driver");
+    driver.pump(SETTLE);
+    adjustable::run(&mut Client(driver));
 }

@@ -475,6 +475,9 @@ pub(crate) trait CanvasImpl: WidgetImpl + ObjectSubclass<Type: IsA<Canvas>> {}
 
 unsafe impl<T: CanvasImpl> IsSubclassable<T> for Canvas {}
 
+/// What a range canvas does with a value assistive technology asks for.
+pub(crate) type Adjust = Box<dyn Fn(f64)>;
+
 mod range_imp {
     use super::*;
 
@@ -484,7 +487,9 @@ mod range_imp {
     /// for surfaces created with a range role (a themed slider, number
     /// input or progress indicator), so other canvases offer no Value.
     #[derive(Default)]
-    pub struct RangeCanvas;
+    pub struct RangeCanvas {
+        pub(super) adjust: std::cell::OnceCell<Adjust>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for RangeCanvas {
@@ -500,9 +505,17 @@ mod range_imp {
     impl gtk4::subclass::accessible::AccessibleImpl for RangeCanvas {}
 
     impl gtk4::subclass::accessible_range::AccessibleRangeImpl for RangeCanvas {
-        /// Read-only to assistive technology: the value is the app's.
-        fn set_current_value(&self, _value: f64) -> bool {
-            false
+        /// Assistive technology asks for a value. The value is the app's:
+        /// the core hears of it, and sends the new one if the app takes it.
+        ///
+        /// Always `true`, also for a value that is refused: GTK (4.22)
+        /// answers the D-Bus call of a range that says `false` with a
+        /// failure and no error, on which GIO aborts the process.
+        fn set_current_value(&self, value: f64) -> bool {
+            if let Some(adjust) = self.adjust.get() {
+                adjust(value);
+            }
+            true
         }
     }
 }
@@ -534,12 +547,14 @@ impl Canvas {
     }
 
     /// A canvas with the range role `role`, which assistive technology
-    /// reads a value from (see [`RangeCanvas`]).
-    pub(crate) fn range_with_role(role: gtk4::AccessibleRole) -> Self {
-        glib::Object::builder::<RangeCanvas>()
+    /// reads a value from (see [`RangeCanvas`]), and asks `adjust` to
+    /// change.
+    pub(crate) fn range_with_role(role: gtk4::AccessibleRole, adjust: Adjust) -> Self {
+        let canvas = glib::Object::builder::<RangeCanvas>()
             .property("accessible-role", role)
-            .build()
-            .upcast()
+            .build();
+        let _ = canvas.imp().adjust.set(adjust);
+        canvas.upcast()
     }
 
     /// Add `child` at `frame`, last.

@@ -365,6 +365,7 @@ fn render_icon(shared: &Shared, icon: Icon) -> HICON {
             None,
             Some(&path),
             None,
+            None,
             Some((ink, stroke, LineCap::Round, LineJoin::Round)),
             1.0,
         );

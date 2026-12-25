@@ -19,14 +19,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, CornerRadii, Event, PointerMask, Prop, Shadow, WidgetId,
+    AccessibilityRange, AccessibilityRole, CornerRadii, Event, PointerMask, Prop, Shadow, WidgetId,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGMutablePath, CGPath};
 use objc2_quartz_core::{CALayer, CAShapeLayer};
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
@@ -145,6 +145,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         Prop::Indeterminate(on) => view.update_control(|c| c.indeterminate = on),
         Prop::Value(value) => view.update_control(|c| c.value = value),
         Prop::Range { min, max } => view.update_control(|c| c.range = (min, max)),
+        Prop::AccessibilityRange(range) => view.update_control(|c| c.adjustable = range),
         Prop::Items(items) => view.update_control(|c| c.items = items),
         Prop::Selected(selected) => view.update_control(|c| c.selected = selected),
         _ => {}
@@ -270,9 +271,10 @@ pub(super) struct SurfaceViewIvars {
 
 /// What a surface given a control's role reports as that control, from the
 /// same props as the native kind: `Enabled`, `Checked` and `Indeterminate`
-/// (checkbox, switch), `Value` and `Range` (slider, spin button, progress),
-/// `Items` and `Selected` (pop-up button, radio group), and `Text` (a
-/// group's value: a date picker's date in words).
+/// (checkbox, switch), `Value` and `Range` (slider, spin button, progress), or
+/// `AccessibilityRange` (one assistive technology can set), `Items` and
+/// `Selected` (pop-up button, radio group), and `Text` (a group's value: a date
+/// picker's date in words).
 #[derive(Debug, Clone)]
 pub(super) struct ControlState {
     enabled: bool,
@@ -280,6 +282,9 @@ pub(super) struct ControlState {
     indeterminate: bool,
     value: f64,
     range: (f64, f64),
+    /// `AccessibilityRange`: over `value` and `range` while set, and what
+    /// lets assistive technology set the value.
+    adjustable: Option<Box<AccessibilityRange>>,
     items: Vec<String>,
     selected: usize,
     text: String,
@@ -293,10 +298,23 @@ impl Default for ControlState {
             indeterminate: false,
             value: 0.0,
             range: (0.0, 1.0),
+            adjustable: None,
             items: Vec::new(),
             selected: 0,
             text: String::new(),
         }
+    }
+}
+
+impl ControlState {
+    fn value(&self) -> f64 {
+        self.adjustable.as_ref().map_or(self.value, |r| r.value)
+    }
+
+    fn range(&self) -> (f64, f64) {
+        self.adjustable
+            .as_ref()
+            .map_or(self.range, |r| (r.min, r.max))
     }
 }
 
@@ -381,14 +399,62 @@ define_class!(
         #[unsafe(method_id(accessibilityMinValue))]
         fn accessibility_min_value(&self) -> Option<Retained<AnyObject>> {
             self.has_range()
-                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range.0).into())
+                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range().0).into())
         }
 
         // SAFETY: as above.
         #[unsafe(method_id(accessibilityMaxValue))]
         fn accessibility_max_value(&self) -> Option<Retained<AnyObject>> {
             self.has_range()
-                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range.1).into())
+                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range().1).into())
+        }
+
+        /// The value in words ("March"), read out in the number's place.
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilityValueDescription))]
+        fn accessibility_value_description(&self) -> Option<Retained<NSString>> {
+            self.value_words()
+        }
+
+        /// Assistive technology sets a surface with an
+        /// `AccessibilityRange`; what it asks for goes to the core, and the
+        /// value changes when the app says so.
+        // SAFETY: as above; the argument is an object or nil.
+        #[unsafe(method(setAccessibilityValue:))]
+        fn set_accessibility_value(&self, value: Option<&AnyObject>) {
+            let asked = value.and_then(|v| v.downcast_ref::<NSNumber>());
+            if let Some(asked) = asked {
+                self.adjust(|_| Some(asked.doubleValue()));
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(accessibilityPerformIncrement))]
+        fn accessibility_perform_increment(&self) -> bool {
+            self.adjust(|range| range.stepped(true))
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(accessibilityPerformDecrement))]
+        fn accessibility_perform_decrement(&self) -> bool {
+            self.adjust(|range| range.stepped(false))
+        }
+
+        /// The value can be set, and stepped, only on an enabled surface
+        /// with an `AccessibilityRange`: AppKit offers an attribute or
+        /// action to clients when its selector is allowed here.
+        // SAFETY: as above; the argument is a selector.
+        #[unsafe(method(isAccessibilitySelectorAllowed:))]
+        fn is_accessibility_selector_allowed(&self, selector: Sel) -> bool {
+            let adjusts = selector == sel!(setAccessibilityValue:)
+                || selector == sel!(accessibilityPerformIncrement)
+                || selector == sel!(accessibilityPerformDecrement);
+            if adjusts {
+                self.is_adjustable()
+            } else {
+                // SAFETY: the superclass implementation, same argument.
+                unsafe { msg_send![super(self), isAccessibilitySelectorAllowed: selector] }
+            }
         }
 
         // SAFETY: as above; returns an autoreleased NSString.
@@ -714,7 +780,9 @@ impl SurfaceView {
             AccessibilityRole::ProgressIndicator if control.indeterminate => None,
             AccessibilityRole::Slider
             | AccessibilityRole::SpinButton
-            | AccessibilityRole::ProgressIndicator => Some(NSNumber::new_f64(control.value).into()),
+            | AccessibilityRole::ProgressIndicator => {
+                Some(NSNumber::new_f64(control.value()).into())
+            }
             // As AppKit's own radio buttons and tabs report it.
             AccessibilityRole::RadioButton => {
                 Some(NSNumber::new_i32(i32::from(self.isAccessibilitySelected())).into())
@@ -728,6 +796,46 @@ impl SurfaceView {
             }
             _ => None,
         }
+    }
+
+    /// The words an `AccessibilityRange` gives its value.
+    fn value_words(&self) -> Option<Retained<NSString>> {
+        let control = self.ivars().control.borrow();
+        let range = control.adjustable.as_ref().filter(|_| self.has_range())?;
+        range.words().map(NSString::from_str)
+    }
+
+    /// Whether assistive technology can set the value: an enabled slider or
+    /// spin button with an `AccessibilityRange`.
+    fn is_adjustable(&self) -> bool {
+        let control = self.ivars().control.borrow();
+        control.enabled && control.adjustable.is_some() && self.has_range()
+    }
+
+    /// Hand the value `asked` gives for the range to the core, as assistive
+    /// technology setting it; whether it was.
+    fn adjust(&self, asked: impl FnOnce(&AccessibilityRange) -> Option<f64>) -> bool {
+        if !self.is_adjustable() {
+            return false;
+        }
+        let value = self
+            .ivars()
+            .control
+            .borrow()
+            .adjustable
+            .as_ref()
+            .and_then(|range| asked(range));
+        let (Some(value), Some(shared)) = (value, self.ivars().shared.upgrade()) else {
+            return false;
+        };
+        if shared.refuse_input(self.window()) {
+            return false;
+        }
+        shared.dispatch(Event::AccessibilityAdjusted {
+            id: self.ivars().id,
+            value,
+        });
+        true
     }
 
     /// Whether a themed progress indicator is indeterminate.

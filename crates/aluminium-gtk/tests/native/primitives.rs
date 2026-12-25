@@ -15,7 +15,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "../../../../tests/native/gradients.rs"]
+mod gradients;
+
 pub const CASES: &[Case] = &[
+    (
+        "gradients_have_the_contracts_pixels",
+        gradients_have_the_contracts_pixels,
+    ),
     (
         "a_background_thread_post_is_observed_natively",
         a_background_thread_post_is_observed_natively,
@@ -1464,6 +1471,26 @@ fn close(a: Rgba, b: Rgba) -> bool {
 
 const RED: Rgba = Rgba::rgb(230, 20, 20);
 const BLACK: Rgba = Rgba::rgb(0, 0, 0);
+
+/// Interpolation, straight alpha, hard edges, the colours that run on, the
+/// outline over the gradient, stacked gradients, and the changes: none (the
+/// fill again), other colours, another size.
+fn gradients_have_the_contracts_pixels() {
+    let mut driver = GtkTestDriver::new(gradients::app()).expect("a driver");
+    driver.pump(Duration::from_millis(300));
+    let shot = BackendTestDriver::capture(&driver, WindowId(1)).expect("a capture");
+    gradients::check(&shot, false).unwrap_or_else(|e| panic!("before:\n{e}"));
+    let button = driver
+        .widgets()
+        .into_iter()
+        .find(|(_, kind)| *kind == aluminium_core::WidgetKind::Button)
+        .expect("the button")
+        .0;
+    driver.perform(button, NativeAction::Click);
+    driver.pump(Duration::from_millis(300));
+    let shot = BackendTestDriver::capture(&driver, WindowId(1)).expect("a capture");
+    gradients::check(&shot, true).unwrap_or_else(|e| panic!("after:\n{e}"));
+}
 
 fn a_shape_is_drawn_with_its_fill() {
     let app = || {

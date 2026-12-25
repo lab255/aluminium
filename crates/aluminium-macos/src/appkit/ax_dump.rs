@@ -298,6 +298,11 @@ impl Shared {
                 if let Some(v) = number(&value) {
                     let _ = write!(out, " value={v}");
                 }
+                if let Some(words) = ns_string_attr(element, sel!(accessibilityValueDescription))
+                    .filter(|_| surface.is_some())
+                {
+                    let _ = write!(out, " value-text={words:?}");
+                }
             }
             "progress" => match self.indeterminate(id) {
                 true => {

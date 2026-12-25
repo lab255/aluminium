@@ -381,6 +381,9 @@ pub enum Step {
     /// Ask for a widget's context menu with a secondary click at `(x, y)`
     /// relative to its frame. WS-1D's `secondary_click(id, x, y)`.
     SecondaryClick { target: Locator, x: f32, y: f32 },
+    /// Set the located surface's accessible range as an assistive client
+    /// does (`BackendTestDriver::adjust_accessibility`).
+    AdjustAccessibility { target: Locator, value: f64 },
     /// Arm the answer to the next alert that opens (the front alert of
     /// its window). Used in order; an alert opened with nothing armed is
     /// dismissed. WS-1D's `respond_to_next_alert`.
@@ -708,6 +711,9 @@ impl fmt::Display for Step {
             }
             Step::SecondaryClick { target, x, y } => {
                 write!(f, "secondary click on {target} at ({x}, {y})")
+            }
+            Step::AdjustAccessibility { target, value } => {
+                write!(f, "set {target} to {value} as an assistive client")
             }
             Step::RespondToNextAlert(response) => write!(f, "answer the next alert {response:?}"),
             Step::PointerDown {
@@ -1208,6 +1214,15 @@ impl Scenario {
         })
     }
 
+    /// Set `target`'s accessible range as an assistive client does (see
+    /// [`Step::AdjustAccessibility`]).
+    pub fn adjust_accessibility(self, target: impl Into<Locator>, value: f64) -> Self {
+        self.step(Step::AdjustAccessibility {
+            target: target.into(),
+            value,
+        })
+    }
+
     /// Arm the next alert's answer (see [`Step::RespondToNextAlert`]).
     pub fn respond_to_next_alert(self, response: AlertResponse) -> Self {
         self.step(Step::RespondToNextAlert(response))
@@ -1571,6 +1586,11 @@ pub enum Input {
         x: f32,
         y: f32,
     },
+    /// [`Step::AdjustAccessibility`].
+    AdjustAccessibility {
+        id: WidgetId,
+        value: f64,
+    },
     RespondToNextAlert(AlertResponse),
     PointerDown {
         window: WindowId,
@@ -1653,6 +1673,7 @@ impl Input {
             Input::RespondToNextContextMenu(_) => "answering context menus",
             Input::HoldNextContextMenu => "holding context menus open",
             Input::SecondaryClick { .. } => "secondary clicks",
+            Input::AdjustAccessibility { .. } => "adjusting accessible ranges",
             Input::RespondToNextAlert(_) => "answering alerts",
             Input::PointerDown { .. }
             | Input::PointerMove { .. }
@@ -2372,6 +2393,12 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             } => locator
                 .resolve_context_menu(&target.tree())
                 .and_then(|id| target.input(&Input::SecondaryClick { id, x: *x, y: *y })),
+            Step::AdjustAccessibility {
+                target: locator,
+                value,
+            } => locator
+                .resolve(&target.tree())
+                .and_then(|id| target.input(&Input::AdjustAccessibility { id, value: *value })),
             Step::RespondToNextAlert(response) => {
                 target.input(&Input::RespondToNextAlert(*response))
             }
