@@ -82,6 +82,7 @@ mod images;
 mod keyboard;
 mod label_paint;
 mod lifecycle;
+mod list_focus;
 mod locale;
 pub(crate) mod log_view;
 mod menus;
@@ -140,6 +141,8 @@ mod tests_hooks;
 mod tests_interaction;
 #[cfg(test)]
 mod tests_lifecycle;
+#[cfg(test)]
+mod tests_list_focus;
 #[cfg(test)]
 mod tests_log_view;
 #[cfg(test)]
@@ -380,6 +383,7 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            list_focus: Cell::new(None),
             pointer_press: Cell::new(false),
             body_size,
             acc_props: RefCell::new(None),

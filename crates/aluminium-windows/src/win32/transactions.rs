@@ -484,6 +484,7 @@ pub(super) fn tick(shared: &Rc<Shared>) {
     }
     flush_frames(shared);
     super::order::stack_overlaps(shared);
+    super::list_focus::update(shared);
     super::behind::refresh(shared);
     super::images::refresh_changed(shared);
     let stop_timer = {

@@ -507,6 +507,7 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
         super::frames::scroll_to_visible(shared, id);
     }
     transactions::end_batch(shared);
+    super::list_focus::update(shared);
     // What the batch changed under an alert drawn inside its window.
     super::drawn_alert::refresh(shared, touched);
     // An open menu ends if the batch said so, and follows its theme.

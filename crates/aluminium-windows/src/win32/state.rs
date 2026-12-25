@@ -499,6 +499,8 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// Where the focused list shows its focus visual (`list_focus.rs`).
+    pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,

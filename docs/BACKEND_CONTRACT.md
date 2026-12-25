@@ -492,7 +492,9 @@ so the two can be compared.
   keyboard is used: the keys that move the focus or a selection
   bring it, a press of the pointer hides it (`win32/cues.rs`). A toolbar's
   items follow the same rule. Input an open menu takes changes nothing
-  behind it.
+  behind it. A focused list shows it round its selected row when that is the
+  only one and wholly in view, and else round the list
+  (`win32/list_focus.rs`).
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. AppKit must rebuild the key-view loop from sibling order; Win32

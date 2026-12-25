@@ -1041,6 +1041,12 @@ fn focus_colors(palette: Palette) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
     }
 }
 
+/// The widths of the focus visual's strokes, in pixels: outer, inner.
+pub(super) fn focus_strokes(dpi: u32) -> (f32, f32) {
+    let s = dpi as f32 / 96.0;
+    ((2.0 * s).round().max(2.0), s.round().max(1.0))
+}
+
 /// Fluent's focus visual over what `hdc` shows in `rect`: a 2-point outer
 /// stroke and a 1-point inner stroke of the opposite tone, inside the
 /// edge and following `radii`. Replaces GDI's dotted focus rectangle.
@@ -1054,13 +1060,11 @@ pub(super) fn paint_focus_visual(
 ) -> bool {
     let (outer_color, inner_color) = focus_colors(palette);
     with_target(shared, hdc, rect, |factory, target| {
-        let s = dpi as f32 / 96.0;
         let (w, h) = (
             (rect.right - rect.left) as f32,
             (rect.bottom - rect.top) as f32,
         );
-        let outer = (2.0 * s).round().max(2.0);
-        let inner = s.round().max(1.0);
+        let (outer, inner) = focus_strokes(dpi);
         let r = fit_radii(radii_px(radii, dpi), w, h);
         let ring = |inset: f32| {
             let rect = D2D_RECT_F {

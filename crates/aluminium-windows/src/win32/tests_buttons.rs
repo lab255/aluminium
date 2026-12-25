@@ -15,7 +15,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, FillRect, GetDC, GetPixel, RedrawWindow, ReleaseDC, SelectObject,
+    DeleteObject, DrawTextW, FillRect, GetBitmapBits, GetDC, RedrawWindow, ReleaseDC, SelectObject,
     UpdateWindow, DT_CALCRECT, DT_NOPREFIX, HGDIOBJ, RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY,
     SYS_COLOR_INDEX,
 };
@@ -49,7 +49,7 @@ const W: WindowId = WindowId(1);
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 
 /// Restores the overrides and failures a test sets, however it ends.
-struct Restore;
+pub(super) struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -61,20 +61,20 @@ impl Drop for Restore {
 }
 
 /// What a button shows, in its own pixels.
-struct Shot {
-    w: i32,
-    h: i32,
-    scale: f32,
+pub(super) struct Shot {
+    pub(super) w: i32,
+    pub(super) h: i32,
+    pub(super) scale: f32,
     pixels: Vec<u32>,
 }
 
 impl Shot {
-    fn of(driver: &Win32TestDriver, id: WidgetId) -> Shot {
+    pub(super) fn of(driver: &Win32TestDriver, id: WidgetId) -> Shot {
         Shot::at_screen(driver, screen_rect(driver.hwnd(id).unwrap()))
     }
 
     /// What window 1 shows in `rect`, in screen pixels.
-    fn at_screen(driver: &Win32TestDriver, rect: RECT) -> Shot {
+    pub(super) fn at_screen(driver: &Win32TestDriver, rect: RECT) -> Shot {
         let window = driver.window_hwnd(W).unwrap();
         let mut origin = POINT::default();
         // SAFETY: a plain query on a live window.
@@ -98,7 +98,7 @@ impl Shot {
         }
     }
 
-    fn at(&self, x: i32, y: i32) -> u32 {
+    pub(super) fn at(&self, x: i32, y: i32) -> u32 {
         self.pixels[(y * self.w + x) as usize]
     }
 
@@ -425,10 +425,8 @@ fn text_width(hwnd: HWND, text: &str) -> i32 {
     rect.right
 }
 
-/// In a contrast theme buttons have the theme's own colours, by the
-/// `HighContrast` resources of WinUI's button.
-#[test]
-fn a_contrast_theme_paints_buttons_in_its_own_colours() {
+/// Put `driver`'s windows in a contrast theme, until [`Restore`] drops.
+pub(super) fn use_contrast_theme(driver: &mut Win32TestDriver) {
     use windows::Win32::Graphics::Gdi::{
         COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
         COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
@@ -443,9 +441,6 @@ fn a_contrast_theme_paints_buttons_in_its_own_colours() {
         (COLOR_GRAYTEXT, Rgba::rgb(0xA6, 0xA6, 0xA6)),
         (COLOR_HOTLIGHT, Rgba::rgb(0x80, 0x80, 0xFF)),
     ];
-    let _serial = serial();
-    let _restore = Restore;
-    let mut driver = start(styles());
     CONTRAST_THEME.with(|t| t.set(Some(&THEME)));
     let tops = [
         driver.window_hwnd(W).unwrap(),
@@ -463,6 +458,16 @@ fn a_contrast_theme_paints_buttons_in_its_own_colours() {
         }
     }
     driver.pump(SETTLE);
+}
+
+/// In a contrast theme buttons have the theme's own colours, by the
+/// `HighContrast` resources of WinUI's button.
+#[test]
+fn a_contrast_theme_paints_buttons_in_its_own_colours() {
+    let _serial = serial();
+    let _restore = Restore;
+    let mut driver = start(styles());
+    use_contrast_theme(&mut driver);
     // Fill, border and label: at rest, pointed at, pressed, disabled.
     let standard = [
         (0x000000, 0xFFEE32, 0xFFEE32),
@@ -525,7 +530,7 @@ fn click(driver: &mut Win32TestDriver, rect: RECT) {
     driver.pump(SETTLE);
 }
 
-fn click_on(driver: &mut Win32TestDriver, id: WidgetId) {
+pub(super) fn click_on(driver: &mut Win32TestDriver, id: WidgetId) {
     click(driver, screen_rect(driver.hwnd(id).unwrap()));
 }
 
@@ -771,7 +776,7 @@ fn a_menus_keys_show_no_focus_visual_behind_it() {
 }
 
 /// What the screen has of `hwnd`: its own surface, not a print of it.
-fn on_screen(hwnd: HWND) -> Vec<u32> {
+pub(super) fn on_screen(hwnd: HWND) -> Vec<u32> {
     let mut rect = RECT::default();
     // SAFETY: plain queries on a live window; the DCs and the bitmap are
     // released, the bitmap deselected first.
@@ -783,8 +788,11 @@ fn on_screen(hwnd: HWND) -> Vec<u32> {
         let bitmap = CreateCompatibleBitmap(from, w, h);
         let old = SelectObject(dc, bitmap.into());
         BitBlt(dc, 0, 0, w, h, Some(from), 0, 0, SRCCOPY).unwrap();
-        let pixels = (0..w * h).map(|i| GetPixel(dc, i % w, i / w).0).collect();
         SelectObject(dc, old);
+        let mut pixels = vec![0u32; (w * h) as usize];
+        // The screen's bitmaps have four bytes a pixel, the last unused.
+        GetBitmapBits(bitmap, w * h * 4, pixels.as_mut_ptr().cast());
+        pixels.iter_mut().for_each(|p| *p &= 0x00FF_FFFF);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
         ReleaseDC(Some(hwnd), from);
