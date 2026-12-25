@@ -460,16 +460,25 @@ fn notes_is_its_twin() {
         "showcase-notes.ts",
         notes::app(),
         &[
-            Do(r#"{"cmd":"pointer","label":"Hiring loop","phase":"down","dx":0,"dy":0}"#),
-            Do(r#"{"cmd":"pointer","label":"Hiring loop","phase":"up","dx":0,"dy":0}"#),
+            // Notes by their second line: a chosen one's title is in the editor too.
+            Do(
+                r#"{"cmd":"pointer","label":"26 Nov · Two design engineers, one Windows specialist.","phase":"down","dx":0,"dy":0}"#,
+            ),
+            Do(
+                r#"{"cmd":"pointer","label":"26 Nov · Two design engineers, one Windows specialist.","phase":"up","dx":0,"dy":0}"#,
+            ),
             Do(r#"{"cmd":"type","label":"Title","text":"Hiring"}"#),
             Do(r#"{"cmd":"menu","path":["Edit","Find"]}"#),
             Do(r#"{"cmd":"type","label":"Search","text":"dal"}"#),
             Do(r#"{"cmd":"type","label":"Search","text":"nothing like it"}"#),
             Click("Done"),
             // Delete asks; Cancel and "Don't ask again" are heard; Undo.
-            Do(r#"{"cmd":"pointer","label":"Release notes","phase":"down","dx":0,"dy":0}"#),
-            Do(r#"{"cmd":"pointer","label":"Release notes","phase":"up","dx":0,"dy":0}"#),
+            Do(
+                r#"{"cmd":"pointer","label":"Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery.","phase":"down","dx":0,"dy":0}"#,
+            ),
+            Do(
+                r#"{"cmd":"pointer","label":"Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery.","phase":"up","dx":0,"dy":0}"#,
+            ),
             Do(r#"{"cmd":"menu","path":["Note","Delete"]}"#),
             Do(r#"{"cmd":"alert","title":"Delete “Release notes”?","button":"Cancel"}"#),
             Do(r#"{"cmd":"toolbarClick","window":1,"title":"Delete"}"#),
