@@ -390,7 +390,9 @@ fn press(
 
 /// A press `hwnd` has no use for: if it takes no pointer input at all (only
 /// the focus, say), the press is that of the nearest widget around it that
-/// does, as `HeadlessUi::hit_test` says. The focus stays where it is.
+/// does, as `HeadlessUi::hit_test` says. The focus stays where it is. A
+/// context menu takes no press: the release's default handling asks for the
+/// menu nearest to the point, whichever widget captured the pointer.
 fn press_through(
     shared: &Rc<Shared>,
     hwnd: HWND,
@@ -402,9 +404,7 @@ fn press_through(
     let (around, to) = {
         let st = shared.state.borrow();
         let takes = |w: &WidgetData| w.clickable || w.pointer_mask != PointerMask::NONE;
-        let own = st.widgets.get(&id.0)?;
-        // Its own menu asks for the right button's default handling.
-        if takes(own) || (button == PointerButton::Secondary && own.context_menu) {
+        if takes(st.widgets.get(&id.0)?) {
             return None;
         }
         // SAFETY: plain queries; a top-level window ends the walk.

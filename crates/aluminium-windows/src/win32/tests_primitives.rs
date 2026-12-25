@@ -5,7 +5,8 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     CornerRadii, CursorKind, Event, Modifiers, PathCommand, PointerButton, PointerEvent,
-    PointerMask, PointerPhase, Rect, Rgba, Shadow, ShapePath, Size, Stroke, WidgetKind, WindowId,
+    PointerMask, PointerPhase, Rect, Rgba, Shadow, ShapePath, Size, Stroke, WidgetId, WidgetKind,
+    WindowId,
 };
 
 use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
@@ -176,6 +177,60 @@ fn a_press_goes_through_a_focusable_surface_that_takes_none() {
         }
         // SAFETY: plain query.
         assert!(unsafe { GetCapture() }.0.is_null(), "still captured: {x}");
+    }
+}
+
+/// A right click inside a surface that takes presses opens the nearest
+/// context menu under the pointer: the pressed surface's own, or that of one
+/// between it and the surface the press goes to, which hears it as well.
+#[test]
+fn a_right_press_that_goes_through_still_opens_the_nearest_context_menu() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let part = || Surface::new().width(60.0).height(60.0);
+        let menu = || Menu::new("").item(MenuItem::new("Open", || {}));
+        Surface::new()
+            .on_pointer_events(PointerMask::PRESS, |_| {})
+            .context_menu(menu)
+            .child(
+                Row::new()
+                    .child(part().focusable(true).context_menu(menu))
+                    .child(
+                        part()
+                            .context_menu(menu)
+                            .child(part().focusable(true).a11y_label("Inner")),
+                    )
+                    .child(part().focusable(true)),
+            )
+            .into()
+    }));
+    let [pad, own, between, inner, bare] =
+        [0, 1, 2, 3, 4].map(|n| nth(&driver, WidgetKind::Surface, n));
+    for (pressed, owner) in [(own, own), (inner, between), (bare, pad)] {
+        driver.take_events();
+        driver.respond_to_next_context_menu(None);
+        BackendTestDriver::secondary_click(&mut driver, pressed, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE * 4);
+        let events = driver.take_events();
+        let menus: Vec<WidgetId> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ContextMenuRequested { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(menus, [owner], "{events:?}");
+        let phases: Vec<_> = pointer_events(&events)
+            .iter()
+            .map(|e| (e.id, e.phase))
+            .collect();
+        assert_eq!(
+            phases,
+            [(pad, PointerPhase::Down), (pad, PointerPhase::Up)],
+            "{events:?}"
+        );
+        // SAFETY: plain query.
+        assert!(unsafe { GetCapture() }.0.is_null(), "still captured");
     }
 }
 
