@@ -4,6 +4,7 @@
 use super::{values, ColorSpec, CompositeSpec, Value};
 use crate::protocol::Prop;
 use crate::reactive::{effect, signal, untrack, Scope, Signal};
+use crate::rows::RowStore;
 use crate::runtime::tree::{NodeEventKind, NodeId};
 use crate::runtime::CoreInner;
 use crate::style::Style;
@@ -53,6 +54,8 @@ pub(crate) struct CompositeState {
     pub edits: Cell<EditCount>,
     /// Writes to stream props not taken yet, in order.
     pub queue: RefCell<Vec<(&'static str, Value)>>,
+    /// How often each prop that a stream edits was written.
+    pub written: RefCell<HashMap<&'static str, u64>>,
     /// Bumped by each stream write.
     pub streamed: Signal<u64>,
     /// Objects the kind keeps across renders ([`Composite::keep`]).
@@ -380,6 +383,35 @@ impl Composite {
         t
     }
 
+    /// The rows of a kind whose `rows` stream edits its `items`: made from
+    /// `items` with `make(index, record)`, and then edited in place. They
+    /// are kept across renders, so an edit outlives a change of any other
+    /// prop; only a write to `items` replaces them.
+    pub(crate) fn row_store<T: Clone + 'static>(
+        &self,
+        make: impl Fn(usize, &Record) -> T + 'static,
+    ) -> RowStore<T> {
+        let written = || self.state.written.borrow().get("items").copied();
+        let read = || {
+            let records = self.records("items");
+            let rows = records.iter().enumerate().map(|(i, r)| make(i, r));
+            rows.collect::<Vec<T>>()
+        };
+        // Its signals live as long as the node, not as this render.
+        let kept = self.keep(|| KeptRows {
+            store: crate::reactive::run_in_scope(self.state.scope, || RowStore::new(read())),
+            made_from: Rc::new(Cell::new(written())),
+        });
+        if kept.made_from.replace(written()) != written() {
+            kept.store.set_all(read());
+        }
+        let store = kept.store.clone();
+        self.stream("rows", move |write| {
+            crate::components::content::table::apply_row_stream(&store, write, &make)
+        });
+        kept.store
+    }
+
     /// The nodes in slot `name`.
     pub fn slot(&self, name: &str) -> Vec<SlotChild> {
         self.state
@@ -502,6 +534,14 @@ impl CompositeState {
     pub(crate) fn is_hidden(&self) -> bool {
         self.client_props.borrow().contains(&Prop::Hidden(true))
     }
+}
+
+/// See [`Composite::row_store`].
+#[derive(Clone)]
+struct KeptRows<T: 'static> {
+    store: RowStore<T>,
+    /// The write to `items` the rows were made from.
+    made_from: Rc<Cell<Option<u64>>>,
 }
 
 /// One node in a composite's slot.

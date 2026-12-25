@@ -15,6 +15,8 @@ use crate::UiCore;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod rows;
+
 // ---------------------------------------------------------------------------
 // Helpers
 

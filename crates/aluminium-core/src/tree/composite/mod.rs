@@ -435,6 +435,10 @@ pub struct PropSpec {
     /// state: writes queue in order, none replaces another, and the kind
     /// takes them with [`Composite::stream`].
     pub stream: bool,
+    /// The prop each write of this stream edits (a list's `rows` edit its
+    /// `items`): a write to that one starts afresh, whatever its value was
+    /// and whatever edits were still queued.
+    pub edits: Option<&'static str>,
     /// Setting it updates the control in place (no re-render), as a bound
     /// prop does; the control never writes it. The kind reads it with
     /// [`Composite::live`].
@@ -460,6 +464,7 @@ impl PropSpec {
             default,
             bound: false,
             stream: false,
+            edits: None,
             live: false,
             required: false,
             doc,
@@ -523,6 +528,13 @@ impl PropSpec {
     pub const fn stream(mut self) -> Self {
         self.stream = true;
         self
+    }
+
+    /// This prop, a stream of edits to the prop `name` (see
+    /// [`PropSpec::edits`]).
+    pub const fn stream_editing(mut self, name: &'static str) -> Self {
+        self.edits = Some(name);
+        self.stream()
     }
 
     /// This prop, one a binding should ask for (see

@@ -1,10 +1,10 @@
 //! Kinds for the semantic components: forms, groups, lists and feedback.
 
 use super::{children, length, pick};
-use crate::components::content::table::{apply_row_stream, row_edit_fields, single_of};
+use crate::components::content::table::{row_edit_fields, single_of};
 use crate::components::content::{
     Banner, BuildRows, EmptyState, Field, Form, FormRow, Group, IconColumn, LabeledContent, List,
-    ListItem, ListRow, ListRowProps, NavigableRow, ProgressView, RowStore, Section, Severity,
+    ListItem, ListRow, ListRowProps, NavigableRow, ProgressView, Section, Severity,
 };
 use crate::theme::{FormContext, FormStyle};
 use crate::tree::composite::{
@@ -350,14 +350,20 @@ fn lines(c: &Composite, name: &str) -> u32 {
     }
 }
 
+/// A row of a `List` composite. A line count it does not set is the
+/// list's, which can change while the row stays.
+#[derive(Clone)]
+struct RecordItem {
+    item: ListItem<String>,
+    title_lines: Option<u32>,
+    subtitle_lines: Option<u32>,
+}
+
 /// A list row from a record of `ROW_FIELDS`.
-fn list_item(i: usize, record: &Record, title_lines: u32, subtitle_lines: u32) -> ListItem<String> {
+fn list_item(i: usize, record: &Record) -> RecordItem {
     let title = record.text("title").unwrap_or_default();
     let key = record.text("key").unwrap_or_else(|| i.to_string());
-    let mut row = ListRowProps::new(title)
-        .title_lines(record.count("titleLines").unwrap_or(title_lines))
-        .subtitle_lines(record.count("subtitleLines").unwrap_or(subtitle_lines))
-        .disabled(record.flag("disabled").unwrap_or(false));
+    let mut row = ListRowProps::new(title).disabled(record.flag("disabled").unwrap_or(false));
     if let Some(subtitle) = record.text("subtitle") {
         row = row.subtitle(subtitle);
     }
@@ -367,7 +373,11 @@ fn list_item(i: usize, record: &Record, title_lines: u32, subtitle_lines: u32) -
     if let Some(id) = record.text("testId") {
         row = row.test_id(id);
     }
-    ListItem::new(key, row)
+    RecordItem {
+        item: ListItem::new(key, row),
+        title_lines: record.count("titleLines"),
+        subtitle_lines: record.count("subtitleLines"),
+    }
 }
 
 pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
@@ -375,19 +385,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     "components::content::List",
     |c| {
         let (title_lines, subtitle_lines) = (lines(c, "titleLines"), lines(c, "subtitleLines"));
-        let make = move |i: usize, record: &Record| list_item(i, record, title_lines, subtitle_lines);
-        let items: Vec<ListItem<String>> = c
-            .records("items")
-            .iter()
-            .enumerate()
-            .map(|(i, record)| make(i, record))
-            .collect();
-        // The rows live in a store so `rows` writes edit them in place.
-        let store = RowStore::new(items);
-        {
-            let store = store.clone();
-            c.stream("rows", move |write| apply_row_stream(&store, write, &make));
-        }
+        let store = c.row_store(list_item);
         // Each accessory slot child is the trailing view of the row whose
         // key is at its index in `accessoryKeys`.
         let accessories: Rc<Vec<(String, Rc<SlotChild>)>> = Rc::new(
@@ -398,13 +396,15 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         );
         let mut list = List::from_store(
             &store,
-            |item: &ListItem<String>| item.key.clone(),
-            move |item: &ListItem<String>| {
+            |row: &RecordItem| row.item.key.clone(),
+            move |data: &RecordItem| {
                 let mut row = ListRow::new("");
-                row.props = item.row.clone();
+                row.props = data.item.row.clone();
+                row.props.title_lines = data.title_lines.unwrap_or(title_lines);
+                row.props.subtitle_lines = data.subtitle_lines.unwrap_or(subtitle_lines);
                 row.accessory = accessories
                     .iter()
-                    .find(|(k, _)| *k == item.key)
+                    .find(|(k, _)| *k == data.item.key)
                     .map(|(_, child)| child.view());
                 row
             },
@@ -451,7 +451,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         PropDefault::Null,
         "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives.",
     )
-    .stream(),
+    .stream_editing("items"),
     PropSpec::choice(
         "buildRows",
         &["All", "Visible"],

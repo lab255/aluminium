@@ -3478,19 +3478,7 @@ fn record_row(i: usize, record: &Record) -> RecordRow {
 
 pub(crate) static TABLE: CompositeSpec =
     CompositeSpec::new("Table", "components::content::Table", |c| {
-        let rows: Vec<RecordRow> = c
-            .records("items")
-            .iter()
-            .enumerate()
-            .map(|(i, r)| record_row(i, r))
-            .collect();
-        let store = RowStore::new(rows);
-        {
-            let store = store.clone();
-            c.stream("rows", move |write| {
-                apply_row_stream(&store, write, &record_row)
-            });
-        }
+        let store = c.row_store(record_row);
         let mut table = Table::from_store(&store, |r: &RecordRow| r.key.clone())
             .disabled(|r| r.disabled)
             .build_rows(build_rows_of(c))
@@ -3560,7 +3548,7 @@ pub(crate) static TABLE: CompositeSpec =
             PropDefault::Null,
             "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives.",
         )
-        .stream(),
+        .stream_editing("items"),
         PropSpec::opt_text("label", "The table's accessible name."),
         PropSpec::choice(
             "selection",
