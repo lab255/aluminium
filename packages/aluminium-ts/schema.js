@@ -2526,6 +2526,21 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": "Readable",
+          "doc": "How wide the content grows: to a readable column, centred beyond it, or to the page's whole width, for a split view or an editor.",
+          "fields": [],
+          "name": "contentWidth",
+          "names": [
+            "Readable",
+            "Full"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
           "fields": [],

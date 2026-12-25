@@ -707,6 +707,8 @@ export interface PageProps extends CommonProps, Omit<LayoutProps, 'margin'> {
   spacing?: Dynamic<LengthValue | null>;
   /** Whether the page scrolls when its content is taller. Default: `'automatic'`. */
   scroll?: Dynamic<'automatic' | 'never'>;
+  /** How wide the content grows: to a readable column, centred beyond it, or to the page's whole width, for a split view or an editor. Default: `'readable'`. */
+  contentWidth?: Dynamic<'readable' | 'full'>;
   /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** Hide the view; it keeps no space. */

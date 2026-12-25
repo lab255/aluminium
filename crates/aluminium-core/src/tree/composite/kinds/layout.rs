@@ -2,15 +2,16 @@
 
 use super::{children, control_size, first_view, length, pick, CONTROL_SIZE};
 use crate::components::layout::{
-    ColumnWidth, ControlSizeScope, Grid, GridColumn, HStack, Inset, Page, PageScroll, VStack,
+    ColumnWidth, ControlSizeScope, Grid, GridColumn, HStack, Inset, Page, PageScroll, PageWidth,
+    VStack,
 };
 use crate::protocol::ControlSize;
 use crate::style::{Align, Justify};
 use crate::tree::composite::{CompositeSpec, PropDefault, PropSpec, PropType, SlotSpec};
 use crate::view::View;
 
-const ALIGNS: &[&str] = &["Default", "Start", "Center", "End", "Stretch", "Baseline"];
-const ALIGN_TABLE: &[(&str, Option<Align>)] = &[
+pub(crate) const ALIGNS: &[&str] = &["Default", "Start", "Center", "End", "Stretch", "Baseline"];
+pub(crate) const ALIGN_TABLE: &[(&str, Option<Align>)] = &[
     ("Default", None),
     ("Stretch", Some(Align::Stretch)),
     ("Start", Some(Align::Start)),
@@ -18,7 +19,7 @@ const ALIGN_TABLE: &[(&str, Option<Align>)] = &[
     ("End", Some(Align::End)),
     ("Baseline", Some(Align::Baseline)),
 ];
-const JUSTIFIES: &[&str] = &[
+pub(crate) const JUSTIFIES: &[&str] = &[
     "Start",
     "Center",
     "End",
@@ -26,7 +27,7 @@ const JUSTIFIES: &[&str] = &[
     "SpaceAround",
     "SpaceEvenly",
 ];
-const JUSTIFY_TABLE: &[(&str, Justify)] = &[
+pub(crate) const JUSTIFY_TABLE: &[(&str, Justify)] = &[
     ("Start", Justify::Start),
     ("Center", Justify::Center),
     ("End", Justify::End),
@@ -109,6 +110,11 @@ pub(crate) static PAGE: CompositeSpec =
                 ("Never", PageScroll::Never),
             ],
         ));
+        page = page.width(pick(
+            c,
+            "contentWidth",
+            &[("Readable", PageWidth::Readable), ("Full", PageWidth::Full)],
+        ));
         if let Some(margin) = length(c, "margin") {
             page = page.margin(margin);
         }
@@ -130,6 +136,13 @@ pub(crate) static PAGE: CompositeSpec =
             &["Automatic", "Never"],
             "Automatic",
             "Whether the page scrolls when its content is taller.",
+        ),
+        PropSpec::choice(
+            "contentWidth",
+            &["Readable", "Full"],
+            "Readable",
+            "How wide the content grows: to a readable column, centred beyond it, or \
+             to the page's whole width, for a split view or an editor.",
         ),
         CONTROL_SIZE,
     ])

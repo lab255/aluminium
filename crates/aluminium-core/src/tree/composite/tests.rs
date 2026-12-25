@@ -6866,3 +6866,44 @@ fn a_root_component_fills_its_window_and_can_be_reordered() {
     ui.flush();
     assert_eq!(dump(&ui), rust(["c", "a", "b"]));
 }
+
+#[test]
+fn a_page_grows_as_wide_as_the_rust_builders() {
+    use crate::components::layout::{Page, PageWidth};
+    let rust = |width: PageWidth| -> String {
+        let platform = crate::metrics::PlatformMetrics::platform(&crate::metrics::DefaultMetrics);
+        let mut ui = HeadlessUi::new(
+            App::new().theme(kit().build_for(platform)).window(
+                Window::new("Settings", move || {
+                    Page::new().width(width).child(Divider::new()).into()
+                })
+                .size(1600.0, 360.0),
+            ),
+        );
+        ui.flush();
+        dump(&ui)
+    };
+    let ops = |width: Option<&str>| {
+        let mut ops = vec![
+            app_theme(kit_spec()),
+            create(1, "Page"),
+            create(2, "Divider"),
+            slot(1, "children", 2),
+        ];
+        ops.extend(width.map(|w| prop(1, "contentWidth", text(w))));
+        ops.push(Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Settings").size(1600.0, 360.0),
+            root: NodeId(1),
+        });
+        ops
+    };
+    let mut ui = client(&ops(None));
+    assert_eq!(dump(&ui), rust(PageWidth::Readable));
+    ui.core()
+        .apply_ops(&[prop(1, "contentWidth", text("Full"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), rust(PageWidth::Full));
+    assert_ne!(rust(PageWidth::Full), rust(PageWidth::Readable));
+}
