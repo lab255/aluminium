@@ -450,15 +450,24 @@ function knownOnly(list, what) {
 // ---------------------------------------------------------------------------
 // Toolbars.
 
-/** A toolbar's items on the wire, and the handler of each field, by its id. */
+/**
+ * A toolbar's items on the wire, and its fields: where each one's wire id
+ * goes (`role`), and what tells it from the others.
+ */
 export function lowerToolbar(list) {
   if (!Array.isArray(list)) throw new I.ViewError('toolbar must be an array of items');
-  const fields = new Map();
+  const ids = new Set();
+  const fields = [];
   const items = [];
-  const name = (item, kind) => {
-    const id = item.id ?? (fields.has(kind) ? `${kind}${fields.size}` : kind);
-    if (fields.has(id)) throw new I.ViewError(`the toolbar has two items with the id '${id}'`);
-    return id;
+  const field = (item, kind, handler, what, look, role) => {
+    const { id } = item;
+    if (id !== undefined) {
+      if (typeof id !== 'string' || id === '') throw new I.ViewError(`the id of a toolbar item must be a text, got ${JSON.stringify(id)}`);
+      if (ids.has(id)) throw new I.ViewError(`the toolbar has two items with the id '${id}'`);
+      ids.add(id);
+    }
+    const value = item[kind];
+    fields.push({ kind, id, handler, what, look: JSON.stringify(look), role, binding: typeof value?.set === 'function' ? value : null });
   };
   for (const item of list) {
     if (item === null || item === undefined || item === false) continue;
@@ -469,17 +478,16 @@ export function lowerToolbar(list) {
       role = { Command: String(item.command) };
     } else if (item.search !== undefined) {
       only(item, ['search', 'prompt', 'onSearch', 'placement', 'id'], 'a toolbar search field');
-      const id = name(item, 'search');
-      fields.set(id, { value: item.search, handler: item.onSearch, what: 'onSearch' });
-      role = { Search: { id, placeholder: item.prompt === undefined ? '' : text(item.prompt), text: text(item.search) } };
+      const placeholder = item.prompt === undefined ? '' : text(item.prompt);
+      role = { Search: { id: '', placeholder, text: text(item.search) } };
+      field(item, 'search', item.onSearch, 'onSearch', placeholder, role.Search);
     } else if (item.choice !== undefined) {
       only(item, ['choice', 'options', 'onChoose', 'placement', 'id'], 'a toolbar choice');
-      const id = name(item, 'choice');
-      fields.set(id, { value: item.choice, handler: item.onChoose, what: 'onChoose' });
       const options = I.read(item.options).map((o) =>
         typeof o === 'string' ? [o, null] : [String(o.title), o.icon === undefined ? null : I.wireEnum('Icon', o.icon, 'icon')],
       );
-      role = { Choice: { id, options, selected: I.num(I.read(item.choice), 'choice') } };
+      role = { Choice: { id: '', options, selected: I.num(I.read(item.choice), 'choice') } };
+      field(item, 'choice', item.onChoose, 'onChoose', options, role.Choice);
     } else if (item.flexibleSpace) role = 'FlexibleSpace';
     else if (item.separator) role = 'Separator';
     else throw new I.ViewError(`unknown toolbar item ${JSON.stringify(item)}: expected { command }, { search }, { choice }, { flexibleSpace } or { separator }`);
@@ -488,10 +496,43 @@ export function lowerToolbar(list) {
   return { items, fields };
 }
 
+/**
+ * Give each of `fields` its id on the wire. What the user types or chooses
+ * belongs to the field that was shown, so an id is never that of another
+ * field: the one a field had stays its own while it is the same field, and
+ * goes with it. The same field has the same `id`, writes the same signal
+ * and, with another look, has the same handler still (a choice's numbers
+ * mean something only among the same options).
+ */
+function nameFields(toolbar, fields) {
+  const left = [...toolbar.fields.values()];
+  const same = (a, b) => a.kind === b.kind && a.id === b.id && a.binding === b.binding && (a.look === b.look || (a.kind === 'search' && a.handler === b.handler));
+  const keep = (field, old) => {
+    field.role.id = old.role.id;
+    left.splice(left.indexOf(old), 1);
+  };
+  for (const field of fields) {
+    const old = left.find((o) => same(o, field) && o.handler === field.handler);
+    if (old) keep(field, old);
+  }
+  // A closure made anew is another handler of the same field, where there is
+  // no doubt which field that is.
+  const rest = fields.filter((f) => f.role.id === '');
+  const pairs = rest.map((field) => {
+    const old = left.filter((o) => same(o, field));
+    return old.length === 1 && rest.filter((f) => same(old[0], f)).length === 1 ? old[0] : null;
+  });
+  rest.forEach((field, i) => {
+    if (pairs[i]) keep(field, pairs[i]);
+    else field.role.id = `${field.id ?? field.kind}#${++toolbar.named}`;
+  });
+  toolbar.fields = new Map(fields.map((f) => [f.role.id, f]));
+}
+
 /** Follow what the window `win` was given as `toolbar`. */
 export function declareToolbar(win, value) {
   if (value === undefined) return;
-  win.toolbar = { items: [], fields: new Map(), sent: '[]' };
+  win.toolbar = { items: [], fields: new Map(), named: 0, sent: '[]' };
   createEffect(() => {
     let lowered;
     try {
@@ -501,7 +542,7 @@ export function declareToolbar(win, value) {
       return;
     }
     const { toolbar } = win;
-    toolbar.fields = lowered.fields;
+    nameFields(toolbar, lowered.fields);
     const items = knownOnly(lowered.items, 'a toolbar');
     const json = JSON.stringify(items);
     if (json === toolbar.sent) return;
@@ -528,16 +569,17 @@ function toolbarEvent(window, id, role, name, value) {
   const win = I.windows.get(window);
   if (!win?.toolbar) return;
   const { toolbar } = win;
+  const field = toolbar.fields.get(id);
+  // Of a field that is gone: nobody is left to hear it.
+  if (!field) return;
   const item = toolbar.items.find((i) => i.role[role]?.id === id);
   // The field shows it already: a write of the same value sends nothing.
   if (item) {
     item.role[role][name] = value;
     toolbar.sent = JSON.stringify(toolbar.items);
   }
-  const field = toolbar.fields.get(id);
-  if (!field) return;
   I.handling(window);
-  if (typeof field.value?.set === 'function') field.value.set(value);
+  field.binding?.set(value);
   if (!field.handler) return;
   try {
     field.handler(value);
@@ -726,7 +768,11 @@ export function showToast(options) {
   const toast = checked('showToast', () => {
     only(o, ['message', 'action', 'timeout', 'window'], 'its options');
     const w = { ...schema.defaults.toast, id: `toast${nextToast++}`, message: o.message };
-    if (o.timeout !== undefined) w.timeout_ms = Math.round(I.num(o.timeout, 'timeout'));
+    if (o.timeout !== undefined) {
+      const ms = Math.round(I.num(o.timeout, 'timeout'));
+      if (!Number.isSafeInteger(ms) || ms < 0) throw new I.ViewError(`timeout must be 0 or more milliseconds, got ${JSON.stringify(o.timeout)}`);
+      w.timeout_ms = ms;
+    }
     return w;
   });
   const { action } = o;

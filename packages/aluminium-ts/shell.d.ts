@@ -100,7 +100,7 @@ export type ToolbarItem =
       prompt?: Dynamic<string>;
       onSearch?: (text: string) => void;
       placement?: ToolbarPlacement;
-      /** Tells two search fields apart. */
+      /** Tells two search fields apart: what was typed in one never reaches the other. */
       id?: string;
     }
   | {
