@@ -33,7 +33,9 @@
 //!   to what is beneath it, as `HeadlessUi::hit_test` does: it answers
 //!   `WM_NCHITTEST` with `HTTRANSPARENT`, or, when it shows a cursor or a
 //!   tooltip (which need it under the pointer), hands its button and move
-//!   messages to its parent.
+//!   messages to its parent. One that is only focusable takes the focus
+//!   and lets the press go on to the nearest surface around it that takes
+//!   presses.
 //! * **Cursors** (`Prop::Cursor`). The top-level window answers
 //!   `WM_SETCURSOR` (which `DefWindowProc` passes up from the window under
 //!   the pointer) with the cursor of the nearest widget, from that window
@@ -45,11 +47,12 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{
     CursorKind, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
+    WidgetKind,
 };
 
 use super::dispatch::dispatch_event;
 use super::focus::can_take_focus;
-use super::state::Shared;
+use super::state::{Shared, WidgetData};
 use super::util::{key, signed_x, signed_y};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -362,8 +365,8 @@ fn send_pointer(
     dispatch_event(shared, Event::Pointer(event));
 }
 
-/// A button going down on surface or shape `hwnd`: focus, `Down` and the
-/// capture with `PRESS`, and the press of a clickable surface.
+/// A button going down on surface or shape `hwnd`: focus, and then the
+/// press ([`take_press`]).
 fn press(
     shared: &Rc<Shared>,
     hwnd: HWND,
@@ -372,15 +375,9 @@ fn press(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    let (clickable, focusable, mask, busy) = {
+    let focusable = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        (
-            w.clickable,
-            w.focusable && can_take_focus(&st, id),
-            w.pointer_mask,
-            w.capture.is_some() || w.pressed,
-        )
+        st.widgets.get(&id.0)?.focusable && can_take_focus(&st, id)
     };
     if button == PointerButton::Primary && focusable {
         // SAFETY: hwnd is a live window of this thread.
@@ -388,6 +385,65 @@ fn press(
             let _ = SetFocus(Some(hwnd));
         }
     }
+    take_press(shared, hwnd, id, button, wparam, lparam)
+}
+
+/// A press `hwnd` has no use for: if it takes no pointer input at all (only
+/// the focus, say), the press is that of the nearest widget around it that
+/// does, as `HeadlessUi::hit_test` says. The focus stays where it is.
+fn press_through(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    id: WidgetId,
+    button: PointerButton,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    let (around, to) = {
+        let st = shared.state.borrow();
+        let takes = |w: &WidgetData| w.clickable || w.pointer_mask != PointerMask::NONE;
+        let own = st.widgets.get(&id.0)?;
+        // Its own menu asks for the right button's default handling.
+        if takes(own) || (button == PointerButton::Secondary && own.context_menu) {
+            return None;
+        }
+        // SAFETY: plain queries; a top-level window ends the walk.
+        let up = |hwnd: &HWND| unsafe { GetParent(*hwnd) }.ok();
+        let (around, to, w) = std::iter::successors(up(&hwnd), up).find_map(|around| {
+            let id = *st.widget_ids.get(&key(around))?;
+            let w = st.widgets.get(&id.0)?;
+            let lets_through = matches!(w.kind, WidgetKind::Surface | WidgetKind::Scroll);
+            (takes(w) || !lets_through).then_some((around, id, w))
+        })?;
+        if !takes(w) {
+            // A native control's, a table's.
+            return None;
+        }
+        (around, to)
+    };
+    let lparam = from_child(hwnd, around, lparam);
+    take_press(shared, around, to, button, wparam, lparam)
+}
+
+/// `Down` and the capture with `PRESS`, and the press of a clickable
+/// surface.
+fn take_press(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    id: WidgetId,
+    button: PointerButton,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    let (clickable, mask, busy) = {
+        let st = shared.state.borrow();
+        let w = st.widgets.get(&id.0)?;
+        (
+            w.clickable,
+            w.pointer_mask,
+            w.capture.is_some() || w.pressed,
+        )
+    };
     if busy {
         // Another button during a capture: not reported, the capture stays.
         return Some(LRESULT(0));
@@ -395,7 +451,7 @@ fn press(
     let reports = mask.contains(PointerMask::PRESS);
     let clicks = button == PointerButton::Primary && clickable;
     if !reports && !clicks {
-        return None;
+        return press_through(shared, hwnd, id, button, wparam, lparam);
     }
     let at = position_of(hwnd, lparam);
     let count = {
@@ -729,22 +785,28 @@ pub(super) fn set_cursor(shared: &Shared, under: HWND) -> Option<LRESULT> {
 /// Send mouse message `msg` on `hwnd` to its parent, with the position
 /// in the parent's client coordinates; the parent's answer.
 fn to_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::MapWindowPoints;
-    use windows::Win32::UI::WindowsAndMessaging::{GetParent, SendMessageW};
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
     // SAFETY: plain calls on live windows of this thread.
     unsafe {
         let Ok(parent) = GetParent(hwnd) else {
             return LRESULT(0);
         };
-        let mut point = [POINT {
-            x: signed_x(lparam),
-            y: signed_y(lparam),
-        }];
-        MapWindowPoints(Some(hwnd), Some(parent), &mut point);
-        let packed = (point[0].x as u16 as u32) | ((point[0].y as u16 as u32) << 16);
-        SendMessageW(parent, msg, Some(wparam), Some(LPARAM(packed as isize)))
+        let lparam = from_child(hwnd, parent, lparam);
+        SendMessageW(parent, msg, Some(wparam), Some(lparam))
     }
+}
+
+/// A mouse message's position in `hwnd`, in client coordinates of `around`.
+fn from_child(hwnd: HWND, around: HWND, lparam: LPARAM) -> LPARAM {
+    use windows::Win32::Graphics::Gdi::MapWindowPoints;
+    let mut point = [POINT {
+        x: signed_x(lparam),
+        y: signed_y(lparam),
+    }];
+    // SAFETY: a plain query on live windows.
+    unsafe { MapWindowPoints(Some(hwnd), Some(around), &mut point) };
+    let packed = (point[0].x as u16 as u32) | ((point[0].y as u16 as u32) << 16);
+    LPARAM(packed as isize)
 }
 
 /// Whether the client point in `lparam` is over a disabled child window of
