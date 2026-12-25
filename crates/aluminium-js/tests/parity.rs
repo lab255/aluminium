@@ -45,25 +45,21 @@ fn package_file(name: &str) -> String {
 /// hatch); the parity checks skip them, and fail if one gains a method
 /// (move it out of this list) or leaves the schema (a stale entry).
 const EXEMPT_PROPS: &[(&str, &str)] = &[
-    // No ops node kind takes these: split, web and log views are builder
-    // widgets until WS-3 Phase B brings them below the seam.
-    ("SplitPanes", "split views are not an ops node kind yet"),
-    ("SplitAutosave", "split views are not an ops node kind yet"),
-    ("Url", "web views are not an ops node kind yet"),
-    ("MaxRestarts", "web views are not an ops node kind yet"),
-    ("MaxLines", "log views are not an ops node kind yet"),
-    ("FollowTail", "log views are not an ops node kind yet"),
+    // No primitive takes these: the components do (tests/ui.rs).
+    ("SplitPanes", "ui.SplitView has it (a composite)"),
+    ("SplitAutosave", "ui.SplitView has it (a composite)"),
+    ("Url", "ui.WebView has it (a composite)"),
+    ("MaxRestarts", "ui.WebView has it (a composite)"),
+    ("MaxLines", "ui.LogView has it (a composite)"),
+    ("FollowTail", "ui.LogView has it (a composite)"),
     // The fallback for a backend without the capability is builder-layer
     // (a bundled Lucide shape; the theme's role look, which follows theme
     // changes), so an ops client could not get it: deferred until the
     // components move below the seam (WS-3 Phase B).
-    (
-        "Icon",
-        "the bundled-shape fallback is not reachable from ops",
-    ),
+    ("Icon", "ui.Icon has it, with the bundled-shape fallback"),
     (
         "SurfaceRole",
-        "the theme-look fallback is not reachable from ops",
+        "ui.Surface has it, with the theme-look fallback",
     ),
     // Set by the grid layout (`GridItem::behind`) on a form section's
     // background, a builder-layer component: crate-private in the core
@@ -165,11 +161,11 @@ const UNMOUNTABLE_PROPS: &[(&str, &str)] = &[
 const EXEMPT_KINDS: &[(&str, &str)] = &[
     (
         "Shape",
-        "WS-8C: a Shape() builder (also unblocks Path, Fill, Stroke)",
+        "WS-8D2 (W6-L2): a Shape() builder (also unblocks Path, Fill, Stroke)",
     ),
     (
         "Composite",
-        "WS-8C: composite builders from schema.composites (WS-3B)",
+        "ui: a component for each composite kind (tests/ui.rs)",
     ),
     // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
     // builders, which W6-L2 adds; nothing carries these out until W6-A2.
@@ -179,23 +175,23 @@ const EXEMPT_KINDS: &[(&str, &str)] = &[
     ),
 ];
 const EXEMPT_EVENTS: &[(&str, &str)] = &[
-    ("Invoked", "WS-8C: onInvoked, for composites (WS-3B)"),
-    ("Selected", "WS-8C: onSelected, for composites (WS-3B)"),
-    ("Activated", "WS-8C: onActivated, for composites (WS-3B)"),
-    ("Dismissed", "WS-8C: onDismissed, for composites (WS-3B)"),
+    ("Invoked", "ui: a handler of the components (tests/ui.rs)"),
+    ("Selected", "ui: a handler of the components (tests/ui.rs)"),
+    ("Activated", "ui: a handler of the components (tests/ui.rs)"),
+    ("Dismissed", "ui: a handler of the components (tests/ui.rs)"),
     (
         "SplitChanged",
-        "WS-8C: onSplitChanged, for composites (WS-3B)",
+        "ui: a handler of the components (tests/ui.rs)",
     ),
-    ("Navigated", "WS-8C: onNavigated, for composites (WS-3B)"),
+    ("Navigated", "ui: a handler of the components (tests/ui.rs)"),
     (
         "TitleChanged",
-        "WS-8C: onTitleChanged, for composites (WS-3B)",
+        "ui: a handler of the components (tests/ui.rs)",
     ),
-    ("Message", "WS-8C: onMessage, for composites (WS-3B)"),
+    ("Message", "ui: a handler of the components (tests/ui.rs)"),
     (
         "LoadFailed",
-        "WS-8C: onLoadFailed, for composites (phase 5b-5)",
+        "ui: a handler of the components (tests/ui.rs)",
     ),
     // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
     // builders, which W6-L2 adds; nothing carries these out until W6-A2.
@@ -244,6 +240,7 @@ const EXEMPT_EVENTS: &[(&str, &str)] = &[
 /// test below fails as soon as the package exports, implements or
 /// declares one, whether or not `__coverage` lists it.
 const WAVE6_PENDING: &[(&str, &str, &[&str])] = &[
+    ("kind", "Shape", &["Shape"]),
     ("kind", "CellGrid", &["CellGrid"]),
     ("prop", "TableModel", &["tableModel"]),
     ("prop", "TableLook", &["tableLook"]),
@@ -454,14 +451,18 @@ fn every_exempt_prop_is_in_the_schema_with_a_reason() {
         let present = names(&schema, key);
         for (name, reason) in exempt {
             assert!(present.iter().any(|p| p == name), "stale exemption {name}");
-            assert!(reason.starts_with("WS-"), "{name} needs an owner");
+            assert!(
+                reason.starts_with("WS-") || reason.starts_with("ui"),
+                "{name} needs an owner"
+            );
         }
     }
 }
 
 /// Every wave 6 exemption has its JavaScript names above, and none of them
-/// exists in the package yet: not exported, not a view method, not
-/// declared in `index.d.ts`. When W6-L2 adds one, this fails and names the
+/// exists in the package yet: not exported, not a view method, not a
+/// component of `ui` or a prop or handler of one, not declared in
+/// `index.d.ts` or `ui.d.ts`. When W6-L2 adds one, this fails and names the
 /// exemption to drop, with or without a `__coverage` entry.
 #[test]
 fn a_wave6_exemption_expires_when_the_package_gains_its_name() {
@@ -490,7 +491,10 @@ import * as alu from 'aluminium';
 import {{ Text, run }} from 'aluminium';
 const names: string[] = {names};
 const proto: any = (alu as any).__coverage.viewPrototype;
-const present = names.filter(n => (alu as any)[n] !== undefined || proto[n] !== undefined);
+const ui = (alu as any).ui;
+const props = new Set((alu as any).__coverage.componentNames());
+const present = names.filter(n =>
+  (alu as any)[n] !== undefined || proto[n] !== undefined || ui[n] !== undefined || props.has(n));
 run({{ title: 'pending' }}, () => Text(JSON.stringify(present)));
 "#,
         names = serde_json::to_string(&candidates).expect("names")
@@ -506,9 +510,12 @@ run({{ title: 'pending' }}, () => Text(JSON.stringify(present)));
         .find(|t| t.starts_with('['))
         .expect("the report");
     let present: Vec<String> = serde_json::from_str(&text).expect("report JSON");
-    let dts = package_file("index.d.ts");
+    // The components' declarations too: a prop or handler there is a member.
+    let dts = package_file("index.d.ts") + &package_file("ui.d.ts");
     let declared = |js: &str| {
-        dts.contains(&format!("export function {js}("))
+        dts.contains(&format!("  {js}?: "))
+            || dts.contains(&format!("  {js}: "))
+            || dts.contains(&format!("export function {js}("))
             || dts.contains(&format!("export function {js}<"))
             || dts.lines().any(|line| {
                 let line = line.trim_start();

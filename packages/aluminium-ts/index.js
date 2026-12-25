@@ -43,7 +43,8 @@ import {
 import { schema } from './schema.js';
 
 // The design-system components, one per composite kind (generated).
-export * as ui from './ui.js';
+import * as ui from './ui.js';
+export { ui };
 
 export { batch, untrack, onCleanup, createScope };
 
@@ -2244,6 +2245,22 @@ export const __coverage = {
   },
   /** The prototype the prop methods live on. */
   viewPrototype: V.prototype,
+  /** The wire form of `run()`'s and `showAlert()`'s options. */
+  windowOptions,
+  alertOptions,
+  wireTheme,
+  /** The names of a component's slots. */
+  slotsOf: (name) => specOf(name).slots.map((s) => s.name),
+  /** Every prop and handler some component of `ui` takes. */
+  componentNames: () =>
+    Object.keys(ui)
+      .filter((name) => schema.composites.some((c) => c.name === name))
+      .flatMap((name) => {
+        const { props, client, handlers } = specOf(name);
+        return [...props.keys(), ...client.keys(), ...handlers.keys()];
+      }),
+  /** How many nodes and alerts the runtime keeps. */
+  held: () => ({ nodes: nodes.size, alerts: alerts.size, windows: windows.size }),
   /**
    * The op batch that mounting `view` would send, captured instead of
    * sent: the parity test checks what each builder and setter emits.
