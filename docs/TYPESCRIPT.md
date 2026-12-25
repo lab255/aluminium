@@ -791,8 +791,9 @@ Within `ui`:
 * The rows of a `ui.Form` or `ui.Section`, the cells of a `ui.Grid`, the
   panes of a `ui.SplitView` and other children a component builds something
   around are matched by position, keys or not. Adding, removing or moving
-  one gives the controls after it to their neighbours or mounts them again,
-  so the focus and unbound text do not follow. A
+  one gives the controls after it to their neighbours or mounts them again.
+  In a form, a removed field can move the focus to its neighbour, and so
+  put typing into the wrong field. A
   `Field`'s `error`, `help` and `subtitle` can come and go freely if they
   are given from the start (as a closure that returns `''`).
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
