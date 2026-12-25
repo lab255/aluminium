@@ -1,15 +1,22 @@
 //! Kinds for the content views (split view, web view, log view), icons,
 //! surfaces and text.
 
+use super::layout::{ALIGNS, ALIGN_TABLE, JUSTIFIES, JUSTIFY_TABLE};
 use super::{children, pick};
-use crate::protocol::{FontWeight, Icon, SurfaceRole, TextAlign, Truncation};
-use crate::theme::TextRole;
+use crate::controls::{gated, CLEAR};
+use crate::protocol::{FontWeight, Icon, Prop, SurfaceRole, TextAlign, Truncation};
+use crate::reactive::{signal, untrack, Signal};
+use crate::theme::{use_theme, TextRole};
 use crate::tree::composite::{
     Composite, CompositeSpec, PropDefault, PropSpec, PropType, SlotSpec, Value, WIDGET_PROPS,
 };
-use crate::tree::NodeEventKind;
+use crate::tree::{EventMask, NodeEventKind};
+
 use crate::view::web::{LogHandle, WebViewHandle};
-use crate::view::{icon, Column, LogView, Pane, SplitView, Surface, Text, View, WebView};
+use crate::view::{
+    icon, role_fill, Column, LogView, Pane, SplitView, Surface, Text, View, WebView,
+};
+use std::rc::Rc;
 
 // --- Split view -----------------------------------------------------------------
 
@@ -265,13 +272,67 @@ const SURFACE_ROLES: &[(&str, Option<SurfaceRole>)] = &[
 ];
 
 pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::Surface", |c| {
-    let mut surface = Surface::new().children(children(c, "children"));
-    if let Some(role) = pick(c, "role", SURFACE_ROLES) {
+    let mut surface = Surface::new()
+        .justify(pick(c, "justify", JUSTIFY_TABLE))
+        .children(children(c, "children"));
+    if let Some(align) = pick(c, "align", ALIGN_TABLE) {
+        surface = surface.align(align);
+    }
+    if let Some(padding) = c.length("padding") {
+        surface = surface.padding(padding);
+    }
+    let role = pick(c, "role", SURFACE_ROLES);
+    if let Some(role) = role {
         surface = surface.role(role);
     }
+    // A button for a client that listens, as `Surface::on_click` makes one;
+    // disabled, it is one that cannot be pressed. A disabled section around
+    // it disables it too.
+    let button = c.listens(EventMask::INVOKED);
+    let own = c.bound::<bool>("enabled");
+    let enabled = gated(Rc::new(move || own.get()));
+    let Hovered(hovered) = c.keep(|| Hovered(signal(false)));
     // After the role, whose look they override.
-    if let Some(color) = c.bound_color("background") {
-        surface = surface.dynamic_background(color);
+    let fill = c.bound_color("background");
+    match c.bound_color("hoverBackground") {
+        Some(over) => {
+            let (theme, enabled) = (use_theme(), enabled.clone());
+            surface = surface.dynamic_background(move || {
+                if button && hovered.get() && enabled() {
+                    return over();
+                }
+                match (&fill, role) {
+                    (Some(fill), _) => fill(),
+                    (None, Some(role)) => theme.with(|t| role_fill(role, t)),
+                    (None, None) => CLEAR,
+                }
+            });
+        }
+        None => {
+            if let Some(color) = fill {
+                surface = surface.dynamic_background(color);
+            }
+        }
+    }
+    if button {
+        // A click that was on its way when it was disabled comes to nothing.
+        let (press, may) = (c.emitter(NodeEventKind::Invoked), enabled.clone());
+        surface = surface
+            .on_click(move || {
+                if untrack(|| may()) {
+                    press();
+                }
+            })
+            .on_hover(move |inside| hovered.set(inside));
+        let el = crate::view::ElementBuilder::el_mut(&mut surface);
+        let focusable = enabled.clone();
+        el.push_dynamic(Prop::Focusable, move || focusable());
+        el.push_dynamic(Prop::Enabled, move || enabled());
+    } else {
+        hovered.set(false);
+    }
+    if let Some(menu) = c.client_menu() {
+        surface = surface.context_menu(move || menu());
     }
     if let Some(color) = c.color("borderColor") {
         surface = surface.border_color(color);
@@ -282,17 +343,23 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     if let Some(radius) = c.length("cornerRadius") {
         surface = surface.corner_radius(radius);
     }
-    if let Some(label) = c.opt_text("a11yLabel") {
-        surface = surface.a11y_label(label);
+    match c.opt_text("a11yLabel") {
+        Some(label) => surface = surface.a11y_label(label),
+        None if button => surface = surface.a11y_label(c.content_name()),
+        None => {}
     }
     c.control(surface).into()
 })
 .doc(
     "A surface in a role: the platform's own background, border and radius for \
      it, or the theme's. The colours and lengths override the role's look; with \
-     no role they are all there is.",
+     no role they are all there is. With a listener for `Invoked` it is a button: \
+     a click, Space, or Return where the platform's buttons take it, presses it.",
 )
 .client_props(WIDGET_PROPS)
+.takes_context_menu()
+.follows_listeners(EventMask::INVOKED)
+.events(&["Invoked"])
 .props(&[
     PropSpec::choice(
         "role",
@@ -305,6 +372,31 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     ),
     PropSpec::color("background", "The fill (the role's when unset).").bound(),
     PropSpec::color(
+        "hoverBackground",
+        "The fill while the pointer is over it and a press would do something, \
+         instead of `background`.",
+    )
+    .bound(),
+    PropSpec::flag(
+        "enabled",
+        true,
+        "Whether it can be pressed, for one that listens for `Invoked`.",
+    )
+    .bound(),
+    PropSpec::length("padding", "The space around its content (none when unset)."),
+    PropSpec::choice(
+        "align",
+        ALIGNS,
+        "Default",
+        "Cross-axis alignment of the content (stretched by default).",
+    ),
+    PropSpec::choice(
+        "justify",
+        JUSTIFIES,
+        "Start",
+        "Where the content is along the surface's height.",
+    ),
+    PropSpec::color(
         "borderColor",
         "The border's colour (the role's when unset).",
     ),
@@ -313,9 +405,16 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
         "cornerRadius",
         "Every corner's radius (the role's when unset).",
     ),
-    PropSpec::opt_text("a11yLabel", "The accessible name."),
+    PropSpec::opt_text(
+        "a11yLabel",
+        "The accessible name. Unset, a button is named by the `Text`s in it.",
+    ),
 ])
 .slots(&[SlotSpec::new("children", "The surface's content.")]);
+
+/// Whether the pointer is over a surface, kept across its builds.
+#[derive(Clone)]
+struct Hovered(Signal<bool>);
 
 // --- Text -------------------------------------------------------------------------
 

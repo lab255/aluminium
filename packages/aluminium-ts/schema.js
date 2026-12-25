@@ -5375,8 +5375,10 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is.",
-      "events": [],
+      "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` it is a button: a click, Space, or Return where the platform's buttons take it, presses it.",
+      "events": [
+        "Invoked"
+      ],
       "name": "Surface",
       "outerLayout": true,
       "props": [
@@ -5411,6 +5413,80 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Color"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The fill while the pointer is over it and a press would do something, instead of `background`.",
+          "fields": [],
+          "name": "hoverBackground",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Color"
+        },
+        {
+          "bound": true,
+          "default": true,
+          "doc": "Whether it can be pressed, for one that listens for `Invoked`.",
+          "fields": [],
+          "name": "enabled",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The space around its content (none when unset).",
+          "fields": [],
+          "name": "padding",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": "Default",
+          "doc": "Cross-axis alignment of the content (stretched by default).",
+          "fields": [],
+          "name": "align",
+          "names": [
+            "Default",
+            "Start",
+            "Center",
+            "End",
+            "Stretch",
+            "Baseline"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Start",
+          "doc": "Where the content is along the surface's height.",
+          "fields": [],
+          "name": "justify",
+          "names": [
+            "Start",
+            "Center",
+            "End",
+            "SpaceBetween",
+            "SpaceAround",
+            "SpaceEvenly"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         },
         {
           "bound": false,
@@ -5451,7 +5527,7 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The accessible name.",
+          "doc": "The accessible name. Unset, a button is named by the `Text`s in it.",
           "fields": [],
           "name": "a11yLabel",
           "names": [],

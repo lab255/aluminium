@@ -391,8 +391,9 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
             composite(id) || style.has_tokens() || inner.composite.style_scopes.contains_key(id)
         }
         Op::Focus { id } | Op::SetText { id, .. } => composite(id),
-        // A surface that takes clicks or keys draws its own state.
-        Op::Listen { id, .. } => may_redim(inner, *id),
+        // A surface that takes clicks or keys draws its own state, and a
+        // kind may build something else for a listener.
+        Op::Listen { id, .. } => composite(id) || may_redim(inner, *id),
         Op::SetProp { id, .. } => {
             composite(id)
                 || inner.composite.defaulted.contains_key(id)
@@ -590,9 +591,21 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             Ok(())
         }
         Op::Listen { id, events } => {
-            let mut inner = rc.borrow_mut();
-            inner.tree.apply_client_op(Op::Listen { id, events })?;
-            redim(&mut inner, id);
+            let follows = {
+                let inner = rc.borrow();
+                let state = inner.composite.composites.get(&id);
+                state.map_or(EventMask::NONE, |s| s.spec.listeners)
+            };
+            let weak = Rc::downgrade(rc);
+            let before = listens(&weak, id, follows);
+            {
+                let mut inner = rc.borrow_mut();
+                inner.tree.apply_client_op(Op::Listen { id, events })?;
+                redim(&mut inner, id);
+            }
+            if listens(&weak, id, follows) != before {
+                bump(rc, id);
+            }
             Ok(())
         }
         Op::Focus { id } => focus(rc, id),
@@ -1353,8 +1366,10 @@ impl CoreInner {
             return Vec::new();
         };
         missing
-            .filter(|p| super::kind_sets(state.spec, p))
-            .filter_map(crate::runtime::tree::store::prop_default)
+            .filter_map(|p| match super::kind_sets(state.spec, p) {
+                true => crate::runtime::tree::store::prop_default(p),
+                false => super::build::without_listener(state.spec, p),
+            })
             .collect()
     }
 }

@@ -278,7 +278,8 @@ pub(crate) static CELL_GRID: CompositeSpec =
         PropSpec::flag("announce", true, "Read new output to screen readers."),
     ])
     .events(&["CellInput", "CellsResized", "CellsCleared"])
-    .takes_context_menu();
+    .takes_context_menu()
+    .follows_listeners(crate::runtime::tree::EventMask::CELLS);
 
 /// Give a new `NodeKind::CellGrid` node its handle and register its
 /// writer, before it first renders.

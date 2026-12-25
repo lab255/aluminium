@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 mod rows;
+mod surface;
 
 // ---------------------------------------------------------------------------
 // Helpers

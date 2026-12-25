@@ -1053,13 +1053,23 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   role?: Dynamic<'none' | 'group' | 'sidebar' | 'toolbar' | 'card' | 'banner' | 'popover'>;
   /** The fill (the role's when unset). */
   background?: Dynamic<ThemeColor | null>;
+  /** The fill while the pointer is over it and a press would do something, instead of `background`. */
+  hoverBackground?: Dynamic<ThemeColor | null>;
+  /** Whether it can be pressed, for one that listens for `Invoked`. Default: `true`. */
+  enabled?: Dynamic<boolean>;
+  /** The space around its content (none when unset). */
+  padding?: Dynamic<LengthValue | null>;
+  /** Cross-axis alignment of the content (stretched by default). Default: `'default'`. */
+  align?: Dynamic<'default' | 'start' | 'center' | 'end' | 'stretch' | 'baseline'>;
+  /** Where the content is along the surface's height. Default: `'start'`. */
+  justify?: Dynamic<'start' | 'center' | 'end' | 'spaceBetween' | 'spaceAround' | 'spaceEvenly'>;
   /** The border's colour (the role's when unset). */
   borderColor?: Dynamic<ThemeColor | null>;
   /** The border's width (the role's when unset). */
   borderWidth?: Dynamic<LengthValue | null>;
   /** Every corner's radius (the role's when unset). */
   cornerRadius?: Dynamic<LengthValue | null>;
-  /** The accessible name. */
+  /** The accessible name. Unset, a button is named by the `Text`s in it. */
   a11yLabel?: Dynamic<string | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
@@ -1075,11 +1085,13 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** It was pressed. */
+  onInvoke?: () => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
 
-/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. */
+/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` it is a button: a click, Space, or Return where the platform's buttons take it, presses it. */
 export function Surface(props: SurfaceProps, ...children: SlotChild[]): View;
 /** With children that change as a list: give each a `key`. */
 export function Surface(props: SurfaceProps, children: () => readonly SlotChild[]): View;

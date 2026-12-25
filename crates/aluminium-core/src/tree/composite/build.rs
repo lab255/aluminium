@@ -464,6 +464,48 @@ impl Composite {
         self.slot(name).into_iter().next()
     }
 
+    /// What the `Text`s in its slots say, in order: the name of a button that
+    /// has no other. Their `a11yLabel` counts instead of the text, and those
+    /// hidden or hidden from assistive technology do not. Tracked where it
+    /// is called.
+    pub(crate) fn content_name(&self) -> impl Fn() -> String + 'static {
+        fn texts(inner: &CoreInner, state: &CompositeState, out: &mut Vec<Rc<CompositeState>>) {
+            for id in state.slot_children() {
+                let Some(child) = inner.composite.composites.get(&id) else {
+                    continue;
+                };
+                match child.spec.name {
+                    "Text" => out.push(child.clone()),
+                    _ => texts(inner, child, out),
+                }
+            }
+        }
+        let mut found = Vec::new();
+        if let Some(rc) = self.core.upgrade() {
+            texts(&rc.borrow(), &self.state, &mut found);
+        }
+        move || {
+            let said = found.iter().filter_map(|state| {
+                state.version.get();
+                let silent =
+                    |p: &Prop| matches!(p, Prop::Hidden(true) | Prop::AccessibilityHidden(true));
+                if state.client_props.borrow().iter().any(silent) {
+                    return None;
+                }
+                let own = |name: &str| match state.bound.get(name) {
+                    Some(signal) => signal.get(),
+                    None => state.value(name),
+                };
+                match (own("a11yLabel"), own("text")) {
+                    (Value::Text(name), _) if !name.is_empty() => Some(name),
+                    (_, Value::Text(text)) if !text.is_empty() => Some(text),
+                    _ => None,
+                }
+            });
+            said.collect::<Vec<_>>().join(" ")
+        }
+    }
+
     /// Mark `builder`'s element as this composite's control: the widget the
     /// client's own props go to (`Op::SetProp` on the node), and which goes
     /// back to the default of a prop the kind stops setting. Every kind with
@@ -539,6 +581,21 @@ pub(crate) fn names_its_root(spec: &super::CompositeSpec) -> bool {
     let label = spec.props.iter().find(|p| p.name == "label");
     spec.client_props == super::CONTAINER_PROPS
         && label.is_some_and(|p| p.ty == super::PropType::OptText)
+}
+
+/// `prop` as it is on a surface that takes no input: what a kind that
+/// builds a button for a listener sets when the listener or the menu goes,
+/// so the widget stays, and what is in it.
+pub(crate) fn without_listener(spec: &super::CompositeSpec, prop: &Prop) -> Option<Prop> {
+    let listeners = spec.listeners != super::super::EventMask::NONE;
+    Some(match prop {
+        Prop::Clickable(_) if listeners => Prop::Clickable(false),
+        Prop::Hoverable(_) if listeners => Prop::Hoverable(false),
+        Prop::Focusable(_) if listeners => Prop::Focusable(false),
+        Prop::Enabled(_) if listeners => Prop::Enabled(true),
+        Prop::ContextMenu(_) if spec.context_menu => Prop::ContextMenu(false),
+        _ => return None,
+    })
 }
 
 /// Whether a build of `spec`'s control may set `prop`, and the next one not:

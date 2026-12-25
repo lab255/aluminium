@@ -911,11 +911,11 @@ fn a_scroll_to_a_row_that_comes_with_it_finds_it() {
 
 // ---- row menus -----------------------------------------------------------
 
-fn command(id: &str, callback: u64) -> CommandSpec {
+pub(super) fn command(id: &str, callback: u64) -> CommandSpec {
     CommandSpec::new(id, id, CallbackId(callback))
 }
 
-fn commands(specs: Vec<CommandSpec>) -> Op {
+pub(super) fn commands(specs: Vec<CommandSpec>) -> Op {
     Op::SetCommands {
         commands: specs,
         groups: vec![],
@@ -923,7 +923,7 @@ fn commands(specs: Vec<CommandSpec>) -> Op {
     }
 }
 
-fn menu_of(id: u64, commands: &[&str]) -> Op {
+pub(super) fn menu_of(id: u64, commands: &[&str]) -> Op {
     let entries = commands
         .iter()
         .map(|c| MenuEntrySpec::Command(c.to_string()));

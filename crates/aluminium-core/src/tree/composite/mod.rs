@@ -615,6 +615,9 @@ pub struct CompositeSpec {
     /// Whether [`Op::SetContextMenu`](super::Op::SetContextMenu) may give
     /// its node a menu (see [`CompositeSpec::takes_context_menu`]).
     pub context_menu: bool,
+    /// The events whose listeners change what it builds (see
+    /// [`CompositeSpec::follows_listeners`]).
+    pub listeners: super::EventMask,
     /// Carries out the client's writes to its rows, for a kind that has
     /// them (see [`CompositeSpec::rows`]).
     pub rows: Option<fn(&Composite, build::RowsWrite) -> bool>,
@@ -642,6 +645,7 @@ impl CompositeSpec {
             client_props: CONTAINER_PROPS,
             outer_layout: true,
             context_menu: false,
+            listeners: super::EventMask::NONE,
             rows: None,
             build,
         }
@@ -693,6 +697,14 @@ impl CompositeSpec {
     /// a menu is an error, never ignored.
     pub const fn takes_context_menu(mut self) -> Self {
         self.context_menu = true;
+        self
+    }
+
+    /// What the kind builds depends on whether the client listens for one of
+    /// `events` (`Composite::listens`): a grid that takes keys, a surface
+    /// that is a button. It is built again when that changes.
+    pub const fn follows_listeners(mut self, events: super::EventMask) -> Self {
+        self.listeners = events;
         self
     }
 
