@@ -320,7 +320,8 @@ impl HeadlessUi {
                     self.core.capabilities().toolbar_search_control,
                     "FocusToolbarItem without toolbar_search_control"
                 );
-                if self.is_toolbar_search(window, item) {
+                // A disabled field takes no focus, and nothing else loses it.
+                if self.is_toolbar_search(window, item) && self.toolbar_item_enabled(window, item) {
                     // One focus owner: the field takes keyboard focus from
                     // the window's widget, which is told it lost it.
                     if let Some(old) = self.focused.filter(|id| self.window_of(*id) == window) {
@@ -675,6 +676,11 @@ impl HeadlessUi {
                     .iter()
                     .any(|i| i.id == item && matches!(i.kind, ToolbarItemKind::Search { .. }))
             })
+    }
+
+    fn toolbar_item_enabled(&self, window: WindowId, item: ToolbarItemId) -> bool {
+        let toolbar = self.windows.get(&window).and_then(|w| w.toolbar.as_ref());
+        toolbar.is_some_and(|t| t.items.iter().any(|i| i.id == item && i.enabled))
     }
 
     /// The text of the search field titled or placeholdered `placeholder`
