@@ -90,6 +90,11 @@ function startWorker(native, entryUrl, handle, state, headless) {
     get exited() {
       return exited;
     },
+    /** End the worker. Bun never settles `terminate()` for one that has exited. */
+    async end() {
+      if (exited !== null) return;
+      await Promise.race([worker.terminate(), new Promise((done) => worker.once('exit', done))]);
+    },
     next(ms) {
       if (inbox.length) return Promise.resolve(inbox.shift());
       return new Promise((done) => {
@@ -112,6 +117,21 @@ function startWorker(native, entryUrl, handle, state, headless) {
 }
 
 /**
+ * Tell the adapter's observer what the stopped app's runtime still holds. It
+ * hears nothing of an app that ends its worker, or is busy for too long,
+ * after the stop; and what it throws is reported and stops nothing.
+ */
+async function observeHeld(native, channel) {
+  const message = await channel.next(STOP_MS);
+  if (message.type !== 'held') return;
+  try {
+    native.stopped(message.held);
+  } catch (e) {
+    process.stderr.write(`aluminium: error in the adapter's stopped(): ${e && e.stack ? e.stack : e}\n`);
+  }
+}
+
+/**
  * Stop the worker: ask it to close the app's windows, wait, then end it.
  * Resolves to `null` when it stopped as asked, or to why it did not (it
  * had exited on its own, or did not answer in time).
@@ -120,7 +140,7 @@ async function stopWorker(native, channel) {
   let problem = null;
   if (channel.exited !== null) {
     problem = `the app's worker exited with code ${channel.exited} while the app was running`;
-    await channel.worker.terminate();
+    await channel.end();
     return problem;
   }
   try {
@@ -131,7 +151,7 @@ async function stopWorker(native, channel) {
   for (;;) {
     const message = await channel.next(STOP_MS);
     if (message.type === 'stopped') {
-      native.stopped?.(message.held);
+      if (native.stopped) await observeHeld(native, channel);
       break;
     }
     if (message.type === 'exit') {
@@ -143,7 +163,7 @@ async function stopWorker(native, channel) {
       break;
     }
   }
-  await channel.worker.terminate();
+  await channel.end();
   return problem;
 }
 
@@ -166,7 +186,7 @@ async function prepare(native, entry, headless) {
   const ready = await channel.next();
   if (ready.type !== 'ready') {
     native.free(app);
-    await channel.worker.terminate();
+    await channel.end();
     native.closeHandle(handle);
     const why = ready.type === 'exit' ? `the app's worker exited with code ${ready.code}` : ready.message;
     throw new Error(why);

@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openEntry, runEntry } from '../host/runner.js';
-import { playSession, SCRIPTED } from './scripted-sessions.mjs';
+import { playAlertQuit, playSession, SCRIPTED } from './scripted-sessions.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const examples = join(here, '..', '..', '..', 'examples');
@@ -39,6 +39,7 @@ const COUNTER = join(examples, 'counter.ts');
 const EXIT_ON_CLICK = join(here, 'fixtures', 'exit-on-click.mjs');
 const CAPABILITIES = join(here, 'fixtures', 'capabilities.mjs');
 const LEAKS = join(here, 'fixtures', 'leaks-scope.mjs');
+const PENDING = join(here, 'fixtures', 'pending-alert.mjs');
 const THROWS = join(here, 'fixtures', 'throws-on-import.mjs');
 // The vendored Typable Sans fixtures (docs/FONTS.md), from the repository's
 // root: a release that renames the family's files changes these two lines.
@@ -259,6 +260,53 @@ export async function runLifecycleSuite(native, host, { liveHandles, sendTo }) {
       assert.equal(left.length, 1);
     }));
   }
+
+  test('an app that quits under an alert leaves nothing in the runtime', balanced(async () => {
+    await playAlertQuit((entry) => openEntry(watched(native).adapter, entry));
+    assert.equal(left.length, 1);
+  }));
+
+  /** Stop the app while the alert that the button `label` asks for is pending. */
+  const stopPending = async (label, over = {}) => {
+    const { adapter, stats } = watched(native);
+    const session = await openEntry({ ...adapter, ...over }, PENDING);
+    await session.act({ cmd: 'click', label });
+    assert.equal(session.command({ cmd: 'alerts' }).length, 1);
+    await session.close();
+    assert.equal(stats.closed, 1);
+  };
+
+  test('what a handler releases once the stop has answered its alert is released', balanced(async () => {
+    await stopPending('Dispose');
+    assert.equal(left.length, 1);
+  }));
+
+  test('what a handler leaves behind once the stop has answered its alert is seen', balanced(async () => {
+    await stopPending('Leak');
+    assert.equal(left.length, 1);
+    assert.equal(left[0].scopes, 1);
+    left[0].scopes = 0;
+  }));
+
+  test('a handler that never ends, or ends the worker, does not hold up the stop', balanced(async () => {
+    await stopPending('Hang');
+    assert.equal(left.length, 1);
+    await stopPending('Spin');
+    await stopPending('Exit');
+    assert.equal(left.length, 1, 'nobody is left to count');
+  }));
+
+  test('an observer that throws is reported, and the app is still released', balanced(async () => {
+    const write = process.stderr.write;
+    let said = '';
+    process.stderr.write = (text) => ((said += text), true);
+    try {
+      await stopPending('Dispose', { stopped: () => { throw new Error('observer'); } });
+    } finally {
+      process.stderr.write = write;
+    }
+    assert.match(said, /error in the adapter's stopped\(\): .*observer/);
+  }));
 
   test('a scope that an app leaves behind is seen', balanced(async () => {
     const session = await openEntry(watched(native).adapter, LEAKS);

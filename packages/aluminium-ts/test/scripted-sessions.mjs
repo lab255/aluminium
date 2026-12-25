@@ -77,11 +77,16 @@ export async function runScriptedSessions(open, host) {
     console.log(`ok   ${host} ${name}`);
   }
 
+  await playAlertQuit(open);
+  console.log(`ok   ${host} alert-quit`);
+}
+
+/** An app quits with an alert on show. */
+export async function playAlertQuit(open) {
   const session = await open(join(sessions, 'alert-quit.ts'));
   await session.act({ cmd: 'click', label: 'Ask' });
   assert.equal(session.errors, 0);
   assert.equal(await session.act({ cmd: 'quit' }), true);
   await session.close();
   assert.equal(session.errors, 1, 'the alert is answered when the app quits');
-  console.log(`ok   ${host} alert-quit`);
 }
