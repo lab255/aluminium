@@ -51,12 +51,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
-    SetCursorPos, SetForegroundWindow, WindowFromPoint, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON,
-    BS_PUSHBUTTON, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE,
-    QS_ALLINPUT, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP, WM_EXITMENULOOP,
-    WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetCursorPos, SetForegroundWindow, WindowFromPoint, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE,
+    CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE, QS_ALLINPUT, WM_CANCELMODE,
+    WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_HSCROLL, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_TOPMOST, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
@@ -1933,17 +1933,12 @@ impl Win32TestDriver {
         .then_some(ControlSize::Regular)
     }
 
-    /// A Button's style: every Win32 push button is the bordered standard
-    /// one (`BS_PUSHBUTTON` or `BS_DEFPUSHBUTTON`); `None` for other kinds.
+    /// The style a Button is drawn in (`button.rs`); `None` for other
+    /// kinds.
     pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
-        if self.kind(id)? != WidgetKind::Button {
-            return None;
-        }
-        let hwnd = self.hwnd(id)?;
-        // SAFETY: plain query on a live window.
-        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & 0xF;
-        let push = [BS_PUSHBUTTON as u32, BS_DEFPUSHBUTTON as u32];
-        push.contains(&style).then_some(ButtonStyle::Bordered)
+        let st = self.session.shared.state.borrow();
+        let w = st.widgets.get(&id.0)?;
+        (w.kind == WidgetKind::Button).then_some(w.button_style)
     }
 
     fn kind(&self, id: WidgetId) -> Option<WidgetKind> {

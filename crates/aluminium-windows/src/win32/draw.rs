@@ -46,15 +46,16 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING,
-    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry,
     ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
     D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_SQUARE,
     D2D1_COMBINE_MODE_INTERSECT, D2D1_DASH_STYLE_SOLID, D2D1_DEFAULT_FLATTENING_TOLERANCE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LAYER_OPTIONS_NONE,
-    D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_BEVEL, D2D1_LINE_JOIN_MITER_OR_BEVEL,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_BEVEL, D2D1_LINE_JOIN_MITER_OR_BEVEL,
     D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_STROKE_STYLE_PROPERTIES,
     D2D1_SWEEP_DIRECTION_CLOCKWISE,
@@ -375,6 +376,81 @@ fn draw_underline(
         target.FillGeometry(&out, &brush, None);
     }
     Ok(())
+}
+
+/// A push button (`button.rs`): what is behind it, its fill, its border.
+pub(super) struct ButtonPaint {
+    pub(super) behind: Behind,
+    /// Alpha included; `None` draws nothing.
+    pub(super) fill: Option<Rgba>,
+    /// The fill reaches the outer edge, under the border
+    /// (`BackgroundSizing`'s `OuterBorderEdge`), not its inner one.
+    pub(super) fill_under_border: bool,
+    pub(super) border: Option<super::button::Border>,
+    /// The border's width and the corner radius, in pixels.
+    pub(super) width: f32,
+    pub(super) radius: f32,
+    /// Pixels per logical point.
+    pub(super) scale: f32,
+}
+
+/// Paint a push button over all of `rect`.
+pub(super) fn paint_button(shared: &Shared, hdc: HDC, rect: &RECT, paint: &ButtonPaint) -> bool {
+    use super::button::Edge;
+    paint.behind.paint_base(hdc, rect);
+    with_target(shared, hdc, rect, |factory, target| {
+        draw_layers(factory, target, &paint.behind.layers)?;
+        let (w, h) = (
+            (rect.right - rect.left) as f32,
+            (rect.bottom - rect.top) as f32,
+        );
+        // The button's shape, `by` pixels inside its edge.
+        let inside = |by: f32| {
+            let shape = D2D_RECT_F {
+                left: by,
+                top: by,
+                right: w - by,
+                bottom: h - by,
+            };
+            let radii = [(paint.radius - by).max(0.0); 4];
+            rounded_path(factory, shape, fit_radii(radii, w - 2.0 * by, h - 2.0 * by))
+        };
+        // SAFETY: drawing between BeginDraw and EndDraw on this thread; the
+        // gradient's stops outlive the call that copies them.
+        unsafe {
+            if let Some(fill) = paint.fill {
+                let to_edge = paint.border.is_none() || paint.fill_under_border;
+                let shape = inside(if to_edge { 0.0 } else { paint.width })?;
+                let brush = target.CreateSolidColorBrush(&color(fill, 1.0), None)?;
+                target.FillGeometry(&shape, &brush, None);
+            }
+            if let Some(border) = paint.border {
+                // `ControlElevationBorderBrush`: absolute, 3 points long.
+                let stop = |position: f32, c: Rgba| D2D1_GRADIENT_STOP {
+                    position,
+                    color: color(c, 1.0),
+                };
+                let stops = target.CreateGradientStopCollection(
+                    &[stop(0.33, border.edge), stop(1.0, border.rest)],
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let reach = 3.0 * paint.scale;
+                let (from, to) = match border.shaded {
+                    Edge::Top => (0.0, reach),
+                    Edge::Bottom => (h, h - reach),
+                };
+                let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: point(0.0, from),
+                    endPoint: point(0.0, to),
+                };
+                let brush = target.CreateLinearGradientBrush(&line, None, &stops)?;
+                let shape = inside(paint.width / 2.0)?;
+                target.DrawGeometry(&shape, &brush, paint.width, None);
+            }
+        }
+        Ok(())
+    })
 }
 
 /// A drawn text box frame over all of `rect` (`field_frame.rs`): `border`

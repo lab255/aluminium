@@ -6,10 +6,10 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, Figures, FontFamily,
-    ImageFit, NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign,
-    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets,
-    WindowStyle,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, ColorValue, CursorKind, Event, Figures,
+    FontFamily, ImageFit, NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size,
+    TextAlign, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId,
+    WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -205,6 +205,8 @@ pub(super) struct WidgetData {
     pub(super) tooltip: String,
     /// A Button's `ButtonRole` and `KeyEquivalent`.
     pub(super) button_role: ButtonRole,
+    /// A Button's `ButtonStyle`, which `button.rs` draws.
+    pub(super) button_style: ButtonStyle,
     /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
     /// considers only its subtree (`keyboard.rs`).
     pub(super) modal: bool,

@@ -527,7 +527,8 @@ Button::new("Reset")
 
 Backends: AppKit `NSButton` (momentary push); GTK `GtkButton` holding an
 explicit `GtkLabel` child so font props apply; Win32 `BUTTON`
-(`BS_PUSHBUTTON`); iOS `UIButton` (System type, `TouchUpInside`).
+(`BS_PUSHBUTTON`, drawn to WinUI 3's metrics and colours); iOS `UIButton`
+(System type, `TouchUpInside`).
 
 Button labels are centered horizontally and vertically inside their assigned
 layout frame, including when flex layout stretches a button beyond its

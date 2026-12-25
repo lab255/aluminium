@@ -237,7 +237,7 @@ debug; ignore in release).
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
 | `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). A surface with the `Cell` role and `Enabled(false)` is disabled to assistive technology but still takes focus and keys (an unavailable day in the drawn calendar); any other disabled surface takes neither. |
 | `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`; `KeyEquivalent` with `surface_key_equivalents`) | See [Focus and keyboard](#focus-and-keyboard). |
-| `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
+| `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); on Win32 a real `BUTTON` drawn as WinUI's standard, accent, subtle and hyperlink button (`win32/button.rs`), a `Bordered` one with `ButtonRole::Default` as the accent one. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
 | `LineLimit`     | Label                               | At most this many lines (`0`: no limit). The core measures at most that many lines; draw at most that many, truncating the last according to `Truncation`. |
 | `Truncation`    | Label                               | `None` (clip), `End` or `Middle` ellipsis when the text does not fit its frame. The core measures a truncating single-line label's minimum width as zero, so it can shrink in a row. |
@@ -486,7 +486,11 @@ so the two can be compared.
   SecureInput, TextArea, Checkbox, Switch, Slider, Select, RadioGroup,
   NumberInput) take keyboard focus when enabled and visible, as the platform
   allows. A `Surface` takes focus only with `Focusable(true)`; it then sits in
-  the key-view loop and draws the platform focus ring.
+  the key-view loop and draws the platform focus ring. A Surface without it
+  draws none, even where the platform leaves the focus on it (Win32, when a
+  focused control inside it is removed). On Win32 the ring shows while the
+  keyboard is used: Tab, the arrows and F6 bring it, a press of the pointer
+  hides it (`win32/cues.rs`).
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. AppKit must rebuild the key-view loop from sibling order; Win32
@@ -602,7 +606,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
    takes plain Return in step 2: it emits `Clicked`, and the default button
    does not fire. On Win32 the focused push button takes the default
    emphasis (`BS_DEFPUSHBUTTON`) while it has focus, which is standard
-   dialog behaviour. On macOS (`ReturnKey::DefaultButton`) a focused push
+   dialog behaviour; the accent fill stays on the `Default` button, as in
+   WinUI. On macOS (`ReturnKey::DefaultButton`) a focused push
    button does not take Return; Space presses it. The default button fires
    only when focus is on a widget that does not handle Return.
    With `surface_button_roles`, a clickable Surface may carry

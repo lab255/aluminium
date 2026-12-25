@@ -49,12 +49,14 @@ mod alerts;
 mod appearance;
 mod appliance;
 mod behind;
+mod button;
 mod capture;
 mod cell_grid;
 mod chrome;
 mod comctl;
 mod command_bar;
 mod command_bar_uia;
+mod cues;
 mod dialogs;
 mod dispatch;
 mod divider;
@@ -108,6 +110,8 @@ mod tests_alert_suppression;
 mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
+#[cfg(test)]
+mod tests_buttons;
 #[cfg(test)]
 mod tests_chrome;
 #[cfg(test)]
@@ -624,6 +628,8 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
     let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
+    // The focus visual follows what was used last, whoever takes it.
+    cues::follow(msg);
     // An open menu that the backend draws has the keyboard and the pointer.
     // Then a drawn menu bar in bar mode has the keyboard.
     if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {

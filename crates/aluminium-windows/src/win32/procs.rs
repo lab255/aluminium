@@ -618,7 +618,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
         opacity: f32,
     }
-    let (job, shape, corners, dpi, palette) = {
+    let (job, shape, corners, dpi, palette, focusable) = {
         let st = shared.state.borrow();
         let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
             return;
@@ -653,7 +653,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
             opacity: w.opacity,
         });
-        (job, shape, w.radii, dpi, palette)
+        (job, shape, w.radii, dpi, palette, w.focusable)
     };
     let flat = job.behind.flat();
     let plain = shape.is_none()
@@ -702,8 +702,10 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             }
         }
     }
+    // Windows gives a container the focus of a focused control removed from
+    // it. Only a surface the app made focusable shows it.
     // SAFETY: a plain query.
-    if shape.is_none() && unsafe { GetFocus() } == hwnd && focus_cues_shown(hwnd) {
+    if shape.is_none() && focusable && unsafe { GetFocus() } == hwnd && focus_cues_shown(hwnd) {
         super::draw::paint_focus_visual(shared, hdc, rect, palette, corners, dpi);
     }
 }

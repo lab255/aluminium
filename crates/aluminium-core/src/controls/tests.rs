@@ -312,6 +312,7 @@ pub(super) fn win32() -> Capabilities {
         key_events: true,
         key_equivalents: true,
         button_roles: true,
+        button_styles: true,
         tooltips: true,
         text_truncation: true,
         ime_composition: true,
