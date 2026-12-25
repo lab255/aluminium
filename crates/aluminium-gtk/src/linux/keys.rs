@@ -211,15 +211,19 @@ pub(super) fn translate(
 }
 
 /// Whether the focused text widget owns this key (step 2 of dispatch); the
-/// same rule as the reference backend's, for a platform off Apple's.
+/// same rule as the reference backend's on Linux. Ctrl-Shift-U starts GTK's
+/// Unicode entry: there is no preedit yet, so step 1 does not see it.
 fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
     let primary = Modifiers::PRIMARY;
     match key {
         Key::Character(_) if shift_only => true,
         Key::Character(c) => {
-            (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
-                && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y')
+            let shifted = modifiers == (primary | Modifiers::SHIFT);
+            let editing =
+                (modifiers == primary || shifted) && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y');
+            let unicode_entry = shifted && c == 'u';
+            editing || unicode_entry
         }
         Key::Space => shift_only,
         Key::Backspace

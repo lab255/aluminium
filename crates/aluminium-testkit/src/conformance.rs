@@ -565,6 +565,7 @@ pub fn scenarios() -> Vec<Scenario> {
         selectable(),
         ime_commit(),
         ime_tab(),
+        ime_primary_return(),
         ime_cancel(),
         scale(),
         system_appearance(),
@@ -1665,6 +1666,23 @@ fn ime_tab() -> Scenario {
         .expect_focused("Reset", false)
         .commit_composition(Locator::placeholder("Compose here"), "draft漢")
         .expect_text(Locator::placeholder("Compose here"), "draft漢")
+}
+
+/// Return with the primary modifier is a shortcut's even in a text area,
+/// but not while there is marked text: the input method has it, so nothing
+/// is pressed and nothing typed. The scenario ends there: whether Return
+/// then accepts the marked text is the input method's choice (GTK's in the
+/// test driver does; the other drivers leave the composition open).
+fn ime_primary_return() -> Scenario {
+    let note = || Locator::test_id("note");
+    let log = || Locator::test_id("log");
+    Scenario::new("ime-primary-return", surface_shortcut_app)
+        .focus(note())
+        .compose(note(), "か")
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed ")
+        .expect_text(note(), "か")
+        .expect_focused(note(), true)
 }
 
 /// Cancelling a composition reverts the input; a programmatic write held
