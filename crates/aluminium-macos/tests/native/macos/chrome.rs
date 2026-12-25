@@ -38,6 +38,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_toolbar_item_that_stays_takes_its_new_place_and_properties,
     ),
     (
+        "chrome::a_toolbar_item_that_is_no_toggle_now_lets_a_new_one_in",
+        a_toolbar_item_that_is_no_toggle_now_lets_a_new_one_in,
+    ),
+    (
         "chrome::two_searches_in_the_overflow_menu_take_the_focus_in_turn",
         two_searches_in_the_overflow_menu_take_the_focus_in_turn,
     ),
@@ -2702,4 +2706,41 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     set(&mut driver, vec![search("Search")]);
     assert_eq!(shown_items(&driver), ["Search"]);
     editing("alone");
+}
+
+/// An item that stays but needs another native item (a toggle that is a
+/// button now, and the other way) goes out before anything goes in: an item
+/// that is new in the same change is there too, wherever it goes.
+fn a_toolbar_item_that_is_no_toggle_now_lets_a_new_one_in() {
+    use aluminium_core::protocol::{NativeToolbar, NativeToolbarItem, ToolbarItemId};
+    let window = WindowId(1);
+    let body = Window::new("Items", || Text::new("x").into()).size(900.0, 240.0);
+    let mut driver = driver(App::new().window(body));
+    let item = |id, title: &str, checked| {
+        let mut item = NativeToolbarItem::new(ToolbarItemId(id), title);
+        item.checked = checked;
+        item
+    };
+    let set = |driver: &mut MacosTestDriver, items: Vec<NativeToolbarItem>| {
+        let names: Vec<_> = items.iter().map(|i| i.title.clone()).collect();
+        let toggles: Vec<_> = items.iter().map(|i| i.checked.is_some()).collect();
+        driver.apply(vec![Mutation::SetToolbar {
+            window,
+            toolbar: Some(NativeToolbar::new(items)),
+        }]);
+        driver.run_for(QUIET);
+        // `shown_items` reads AppKit's own list.
+        assert_eq!(shown_items(driver), names);
+        for (name, toggle) in names.iter().zip(toggles) {
+            assert_eq!(native(driver, name).view().is_some(), toggle, "{name}");
+        }
+    };
+    let last = || item(903, "Last", None);
+    set(&mut driver, vec![item(901, "A", Some(false)), last()]);
+    let kept = native(&driver, "Last");
+    let (a, b) = (item(901, "A", None), item(902, "B", None));
+    set(&mut driver, vec![b, a, last()]);
+    let (a, c) = (item(901, "A", Some(true)), item(904, "C", None));
+    set(&mut driver, vec![a, last(), c]);
+    assert!(std::ptr::eq(&*native(&driver, "Last"), &*kept));
 }

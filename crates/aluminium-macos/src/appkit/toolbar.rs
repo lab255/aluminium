@@ -664,11 +664,14 @@ impl ToolbarDelegate {
         let order = declared_order(&model, separator);
         *ivars.model.borrow_mut() = model;
         if !replaced.is_empty() {
-            // Out first: AppKit asks for an item only as it goes in.
-            let mut without = order.clone();
-            without.retain(|i| !replaced.contains(&i.to_string()));
-            *ivars.declared.borrow_mut() = without;
-            self.rearrange(toolbar);
+            // Out first: AppKit asks for an item only as it goes in. Nothing
+            // goes in yet, as the new items are not known to it.
+            let now = ivars.order.borrow().clone();
+            for at in (0..now.len()).rev() {
+                if replaced.contains(&now[at].to_string()) {
+                    self.take_out(toolbar, at);
+                }
+            }
         }
         *ivars.items.borrow_mut() = items;
         *ivars.declared.borrow_mut() = order;
@@ -1117,11 +1120,12 @@ impl ToolbarDelegate {
                     }
                 }
                 from -= now[..from].iter().filter(|i| !before.contains(i)).count();
-                self.arrange(toolbar, from + 1, 0, after);
-                let rest = after.len() + 1;
-                self.arrange(toolbar, 0, rest, before);
+                let after = self.arrange(toolbar, from + 1, 0, after);
+                self.arrange(toolbar, 0, after + 1, before);
             }
-            None => self.arrange(toolbar, 0, 0, &target),
+            None => {
+                self.arrange(toolbar, 0, 0, &target);
+            }
         }
         self.centre(toolbar);
     }
@@ -1132,14 +1136,17 @@ impl ToolbarDelegate {
         toolbar.removeItemAtIndex(at as isize);
     }
 
-    /// Make the items from `start` on, but the last `rest`, `target`.
+    /// Make the items from `start` on, but the last `rest`, `target`, and
+    /// return how many they are now: `order` never has one that AppKit did
+    /// not take, which the next change tries again.
     fn arrange(
         &self,
         toolbar: &NSToolbar,
         start: usize,
         rest: usize,
         target: &[Retained<NSString>],
-    ) {
+    ) -> usize {
+        let mut target = target.to_vec();
         let part = || {
             let order = self.ivars().order.borrow();
             order[start..order.len() - rest].to_vec()
@@ -1161,12 +1168,19 @@ impl ToolbarDelegate {
                     .borrow_mut()
                     .insert(to, target[at].clone());
                 toolbar.insertItemWithItemIdentifier_atIndex(&target[at], to as isize);
-                at += 1;
+                let items = toolbar.items();
+                if to < items.count() && *items.objectAtIndex(to).itemIdentifier() == *target[at] {
+                    at += 1;
+                } else {
+                    self.ivars().order.borrow_mut().remove(to);
+                    target.remove(at);
+                }
             }
         }
         while part().len() > target.len() {
             self.take_out(toolbar, start + target.len());
         }
+        target.len()
     }
 
     /// Whether search item `id`'s field has text.
