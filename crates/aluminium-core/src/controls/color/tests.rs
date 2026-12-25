@@ -2447,3 +2447,59 @@ fn a_rebuild_for_each_change_keeps_the_hue_of_a_grey() {
     assert_eq!((grey.r, grey.g), (grey.g, grey.b));
     assert_eq!(t.says("c.hue"), "210°");
 }
+
+/// A rebuild that puts a picker of another colour in the place, and so the
+/// widgets, of one the user was changing: the other colour is not theirs to
+/// change, though it is the same one, by the name it has too.
+#[test]
+fn a_rebuild_with_a_picker_of_something_else_drops_what_the_user_was_changing() {
+    for what in ["keys", "hex", "drag"] {
+        let (slot, told) = (Rc::new(Cell::new(None)), Told::default());
+        let (to, log) = (slot.clone(), told.clone());
+        let mut t = T::new(move || {
+            let (hat, coat, second) = (signal(BLUE), signal(BLUE), signal(false));
+            to.set(Some((hat, coat, second)));
+            let log = log.clone();
+            crate::view::Dyn::new(move || {
+                let log = log.clone();
+                let picker = inline(ColorPicker::new(if second.get() { coat } else { hat }))
+                    .update(ColorUpdate::OnCommit)
+                    .on_change(move |c| log.borrow_mut().push(c))
+                    .a11y_label("Colour")
+                    .test_id("c");
+                Column::new()
+                    .child(picker)
+                    .child(Button::new("After").test_id("after"))
+                    .into()
+            })
+            .into()
+        });
+        t.settle();
+        let (hat, coat, second) = slot.get().unwrap();
+        let part = if what == "hex" { "c.hex" } else { "c.hue" };
+        let widget = t.id(part);
+        match what {
+            "keys" => {
+                t.ui.focus(widget);
+                t.press(Key::PageUp);
+            }
+            "hex" => t.type_hex("#ff0000"),
+            _ => t.down("c.hue", 0.3, 0.5),
+        }
+        second.set(true);
+        t.settle();
+        assert_eq!(t.id(part), widget, "{what}: the same widget");
+        assert_eq!(t.says("c.hue"), "210°", "{what}");
+        if what == "drag" {
+            t.drag("c.hue", 0.5, 0.5);
+            t.up("c.hue", 0.5, 0.5);
+        } else {
+            assert_eq!(t.focused(), part, "{what}");
+        }
+        t.press(Key::Tab);
+        t.ui.focus(t.id("after"));
+        t.settle();
+        assert_eq!((hat.get(), coat.get()), (BLUE, BLUE), "{what}");
+        assert!(told.borrow().is_empty(), "{what}");
+    }
+}

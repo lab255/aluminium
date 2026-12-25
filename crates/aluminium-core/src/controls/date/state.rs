@@ -2,9 +2,9 @@
 
 use super::super::dispatch::{reader, Common};
 use super::super::flyout;
-use super::super::state::Machine;
+use super::super::state::{Machine, Model};
 use super::model::{Entry, Limits, Part};
-use super::{calendar, field, DateCommit, DatePickerProps, DatePickerStyle};
+use super::{calendar, field, locale, DateCommit, DatePickerProps, DatePickerStyle};
 use crate::metrics::{CalendarLocale, HourCycle};
 use crate::protocol::{ControlSize, Date, DateTime, TextStyle};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
@@ -34,6 +34,8 @@ pub(super) enum Spot {
 pub(super) struct Draft {
     /// The picker it is of.
     of: Weak<Picker>,
+    /// What it edits: the draft is for no other.
+    model: Model,
     /// What the app had and asked for: where any of it is another now, the
     /// app's value stands.
     known: Option<DateTime>,
@@ -45,9 +47,12 @@ pub(super) struct Draft {
     cursor: Date,
 }
 
-/// Which parts a value has, and its clock.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Which parts a value has, in which order, and its clock.
+#[derive(PartialEq, Eq)]
 struct Format {
+    /// The focus stays at its place in the field, which another order makes
+    /// another part's.
+    order: Vec<Part>,
     date: bool,
     time: bool,
     seconds: bool,
@@ -91,6 +96,7 @@ pub(super) struct Picker {
     /// The picker's width, 0 while it or anything around it is hidden.
     pub width: Signal<f32>,
     pub test_id: Option<String>,
+    model: Model,
     source: Rc<dyn Fn() -> Option<DateTime>>,
     /// Sets the app's signal; [`Picker::write`] is what calls it.
     store: Rc<dyn Fn(Option<DateTime>)>,
@@ -107,6 +113,8 @@ pub(super) struct Picker {
     known: Cell<Option<DateTime>>,
     /// The limits as the user last changed something.
     limits_then: RefCell<Limits>,
+    /// And the parts of its field, in order.
+    order_then: RefCell<Vec<Part>>,
     /// The day a rebuild went back to: its month is no news.
     pub restored: Cell<Option<Date>>,
     leaving: RefCell<Option<IntervalHandle>>,
@@ -118,6 +126,7 @@ pub(super) struct Picker {
 /// Build the picker in the scope being mounted.
 pub(super) fn build(
     props: DatePickerProps,
+    model: Model,
     mut common: Common,
     test_id: Option<String>,
     write: Rc<dyn Fn(Option<DateTime>)>,
@@ -193,6 +202,7 @@ pub(super) fn build(
         opener: FocusHandle::new(),
         width: signal(f32::INFINITY),
         test_id,
+        model,
         source,
         store: write,
         on_change,
@@ -203,11 +213,12 @@ pub(super) fn build(
         written: Cell::new(None),
         known: Cell::new(known),
         limits_then: RefCell::default(),
+        order_then: RefCell::default(),
         restored: Cell::new(None),
         leaving: RefCell::default(),
         gone: Cell::new(false),
     });
-    picker.note_limits();
+    picker.note_terms();
     picker.follow_app();
     let view = if inline {
         calendar::in_page(&picker, common)
@@ -314,10 +325,25 @@ impl Picker {
         untrack(|| (self.limits)())
     }
 
-    /// The user changes something: under the limits of now.
-    pub fn note_limits(&self) {
+    /// The parts of the field, in order.
+    fn order_now(&self) -> Vec<Part> {
+        let locale = self.locale.get_untracked();
+        let mut order = Vec::new();
+        if self.has_date && !self.inline {
+            order.extend(locale::parts(&locale.date_pieces()));
+        }
+        if self.has_time {
+            order.extend(locale::parts(&locale.time_pieces(self.seconds)));
+        }
+        order
+    }
+
+    /// The user changes something: under the limits of now, in the field as
+    /// it is now.
+    pub fn note_terms(&self) {
         let limits = self.limits_now();
         *self.limits_then.borrow_mut() = limits;
+        *self.order_then.borrow_mut() = self.order_now();
     }
 
     /// The value as it stands: what is being edited where that is a date,
@@ -341,7 +367,7 @@ impl Picker {
     /// Edit the entry, and write the value if it is one the user may
     /// choose and the picker writes at each change.
     pub fn edit<R>(&self, f: impl FnOnce(&mut Entry) -> R) -> R {
-        self.note_limits();
+        self.note_terms();
         let limits = self.limits_then.borrow().clone();
         let mut out = None;
         let mut value = None;
@@ -517,6 +543,7 @@ impl Picker {
         if let Some((entry, cursor)) = now {
             handle.set_carried(Rc::new(Draft {
                 of: Rc::downgrade(self),
+                model: self.model,
                 known: self.known.get(),
                 limits: self.limits_then.borrow().clone(),
                 format: self.format(&entry),
@@ -529,6 +556,7 @@ impl Picker {
 
     fn format(&self, entry: &Entry) -> Format {
         Format {
+            order: self.order_then.borrow().clone(),
             date: self.has_date,
             time: self.has_time,
             seconds: self.seconds,
@@ -537,13 +565,15 @@ impl Picker {
         }
     }
 
-    /// Go on with `draft`, if it is another picker's [`Draft`].
+    /// Go on with `draft`, if it is another picker's [`Draft`] of the same
+    /// model: a rebuild can put a picker of something else in this place.
     pub fn go_on(self: &Rc<Self>, draft: Option<Rc<dyn std::any::Any>>) {
         let Some(draft) = draft.and_then(|draft| draft.downcast::<Draft>().ok()) else {
             return;
         };
         let own = Weak::ptr_eq(&draft.of, &Rc::downgrade(self));
-        if own || draft.known != self.known.get() || !self.is_enabled() {
+        let same = draft.model == self.model && draft.known == self.known.get();
+        if own || !same || !self.is_enabled() {
             return;
         }
         let limits = self.limits_now();

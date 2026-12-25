@@ -3087,3 +3087,150 @@ fn a_rebuild_keeps_the_keyboard_on_a_day_that_cannot_be_chosen() {
     r.t.press(Key::Space);
     assert!(r.told.borrow().is_empty());
 }
+
+/// A rebuild that puts the picker of another date in the place, and so the
+/// widgets, of one the user was editing: nothing of the edit goes on in it,
+/// though the dates are the same, and so are the names.
+#[test]
+fn a_rebuild_with_a_picker_of_another_date_drops_what_the_user_was_doing() {
+    for (what, style) in [
+        ("typed", DatePickerStyle::Field),
+        ("unsent", DatePickerStyle::Field),
+        ("browsed", DatePickerStyle::Calendar),
+    ] {
+        let slot = Rc::new(Cell::new(None));
+        let told = Rc::new(Cell::new(0));
+        let (to, count) = (slot.clone(), told.clone());
+        let mut t = T::new(move || {
+            let day = date("2026-12-15");
+            let (start, end, second) = (signal(day), signal(day), signal(false));
+            to.set(Some((start, end, second)));
+            let count = count.clone();
+            crate::view::Dyn::new(move || {
+                let count = count.clone();
+                let picker = DatePicker::new(if second.get() { end } else { start })
+                    .style(style)
+                    .commit(DateCommit::OnEnd)
+                    .on_change(move |_| count.set(count.get() + 1))
+                    .a11y_label("Date")
+                    .test_id("due");
+                Column::new()
+                    .child(picker)
+                    .child(Button::new("After").test_id("after"))
+                    .into()
+            })
+            .into()
+        });
+        t.settle();
+        let (start, end, second) = slot.get().unwrap();
+        let day = start.get();
+        let on = match what {
+            "typed" => "due.year",
+            "unsent" => "due.day",
+            _ => "due.2026-12-15",
+        };
+        let widget = t.id(on);
+        t.ui.focus(widget);
+        t.settle();
+        match what {
+            "typed" => t.type_keys("19"),
+            "unsent" => t.press(Key::ArrowUp),
+            _ => t.press(Key::PageDown),
+        }
+        second.set(true);
+        t.settle();
+        assert_eq!(t.focused(), on, "{what}");
+        assert_eq!(t.id(on), widget, "{what}: the same widget");
+        if what != "browsed" {
+            assert_eq!(
+                (t.shows("due.year"), t.shows("due.day")),
+                ("2026".into(), "15".into())
+            );
+        }
+        t.ui.focus(t.id("after"));
+        t.settle();
+        assert_eq!((start.get(), end.get()), (day, day), "{what}");
+        assert_eq!(told.get(), 0, "{what}");
+    }
+}
+
+/// The focus stays at its place in the field: where a rebuild puts the parts
+/// in another order it is on another part, and what was typed goes.
+#[test]
+fn a_rebuild_with_the_parts_in_another_order_drops_what_was_typed() {
+    for commit in [DateCommit::OnChange, DateCommit::OnEnd] {
+        let slot = Rc::new(Cell::new(None));
+        let to = slot.clone();
+        let mut t = T::new(move || {
+            let (value, order) = (signal(date("2026-12-15")), signal(DateOrder::MonthDayYear));
+            to.set(Some((value, order)));
+            crate::view::Dyn::new(move || {
+                let mut locale = us();
+                locale.date_order = order.get();
+                Column::new()
+                    .child(
+                        DatePicker::new(value)
+                            .locale(locale)
+                            .commit(commit)
+                            .test_id("due"),
+                    )
+                    .child(Button::new("After").test_id("after"))
+                    .into()
+            })
+            .into()
+        });
+        t.settle();
+        let (value, order) = slot.get().unwrap();
+        t.ui.focus(t.id("due.year"));
+        t.type_keys("19");
+        order.set(DateOrder::YearMonthDay);
+        t.settle();
+        assert_eq!(t.focused(), "due.day", "{commit:?}");
+        assert_eq!(t.shows("due.year"), "2026", "{commit:?}");
+        t.ui.focus(t.id("after"));
+        t.settle();
+        assert_eq!(value.get(), date("2026-12-15"), "{commit:?}");
+    }
+}
+
+/// The same where the picker reads the order itself, and hears of the new one
+/// in the batch that takes it away.
+#[test]
+fn an_order_the_old_picker_heard_of_too_drops_what_was_typed() {
+    let slot = Rc::new(Cell::new(None));
+    let to = slot.clone();
+    let mut t = T::new(move || {
+        let (value, order) = (signal(date("2026-12-15")), signal(DateOrder::MonthDayYear));
+        let n = signal(0);
+        to.set(Some((value, order, n)));
+        let locale = crate::reactive::memo(move || {
+            let mut locale = us();
+            locale.date_order = order.get();
+            locale
+        });
+        crate::view::Dyn::new(move || {
+            let _ = n.get();
+            Column::new()
+                .child(
+                    DatePicker::new(value)
+                        .locale(move || locale.get())
+                        .test_id("due"),
+                )
+                .child(Button::new("After").test_id("after"))
+                .into()
+        })
+        .into()
+    });
+    t.settle();
+    let (value, order, n) = slot.get().unwrap();
+    t.ui.focus(t.id("due.year"));
+    t.type_keys("19");
+    crate::reactive::batch(|| {
+        order.set(DateOrder::YearMonthDay);
+        n.set(1);
+    });
+    t.settle();
+    t.ui.focus(t.id("after"));
+    t.settle();
+    assert_eq!(value.get(), date("2026-12-15"));
+}

@@ -2377,6 +2377,43 @@ fn the_focus_stays_in_a_panel_whose_part_goes() {
     assert_eq!(c.ui.widget(id).text, "f0");
 }
 
+/// A date half typed goes on across the re-render of a client's node, whose
+/// own signal is another one each time.
+#[test]
+fn a_date_pickers_re_render_keeps_what_the_user_was_typing() {
+    let mut ui = client(&[
+        create(1, "DatePicker"),
+        prop(1, "value", text("2026-03-31")),
+        create(100, "VStack"),
+        slot(100, "children", 1),
+        open(100),
+    ]);
+    let year = |ui: &HeadlessUi| {
+        let part = NativeParent::SurfaceContent(ui.focused().unwrap());
+        ui.widget(ui.native_children(part)[0]).text.clone()
+    };
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+    ui.flush();
+    for key in [Key::Character('1'), Key::Character('9')] {
+        ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+        ui.flush();
+    }
+    let (on, typed) = (ui.focused(), year(&ui));
+    let dates = dump(&ui);
+    ui.core()
+        .apply_ops(&[prop(1, "controlSize", text("Small"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.focused(), on);
+    assert_eq!(year(&ui), typed);
+    assert_ne!(dump(&ui), dates, "it was built again");
+    for key in [Key::Character('9'), Key::Character('8')] {
+        ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+        ui.flush();
+    }
+    assert!(dump(&ui).contains("1998"), "{}", dump(&ui));
+}
+
 /// `Focus` on a picker in the page reaches the square, on the part the
 /// arrow keys left it on.
 #[test]

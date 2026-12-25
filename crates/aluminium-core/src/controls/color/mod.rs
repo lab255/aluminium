@@ -24,6 +24,7 @@ mod tests;
 pub use names::{ColorNames, ColorStrings};
 
 use super::dispatch::Common;
+use super::state::Model;
 use crate::protocol::{ColorUpdate, ControlSize, Prop, Rgba};
 use crate::reactive::Signal;
 use crate::style::Dim;
@@ -154,8 +155,22 @@ impl<F: Fn() -> Vec<Rgba> + 'static> IntoReactive<Vec<Rgba>> for F {
 ///     .palette(vec![Rgba::rgb(0xCC, 0x33, 0x33), Rgba::rgb(0x33, 0x66, 0x99)]);
 /// # let _ = (field, tag);
 /// ```
+///
+/// Keep it outside the [`Dyn`](crate::Dyn) that reads its colour: a rebuild
+/// around the picker closes its panel, as it drops any state built inside.
+///
+/// ```
+/// # use aluminium_core::prelude::*;
+/// # let accent = signal(Rgba::rgb(0x33, 0x66, 0x99));
+/// # fn preview(_: Rgba) -> View { Text::new("").into() }
+/// let form = Column::new()
+///     .child(ColorPicker::new(accent))
+///     .child(Dyn::new(move || preview(accent.get())));
+/// # let _ = form;
+/// ```
 pub struct ColorPicker {
     props: ColorPickerProps,
+    model: Model,
     /// Carries the common parts (layout, focus, accessibility) as any
     /// control's element does.
     el: Box<Element>,
@@ -169,6 +184,7 @@ impl ColorPicker {
     pub fn new(value: Signal<Rgba>) -> Self {
         ColorPicker::with(
             ColorPickerProps::new(move || value.get()),
+            Model::Signal(value.key()),
             move |color| value.set(color),
             |_, _| {},
         )
@@ -176,11 +192,13 @@ impl ColorPicker {
 
     fn with(
         props: ColorPickerProps,
+        model: Model,
         store: impl Fn(Rgba) + 'static,
         report: impl Fn(Rgba, bool) + 'static,
     ) -> Self {
         ColorPicker {
             props,
+            model,
             el: Box::new(Element::new(ElementKind::Surface)),
             store: Rc::new(store),
             report: Rc::new(report),
@@ -334,6 +352,7 @@ impl From<ColorPicker> for View {
                 build: Box::new(move || {
                     let ColorPicker {
                         props,
+                        model,
                         mut el,
                         store,
                         report,
@@ -349,7 +368,7 @@ impl From<ColorPicker> for View {
                             f(color);
                         }
                     });
-                    state::build(props, Common::take(&mut el), test_id, store, report)
+                    state::build(props, model, Common::take(&mut el), test_id, store, report)
                 }),
                 scope: None,
                 control: None,
@@ -378,7 +397,8 @@ pub(crate) fn from_props(
     props.palette = Reactive::Dynamic(Rc::new(move || {
         palette().map(|colors| colors.into_iter().map(choice).collect())
     }));
-    let mut picker = ColorPicker::with(props, store, report).focus_handle(focus);
+    let mut picker =
+        ColorPicker::with(props, Model::Client(client), store, report).focus_handle(focus);
     picker.el.interaction.client = Some(client);
     picker.into()
 }

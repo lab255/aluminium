@@ -3,7 +3,7 @@
 
 use super::super::dispatch::{reader, Common};
 use super::super::flyout;
-use super::super::state::Machine;
+use super::super::state::{Machine, Model};
 use super::model::{default_palette, hex, parse_hex, Hsva};
 use super::names::ColorStrings;
 use super::{panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
@@ -51,6 +51,8 @@ pub(super) struct Choice {
 struct Draft {
     /// The picker it is of.
     of: Weak<Picker>,
+    /// What it edits: the draft is for no other.
+    model: Model,
     /// What the app had, and whether an alpha could be chosen: with another
     /// of either the app's colour stands.
     known: Rgba,
@@ -88,6 +90,7 @@ pub(super) struct Picker {
     /// The width of the picker, 0 while it or anything around it is hidden.
     pub width: Signal<f32>,
     pub test_id: Option<String>,
+    model: Model,
     source: Rc<dyn Fn() -> Rgba>,
     /// Sets the app's signal; [`Picker::write`] is what calls it.
     store: Rc<dyn Fn(Rgba)>,
@@ -118,6 +121,7 @@ pub(super) struct Picker {
 /// Build the picker in the scope being mounted.
 pub(super) fn build(
     props: ColorPickerProps,
+    model: Model,
     mut common: Common,
     test_id: Option<String>,
     store: Rc<dyn Fn(Rgba)>,
@@ -171,6 +175,7 @@ pub(super) fn build(
         handle,
         width: signal(f32::INFINITY),
         test_id,
+        model,
         source,
         store,
         report,
@@ -458,6 +463,7 @@ impl Picker {
     fn draft(self: &Rc<Self>) -> Option<Draft> {
         Some(Draft {
             of: Rc::downgrade(self),
+            model: self.model,
             known: self.known.get(),
             alpha: self.alpha.try_get()?,
             color: self.color.try_get()?,
@@ -467,10 +473,13 @@ impl Picker {
         })
     }
 
-    /// Go on with `draft`, another picker's.
+    /// Go on with `draft`, if it is another picker's of the same model: a
+    /// rebuild can put a picker of something else in this place.
     fn go_on(self: &Rc<Self>, draft: &Draft) {
         let own = Weak::ptr_eq(&draft.of, &Rc::downgrade(self));
-        let same = draft.known == self.known.get() && draft.alpha == self.alpha.get_untracked();
+        let same = draft.model == self.model
+            && draft.known == self.known.get()
+            && draft.alpha == self.alpha.get_untracked();
         if own || !same || !self.is_enabled() {
             return;
         }

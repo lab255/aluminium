@@ -862,9 +862,19 @@ other controls. A disabled picker takes no input and closes its calendar.
 A `Dyn` that rebuilds around a picker and keeps the part with the keyboard
 focus keeps what the user is doing there: the digits typed so far, a value
 not written yet, and the day the calendar's keyboard focus is on, with its
-month. Where the value, the limits or the parts shown changed in that
-rebuild, the app's value stands. A day that new limits rule out gives way to
-the chosen one.
+month. It goes on only in a picker of the same signal. Where the value, the
+limits, or the parts shown or their order changed in that rebuild, the app's
+value stands. A day that new limits rule out gives way to the chosen one.
+
+An open calendar does not survive such a rebuild: like any state built inside
+a `Dyn`, it goes with it. So keep the picker outside the `Dyn` that reads its
+value:
+
+```rust
+Column::new()
+    .child(DatePicker::new(due))
+    .child(Dyn::new(move || summary(due.get())))   // not around the picker
+```
 
 **Keys.**
 
@@ -952,8 +962,19 @@ yet is dropped.
 
 A `Dyn` that rebuilds around the picker and keeps the part with the
 keyboard focus, or the one dragged, keeps what the user is changing: a
-colour not committed yet and a hex code half typed. Where the app's colour
-or `.alpha(..)` changed in that rebuild, the app's colour stands.
+colour not committed yet and a hex code half typed. It goes on only in a
+picker of the same signal. Where the app's colour or `.alpha(..)` changed in
+that rebuild, the app's colour stands.
+
+An open panel does not survive such a rebuild: like any state built inside a
+`Dyn`, it goes with it. With `ColorUpdate::Live` that would be at the first
+change, so keep the picker outside the `Dyn` that reads its colour:
+
+```rust
+Column::new()
+    .child(ColorPicker::new(accent))
+    .child(Dyn::new(move || preview(accent.get())))   // not around the picker
+```
 
 Dragging to black or grey and back returns to the same hue: the picker
 remembers what `Rgba` cannot say.

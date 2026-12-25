@@ -372,7 +372,7 @@ impl Month {
             _ => Date::new(YEARS.1, 12, 31).ok(),
         };
         if let Some(to) = to {
-            self.p.note_limits();
+            self.p.note_terms();
             self.p.cursor.set(to);
         }
     }
