@@ -33,9 +33,12 @@ use std::time::Duration;
 
 mod cells;
 mod chrome;
+pub(crate) mod detached;
 mod table;
 pub use cells::{HeadlessGrid, Wave6Props};
 pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+#[doc(hidden)]
+pub use detached::rust_views_ignore_an_ops_client;
 pub use table::{HeadlessTable, RowStepReport, ROW_STEP_ROUNDS};
 
 /// In-memory stand-in for a native widget.
@@ -600,6 +603,10 @@ pub fn headless_capabilities() -> Capabilities {
         // Wave 6 (W6-C): modelled (`headless/table.rs`), driven by the
         // rows core.
         tables: true,
+        // Wave 6 (W6-K2): recorded (`Wave6Props`), read out by
+        // `a11y_tree` and adjusted by `HeadlessUi::adjust_accessibility`.
+        shape_gradients: true,
+        accessibility_range: true,
         ..Capabilities::default()
     }
 }
@@ -2588,9 +2595,10 @@ impl HeadlessUi {
     ///
     /// Each line is the role name, the accessible name in quotes when there
     /// is one, then the widget's state: `id=` (test identifier), `value=`,
-    /// `checked`, `selected=`, `placeholder=`, `help=`, `disabled`,
-    /// `focusable` (a focusable surface) and `focused`. Native test drivers dump the platform
-    /// tree in the same form for comparison.
+    /// `value-text=` (an accessible range's value in words, where they say
+    /// more than the number), `checked`, `selected=`, `placeholder=`, `help=`,
+    /// `disabled`, `focusable` (a focusable surface) and `focused`. Native test
+    /// drivers dump the platform tree in the same form for comparison.
     pub fn a11y_tree(&self) -> String {
         let mut out = String::new();
         let mut windows: Vec<(&WindowId, &FakeWindow)> =
@@ -2646,9 +2654,17 @@ impl HeadlessUi {
                 WidgetKind::SecureInput => {
                     let _ = write!(out, " value=\"{}\"", "•".repeat(w.text.chars().count()));
                 }
-                WidgetKind::Slider | WidgetKind::NumberInput => {
-                    let _ = write!(out, " value={}", w.value);
-                }
+                WidgetKind::Slider | WidgetKind::NumberInput => match &w.wave6.range {
+                    Some(range) => {
+                        let _ = write!(out, " value={}", range.value);
+                        if let Some(words) = range.words() {
+                            let _ = write!(out, " value-text={words:?}");
+                        }
+                    }
+                    None => {
+                        let _ = write!(out, " value={}", w.value);
+                    }
+                },
                 WidgetKind::ProgressBar if w.indeterminate => {
                     let _ = write!(out, " value=indeterminate");
                 }

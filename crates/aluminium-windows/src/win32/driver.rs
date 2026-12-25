@@ -735,6 +735,17 @@ impl BackendTestDriver for Win32TestDriver {
         super::table::driver::selection(&self.session.shared, id)
     }
 
+    /// `RangeValue`'s `SetValue`, asked of the provider UIA gets, and the
+    /// message it posts.
+    fn adjust_accessibility(&mut self, id: WidgetId, value: f64) -> DriverResult {
+        let shared = self.session.shared.clone();
+        let hwnd = self.hwnd(id).ok_or_else(|| format!("{id} is gone"))?;
+        super::uia_provider::set_range_value(&shared, hwnd, value)
+            .map_err(|e| format!("{id}: SetValue refused: {}", e.message()))?;
+        self.pump(Duration::from_millis(200));
+        Ok(())
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
         super::table::driver::rows_in_view(&self.session.shared, id)
     }

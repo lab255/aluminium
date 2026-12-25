@@ -19,7 +19,7 @@
 
 use super::native::Native;
 use super::WidgetEntry;
-use aluminium_core::protocol::{AccessibilityRole, Prop, WidgetKind};
+use aluminium_core::protocol::{AccessibilityRole, Event, Prop, WidgetId, WidgetKind};
 use gtk4::prelude::*;
 
 /// The GTK role closest to a protocol role.
@@ -95,13 +95,41 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
     }
 }
 
+/// Label a drop-down by its displayed item, as GTK's own template does
+/// (`labelled-by`, to the item shown in its button).
+fn label_by_item(drop_down: &gtk4::DropDown) {
+    fn find(widget: &gtk4::Widget) -> Option<gtk4::Widget> {
+        if widget.type_().name() == "GtkListItemWidget" {
+            return Some(widget.clone());
+        }
+        let mut children = std::iter::successors(widget.first_child(), gtk4::Widget::next_sibling);
+        children.find_map(|child| find(&child))
+    }
+    // The first child is the button; the popup has items of its own.
+    let item = drop_down.first_child().and_then(|button| find(&button));
+    if let Some(item) = item {
+        let by = gtk4::accessible::Relation::LabelledBy(&[item.upcast_ref()]);
+        drop_down.update_relation(&[by]);
+    }
+}
+
 /// Apply the accessibility props. Returns `false` for any other prop.
 pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     let node = node(&entry.native);
     match prop {
         Prop::AccessibilityLabel(label) => {
             if label.is_empty() {
-                node.reset_property(gtk4::AccessibleProperty::Label);
+                match &entry.native {
+                    // A label keeps its text in the same property.
+                    Native::Label(text) => {
+                        let text = text.text();
+                        node.update_property(&[gtk4::accessible::Property::Label(&text)]);
+                    }
+                    _ => node.reset_property(gtk4::AccessibleProperty::Label),
+                }
+                if let Native::Select { drop_down, .. } = &entry.native {
+                    label_by_item(drop_down);
+                }
                 entry.state.a11y_label = None;
             } else {
                 node.update_property(&[gtk4::accessible::Property::Label(label)]);
@@ -133,7 +161,12 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             sync_hidden(entry);
         }
         Prop::AccessibilityIdentifier(identifier) => {
-            node.set_widget_name(identifier);
+            match identifier.is_empty() {
+                // No name, as on a new widget: its type's name given to it
+                // would be a CSS id.
+                true => node.set_property("name", None::<&str>),
+                false => node.set_widget_name(identifier),
+            }
             entry.state.a11y_identifier = (!identifier.is_empty()).then(|| identifier.clone());
         }
         Prop::AccessibilityRole(role) => {
@@ -194,13 +227,16 @@ fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             sync_checked(&node, control);
         }
         Prop::Value(value) => {
-            node.update_property(&[gtk4::accessible::Property::ValueNow(*value)]);
+            control.value = *value;
+            sync_range(&node, control);
         }
         Prop::Range { min, max } => {
-            node.update_property(&[
-                gtk4::accessible::Property::ValueMin(*min),
-                gtk4::accessible::Property::ValueMax(*max),
-            ]);
+            control.range = Some((*min, *max));
+            sync_range(&node, control);
+        }
+        Prop::AccessibilityRange(range) => {
+            control.adjustable.clone_from(range);
+            sync_range(&node, control);
         }
         Prop::Items(items) => {
             control.items = items.clone();
@@ -261,6 +297,38 @@ pub(super) fn sync_disabled(widget: &gtk4::Widget) {
             sync_disabled(&widget);
             child = widget.next_sibling();
         }
+    }
+}
+
+/// The value and its limits, and its words: an `AccessibilityRange`'s, or
+/// those `Value` and `Range` gave.
+fn sync_range(node: &gtk4::Widget, control: &super::ControlState) {
+    use gtk4::accessible::Property as P;
+    let (value, limits, words) = match &control.adjustable {
+        Some(range) => (range.value, Some((range.min, range.max)), range.words()),
+        None => (control.value, control.range, None),
+    };
+    node.update_property(&[P::ValueNow(value)]);
+    if let Some((min, max)) = limits {
+        node.update_property(&[P::ValueMin(min), P::ValueMax(max)]);
+    }
+    match words {
+        Some(words) => node.update_property(&[P::ValueText(words)]),
+        None => node.reset_property(gtk4::AccessibleProperty::ValueText),
+    }
+}
+
+/// Assistive technology asks for `value` on surface `id`: the core hears of
+/// it, unless the surface has no `AccessibilityRange`, is disabled, or is
+/// under an alert (`refuse`).
+pub(super) fn adjust(shared: &std::rc::Rc<super::Shared>, id: WidgetId, value: f64) {
+    let adjustable = {
+        let state = shared.state.borrow();
+        let entry = state.widgets.get(&id);
+        entry.is_some_and(|entry| entry.state.control.adjustable.is_some())
+    };
+    if adjustable {
+        super::dispatch(shared, Event::AccessibilityAdjusted { id, value });
     }
 }
 
@@ -1446,7 +1514,12 @@ pub(crate) mod atspi {
                     let _ = write!(out, " value=\"{}\"", "•".repeat(shown.chars().count()));
                 }
                 WidgetKind::Slider | WidgetKind::NumberInput => {
-                    let _ = write!(out, " value={}", bus.value(&control).unwrap_or(f64::NAN));
+                    let value = bus.value(&control).unwrap_or(f64::NAN).to_string();
+                    let _ = write!(out, " value={value}");
+                    let words = bus.value_text(&control).filter(|_| themed);
+                    if let Some(words) = words.filter(|w| !w.is_empty() && *w != value) {
+                        let _ = write!(out, " value-text={words:?}");
+                    }
                 }
                 WidgetKind::ProgressBar if has(states, BUSY) => {
                     let _ = write!(out, " value=indeterminate");

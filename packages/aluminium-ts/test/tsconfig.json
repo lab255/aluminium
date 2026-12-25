@@ -16,5 +16,5 @@
       "aluminium": ["../index.d.ts"]
     }
   },
-  "include": ["*.test.ts", "../globals.d.ts"]
+  "include": ["*.test.ts", "sessions/*.ts", "../globals.d.ts"]
 }

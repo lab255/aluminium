@@ -2554,6 +2554,15 @@ impl ScenarioTarget for RecordingTarget {
                 self.widget(*id)?;
                 self.request_context_menu(*id, *x, *y);
             }
+            Input::AdjustAccessibility { id, value } => {
+                if !self.widget(*id)?.enabled {
+                    return Err(format!("{id} is disabled"));
+                }
+                self.event(Event::AccessibilityAdjusted {
+                    id: *id,
+                    value: *value,
+                });
+            }
             Input::PointerDown {
                 window,
                 x,

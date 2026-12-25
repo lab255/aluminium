@@ -22,7 +22,7 @@ fn main() -> Result<(), aluminium::AluError> {
 }
 
 /// The app, and the state it owns (returned for the tests).
-fn app() -> (App, Signal<i64>) {
+pub fn app() -> (App, Signal<i64>) {
     // The count is app state: the window and the menu bar both use it.
     // The state lives in a scope of its own, which goes when the app and
     // its windows do.

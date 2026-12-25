@@ -11,7 +11,7 @@ use super::{CoreInner, Host, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
-use crate::view::{Element, ElementKind, KeyedDriver, ScopedView, View, ViewNode};
+use crate::view::{Element, ElementKind, KeyedDriver, ScopedView, StandsFor, View, ViewNode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -24,14 +24,17 @@ pub(super) fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: NodeId
 
 /// [`mount_view`] at child position `at` of `parent` (appended when
 /// `None`). Native widgets are created before their next document-order
-/// sibling, so the position decides their native order too.
+/// sibling, so the position decides their native order too. Returns the
+/// mounted child, `None` for a client node removed meanwhile.
 pub(super) fn mount_view_at(
     rc: &Rc<RefCell<CoreInner>>,
     view: View,
     parent: NodeId,
     at: Option<usize>,
-) {
-    match view.node {
+) -> Option<NodeId> {
+    let stands_for = view.stands_for();
+    let roots = view.roots();
+    let node = match view.node {
         ViewNode::Element(el) => mount_element(rc, *el, parent, at),
         ViewNode::Dyn(dv) => {
             // Host container: a virtual column with the Dyn's style.
@@ -39,6 +42,7 @@ pub(super) fn mount_view_at(
             set_host(rc, host, HostRole::Dyn);
             set_transparent(rc, host, dv.transparent);
             spawn_dyn_effect(rc, host, dv.builder);
+            host
         }
         ViewNode::Keyed(kv) => {
             let host = insert_node(
@@ -51,11 +55,34 @@ pub(super) fn mount_view_at(
             );
             set_host(rc, host, HostRole::Keyed);
             spawn_keyed_effect(rc, host, kv.driver);
+            host
         }
         ViewNode::Scoped(sv) => {
-            in_view_scope(sv, |child| mount_view_at(rc, child, parent, at));
+            let node = in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?;
+            note_inline(rc, node, stands_for);
+            return Some(node);
         }
-        ViewNode::Adopt(adopt) => super::tree::composite::host::adopt(rc, adopt, parent, at),
+        ViewNode::Adopt(adopt) => {
+            let id = adopt.id;
+            super::tree::composite::host::adopt(rc, adopt, parent, at);
+            rc.borrow().tree.key(id).ok()?;
+            id
+        }
+    };
+    note_inline(rc, node, stands_for);
+    rc.borrow_mut().note_roots(node, roots.ids());
+    Some(node)
+}
+
+/// Remember, for the next reconciliation, the outermost composite the view
+/// mounted as `node` renders. An adopted node stands for itself.
+pub(super) fn note_inline(
+    rc: &Rc<RefCell<CoreInner>>,
+    node: NodeId,
+    stands_for: Option<StandsFor>,
+) {
+    if let Some(StandsFor::Inline(id)) = stands_for {
+        rc.borrow_mut().composite.note_inline(node, id);
     }
 }
 
@@ -252,7 +279,12 @@ pub(super) fn note_menu_scope(handlers: &mut crate::view::Handlers) {
     }
 }
 
-fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, at: Option<usize>) {
+fn mount_element(
+    rc: &Rc<RefCell<CoreInner>>,
+    mut el: Element,
+    parent: NodeId,
+    at: Option<usize>,
+) -> NodeId {
     surface_props(&mut el);
     let Element {
         kind,
@@ -264,6 +296,8 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
         reserve_bold,
         min_lines,
         mut interaction,
+        inline: _,
+        roots: _,
     } = el;
 
     let node = {
@@ -273,6 +307,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
             .tree
             .create(node, kind, &style, props, reserve_bold, min_lines)
             .expect("fresh builder node id");
+        inner.note_client(node, interaction.client);
         node
     };
     insert_existing(rc, node, parent, at);
@@ -299,6 +334,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
     for child in children {
         mount_view(rc, child, node);
     }
+    node
 }
 
 /// Create a node and insert it under `parent` at child position `at`.

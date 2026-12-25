@@ -192,6 +192,7 @@ pub struct SearchField {
     on_submit: Option<Rc<dyn Fn()>>,
     a11y_label: Option<String>,
     test_id: Option<String>,
+    client: Option<crate::runtime::tree::NodeId>,
     focus: Option<crate::view::FocusHandle>,
     style: Style,
 }
@@ -235,6 +236,7 @@ impl SearchField {
             on_submit: None,
             a11y_label: None,
             test_id: None,
+            client: None,
             focus: None,
             style: Style::default(),
         }
@@ -274,6 +276,11 @@ impl SearchField {
         self
     }
     /// The accessible name (the placeholder is read too).
+    /// See `Interaction::client`.
+    pub(crate) fn client(mut self, id: crate::runtime::tree::NodeId) -> Self {
+        self.client = Some(id);
+        self
+    }
     pub fn a11y_label(mut self, label: impl Into<String>) -> Self {
         self.a11y_label = Some(label.into());
         self
@@ -315,6 +322,7 @@ impl From<SearchField> for View {
             on_submit,
             a11y_label,
             test_id,
+            client,
             focus,
             style,
         } = f;
@@ -368,6 +376,7 @@ impl From<SearchField> for View {
             _ => unreachable!("a native control is its element"),
         };
         editor.style = style;
+        editor.interaction.client = client;
         if let (true, Some(s)) = (keeps_own, own) {
             bind_own_query(&mut editor, s);
         }
@@ -454,6 +463,7 @@ pub(super) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
             build: Box::new(build),
             scope: None,
             control: None,
+            inline: None,
         }),
     }
 }

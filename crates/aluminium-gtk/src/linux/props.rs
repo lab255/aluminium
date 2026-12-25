@@ -83,7 +83,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 Native::Entry(_) | Native::Password(_) | Native::TextArea { .. }
             ) && super::ime::hold_text(shared, id) => {}
         Prop::Text(text) => match &entry.native {
-            Native::Label(label) => label.set_text(&text),
+            Native::Label(label) => {
+                label.set_text(&text);
+                // GTK keeps a label's text where the app's name is.
+                if let Some(name) = &entry.state.a11y_label {
+                    label.update_property(&[gtk4::accessible::Property::Label(name)]);
+                }
+            }
             Native::Button { label, .. } | Native::Check { label, .. } => label.set_text(&text),
             // Controlled-input rule: writing the value the widget already
             // holds would reset the caret, so do nothing.
@@ -535,6 +541,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         Prop::Fill(fill) => update_paint(shared, id, entry, |paint| {
             paint.fill = fill.map(|c| gdk_rgba(resolve_color(c)))
         }),
+        Prop::Gradient(gradient) => {
+            if let Some(bad) = gradient.as_ref().filter(|g| !g.is_valid()) {
+                aluminium_core::unhandled!("gtk", "invalid Gradient", bad);
+            } else if let Native::Shape { shape, .. } = &entry.native {
+                shape.set_gradient(gradient);
+            }
+        }
         Prop::Stroke(stroke) => update_paint(shared, id, entry, |paint| {
             paint.stroke = stroke.map(|stroke| StrokeStyle {
                 color: gdk_rgba(resolve_color(stroke.color)),

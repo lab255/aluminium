@@ -1272,7 +1272,9 @@ role is a button), `.focusable(true)` puts it in the Tab order, and
 `.on_key_down(|key, modifiers| ...)` receives keys while it has focus. A
 surface with `on_click` (assistive technology announces it as a button) or
 `on_key_down` is focusable by default; opt out with `.focusable(false)`,
-which wins wherever it appears in the chain. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
+which wins wherever it appears in the chain. `.a11y_range(..)` on a slider or
+spin button gives its value, limits, step and spoken text, and is called with
+the value an assistive client sets. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
 
 ## Presentation primitives
 
@@ -1305,8 +1307,22 @@ Shape::new(PathBuilder::ellipse(8.0, 8.0))
     .a11y_label("Online");
 ```
 
-`fill`, `stroke` and the path have dynamic forms (`dynamic_fill`,
-`dynamic_stroke`, `Shape::dynamic`). A shape without an accessibility label is
+A linear gradient takes the fill's place, its points given as fractions of
+the shape's frame:
+
+```rust
+Shape::new(PathBuilder::rect(200.0, 12.0)).gradient(LinearGradient::new(
+    (0.0, 0.0),
+    (1.0, 0.0),
+    vec![
+        GradientStop::new(0.0, Rgba::rgb(255, 0, 0)),
+        GradientStop::new(1.0, Rgba::rgb(0, 0, 255)),
+    ],
+));
+```
+
+`fill`, `gradient`, `stroke` and the path have dynamic forms (`dynamic_fill`,
+`dynamic_gradient`, `dynamic_stroke`, `Shape::dynamic`). A shape without an accessibility label is
 decoration and is hidden from assistive technology.
 
 ### Pointer input

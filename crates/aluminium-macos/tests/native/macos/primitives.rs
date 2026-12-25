@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
     CornerRadii, LineCap, LineJoin, PathBuilder, Rgba, Shadow, Stroke, WidgetId, WidgetKind,
@@ -15,7 +15,18 @@ use objc2_core_foundation::CGSize;
 
 use super::common::{driver, render_layer, SETTLE};
 
+#[path = "../../../../../tests/native/gradients.rs"]
+mod gradients;
+
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "primitives::gradients_have_the_contracts_pixels",
+        gradients_have_the_contracts_pixels,
+    ),
+    (
+        "primitives::a_gradient_is_drawn_again_at_another_scale",
+        a_gradient_is_drawn_again_at_another_scale,
+    ),
     (
         "primitives::a_shape_draws_its_path_scaled_to_its_frame",
         a_shape_draws_its_path_scaled_to_its_frame,
@@ -64,6 +75,52 @@ fn only_kind(driver: &MacosTestDriver, kind: WidgetKind) -> Vec<WidgetId> {
         .into_iter()
         .filter(|id| driver.snapshot(*id).is_some_and(|s| s.kind == kind))
         .collect()
+}
+
+/// Interpolation, straight alpha, hard edges, the colours that run on, the
+/// outline over the gradient, stacked gradients, and the changes: none (the
+/// fill again), other colours, another size.
+fn gradients_have_the_contracts_pixels() {
+    let mut driver = driver(gradients::app());
+    let shot = driver.capture_window(WindowId(1)).expect("a capture");
+    gradients::check(&shot, false).unwrap_or_else(|e| panic!("before:\n{e}"));
+    let button = only_kind(&driver, WidgetKind::Button)[0];
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    let shot = driver.capture_window(WindowId(1)).expect("a capture");
+    gradients::check(&shot, true).unwrap_or_else(|e| panic!("after:\n{e}"));
+}
+
+/// The gradient's image has the window's pixels, and is made again when the
+/// window's scale changes; a shape without one has no image.
+fn a_gradient_is_drawn_again_at_another_scale() {
+    let driver = driver(gradients::app());
+    let shapes = only_kind(&driver, WidgetKind::Shape);
+    let pixels = |id: WidgetId| {
+        let layer = driver.shape_layer(id).expect("a shape layer");
+        // SAFETY: `contents` is a CGImage this backend set, or nil.
+        let contents = unsafe { layer.contents() }?;
+        let image: *const objc2_core_graphics::CGImage =
+            objc2::rc::Retained::as_ptr(&contents).cast();
+        // SAFETY: as above; the image is retained by `contents`.
+        Some(unsafe { objc2_core_graphics::CGImage::width(Some(&*image)) })
+    };
+    let view = driver.view(shapes[0]).expect("view");
+    let window = view.window().expect("a window");
+    let scale = window.backingScaleFactor();
+    assert_eq!(pixels(shapes[0]), Some((100.0 * scale) as usize));
+    // The plain colour of a gradient without a line is the layer's fill.
+    assert_eq!(pixels(shapes[5]), None);
+
+    // What AppKit calls when the window moves to a screen of another scale.
+    let layer = driver.shape_layer(shapes[0]).expect("a shape layer");
+    // SAFETY: clearing the contents, and an NSView method with no arguments.
+    unsafe {
+        layer.setContents(None);
+        let _: () = objc2::msg_send![&*view, viewDidChangeBackingProperties];
+    }
+    view.displayIfNeeded();
+    assert_eq!(pixels(shapes[0]), Some((100.0 * scale) as usize));
 }
 
 /// A triangle in a 10 × 10 view box, drawn 100 × 50: the layer's path is

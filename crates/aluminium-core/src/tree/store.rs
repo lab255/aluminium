@@ -44,8 +44,15 @@ pub(crate) struct Node {
     /// Last value applied per prop discriminant, so a reactive re-fire that
     /// recomputes an identical value is a no-op (see [`Tree::set_prop`]).
     pub applied_props: Vec<Prop>,
-    /// The node is hidden (`Prop::Hidden` or `.hidden(..)`).
+    /// The node is hidden (`Prop::Hidden` or `.hidden(..)`, or by its
+    /// veil).
     pub hidden: bool,
+    /// Hidden whatever its own `hidden` says, which is kept here (see
+    /// [`Tree::veil`]).
+    pub veiled: Option<bool>,
+    /// What an ops client set over the node's own props (see
+    /// [`Tree::set_client_props`]).
+    pub client_layer: Option<Box<ClientLayer>>,
     /// The style the node was given, kept for re-deriving its taffy style
     /// when it is attached (a `Divider` depends on its parent's axis).
     pub style: Style,
@@ -78,6 +85,52 @@ pub(crate) struct Node {
     /// expansion detaches it (keeping the node, its props and children)
     /// rather than destroying it.
     pub slot_owner: Option<NodeId>,
+}
+
+/// Props an ops client set over those a build gives a node, at most one of a
+/// kind, with the build's own of the same kinds underneath.
+pub(crate) struct ClientLayer {
+    props: Vec<Prop>,
+    own: Vec<Prop>,
+}
+
+/// The prop of `kind`'s variant in `props`.
+fn find_prop<'a>(props: &'a [Prop], kind: &Prop) -> Option<&'a Prop> {
+    let kind = std::mem::discriminant(kind);
+    props.iter().find(|p| std::mem::discriminant(*p) == kind)
+}
+
+/// Replace the prop of `prop`'s variant in `props`, or add it.
+fn put(props: &mut Vec<Prop>, prop: Prop) {
+    let kind = std::mem::discriminant(&prop);
+    match props
+        .iter_mut()
+        .find(|p| std::mem::discriminant(&**p) == kind)
+    {
+        Some(p) => *p = prop,
+        None => props.push(prop),
+    }
+}
+
+/// What a prop is on a new widget of any kind, on every backend: an empty
+/// text, `false`, the regular size. `None` for a prop with no such value (or
+/// not the same everywhere): a widget that had it and no longer should has
+/// to be replaced.
+///
+/// GTK alone tells a widget that was never `AccessibilitySelected` from one
+/// that is not; `false` is what an ops client sends to unset it.
+pub(crate) fn prop_default(prop: &Prop) -> Option<Prop> {
+    Some(match prop {
+        Prop::Tooltip(_) => Prop::Tooltip(String::new()),
+        Prop::AccessibilityLabel(_) => Prop::AccessibilityLabel(String::new()),
+        Prop::AccessibilityHelp(_) => Prop::AccessibilityHelp(String::new()),
+        Prop::AccessibilityIdentifier(_) => Prop::AccessibilityIdentifier(String::new()),
+        Prop::AccessibilityHidden(_) => Prop::AccessibilityHidden(false),
+        Prop::AccessibilitySelected(_) => Prop::AccessibilitySelected(false),
+        Prop::AccessibilityRequired(_) => Prop::AccessibilityRequired(false),
+        Prop::ControlSize(_) => Prop::ControlSize(Default::default()),
+        _ => return None,
+    })
 }
 
 /// What a window's layout needs.
@@ -195,6 +248,9 @@ pub(crate) struct Tree {
     /// Without `slider_step`: each live slider's range and step, which the
     /// backend is not sent and [`Tree::stepped`] applies instead.
     core_stepped: HashMap<WidgetId, (f64, f64, f64)>,
+    /// Without `shape_gradients`: each live shape's `Fill` as the app set
+    /// it, and whether a gradient's middle colour stands in for it.
+    core_filled: HashMap<WidgetId, (Option<crate::protocol::ColorValue>, bool)>,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -408,14 +464,16 @@ fn shown_line_height(
 
 /// `prop` as a backend with `caps` receives it: a numeric weight becomes
 /// `Bold` without `font_weights`, and a line height is dropped without
-/// `line_height`. An ops client sends them whatever the backend, and its
-/// ops may run before the backend declares its capabilities, so this is
-/// applied as each batch's mutations leave the tree.
+/// `line_height`, as an accessible range is without `accessibility_range`.
+/// An ops client sends them whatever the backend, and its ops may run
+/// before the backend declares its capabilities, so this is applied as each
+/// batch's mutations leave the tree.
 fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> {
     match prop {
         Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
         Prop::LineHeight(_) if !caps.line_height => None,
         Prop::MaxRestarts(_) if !caps.web_view_failures => None,
+        Prop::AccessibilityRange(_) if !caps.accessibility_range => None,
         prop => Some(prop),
     }
 }
@@ -566,6 +624,7 @@ impl Tree {
             warned_drawn_menus: false,
             warned_placement: false,
             core_stepped: HashMap::new(),
+            core_filled: HashMap::new(),
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -752,11 +811,18 @@ impl Tree {
             .unwrap_or_default()
     }
 
-    pub(crate) fn applied_props(&self, id: NodeId) -> &[Prop] {
-        self.ids
-            .get(&id)
-            .map(|k| self.nodes[*k].applied_props.as_slice())
-            .unwrap_or(&[])
+    /// The props the builds gave a node: what it has applied, without those
+    /// only an ops client's layer set.
+    pub(crate) fn own_props(&self, id: NodeId) -> impl Iterator<Item = &Prop> {
+        let node = self.ids.get(&id).map(|k| &self.nodes[*k]);
+        node.into_iter().flat_map(|node| {
+            let layer = node.client_layer.as_deref();
+            node.applied_props.iter().filter(move |p| {
+                layer.is_none_or(|l| {
+                    find_prop(&l.props, p).is_none() || find_prop(&l.own, p).is_some()
+                })
+            })
+        })
     }
 
     pub(crate) fn window(&self, window: WindowId) -> Option<&TreeWindow> {
@@ -834,6 +900,8 @@ impl Tree {
             relax_min_height: style.min_height == crate::style::Dim::Auto,
             applied_props: if wkind.is_some() { seeded } else { Vec::new() },
             hidden: false,
+            veiled: None,
+            client_layer: None,
             style: style.clone(),
             create_props: Vec::new(),
             listen: EventMask::NONE,
@@ -1187,8 +1255,65 @@ impl Tree {
 
     /// Apply a prop change to a node: the unchanged-value cutoff, echo
     /// suppression and IME holding for editable text, measurement upkeep,
-    /// and the `SetProp` (or a merge into the node's pending `Create`).
+    /// and the `SetProp` (or a merge into the node's pending `Create`). One
+    /// under an ops client's layer waits there.
     pub(crate) fn set_prop(&mut self, key: LKey, prop: Prop) {
+        if let Some(layer) = &mut self.nodes[key].client_layer {
+            if find_prop(&layer.props, &prop).is_some() {
+                put(&mut layer.own, prop);
+                return;
+            }
+        }
+        self.apply_prop(key, prop);
+    }
+
+    /// Lay `props` over `key`'s own, in place of those laid over it before.
+    /// A prop that had one and has none now goes back to the node's own
+    /// value, else to its default ([`prop_default`]; every prop laid over a
+    /// node has one).
+    pub(crate) fn set_client_props(&mut self, key: LKey, props: Vec<Prop>) {
+        let old = self.nodes[key].client_layer.take();
+        if old.is_none() && props.is_empty() {
+            return;
+        }
+        let ClientLayer {
+            props: before,
+            mut own,
+        } = old.map_or(
+            ClientLayer {
+                props: Vec::new(),
+                own: Vec::new(),
+            },
+            |old| *old,
+        );
+        for prop in &before {
+            if find_prop(&props, prop).is_some() {
+                continue;
+            }
+            let kind = std::mem::discriminant(prop);
+            let at = own.iter().position(|p| std::mem::discriminant(p) == kind);
+            if let Some(at) = at {
+                let value = own.remove(at);
+                self.apply_prop(key, value);
+            } else if let Some(default) = prop_default(prop) {
+                self.apply_prop(key, default);
+                let applied = &mut self.nodes[key].applied_props;
+                applied.retain(|p| std::mem::discriminant(p) != kind);
+            }
+        }
+        for prop in &props {
+            if find_prop(&before, prop).is_none() {
+                own.extend(find_prop(&self.nodes[key].applied_props, prop).cloned());
+            }
+            self.apply_prop(key, prop.clone());
+        }
+        if !props.is_empty() {
+            self.nodes[key].client_layer = Some(Box::new(ClientLayer { props, own }));
+        }
+    }
+
+    /// Set a prop on the node's widget.
+    fn apply_prop(&mut self, key: LKey, prop: Prop) {
         let kind = self.nodes[key].kind;
         if native_kind(kind).is_none() {
             return; // virtual nodes have no props
@@ -1382,7 +1507,32 @@ impl Tree {
     /// its subtree take no layout space; the layout pass emits
     /// `Prop::Hidden` for the native widgets this hides and stops sending
     /// them frames.
+    ///
+    /// Under a veil the node stays hidden, and this is what it goes back to.
     pub(crate) fn set_hidden(&mut self, key: LKey, hidden: bool) {
+        match &mut self.nodes[key].veiled {
+            Some(own) => *own = hidden,
+            None => self.show_hidden(key, hidden),
+        }
+    }
+
+    /// Hide a node whatever its own `hidden` says, or stop.
+    pub(crate) fn veil(&mut self, key: LKey, veiled: bool) {
+        let own = self.nodes[key].veiled;
+        match (veiled, own) {
+            (true, None) => {
+                self.nodes[key].veiled = Some(self.nodes[key].hidden);
+                self.show_hidden(key, true);
+            }
+            (false, Some(own)) => {
+                self.nodes[key].veiled = None;
+                self.show_hidden(key, own);
+            }
+            _ => {}
+        }
+    }
+
+    fn show_hidden(&mut self, key: LKey, hidden: bool) {
         let node = &mut self.nodes[key];
         if node.hidden == hidden {
             return;
@@ -1948,6 +2098,9 @@ impl Tree {
         if !caps.slider_step {
             mutations.retain_mut(|m| self.keep_step(m));
         }
+        if !caps.shape_gradients {
+            mutations.retain_mut(|m| self.flatten_gradient(m));
+        }
         for m in &mut mutations {
             self.resolve_menus(m);
         }
@@ -2078,6 +2231,77 @@ impl Tree {
             _ => {}
         }
         true
+    }
+
+    /// Without `shape_gradients`: a shape's `Gradient` in `mutation`
+    /// becomes the `Fill` of its middle colour, and the app's own `Fill`
+    /// comes back when the gradient goes. Whether anything of the mutation
+    /// is left to send.
+    fn flatten_gradient(&mut self, mutation: &mut Mutation) -> bool {
+        let middle = |g: &Option<crate::protocol::LinearGradient>| {
+            g.as_ref().and_then(|g| g.middle()).map(Into::into)
+        };
+        match mutation {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Shape,
+                props,
+                ..
+            } => {
+                let (mut fill, mut gradient) = (None, None);
+                for p in props.iter() {
+                    match p {
+                        Prop::Fill(f) => fill = *f,
+                        Prop::Gradient(g) => gradient = middle(g),
+                        _ => {}
+                    }
+                }
+                props.retain(|p| !matches!(p, Prop::Gradient(_)));
+                if gradient.is_some() {
+                    props.retain(|p| !matches!(p, Prop::Fill(_)));
+                    props.push(Prop::Fill(gradient));
+                }
+                self.core_filled.insert(*id, (fill, gradient.is_some()));
+            }
+            Mutation::SetProp { id, prop } => {
+                if let Some((fill, covered)) = self.core_filled.get_mut(id) {
+                    match prop {
+                        Prop::Fill(f) => {
+                            *fill = *f;
+                            return !*covered;
+                        }
+                        Prop::Gradient(g) => {
+                            let color = middle(g);
+                            *covered = color.is_some();
+                            *prop = Prop::Fill(color.or(*fill));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Mutation::Destroy { id } => {
+                self.core_filled.remove(id);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The value the app gets for `value` that an assistive client asked
+    /// widget `id` for: within the widget's `AccessibilityRange`. `None`
+    /// for no number, which the app never hears of.
+    pub(crate) fn adjusted(&self, id: WidgetId, value: f64) -> Option<f64> {
+        let node = self.widget_lookup.get(&id).map(|key| &self.nodes[*key]);
+        let range = node.and_then(|n| {
+            n.applied_props.iter().find_map(|p| match p {
+                Prop::AccessibilityRange(range) => range.as_deref(),
+                _ => None,
+            })
+        });
+        match range {
+            Some(range) => range.clamp(value),
+            None => (!value.is_nan()).then_some(value),
+        }
     }
 
     /// The value the app gets for `value` from widget `id`: on a step,

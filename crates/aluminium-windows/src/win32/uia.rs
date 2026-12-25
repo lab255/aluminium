@@ -244,6 +244,11 @@ impl Dumper<'_> {
                 {
                     let _ = write!(out, " value={}", number(v));
                 }
+                if super::uia_provider::is_range(self.shared, hwnd) {
+                    if let Some(words) = value_pattern(element) {
+                        let _ = write!(out, " value-text={words:?}");
+                    }
+                }
             }
             Some(AccessibilityRole::ProgressIndicator) if style & PBS_MARQUEE != 0 => {
                 let _ = write!(out, " value=indeterminate");

@@ -4,6 +4,7 @@ TypeScript API for [Aluminium](../../README.md) apps.
 
 | File | What it is |
 |---|---|
+| `ui.js`, `ui.d.ts`, `kit.d.ts` | Generated from the core: the design-system components (`import { ui } from 'aluminium'`), their props, and the options of `designKit`. Do not edit; regenerate as below. |
 | `index.js` | The `aluminium` module: builders, the reconciler and the app runtime, emitting tree-op batches to a host. Embedded in the `alu` binary and served for `import ... from 'aluminium'`. |
 | `index.d.ts` | Its types: one builder type per widget, so a method a widget ignores is a compile error. |
 | `globals.d.ts` | Types for the runtime globals `alu run` adds: `console` and the timer functions. |
@@ -12,14 +13,14 @@ TypeScript API for [Aluminium](../../README.md) apps.
 | `test/` | Type-level tests (`types.test.ts`) and the reactive runtime's unit tests. |
 
 ```ts
-import { signal, Column, Text, Button, run } from 'aluminium';
+import { run, signal, ui } from 'aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);
-  return Column(
-    Text(() => `Count: ${count.get()}`).fontSize(28).bold(),
-    Button('+1').onClick(() => count.update((c) => c + 1)),
-  ).padding(20).gap(12);
+  return ui.Page({},
+    ui.Text({ text: () => `Count: ${count.get()}`, role: 'largeTitle' }),
+    ui.Button({ label: '+1', onInvoke: () => count.update((c) => c + 1) }),
+  );
 });
 ```
 

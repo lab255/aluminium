@@ -2841,9 +2841,9 @@ capabilities above. From a backend it takes:
   shipped backends expose them as a group and a button: a platform's own
   cells belong to a table's rows, and a day is pressed as a button is. The
   conformance comparison reads them so (`aluminium_testkit::a11y::PLATFORM_ROLES`).
-* `Value` and `Range` on a surface with the `SpinButton` role, as a themed
-  number field has them, while `accessibility_range` is off. With it on,
-  the picker sends `AccessibilityRange` instead.
+* `AccessibilityRange` on each part of the date, a surface with the
+  `SpinButton` role. While `accessibility_range` is off, `Value` and
+  `Range` as a themed number field has them.
 * `Text` on the field's `Group` surface, its whole date in words, exposed
   as the group's value (`accessibilityValue`, UIA `LegacyIAccessible`
   value, the AT-SPI value text), not as help.
@@ -2865,16 +2865,49 @@ and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
 `Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
 
 `Prop::Gradient(Option<LinearGradient>)` on a `Shape` replaces its fill
-while set. Points are fractions of the shape's frame, each coordinate 0 to
-1 (`LinearGradient::is_valid` checks it); 2 to 16
-ascending stops (`LinearGradient::is_valid`), interpolated in sRGB without
-premultiplied alpha. Gradients do not animate.
+while set, and the shape's stroke is drawn over it. The rules, which
+`tests/native/gradients.rs` checks by pixel on each backend:
 
-`Prop::AccessibilityRange(Option<AccessibilityRange>)` on a `Surface` with
-a `Slider` or `SpinButton` role makes it adjustable by assistive
-technology: value, min, max, step and the spoken text. A client that sets
-or steps it sends `Event::AccessibilityAdjusted { id, value }`; stepping
-adds or subtracts `step`, and the core clamps.
+* `from` and `to` are fractions of the shape's frame, each coordinate 0
+  to 1, and there are 2 to 16 ascending stops
+  (`LinearGradient::is_valid`). They follow the frame when it is resized.
+* Colours are interpolated in sRGB with straight (not premultiplied)
+  alpha: opaque red to transparent red stays red all the way.
+* Before the first stop and after the last, the end colours run on.
+* A band of one colour lies at right angles to the line from `from`
+  to `to` **as drawn, in points**, not in fractions: a corner-to-corner
+  gradient on a wide frame is not a stretched square one.
+* With `from` equal to `to` the shape is filled with the last stop's
+  colour (`LinearGradient::solid`).
+* The path clips it, as it clips a fill. Gradients do not animate:
+  `None` puts the fill back at once.
+
+Without `shape_gradients` the core sends a `Fill` of the middle colour
+in its place, so a backend never sees the prop.
+
+`Prop::AccessibilityRange(Option<Box<AccessibilityRange>>)` on a `Surface`
+with a `Slider` or `SpinButton` role gives assistive technology its value,
+limits, step and spoken text, and makes it adjustable. A client that sets or steps one sends
+`Event::AccessibilityAdjusted { id, value }`; stepping adds or subtracts
+`step`, and the core clamps. The backend changes nothing itself: the value
+read back is the app's next `AccessibilityRange`.
+
+* A disabled surface, and one behind a blocking alert, refuses: no event.
+* The words are the value's description, never its name or its help:
+  AppKit's `accessibilityValueDescription`, UIA's `Value` pattern (there
+  only when there are words), the AT-SPI value text.
+* AppKit: `setAccessibilityValue:`, `accessibilityPerformIncrement` and
+  `-Decrement`, allowed only while adjustable.
+* Win32: the `RangeValue` pattern, `SmallChange` being the step. A
+  `SetValue` outside the limits is `E_INVALIDARG`, as UIA documents. A
+  change raises the property-changed events.
+* GTK: `GtkAccessibleRange`. `set_current_value` returns `true` even for a
+  value it refuses: GTK 4.22 reports `false` to GIO without an error, and
+  GIO aborts the process. AT-SPI has no step and does not say that a value
+  is read only.
+
+`tests/native/adjustable.rs` drives all of this through each platform's own
+assistive interface, on a surface and on a `DatePicker`'s parts.
 
 ## Cell grids
 
@@ -3119,8 +3152,8 @@ indicator and paints.
 | `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | off (W6-K3) |
 | `color_well` | `WidgetKind::ColorWell` | off (W6-A2) | off (W6-K3) |
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | off (W6-K3) |
-| `shape_gradients` | `Prop::Gradient` | off (W6-A2) | off (W6-K2) |
-| `accessibility_range` | `Prop::AccessibilityRange` and its event | off (W6-A2) | off (W6-K2) |
+| `shape_gradients` | `Prop::Gradient` | **on** (W6-K2) | **on** on all three (W6-K2) |
+| `accessibility_range` | `Prop::AccessibilityRange` and its event | **on** (W6-K2) | **on** on all three (W6-K2) |
 | `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H), **Win32 on** (W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target

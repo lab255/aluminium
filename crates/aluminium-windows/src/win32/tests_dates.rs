@@ -359,3 +359,216 @@ fn an_unavailable_day_is_disabled_and_reachable() {
         assert_eq!(driver.focused(), Some(want), "the arrow reaches the {to}th");
     }
 }
+
+// ---- Ranges an assistive client adjusts ----------------------------------------
+
+#[path = "../../../../tests/native/adjustable.rs"]
+mod adjustable;
+#[path = "../../../../tests/native/own_name.rs"]
+mod own_name;
+
+/// A UI Automation client.
+struct Client {
+    driver: Win32TestDriver,
+    automation: windows::Win32::UI::Accessibility::IUIAutomation,
+}
+
+impl Client {
+    /// A client of `app`, run as a background app: its windows never
+    /// activate or take the foreground.
+    fn start(app: App) -> Self {
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+        use windows::Win32::UI::Accessibility::CUIAutomation;
+        let driver = start(app.activation_policy(ActivationPolicy::Prohibited));
+        // SAFETY: standard in-process activation.
+        let automation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
+        Self { driver, automation }
+    }
+
+    fn pattern<T: windows::core::Interface>(
+        &self,
+        id: WidgetId,
+        pattern: windows::Win32::UI::Accessibility::UIA_PATTERN_ID,
+    ) -> Option<T> {
+        let hwnd = self.driver.hwnd(id)?;
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            let element = self.automation.ElementFromHandle(hwnd).ok()?;
+            element.GetCurrentPatternAs(pattern).ok()
+        }
+    }
+
+    fn range(
+        &self,
+        id: WidgetId,
+    ) -> Option<windows::Win32::UI::Accessibility::IUIAutomationRangeValuePattern> {
+        self.pattern(
+            id,
+            windows::Win32::UI::Accessibility::UIA_RangeValuePatternId,
+        )
+    }
+}
+
+impl adjustable::Assistive for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        let st = self.driver.session().shared.state.borrow();
+        let mut widgets = st.widgets.iter();
+        let found = widgets.find(|(_, w)| w.a11y.identifier == test_id)?;
+        Some(WidgetId(*found.0))
+    }
+
+    fn read(&self, id: WidgetId) -> adjustable::Reading {
+        use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
+        let range = self.range(id).expect("RangeValue");
+        let value: Option<IUIAutomationValuePattern> = self.pattern(id, UIA_ValuePatternId);
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            adjustable::Reading {
+                value: range.CurrentValue().expect("Value"),
+                min: range.CurrentMinimum().expect("Minimum"),
+                max: range.CurrentMaximum().expect("Maximum"),
+                words: value.map(|v| v.CurrentValue().expect("the words").to_string()),
+            }
+        }
+    }
+
+    fn set(&mut self, id: WidgetId, value: f64) -> bool {
+        // SAFETY: as above.
+        let set = self
+            .range(id)
+            .is_some_and(|range| unsafe { range.SetValue(value) }.is_ok());
+        self.driver.pump(SETTLE);
+        set
+    }
+
+    /// A client steps by `SmallChange`, within the limits it reads: UIA
+    /// refuses a value outside them.
+    fn step(&mut self, id: WidgetId, up: bool, by: f64) -> bool {
+        let Some(range) = self.range(id) else {
+            return false;
+        };
+        // SAFETY: as above.
+        let small = unsafe { range.CurrentSmallChange() }.expect("SmallChange");
+        assert_eq!(small, by, "the step");
+        let now = adjustable::Assistive::read(self, id);
+        let to = now.value + if up { small } else { -small };
+        self.set(id, to.clamp(now.min, now.max))
+    }
+
+    fn settable(&self, id: WidgetId) -> Option<bool> {
+        let range = self.range(id);
+        // SAFETY: as above.
+        Some(range.is_some_and(|r| !unsafe { r.CurrentIsReadOnly() }.expect("it says").as_bool()))
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.driver.pump(SETTLE);
+        let ids = self.driver.widgets();
+        ids.into_iter()
+            .any(|id| self.driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+    }
+}
+
+impl own_name::Named for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        adjustable::Assistive::find(self, test_id)
+    }
+
+    fn name(&self, id: WidgetId, _: &str) -> String {
+        let hwnd = self.driver.hwnd(id).expect("a window");
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            let element = self.automation.ElementFromHandle(hwnd).expect("an element");
+            element.CurrentName().expect("Name").to_string()
+        }
+    }
+
+    fn apply(&mut self, mutations: Vec<aluminium_core::protocol::Mutation>) {
+        let applied = self.driver.apply_mutations(mutations);
+        applied.expect("the backend takes them");
+        self.driver.pump(SETTLE);
+    }
+}
+
+/// An `AccessibilityLabel` cleared in place leaves the name UI Automation
+/// has for the control.
+#[test]
+fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    own_name::run(&mut Client::start(own_name::app()));
+}
+
+/// `AccessibilityRange` through UI Automation: `RangeValue` reads, limits,
+/// steps and sets the value, and `Value` reads its words.
+#[test]
+fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    adjustable::run(&mut Client::start(adjustable::app()));
+}
+
+/// Behind a blocking alert a surface and a date's segments refuse, say so
+/// to the client, and work again once it is answered.
+#[test]
+fn behind_an_alert_a_range_refuses_an_assistive_client() {
+    use adjustable::Assistive;
+    use aluminium_core::protocol::{AccessibilityRange, Event};
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    let mut client = Client::start(window(|| {
+        let (level, due) = (signal(0.5f64), signal(day("2024-10-16")));
+        let slider = Surface::new()
+            .width(120.0)
+            .height(20.0)
+            .a11y_role(AccessibilityRole::Slider)
+            .a11y_label("Level")
+            .test_id("level")
+            .a11y_range(
+                move || AccessibilityRange::new(level.get(), 0.0, 1.0, 0.25),
+                move |value| level.set(value),
+            );
+        Column::new()
+            .child(slider)
+            .child(DatePicker::new(due).test_id("due"))
+            .child(Button::new("Ask").on_click(|| {
+                // Drawn in the window: a task dialog would take the foreground.
+                let alert = AlertOptions::new("Sure?").button(AlertButton::new("OK"));
+                show_alert(alert.presentation(AlertPresentation::InWindow), |_| {});
+            }))
+            .child(Text::dynamic(move || {
+                format!("level {} due {}", level.get(), due.get())
+            }))
+            .into()
+    }));
+    let level = client.find("level").expect("the slider");
+    let month = client.find("due.month").expect("the month");
+    assert!(client.set(level, 0.25));
+    assert!(client.shows("level 0.25 due 2024-10-16"), "it works before");
+
+    client.driver.leave_unarmed_dialogs_open();
+    // Reported, not clicked: a click would activate the window.
+    let id = super::tests::nth(&client.driver, WidgetKind::Button, 0);
+    let shared = client.driver.session().shared.clone();
+    super::dispatch::dispatch_event(&shared, Event::Clicked { id });
+    client.driver.pump(SETTLE);
+    let popup = super::tests_drawn_alerts::drawn(&client.driver).expect("the alert");
+    assert!(!client.set(level, 0.75), "the slider refuses");
+    assert!(!client.set(month, 3.0), "the month refuses");
+    assert!(client.shows("level 0.25 due 2024-10-16"), "nothing heard");
+
+    // SAFETY: a message to the live dialog of this thread: its button.
+    unsafe {
+        SendMessageW(
+            popup,
+            windows::Win32::UI::Controls::TDM_CLICK_BUTTON.0 as u32,
+            Some(WPARAM(super::alerts::FIRST_BUTTON as usize)),
+            Some(LPARAM(0)),
+        );
+    }
+    client.driver.pump(SETTLE);
+    assert!(super::tests_drawn_alerts::drawn(&client.driver).is_none());
+    assert!(client.set(level, 0.75) && client.set(month, 3.0));
+    assert!(client.shows("level 0.75 due 2024-03-16"), "it works again");
+}

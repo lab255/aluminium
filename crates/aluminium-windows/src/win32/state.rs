@@ -6,10 +6,10 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, Figures, FontFamily,
-    ImageFit, NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign,
-    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets,
-    WindowStyle,
+    AccessibilityRange, AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event,
+    Figures, FontFamily, ImageFit, NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut,
+    Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
+    WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -291,10 +291,33 @@ pub(super) struct ThemedState {
     pub(super) checked: bool,
     pub(super) value: Option<f64>,
     pub(super) range: Option<(f64, f64)>,
+    /// `AccessibilityRange`: in the place of `value` and `range` while set,
+    /// and what an assistive client can set.
+    pub(super) adjustable: Option<Box<AccessibilityRange>>,
     pub(super) items: Vec<String>,
     pub(super) selected: usize,
     /// A group's value in words (a date picker's date).
     pub(super) text: String,
+}
+
+impl ThemedState {
+    /// The value a range control reports.
+    pub(super) fn current(&self) -> Option<f64> {
+        self.adjustable.as_ref().map(|r| r.value).or(self.value)
+    }
+
+    /// Its least and greatest.
+    pub(super) fn limits(&self) -> Option<(f64, f64)> {
+        self.adjustable
+            .as_ref()
+            .map(|r| (r.min, r.max))
+            .or(self.range)
+    }
+
+    /// The words an `AccessibilityRange` gives its value.
+    pub(super) fn words(&self) -> Option<&str> {
+        self.adjustable.as_ref()?.words()
+    }
 }
 
 impl Default for ThemedState {
@@ -304,6 +327,7 @@ impl Default for ThemedState {
             checked: false,
             value: None,
             range: None,
+            adjustable: None,
             items: Vec::new(),
             selected: 0,
             text: String::new(),
