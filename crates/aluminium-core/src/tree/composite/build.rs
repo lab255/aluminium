@@ -1,7 +1,8 @@
 //! What a kind's build function sees: the composite's props, slots and
 //! event emitters.
 
-use super::{values, CompositeSpec, Value};
+use super::{values, ColorSpec, CompositeSpec, Value};
+use crate::protocol::Prop;
 use crate::reactive::{effect, signal, untrack, Scope, Signal};
 use crate::runtime::tree::{NodeEventKind, NodeId};
 use crate::runtime::CoreInner;
@@ -33,6 +34,9 @@ pub(crate) struct CompositeState {
     /// The layout style the client set (`Op::SetStyle`): its outer layout
     /// (size, flex, margins, alignment) is applied to the expansion's root.
     pub style: RefCell<Option<Style>>,
+    /// The widget props the client set on the node (`Op::SetProp`), at most
+    /// one of a kind: applied over the expansion's own on every render.
+    pub client_props: RefCell<Vec<Prop>>,
     /// Bound to the control the kind renders, across renders: the client's
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
@@ -197,6 +201,19 @@ impl Composite {
         }
     }
 
+    /// The bound colour prop `name`, for a builder's reactive colour: a new
+    /// colour is patched in place. `None` while it is unset; setting and
+    /// clearing it re-render the composite (`host::set_prop`).
+    pub fn bound_color(&self, name: &str) -> Option<impl Fn() -> Color + 'static> {
+        let first = self.color(name)?;
+        let color = self.bound::<Option<ColorSpec>>(name);
+        Some(move || {
+            color
+                .with(|c| c.as_ref().and_then(values::color))
+                .unwrap_or(first)
+        })
+    }
+
     /// A length prop, tokens included.
     pub fn length(&self, name: &str) -> Option<Length> {
         values::length_value(&self.value(name))
@@ -213,6 +230,14 @@ impl Composite {
                 })
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// A single record.
+    pub fn record(&self, name: &str) -> Option<Record> {
+        match self.value(name) {
+            Value::Record(fields) => Some(Record(fields)),
+            _ => None,
         }
     }
 
@@ -286,25 +311,38 @@ impl Composite {
     /// Pass each write to the stream prop `name` (see
     /// [`super::PropSpec::stream`]) to `sink`, in order: those made before
     /// this render (before the node was shown, too), then each later one.
-    pub fn stream(&self, name: &str, sink: impl Fn(Value) + 'static) {
-        let spec = self
-            .state
-            .spec
-            .prop(name)
-            .filter(|p| p.stream)
-            .unwrap_or_else(|| panic!("{} has no stream prop {name:?}", self.state.spec.name));
-        let (state, name) = (self.state.clone(), spec.name);
+    pub fn stream(&self, name: &'static str, sink: impl Fn(Value) + 'static) {
+        self.streams(&[name], move |_, value| sink(value));
+    }
+
+    /// [`Composite::stream`] for several props whose writes act on the same
+    /// thing (a log's `append` and `clear`): `sink` gets them in the order
+    /// they were made, whichever prop each was to. A write is passed on
+    /// once, and never again by a later render.
+    pub fn streams(&self, names: &[&'static str], sink: impl Fn(&str, Value) + 'static) {
+        for name in names {
+            assert!(
+                self.state.spec.prop(name).is_some_and(|p| p.stream),
+                "{} has no stream prop {name:?}",
+                self.state.spec.name
+            );
+        }
+        let (state, names) = (self.state.clone(), names.to_vec());
         effect(move || {
             state.streamed.get();
-            let taken: Vec<Value> = {
+            let taken: Vec<(&'static str, Value)> = {
                 let mut queue = state.queue.borrow_mut();
                 let (taken, rest) = std::mem::take(&mut *queue)
                     .into_iter()
-                    .partition::<Vec<_>, _>(|(n, _)| *n == name);
+                    .partition(|(n, _)| names.contains(n));
                 *queue = rest;
-                taken.into_iter().map(|(_, v)| v).collect()
+                taken
             };
-            untrack(|| taken.into_iter().for_each(&sink));
+            untrack(|| {
+                for (name, value) in taken {
+                    sink(name, value);
+                }
+            });
         });
     }
 
@@ -336,6 +374,45 @@ impl Composite {
         self.slot(name).into_iter().next()
     }
 
+    /// Apply the client's widget props (`Op::SetProp` on the node) to the
+    /// builder of the kind's widget, as if the client had called its
+    /// methods last. A kind with [`super::WIDGET_PROPS`] calls it.
+    ///
+    /// The client's value wins, except that an empty text or `false` means
+    /// "not set": the kind's own value stays, so a client cannot show what
+    /// the kind hides from assistive technology.
+    pub(crate) fn client_props_on<B: crate::view::ElementBuilder>(&self, mut builder: B) -> B {
+        let el = builder.el_mut();
+        for prop in self.state.client_props.borrow().iter() {
+            if matches!(prop, Prop::Hidden(_)) {
+                continue; // `host::render` hides the whole view
+            }
+            if !is_unset(prop) {
+                el.push_static_prop(prop.clone());
+            } else if !matches!(prop, Prop::AccessibilityLabel(_)) && !has_setter(el, prop) {
+                // Sent as unset, which keeps the widget: a build that no
+                // longer mentions the prop would replace it. An empty name
+                // is not sent: a themed control would take it for the name.
+                el.push_static_prop(prop.clone());
+            }
+        }
+        builder
+    }
+
+    /// The text of the client prop `kind` (only its variant is used), if
+    /// set: for a kind whose builder takes it as an argument.
+    pub(crate) fn client_text(&self, kind: Prop) -> Option<String> {
+        let kind = std::mem::discriminant(&kind);
+        let props = self.state.client_props.borrow();
+        let prop = props.iter().find(|p| std::mem::discriminant(*p) == kind)?;
+        match prop {
+            Prop::AccessibilityLabel(t) | Prop::AccessibilityIdentifier(t) if !t.is_empty() => {
+                Some(t.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// Report `kind` for this composite now (if the client listens for it).
     pub fn emit(&self, kind: NodeEventKind) {
         super::host::emit(&self.core, self.state.id, kind);
@@ -359,6 +436,43 @@ impl Composite {
     /// Whether the client listens for any of the events in `mask`.
     pub fn listens(&self, mask: crate::runtime::tree::EventMask) -> bool {
         super::host::listens(&self.core, self.state.id, mask)
+    }
+}
+
+/// The name of a widget prop a client may set on some composite, as
+/// [`super::CompositeSpec::client_props`] lists it.
+pub(crate) fn client_prop_name(prop: &Prop) -> Option<&'static str> {
+    Some(match prop {
+        Prop::Hidden(_) => "Hidden",
+        Prop::Tooltip(_) => "Tooltip",
+        Prop::AccessibilityLabel(_) => "AccessibilityLabel",
+        Prop::AccessibilityHelp(_) => "AccessibilityHelp",
+        Prop::AccessibilityHidden(_) => "AccessibilityHidden",
+        Prop::AccessibilityIdentifier(_) => "AccessibilityIdentifier",
+        Prop::AccessibilitySelected(_) => "AccessibilitySelected",
+        Prop::AccessibilityRequired(_) => "AccessibilityRequired",
+        _ => return None,
+    })
+}
+
+/// Whether `el` already sets the prop `kind` (only its variant is used).
+fn has_setter(el: &crate::view::Element, kind: &Prop) -> bool {
+    let kind = std::mem::discriminant(kind);
+    el.props.iter().any(|p| std::mem::discriminant(p) == kind)
+        || el.dyn_props.iter().any(|d| d.kind() == kind)
+}
+
+/// Whether a client prop says nothing: an empty text, `false`.
+fn is_unset(prop: &Prop) -> bool {
+    match prop {
+        Prop::Tooltip(t)
+        | Prop::AccessibilityLabel(t)
+        | Prop::AccessibilityHelp(t)
+        | Prop::AccessibilityIdentifier(t) => t.is_empty(),
+        Prop::AccessibilityHidden(b)
+        | Prop::AccessibilitySelected(b)
+        | Prop::AccessibilityRequired(b) => !b,
+        _ => false,
     }
 }
 
@@ -541,6 +655,25 @@ impl Bindable for Option<String> {
     fn to_value(&self) -> Value {
         match self {
             Some(t) => Value::Text(t.clone()),
+            None => Value::Null,
+        }
+    }
+    fn fallback() -> Self {
+        None
+    }
+}
+
+impl Bindable for Option<ColorSpec> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Color(color) => Some(Some(color.clone())),
+            Value::Null => Some(None),
+            _ => None,
+        }
+    }
+    fn to_value(&self) -> Value {
+        match self {
+            Some(color) => Value::Color(color.clone()),
             None => Value::Null,
         }
     }

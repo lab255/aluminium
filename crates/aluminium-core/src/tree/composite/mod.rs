@@ -297,6 +297,8 @@ pub enum PropType {
     /// A list of [`Value::Record`]s with these fields, each of its own
     /// type or `Null`.
     Records(&'static [FieldSpec]),
+    /// One [`Value::Record`] with these fields, or `Null`.
+    Record(&'static [FieldSpec]),
 }
 
 impl PropType {
@@ -314,6 +316,7 @@ impl PropType {
             PropType::TextList => "TextList",
             PropType::IntList => "IntList",
             PropType::Records(_) => "Records",
+            PropType::Record(_) => "Record",
         }
     }
 
@@ -321,7 +324,9 @@ impl PropType {
     pub fn names(self) -> Vec<&'static str> {
         match self {
             PropType::Enum(names) => names.to_vec(),
-            PropType::Records(fields) => fields.iter().map(|f| f.name).collect(),
+            PropType::Records(fields) | PropType::Record(fields) => {
+                fields.iter().map(|f| f.name).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -329,7 +334,7 @@ impl PropType {
     /// A records type's fields (none for any other type).
     pub fn fields(self) -> &'static [FieldSpec] {
         match self {
-            PropType::Records(fields) => fields,
+            PropType::Records(fields) | PropType::Record(fields) => fields,
             _ => &[],
         }
     }
@@ -352,16 +357,31 @@ impl PropType {
             (PropType::TextList, Value::List(items)) => {
                 items.iter().all(|v| matches!(v, Value::Text(_)))
             }
-            (PropType::Records(fields), Value::List(items)) => items.iter().all(|item| {
-                matches!(item, Value::Record(entries)
-                if entries.iter().all(|(name, v)| {
-                    fields.iter().any(|f| f.name == name && f.ty.accepts(v))
-                }))
-            }),
+            (PropType::Records(fields), Value::List(items)) => items
+                .iter()
+                .all(|item| PropType::Record(fields).accepts(item) && *item != Value::Null),
+            (PropType::Record(fields), Value::Record(entries)) => entries
+                .iter()
+                .all(|(name, v)| fields.iter().any(|f| f.name == name && f.ty.accepts(v))),
             _ => false,
         }
     }
 }
+
+/// The client props of a kind that builds any view: it can be hidden.
+pub const CONTAINER_PROPS: &[&str] = &["Hidden"];
+
+/// The client props of a kind that builds one widget.
+pub const WIDGET_PROPS: &[&str] = &[
+    "Hidden",
+    "Tooltip",
+    "AccessibilityLabel",
+    "AccessibilityHelp",
+    "AccessibilityHidden",
+    "AccessibilityIdentifier",
+    "AccessibilitySelected",
+    "AccessibilityRequired",
+];
 
 /// A prop's default, as a `const`-friendly value.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -507,6 +527,10 @@ pub struct CompositeSpec {
     /// The [`NodeEventKind`](super::NodeEventKind) variants it reports, by
     /// name.
     pub events: &'static [&'static str],
+    /// The props of the native widget a client may set on the composite's
+    /// node with [`Op::SetProp`](super::Op::SetProp), by name (see
+    /// [`CompositeSpec::client_props`]).
+    pub client_props: &'static [&'static str],
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -528,6 +552,7 @@ impl CompositeSpec {
             props: &[],
             slots: &[],
             events: &[],
+            client_props: CONTAINER_PROPS,
             build,
         }
     }
@@ -550,6 +575,17 @@ impl CompositeSpec {
 
     pub const fn events(mut self, events: &'static [&'static str]) -> Self {
         self.events = events;
+        self
+    }
+
+    /// Which props [`Op::SetProp`](super::Op::SetProp) may set on the
+    /// composite's node: they apply to the view the kind builds, over its
+    /// own, on every render. [`CONTAINER_PROPS`] unless the kind says more
+    /// (its build then applies them with `Composite::client_props_on`) or
+    /// less (a kind its owner reads as data has no view of its own).
+    /// Setting any other prop is an error, never ignored.
+    pub const fn client_props(mut self, names: &'static [&'static str]) -> Self {
+        self.client_props = names;
         self
     }
 

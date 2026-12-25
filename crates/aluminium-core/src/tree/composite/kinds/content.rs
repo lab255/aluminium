@@ -75,6 +75,8 @@ pub(crate) static SECTION: CompositeSpec =
          takes `Field`s, `LabeledContent`s and `NavigableRow`s (any other node is a \
          row without a label). Outside a `Form` it renders as a form of one section.",
     )
+    // Read as data by its form, so it has no view of its own.
+    .client_props(&[])
     .props(&[
         PropSpec::opt_text("title", "The section's title."),
         PropSpec::opt_text("footer", "Text under the section."),
@@ -193,6 +195,8 @@ pub(crate) static FIELD: CompositeSpec =
              first control in its `control` slot is labelled by the field for \
              assistive technology.",
         )
+        // Read as data by its form, so it has no view of its own.
+        .client_props(&[])
         .props(&[
             PropSpec::text("label", "The label, and the control's accessible name."),
             PropSpec::opt_text(
@@ -234,6 +238,8 @@ pub(crate) static LABELED_CONTENT: CompositeSpec = CompositeSpec::new(
     |c| labeled_content(c).into(),
 )
 .doc("A label beside or above read-only content: a form row that is not a field.")
+// Read as data by its form, so it has no view of its own.
+.client_props(&[])
 .props(&[
     PropSpec::text("label", "The label."),
     ROW_ICON,
@@ -265,6 +271,8 @@ pub(crate) static NAVIGABLE_ROW: CompositeSpec =
          disclosure chevron. The whole row is one button; reports `Invoked` when it \
          is pressed.",
     )
+    // Read as data by its form, so it has no view of its own.
+    .client_props(&[])
     .props(&[
         PropSpec::text("label", "The label, and the row's accessible name."),
         PropSpec::opt_text("value", "A value shown before the chevron."),
@@ -321,6 +329,7 @@ const ROW_FIELDS: &[FieldSpec] = &[
     FieldSpec::count("titleLines"),
     FieldSpec::count("subtitleLines"),
     FieldSpec::flag("disabled"),
+    FieldSpec::text("testId"),
 ];
 
 const LIST_EDIT_FIELDS: &[FieldSpec] = &row_edit_fields(ROW_FIELDS);
@@ -346,6 +355,9 @@ fn list_item(i: usize, record: &Record, title_lines: u32, subtitle_lines: u32) -
     }
     if let Some(icon) = record.text("icon") {
         row = row.icon(icon);
+    }
+    if let Some(id) = record.text("testId") {
+        row = row.test_id(id);
     }
     ListItem::new(key, row)
 }
@@ -423,7 +435,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "items",
         PropType::Records(ROW_FIELDS),
         PropDefault::Null,
-        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, a `testId` for UI tests, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
     ),
     PropSpec::new(
         "rows",

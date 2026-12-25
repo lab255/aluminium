@@ -1,12 +1,15 @@
-//! Kinds for the content views (split view, web view, log view), icons and
-//! role surfaces.
+//! Kinds for the content views (split view, web view, log view), icons,
+//! surfaces and text.
 
 use super::{children, pick};
-use crate::protocol::{Icon, SurfaceRole};
-use crate::tree::composite::{Composite, CompositeSpec, PropSpec, SlotSpec, Value};
+use crate::protocol::{FontWeight, Icon, Prop, SurfaceRole, TextAlign, Truncation};
+use crate::theme::TextRole;
+use crate::tree::composite::{
+    Composite, CompositeSpec, PropDefault, PropSpec, PropType, SlotSpec, Value, WIDGET_PROPS,
+};
 use crate::tree::NodeEventKind;
 use crate::view::web::{LogHandle, WebViewHandle};
-use crate::view::{icon, Column, LogView, Pane, SplitView, Surface, View, WebView};
+use crate::view::{icon, Column, LogView, Pane, SplitView, Surface, Text, WebView};
 
 // --- Split view -----------------------------------------------------------------
 
@@ -63,6 +66,8 @@ pub(crate) static PANE: CompositeSpec = CompositeSpec::new("Pane", "view::Pane",
     }
 })
 .doc("One pane of a `SplitView`, read as data by its split view (outside one, just its content).")
+// Read as data by its split view, so it has no view of its own.
+.client_props(&[])
 .props(&[
     PropSpec::number(
         "size",
@@ -106,14 +111,21 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
     let handle = c.keep(WebViewHandle::new);
     {
         let handle = handle.clone();
-        c.stream("postMessage", move |message| {
-            if let Value::Text(message) = message {
+        c.streams(&["postMessage", "reload"], move |_, value| match value {
+            Value::Text(message) => {
                 handle.post_message(message);
             }
+            Value::Bool(true) => {
+                handle.reload();
+            }
+            _ => {}
         });
     }
-    WebView::new(c.text("url"))
-        .handle(&handle)
+    let mut web = WebView::new(c.text("url"));
+    if let Value::Int(restarts) = c.value("maxRestarts") {
+        web = web.max_restarts(restarts.clamp(0, u32::MAX as i64) as u32);
+    }
+    web.handle(&handle)
         .on_navigated(c.emitter_with(NodeEventKind::Navigated))
         .on_title_changed(c.emitter_with(NodeEventKind::TitleChanged))
         .on_message(c.emitter_with(NodeEventKind::Message))
@@ -129,7 +141,8 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
 .doc(
     "A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and \
      `Message` (from the page's script). Each write to `postMessage` sends \
-     its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
+     its text to the page, and each `true` written to `reload` loads the page \
+     again (both dropped while the page is not shown, as `WebViewHandle` does).",
 )
 .props(&[
     PropSpec::text("url", "The page's address."),
@@ -138,6 +151,19 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
         "Each write sends its text to the page, in order.",
     )
     .stream(),
+    PropSpec::flag(
+        "reload",
+        false,
+        "Each write of `true` loads the page again, in order with `postMessage`.",
+    )
+    .stream(),
+    PropSpec::new(
+        "maxRestarts",
+        PropType::Int,
+        PropDefault::Null,
+        "How many times in a row the page starts again after its process ended \
+         (the platform view's default, 3, when unset).",
+    ),
 ])
 .events(&["Navigated", "TitleChanged", "Message", "LoadFailed"]);
 
@@ -147,10 +173,10 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
     let handle = c.keep(LogHandle::new);
     {
         let handle = handle.clone();
-        c.stream("append", move |text| {
-            if let Value::Text(text) = text {
-                handle.append(text);
-            }
+        c.streams(&["append", "clear"], move |_, value| match value {
+            Value::Text(text) => handle.append(text),
+            Value::Bool(true) => handle.clear(),
+            _ => {}
         });
     }
     let mut log = LogView::new(&handle)
@@ -163,12 +189,19 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
 })
 .doc(
     "A scrolling, append-only log. Each write to `append` adds its text at the \
-     end, including writes made before the log is shown.",
+     end, and each `true` written to `clear` empties it, in the order of the \
+     writes and including those made before the log is shown.",
 )
 .props(&[
     PropSpec::text(
         "append",
         "Each write appends its text, in order (lines end with a newline).",
+    )
+    .stream(),
+    PropSpec::flag(
+        "clear",
+        false,
+        "Each write of `true` empties the log, in order with `append`.",
     )
     .stream(),
     PropSpec::number(
@@ -199,8 +232,12 @@ pub(crate) static ICON: CompositeSpec = CompositeSpec::new("Icon", "view::IconVi
     if let Some(color) = c.color("color") {
         view = view.color(color);
     }
-    if let Some(label) = c.opt_text("a11yLabel") {
+    let label = c.client_text(Prop::AccessibilityLabel(String::new()));
+    if let Some(label) = label.or_else(|| c.opt_text("a11yLabel")) {
         view = view.a11y_label(label);
+    }
+    if let Some(id) = c.client_text(Prop::AccessibilityIdentifier(String::new())) {
+        view = view.test_id(id);
     }
     view.into()
 })
@@ -208,6 +245,7 @@ pub(crate) static ICON: CompositeSpec = CompositeSpec::new("Icon", "view::IconVi
     "A standard icon: the platform's symbol where it has one, else the drawn \
      fallback. Unknown names render nothing.",
 )
+.client_props(&["Hidden", "AccessibilityLabel", "AccessibilityIdentifier"])
 .props(&[
     PropSpec::text("icon", "The icon's kebab-case name (`chevron-left`)."),
     PropSpec::number(
@@ -219,29 +257,202 @@ pub(crate) static ICON: CompositeSpec = CompositeSpec::new("Icon", "view::IconVi
     PropSpec::opt_text("a11yLabel", "The accessible name (decorative when unset)."),
 ]);
 
+const SURFACE_ROLES: &[(&str, Option<SurfaceRole>)] = &[
+    ("None", None),
+    ("Group", Some(SurfaceRole::Group)),
+    ("Sidebar", Some(SurfaceRole::Sidebar)),
+    ("Toolbar", Some(SurfaceRole::Toolbar)),
+    ("Card", Some(SurfaceRole::Card)),
+    ("Banner", Some(SurfaceRole::Banner)),
+    ("Popover", Some(SurfaceRole::Popover)),
+];
+
 pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::Surface", |c| {
-    let role = pick(
-        c,
-        "role",
-        &[
-            ("Group", SurfaceRole::Group),
-            ("Sidebar", SurfaceRole::Sidebar),
-            ("Toolbar", SurfaceRole::Toolbar),
-            ("Card", SurfaceRole::Card),
-            ("Banner", SurfaceRole::Banner),
-            ("Popover", SurfaceRole::Popover),
-        ],
-    );
-    View::from(Surface::new().role(role).children(children(c, "children")))
+    let mut surface = Surface::new().children(children(c, "children"));
+    if let Some(role) = pick(c, "role", SURFACE_ROLES) {
+        surface = surface.role(role);
+    }
+    // After the role, whose look they override.
+    if let Some(color) = c.bound_color("background") {
+        surface = surface.dynamic_background(color);
+    }
+    if let Some(color) = c.color("borderColor") {
+        surface = surface.border_color(color);
+    }
+    if let Some(width) = c.length("borderWidth") {
+        surface = surface.border_width(width);
+    }
+    if let Some(radius) = c.length("cornerRadius") {
+        surface = surface.corner_radius(radius);
+    }
+    if let Some(label) = c.opt_text("a11yLabel") {
+        surface = surface.a11y_label(label);
+    }
+    c.client_props_on(surface).into()
 })
 .doc(
     "A surface in a role: the platform's own background, border and radius for \
-     it, or the theme's.",
+     it, or the theme's. The colours and lengths override the role's look; with \
+     no role they are all there is.",
 )
-.props(&[PropSpec::choice(
-    "role",
-    &["Group", "Sidebar", "Toolbar", "Card", "Banner", "Popover"],
-    "Group",
-    "What the surface is.",
-)])
+.client_props(WIDGET_PROPS)
+.props(&[
+    PropSpec::choice(
+        "role",
+        &[
+            "None", "Group", "Sidebar", "Toolbar", "Card", "Banner", "Popover",
+        ],
+        "Group",
+        "What the surface is; `None` for a plain container.",
+    ),
+    PropSpec::color("background", "The fill (the role's when unset).").bound(),
+    PropSpec::color(
+        "borderColor",
+        "The border's colour (the role's when unset).",
+    ),
+    PropSpec::length("borderWidth", "The border's width (the role's when unset)."),
+    PropSpec::length(
+        "cornerRadius",
+        "Every corner's radius (the role's when unset).",
+    ),
+    PropSpec::opt_text("a11yLabel", "The accessible name."),
+])
 .slots(&[SlotSpec::new("children", "The surface's content.")]);
+
+// --- Text -------------------------------------------------------------------------
+
+const TEXT_ROLES: &[(&str, Option<TextRole>)] = &[
+    ("None", None),
+    ("LargeTitle", Some(TextRole::LargeTitle)),
+    ("Title1", Some(TextRole::Title1)),
+    ("Title2", Some(TextRole::Title2)),
+    ("Title3", Some(TextRole::Title3)),
+    ("Headline", Some(TextRole::Headline)),
+    ("Body", Some(TextRole::Body)),
+    ("Callout", Some(TextRole::Callout)),
+    ("Footnote", Some(TextRole::Footnote)),
+    ("Caption", Some(TextRole::Caption)),
+];
+
+pub(crate) static TEXT: CompositeSpec = CompositeSpec::new("Text", "view::Text", |c| {
+    let content = c.bound::<String>("text");
+    let mut text = Text::dynamic(move || content.get());
+    if let Some(role) = pick(c, "role", TEXT_ROLES) {
+        text = text.text_style(role);
+    }
+    // After the role, whose weight it overrides.
+    if let Value::Int(weight) = c.value("weight") {
+        text = text.weight(FontWeight(weight.clamp(1, 1000) as u16));
+    }
+    if let Some(color) = c.bound_color("color") {
+        text = text.dynamic_color(color);
+    }
+    if c.choice("align") != "Start" {
+        text = text.align_text(pick(
+            c,
+            "align",
+            &[
+                ("Start", TextAlign::Start),
+                ("Center", TextAlign::Center),
+                ("End", TextAlign::End),
+            ],
+        ));
+    }
+    if c.flag("wrap") {
+        text = text.wrap();
+    }
+    if let Value::Int(lines @ 1..) = c.value("lineLimit") {
+        text = text.line_limit(lines.min(u32::MAX as i64) as u32);
+    }
+    if c.choice("truncation") != "None" {
+        text = text.truncation(pick(
+            c,
+            "truncation",
+            &[
+                ("None", Truncation::None),
+                ("End", Truncation::End),
+                ("Middle", Truncation::Middle),
+            ],
+        ));
+    }
+    if c.flag("selectable") {
+        text = text.selectable(true);
+    }
+    if let Some(label) = c.opt_text("a11yLabel") {
+        text = text.a11y_label(label);
+    }
+    if c.flag("a11yHidden") {
+        text = text.a11y_hidden(true);
+    }
+    c.client_props_on(text).into()
+})
+.doc("Text, in a role of the theme's type scale and a colour of its palette.")
+.client_props(WIDGET_PROPS)
+.props(&[
+    PropSpec::text("text", "The text; a new one is patched in place.").bound(),
+    PropSpec::choice(
+        "role",
+        &[
+            "None",
+            "LargeTitle",
+            "Title1",
+            "Title2",
+            "Title3",
+            "Headline",
+            "Body",
+            "Callout",
+            "Footnote",
+            "Caption",
+        ],
+        "None",
+        "The role in the type scale: its size, weight and family.",
+    ),
+    PropSpec::color(
+        "color",
+        "The colour (the platform's label colour when unset).",
+    )
+    .bound(),
+    PropSpec::choice(
+        "align",
+        &["Start", "Center", "End"],
+        "Start",
+        "How the lines align within the text's width.",
+    ),
+    PropSpec::new(
+        "weight",
+        PropType::Int,
+        PropDefault::Null,
+        "A numeric weight from 1 to 1000 (400 is regular, 700 bold), over the role's.",
+    ),
+    PropSpec::flag(
+        "wrap",
+        false,
+        "Wrap onto more lines at the available width.",
+    ),
+    PropSpec::new(
+        "lineLimit",
+        PropType::Int,
+        PropDefault::Int(0),
+        "Show at most this many lines (0 for no limit).",
+    ),
+    PropSpec::choice(
+        "truncation",
+        &["None", "End", "Middle"],
+        "None",
+        "Where an ellipsis goes in text that does not fit.",
+    ),
+    PropSpec::flag(
+        "selectable",
+        false,
+        "Let the user select and copy the text.",
+    ),
+    PropSpec::opt_text(
+        "a11yLabel",
+        "The accessible name, when the text is not enough.",
+    ),
+    PropSpec::flag(
+        "a11yHidden",
+        false,
+        "Leave it out of the accessibility tree (decoration only).",
+    ),
+]);

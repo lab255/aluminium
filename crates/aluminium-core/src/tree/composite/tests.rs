@@ -7,7 +7,7 @@ use crate::headless::{headless_capabilities, HeadlessUi};
 use crate::prelude::*;
 use crate::protocol::{ButtonRole, Mutation, NativeParent, WidgetKind, WindowId};
 use crate::runtime::tree::{
-    AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError, WindowOptions,
+    AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError, Prop, WindowOptions,
 };
 use crate::theme::DesignKit;
 use crate::UiCore;
@@ -789,7 +789,6 @@ const NOT_COMPOSITES: &[(&str, &str)] = &[
     ("Image", "NodeKind::Image"),
     ("TextArea", "NodeKind::TextArea"),
     ("Shape", "NodeKind::Shape"),
-    ("Text", "NodeKind::Label"),
     ("str", "NodeKind::Label"),
     ("String", "NodeKind::Label"),
     ("Dyn", "a Rust closure; an ops client re-sends ops instead"),
@@ -932,6 +931,10 @@ fn random_value(rng: &mut Rng, ty: PropType) -> Value {
             ("key".into(), text("k")),
             ("title".into(), text("Row")),
         ])]),
+        PropType::Record(_) => Value::Record(vec![
+            ("min".into(), Value::Number(rng.below(300) as f64 - 20.0)),
+            ("max".into(), Value::Number(rng.below(300) as f64)),
+        ]),
     }
 }
 
@@ -989,7 +992,19 @@ fn random_composite_batches_never_panic() {
                         ])
                         .clone(),
                 },
-                _ => match rng.below(3) {
+                _ => match rng.below(5) {
+                    3 | 4 => Op::SetProp {
+                        id: NodeId(id),
+                        prop: rng
+                            .pick(&[
+                                Prop::Hidden(true),
+                                Prop::Hidden(false),
+                                Prop::Tooltip("tip".into()),
+                                Prop::AccessibilityLabel(String::new()),
+                                Prop::AccessibilityIdentifier("id".into()),
+                            ])
+                            .clone(),
+                    },
                     0 => Op::CloseWindow {
                         window: WindowId(1),
                     },
@@ -1614,6 +1629,11 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
             "Button",
             vec![create(1, "Button"), prop(1, "label", text("OK"))],
             || Button::new("OK").into(),
+        ),
+        (
+            "Text",
+            vec![create(1, "Text"), prop(1, "text", text("Plain"))],
+            || Text::new("Plain").into(),
         ),
         ("TextInput", vec![create(1, "TextInput")], || {
             TextInput::new().into()
@@ -2839,4 +2859,675 @@ fn a_table_composite_sorts_by_a_header_click() {
     assert_eq!(names(&ui), ["alpha", "beta", "gamma"]);
     ui.click_table_header(table, column);
     assert_eq!(names(&ui), ["gamma", "beta", "alpha"]);
+}
+
+// ---------------------------------------------------------------------------
+// Client props: `Op::SetProp` on a composite
+
+fn set(id: u64, prop: Prop) -> Op {
+    Op::SetProp {
+        id: NodeId(id),
+        prop,
+    }
+}
+
+fn app_theme(theme: ThemeSpec) -> Op {
+    Op::SetTheme {
+        target: ThemeTarget::App,
+        theme,
+    }
+}
+
+fn kit_spec() -> ThemeSpec {
+    ThemeSpec::Kit(Box::new(kit()))
+}
+
+/// Node 1 of kind `spec`, with enough set to show something: its texts,
+/// its items and a label in each slot.
+fn filled(spec: &CompositeSpec) -> Vec<Op> {
+    let mut ops = vec![create(1, spec.name)];
+    for p in spec.props {
+        match (p.name, p.ty) {
+            ("icon", _) => ops.push(prop(1, p.name, text("search"))),
+            ("url", _) => ops.push(prop(1, p.name, text("https://example.com/"))),
+            ("autosave" | "selectedKey" | "placeholder" | "a11yLabel", _) => {}
+            (_, PropType::Text | PropType::OptText) if !p.stream => {
+                ops.push(prop(1, p.name, text("Text")));
+            }
+            ("items" | "options", PropType::TextList) => {
+                ops.push(prop(1, p.name, Value::List(vec![text("A"), text("B")])));
+            }
+            ("items", PropType::Records(fields)) => {
+                let texts = ["key", "title"].into_iter();
+                let known = texts.filter(|n| fields.iter().any(|f| f.name == *n));
+                let row = known.map(|n| (n.to_string(), text(n))).collect();
+                ops.push(prop(1, p.name, Value::List(vec![Value::Record(row)])));
+            }
+            _ => {}
+        }
+    }
+    for (i, s) in spec.slots.iter().enumerate() {
+        let id = 10 + i as u64;
+        ops.extend(label(id, s.name));
+        ops.push(slot(1, s.name, id));
+    }
+    ops
+}
+
+/// `filled(spec)` between two labels in a stack, or only the labels.
+fn between_labels(node: Vec<Op>) -> Vec<Op> {
+    let mut ops = vec![create(100, "VStack")];
+    ops.extend(label(101, "before"));
+    ops.extend(label(102, "after"));
+    ops.push(slot(100, "children", 101));
+    if !node.is_empty() {
+        ops.extend(node);
+        ops.push(slot(100, "children", 1));
+    }
+    ops.extend([slot(100, "children", 102), open(100)]);
+    ops
+}
+
+/// A value for the client prop `name` that no kind sets itself.
+fn client_value(name: &str) -> Prop {
+    match name {
+        "Hidden" => Prop::Hidden(true),
+        "Tooltip" => Prop::Tooltip("client tip".into()),
+        "AccessibilityLabel" => Prop::AccessibilityLabel("client name".into()),
+        "AccessibilityHelp" => Prop::AccessibilityHelp("client help".into()),
+        "AccessibilityHidden" => Prop::AccessibilityHidden(true),
+        "AccessibilityIdentifier" => Prop::AccessibilityIdentifier("client-id".into()),
+        "AccessibilitySelected" => Prop::AccessibilitySelected(true),
+        "AccessibilityRequired" => Prop::AccessibilityRequired(true),
+        other => panic!("no value for {other}"),
+    }
+}
+
+fn sends(batch: &[Mutation], wanted: &Prop) -> bool {
+    batch.iter().any(|m| match m {
+        Mutation::SetProp { prop, .. } => prop == wanted,
+        Mutation::Create { props, .. } => props.contains(wanted),
+        _ => false,
+    })
+}
+
+/// Which tier `theme` draws in, for a message.
+fn tier(theme: &ThemeSpec) -> &'static str {
+    match theme {
+        ThemeSpec::System => "the platform's look",
+        _ => "a kit",
+    }
+}
+
+/// Every kind takes the props it declares, in the platform's tier and in a
+/// kit's: each reaches a widget, and again when the tier changes and the
+/// widgets are new; a re-render keeps it.
+#[test]
+fn every_client_prop_a_kind_declares_reaches_a_widget_and_survives() {
+    let mut missing = Vec::new();
+    for spec in registry() {
+        for &name in spec.client_props.iter().filter(|n| **n != "Hidden") {
+            let wanted = client_value(name);
+            for (from, to) in [
+                (ThemeSpec::System, kit_spec()),
+                (kit_spec(), ThemeSpec::System),
+            ] {
+                let mut ops = vec![app_theme(from.clone())];
+                ops.extend(between_labels(filled(spec)));
+                let mut ui = client(&ops);
+                let batch = apply_and_take(&mut ui, &[set(1, wanted.clone())]);
+                if !sends(&batch, &wanted) {
+                    missing.push(format!("{} {name} under {}", spec.name, tier(&from)));
+                    continue;
+                }
+                let with = dump(&ui);
+                // The same value again, and a re-render, change nothing.
+                ui.core().apply_ops(&[set(1, wanted.clone())]).unwrap();
+                ui.core().set_capabilities(headless_capabilities());
+                ui.flush();
+                assert_eq!(dump(&ui), with, "{} {name}: re-render", spec.name);
+
+                let batch = apply_and_take(&mut ui, &[app_theme(to)]);
+                let swapped = batch.iter().any(|m| matches!(m, Mutation::Create { .. }));
+                if swapped && !sends(&batch, &wanted) {
+                    missing.push(format!(
+                        "{} {name} after leaving {}",
+                        spec.name,
+                        tier(&from)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "lost: {missing:#?}");
+}
+
+/// A hidden composite takes no space, whatever its kind builds, and comes
+/// back as it was; a new tier keeps it hidden.
+#[test]
+fn a_hidden_composite_takes_no_space_and_comes_back() {
+    let mut wrong = Vec::new();
+    for spec in registry() {
+        if !spec.client_props.contains(&"Hidden") {
+            continue;
+        }
+        for (from, to) in [
+            (ThemeSpec::System, kit_spec()),
+            (kit_spec(), ThemeSpec::System),
+        ] {
+            let ops = |node| {
+                let mut ops = vec![app_theme(from.clone())];
+                ops.extend(between_labels(node));
+                ops
+            };
+            let after = |ui: &HeadlessUi| ui.widget(ui.find_by_text("after").unwrap()).frame;
+            let mut without = client(&ops(vec![]));
+            let mut ui = client(&ops(filled(spec)));
+            let shown = dump(&ui);
+            ui.core().apply_ops(&[set(1, Prop::Hidden(true))]).unwrap();
+            ui.flush();
+            if after(&ui) != after(&without) {
+                wrong.push(format!("{} takes space under {}", spec.name, tier(&from)));
+                continue;
+            }
+            ui.core().apply_ops(&[set(1, Prop::Hidden(false))]).unwrap();
+            ui.flush();
+            if dump(&ui) != shown {
+                wrong.push(format!(
+                    "{} came back different under {}",
+                    spec.name,
+                    tier(&from)
+                ));
+            }
+            ui.core()
+                .apply_ops(&[set(1, Prop::Hidden(true)), app_theme(to.clone())])
+                .unwrap();
+            ui.flush();
+            without.core().apply_ops(&[app_theme(to)]).unwrap();
+            without.flush();
+            if after(&ui) != after(&without) {
+                wrong.push(format!(
+                    "{} reappears on leaving {}",
+                    spec.name,
+                    tier(&from)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A prop a kind does not take is an error that names it, and nothing
+/// changes; so is any widget prop on a kind its owner reads as data.
+#[test]
+fn a_prop_a_composite_does_not_take_is_refused_by_name() {
+    let refused = |ui: &HeadlessUi, prop: Prop, name: &str| {
+        assert_eq!(
+            ui.core().apply_ops(&[set(1, prop)]).unwrap_err(),
+            OpError::UnknownProp {
+                id: NodeId(1),
+                name: name.into()
+            }
+        );
+    };
+    for spec in registry() {
+        let ui = client(&between_labels(filled(spec)));
+        let before = dump(&ui);
+        refused(&ui, Prop::Text("x".into()), "Text");
+        refused(&ui, Prop::Enabled(false), "Enabled");
+        for name in super::WIDGET_PROPS {
+            if !spec.client_props.contains(name) {
+                refused(&ui, client_value(name), name);
+            }
+        }
+        assert_eq!(dump(&ui), before, "{}", spec.name);
+    }
+    let data: Vec<&str> = registry()
+        .iter()
+        .filter(|s| s.client_props.is_empty())
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(
+        data,
+        ["Section", "Field", "LabeledContent", "NavigableRow", "Pane"]
+    );
+}
+
+/// The client's value wins over the kind's own, and unsetting it (an empty
+/// text, `false`) gives the kind's back, on the same widget.
+#[test]
+fn an_unset_client_prop_gives_the_kinds_own_value_back() {
+    for theme in [ThemeSpec::System, kit_spec()] {
+        let mut ui = client(&[
+            app_theme(theme),
+            create(1, "Button"),
+            prop(1, "label", text("Go")),
+            prop(1, "a11yLabel", text("Own name")),
+            open(1),
+        ]);
+        let named = |ui: &HeadlessUi, name: &str| {
+            ui.widgets
+                .iter()
+                .find(|(_, w)| w.a11y_label.as_deref() == Some(name))
+                .map(|(id, _)| *id)
+        };
+        let widget = named(&ui, "Own name").expect("the kind's own name");
+        ui.core()
+            .apply_ops(&[
+                set(1, Prop::AccessibilityLabel("Client name".into())),
+                set(1, Prop::Tooltip("Tip".into())),
+            ])
+            .unwrap();
+        ui.flush();
+        assert_eq!(named(&ui, "Client name"), Some(widget));
+        assert_eq!(ui.widget(widget).tooltip.as_deref(), Some("Tip"));
+        ui.core()
+            .apply_ops(&[
+                set(1, Prop::AccessibilityLabel(String::new())),
+                set(1, Prop::Tooltip(String::new())),
+            ])
+            .unwrap();
+        ui.flush();
+        assert_eq!(named(&ui, "Own name"), Some(widget), "the same widget");
+        let tip = ui.widget(widget).tooltip.as_deref().unwrap_or_default();
+        assert_eq!(tip, "");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text, Surface and the props added with them (W6-L1)
+
+/// Every prop of `Text` and `Surface` builds what the Rust method does.
+#[test]
+fn text_and_surface_props_build_what_the_rust_builders_do() {
+    use crate::protocol::{FontWeight, SurfaceRole, TextAlign, Truncation};
+    use crate::theme::{ColorToken, MetricToken, TextRole};
+    type Rust = fn() -> View;
+    let long = "A line of text that is much too long for the narrow place it is in";
+    let token = |name: &str| Value::Color(ColorSpec::Token(name.into()));
+    let cases: Vec<(&str, Vec<Op>, Rust)> = vec![
+        (
+            "role and colour",
+            vec![
+                create(1, "Text"),
+                prop(1, "text", text("Title")),
+                prop(1, "role", text("LargeTitle")),
+                prop(1, "color", token("Danger")),
+                prop(1, "a11yLabel", text("Count")),
+            ],
+            || {
+                Text::new("Title")
+                    .text_style(TextRole::LargeTitle)
+                    .color(ColorToken::Danger)
+                    .a11y_label("Count")
+                    .into()
+            },
+        ),
+        (
+            "lines",
+            vec![
+                create(1, "Text"),
+                prop(1, "text", text(long)),
+                prop(1, "wrap", Value::Bool(true)),
+                prop(1, "lineLimit", Value::Int(2)),
+                prop(1, "truncation", text("End")),
+                prop(1, "align", text("Center")),
+                prop(1, "weight", Value::Int(700)),
+                prop(1, "selectable", Value::Bool(true)),
+            ],
+            || {
+                Text::new("A line of text that is much too long for the narrow place it is in")
+                    .wrap()
+                    .line_limit(2)
+                    .truncation(Truncation::End)
+                    .align_text(TextAlign::Center)
+                    .weight(FontWeight(700))
+                    .selectable(true)
+                    .into()
+            },
+        ),
+        (
+            "a card",
+            vec![create(1, "Surface"), prop(1, "role", text("Card"))],
+            || Surface::new().role(SurfaceRole::Card).into(),
+        ),
+        (
+            "a swatch",
+            vec![
+                create(1, "Surface"),
+                prop(1, "role", text("None")),
+                prop(1, "background", token("Accent")),
+                prop(1, "borderColor", token("Border")),
+                prop(
+                    1,
+                    "borderWidth",
+                    Value::Length(LengthSpec::Metric("BorderWidth".into(), 1.0)),
+                ),
+                prop(
+                    1,
+                    "cornerRadius",
+                    Value::Length(LengthSpec::Metric("RadiusLarge".into(), 1.0)),
+                ),
+                prop(1, "a11yLabel", text("Swatch")),
+            ],
+            || {
+                Surface::new()
+                    .background(ColorToken::Accent)
+                    .border_color(ColorToken::Border)
+                    .border_width(MetricToken::BorderWidth)
+                    .corner_radius(MetricToken::RadiusLarge)
+                    .a11y_label("Swatch")
+                    .into()
+            },
+        ),
+    ];
+    for (name, ops, rust) in cases {
+        for theme in [ThemeSpec::System, kit_spec()] {
+            let mut all = vec![app_theme(theme.clone())];
+            all.extend(ops.clone());
+            all.extend([create(100, "VStack"), slot(100, "children", 1), open(100)]);
+            let ui = client(&all);
+            let platform =
+                crate::metrics::PlatformMetrics::platform(&crate::metrics::DefaultMetrics);
+            let app = match theme {
+                ThemeSpec::System => App::new(),
+                _ => App::new().theme(kit().build_for(platform)),
+            };
+            let mut builder = HeadlessUi::new(
+                app.window(
+                    Window::new("Settings", move || VStack::new().child(rust()).into())
+                        .size(480.0, 360.0),
+                ),
+            );
+            builder.flush();
+            assert_eq!(dump(&ui), dump(&builder), "{name} under {theme:?}");
+        }
+    }
+}
+
+/// A new text, a new colour and a new kit only patch a text and a surface;
+/// tokens follow the kit.
+#[test]
+fn text_and_surface_are_patched_in_place_and_follow_the_theme() {
+    let token = |name: &str| Value::Color(ColorSpec::Token(name.into()));
+    let mut ui = client(&[
+        app_theme(kit_spec()),
+        create(1, "Surface"),
+        prop(1, "background", token("Accent")),
+        prop(
+            1,
+            "cornerRadius",
+            Value::Length(LengthSpec::Metric("RadiusLarge".into(), 1.0)),
+        ),
+        create(2, "Text"),
+        prop(2, "text", text("0")),
+        prop(2, "role", text("Title1")),
+        prop(2, "color", token("Accent")),
+        slot(1, "children", 2),
+        open(1),
+    ]);
+    let surface = ui.only(WidgetKind::Surface);
+    let before = ui.widget(surface).background;
+
+    only_patches(
+        &apply_and_take(&mut ui, &[prop(2, "text", text("1"))]),
+        "a new text",
+    );
+    assert!(ui.has_text("1"));
+    only_patches(
+        &apply_and_take(&mut ui, &[prop(2, "color", token("Danger"))]),
+        "a new colour",
+    );
+    only_patches(
+        &apply_and_take(&mut ui, &[prop(1, "background", token("Danger"))]),
+        "a new background",
+    );
+    assert_ne!(ui.widget(surface).background, before);
+    ui.core()
+        .apply_ops(&[prop(1, "background", token("Accent"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.widget(surface).background, before);
+    let radius = ui.widget(surface).corner_radius;
+
+    let other = DesignKit::aluminium().radius(crate::theme::RadiusScale::pill(20.0));
+    let batch = apply_and_take(&mut ui, &[app_theme(ThemeSpec::Kit(Box::new(other)))]);
+    only_patches(&batch, "another kit");
+    let accent = ui.widget(surface).background;
+    assert_ne!(accent, before, "the kit's accent");
+    assert_ne!(ui.widget(surface).corner_radius, radius, "the kit's radius");
+
+    // Clearing the colours gives the role's and the platform's own back.
+    ui.core()
+        .apply_ops(&[
+            prop(1, "background", Value::Null),
+            prop(2, "color", Value::Null),
+        ])
+        .unwrap();
+    ui.flush();
+    assert_ne!(ui.widget(ui.only(WidgetKind::Surface)).background, accent);
+}
+
+/// Node 1 as the inspector of a split view, which is built again when the
+/// theme's tier changes.
+fn in_an_inspector() -> Vec<Op> {
+    let mut ops = vec![create(100, "NavigationSplit")];
+    ops.extend(label(101, "content"));
+    ops.extend([
+        prop(100, "collapseBelow", Value::Number(0.0)),
+        prop(100, "inspectorCollapseBelow", Value::Number(400.0)),
+        slot(100, "content", 101),
+        slot(100, "inspector", 1),
+        open(100),
+    ]);
+    ops
+}
+
+/// Take node 1's `kind` widget down and build it again; the mutations.
+fn remount(ui: &mut HeadlessUi, kind: WidgetKind) -> Vec<Mutation> {
+    let before = ui.only(kind);
+    let batch = apply_and_take(ui, &[app_theme(kit_spec())]);
+    assert_ne!(ui.only(kind), before, "a new widget");
+    batch
+}
+
+/// `clear` and `append` act in the order they were written, and an action
+/// runs once: no re-render, theme or remount runs it again.
+#[test]
+fn a_log_is_cleared_in_order_and_only_once() {
+    let mut ui = client(
+        &[
+            create(1, "LogView"),
+            prop(1, "append", text("old\n")),
+            prop(1, "clear", Value::Bool(true)),
+            prop(1, "append", text("new\n")),
+        ]
+        .into_iter()
+        .chain(in_an_inspector())
+        .collect::<Vec<_>>(),
+    );
+    let shown = |ui: &HeadlessUi| ui.widget(ui.only(WidgetKind::LogView)).text.clone();
+    assert_eq!(shown(&ui), "new\n");
+    let apply = |ui: &mut HeadlessUi, ops: &[Op]| {
+        ui.core().apply_ops(ops).unwrap();
+        ui.flush();
+    };
+    apply(
+        &mut ui,
+        &[
+            prop(1, "append", text("a\n")),
+            prop(1, "clear", Value::Bool(true)),
+            prop(1, "append", text("b\n")),
+        ],
+    );
+    assert_eq!(shown(&ui), "b\n");
+    // `false` is no action.
+    apply(&mut ui, &[prop(1, "clear", Value::Bool(false))]);
+    apply(&mut ui, &[prop(1, "followTail", Value::Bool(false))]);
+    assert_eq!(shown(&ui), "b\n", "never again");
+    let batch = remount(&mut ui, WidgetKind::LogView);
+    assert!(
+        !batch
+            .iter()
+            .any(|m| matches!(m, Mutation::SetProp { prop: Prop::Text(t), .. } if t.is_empty())),
+        "cleared again: {batch:?}"
+    );
+    apply(&mut ui, &[prop(1, "append", text("c\n"))]);
+    assert!(shown(&ui).ends_with("c\n"), "{:?}", shown(&ui));
+}
+
+/// Each `reload` loads the page once, in order with the messages, and
+/// never again on a re-render, a new theme or a remount.
+#[test]
+fn a_web_view_reloads_once_per_write() {
+    let mut ui = client(
+        &[
+            create(1, "WebView"),
+            prop(1, "url", text("https://example.com/")),
+            prop(1, "maxRestarts", Value::Int(1)),
+        ]
+        .into_iter()
+        .chain(in_an_inspector())
+        .collect::<Vec<_>>(),
+    );
+    let web = |ui: &HeadlessUi| ui.only(WidgetKind::WebView);
+    assert_eq!(ui.widget(web(&ui)).chrome.max_restarts, Some(1));
+    let batch = apply_and_take(
+        &mut ui,
+        &[
+            prop(1, "postMessage", text("one")),
+            prop(1, "reload", Value::Bool(true)),
+            prop(1, "postMessage", text("two")),
+        ],
+    );
+    let order: Vec<&str> = batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::ReloadWebView { .. } => Some("reload"),
+            Mutation::PostWebMessage { .. } => Some("message"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["message", "reload", "message"]);
+    assert_eq!(ui.widget(web(&ui)).chrome.reloads, 1);
+    for ops in [
+        vec![prop(1, "reload", Value::Bool(false))],
+        vec![prop(1, "maxRestarts", Value::Null)],
+    ] {
+        let batch = apply_and_take(&mut ui, &ops);
+        assert!(
+            !batch
+                .iter()
+                .any(|m| matches!(m, Mutation::ReloadWebView { .. })),
+            "{ops:?}"
+        );
+    }
+    remount(&mut ui, WidgetKind::WebView);
+    assert_eq!(ui.widget(web(&ui)).chrome.reloads, 0, "the new one");
+}
+
+/// A split view's detail, its widths and what they build match the Rust
+/// builder; stacked, `detailShown` chooses the pane and the Back button
+/// writes it back and reports it.
+#[test]
+fn a_navigation_split_takes_a_detail_and_width_ranges() {
+    use crate::components::shell::NavigationSplit;
+    use crate::theme::WidthRange;
+    let width = |min: f64, ideal: f64, max: f64| {
+        Value::Record(vec![
+            ("min".into(), Value::Number(min)),
+            ("ideal".into(), Value::Number(ideal)),
+            ("max".into(), Value::Number(max)),
+        ])
+    };
+    let mut ops = vec![create(1, "NavigationSplit")];
+    for (id, name) in [(2, "sidebar"), (3, "content"), (4, "detail")] {
+        ops.extend(label(id, &format!("the {name}")));
+        ops.push(slot(1, name, id));
+    }
+    ops.extend([
+        prop(1, "sidebarWidth", width(120.0, 150.0, 200.0)),
+        prop(1, "contentWidth", width(100.0, 140.0, 180.0)),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::TOGGLED,
+        },
+        open(1),
+    ]);
+    let mut ui = client(&ops);
+    let mut builder = HeadlessUi::new(
+        App::new().window(
+            Window::new("Settings", || {
+                NavigationSplit::new(|| Text::new("the sidebar"), || Text::new("the content"))
+                    .detail(|| Text::new("the detail"))
+                    .sidebar_width(WidthRange::new(120.0, 150.0, 200.0))
+                    .content_width(WidthRange::new(100.0, 140.0, 180.0))
+                    .into()
+            })
+            .size(480.0, 360.0),
+        ),
+    );
+    builder.flush();
+    let resize = |ui: &mut HeadlessUi, width: f32| {
+        ui.resize(WindowId(1), width, 360.0);
+        ui.flush();
+    };
+    let window = *builder.windows.keys().next().unwrap();
+    for w in [480.0, 1000.0] {
+        resize(&mut ui, w);
+        builder.resize(window, w, 360.0);
+        builder.flush();
+        assert_eq!(dump(&ui), dump(&builder), "{w}");
+    }
+
+    resize(&mut ui, 480.0);
+    let shows = |ui: &HeadlessUi, t: &str| ui.find_by_text(t).is_some_and(|id| !ui.is_hidden(id));
+    assert!(shows(&ui, "the content") && !shows(&ui, "the detail"));
+    ui.core()
+        .apply_ops(&[prop(1, "detailShown", Value::Bool(true))])
+        .unwrap();
+    ui.flush();
+    assert!(shows(&ui, "the detail") && !shows(&ui, "the content"));
+    ui.core().take_app_events();
+    let back = |w: &crate::headless::FakeWidget| w.a11y_label.as_deref() == Some("Back");
+    let back = *ui.widgets.iter().find(|(_, w)| back(w)).expect("Back").0;
+    ui.click_id(back);
+    ui.flush();
+    assert!(shows(&ui, "the content"), "back");
+    let toggled: Vec<NodeEventKind> = ui
+        .core()
+        .take_app_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            AppEvent::Node { id, kind, .. } if id == NodeId(1) => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(toggled, [NodeEventKind::Toggled(false)]);
+}
+
+/// A slider's `step` and the rows' `testId`s reach their widgets.
+#[test]
+fn slider_steps_and_row_test_ids_reach_the_widgets() {
+    let ui = client(&[
+        create(1, "Slider"),
+        prop(1, "max", Value::Number(10.0)),
+        prop(1, "step", Value::Number(2.5)),
+        open(1),
+    ]);
+    assert_eq!(ui.widget(ui.only(WidgetKind::Slider)).step, 2.5);
+
+    for (kind, field) in [("List", "testId"), ("Sidebar", "testId")] {
+        let row = Value::Record(vec![
+            ("key".into(), text("k")),
+            ("title".into(), text("Row")),
+            (field.into(), text("my-row")),
+        ]);
+        let ui = client(&[
+            create(1, kind),
+            prop(1, "items", Value::List(vec![row])),
+            open(1),
+        ]);
+        assert!(ui.find_by_test_id("my-row").is_some(), "{kind}");
+    }
 }

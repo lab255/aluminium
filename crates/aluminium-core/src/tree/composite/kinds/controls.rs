@@ -5,9 +5,11 @@ use super::{control_size, pick, CONTROL_SIZE};
 use crate::controls::date::{self, DateCommit, DatePickerProps, DatePickerStyle, DisabledDays};
 use crate::controls::{SearchField, Segmented};
 use crate::metrics::Weekday;
-use crate::protocol::{ButtonRole, ButtonStyle, DateParts, DateTime};
+use crate::protocol::{ButtonRole, ButtonStyle, DateParts, DateTime, Prop};
 use crate::theme::ControlStyle;
-use crate::tree::composite::{Composite, CompositeSpec, PropDefault, PropSpec, PropType};
+use crate::tree::composite::{
+    Composite, CompositeSpec, PropDefault, PropSpec, PropType, WIDGET_PROPS,
+};
 use crate::tree::NodeEventKind;
 use crate::view::{
     Button, Checkbox, Divider, NumberInput, ProgressBar, RadioGroup, Reactive, SecureInput, Select,
@@ -38,7 +40,20 @@ fn tier(c: &Composite) -> Option<ControlStyle> {
     }
 }
 
-/// Apply the props every control kind shares.
+/// What a client may set on a kind whose builder takes these alone.
+const NAMED_PROPS: &[&str] = &["Hidden", "AccessibilityLabel", "AccessibilityIdentifier"];
+
+/// What a client may set on a picker.
+const PICKER_PROPS: &[&str] = &["Hidden", "AccessibilityLabel"];
+
+/// The accessible name of a kind whose builder takes it as a text: the
+/// client's widget prop, else the `a11yLabel` prop.
+fn accessible_name(c: &Composite) -> Option<String> {
+    c.client_text(Prop::AccessibilityLabel(String::new()))
+        .or_else(|| c.opt_text("a11yLabel"))
+}
+
+/// Apply the props every control kind shares, then the client's own.
 macro_rules! common {
     ($c:expr, $b:expr) => {{
         let c: &Composite = $c;
@@ -52,7 +67,7 @@ macro_rules! common {
         if let Some(style) = tier(c) {
             b = b.control_style(style);
         }
-        b
+        c.client_props_on(b)
     }};
 }
 
@@ -95,6 +110,7 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
     common!(c, b).into()
 })
 .doc("A push button. Reports `Invoked` when pressed.")
+.client_props(WIDGET_PROPS)
 .props(&[
     PropSpec::text("label", "The button's title."),
     PropSpec::choice(
@@ -141,6 +157,7 @@ pub(crate) static TEXT_INPUT: CompositeSpec =
         common!(c, b).into()
     })
     .doc("A single-line text field. Reports `TextChanged` and `Submitted`.")
+    .client_props(WIDGET_PROPS)
     .props(TEXT_PROPS)
     .events(&["TextChanged", "Submitted"]);
 
@@ -154,6 +171,7 @@ pub(crate) static SECURE_INPUT: CompositeSpec =
         common!(c, b).into()
     })
     .doc("A password field. Reports `TextChanged` and `Submitted`.")
+    .client_props(WIDGET_PROPS)
     .props(TEXT_PROPS)
     .events(&["TextChanged", "Submitted"]);
 
@@ -166,12 +184,16 @@ pub(crate) static SEARCH_FIELD: CompositeSpec =
             .on_submit(c.emitter(NodeEventKind::Submitted))
             .enabled(c.flag("enabled"))
             .focus_handle(c.focus());
-        if let Some(label) = c.opt_text("a11yLabel") {
+        if let Some(label) = accessible_name(c) {
             b = b.a11y_label(label);
+        }
+        if let Some(id) = c.client_text(Prop::AccessibilityIdentifier(String::new())) {
+            b = b.test_id(id);
         }
         b.into()
     })
     .doc("A search field. Reports `TextChanged` and `Submitted`.")
+    .client_props(NAMED_PROPS)
     .props(&[
         PropSpec::text("text", "The query; the field writes the user's edits back.").bound(),
         PropSpec::text("placeholder", "Shown while the query is empty."),
@@ -189,6 +211,7 @@ pub(crate) static CHECKBOX: CompositeSpec = CompositeSpec::new("Checkbox", "view
     common!(c, b).into()
 })
 .doc("A checkbox with a label. Reports `Toggled`.")
+.client_props(WIDGET_PROPS)
 .props(&[
     PropSpec::text("label", "The checkbox's label."),
     PropSpec::flag(
@@ -211,6 +234,7 @@ pub(crate) static SWITCH: CompositeSpec = CompositeSpec::new("Switch", "view::Sw
     common!(c, b).into()
 })
 .doc("An on/off switch. Reports `Toggled`.")
+.client_props(WIDGET_PROPS)
 .props(&[
     PropSpec::flag(
         "on",
@@ -254,6 +278,7 @@ pub(crate) static SELECT: CompositeSpec = CompositeSpec::new("Select", "view::Se
     common!(c, b).into()
 })
 .doc("A pop-up menu of choices. Reports `SelectionChanged`.")
+.client_props(WIDGET_PROPS)
 .props(CHOICE_PROPS)
 .events(&["SelectionChanged"]);
 
@@ -265,6 +290,7 @@ pub(crate) static RADIO_GROUP: CompositeSpec =
         common!(c, b).into()
     })
     .doc("A column of radio buttons. Reports `SelectionChanged`.")
+    .client_props(WIDGET_PROPS)
     .props(CHOICE_PROPS)
     .events(&["SelectionChanged"]);
 
@@ -277,12 +303,16 @@ pub(crate) static SEGMENTED: CompositeSpec =
         if let Some(size) = control_size(c) {
             b = b.control_size(size);
         }
-        if let Some(label) = c.opt_text("a11yLabel") {
+        if let Some(label) = accessible_name(c) {
             b = b.a11y_label(label);
+        }
+        if let Some(id) = c.client_text(Prop::AccessibilityIdentifier(String::new())) {
+            b = b.test_id(id);
         }
         b.into()
     })
     .doc("A segmented control. Reports `SelectionChanged`.")
+    .client_props(NAMED_PROPS)
     .props(&[
         PropSpec::new(
             "items",
@@ -312,14 +342,21 @@ const RANGE: [PropSpec; 2] = [
 
 pub(crate) static SLIDER: CompositeSpec = CompositeSpec::new("Slider", "view::Slider", |c| {
     let b = Slider::new(c.number("min"), c.number("max"))
+        .step(c.number("step"))
         .bind(c.bound("value"))
         .on_change(c.emitter_with(NodeEventKind::ValueChanged));
     common!(c, b).into()
 })
 .doc("A slider over a range. Reports `ValueChanged`.")
+.client_props(WIDGET_PROPS)
 .props(&[
     RANGE[0],
     RANGE[1],
+    PropSpec::number(
+        "step",
+        0.0,
+        "The steps the user moves in, from `min` (0: every value can be chosen).",
+    ),
     PropSpec::number("value", 0.0, "The value; the user's drags write it back.").bound(),
     ENABLED,
     CONTROL_SIZE,
@@ -339,6 +376,7 @@ pub(crate) static NUMBER_INPUT: CompositeSpec =
         common!(c, b).into()
     })
     .doc("A numeric field with a stepper. Reports `ValueChanged`.")
+    .client_props(WIDGET_PROPS)
     .props(&[
         PropSpec::number("min", 0.0, "The smallest value."),
         PropSpec::number("max", 100.0, "The largest value."),
@@ -364,9 +402,10 @@ pub(crate) static PROGRESS_BAR: CompositeSpec =
         if let Some(style) = tier(c) {
             b = b.control_style(style);
         }
-        b.into()
+        c.client_props_on(b).into()
     })
     .doc("A progress bar.")
+    .client_props(WIDGET_PROPS)
     .props(&[
         RANGE[0],
         RANGE[1],
@@ -384,9 +423,10 @@ pub(crate) static DIVIDER: CompositeSpec = CompositeSpec::new("Divider", "view::
     if let Some(style) = tier(c) {
         b = b.control_style(style);
     }
-    View::from(b)
+    View::from(c.client_props_on(b))
 })
 .doc("A separator line.")
+.client_props(WIDGET_PROPS)
 .props(&[TIER]);
 
 // --- Pickers ------------------------------------------------------------------
@@ -488,7 +528,7 @@ fn picker(c: &Composite, parts: DateParts) -> View {
     p.control_style = tier(c);
     let changed = c.emitter_with(NodeEventKind::DateChanged);
     let cleared = c.emitter_with(text_changed);
-    date::from_props(p, c.opt_text("a11yLabel"), c.focus(), move |at| {
+    date::from_props(p, accessible_name(c), c.focus(), move |at| {
         value.set(at.map(|at| write_date(parts, at)));
         match at {
             Some(at) => changed(at),
@@ -553,6 +593,7 @@ pub(crate) static DATE_PICKER: CompositeSpec =
         picker(c, DateParts::Date)
     })
     .doc("A date picker. Reports `DateChanged`, and `TextChanged` with an empty text when the user clears an optional one.")
+    .client_props(PICKER_PROPS)
     .props(&[
         PropSpec::opt_text(
             "value",
@@ -585,6 +626,7 @@ pub(crate) static TIME_PICKER: CompositeSpec =
         picker(c, DateParts::Time)
     })
     .doc("A time picker. Reports `DateChanged`, whose date means nothing.")
+    .client_props(PICKER_PROPS)
     .props(&[
         PropSpec::opt_text(
             "value",
@@ -607,6 +649,7 @@ pub(crate) static DATE_TIME_PICKER: CompositeSpec =
         picker(c, DateParts::DateAndTime)
     })
     .doc("A date and time picker, without a time zone. Reports `DateChanged`.")
+    .client_props(PICKER_PROPS)
     .props(&[
         PropSpec::opt_text(
             "value",

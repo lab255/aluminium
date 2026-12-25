@@ -16,7 +16,9 @@ use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind,
 use crate::runtime::{CoreInner, FocusHandle, HostRole};
 use crate::style::Style;
 use crate::theme::{Theme, ThemeScope, ThemeSource};
-use crate::view::{is_native_control, AdoptDefault, AdoptView, Handlers, View, ViewNode};
+use crate::view::{
+    is_native_control, AdoptDefault, AdoptView, Column, Handlers, Reactive, View, ViewNode,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
@@ -320,7 +322,9 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         // A surface that takes clicks or keys draws its own state.
         Op::Listen { id, .. } => may_redim(inner, *id),
         Op::SetProp { id, .. } => {
-            inner.composite.defaulted.contains_key(id) || inner.composite.dimmed.contains_key(id)
+            composite(id)
+                || inner.composite.defaulted.contains_key(id)
+                || inner.composite.dimmed.contains_key(id)
         }
         _ => false,
     }
@@ -495,6 +499,9 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             Ok(())
         }
         Op::SetStyle { id, style } => set_style(rc, id, style),
+        Op::SetProp { id, prop } if rc.borrow().composite.composites.contains_key(&id) => {
+            set_client_prop(rc, id, prop)
+        }
         Op::SetProp { id, prop } => {
             // The client's own value: no longer a default.
             let mut inner = rc.borrow_mut();
@@ -690,6 +697,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         owner: Cell::new(None),
         scope,
         style: RefCell::new(None),
+        client_props: RefCell::new(Vec::new()),
         focus: FocusHandle::new(),
         data: Cell::new(false),
         edits: Cell::new(Default::default()),
@@ -727,8 +735,18 @@ fn set_prop(
     }
     match state.bound.get(spec.name) {
         Some(signal) => {
-            if untrack(|| signal.with(|v| *v != value)) {
-                batch(|| signal.set(value));
+            let old = untrack(|| signal.get());
+            if old != value {
+                // An unset colour is no prop at all, so setting or clearing
+                // one changes what the kind builds; a new colour does not.
+                let rebuild = spec.ty == super::PropType::Color
+                    && (old == Value::Null) != (value == Value::Null);
+                batch(|| {
+                    signal.set(value);
+                    if rebuild {
+                        bump(rc, id);
+                    }
+                });
             }
         }
         None => {
@@ -739,6 +757,36 @@ fn set_prop(
             }
         }
     }
+    Ok(())
+}
+
+/// `Op::SetProp` on a composite: a widget prop for the view its kind
+/// builds, kept across renders. A prop the kind does not take is an error.
+fn set_client_prop(rc: &Rc<RefCell<CoreInner>>, id: NodeId, prop: Prop) -> Result<(), OpError> {
+    let state = composite_of(&rc.borrow(), id)?;
+    let known = super::build::client_prop_name(&prop);
+    if known.is_none_or(|name| !state.spec.client_props.contains(&name)) {
+        // The variant's name, which `Debug` starts with.
+        let debug = format!("{prop:?}");
+        let name = debug
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        return Err(OpError::UnknownProp {
+            id,
+            name: name.to_string(),
+        });
+    }
+    let kind = discriminant(&prop);
+    {
+        let mut props = state.client_props.borrow_mut();
+        match props.iter_mut().find(|p| discriminant(*p) == kind) {
+            Some(p) if *p == prop => return Ok(()),
+            Some(p) => *p = prop,
+            None => props.push(prop),
+        }
+    }
+    bump(rc, id);
     Ok(())
 }
 
@@ -1089,13 +1137,48 @@ fn expand(rc: &Rc<RefCell<CoreInner>>, state: Rc<CompositeState>) {
     });
 }
 
-/// A composite's view: its kind's build, with the client's outer layout.
+/// A composite's view: its kind's build, with the client's outer layout,
+/// hidden if the client hid it.
 fn render(composite: &Composite) -> View {
     let view = untrack(|| (composite.state.spec.build)(composite));
-    match composite.state.style.borrow().clone() {
+    let view = match composite.state.style.borrow().clone() {
         Some(style) => restyle_root(view, style),
         None => view,
+    };
+    let props = composite.state.client_props.borrow();
+    if props.contains(&Prop::Hidden(true)) {
+        hide_root(view)
+    } else {
+        view
     }
+}
+
+/// Hide the root of `view`, whatever its own `hidden` says.
+fn hide_root(view: View) -> View {
+    let node = match view.node {
+        ViewNode::Element(mut el) => {
+            el.interaction.hidden = Some(Reactive::Static(true));
+            ViewNode::Element(el)
+        }
+        ViewNode::Dyn(mut dv) => {
+            // The host lays out as its hidden child does: absent.
+            dv.transparent = true;
+            let builder = dv.builder;
+            dv.builder = Rc::new(move || hide_root(builder()));
+            ViewNode::Dyn(dv)
+        }
+        ViewNode::Scoped(mut sv) => {
+            let build = sv.build;
+            sv.build = Box::new(move || hide_root(build()));
+            ViewNode::Scoped(sv)
+        }
+        // A client's node (a scope's content) or a list has no visibility
+        // of its own to set here: a hidden box around it does.
+        node @ (ViewNode::Keyed(_) | ViewNode::Adopt(_)) => {
+            return Column::new().child(View { node }).hidden(true).into();
+        }
+    };
+    View { node }
 }
 
 /// A composite rendered as part of the one whose slot holds it.

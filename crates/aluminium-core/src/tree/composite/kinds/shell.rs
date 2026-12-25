@@ -9,6 +9,7 @@ use crate::components::shell::{
     TabsStyle,
 };
 use crate::protocol::Icon;
+use crate::theme::WidthRange;
 use crate::tree::composite::PropDefault;
 use crate::tree::composite::{
     Composite, CompositeSpec, FieldSpec, PropSpec, PropType, Record, SlotChild, SlotSpec,
@@ -27,6 +28,25 @@ fn first_builder(c: &Composite, name: &str) -> impl Fn() -> View + 'static {
     }
 }
 
+const WIDTH_FIELDS: &[FieldSpec] = &[
+    FieldSpec::number("min"),
+    FieldSpec::number("ideal"),
+    FieldSpec::number("max"),
+];
+
+/// A width range prop: without a `min` any width, without a `max` no limit,
+/// and without an `ideal` the narrowest.
+fn width_range(c: &Composite, name: &str) -> Option<WidthRange> {
+    let range = c.record(name)?;
+    let points = |field: &str| range.number(field).map(|n| (n as f32).max(0.0));
+    let min = points("min").unwrap_or(0.0);
+    Some(WidthRange::new(
+        min,
+        points("ideal").unwrap_or(min),
+        points("max").unwrap_or(f32::INFINITY),
+    ))
+}
+
 pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
     "NavigationSplit",
     "components::shell::NavigationSplit",
@@ -37,17 +57,33 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
         if let Some(name) = c.opt_text("autosave") {
             split = split.autosave(name);
         }
+        if let Some(width) = width_range(c, "sidebarWidth") {
+            split = split.sidebar_width(width);
+        }
+        if let Some(width) = width_range(c, "contentWidth") {
+            split = split.content_width(width);
+        }
+        if c.first("detail").is_some() {
+            let shown =
+                c.bound_reporting::<bool>("detailShown", c.emitter_with(NodeEventKind::Toggled));
+            split = split.detail(first_builder(c, "detail")).detail_shown(shown);
+        }
         if c.first("inspector").is_some() {
-            split = split.inspector(
-                Inspector::new(first_builder(c, "inspector"))
-                    .collapse_below(c.number("inspectorCollapseBelow") as f32),
-            );
+            let mut inspector = Inspector::new(first_builder(c, "inspector"))
+                .collapse_below(c.number("inspectorCollapseBelow") as f32);
+            if let Some(width) = width_range(c, "inspectorWidth") {
+                inspector = inspector.width(width);
+            }
+            split = split.inspector(inspector);
         }
         split.into()
     },
 )
 .doc(
-    "A sidebar, content and an optional inspector on a split view. Below \
+    "A sidebar, content, an optional detail pane and an optional inspector on a \
+     split view. With a `detail`, the content and the detail stack below \
+     `collapseBelow`: `detailShown` chooses, and its Back button clears it and \
+     reports `Toggled`. Below \
      `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's \
      toolbar (or, without one, a sidebar button above the content) shows it.",
 )
@@ -63,12 +99,39 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
         "The window width below which the inspector hides.",
     ),
     PropSpec::opt_text("autosave", "A name to save the divider positions under."),
+    PropSpec::new(
+        "sidebarWidth",
+        PropType::Record(WIDTH_FIELDS),
+        PropDefault::Null,
+        "The sidebar's width range (the theme's when unset).",
+    ),
+    PropSpec::new(
+        "contentWidth",
+        PropType::Record(WIDTH_FIELDS),
+        PropDefault::Null,
+        "The content's width range beside a detail (the theme's sidebar width when unset).",
+    ),
+    PropSpec::new(
+        "inspectorWidth",
+        PropType::Record(WIDTH_FIELDS),
+        PropDefault::Null,
+        "The inspector's width range (the theme's sidebar width when unset).",
+    ),
+    PropSpec::flag(
+        "detailShown",
+        false,
+        "Whether the detail is shown rather than the content while they stack; \
+         the Back button writes `false` back.",
+    )
+    .bound(),
 ])
 .slots(&[
     SlotSpec::new("sidebar", "The sidebar (a `Sidebar`, usually)."),
     SlotSpec::new("content", "The content pane."),
+    SlotSpec::new("detail", "A third pane after the content, if any."),
     SlotSpec::new("inspector", "The trailing inspector pane, if any."),
-]);
+])
+.events(&["Toggled"]);
 
 // --- Sidebar ------------------------------------------------------------------
 
@@ -78,6 +141,7 @@ const ITEM_FIELDS: &[FieldSpec] = &[
     FieldSpec::text("icon"),
     FieldSpec::text("badge"),
     FieldSpec::text("section"),
+    FieldSpec::text("testId"),
 ];
 
 fn sidebar_item(i: usize, record: &Record) -> SidebarItem<String> {
@@ -88,6 +152,9 @@ fn sidebar_item(i: usize, record: &Record) -> SidebarItem<String> {
     }
     if let Some(badge) = record.text("badge") {
         item = item.badge(badge);
+    }
+    if let Some(id) = record.text("testId") {
+        item = item.test_id(id);
     }
     item
 }
@@ -140,7 +207,8 @@ pub(crate) static SIDEBAR: CompositeSpec =
             PropType::Records(ITEM_FIELDS),
             PropDefault::Null,
             "The destinations: records with a `key` (its index when unset), `title`, \
-         `icon` (a symbol name), `badge` and `section` (consecutive items with the \
+         `icon` (a symbol name), `badge`, `testId` (`nav.<key>` when unset) and \
+         `section` (consecutive items with the \
          same section title share a section; none: untitled).",
         ),
         PropSpec::new(
