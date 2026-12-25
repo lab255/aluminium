@@ -503,6 +503,8 @@ impl AluColorWell {
         if super::availability::responds(self, sel!(setSupportsAlpha:)) {
             self.setSupportsAlpha(alpha);
         }
+        // Set without it, the app's colour became opaque.
+        self.show(self.ivars().shown.get());
         if self.isActive() {
             NSColorPanel::sharedColorPanel(self.mtm()).setShowsAlpha(alpha);
         }

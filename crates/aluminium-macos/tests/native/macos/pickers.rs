@@ -85,6 +85,10 @@ pub const TESTS: &[(&str, fn())] = &[
         the_panel_never_writes_to_a_well_that_has_gone,
     ),
     (
+        "pickers::a_well_keeps_the_alpha_of_the_apps_colour",
+        a_well_keeps_the_alpha_of_the_apps_colour,
+    ),
+    (
         "pickers::a_well_without_alpha_stays_opaque",
         a_well_without_alpha_stays_opaque,
     ),
@@ -968,6 +972,39 @@ fn the_panel_never_writes_to_a_well_that_has_gone() {
     drop(driver);
     assert!(!a.isActive());
     assert!(!panel().isVisible());
+}
+
+fn a_well_keeps_the_alpha_of_the_apps_colour() {
+    const FAINT: Rgba = Rgba::new(0xFF, 0xCC, 0x00, 0x80);
+    let mut driver = app(|| {
+        let (color, alpha) = (signal(FAINT), signal(true));
+        Column::new()
+            .padding(20.0)
+            .child(
+                ColorPicker::new(color)
+                    .alpha(move || alpha.get())
+                    .on_change(|c| log(hex(c))),
+            )
+            .child(Button::new("opaque").on_click(move || alpha.set(false)))
+            .child(Button::new("faint").on_click(move || alpha.set(true)))
+            .into()
+    });
+    let alpha_of = |well: &NSColorWell| (well.color().alphaComponent() * 255.0).round();
+    // The colour reaches the well before it may have alpha.
+    assert_eq!(alpha_of(&well(&driver, 0)), 128.0);
+    // Opening the panel does not make it opaque either, nor report.
+    let a = well(&driver, 0);
+    click_well(&mut driver, &a);
+    assert_eq!(alpha_of(&a), 128.0);
+    assert_eq!((panel().color().alphaComponent() * 255.0).round(), 128.0);
+    assert_eq!(take_log(), [""; 0]);
+    for (button, wanted) in [("opaque", 255.0), ("faint", 128.0)] {
+        let button = find_text(&driver, button);
+        driver.perform(button, NativeAction::Click);
+        driver.run_for(SETTLE);
+        assert_eq!(alpha_of(&well(&driver, 0)), wanted);
+    }
+    assert_eq!(take_log(), [""; 0]);
 }
 
 fn a_well_without_alpha_stays_opaque() {
