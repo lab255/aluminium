@@ -514,6 +514,56 @@ On Windows, `alu.exe` embeds an application manifest declaring Windows 8
 and later (`crates/alu/alu.manifest`). An app with its own executable should
 do the same; see `crates/aluminium-windows/README.md`.
 
+## Terminal output
+
+A `CellGrid` shows character cells and interprets nothing
+([WAVE6.md](design/WAVE6.md) §6.1): the app brings the emulator. In Rust
+that is a crate. For TypeScript apps without one, `aluminium/terminal.js`
+is a small emulator, apart from the widget and with no dependencies. The
+TypeScript `CellGrid` itself is still to come (W6-L2), so today it is of use
+only to an app that sends `UpdateCells` ops itself.
+
+```ts
+import { Emulator } from 'aluminium/terminal.js';
+
+const terminal = new Emulator(80, 24);
+terminal.write('\x1b[32m$\x1b[0m ls\r\n');       // the program's output
+const edits = terminal.paint();                  // once a frame: `UpdateCells`' edits
+const data = terminal.encode({ Text: 'q' });     // a `CellInput`: what the program reads
+```
+
+To run a shell, connect it to a pty (a package such as `node-pty`; neither
+Node nor Aluminium has one):
+
+| From | To |
+|---|---|
+| the pty's output | `write`, through `new TextDecoder()` with `{ stream: true }` if it is bytes |
+| `paint()`, at most once a frame | the grid |
+| each `CellInput` of the grid | `encode`, then the pty's input |
+| each `CellsResized` of the grid | `resize`, and the pty's size: programs draw for the size the pty has |
+| `mouse`, when it is not 0 | the grid's `mouseReport` |
+
+Start the program with `TERM=xterm-256color`, once the grid has said its
+size. A plain pipe is not enough: it has no size, and most programs drop
+their colours and line editing.
+
+* **Fast output.** `paint` gives the latest screen, not every line that
+  went by. After more than 200 lines in one frame the grid's history is
+  `behind`: call `catchUp()` once output has been quiet for a moment (200 ms,
+  say) and `paint` again.
+* **Output is untrusted.** It changes the screen, the title and how input
+  is encoded, and nothing else. The clipboard (OSC 52), links (OSC 8),
+  notifications, window operations and every string sequence but the title
+  are dropped. The history, the title, the parameters of a sequence and the
+  marks on a character have limits. Pasted text loses its control
+  characters.
+* **Queries get no answer**, so that output cannot type into the program.
+  A program that asks for the cursor's position or the terminal's kind and
+  waits (`fish` 4, some prompts) waits for its own timeout.
+* **Left out**: links, images, the wheel in mouse reports and wrapping lines
+  again at a new width (the grid has none of them), and emoji joined from
+  several characters, which show as their parts.
+
 ## Differences from the Rust API
 
 Both languages drive the same core — same reactive runtime, same flexbox

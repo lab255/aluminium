@@ -31,6 +31,8 @@ import {
   run,
 } from 'aluminium';
 import type { Child, View } from 'aluminium';
+import { Emulator } from '../terminal.js';
+import type { Op } from '../wire.js';
 import * as reactive from '../reactive.js';
 
 const text = signal('');
@@ -250,3 +252,14 @@ TextArea().scrollBars('classic').scrollBars(() => bars.get());
 Scroll(Column()).scrollBars('thin');
 // @ts-expect-error — a function returns a presentation.
 TextArea().scrollBars(() => 'thin');
+
+// The terminal emulator: its edits are the wire's, and so is its input.
+{
+  const emulator = new Emulator(80, 24);
+  const op: Op = { UpdateCells: { id: 1, frame: { edits: emulator.paint() } } };
+  const data: string = emulator.encode({ Paste: 'text' });
+  // @ts-expect-error — bytes need a TextDecoder first
+  emulator.write(new Uint8Array(1));
+  // @ts-expect-error — the program sets the title
+  emulator.title = 'mine';
+}

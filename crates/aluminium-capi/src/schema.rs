@@ -272,6 +272,10 @@ pub fn schema() -> Value {
         "windowEvents": variants(&registry, "WindowEventKind"),
         "eventMask": mask,
         "composites": composites(),
+        "cellWidths": {
+            "zero": cell_widths(0),
+            "wide": cell_widths(2),
+        },
         "nodeIdReserved": aluminium_core::tree::NodeId::RESERVED.to_string(),
         "breakpoints": {
             "medium": first_width(Breakpoint::Medium),
@@ -285,6 +289,24 @@ pub fn schema() -> Value {
         },
         "registry": serde_json::to_value(&registry).expect("registry serialises"),
     })
+}
+
+/// The characters a cell grid gives `width` cells, as `first-last` code
+/// points in decimal, joined with commas. A client's terminal emulator
+/// counts by this table, so its columns are the grid's.
+fn cell_widths(width: usize) -> String {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for c in '\u{a0}'..=char::MAX {
+        if aluminium_core::cells::screen::grapheme_width(c.encode_utf8(&mut [0; 4])) != width {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some((_, last)) if *last + 1 == c as u32 => *last = c as u32,
+            _ => ranges.push((c as u32, c as u32)),
+        }
+    }
+    let ranges: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+    ranges.join(",")
 }
 
 /// The smallest whole width that is in `breakpoint`.

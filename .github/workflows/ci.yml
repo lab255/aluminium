@@ -896,16 +896,18 @@ jobs:
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         run: npm run typecheck --prefix packages/aluminium-ts
 
-      - name: Reactive unit tests (Node)
+      - name: Unit tests (Node)
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         run: npm test --prefix packages/aluminium-ts
 
       - uses: oven-sh/setup-bun@v2
         if: hashFiles('packages/aluminium-ts/package.json') != ''
 
-      - name: Reactive unit tests (Bun)
+      - name: Unit tests (Bun)
         if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: bun packages/aluminium-ts/test/reactive.test.mjs
+        run: |
+          bun packages/aluminium-ts/test/reactive.test.mjs
+          bun packages/aluminium-ts/test/terminal.test.mjs
 
   # The rebaseline rule (docs/TESTING.md, "Changing a native golden"): a
   # pull request that changes a native golden (tests/visual/baselines/

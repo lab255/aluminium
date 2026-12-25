@@ -17,6 +17,10 @@
       "default": "./reactive.js"
     },
     "./schema.js": "./schema.js",
+    "./terminal.js": {
+      "types": "./terminal.d.ts",
+      "default": "./terminal.js"
+    },
     "./host/*.js": {
       "types": "./host/*.d.ts",
       "default": "./host/*.js"
@@ -30,6 +34,8 @@
     "reactive.js",
     "reactive.d.ts",
     "schema.js",
+    "terminal.js",
+    "terminal.d.ts",
     "wire.d.ts",
     "host/runner.js",
     "host/runner.d.ts",
@@ -38,9 +44,9 @@
   ],
   "scripts": {
     "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs && node test/host-types.mjs",
-    "test": "node test/reactive.test.mjs",
-    "test:node": "node test/reactive.test.mjs",
-    "test:bun": "bun test/reactive.test.mjs"
+    "test": "node test/reactive.test.mjs && node test/terminal.test.mjs",
+    "test:node": "node test/reactive.test.mjs && node test/terminal.test.mjs",
+    "test:bun": "bun test/reactive.test.mjs && bun test/terminal.test.mjs"
   },
   "devDependencies": {
     "typescript": "7.0.2"
