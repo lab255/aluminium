@@ -1436,11 +1436,14 @@ mod gradients;
 #[test]
 fn gradients_have_the_contracts_pixels() {
     let _serial = serial();
-    let mut driver = start(gradients::app());
+    // A background app: its window never activates or takes the foreground.
+    let mut driver = start(gradients::app().activation_policy(ActivationPolicy::Prohibited));
     let shot = driver.capture(W).expect("a capture");
     gradients::check(&shot, false).unwrap_or_else(|e| panic!("before:\n{e}"));
-    let button = nth(&driver, WidgetKind::Button, 0);
-    driver.perform(button, NativeAction::Click);
+    // Reported, not clicked: a click would activate the window.
+    let id = nth(&driver, WidgetKind::Button, 0);
+    let shared = driver.session().shared.clone();
+    super::dispatch::dispatch_event(&shared, Event::Clicked { id });
     driver.pump(SETTLE);
     let shot = driver.capture(W).expect("a capture");
     gradients::check(&shot, true).unwrap_or_else(|e| panic!("after:\n{e}"));

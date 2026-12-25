@@ -494,7 +494,8 @@ impl RangeProvider {
         let Some(r) = self.state()? else {
             return Err(windows::Win32::Foundation::E_FAIL.into());
         };
-        if !Self::writable(&r) {
+        // Behind an alert the message would be dropped: say so.
+        if !Self::writable(&r) || !super::procs::usable(self.hwnd()) {
             return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
         }
         if !value.is_finite() || value < r.min || value > r.max {

@@ -372,6 +372,18 @@ struct Client {
 }
 
 impl Client {
+    /// A client of `app`, run as a background app: its windows never
+    /// activate or take the foreground.
+    fn start(app: App) -> Self {
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+        use windows::Win32::UI::Accessibility::CUIAutomation;
+        let driver = start(app.activation_policy(ActivationPolicy::Prohibited));
+        // SAFETY: standard in-process activation.
+        let automation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
+        Self { driver, automation }
+    }
+
     fn pattern<T: windows::core::Interface>(
         &self,
         id: WidgetId,
@@ -460,13 +472,71 @@ impl adjustable::Assistive for Client {
 /// steps and sets the value, and `Value` reads its words.
 #[test]
 fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Accessibility::CUIAutomation;
     let _serial = serial();
-    let driver = start(adjustable::app());
     let _com = super::util::ComGuard::init();
-    // SAFETY: standard in-process activation.
-    let automation =
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
-    adjustable::run(&mut Client { driver, automation });
+    adjustable::run(&mut Client::start(adjustable::app()));
+}
+
+/// Behind a blocking alert a surface and a date's segments refuse, say so
+/// to the client, and work again once it is answered.
+#[test]
+fn behind_an_alert_a_range_refuses_an_assistive_client() {
+    use adjustable::Assistive;
+    use aluminium_core::protocol::{AccessibilityRange, Event};
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    let mut client = Client::start(window(|| {
+        let (level, due) = (signal(0.5f64), signal(day("2024-10-16")));
+        let slider = Surface::new()
+            .width(120.0)
+            .height(20.0)
+            .a11y_role(AccessibilityRole::Slider)
+            .a11y_label("Level")
+            .test_id("level")
+            .a11y_range(
+                move || AccessibilityRange::new(level.get(), 0.0, 1.0, 0.25),
+                move |value| level.set(value),
+            );
+        Column::new()
+            .child(slider)
+            .child(DatePicker::new(due).test_id("due"))
+            .child(Button::new("Ask").on_click(|| {
+                // Drawn in the window: a task dialog would take the foreground.
+                let alert = AlertOptions::new("Sure?").button(AlertButton::new("OK"));
+                show_alert(alert.presentation(AlertPresentation::InWindow), |_| {});
+            }))
+            .child(Text::dynamic(move || {
+                format!("level {} due {}", level.get(), due.get())
+            }))
+            .into()
+    }));
+    let level = client.find("level").expect("the slider");
+    let month = client.find("due.month").expect("the month");
+    assert!(client.set(level, 0.25));
+    assert!(client.shows("level 0.25 due 2024-10-16"), "it works before");
+
+    client.driver.leave_unarmed_dialogs_open();
+    // Reported, not clicked: a click would activate the window.
+    let id = super::tests::nth(&client.driver, WidgetKind::Button, 0);
+    let shared = client.driver.session().shared.clone();
+    super::dispatch::dispatch_event(&shared, Event::Clicked { id });
+    client.driver.pump(SETTLE);
+    let popup = super::tests_drawn_alerts::drawn(&client.driver).expect("the alert");
+    assert!(!client.set(level, 0.75), "the slider refuses");
+    assert!(!client.set(month, 3.0), "the month refuses");
+    assert!(client.shows("level 0.25 due 2024-10-16"), "nothing heard");
+
+    // SAFETY: a message to the live dialog of this thread: its button.
+    unsafe {
+        SendMessageW(
+            popup,
+            windows::Win32::UI::Controls::TDM_CLICK_BUTTON.0 as u32,
+            Some(WPARAM(super::alerts::FIRST_BUTTON as usize)),
+            Some(LPARAM(0)),
+        );
+    }
+    client.driver.pump(SETTLE);
+    assert!(super::tests_drawn_alerts::drawn(&client.driver).is_none());
+    assert!(client.set(level, 0.75) && client.set(month, 3.0));
+    assert!(client.shows("level 0.75 due 2024-03-16"), "it works again");
 }
