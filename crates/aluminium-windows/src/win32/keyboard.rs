@@ -98,7 +98,7 @@ fn message_key(msg: &MSG) -> Option<Key> {
 
 /// Whether the control with keyboard focus belongs to an input that is
 /// composing (between `WM_IME_STARTCOMPOSITION` and its end).
-fn composing_focus(shared: &Shared) -> bool {
+pub(super) fn composing_focus(shared: &Shared) -> bool {
     let Ok(st) = shared.state.try_borrow() else {
         return false;
     };

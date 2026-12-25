@@ -8,11 +8,13 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, TextEdit, WidgetKind, WindowId};
 
+use super::driver::post_key;
 use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, window, SETTLE};
 use super::tests_interaction::{
     button_named, completed_paths, dialog_app, keyboard_form, log_text, pump_until_dialog_completes,
 };
 
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
 
 #[test]
@@ -575,6 +577,9 @@ fn tab_during_a_composition_keeps_focus_in_the_input() {
     driver
         .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
         .unwrap();
+    // One the input method let by as it is, too.
+    post_key(driver.hwnd(input).unwrap(), VK_TAB);
+    driver.pump(SETTLE);
     assert_eq!(driver.focused(), Some(input), "Tab left a composing input");
     driver.commit_composition(input, "draft漢").unwrap();
     assert_eq!(
@@ -604,6 +609,8 @@ fn return_during_a_composition_does_not_submit() {
     driver
         .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
         .unwrap();
+    // One the input method let by as it is, too.
+    post_key(driver.hwnd(input).unwrap(), VK_RETURN);
     driver.pump(SETTLE);
     let submitted = |events: &[Event]| {
         events

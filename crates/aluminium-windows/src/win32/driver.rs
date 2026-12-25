@@ -46,7 +46,7 @@ use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetCapture, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow,
     SetFocus, SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LEFT,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
@@ -1450,7 +1450,10 @@ impl Win32TestDriver {
     /// focused control if the window holds the focus, else to the window.
     /// The modifiers are set in this thread's key state for the press (as
     /// the keyboard leaves them) and restored afterwards; `TranslateMessage`
-    /// produces the characters, as for a real key.
+    /// produces the characters, as for a real key. While the focused input
+    /// composes, the key arrives as `VK_PROCESSKEY`, as an input method's
+    /// does (it types nothing; what the input method makes of it is for
+    /// the composition hooks).
     pub fn key_press(
         &mut self,
         window: WindowId,
@@ -1460,7 +1463,11 @@ impl Win32TestDriver {
         let top = self
             .window_hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        let vk = virtual_key(key).ok_or_else(|| format!("{key:?} has no virtual key"))?;
+        let mut vk = virtual_key(key).ok_or_else(|| format!("{key:?} has no virtual key"))?;
+        if super::keyboard::composing_focus(&self.session.shared) {
+            // The input method has the key: Windows sends this in its place.
+            vk = VK_PROCESSKEY;
+        }
         // SAFETY: plain focus queries.
         let target = unsafe {
             let focus = GetFocus();
