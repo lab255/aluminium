@@ -156,6 +156,17 @@ impl GtkBackend {
         self.application_id = Some(id.into());
         self
     }
+
+    /// The capabilities the backend declares when it starts, for a host
+    /// that needs them before. Two it finds out only then are off until it
+    /// has: `window_activation`, which depends on the display, and
+    /// `status_items`, on the desktop.
+    pub fn capabilities() -> aluminium_core::Capabilities {
+        #[cfg(target_os = "linux")]
+        return linux::capabilities();
+        #[cfg(not(target_os = "linux"))]
+        aluminium_core::Capabilities::default()
+    }
 }
 
 impl Backend for GtkBackend {
