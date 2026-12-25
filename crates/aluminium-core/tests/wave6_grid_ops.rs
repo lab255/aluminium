@@ -268,9 +268,10 @@ fn a_clients_settings_reach_the_grid() {
         assert_eq!(shown == ColorValue::Rgba(pale), same, "{least}");
     }
 
-    // The keys the window keeps.
-    let k = (Key::Character('k'), Modifiers::CONTROL);
-    for (kept, heard) in [(vec![], 1), (vec!["ctrl+k".to_string()], 0)] {
+    // The keys the window keeps. (One without Control, which means Command
+    // to a test backend that is a Mac on another host.)
+    let k = (Key::F(5), Modifiers::NONE);
+    for (kept, heard) in [(vec![], 1), (vec!["f5".to_string()], 0)] {
         let (mut ui, id) = grid(vec![prop("passThrough", list(kept.clone()))]);
         ui.focus(id);
         events(&mut ui);

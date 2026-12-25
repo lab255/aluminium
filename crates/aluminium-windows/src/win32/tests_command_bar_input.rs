@@ -11,9 +11,13 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Icon, Key, Modifiers, Mutation, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    Icon, Key, Modifiers, Mutation, NativeToolbar, NativeToolbarItem, ToolbarItemId,
+    ToolbarItemKind, ToolbarPlacement, WidgetKind, WindowId,
+};
 use aluminium_core::runtime::FocusHandle;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+use aluminium_core::MenuPresentation;
 
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
@@ -42,7 +46,13 @@ fn field_hwnd(
         .expect("a search field")
 }
 
-/// The slot search item `item` is shown in.
+/// The search the user opened over the bar.
+fn covering(driver: &Win32TestDriver) -> Option<ToolbarItemId> {
+    let st = driver.session().shared.state.borrow();
+    st.windows[&W.0].bar.as_ref().unwrap().expanded
+}
+
+/// The slot item `item` is shown in.
 fn slot_of(driver: &Win32TestDriver, item: aluminium_core::protocol::ToolbarItemId) -> Slot {
     let st = driver.session().shared.state.borrow();
     let bar = st.windows[&W.0].bar.as_ref().unwrap();
@@ -381,7 +391,8 @@ fn a_replaced_search_item_gets_a_new_empty_field() {
 /// the bar: that one closes, with its text, and the field asked for shows
 /// and has the keyboard, in the bar where it has room and over the bar where
 /// it is a button. The same in an inactive window, once it is active again.
-/// The id of a plain button behind the opened search changes nothing.
+/// A disabled search item, and the id of a plain button behind the opened
+/// search, change nothing.
 #[test]
 fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
     let _serial = serial();
@@ -414,9 +425,15 @@ fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
         unsafe { SetActiveWindow(hwnd) }.unwrap();
         driver.pump(SETTLE);
     };
-    let covering = |driver: &Win32TestDriver| {
-        let st = driver.session().shared.state.borrow();
-        st.windows[&W.0].bar.as_ref().unwrap().expanded
+    let enable = |driver: &mut Win32TestDriver, item, enabled| {
+        let batch = vec![Mutation::SetToolbarItemState {
+            window: W,
+            item,
+            enabled,
+            checked: None,
+        }];
+        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        driver.pump(SETTLE);
     };
     // SAFETY: a plain query.
     let shows = |hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool();
@@ -436,11 +453,21 @@ fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
         assert_eq!(covering(&driver), Some(a), "{what}");
         driver.resize_window(W, width, 200.0).unwrap();
         assert_eq!(covering(&driver), Some(a), "{what}: it still covers");
-        // Behind it.
-        focus(&mut driver, add);
-        assert_eq!(covering(&driver), Some(a), "{what}");
-        let has = driver.toolbar_focus(W);
-        assert_eq!(has, Some(ToolbarFocus::SearchField(a)), "{what}");
+        // Behind it, and disabled.
+        enable(&mut driver, b, false);
+        for other in [add, b] {
+            if inactive {
+                activate(&mut driver, WindowId(2));
+            }
+            focus(&mut driver, other);
+            if inactive {
+                activate(&mut driver, W);
+            }
+            assert_eq!(covering(&driver), Some(a), "{what}");
+            let has = driver.toolbar_focus(W);
+            assert_eq!(has, Some(ToolbarFocus::SearchField(a)), "{what}");
+        }
+        enable(&mut driver, b, true);
 
         if inactive {
             activate(&mut driver, WindowId(2));
@@ -462,6 +489,118 @@ fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
         driver.key_press(W, Key::Escape, Modifiers::NONE).unwrap();
         assert_eq!(covering(&driver), None, "{what}");
         assert!(driver.take_error().is_none(), "{what}");
+    }
+}
+
+/// The search that covers the bar, with the keyboard in it, is disabled or
+/// removed: the bar shows again, and the keyboard goes to the nearest place
+/// that can have it, else to the window. The same in an inactive window,
+/// once it is active again.
+#[test]
+fn an_opened_search_that_is_disabled_or_removed_gives_the_bar_back() {
+    let _serial = serial();
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Change {
+        State,
+        Toolbar,
+        Removed,
+        NoToolbar,
+    }
+    let button = |id, title: &str| NativeToolbarItem::new(ToolbarItemId(id), title);
+    let search = |id, prompt: &str| {
+        let mut item = button(id, "");
+        item.kind = ToolbarItemKind::Search {
+            placeholder: prompt.into(),
+        };
+        item.placement = ToolbarPlacement::Search;
+        item
+    };
+    let set = |driver: &mut Win32TestDriver, items: Option<Vec<NativeToolbarItem>>| {
+        let toolbar = items.map(|items| {
+            let mut toolbar = NativeToolbar::new(items);
+            toolbar.overflow = MenuPresentation::Native;
+            toolbar
+        });
+        let batch = vec![Mutation::SetToolbar { window: W, toolbar }];
+        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        driver.pump(SETTLE);
+    };
+    let activate = |driver: &mut Win32TestDriver, window| {
+        let hwnd = driver.window_hwnd(window).expect("a window");
+        // SAFETY: a live window of this thread.
+        unsafe { SetActiveWindow(hwnd) }.unwrap();
+        driver.pump(SETTLE);
+    };
+    let mut id = 900;
+    for change in [
+        Change::State,
+        Change::Toolbar,
+        Change::Removed,
+        Change::NoToolbar,
+    ] {
+        for inactive in [false, true] {
+            for usable in [true, false] {
+                let what = format!("{change:?}, inactive: {inactive}, usable: {usable}");
+                let x = |title| Window::new(title, || Text::new("x").into());
+                let app = App::new()
+                    .window(x("One").size(250.0, 200.0))
+                    .window(x("Two").size(300.0, 200.0));
+                let mut driver = start(app);
+                let ids = [id, id + 1, id + 2].map(ToolbarItemId);
+                id += 3;
+                let mut items = vec![
+                    button(ids[0].0, "Add"),
+                    search(ids[1].0, "Names"),
+                    search(ids[2].0, "Places"),
+                ];
+                items[0].enabled = usable;
+                items[1].enabled = false;
+                set(&mut driver, Some(items.clone()));
+                driver.type_in_toolbar_search(W, ids[2], "ada").unwrap();
+                assert_eq!(covering(&driver), Some(ids[2]), "{what}");
+                if inactive {
+                    activate(&mut driver, WindowId(2));
+                }
+                items[2].enabled = false;
+                match change {
+                    Change::State => {
+                        let batch = vec![Mutation::SetToolbarItemState {
+                            window: W,
+                            item: ids[2],
+                            enabled: false,
+                            checked: None,
+                        }];
+                        let shared = &driver.session().shared;
+                        super::dispatch::apply_batch(shared, batch).expect("apply");
+                        driver.pump(SETTLE);
+                    }
+                    Change::Toolbar => set(&mut driver, Some(items)),
+                    Change::Removed => {
+                        items.pop();
+                        set(&mut driver, Some(items));
+                    }
+                    Change::NoToolbar => set(&mut driver, None),
+                }
+                if inactive {
+                    activate(&mut driver, W);
+                }
+                // SAFETY: a plain query.
+                let native = unsafe { GetFocus() };
+                let root = driver.window_hwnd(W).expect("a window");
+                if change == Change::NoToolbar {
+                    assert_eq!(native, root, "{what}");
+                } else {
+                    assert_eq!(covering(&driver), None, "{what}");
+                    let shown = slot_of(&driver, ids[0]);
+                    assert_eq!(shown, Slot::Item(0), "{what}: the bar is back");
+                    let has = driver.toolbar_focus(W);
+                    let add = Some(ToolbarFocus::Item(ids[0]));
+                    assert_eq!(has, add.filter(|_| usable), "{what}");
+                    assert_eq!(native == root, !usable, "{what}");
+                }
+                assert!(driver.take_error().is_none(), "{what}");
+            }
+        }
     }
 }
 

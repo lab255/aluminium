@@ -84,7 +84,7 @@ use super::util::{colorref, hiword_w, loword_w, signed_x, signed_y, wide};
 use super::widgets::composite;
 use crate::alert_layout::Area;
 use crate::command_bar_logic::{
-    self as logic, BarLayout, Look, MenuEntry, Move, Slot, BAR_HEIGHT, BUTTON_HEIGHT,
+    self as logic, BarLayout, Look, MenuEntry, Move, Reveal, Slot, BAR_HEIGHT, BUTTON_HEIGHT,
     CORNER_RADIUS, ICON_LABEL_GAP, ICON_SIZE, SEARCH_HEIGHT, SEPARATOR_HEIGHT,
 };
 use crate::drawn_menu_logic::Anchor;
@@ -384,6 +384,10 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                 .get_mut(&window.0)
                 .and_then(|w| w.bar.take());
             if let Some(mut bar) = bar {
+                // The keyboard is not lost with what had it.
+                if bar.contains(focus_in(shared, window, hwnd)) {
+                    give_focus(shared, window, hwnd, hwnd);
+                }
                 bar.release();
                 // SAFETY: the bar window, its search fields and its tooltip
                 // control are ours.
@@ -423,16 +427,44 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                 bar.generation = bar.generation.wrapping_add(1);
                 bar.hover = None;
                 bar.pressed = None;
-                // An opened search stays open while its item is there.
-                if bar.expanded.is_some_and(|id| bar.index_of(id).is_none()) {
+                // An opened search stays open while its item is there and
+                // enabled.
+                let usable = |id| bar.index_of(id).is_some_and(|i| bar.items[i].enabled);
+                if !bar.expanded.is_some_and(usable) {
                     bar.expanded = None;
                 }
             }
-            sync_search(shared, window);
+            let gone = sync_search(shared, window);
             if !had {
                 content_moved(shared, window, hwnd, dpi, bar_px(dpi));
             }
             relayout(shared, window);
+            let back_to = bar_of(&shared.state.borrow(), window).map(|bar| bar.back_to);
+            settle_focus(shared, window, &gone);
+            let disabled: Vec<HWND> = {
+                let mut st = shared.state.borrow_mut();
+                let Some(bar) = bar_mut(&mut st, window) else {
+                    return;
+                };
+                // Not into a field that is about to go.
+                if gone.contains(&bar.back_to) {
+                    bar.back_to = back_to.unwrap_or_default();
+                }
+                let items = bar.items.iter().filter(|i| !i.enabled);
+                items.filter_map(|i| Some(bar.field(i.id)?.edit)).collect()
+            };
+            for edit in disabled {
+                // SAFETY: a live EDIT of this thread.
+                unsafe {
+                    let _ = EnableWindow(edit, false);
+                }
+            }
+            for edit in gone {
+                // SAFETY: our child window, no longer in the bar.
+                unsafe {
+                    let _ = DestroyWindow(edit);
+                }
+            }
             super::command_bar_uia::structure_changed(shared, window);
         }
     }
@@ -578,19 +610,21 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
 /// Create or destroy the search fields' `EDIT`s to match the toolbar: a
 /// search item keeps its field (its text, focus and caret) for as long as
 /// it is in the toolbar, and a new item (a replacement's included) gets a
-/// new, empty one.
-fn sync_search(shared: &Rc<Shared>, window: WindowId) {
+/// new, empty one. The fields left over are returned, for the caller to
+/// destroy once the keyboard is out of them.
+#[must_use]
+fn sync_search(shared: &Rc<Shared>, window: WindowId) -> Vec<HWND> {
     // The fields are siblings of the bar, just after it in z-order (so in
     // Tab and UI Automation order), not its children: UI Automation lists
     // a window's child windows before its virtual children.
     let (root, wanted, gone) = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.windows.get_mut(&window.0) else {
-            return;
+            return Vec::new();
         };
         let root = w.hwnd;
         let Some(bar) = w.bar.as_mut() else {
-            return;
+            return Vec::new();
         };
         let wanted: Vec<NativeToolbarItem> = bar
             .items
@@ -604,12 +638,6 @@ fn sync_search(shared: &Rc<Shared>, window: WindowId) {
         bar.searches = kept;
         (root, wanted, gone)
     };
-    for field in gone {
-        // SAFETY: our child window.
-        unsafe {
-            let _ = DestroyWindow(field.edit);
-        }
-    }
     for item in &wanted {
         let existing = bar_of(&shared.state.borrow(), window)
             .and_then(|bar| bar.field(item.id))
@@ -667,9 +695,12 @@ fn sync_search(shared: &Rc<Shared>, window: WindowId) {
             item.title.clone()
         };
         super::a11y::name_window(shared, edit, &name);
-        // SAFETY: a live EDIT of this thread.
-        unsafe {
-            let _ = EnableWindow(edit, item.enabled);
+        // One that is disabled now is so once the keyboard is out of it.
+        if item.enabled {
+            // SAFETY: a live EDIT of this thread.
+            unsafe {
+                let _ = EnableWindow(edit, true);
+            }
         }
     }
     // Toolbar order.
@@ -678,6 +709,7 @@ fn sync_search(shared: &Rc<Shared>, window: WindowId) {
         bar.searches
             .sort_by_key(|f| order.iter().position(|id| *id == f.item));
     }
+    gone.into_iter().map(|field| field.edit).collect()
 }
 
 /// A search field's `EDIT`, hidden, as a child of window `root`, with the
@@ -729,7 +761,7 @@ pub(super) fn set_item_state(
     enabled: bool,
     checked: Option<bool>,
 ) {
-    let (bar_hwnd, edit, changed, moved) = {
+    let (bar_hwnd, edit, changed, moved, uncovered) = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
             return;
@@ -758,9 +790,21 @@ pub(super) fn set_item_state(
                 })
                 .or_else(|| logic::step(&order, None, Move::First));
         }
-        (bar.hwnd, edit, changed, bar.focus != before)
+        // Nor can a disabled search cover the bar: nothing could close it.
+        let uncovered = !enabled && bar.expanded == Some(item);
+        if uncovered {
+            bar.expanded = None;
+        }
+        (bar.hwnd, edit, changed, bar.focus != before, uncovered)
     };
     if let Some(edit) = edit {
+        // The keyboard goes out of the field first: a disabled window may
+        // keep it or lose it.
+        if uncovered {
+            relayout(shared, window);
+        } else {
+            settle_focus(shared, window, &[]);
+        }
         // SAFETY: a live EDIT of this thread.
         unsafe {
             let _ = EnableWindow(edit, enabled);
@@ -821,7 +865,8 @@ fn write_field(shared: &Rc<Shared>, edit: HWND, text: &str) {
 /// `FocusToolbarItem`: search item `item`'s field takes the keyboard
 /// focus, opened first if it is collapsed. Another search the user had
 /// opened over the bar closes, with its text. The window is not activated: an
-/// inactive window gets the focus when it is next activated.
+/// inactive window gets the focus when it is next activated. A disabled
+/// item, or one that is no search, changes nothing.
 pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
     let (root, dpi, edit, index) = {
         let st = shared.state.borrow();
@@ -837,33 +882,87 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
         (w.hwnd, w.dpi, field.edit, index)
     };
     let uncovered = planned(shared, window, dpi, None, None);
-    let opened = {
+    let reveal = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
             return;
         };
-        let covering = bar.expanded_index();
-        let next = logic::covering_to_focus(index, &bar.layout, covering, &uncovered);
-        bar.expanded = next.map(|i| bar.items[i].id);
-        let shown = bar.layout.find(Slot::Search {
-            index,
-            collapsed: false,
-        });
-        shown.is_none()
-    };
-    if opened {
-        // The field that has the focus now is about to lose it.
-        lay_out(shared, window, false);
-    }
-    // SAFETY: plain queries and a focus change on live windows of this
-    // thread.
-    unsafe {
-        if GetActiveWindow() == root {
-            let _ = SetFocus(Some(edit));
-        } else if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
-            w.last_focus = edit;
+        let reveal = logic::covering_to_focus(&bar.items, index, &bar.layout, &uncovered);
+        if let Reveal::Covered(next) = reveal {
+            bar.expanded = next.map(|i| bar.items[i].id);
         }
+        reveal
+    };
+    match reveal {
+        Reveal::Refused => return,
+        Reveal::Open => {}
+        // The field that has the focus now is about to lose it.
+        Reveal::Covered(_) => lay_out(shared, window, false),
     }
+    give_focus(shared, window, root, edit);
+}
+
+/// Give the keyboard focus to `target`, a control of window `root` that
+/// shows (or `root` itself, for none), or, while the window is inactive,
+/// have it get the focus with the window.
+fn give_focus(shared: &Shared, window: WindowId, root: HWND, target: HWND) {
+    debug_assert!(
+        super::procs::is_shown_in(root, target),
+        "the keyboard would go to a hidden control"
+    );
+    // SAFETY: a plain query.
+    if unsafe { GetActiveWindow() } == root {
+        // SAFETY: a focus change on a live window of this thread.
+        unsafe {
+            let _ = SetFocus(Some(target));
+        }
+    } else if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
+        w.last_focus = if target == root {
+            HWND::default()
+        } else {
+            target
+        };
+    }
+}
+
+/// The keyboard leaves a search field that cannot have it: one that is
+/// collapsed or disabled, or one of `gone`, which are out of the bar. It goes
+/// to the nearest place in the bar that can (`logic::focus_after`), else to
+/// the window, as from a disabled control (`focus.rs`).
+fn settle_focus(shared: &Rc<Shared>, window: WindowId, gone: &[HWND]) {
+    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+        return;
+    };
+    let focus = focus_in(shared, window, root);
+    let target = {
+        let mut st = shared.state.borrow_mut();
+        let Some(bar) = bar_mut(&mut st, window) else {
+            return;
+        };
+        let index = match bar.field_of_edit(focus) {
+            Some(field) => bar.index_of(field.item),
+            None if gone.contains(&focus) => None,
+            None => return,
+        };
+        let shown = index.and_then(|i| bar.layout.slot_of(i));
+        if shown.is_some_and(|slot| logic::open_field_usable(slot, &bar.items)) {
+            return;
+        }
+        let next = logic::focus_after(&bar.layout, &bar.items, index);
+        let field = next
+            .filter(|slot| logic::open_field_usable(*slot, &bar.items))
+            .and_then(|slot| bar.field(bar.items[slot.item()?].id))
+            .map(|field| field.edit);
+        match (field, next) {
+            (Some(edit), _) => edit,
+            (None, Some(_)) => {
+                bar.focus = next;
+                bar.hwnd
+            }
+            (None, None) => root,
+        }
+    };
+    give_focus(shared, window, root, target);
 }
 
 // ---------------------------------------------------------------------------
@@ -945,7 +1044,8 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
         let focused = bar
             .field_of_edit(focus)
             .filter(|_| keep_focused)
-            .and_then(|f| bar.index_of(f.item));
+            .and_then(|f| bar.index_of(f.item))
+            .filter(|i| bar.items[*i].enabled);
         (bar.hwnd, bar.expanded_index(), focused)
     };
     let layout = planned(shared, window, dpi, expanded, focused);
@@ -987,44 +1087,17 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
         );
         let _ = InvalidateRect(Some(bar_hwnd), None, false);
     }
-    // A field about to be hidden that has the focus hands it to its
-    // search button, so the keyboard is not left nowhere.
-    let focus = focus_in(shared, window, root);
-    let hidden_focus = {
-        let mut st = shared.state.borrow_mut();
-        bar_mut(&mut st, window).and_then(|bar| {
-            let field = bar.field_of_edit(focus)?;
-            let index = bar.index_of(field.item)?;
-            let shown = bar.layout.slot_of(index)
-                == Some(Slot::Search {
-                    index,
-                    collapsed: false,
-                });
-            if shown {
-                return None;
-            }
-            let order = bar.layout.focus_order(&bar.items);
-            bar.focus = order
-                .iter()
-                .copied()
-                .find(|s| s.item() == Some(index))
-                .or_else(|| logic::step(&order, None, Move::Last));
-            Some(bar.hwnd)
-        })
-    };
-    if let Some(bar_hwnd) = hidden_focus {
-        // SAFETY: a plain query, and a live child window of this thread.
+    // What takes the keyboard shows before it does, and a field that has it
+    // hands it on before it is hidden: hiding it would leave the keyboard
+    // nowhere.
+    let hidden = place_fields(shared, window, font, dpi, top);
+    settle_focus(shared, window, &[]);
+    for edit in hidden {
+        // SAFETY: a live EDIT of this thread.
         unsafe {
-            if GetFocus() == focus {
-                let _ = SetFocus(Some(bar_hwnd));
-            } else if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
-                // An inactive window: the button has the focus when it is
-                // active again.
-                w.last_focus = bar_hwnd;
-            }
+            let _ = ShowWindow(edit, SW_HIDE);
         }
     }
-    place_fields(shared, window, font, dpi, top);
     raise_bars(shared);
     update_tab_stop(shared, window);
     update_tools(shared, window);
@@ -1094,16 +1167,22 @@ fn label_measurer(font: HFONT, dpi: u32) -> impl Fn(&str) -> f32 {
     }
 }
 
-/// Place each search field's `EDIT` in its box, or hide it while its
-/// field is collapsed or in the overflow, and cut the bar's window region
+/// Place each search field's `EDIT` in its box and show it, return the ones
+/// to hide, whose fields are collapsed or behind an opened search, and cut the bar's window region
 /// round the shown ones: the bar is above them in z-order (first in Tab
 /// and UI Automation order), so without the holes it would cover them and
 /// take their clicks.
-fn place_fields(shared: &Rc<Shared>, window: WindowId, font: HFONT, dpi: u32, top: i32) {
+fn place_fields(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    font: HFONT,
+    dpi: u32,
+    top: i32,
+) -> Vec<HWND> {
     let (bar_hwnd, size, fields) = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
-            return;
+            return Vec::new();
         };
         let fields: Vec<(HWND, Option<RECT>)> = bar
             .searches
@@ -1124,12 +1203,10 @@ fn place_fields(shared: &Rc<Shared>, window: WindowId, font: HFONT, dpi: u32, to
     };
     let line = line_height_px(font).max(1);
     let mut holes: Vec<RECT> = Vec::new();
+    let mut hidden: Vec<HWND> = Vec::new();
     for (edit, field) in fields {
         let Some(field) = field else {
-            // SAFETY: a live EDIT of this thread.
-            unsafe {
-                let _ = ShowWindow(edit, SW_HIDE);
-            }
+            hidden.push(edit);
             continue;
         };
         let left = field.left + to_px(SEARCH_INSET, dpi);
@@ -1157,6 +1234,7 @@ fn place_fields(shared: &Rc<Shared>, window: WindowId, font: HFONT, dpi: u32, to
         }
     }
     set_bar_region(bar_hwnd, size, &holes);
+    hidden
 }
 
 /// The bar's window region: all of it but `holes` (bar pixels); no region

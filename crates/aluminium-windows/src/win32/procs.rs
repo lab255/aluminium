@@ -1043,7 +1043,7 @@ fn is_live_child(window: HWND, child: HWND) -> bool {
 /// Whether `child`, a descendant of `window`, shows as far as the window
 /// does: neither it nor what it is in is hidden. (`IsWindowVisible` also
 /// says no while the window itself is hidden.)
-fn is_shown_in(window: HWND, child: HWND) -> bool {
+pub(super) fn is_shown_in(window: HWND, child: HWND) -> bool {
     let mut at = child;
     while !at.0.is_null() && at != window {
         // SAFETY: plain window-manager queries.

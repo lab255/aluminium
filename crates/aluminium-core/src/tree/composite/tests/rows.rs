@@ -393,6 +393,11 @@ fn a_row_is_as_tall_as_the_view_that_came_for_it() {
 struct TextSize(f32);
 
 impl crate::metrics::PlatformMetrics for TextSize {
+    /// The test backend's, on every host: a text size alone, not another
+    /// platform's theme, which builds the rows anew.
+    fn platform(&self) -> crate::theme::Platform {
+        crate::metrics::DefaultMetrics.platform()
+    }
     fn control_metrics(
         &self,
         kind: WidgetKind,
