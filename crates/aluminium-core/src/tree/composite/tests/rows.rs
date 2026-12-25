@@ -1237,3 +1237,17 @@ fn a_sidebar_has_an_action_at_its_foot_and_a_menu_for_each_item() {
     assert!(!ui.has_text("New Folder"));
     assert_eq!(widgets(&ui), before);
 }
+
+/// A client that says `buildRows`, even `All`, has chosen: only one that
+/// leaves it out is warned.
+#[test]
+fn a_long_list_warns_unless_the_client_says_how_to_build_it() {
+    use crate::components::content::take_rows_warnings;
+    let titles: Vec<String> = (0..501).map(|n| n.to_string()).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    take_rows_warnings();
+    let _said = rows_of("List", "All", &titles);
+    assert_eq!(take_rows_warnings(), Vec::<String>::new());
+    let _silent = client(&[create(1, "List"), items("List", &titles), open(1)]);
+    assert_eq!(take_rows_warnings().len(), 1);
+}

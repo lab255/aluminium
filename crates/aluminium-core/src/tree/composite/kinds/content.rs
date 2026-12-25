@@ -454,6 +454,9 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         }
         if c.choice("buildRows") == "Visible" {
             list = list.build_rows(BuildRows::Visible);
+        } else if c.written("buildRows") {
+            // Said, not left out: a long list has nothing to warn of.
+            list = list.build_rows(BuildRows::All);
         }
         if let Some(label) = c.opt_text("label") {
             list = list.label(label);
