@@ -58,6 +58,9 @@ pub(crate) struct HostState {
     /// rendered as part of the one whose slot holds them (see
     /// [`View::inline`]).
     pub inlined: HashMap<NodeId, NodeId>,
+    /// The widget props the composites being rendered had from the client at
+    /// their last render and no longer have.
+    cleared: Vec<(NodeId, Prop)>,
     /// The adopted roots hidden with the composite that shows them, each
     /// with the client's own `Hidden` to go back to.
     veiled: HashMap<NodeId, bool>,
@@ -151,6 +154,12 @@ fn epoch(rc: &Rc<RefCell<CoreInner>>) -> Signal<u64> {
 }
 
 impl HostState {
+    /// Remember that the mounted `node` is the root of the composite `id`,
+    /// rendered inline.
+    pub fn note_inline(&mut self, node: NodeId, id: NodeId) {
+        self.inlined.insert(node, id);
+    }
+
     /// The reactive scope of a window the ops client opened (W6-A2's
     /// shell ops run in it).
     pub(crate) fn window_scope(&self, window: WindowId) -> Option<Scope> {
@@ -712,6 +721,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         owner: Cell::new(None),
         scope,
         style: RefCell::new(None),
+        sent: RefCell::default(),
         client_props: RefCell::new(Vec::new()),
         focus: FocusHandle::new(),
         data: Cell::new(false),
@@ -1146,15 +1156,87 @@ fn expand(rc: &Rc<RefCell<CoreInner>>, state: Rc<CompositeState>) {
                 }
             })
             .into();
+            let around = std::mem::take(&mut rc.borrow_mut().composite.cleared);
             reconcile_children(rc, host, vec![view]);
+            rc.borrow_mut().composite.cleared = around;
             expand_attached(rc);
         });
     });
 }
 
+/// Compare the widget props the client has set on `composite` with those of
+/// its last render ([`HostState::cleared`]).
+fn note_cleared(composite: &Composite) {
+    let state = &composite.state;
+    let mut sent: Vec<Prop> = state.client_props.borrow().clone();
+    sent.retain(|p| super::client_prop_default(p).is_some_and(|default| default != *p));
+    // The kinds' own props that name a control or mark it.
+    for name in ["a11yLabel", "label"] {
+        if let Some(Value::Text(text)) = state.props.borrow().get(name) {
+            sent.push(Prop::AccessibilityLabel(text.clone()));
+        }
+    }
+    if let Some(Value::Bool(true)) = state.props.borrow().get("required") {
+        sent.push(Prop::AccessibilityRequired(true));
+    }
+    let mut cleared = state.sent.replace(sent.clone());
+    cleared.retain(|p| !sent.iter().any(|s| discriminant(s) == discriminant(p)));
+    if let Some(rc) = composite.core.upgrade().filter(|_| !cleared.is_empty()) {
+        let cleared = cleared.into_iter().map(|p| (state.id, p));
+        rc.borrow_mut().composite.cleared.extend(cleared);
+    }
+}
+
+impl CoreInner {
+    /// The value to put `applied` back to on the widget of `node`, whose new
+    /// build no longer sets it: its default, if the client had set it on the
+    /// composite the node is part of, and cleared it. An app's own nodes are
+    /// part of none.
+    pub(crate) fn cleared(&self, node: NodeId, applied: &Prop) -> Option<Prop> {
+        let default = super::unset_prop(applied)?;
+        let composite = self.composite_of(node)?;
+        // A size the kind passed on (`controlSize`), or one cleared before.
+        if matches!(applied, Prop::ControlSize(_)) || *applied == default {
+            return Some(default);
+        }
+        // The composite itself, one in it that is all of its view, or one
+        // around it that names it (a field its control).
+        let within = |mut id: NodeId, around: NodeId| loop {
+            if id == around {
+                return true;
+            }
+            let state = self.composite.composites.get(&id);
+            match state.and_then(|s| s.owner.get()) {
+                Some(owner) => id = owner,
+                None => return false,
+            }
+        };
+        let was = |(id, prop): &(NodeId, Prop)| {
+            prop == applied && (within(*id, composite) || within(composite, *id))
+        };
+        self.composite.cleared.iter().any(was).then_some(default)
+    }
+
+    /// The composite whose view `node` is part of, if any: the nearest.
+    fn composite_of(&self, node: NodeId) -> Option<NodeId> {
+        let mut key = self.tree.key(node).ok()?;
+        loop {
+            let node = &self.tree.nodes[key];
+            if let Some(id) = self.composite.inlined.get(&node.id) {
+                return Some(*id);
+            }
+            if self.composite.composites.contains_key(&node.id) {
+                return Some(node.id);
+            }
+            key = node.parent?;
+        }
+    }
+}
+
 /// A composite's view: its kind's build, with the client's outer layout,
 /// hidden if the client hid it.
 fn render(composite: &Composite) -> View {
+    note_cleared(composite);
     let view = untrack(|| (composite.state.spec.build)(composite));
     let view = match composite.state.style.borrow().clone() {
         Some(style) => restyle_root(view, style),
@@ -1230,7 +1312,7 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
     };
     View {
         node: ViewNode::Scoped(ScopedView {
-            inline: child.inline(),
+            inline: child.stands_for(),
             build: Box::new(move || child),
             scope: Some(scope),
             control,

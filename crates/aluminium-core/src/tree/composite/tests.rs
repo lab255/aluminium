@@ -4170,6 +4170,59 @@ fn random_lists_match_by_identity_and_the_rest_in_order() {
     }
 }
 
+/// Beside a client's nodes too, a scope is built after the views before it
+/// are mounted, and what has an identity keeps its widget: here the scope
+/// reloads the web view it follows, and stands for a client's node or not.
+#[test]
+fn a_scope_beside_a_clients_nodes_is_built_in_its_turn() {
+    use crate::view::{AdoptView, ViewNode, WebView, WebViewHandle};
+    for adopts in [false, true] {
+        let shown = signal(false);
+        let own = |id| View {
+            node: ViewNode::Adopt(AdoptView::new(NodeId(id))),
+        };
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("Turns", move || {
+            Dyn::new(move || {
+                if !shown.get() {
+                    return Column::new().children(vec![own(2), own(3)]).into();
+                }
+                let handle = WebViewHandle::new();
+                let page = WebView::new("https://example.com/").handle(&handle);
+                let follows = ThemeScope::new_with(Theme::system(), move || {
+                    handle.reload();
+                    match adopts {
+                        true => own(2),
+                        false => Text::new("built").into(),
+                    }
+                });
+                let mut views = vec![own(3), page.into(), follows.into()];
+                views.extend((!adopts).then(|| own(2)));
+                Column::new().children(views).into()
+            })
+            .into()
+        })));
+        for id in [2, 3] {
+            let node = label(id, &id.to_string());
+            ui.core().apply_ops(&node).unwrap();
+        }
+        shown.set(true);
+        shown.set(false);
+        let batch = ui.core().flush();
+        ui.apply_mutations(batch);
+        let before = listed_widgets(&ui);
+        assert_eq!(before.len(), 2);
+        shown.set(true);
+        let batch = ui.core().flush();
+        ui.apply_mutations(batch.clone());
+        let after = listed_widgets(&ui);
+        let reload = |m: &&Mutation| matches!(m, Mutation::ReloadWebView { .. });
+        assert_eq!(batch.iter().filter(reload).count(), 1, "adopts: {adopts}");
+        for child in before {
+            assert!(after.contains(&child), "adopts: {adopts}, {child:?}");
+        }
+    }
+}
+
 /// An identity never forces a reuse: a child that comes back as something
 /// else is mounted again, by itself.
 #[test]

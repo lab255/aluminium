@@ -17,25 +17,32 @@ pub struct View {
 }
 
 impl View {
-    /// The ops client's composite this view renders, as part of the
-    /// composite whose slot holds it. Reconciliation matches such a view by
-    /// this identity rather than by position; an app's own views have none.
-    pub(crate) fn inline(&self) -> Option<crate::runtime::tree::NodeId> {
+    /// The ops client's node this view stands for: one a composite adopted,
+    /// or a composite rendered as part of the one whose slot holds it.
+    /// Reconciliation matches such a view by this identity rather than by
+    /// position; an app's own views have none. A scope around the view (a
+    /// theme, a control size) is no part of it; one that has yet to build
+    /// its content does not know.
+    pub(crate) fn stands_for(&self) -> Option<StandsFor> {
         match &self.node {
-            ViewNode::Element(el) => el.inline,
-            ViewNode::Dyn(dv) => dv.inline,
+            ViewNode::Element(el) => el.inline.map(StandsFor::Inline),
+            ViewNode::Dyn(dv) => dv.inline.map(StandsFor::Inline),
             ViewNode::Scoped(sv) => sv.inline,
-            ViewNode::Keyed(_) | ViewNode::Adopt(_) => None,
+            ViewNode::Adopt(adopt) => Some(StandsFor::Adopted(adopt.id)),
+            ViewNode::Keyed(_) => None,
         }
     }
 
-    /// Set [`View::inline`]. An adopted node has an identity already, and a
-    /// keyed list keeps its place.
+    /// Make this view stand for the composite `id`. An adopted node stands
+    /// for itself, whatever is around it, and a keyed list keeps its place.
     pub(crate) fn inlined(mut self, id: crate::runtime::tree::NodeId) -> View {
         match &mut self.node {
             ViewNode::Element(el) => el.inline = Some(id),
             ViewNode::Dyn(dv) => dv.inline = Some(id),
-            ViewNode::Scoped(sv) => sv.inline = Some(id),
+            ViewNode::Scoped(sv) if !matches!(sv.inline, Some(StandsFor::Adopted(_))) => {
+                sv.inline = Some(StandsFor::Inline(id));
+            }
+            ViewNode::Scoped(_) => {}
             ViewNode::Keyed(_) | ViewNode::Adopt(_) => {}
         }
         self
@@ -333,7 +340,7 @@ pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver,
-    KeyedView, Restyle, ScopedControl, ScopedView,
+    KeyedView, Restyle, ScopedControl, ScopedView, StandsFor,
 };
 pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};

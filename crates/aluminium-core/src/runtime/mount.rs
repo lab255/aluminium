@@ -11,7 +11,7 @@ use super::{CoreInner, Host, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
-use crate::view::{Element, ElementKind, KeyedDriver, ScopedView, View, ViewNode};
+use crate::view::{Element, ElementKind, KeyedDriver, ScopedView, StandsFor, View, ViewNode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -32,7 +32,7 @@ pub(super) fn mount_view_at(
     parent: NodeId,
     at: Option<usize>,
 ) -> Option<NodeId> {
-    let inline = view.inline();
+    let stands_for = view.stands_for();
     let node = match view.node {
         ViewNode::Element(el) => mount_element(rc, *el, parent, at),
         ViewNode::Dyn(dv) => {
@@ -66,8 +66,8 @@ pub(super) fn mount_view_at(
     };
     // For the next reconciliation: the outermost composite this view renders
     // (`reconcile::resolve`). An adopted node stands for itself.
-    if let Some(id) = inline.filter(|_| node.0 >= NodeId::RESERVED) {
-        rc.borrow_mut().composite.inlined.insert(node, id);
+    if let Some(StandsFor::Inline(id)) = stands_for {
+        rc.borrow_mut().composite.note_inline(node, id);
     }
     Some(node)
 }

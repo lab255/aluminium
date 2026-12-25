@@ -277,8 +277,26 @@ pub(crate) struct ScopedView {
     /// and the width the app gave it, so a container can lay it out by kind
     /// before it is built (a stacked form stretches a text entry).
     pub control: Option<(ScopedControl, crate::style::Dim)>,
-    /// See [`View::inline`].
-    pub inline: Option<crate::runtime::tree::NodeId>,
+    /// The client's node this view stands for, as far as it is known before
+    /// `build` runs.
+    pub inline: Option<StandsFor>,
+}
+
+/// The ops client's node a view stands for (see [`View::stands_for`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum StandsFor {
+    /// The node itself, adopted in its place.
+    Adopted(crate::runtime::tree::NodeId),
+    /// A composite rendered as part of the one whose slot holds it.
+    Inline(crate::runtime::tree::NodeId),
+}
+
+impl StandsFor {
+    pub fn id(self) -> crate::runtime::tree::NodeId {
+        match self {
+            StandsFor::Adopted(id) | StandsFor::Inline(id) => id,
+        }
+    }
 }
 
 /// What a [`ScopedView`] says it builds.

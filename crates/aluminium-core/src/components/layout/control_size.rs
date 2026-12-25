@@ -88,6 +88,10 @@ impl From<ControlSizeScope> for View {
             Content::Built(view) => Content::Built(inherit(view, size)),
             build => build,
         };
+        let inline = match &content {
+            Content::Built(view) => view.stands_for(),
+            Content::Build(_) => None,
+        };
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {
@@ -99,7 +103,7 @@ impl From<ControlSizeScope> for View {
                 }),
                 scope: None,
                 control: None,
-                inline: None,
+                inline,
             }),
         }
     }

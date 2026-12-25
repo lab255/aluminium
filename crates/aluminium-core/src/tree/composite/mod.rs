@@ -69,9 +69,7 @@ pub(crate) mod values;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-use build::client_prop_default;
-pub(crate) use build::unset_prop;
+pub(crate) use build::{client_prop_default, unset_prop};
 pub use build::{Bindable, Composite, Record, SlotChild};
 pub use values::{color_token_named, metric_token_named, metric_tokens, space_named};
 

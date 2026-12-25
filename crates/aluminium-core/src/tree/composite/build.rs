@@ -41,6 +41,9 @@ pub(crate) struct CompositeState {
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
     pub focus: crate::view::FocusHandle,
+    /// The widget props the client had set at the last render, by either
+    /// way of setting them.
+    pub sent: RefCell<Vec<Prop>>,
     /// Its owner reads it as data ([`SlotChild::as_kind`]) rather than
     /// rendering it: its own theme reaches what the owner builds from it
     /// through [`Composite::in_own_theme`].
