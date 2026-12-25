@@ -2231,7 +2231,8 @@ pub enum Mutation {
     /// `Mutation::Focus`, it does not activate the window. The field takes
     /// focus from the window's focused widget (one focus owner), which
     /// reports `FocusChanged { focused: false }`. Ignore an id that is not
-    /// a search field of the current toolbar. Needs
+    /// a search field of the current toolbar, and a disabled field: the
+    /// focus stays where it is. Needs
     /// `Capabilities::toolbar_search_control`.
     FocusToolbarItem {
         window: WindowId,
@@ -2511,7 +2512,10 @@ pub enum Event {
         window: WindowId,
         item: ToolbarItemId,
     },
-    /// The user edited the text of the toolbar search item `item`.
+    /// The user edited the text of the toolbar search item `item`. Report
+    /// what the user committed (an input method's result) while the field
+    /// took input also when the item is disabled by then, once; for an item
+    /// that is gone, nothing.
     ToolbarSearchChanged {
         window: WindowId,
         item: ToolbarItemId,

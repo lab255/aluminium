@@ -2048,13 +2048,17 @@ what the user typed.
   closed. AppKit's overflow menu is built from the live toolbar, and it
   reports only the current toolbar's enabled items, so it sends neither.
 * Editing a search item reports `ToolbarSearchChanged { window, item, text }`.
+  A disabled item takes no new input, but what it took is reported, once: an
+  input method's result that came before the item was disabled, or as the
+  keyboard left it, is not kept back. An item that is gone reports nothing.
 * With `toolbar_search_control`, the core also writes and focuses search
   items. `SetToolbarSearchText { window, item, text }` replaces the field's
   text, as the app wrote it. It comes right after `SetToolbar` for a field
   that starts with text. It is not reported back with `ToolbarSearchChanged`,
   and the insertion point goes to the end. `FocusToolbarItem { window, item }`
   gives the field keyboard focus without activating the window, revealing it
-  first if it is collapsed or in the overflow:
+  first if it is collapsed or in the overflow. For a disabled item it does
+  nothing: the focus stays where it is:
   * AppKit: the `NSSearchToolbarItem`'s field becomes first responder.
   * Win32: the edit control takes focus.
   * GTK: the entry grabs focus, opening its search bar.

@@ -632,7 +632,12 @@ impl Mirror {
                     }
                 }
                 Mutation::FocusToolbarItem { window, item } => {
-                    if self.is_toolbar_search(*window, *item) {
+                    // A disabled field takes no focus, and nothing else
+                    // loses it.
+                    let toolbar = self.toolbars.get(window);
+                    let enabled =
+                        toolbar.is_some_and(|t| t.items.iter().any(|i| i.id == *item && i.enabled));
+                    if enabled && self.is_toolbar_search(*window, *item) {
                         self.toolbar_focus_requests.push((*window, *item));
                     }
                 }

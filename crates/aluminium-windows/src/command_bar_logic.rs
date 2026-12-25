@@ -34,7 +34,9 @@
 // Off Windows only the unit tests use it.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
-use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind, ToolbarPlacement};
+use aluminium_core::protocol::{
+    NativeToolbarItem, ToolbarItemId, ToolbarItemKind, ToolbarPlacement,
+};
 
 /// The bar's height: WinUI's command bar with labels to the right.
 pub(crate) const BAR_HEIGHT: f32 = 48.0;
@@ -564,20 +566,77 @@ pub(crate) fn open_field_usable(slot: Slot, items: &[NativeToolbarItem]) -> bool
     item.is_some_and(|it| it.enabled && matches!(it.kind, ToolbarItemKind::Search { .. }))
 }
 
-/// Where the keyboard goes from a search field that cannot have it any more
-/// (collapsed, disabled or, with no `index`, gone): to its own button, else
-/// to the next button or open field along, else to the one before. `None`:
-/// the bar has nothing for it.
+/// Whether the field of search item `index` has no place in `layout`: it is
+/// a button there, or behind an opened search. A layout asks it of the bar as
+/// it is when it comes to hide the field, not as it was when the layout
+/// started: an event that reached the app in between may have laid the bar out
+/// again.
+pub(crate) fn field_hides(layout: &BarLayout, index: usize) -> bool {
+    let field = Slot::Search {
+        index,
+        collapsed: false,
+    };
+    layout.find(field).is_none()
+}
+
+/// Where the keyboard is as its search field stops having it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum From {
+    /// At this item, collapsed or disabled.
+    Item(usize),
+    /// Before the slot placed here: its item is gone (`place_of_gone`).
+    Place(usize),
+}
+
+/// Where in `layout`, the bar of `items`, item `gone` of the bar's `old`
+/// items was: after the nearest item before it that is still placed, or
+/// before the nearest one after it.
+pub(crate) fn place_of_gone(
+    old: &[NativeToolbarItem],
+    gone: ToolbarItemId,
+    items: &[NativeToolbarItem],
+    layout: &BarLayout,
+) -> usize {
+    // As the bar shows them, leading to trailing.
+    let mut order: Vec<&NativeToolbarItem> = old.iter().collect();
+    order.sort_by_key(|i| {
+        let zone = match zone(i) {
+            Zone::Start => 0,
+            Zone::Centre => 1,
+            Zone::End => 2,
+            Zone::Menu => 3,
+        };
+        (zone, i.placement != ToolbarPlacement::Navigation)
+    });
+    let Some(at) = order.iter().position(|i| i.id == gone) else {
+        return layout.placed.len();
+    };
+    let placed = |i: &&NativeToolbarItem| {
+        let index = items.iter().position(|now| now.id == i.id)?;
+        let mut slots = layout.placed.iter();
+        slots.position(|p| p.slot.item() == Some(index))
+    };
+    let before = order[..at].iter().rev().find_map(placed);
+    before
+        .map(|p| p + 1)
+        .or_else(|| order[at + 1..].iter().find_map(placed))
+        .unwrap_or(at.min(layout.placed.len()))
+}
+
+/// Where the keyboard goes from a search field that cannot have it any more:
+/// to its own button, else to the next button or open field along, else to
+/// the one before. `None`: the bar has nothing for it.
 pub(crate) fn focus_after(
     layout: &BarLayout,
     items: &[NativeToolbarItem],
-    index: Option<usize>,
+    from: From,
 ) -> Option<Slot> {
     let slots: Vec<Slot> = layout.placed.iter().map(|p| p.slot).collect();
-    let at = slots
-        .iter()
-        .position(|s| index.is_some() && s.item() == index)
-        .unwrap_or(slots.len());
+    let at = match from {
+        From::Item(index) => slots.iter().position(|s| s.item() == Some(index)),
+        From::Place(at) => Some(at.min(slots.len())),
+    }
+    .unwrap_or(slots.len());
     let along = slots[at..].iter().chain(slots[..at].iter().rev());
     along
         .copied()
@@ -659,7 +718,7 @@ pub(crate) fn step(order: &[Slot], from: Option<Slot>, step: Move) -> Option<Slo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aluminium_core::protocol::{Icon, ToolbarItemId};
+    use aluminium_core::protocol::Icon;
 
     fn button(id: u64, title: &str, placement: ToolbarPlacement, icon: bool) -> NativeToolbarItem {
         let mut item = NativeToolbarItem::new(ToolbarItemId(id), title);
@@ -1190,30 +1249,93 @@ mod tests {
         let narrow = |items: &[_]| layout(items, 200.0, &ten, None, None);
         // Collapsed: its own button.
         assert_eq!(
-            focus_after(&narrow(&items), &items, Some(1)),
+            focus_after(&narrow(&items), &items, From::Item(1)),
             field(1, true)
         );
         // Another one was opened over the bar: that one.
         let covered = layout(&items, 200.0, &ten, Some(2), None);
-        assert_eq!(focus_after(&covered, &items, Some(1)), field(2, false));
-        // Gone, with everything else in place.
-        assert_eq!(focus_after(&wide(&items), &items, None), field(2, false));
+        assert_eq!(
+            focus_after(&covered, &items, From::Item(1)),
+            field(2, false)
+        );
         // Disabled: the next one, else the one before.
         items[1].enabled = false;
-        assert_eq!(focus_after(&wide(&items), &items, Some(1)), field(2, false));
         assert_eq!(
-            focus_after(&narrow(&items), &items, Some(1)),
+            focus_after(&wide(&items), &items, From::Item(1)),
+            field(2, false)
+        );
+        assert_eq!(
+            focus_after(&narrow(&items), &items, From::Item(1)),
             field(2, true)
         );
         items[2].enabled = false;
         for l in [wide(&items), narrow(&items)] {
-            assert_eq!(focus_after(&l, &items, Some(2)), Some(Slot::Item(0)));
+            assert_eq!(focus_after(&l, &items, From::Item(2)), Some(Slot::Item(0)));
         }
         items[0].enabled = false;
         for l in [wide(&items), narrow(&items)] {
-            assert_eq!(focus_after(&l, &items, Some(2)), None);
+            assert_eq!(focus_after(&l, &items, From::Item(2)), None);
         }
-        assert_eq!(focus_after(&BarLayout::default(), &[], None), None);
+        assert_eq!(
+            focus_after(&BarLayout::default(), &[], From::Place(0)),
+            None
+        );
+    }
+
+    /// A field that is gone leaves the keyboard to its neighbour: the next one
+    /// along, else the one before, whatever else changed in the toolbar.
+    #[test]
+    fn the_keyboard_leaves_a_field_that_is_gone_for_its_neighbour() {
+        let search_at = |index| {
+            Some(Slot::Search {
+                index,
+                collapsed: false,
+            })
+        };
+        let add = || button(1, "Add", Primary, true);
+        let old = vec![search(2), search(3), search(4), search(5), add()];
+        let after = |old: &[_], gone, items: &[_]| {
+            let bar = layout(items, 2000.0, &ten, None, None);
+            let at = place_of_gone(old, ToolbarItemId(gone), items, &bar);
+            focus_after(&bar, items, From::Place(at))
+        };
+        let without = |gone: u64| -> Vec<NativeToolbarItem> {
+            let all = old.iter().cloned();
+            all.filter(|i| i.id != ToolbarItemId(gone)).collect()
+        };
+        // A of A B C D: B; and so on; D, the last: C.
+        for (gone, next) in [(2, 0), (3, 1), (4, 2), (5, 2)] {
+            assert_eq!(after(&old, gone, &without(gone)), search_at(next), "{gone}");
+        }
+        // B is disabled: C.
+        let mut items = without(2);
+        items[0].enabled = false;
+        assert_eq!(after(&old, 2, &items), search_at(1));
+        // Every other search is gone too: the button.
+        assert_eq!(after(&old, 3, &[add()]), Some(Slot::Item(0)));
+        // Another in its place.
+        let mut items = old.clone();
+        items[1] = search(9);
+        assert_eq!(after(&old, 3, &items), search_at(1));
+        // Nothing of the old toolbar is left: the same place in the new one.
+        let new = [search(7), search(8), search(9)];
+        assert_eq!(after(&old[..3], 3, &new), search_at(1));
+        assert_eq!(after(&old, 5, &[]), None);
+    }
+
+    /// A field a layout wanted to hide stays when the bar was laid out again
+    /// with the field in it meanwhile.
+    #[test]
+    fn a_field_hides_by_the_bar_as_it_is() {
+        let items: Vec<_> = (2..6).map(search).collect();
+        let bar = |focused| layout(&items, 330.0, &ten, None, Some(focused));
+        let (first, again) = (bar(0), bar(1));
+        assert!(field_hides(&first, 1) && !field_hides(&first, 0));
+        assert!(!field_hides(&again, 1) && field_hides(&again, 0));
+        assert!((2..4).all(|i| field_hides(&first, i) && field_hides(&again, i)));
+        // Opened over the bar: only that one shows.
+        let covered = layout(&items, 330.0, &ten, Some(3), None);
+        assert!((0..3).all(|i| field_hides(&covered, i)) && !field_hides(&covered, 3));
     }
 
     /// Only a search field counts as one with the focus.

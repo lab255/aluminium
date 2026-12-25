@@ -952,8 +952,10 @@ pub(crate) fn toolbar_action(handle: &HostHandle, item: ToolbarItemId) {
     }
 }
 
-/// Answer a `ToolbarSearchChanged`: report the text to a live, enabled
-/// search field's handler.
+/// Answer a `ToolbarSearchChanged`: report the text to a live search field's
+/// handler, though the item is disabled by now: `enabled` decides whether
+/// the field takes input, not whether what it took is reported (an input
+/// method may finish after the app disabled the item).
 pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: String) {
     let mut run = None;
     handle(&mut |host| {
@@ -965,7 +967,7 @@ pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: Str
             // sent again.
             shown.replace(text.clone());
         }
-        if entry.state.get().0 && !entry.retired {
+        if !entry.retired {
             run = entry.on_change.clone();
         }
     });

@@ -25,11 +25,13 @@ use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::{actions, bar_app, item, items, search_id, Log, W};
 use crate::command_bar_logic::Slot;
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, IsWindowVisible, ShowWindow, WindowFromPoint, GWL_STYLE, SW_HIDE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_TABSTOP,
+    GetWindowLongW, IsWindowVisible, SendMessageW, ShowWindow, WindowFromPoint, GWL_STYLE, SW_HIDE,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_SETTEXT, WS_TABSTOP,
 };
 
 /// Search item `item`'s `EDIT`.
@@ -809,4 +811,156 @@ fn the_bar_takes_nothing_when_it_cannot_check_for_a_modal() {
     super::command_bar::activate(&shared, W, Slot::Item(0), false);
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["add"]);
+}
+
+/// Search item `item`'s field ends its composition as it loses the focus,
+/// as an input method does: with `result` committed or, for `None`, the
+/// result it had delivered before.
+fn commits_on_leaving(driver: &Win32TestDriver, item: ToolbarItemId, result: Option<&str>) {
+    unsafe extern "system" fn proc_(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        data: usize,
+    ) -> LRESULT {
+        let comctl = super::comctl::comctl32();
+        // SAFETY: messages to the live control this proc is installed on, and
+        // `data` is the text leaked below.
+        unsafe {
+            if msg == WM_KILLFOCUS {
+                comctl.remove_window_subclass(hwnd, Some(proc_), id);
+                if data != 0 {
+                    let text = &*(data as *const Vec<u16>);
+                    let flags = LPARAM(GCS_RESULTSTR.0 as isize);
+                    SendMessageW(hwnd, WM_IME_COMPOSITION, Some(WPARAM(0)), Some(flags));
+                    let text = LPARAM(text.as_ptr() as isize);
+                    SendMessageW(hwnd, WM_SETTEXT, Some(WPARAM(0)), Some(text));
+                }
+                SendMessageW(
+                    hwnd,
+                    WM_IME_ENDCOMPOSITION,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(0)),
+                );
+            }
+            comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
+        }
+    }
+    let data = result.map_or(0, |text| {
+        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        Box::into_raw(Box::new(text)) as usize
+    });
+    let edit = field_hwnd(driver, item);
+    // SAFETY: a live control of this thread; the proc removes itself.
+    let set = unsafe { super::comctl::comctl32().set_window_subclass(edit, Some(proc_), 77, data) };
+    assert!(set);
+}
+
+/// The window narrows while the user composes in A of four searches. A
+/// commits as the layout takes the focus from it, and the app answers by
+/// focusing B, inside that layout: B shows and has the keyboard, and does so
+/// however often it is asked for again.
+#[test]
+fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
+    let _serial = serial();
+    let handle = FocusHandle::new();
+    let log = Log::default();
+    let (l, h) = (log.clone(), handle.clone());
+    let mut driver = start(
+        App::new().window(
+            Window::new("Four", || Text::new("x").into())
+                .size(1200.0, 200.0)
+                .toolbar(move || {
+                    let (l, h2) = (l.clone(), h.clone());
+                    let a = ToolbarItem::search("A").on_change(move |t| {
+                        l.borrow_mut().push(t);
+                        h2.focus();
+                    });
+                    Toolbar::new()
+                        .item(a)
+                        .item(ToolbarItem::search("B").focus_handle(&h))
+                        .item(ToolbarItem::search("C"))
+                        .item(ToolbarItem::search("D"))
+                }),
+        ),
+    );
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    driver.compose_in_toolbar_search(W, ids[0], "ka").unwrap();
+    commits_on_leaving(&driver, ids[0], Some("か"));
+    driver.resize_window(W, 220.0, 200.0).unwrap();
+    assert_eq!(*log.borrow(), ["か"]);
+    let b = Some(ToolbarFocus::SearchField(ids[1]));
+    for again in [false, true] {
+        if again {
+            let batch = vec![Mutation::FocusToolbarItem {
+                window: W,
+                item: ids[1],
+            }];
+            super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+            driver.pump(SETTLE);
+        }
+        assert_eq!(driver.toolbar_focus(W), b, "again: {again}");
+        // SAFETY: a plain query.
+        let shows = |item| unsafe { IsWindowVisible(field_hwnd(&driver, item)) }.as_bool();
+        assert!(shows(ids[1]), "again: {again}");
+        assert!(![0, 2, 3].iter().any(|i| shows(ids[*i])), "again: {again}");
+        assert!(driver.take_error().is_none(), "again: {again}");
+    }
+}
+
+/// What the input method committed is reported once, though the app disabled
+/// the item before the composition ended. An item that is gone reports
+/// nothing.
+#[test]
+fn text_committed_before_a_search_was_disabled_is_reported_once() {
+    let _serial = serial();
+    for removed in [false, true] {
+        let (enabled, there) = (signal(true), signal(true));
+        let log = Log::default();
+        let l = log.clone();
+        let mut driver = start(
+            App::new().window(
+                Window::new("Ime", || Text::new("x").into())
+                    .size(600.0, 200.0)
+                    .toolbar(move || {
+                        let l = l.clone();
+                        let find = ToolbarItem::search("Find")
+                            .enabled(enabled)
+                            .on_change(move |t| l.borrow_mut().push(t));
+                        let bar = Toolbar::new().item(ToolbarItem::button("Add"));
+                        if there.get() {
+                            bar.item(find)
+                        } else {
+                            bar
+                        }
+                    }),
+            ),
+        );
+        let find = search_id(&driver);
+        driver.compose_in_toolbar_search(W, find, "か").unwrap();
+        let edit = field_hwnd(&driver, find);
+        // SAFETY: a message to a live control of this thread.
+        unsafe {
+            let flags = LPARAM(GCS_RESULTSTR.0 as isize);
+            SendMessageW(edit, WM_IME_COMPOSITION, Some(WPARAM(0)), Some(flags));
+        }
+        assert!(log.borrow().is_empty(), "not before the composition ends");
+        commits_on_leaving(&driver, find, None);
+        let core = driver.core().handle();
+        if removed {
+            core.setter(&there).set(false);
+        } else {
+            core.setter(&enabled).set(false);
+        }
+        driver.pump(SETTLE);
+        if removed {
+            assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        } else {
+            assert_eq!(*log.borrow(), ["か"]);
+            assert_eq!(driver.toolbar_search_text(W, find).as_deref(), Some("か"));
+        }
+        assert!(driver.take_error().is_none(), "removed: {removed}");
+    }
 }

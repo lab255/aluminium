@@ -274,6 +274,55 @@ fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
     }
 }
 
+/// A disabled search field takes no focus, and what has it keeps it. What a
+/// field took before it was disabled still reaches the app (an input method
+/// that finished after); of one that is gone, nothing does.
+#[test]
+fn a_disabled_toolbar_search_takes_no_focus_and_reports_what_it_had_taken() {
+    let (enabled, there) = (signal(true), signal(true));
+    let log = log();
+    let l = log.clone();
+    let mut ui = HeadlessUi::new(App::new().window(
+        Window::new("Main", || TextInput::new().a11y_label("Name").into()).toolbar(move || {
+            let l = l.clone();
+            let find = ToolbarItem::search("Find")
+                .enabled(enabled)
+                .on_change(move |t| l.borrow_mut().push(t));
+            match there.get() {
+                true => Toolbar::new().item(find),
+                false => Toolbar::new().item(ToolbarItem::button("Add")),
+            }
+        }),
+    ));
+    let window = WindowId(1);
+    let item = ui.windows[&window].toolbar.as_ref().unwrap().items[0].id;
+    let input = *ui.widgets.keys().next().expect("the input");
+    let focus = |ui: &mut HeadlessUi| {
+        ui.apply_mutations(vec![Mutation::FocusToolbarItem { window, item }]);
+        (ui.focused(), ui.windows[&window].focused_toolbar_item)
+    };
+    ui.apply_mutations(vec![Mutation::Focus { id: input }]);
+    enabled.set(false);
+    ui.flush();
+    assert_eq!(focus(&mut ui), (Some(input), None), "disabled");
+    let commit = |ui: &mut HeadlessUi, text: &str| {
+        ui.deliver(Event::ToolbarSearchChanged {
+            window,
+            item,
+            text: text.into(),
+        });
+    };
+    commit(&mut ui, "taken");
+    assert_eq!(*log.borrow(), ["taken"]);
+    enabled.set(true);
+    ui.flush();
+    assert_eq!(focus(&mut ui), (None, Some(item)), "enabled");
+    there.set(false);
+    ui.flush();
+    commit(&mut ui, "late");
+    assert_eq!(*log.borrow(), ["taken"], "its item is gone");
+}
+
 #[cfg(feature = "wire")]
 #[test]
 fn the_toolbar_model_round_trips_through_the_wire() {
