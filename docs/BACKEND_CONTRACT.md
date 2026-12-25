@@ -196,7 +196,8 @@ debug; ignore in release).
   focus and make its window key. Ignore a request for a widget that is
   hidden, disabled, or cannot take focus. The core puts focus requests at
   the end of a batch, after the frames. Report the resulting change with
-  `FocusChanged`.
+  `FocusChanged`. A backend that scrolls to what gets the focus does not
+  where the pointer is held on it: a drag stays on what it was started on.
 * `Quit` — exit the loop after this batch.
 * `SetMenuBar`, `SetStandardMenuBar`, `SetMenuItemState`, `ShowContextMenu`,
   `CloseContextMenu` — see [Menus](#menus).

@@ -40,12 +40,12 @@ use super::util::key;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus,
+    GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetLastActivePopup, GetParent, IsIconic, IsWindowVisible, SetForegroundWindow,
-    SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_RESTORE, SW_SHOWNOACTIVATE,
+    GetAncestor, GetLastActivePopup, GetParent, IsChild, IsIconic, IsWindowVisible,
+    SetForegroundWindow, SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
 };
 
 /// While held, focus changes are reported as a pointer press's, which
@@ -289,8 +289,17 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
         }
         let _ = SetFocus(Some(hwnd));
     }
-    // R5-W1: focus moved by the app is revealed as keyboard focus is.
-    super::frames::scroll_to_visible(shared, id);
+    // R5-W1: focus moved by the app is revealed as keyboard focus is, but
+    // for what a press is on, which would move under the pointer: a colour
+    // picker's square, taller than the flyout it scrolls in.
+    // SAFETY: plain queries.
+    let pressed = unsafe {
+        let held = GetCapture();
+        !held.is_invalid() && (held == hwnd || IsChild(held, hwnd).as_bool())
+    };
+    if !(shared.pointer_press.get() && pressed) {
+        super::frames::scroll_to_visible(shared, id);
+    }
 }
 
 /// `FocusWindow`, once the batch's windows are shown: bring each window to
