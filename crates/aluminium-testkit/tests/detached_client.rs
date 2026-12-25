@@ -9,6 +9,6 @@ mod examples;
 
 #[test]
 fn detached_client_changes_no_batch() {
-    let sent = aluminium_core::headless::rust_views_ignore_an_ops_client(&["detached_client"]);
+    let sent = aluminium_core::headless::rust_views_ignore_an_ops_client(&["detached_client"], &[]);
     assert!(sent >= 4, "{sent} tests send batches");
 }

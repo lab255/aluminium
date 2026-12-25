@@ -16,6 +16,6 @@ mod tables;
 
 #[test]
 fn detached_client_changes_no_batch() {
-    let sent = aluminium::headless::rust_views_ignore_an_ops_client(&["detached_client"]);
+    let sent = aluminium::headless::rust_views_ignore_an_ops_client(&["detached_client"], &[]);
     assert!(sent > 20, "{sent} tests send batches");
 }

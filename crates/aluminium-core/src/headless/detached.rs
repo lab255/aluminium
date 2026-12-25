@@ -4,60 +4,120 @@
 //! [`rust_views_ignore_an_ops_client`] runs the test binary it is called
 //! from twice more, the second time with a client's composite in every
 //! core, attached to nothing. Each run writes the batches every test's
-//! headless drivers apply, and the two have to be the same.
+//! cores send, whoever applies them, and the two have to be the same. The
+//! core itself writes them, so no test with a core is left out; one whose
+//! core sends nothing proves nothing, and fails too. (What has no core has
+//! no client either.)
 
-use super::HeadlessUi;
-use crate::protocol::Mutation;
+use crate::protocol::{Mutation, RowId, WidgetId};
 use crate::runtime::tree::composite::lookup;
 use crate::runtime::tree::{NodeId, Op};
-use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::Path;
+use crate::UiCore;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// The directory to write the batches to, one file per test.
 const TRACE_ENV: &str = "ALUMINIUM_HEADLESS_TRACE";
 /// Set: every driver's core has a detached client composite.
 const CLIENT_ENV: &str = "ALUMINIUM_HEADLESS_DETACHED_CLIENT";
+/// The file of a core on a thread that is no test's.
+const NO_TEST: &str = "(a thread without a name)";
 
-/// Called for each new driver.
-pub(super) fn attach(ui: &HeadlessUi) {
-    if std::env::var_os(CLIENT_ENV).is_none() {
+/// The file for the running test, if traces are being written.
+fn trace_file() -> Option<BufWriter<File>> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let dir = DIR.get_or_init(|| std::env::var_os(TRACE_ENV).map(PathBuf::from));
+    let dir = dir.as_ref()?;
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or(NO_TEST).replace("::", ".");
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join(test));
+    Some(BufWriter::new(file.expect("a trace file")))
+}
+
+/// Called for each new core, in a build with debug assertions: the test has
+/// a file from here on, empty until a batch is sent.
+pub(crate) fn trace_core(core: &UiCore) {
+    static CLIENT: OnceLock<bool> = OnceLock::new();
+    trace_file();
+    if !CLIENT.get_or_init(|| std::env::var_os(CLIENT_ENV).is_some()) {
         return;
     }
     let kind = lookup("VStack").expect("a kind").kind.node_kind();
     let id = NodeId(NodeId::RESERVED - 1); // no test's own
-    let made = ui.core().apply_ops(&[Op::CreateNode { id, kind }]);
+    let made = core.apply_ops(&[Op::CreateNode { id, kind }]);
     made.expect("a detached node");
 }
 
-/// Called for each batch a driver applies.
-pub(super) fn record(batch: &[Mutation]) {
-    let Some(dir) = std::env::var_os(TRACE_ENV) else {
+/// Called for each batch a core sends, in a build with debug assertions.
+pub(crate) fn trace_batch(batch: &[Mutation]) {
+    if batch.is_empty() {
+        return;
+    }
+    let Some(mut file) = trace_file() else {
         return;
     };
-    let thread = std::thread::current();
-    let Some(test) = thread.name().filter(|_| !batch.is_empty()) else {
-        return;
-    };
-    let file = Path::new(&dir).join(test.replace("::", "."));
-    let file = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(file);
-    let mut file = std::io::BufWriter::new(file.expect("a trace file"));
-    for mutation in batch {
-        writeln!(file, "{mutation:?}").expect("a trace line");
+    for mutation in settled(batch) {
+        match mutation {
+            // A calendar's, until midnight: another number each time.
+            Mutation::StartTimer { id, ms } if *ms > 60_000 => {
+                writeln!(file, "StartTimer {{ id: {id:?}, ms: long }}")
+            }
+            _ => writeln!(file, "{mutation:?}"),
+        }
+        .expect("a trace line");
     }
     writeln!(file, "--").expect("a trace line");
 }
 
+/// `batch` in an order that is the same each time: a table sends the
+/// `PutRows` and `Destroy`s of several rows in the order of a hash map. Two
+/// writes to one row stay as they were sent.
+fn settled(batch: &[Mutation]) -> Vec<&Mutation> {
+    /// The kind of a mutation that may move, its widget and its rows.
+    type Place = (u8, WidgetId, Vec<RowId>);
+    fn place(m: &Mutation) -> Option<Place> {
+        match m {
+            Mutation::PutRows { id, rows } => {
+                Some((0, *id, rows.iter().map(|row| row.id).collect()))
+            }
+            Mutation::Destroy { id } => Some((1, *id, Vec::new())),
+            _ => None,
+        }
+    }
+    /// Whether two writes share a row but not all of them: no sort by place
+    /// would keep those in order, so their run stays as it is.
+    fn overlap(run: &[(Option<Place>, &Mutation)]) -> bool {
+        let mut writer = HashMap::new();
+        run.iter().filter_map(|(place, _)| place.as_ref()).any(|p| {
+            p.2.iter()
+                .any(|row| *writer.entry((p.1, *row)).or_insert(&p.2) != &p.2)
+        })
+    }
+    let mut placed: Vec<_> = batch.iter().map(|m| (place(m), m)).collect();
+    let kind = |p: &Option<Place>| p.as_ref().map(|p| p.0);
+    for run in placed.chunk_by_mut(|a, b| kind(&a.0) == kind(&b.0)) {
+        if kind(&run[0].0).is_some() && !overlap(run) {
+            run.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+    }
+    placed.into_iter().map(|(_, m)| m).collect()
+}
+
 /// Runs this test binary's tests with and without a detached client, but for
 /// those whose names contain one of `skip` (the caller itself among them),
-/// and panics if any test does not send the same batches, or fails.
-/// Returns how many tests sent any.
+/// and panics if any test does not send the same batches, or fails, or has
+/// a core that sends none and is not in `silent` (the exact list, in order,
+/// with dots for `::`). Returns how many tests sent any: none without debug
+/// assertions.
 #[doc(hidden)]
-pub fn rust_views_ignore_an_ops_client(skip: &[&str]) -> usize {
+pub fn rust_views_ignore_an_ops_client(skip: &[&str], silent: &[&str]) -> usize {
     let root = std::env::temp_dir().join(format!("aluminium-detached-{}", std::process::id()));
     let runs = ["without", "with"].map(|name| {
         let dir = root.join(name);
@@ -82,6 +142,9 @@ pub fn rust_views_ignore_an_ops_client(skip: &[&str]) -> usize {
         traces(&dir)
     });
     std::fs::remove_dir_all(&root).ok();
+    let quiet = |(name, trace): (&String, &String)| trace.is_empty().then(|| name.clone());
+    let quiet: Vec<String> = without.iter().filter_map(quiet).collect();
+    assert_eq!(quiet, silent, "tests with a core that sends no batch");
     let mut differ = Vec::new();
     for name in without.keys().chain(with.keys()) {
         let (a, b) = (without.get(name), with.get(name));
@@ -109,7 +172,7 @@ pub fn rust_views_ignore_an_ops_client(skip: &[&str]) -> usize {
         differ.len(),
         differ.join("\n")
     );
-    without.len()
+    without.len() - silent.len()
 }
 
 fn traces(dir: &Path) -> BTreeMap<String, String> {
@@ -119,22 +182,29 @@ fn traces(dir: &Path) -> BTreeMap<String, String> {
             let entry = entry.expect("a trace");
             let name = entry.file_name().to_string_lossy().into_owned();
             let trace = std::fs::read(entry.path()).expect("a trace");
-            (name, settled(&String::from_utf8_lossy(&trace)))
+            (name, String::from_utf8_lossy(&trace).into_owned())
         })
         .collect()
 }
 
-/// `trace` with each run of `PutRows`, and of `Destroy`, sorted: a table
-/// sends those of several rows in the order of a hash map, another one each
-/// time.
-fn settled(trace: &str) -> String {
-    let any_order = |line: &str| {
-        let kinds = ["PutRows {", "Destroy {"];
-        kinds.into_iter().find(|kind| line.starts_with(kind))
-    };
-    let mut lines: Vec<&str> = trace.lines().collect();
-    for run in lines.chunk_by_mut(|a, b| any_order(a).is_some() && any_order(a) == any_order(b)) {
-        run.sort_unstable();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::TableRow;
+
+    #[test]
+    fn two_writes_to_one_row_keep_their_order() {
+        let put = |rows: &[u64], height: f32| {
+            let row = |id: &u64| TableRow::new(RowId(*id), 0, height, Vec::new());
+            Mutation::PutRows {
+                id: WidgetId(1),
+                rows: rows.iter().map(row).collect(),
+            }
+        };
+        let trace = |batch: &[Mutation]| format!("{:?}", settled(batch));
+        let same = |a: Mutation, b: Mutation| trace(&[a.clone(), b.clone()]) == trace(&[b, a]);
+        assert!(same(put(&[2], 1.0), put(&[1], 1.0)));
+        assert!(!same(put(&[1], 1.0), put(&[1], 2.0)));
+        assert!(!same(put(&[1, 2], 1.0), put(&[1], 2.0)));
     }
-    lines.join("\n")
 }
