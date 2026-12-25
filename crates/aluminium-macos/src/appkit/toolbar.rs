@@ -492,7 +492,15 @@ impl ToolbarDelegate {
 
     /// Report a search field's text when it differs from the last report.
     fn search_edited(&self, id: ToolbarItemId, text: &str) {
-        if self.ivars().quiet.get() || self.model_item(id).is_none_or(|i| !i.enabled) {
+        self.report_search(id, text, false);
+    }
+
+    /// [`search_edited`](Self::search_edited). A disabled item takes no new
+    /// input; what the field had `taken` before is reported all the same, and
+    /// of an item that is gone nothing is.
+    fn report_search(&self, id: ToolbarItemId, text: &str, taken: bool) {
+        let enabled = self.model_item(id).map(|i| i.enabled);
+        if self.ivars().quiet.get() || enabled.is_none_or(|enabled| !enabled && !taken) {
             return;
         }
         let shared = self.ivars().shared.upgrade();
@@ -1019,7 +1027,8 @@ impl ToolbarDelegate {
     /// meanwhile settles when the composition ends, as a text input's does
     /// (the contract's "Text input and IME composition"). Committed, the
     /// user's text wins and is reported, and the held write is dropped;
-    /// `cancelled`, the app's write stands and the field shows it.
+    /// `cancelled`, the app's write stands and the field shows it. The item may
+    /// be disabled by now: the field took the text before.
     pub(super) fn input_call_ended(&self, id: ToolbarItemId, cancelled: bool) {
         let (Some(item), Some(shared)) = (self.search_item_of(id), self.ivars().shared.upgrade())
         else {
@@ -1047,7 +1056,7 @@ impl ToolbarDelegate {
         let held = self.ivars().held.borrow_mut().remove(&id.0);
         match held.filter(|_| cancelled) {
             Some(text) => self.set_search_text(id, &text),
-            None => self.search_edited(id, &field.stringValue().to_string()),
+            None => self.report_search(id, &field.stringValue().to_string(), true),
         }
     }
 
@@ -1337,6 +1346,14 @@ impl ToolbarDelegate {
 
     /// Show a native item's enabled and checked state.
     fn show_state(&self, native: &NSToolbarItem, enabled: bool, checked: Option<bool>) {
+        let field = native
+            .downcast_ref::<NSSearchToolbarItem>()
+            .map(|search| search.searchField());
+        // Disabling the field ends a composition in it.
+        let composed = field.as_ref().filter(|_| !enabled).and_then(|field| {
+            let editor = marked_editor(field)?;
+            Some(editor.string().to_string())
+        });
         let quiet = self.ivars().quiet.replace(true);
         native.setEnabled(enabled);
         if let Some(control) = native
@@ -1345,8 +1362,8 @@ impl ToolbarDelegate {
         {
             control.setEnabled(enabled);
         }
-        if let Some(search) = native.downcast_ref::<NSSearchToolbarItem>() {
-            search.searchField().setEnabled(enabled);
+        if let Some(field) = &field {
+            field.setEnabled(enabled);
             // Disabling it may have ended a search with no word of it.
             self.conceal();
         }
@@ -1354,6 +1371,16 @@ impl ToolbarDelegate {
             show_checked(native, checked);
         }
         self.ivars().quiet.set(quiet);
+        if let (Some(field), Some(composed)) = (field, composed) {
+            // The field kept what the user composed, or AppKit took it out.
+            let cancelled = field.stringValue().to_string() != composed;
+            let id = ToolbarItemId(field.tag() as u64);
+            let held = cancelled.then(|| self.ivars().held.borrow_mut().remove(&id.0));
+            match held.flatten() {
+                Some(text) => self.set_search_text(id, &text),
+                None => self.input_call_ended(id, cancelled),
+            }
+        }
     }
 }
 
