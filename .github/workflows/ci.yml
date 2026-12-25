@@ -138,7 +138,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.oses) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # On Windows the Test step alone takes about 40 minutes.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
