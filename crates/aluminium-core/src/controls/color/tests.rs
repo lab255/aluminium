@@ -669,12 +669,16 @@ fn the_knob_is_where_a_press_gives_its_colour() {
 
 /// The frame of the one surface in `part` that is as large as a thumb.
 fn knob_of(t: &T, part: &str) -> crate::protocol::Rect {
+    t.ui.absolute_frame(knob_id(t, part))
+}
+
+fn knob_id(t: &T, part: &str) -> WidgetId {
     let part = t.id(part);
     let children = t.ui.native_children(NativeParent::SurfaceContent(part));
     let last = children
         .iter()
         .rfind(|id| t.ui.widget(**id).kind == WidgetKind::Surface);
-    t.ui.absolute_frame(*last.expect("a knob"))
+    *last.expect("a knob")
 }
 
 #[test]
@@ -1874,6 +1878,141 @@ fn the_rings_read_against_the_window_in_every_theme() {
                         theme.name
                     );
                 }
+            }
+        }
+    }
+}
+
+/// The surface around the square, if the picker mounts one: its frame is a
+/// ring's width outside the square's.
+fn ring_of(t: &T, ring: f32) -> Option<WidgetId> {
+    let square = t.ui.absolute_frame(t.id("c.square"));
+    let mut all = t.ui.widgets.keys().copied();
+    all.find(|id| {
+        let f = t.ui.absolute_frame(*id);
+        let out = [
+            square.x - f.x,
+            square.y - f.y,
+            f.x + f.width - square.x - square.width,
+            f.y + f.height - square.y - square.height,
+        ];
+        out.iter().all(|out| (out - ring).abs() < 0.01)
+    })
+}
+
+/// While the square has the focus a ring lies around it, on the panel and
+/// clear of the other parts. AppKit draws its own, so there is none there.
+#[test]
+fn the_focused_square_has_one_ring_around_it() {
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        for popup in [false, true] {
+            let system = System {
+                platform,
+                body: 14.0,
+            };
+            let (mut t, ..) = picker_on(
+                system,
+                headless_capabilities(),
+                BLUE,
+                move |p| match popup {
+                    true => p,
+                    false => inline(p),
+                },
+            );
+            if popup {
+                t.click("c");
+            }
+            let what = format!("{platform:?}, popup {popup}");
+            let theme = Theme::for_platform(platform);
+            let width = theme.metrics.get(crate::theme::MetricToken::FocusRingWidth);
+            let Some(ring) = ring_of(&t, width) else {
+                assert_eq!(platform, Platform::MacOS, "{what}: no ring");
+                continue;
+            };
+            assert_ne!(platform, Platform::MacOS, "{what}: a second ring");
+            let shown = |t: &T| t.ui.widget(ring).border_width;
+            if !popup {
+                assert_eq!(shown(&t), 0.0, "{what}: at rest");
+                t.press(Key::Tab);
+            }
+            assert_eq!(t.focused(), "c.saturation");
+            assert_eq!(shown(&t), width, "{what}");
+            t.press(Key::ArrowUp);
+            assert_eq!(t.focused(), "c.brightness");
+            assert_eq!(shown(&t), width, "{what}: the other axis");
+            let frame = t.ui.absolute_frame(ring);
+            let panel =
+                t.ui.absolute_frame(t.id(if popup { "c.panel" } else { "c" }));
+            let right = panel.x + panel.width - frame.x - frame.width;
+            assert!(
+                frame.x >= panel.x && frame.y >= panel.y && right >= 0.0,
+                "{what}: {frame:?} in {panel:?}"
+            );
+            let hue = t.ui.absolute_frame(t.id("c.hue"));
+            assert!(frame.y + frame.height <= hue.y, "{what}: over the slider");
+            t.press(Key::Tab);
+            assert_eq!(t.focused(), "c.hue");
+            assert_eq!(shown(&t), 0.0, "{what}: after it");
+        }
+    }
+}
+
+/// With the accent itself chosen: the ring reads against the panel, and the
+/// focused knob keeps an edge that reads against its fill and the colour.
+#[test]
+fn the_focus_shows_on_a_colour_like_the_accent() {
+    use crate::protocol::Appearance;
+    use crate::theme::kit::color_space::{composite, contrast_ratio};
+    for theme in themes() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for high in [false, true] {
+                let of = |c: crate::theme::Color| match theme.resolve_with(c, appearance, high) {
+                    ColorValue::Rgba(c) => c,
+                    ColorValue::System(c) => live(c, appearance),
+                };
+                let panel = composite(
+                    of(ColorToken::WindowBackground.into()),
+                    Rgba::rgb(255, 255, 255),
+                );
+                let accent = composite(of(ColorToken::Accent.into()), panel);
+                let with = theme.clone();
+                let system = System {
+                    platform: Platform::Linux,
+                    ..System::default()
+                };
+                let mut t = T::with(system, headless_capabilities(), move || {
+                    let picker = inline(ColorPicker::new(signal(accent)));
+                    ThemeScope::new(with.clone(), picker.test_id("c")).into()
+                });
+                t.ui.set_appearance(appearance);
+                t.ui.set_environment(crate::Environment {
+                    increase_contrast: high,
+                    ..Default::default()
+                });
+                t.settle();
+                t.press(Key::Tab);
+                assert_eq!(t.focused(), "c.saturation");
+                let what = format!("{} {appearance:?} high {high}", theme.name);
+                // The headless colour of a token, to tell which one it is.
+                let label = theme.resolve_with(ColorToken::Label, appearance, high);
+                let drawn = |id: WidgetId| {
+                    let w = t.ui.widget(id);
+                    assert!(w.border_width > 0.0, "{what}");
+                    assert_eq!(w.border_color, Some(label.placeholder_rgba()), "{what}");
+                    of(ColorToken::Label.into())
+                };
+                let width = theme.metrics.get(crate::theme::MetricToken::FocusRingWidth);
+                let ring = drawn(ring_of(&t, width).expect("a ring"));
+                let ratio = contrast_ratio(composite(ring, panel), panel);
+                assert!(ratio >= 3.0, "{what}: the ring {ratio:.2}");
+
+                let edge = composite(drawn(knob_id(&t, "c.saturation")), accent);
+                let thumb = theme.components.slider_thumb.rest.background.unwrap();
+                let fill = composite(of(thumb), panel);
+                let ratio = contrast_ratio(edge, fill);
+                assert!(ratio >= 3.0, "{what}: the edge on the fill {ratio:.2}");
+                let ratio = contrast_ratio(edge, accent).max(contrast_ratio(fill, accent));
+                assert!(ratio >= 3.0, "{what}: the knob on the accent {ratio:.2}");
             }
         }
     }

@@ -991,6 +991,11 @@ ring. The rings are held to 3:1. Where the user or the theme asks for more
 contrast the edge is `StrongBorder` instead, at 3:1 or more; so are those of
 the square, the sliders and the preview.
 
+The focused square has a ring around it, on the panel: AppKit's own on
+macOS, and that of a focused swatch elsewhere. A knob's outline is always in
+the text's colour, and thicker while its part has the focus: an outline in
+the accent would be lost on a colour like it.
+
 **From TypeScript.** The composite kind `ColorPicker` takes and gives back
 hex codes and reports `ColorChanged`; the typed builder comes with W6-L2.
 Its props but `pickerStyle` and `controlStyle` change the picker there is:

@@ -17,7 +17,9 @@ use crate::protocol::{
 };
 use crate::reactive::{memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
-use crate::theme::{push_dynamic_color_prop, ColorToken, Length, MetricToken, Space, Theme};
+use crate::theme::{
+    push_dynamic_color_prop, ColorToken, Length, MetricToken, Platform, Space, Theme,
+};
 use crate::view::overlay::key_surface;
 use crate::view::{
     push_a11y_range, Column, Dyn, Element, ElementBuilder, ElementKind, FocusHandle, PathBuilder,
@@ -223,7 +225,9 @@ pub(super) fn popup_size(p: &Picker) -> (f32, f32) {
 fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     let mut column = Column::new()
         .align(Align::Stretch)
-        .child(inset(p, square(p, first, popup), |s| s.under(s.ring)))
+        .child(inset(p, ringed(p, square(p, first, popup)), |s| {
+            s.under(s.ring)
+        }))
         .child(inset(p, track(p, hue(), popup), |s| s.under(s.by_slider())));
     let (q, to) = (p.clone(), first.clone());
     column = column.child(Dyn::new(move || {
@@ -292,7 +296,9 @@ fn knob_side(p: &Picker) -> f32 {
 }
 
 /// A slider's thumb, outlined in the text's colour: it lies on colours of
-/// every kind, and one of its fill and its outline reads on each.
+/// every kind, and one of its fill and its outline reads on each. The focus
+/// makes the outline thicker and leaves its colour: the accent, which rings
+/// other controls, may be the very colour under the knob.
 fn knob(p: &Rc<Picker>, focused: impl Fn() -> bool + 'static) -> Surface {
     let q = p.clone();
     let painter = Painter {
@@ -312,12 +318,9 @@ fn knob(p: &Rc<Picker>, focused: impl Fn() -> bool + 'static) -> Surface {
     let paint = painter.clone();
     push_dynamic_color_prop(
         el,
-        move || match (paint.flags)() {
-            Flags { enabled: false, .. } => ColorToken::TertiaryLabel.into(),
-            Flags { focused: true, .. } => {
-                paint.style().border.unwrap_or(ColorToken::FocusRing.into())
-            }
-            _ => ColorToken::Label.into(),
+        move || match (paint.flags)().enabled {
+            true => ColorToken::Label,
+            false => ColorToken::TertiaryLabel,
         },
         Prop::BorderColor,
     );
@@ -326,8 +329,7 @@ fn knob(p: &Rc<Picker>, focused: impl Fn() -> bool + 'static) -> Surface {
         let ring = (paint.flags)().focused;
         paint.theme.with(|t| {
             let width = t.metrics.get(MetricToken::FocusRingWidth);
-            // Half the ring at rest, so that the focus shows by more than
-            // its colour.
+            // Half the ring at rest: this is what the focus changes.
             width * if ring { 1.0 } else { 0.5 }
         })
     });
@@ -510,6 +512,49 @@ fn square(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
         style.height = Dim::Px(square_height(width.get()));
     }));
     surface.into()
+}
+
+/// The square with a ring around it while it has the focus. The ring lies on
+/// the panel, in the room the parts keep from its edges, and is a focused
+/// swatch's: in the square, or in the accent, it would lie on a colour like
+/// its own. AppKit rings a focused view outside its frame itself. GTK and
+/// Windows draw their focus visual inside it, where the square's colours are.
+fn ringed(p: &Rc<Picker>, square: View) -> View {
+    let appkit = crate::runtime::with_current_host(|host, _, _| host.platform())
+        .is_none_or(|platform| platform == Platform::MacOS);
+    if appkit {
+        return square;
+    }
+    let mut ring = Surface::new().focusable(false).a11y_hidden(true);
+    let el = ring.el_mut();
+    let width = |t: &Theme| t.metrics.get(MetricToken::FocusRingWidth);
+    let theme = p.theme.clone();
+    el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+        style.absolute = Some([Some(-theme.with(width)); 4]);
+    }));
+    let q = p.clone();
+    push_dynamic_color_prop(
+        el,
+        move || {
+            let focused = q.theme.with(|t| t.components.swatch.focused.border);
+            focused.unwrap_or(ColorToken::Label.into())
+        },
+        Prop::BorderColor,
+    );
+    let (theme, focus) = (p.theme.clone(), p.focus);
+    el.push_dynamic(Prop::BorderWidth, move || match focus.get() {
+        Some(Part::Saturation | Part::Brightness) => theme.with(width),
+        _ => 0.0,
+    });
+    let theme = p.theme.clone();
+    el.push_dynamic(Prop::CornerRadius, move || {
+        theme.with(|t| t.metrics.get(MetricToken::RadiusSmall) + width(t))
+    });
+    Column::new()
+        .align(Align::Stretch)
+        .child(ring)
+        .child(square)
+        .into()
 }
 
 /// How high a square of `width` is.
