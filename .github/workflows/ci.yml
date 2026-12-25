@@ -9,6 +9,9 @@ name: CI
 #                 Benchmarks only when code changes, their 2x self-test only
 #                 when the benchmarks change and on main. A dispatch may
 #                 name one platform. After labelling a draft, re-run its CI.
+#                 A dispatch with `captures_only` is no gate: check only
+#                 builds the visual runner, native only takes the captures
+#                 (visual-<image>, for new goldens), and ci-ok fails.
 #   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots, the
 #                 headless visual layouts and the reconciler oracle included;
 #                 all blocking), headless example smoke (Rust;
@@ -64,6 +67,10 @@ on:
         type: choice
         default: all
         options: [all, windows, macos, linux]
+      captures_only:
+        description: "Only the native visual captures, for new goldens: no gate, ci-ok fails"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -100,6 +107,7 @@ jobs:
       native: ${{ steps.plan.outputs.native }}
       bench: ${{ steps.plan.outputs.bench }}
       selftest: ${{ steps.plan.outputs.selftest }}
+      captures: ${{ steps.plan.outputs.captures }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,6 +122,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           PLATFORMS: ${{ inputs.platforms }}
+          CAPTURES_ONLY: ${{ inputs.captures_only }}
           GH_TOKEN: ${{ github.token }}
         run: |
           DRAFT=false LABELS=
@@ -126,7 +135,7 @@ jobs:
             fi
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
-          export EVENT DRAFT LABELS CHANGED PLATFORMS
+          export EVENT DRAFT LABELS CHANGED PLATFORMS CAPTURES_ONLY
           .github/scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
 
   check:
@@ -170,30 +179,32 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: rustfmt
+        if: needs.plan.outputs.captures != 'true'
         run: cargo fmt --all --check
 
       # Each OS lints its own native backend; the other backends compile as
       # stubs there.
       - name: clippy
+        if: needs.plan.outputs.captures != 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # aluminium-core's `wire` feature (the binary encoding, and its tag
       # table test) is off in the workspace build, so it is linted and
       # tested on its own. It is platform-independent, so Linux only.
       - name: clippy aluminium-core --features wire (Linux)
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
 
       # The public `aluminium` crate's Linux features as an app gets them
       # (WebKitGTK and libadwaita on by default, each optional): Cargo's
       # resolution only, so Linux only and nothing is built.
       - name: aluminium facade features (Linux)
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         run: .github/scripts/facade-features.sh
 
       # aluminium-mobile is documented against its real target below.
       - name: rustdoc (warnings denied)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
@@ -201,7 +212,7 @@ jobs:
           --exclude aluminium-mobile
 
       - name: Build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         run: cargo build --workspace --bins --locked
 
       # The hosted Windows runner leaves windows of its own on the desktop
@@ -209,7 +220,7 @@ jobs:
       # can cover the native tests' windows. Log every visible top-level
       # window, then minimise all but the shell's.
       - name: Minimise the runner's own windows (Windows)
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && needs.plan.outputs.captures != 'true' }}
         shell: pwsh
         run: .github/scripts/minimise-runner-windows.ps1
 
@@ -226,7 +237,7 @@ jobs:
       # (every scenario must pass on the reference); the `conformance` job
       # runs the same binary on the native backend.
       - name: Test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
@@ -244,13 +255,13 @@ jobs:
       # The plain GTK configuration (D1): aluminium-gtk built without its
       # default libadwaita feature, native suite included.
       - name: Test aluminium-gtk without libadwaita (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
         run: dbus-run-session -- cargo test -p aluminium-gtk --no-default-features --locked
 
       - name: Test aluminium-core --features wire (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         run: cargo test -p aluminium-core --features wire --locked
 
       # The conformance, visual and polish runners are self-contained
@@ -260,9 +271,13 @@ jobs:
       - name: Collect the conformance and visual test binaries
         if: ${{ !cancelled() }}
         shell: bash
+        env:
+          CAPTURES: ${{ needs.plan.outputs.captures }}
         run: |
           mkdir -p conformance-bin
-          for test in conformance visual polish_native native_shadow preset_metrics; do
+          tests="conformance visual polish_native native_shadow preset_metrics"
+          if [[ "$CAPTURES" == true ]]; then tests=visual; fi
+          for test in $tests; do
             exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
                     --message-format=json \
                   | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
@@ -279,7 +294,7 @@ jobs:
       # goes up on every run, so every pull request has one, whether or
       # not the native jobs run.
       - name: Upload the headless visual report
-        if: ${{ always() }}
+        if: ${{ always() && needs.plan.outputs.captures != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: visual-headless-${{ matrix.os }}
@@ -300,29 +315,29 @@ jobs:
       # immediate successful exit in native mode must fail, as must a
       # crash, a hang and a missing binary.
       - name: Smoke runner self-test
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: .github/scripts/test-run-examples.sh
 
       - name: rustdoc exception self-test
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: .github/scripts/test-rustdoc-known.sh
 
       - name: Rebaseline rule self-test
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: .github/scripts/test-rebaseline-check.sh
 
       # Every example on the headless backend: full startup with the
       # protocol contract validated on every batch, no display needed.
       - name: Headless smoke, Rust examples
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: .github/scripts/run-examples.sh headless target/debug
 
       - name: Headless smoke, TypeScript examples
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: |
           for example in examples/*.ts; do
@@ -338,15 +353,15 @@ jobs:
       # with `npm pack --dry-run` (packages/scripts/stage.mjs), and go up as
       # an artifact for the native job and for packaging.
       - uses: actions/setup-node@v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         with:
           node-version: lts/*
 
       - uses: oven-sh/setup-bun@v2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
 
       - name: Node and Bun hosts, build and stage the prebuilt libraries
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: |
           cargo build -p aluminium-node -p aluminium-capi --locked
@@ -354,7 +369,7 @@ jobs:
           node packages/scripts/stage.mjs binaries
 
       - name: Example sessions on Node and Bun (headless)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         env:
           ALUMINIUM_REQUIRE_ALU: "1"
@@ -374,7 +389,7 @@ jobs:
           done
 
       - name: Upload the prebuilt Node and Bun libraries
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: prebuilt-${{ runner.os }}
@@ -388,7 +403,7 @@ jobs:
       # compile an empty crate; it must be checked against the real target.
       # check/clippy/doc do not link, so no iOS SDK signing is needed.
       - name: iOS backend, check, clippy and rustdoc (aarch64-apple-ios)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
@@ -397,6 +412,7 @@ jobs:
           cargo doc --target aarch64-apple-ios -p aluminium-mobile --no-deps --locked
 
       - name: Upload example binaries for the native smoke job
+        if: needs.plan.outputs.captures != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: examples-${{ runner.os }}
@@ -434,6 +450,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.captures != 'true'
         with:
           name: examples-${{ runner.os }}
           path: smoke-bin
@@ -474,6 +491,7 @@ jobs:
         run: .github/scripts/minimise-runner-windows.ps1
 
       - name: Run every example natively until its smoke timer quits it
+        if: needs.plan.outputs.captures != 'true'
         shell: bash
         env:
           ALUMINIUM_SMOKE_MS: "1500"
@@ -494,30 +512,30 @@ jobs:
       # in app code that must not block a native window resize
       # (packages/aluminium-node/test/fixtures/busy-resize.ts).
       - name: Fetch the prebuilt Node addon (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: prebuilt-${{ runner.os }}
           path: packages
 
       - uses: actions/setup-node@v4
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
         with:
           node-version: lts/*
 
       - name: TypeScript examples natively under Node (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
         run: node packages/aluminium-node/test/native-macos.test.mjs
 
       - uses: oven-sh/setup-bun@v2
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
 
       - name: TypeScript examples natively under Bun (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
         run: bun packages/aluminium-bun/test/native-macos.test.mjs
 
       - name: Run the conformance scenarios natively
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         env:
           ALUMINIUM_CONFORMANCE: native
@@ -534,7 +552,7 @@ jobs:
       # the visual snapshots run on) builds what the backend's core builds,
       # with the same ids, for an app with a platform-only widget.
       - name: The reference's ids on the native backend
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         env:
           ALUMINIUM_CONFORMANCE: native
@@ -552,7 +570,7 @@ jobs:
       # preset does not declare fails. It needs a display, so `check` skips
       # it; macOS's preset is the core's own metrics.
       - name: Preset metrics against the backend (Linux, Windows)
-        if: ${{ !cancelled() && runner.os != 'macOS' }}
+        if: ${{ !cancelled() && runner.os != 'macOS' && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -565,7 +583,7 @@ jobs:
       # The same binary as plain GTK (D1): ALUMINIUM_GTK_ADWAITA=0 turns
       # the libadwaita path off at run time.
       - name: Run the conformance scenarios natively without libadwaita (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         env:
           ALUMINIUM_CONFORMANCE: native
           ALUMINIUM_GTK_ADWAITA: "0"
@@ -580,7 +598,7 @@ jobs:
       # among them a 2pt label misalignment and an off-scale gap, must fail
       # its assertion. Blocking.
       - name: Polish checks on the native backend
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         env:
           ALUMINIUM_POLISH: native
@@ -625,6 +643,12 @@ jobs:
           cat "$dir/gtk-4.0/settings.ini"
           echo "GTK_CAPTURE_CONFIG=$dir" >> "$GITHUB_ENV"
 
+      # The examples' step does this otherwise: artifacts lose the bit.
+      - name: Make the visual runner executable (captures only)
+        if: needs.plan.outputs.captures == 'true'
+        shell: bash
+        run: chmod +x conformance-bin/*
+
       - name: Visual snapshots on the native backend
         if: ${{ !cancelled() }}
         shell: bash
@@ -650,7 +674,7 @@ jobs:
       # ten unchanged captures must pass, a one-point padding change must
       # fail on layout and pixels.
       - name: Visual tolerance calibration
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         env:
           ALUMINIUM_VISUAL: native
