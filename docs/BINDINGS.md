@@ -235,7 +235,19 @@ from it.
   `NavigableRow`, `Pane`). The client's value wins over the composite's own
   and stays through its re-renders and themes. An empty text or `false`
   sets nothing, so the composite's own value comes back; a client therefore
-  cannot show assistive technology what the kind hides from it.
+  cannot show assistive technology what the kind hides from it. A composite
+  whose view is the client's own node (`ControlSizeScope`) hides that node
+  where it is; shown again, the node is as the client's own `Hidden` says.
+* **What keeps the widgets**: a theme, a style, a widget prop or `Hidden`
+  that comes, changes or goes on a composite leaves the native widgets in it
+  and in its slots mounted, with their focus and text (a hidden or disabled
+  control gives up the focus). So do the kind's own props, except those that
+  change what it is made of: a `Group`'s or `Section`'s `title`, and a
+  `Field`'s or `LabeledContent`'s `label`, between empty and not; a `Page`'s
+  `scroll`; a `Surface`'s `role` to or from `None`; a split's `autosave`; a
+  `Table`'s `columns` and `header`; a `List`'s `buildRows`; a control's
+  `controlStyle`. A theme that changes the tier of a control (native or
+  drawn) gives it a new widget, with its value and focus.
 * **Slots** are filled with `InsertSlotChild`. A composite in a slot is read
   by its parent as data (a `Section` in a `Form`'s `sections`, a `Field` in
   a `Section`'s `rows`, a `Pane` in a `SplitView`'s `panes`); any other node
@@ -275,7 +287,8 @@ from it.
 `Text` is a composite with a role in the theme's type scale and a token
 colour, and `Surface` takes token colours and lengths over its role's look:
 both follow the theme, where a `Label` or a raw surface has the values the
-binding resolved.
+binding resolved. A `Surface` with no `role` sent is a `Group`; `None` is
+the plain container that `Surface::new()` makes in Rust.
 
 The app shell's views are composites too: `NavigationSplit` (`sidebar`,
 `content`, `detail` and `inspector` slots; `detailShown` is bound and

@@ -1047,7 +1047,7 @@ export function Icon(props: IconProps): View;
 
 /** Props of {@link Surface}. */
 export interface SurfaceProps extends CommonProps, LayoutProps {
-  /** What the surface is; `None` for a plain container. Default: `'group'`. */
+  /** What the surface is: a group unless set. `None` for a plain container, which is what Rust's `Surface::new()` makes. Default: `'group'`. */
   role?: Dynamic<'none' | 'group' | 'sidebar' | 'toolbar' | 'card' | 'banner' | 'popover'>;
   /** The fill (the role's when unset). */
   background?: Dynamic<ThemeColor | null>;

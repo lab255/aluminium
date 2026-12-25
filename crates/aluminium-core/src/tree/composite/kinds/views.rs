@@ -303,7 +303,8 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
             "None", "Group", "Sidebar", "Toolbar", "Card", "Banner", "Popover",
         ],
         "Group",
-        "What the surface is; `None` for a plain container.",
+        "What the surface is: a group unless set. `None` for a plain container, which \
+         is what Rust's `Surface::new()` makes.",
     ),
     PropSpec::color("background", "The fill (the role's when unset).").bound(),
     PropSpec::color(

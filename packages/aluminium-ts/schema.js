@@ -4294,7 +4294,7 @@ export const schema = {
         {
           "bound": false,
           "default": "Group",
-          "doc": "What the surface is; `None` for a plain container.",
+          "doc": "What the surface is: a group unless set. `None` for a plain container, which is what Rust's `Surface::new()` makes.",
           "fields": [],
           "name": "role",
           "names": [

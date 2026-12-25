@@ -87,6 +87,9 @@ pub(crate) enum AdoptDefault {
     /// The colour of every text outside a control while it is some (a
     /// disabled section's), reactively, over the client's own colour.
     Dim(DimColor),
+    /// Hidden, over the client's own `Hidden`: the root itself of a
+    /// composite the client hid.
+    Hidden,
 }
 
 /// Whether an element of `kind` is a native control.

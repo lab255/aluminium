@@ -64,17 +64,10 @@ pub(super) fn mount_view_at(
             id
         }
     };
-    // For the next reconciliation. The outermost view has the last word:
-    // what a scope around a composite mounts is the scope's.
-    let inlined = &mut rc.borrow_mut().composite.inlined;
-    match inline {
-        Some(id) => {
-            inlined.insert(node, id);
-        }
-        None if !inlined.is_empty() => {
-            inlined.remove(&node);
-        }
-        None => {}
+    // For the next reconciliation: the outermost composite this view renders
+    // (`reconcile::resolve`). An adopted node stands for itself.
+    if let Some(id) = inline.filter(|_| node.0 >= NodeId::RESERVED) {
+        rc.borrow_mut().composite.inlined.insert(node, id);
     }
     Some(node)
 }

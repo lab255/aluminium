@@ -17,7 +17,8 @@ use crate::runtime::{CoreInner, FocusHandle, HostRole};
 use crate::style::Style;
 use crate::theme::{Theme, ThemeScope, ThemeSource};
 use crate::view::{
-    is_native_control, AdoptDefault, AdoptView, Column, Handlers, Reactive, View, ViewNode,
+    is_native_control, AdoptDefault, AdoptView, Column, Handlers, Reactive, ScopedControl,
+    ScopedView, View, ViewNode,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -57,6 +58,9 @@ pub(crate) struct HostState {
     /// rendered as part of the one whose slot holds them (see
     /// [`View::inline`]).
     pub inlined: HashMap<NodeId, NodeId>,
+    /// The adopted roots hidden with the composite that shows them, each
+    /// with the client's own `Hidden` to go back to.
+    veiled: HashMap<NodeId, bool>,
     /// Scopes to dispose once the core is not borrowed.
     dispose: Vec<Scope>,
     /// Scopes owning signals that live composites may still read (a
@@ -166,6 +170,7 @@ impl HostState {
         self.adopted.remove(&node);
         self.dimmed.remove(&node);
         self.inlined.remove(&node);
+        self.veiled.remove(&node);
         self.themes.system_targets.remove(&ThemeTarget::Node(node));
         if let Some(scope) = self.style_scopes.remove(&node) {
             self.dispose.push(scope);
@@ -330,6 +335,7 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
             composite(id)
                 || inner.composite.defaulted.contains_key(id)
                 || inner.composite.dimmed.contains_key(id)
+                || inner.composite.veiled.contains_key(id)
         }
         _ => false,
     }
@@ -510,6 +516,10 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
         Op::SetProp { id, prop } => {
             // The client's own value: no longer a default.
             let mut inner = rc.borrow_mut();
+            if let (Prop::Hidden(own), Some(kept)) = (&prop, inner.composite.veiled.get_mut(&id)) {
+                *kept = *own; // for when its composite is shown again
+                return Ok(());
+            }
             if let Some(kinds) = inner.composite.defaulted.get_mut(&id) {
                 kinds.remove(&discriminant(&prop));
             }
@@ -1177,9 +1187,13 @@ fn hide_root(view: View) -> View {
             sv.build = Box::new(move || hide_root(build()));
             ViewNode::Scoped(sv)
         }
-        // A client's node (a scope's content) or a list has no visibility
-        // of its own to set here: a hidden box around it does.
-        node @ (ViewNode::Keyed(_) | ViewNode::Adopt(_)) => {
+        // A client's node (a scope's content): it stays where it is.
+        ViewNode::Adopt(mut adopt) => {
+            adopt.defaults.push(AdoptDefault::Hidden);
+            ViewNode::Adopt(adopt)
+        }
+        // No kind's root is a list.
+        node @ ViewNode::Keyed(_) => {
             return Column::new().child(View { node }).hidden(true).into();
         }
     };
@@ -1194,8 +1208,33 @@ pub(crate) fn inline_view(core: &Weak<RefCell<CoreInner>>, state: Rc<CompositeSt
         core: core.clone(),
     };
     match theme {
-        Some(theme) => ThemeScope::new_with(theme, move || render(&composite)).into(),
+        Some(theme) => themed(theme, move || render(&composite)),
         None => render(&composite),
+    }
+}
+
+/// What `build` returns in `theme`, built now rather than at mount: whoever
+/// lays it out sees the same control with a theme around it as without (a
+/// form gives a text entry a line of its own), so the control keeps its
+/// place, and its widget, when the theme comes or goes.
+pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'static) -> View {
+    let view = View::from(ThemeScope::new_with(theme, build));
+    let ViewNode::Scoped(sv) = view.node else {
+        return view;
+    };
+    let (scope, child) = crate::runtime::mount::in_view_scope(sv, |child| child);
+    let control = match &child.node {
+        ViewNode::Element(el) => Some((ScopedControl::Kind(el.kind), el.style.width)),
+        ViewNode::Scoped(sv) => sv.control,
+        _ => None,
+    };
+    View {
+        node: ViewNode::Scoped(ScopedView {
+            inline: child.inline(),
+            build: Box::new(move || child),
+            scope: Some(scope),
+            control,
+        }),
     }
 }
 
@@ -1515,6 +1554,20 @@ fn reapply_defaults(inner: &mut CoreInner, root: NodeId) {
     let Ok(key) = inner.tree.key(root) else {
         return;
     };
+    let hide = defaults.iter().any(|d| matches!(d, AdoptDefault::Hidden));
+    let own = inner.composite.veiled.get(&root).copied();
+    match (hide, own) {
+        (true, None) => {
+            let own = inner.tree.nodes[key].hidden;
+            inner.composite.veiled.insert(root, own);
+            inner.tree.set_hidden(key, true);
+        }
+        (false, Some(own)) => {
+            inner.composite.veiled.remove(&root);
+            inner.tree.set_hidden(key, own);
+        }
+        _ => {}
+    }
     let control = first_control(inner, key);
     let mut wanted: Vec<(LKey, Prop)> = Vec::new();
     for default in &defaults {
@@ -1529,6 +1582,8 @@ fn reapply_defaults(inner: &mut CoreInner, root: NodeId) {
             }
             // The texts, not the control: see `redim`.
             AdoptDefault::Dim(_) => {}
+            // The root itself, above.
+            AdoptDefault::Hidden => {}
             AdoptDefault::ControlSize(size) => {
                 for sized in sized_controls(inner, key) {
                     wanted.push((sized, Prop::ControlSize(*size)));

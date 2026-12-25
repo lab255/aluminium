@@ -143,7 +143,7 @@ impl Composite {
     /// set or cleared later re-renders the owner.
     pub fn in_own_theme(&self, view: impl FnOnce() -> View + 'static) -> View {
         match super::host::data_theme(&self.core, &self.state) {
-            Some(theme) => crate::theme::ThemeScope::new_with(theme, view).into(),
+            Some(theme) => super::host::themed(theme, view),
             None => view(),
         }
     }
@@ -386,19 +386,14 @@ impl Composite {
     ///
     /// The client's value wins, except that an empty text or `false` means
     /// "not set": the kind's own value stays, so a client cannot show what
-    /// the kind hides from assistive technology.
+    /// the kind hides from assistive technology. Without one the prop goes
+    /// back to its default on the same widget (`reconcile::patch_element`).
     pub(crate) fn client_props_on<B: crate::view::ElementBuilder>(&self, mut builder: B) -> B {
         let el = builder.el_mut();
         for prop in self.state.client_props.borrow().iter() {
-            if matches!(prop, Prop::Hidden(_)) {
-                continue; // `host::render` hides the whole view
-            }
-            if !is_unset(prop) {
-                el.push_static_prop(prop.clone());
-            } else if !matches!(prop, Prop::AccessibilityLabel(_)) && !has_setter(el, prop) {
-                // Sent as unset, which keeps the widget: a build that no
-                // longer mentions the prop would replace it. An empty name
-                // is not sent: a themed control would take it for the name.
+            // `host::render` hides the whole view.
+            if !matches!(prop, Prop::Hidden(_)) && client_prop_default(prop).as_ref() != Some(prop)
+            {
                 el.push_static_prop(prop.clone());
             }
         }
@@ -461,24 +456,29 @@ pub(crate) fn client_prop_name(prop: &Prop) -> Option<&'static str> {
     })
 }
 
-/// Whether `el` already sets the prop `kind` (only its variant is used).
-fn has_setter(el: &crate::view::Element, kind: &Prop) -> bool {
-    let kind = std::mem::discriminant(kind);
-    el.props.iter().any(|p| std::mem::discriminant(p) == kind)
-        || el.dyn_props.iter().any(|d| d.kind() == kind)
+/// What a prop a client may set on some composite is when nothing sets it:
+/// an empty text, `false`. `None` for any other prop.
+pub(crate) fn client_prop_default(prop: &Prop) -> Option<Prop> {
+    Some(match prop {
+        Prop::Tooltip(_) => Prop::Tooltip(String::new()),
+        Prop::AccessibilityLabel(_) => Prop::AccessibilityLabel(String::new()),
+        Prop::AccessibilityHelp(_) => Prop::AccessibilityHelp(String::new()),
+        Prop::AccessibilityIdentifier(_) => Prop::AccessibilityIdentifier(String::new()),
+        Prop::AccessibilityHidden(_) => Prop::AccessibilityHidden(false),
+        Prop::AccessibilitySelected(_) => Prop::AccessibilitySelected(false),
+        Prop::AccessibilityRequired(_) => Prop::AccessibilityRequired(false),
+        _ => return None,
+    })
 }
 
-/// Whether a client prop says nothing: an empty text, `false`.
-fn is_unset(prop: &Prop) -> bool {
+/// What a prop goes back to on the widget it was applied to, when a build no
+/// longer sets it: what an ops client may unset on a composite, by itself or
+/// with a prop of the kind's (`controlSize`). `None` for a prop whose
+/// absence needs a new widget.
+pub(crate) fn unset_prop(prop: &Prop) -> Option<Prop> {
     match prop {
-        Prop::Tooltip(t)
-        | Prop::AccessibilityLabel(t)
-        | Prop::AccessibilityHelp(t)
-        | Prop::AccessibilityIdentifier(t) => t.is_empty(),
-        Prop::AccessibilityHidden(b)
-        | Prop::AccessibilitySelected(b)
-        | Prop::AccessibilityRequired(b) => !b,
-        _ => false,
+        Prop::ControlSize(_) => Some(Prop::ControlSize(Default::default())),
+        prop => client_prop_default(prop),
     }
 }
 

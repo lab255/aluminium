@@ -796,6 +796,11 @@ Within `ui`:
   put typing into the wrong field. A
   `Field`'s `error`, `help` and `subtitle` can come and go freely if they
   are given from the start (as a closure that returns `''`).
+* A prop that changes what a component is made of mounts its content again:
+  `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
+  becomes empty or stops being; `scroll` of `ui.Page`; `role` of
+  `ui.Surface` to or from `'None'` (`'Group'` is the default, unlike
+  Rust's `Surface::new()`); `autosave` of a split.
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
   the widget props.
 * The parts of `ui.Select`'s and the pickers' popups have no `testId`.
