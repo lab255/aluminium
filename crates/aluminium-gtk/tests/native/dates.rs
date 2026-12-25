@@ -222,7 +222,12 @@ fn the_calendar_follows_a_changed_locale() {
                 .padding(12.0)
                 .gap(8.0)
                 .child(DatePicker::new(date))
-                .child(DatePicker::new(date).style(DatePickerStyle::Calendar))
+                // The drawn one: GTK writes its own when it is made.
+                .child(
+                    DatePicker::new(date)
+                        .style(DatePickerStyle::Calendar)
+                        .control_style(ControlStyle::Themed),
+                )
                 .into()
         })
         .size(420.0, 480.0),

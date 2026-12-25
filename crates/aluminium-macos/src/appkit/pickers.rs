@@ -37,6 +37,7 @@
 //! that cannot answer; one that has gone reports nothing.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
@@ -183,28 +184,47 @@ impl AluDatePicker {
 
     /// Whether the field's calendar is open over it.
     pub(super) fn is_open(&self) -> bool {
-        self.window().is_some_and(|window| {
-            let children = window.childWindows();
-            children.is_some_and(|c| c.iter().any(|child| is_overlay(&child)))
+        self.overlay().is_some()
+    }
+
+    /// The window of the calendar that is open over the field: the one that
+    /// covers it.
+    fn overlay(&self) -> Option<Retained<NSWindow>> {
+        let window = self.window()?;
+        let field = window.convertRectToScreen(self.convertRect_toView(self.bounds(), None));
+        window.childWindows()?.iter().find(|child| {
+            let over = child.frame();
+            is_overlay(child)
+                && over.origin.x <= field.origin.x
+                && over.origin.y <= field.origin.y
+                && over.max().x >= field.max().x
+                && over.max().y >= field.max().y
         })
     }
 
+    /// Whether the calendar over the field has the window's focus.
+    pub(super) fn has_focused_overlay(&self) -> bool {
+        let responder = self.window().and_then(|window| window.firstResponder());
+        let view = responder.and_then(|r| r.downcast::<NSView>().ok());
+        match (view.and_then(|view| view.window()), self.overlay()) {
+            (Some(window), Some(overlay)) => std::ptr::eq(&*window, &*overlay),
+            _ => false,
+        }
+    }
+
     pub(super) fn set_enabled(&self, enabled: bool) {
-        if !enabled && self.isEnabled() && self.is_open() {
-            // Hiding the field closes its calendar, and disabling it does
-            // not. The focus, which it would lose either way, must not go
-            // on to the next control.
+        if !enabled && self.is_open() {
+            // Disabling the field does not close its calendar; the focus
+            // leaving it does, and so does hiding it. It loses the focus
+            // either way, which must not go on to the next control.
             if let Some(window) = self.window() {
-                if window
-                    .firstResponder()
-                    .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), self))
-                {
-                    window.makeFirstResponder(None);
-                }
+                window.makeFirstResponder(None);
             }
-            let hidden = self.isHidden();
-            self.setHidden(true);
-            self.setHidden(hidden);
+            if self.is_open() {
+                let hidden = self.isHidden();
+                self.setHidden(true);
+                self.setHidden(hidden);
+            }
         }
         self.setEnabled(enabled);
     }
@@ -219,6 +239,24 @@ impl AluDatePicker {
     }
 }
 
+/// The date field whose open calendar `window` is. AppKit gives the focus to
+/// a picker of its own in there, which stands for the field.
+pub(super) fn field_under(
+    window: &NSWindow,
+    widgets: &HashMap<WidgetId, WidgetEntry>,
+) -> Option<WidgetId> {
+    if !is_overlay(window) {
+        return None;
+    }
+    widgets.iter().find_map(|(&id, entry)| {
+        let NativeWidget::DatePicker(picker) = &entry.widget else {
+            return None;
+        };
+        let overlay = picker.overlay()?;
+        std::ptr::eq(&*overlay, window).then_some(id)
+    })
+}
+
 /// Whether `window` is the calendar AppKit opens over a date field.
 fn is_overlay(window: &NSWindow) -> bool {
     window.isVisible()
@@ -226,7 +264,7 @@ fn is_overlay(window: &NSWindow) -> bool {
             .class()
             .name()
             .to_bytes()
-            .ends_with(b"DatePickerOverlayWindow")
+            .ends_with(b"DatePickerOverlayPanel")
 }
 
 /// The Gregorian calendar in a zone fixed at the user's offset from UTC now.

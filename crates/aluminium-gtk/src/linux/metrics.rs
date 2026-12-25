@@ -43,12 +43,14 @@ use super::palette::Palette;
 use super::props::{LARGE_CLASS, SMALL_CLASS};
 use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, Rect, Rgba, SystemColor, TextMeasurer, TextStyle, WidgetKind,
+    Appearance, ControlSize, DateParts, DateStyle, Rect, Rgba, Size, SystemColor, TextMeasurer,
+    TextStyle, WidgetKind,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::theme::{LayoutMetrics, Platform};
 use aluminium_core::Edges;
 use gtk4::prelude::*;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The sizes every control is measured at.
@@ -88,6 +90,8 @@ enum Table {
         // Boxed: the palette is most of the variant (clippy's
         // large_enum_variant against `CoreDefault`).
         palette: Box<Palette>,
+        /// A calendar's size, and the language it was measured in.
+        calendar: RefCell<Option<(String, Size)>>,
     },
 }
 
@@ -112,6 +116,7 @@ impl Metrics {
             controls: table,
             layout: super::layout::measured(),
             palette: Box::new(palette),
+            calendar: RefCell::default(),
         }))
     }
 
@@ -137,7 +142,7 @@ impl Metrics {
     }
 }
 
-const KINDS: [WidgetKind; 16] = [
+const KINDS: [WidgetKind; 17] = [
     WidgetKind::Label,
     WidgetKind::Button,
     WidgetKind::TextInput,
@@ -154,6 +159,7 @@ const KINDS: [WidgetKind; 16] = [
     WidgetKind::Divider,
     WidgetKind::Surface,
     WidgetKind::SecureInput,
+    WidgetKind::ColorWell,
 ];
 
 impl PlatformMetrics for Metrics {
@@ -173,6 +179,20 @@ impl PlatformMetrics for Metrics {
             Table::CoreDefault => DefaultMetrics.calendar_locale(),
             Table::Measured { .. } => super::locale::current(),
         }
+    }
+
+    // The core asks for a calendar's: GTK has no date field.
+    fn date_picker_size(&self, parts: DateParts, style: DateStyle, size: ControlSize) -> Size {
+        let Table::Measured { calendar, .. } = &*self.0 else {
+            return DefaultMetrics.date_picker_size(parts, style, size);
+        };
+        let language = super::locale::current().language;
+        let mut calendar = calendar.borrow_mut();
+        if calendar.as_ref().is_none_or(|(of, _)| *of != language) {
+            let (width, height) = super::pickers::calendar_size();
+            *calendar = Some((language, Size::new(width, height)));
+        }
+        calendar.as_ref().map(|(_, size)| *size).unwrap_or_default()
     }
 
     fn local_now(&self) -> aluminium_core::protocol::DateTime {
@@ -405,6 +425,13 @@ impl<'a> Lab<'a> {
                 let switch = gtk4::Switch::new();
                 let inner = self.measure_in(&wrap(&switch), size, switch.upcast_ref());
                 ControlMetrics::fixed(inner.nat_w, inner.nat_h).with_alignment_insets(inner.insets)
+            }
+            WidgetKind::ColorWell => {
+                let well = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
+                let m = self.measure(well.upcast_ref(), size);
+                ControlMetrics::fixed(m.nat_w, m.nat_h)
+                    .with_min_size(m.min_w, m.min_h)
+                    .with_alignment_insets(m.insets)
             }
             WidgetKind::ProgressBar => {
                 let m = self.measure(gtk4::ProgressBar::new().upcast_ref(), size);

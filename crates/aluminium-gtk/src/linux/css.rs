@@ -56,6 +56,13 @@ checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
    borderless entry takes the theme's own `.flat` class.) */
 textview.alu-plain, textview.alu-plain > text { background: none; }
 
+/* A colour well (`pickers`). GTK lays a calendar's day out as chosen in
+   every month the user looks at: only the day that is chosen is shown so. */
+colorbutton.alu-size-small > button { min-height: 16px; padding: 2px; }
+colorbutton.alu-size-large > button { min-height: 32px; padding: 7px; }
+calendar.alu-browsed > grid > label.day-number:selected {
+  background: none; color: inherit; outline-color: transparent; box-shadow: none; }
+
 /* A disabled surface is a themed control, and the core paints its text and
    icons in the theme's disabled colours. GTK would fade them again. */
 alu-canvas:disabled > label, alu-canvas:disabled > picture { opacity: 1; filter: none; }

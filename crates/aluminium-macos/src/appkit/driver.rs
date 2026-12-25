@@ -1894,6 +1894,10 @@ impl BackendTestDriver for MacosTestDriver {
                 .is_some_and(|(window, focus)| std::ptr::eq(&*window, &**focus))
         };
         snapshot.focused = match &entry.widget {
+            // Also while AppKit's calendar over it has the keyboard.
+            NativeWidget::DatePicker(picker) => {
+                (is_focused(picker) || picker.has_focused_overlay()) && in_focus_window(picker)
+            }
             NativeWidget::RadioGroup { buttons, .. } => {
                 buttons.iter().any(|b| is_focused(b) && in_focus_window(b))
             }

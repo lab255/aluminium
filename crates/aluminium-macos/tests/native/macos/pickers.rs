@@ -245,6 +245,36 @@ fn open_calendar(driver: &mut MacosTestDriver, field: &NSDatePicker) {
     );
 }
 
+/// Press `key` through the app's event queue, as the keyboard does: AppKit
+/// watches there for the Escape that closes its calendar.
+fn post_key(driver: &mut MacosTestDriver, key: Key) {
+    let (code, text) = match key {
+        Key::Escape => (53, "\u{1b}"),
+        Key::Enter => (36, "\r"),
+        Key::ArrowDown => (125, "\u{f701}"),
+        key => panic!("no key code for {key:?}"),
+    };
+    let text = NSString::from_str(text);
+    let window = driver.window(WINDOW).unwrap();
+    for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            &text,
+            &text,
+            false,
+            code,
+        )
+        .expect("a key event");
+        NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+    }
+    driver.run_for(SETTLE);
+}
+
 /// The text a field shows.
 fn text_of(field: &NSDatePicker) -> String {
     let formatter = NSDateFormatter::new();
@@ -330,7 +360,7 @@ fn a_calendar_reports_clicks_and_arrow_keys() {
             .into()
     });
     let calendar = date_picker(&driver);
-    click(&mut driver, &calendar, 70.0, 80.0);
+    click(&mut driver, &calendar, 90.0, 80.0);
     let clicked = take_log();
     assert_eq!(clicked.len(), 1, "one change for one click: {clicked:?}");
     let chosen = day(&clicked[0]);
@@ -338,7 +368,7 @@ fn a_calendar_reports_clicks_and_arrow_keys() {
     let id = only(&driver, WidgetKind::DatePicker);
     assert!(driver.snapshot(id).unwrap().focused);
     // On the day that is chosen already.
-    click(&mut driver, &calendar, 70.0, 80.0);
+    click(&mut driver, &calendar, 90.0, 80.0);
     assert_eq!(take_log(), [""; 0]);
     // AppKit sends no action for these.
     driver
@@ -421,15 +451,23 @@ fn a_fields_calendar_opens_and_closes() {
     // The key that closes it is no button's.
     for (key, button) in [(Key::Escape, "cancel"), (Key::Enter, "ok")] {
         open_calendar(&mut driver, &field);
-        driver.send_key(WINDOW, key, Modifiers::NONE).unwrap();
-        driver.run_for(SETTLE);
+        // Its keyboard is the field's.
+        let id = only(&driver, WidgetKind::DatePicker);
+        assert!(driver.snapshot(id).unwrap().focused);
+        post_key(&mut driver, key);
         assert_eq!(overlay(), None, "{key:?} closes it");
         assert_eq!(take_log(), [""; 0], "{key:?}");
-        driver.send_key(WINDOW, key, Modifiers::NONE).unwrap();
-        driver.run_for(SETTLE);
+        post_key(&mut driver, key);
         assert_eq!(take_log(), [button]);
     }
     assert!(a_date(&driver, "2024-10-16"));
+    // An arrow key in it changes the date.
+    open_calendar(&mut driver, &field);
+    post_key(&mut driver, Key::ArrowDown);
+    assert!(!a_date(&driver, "2024-10-16"), "{:?}", text_of(&field));
+    assert!(overlay().is_some());
+    post_key(&mut driver, Key::Escape);
+    assert_eq!(take_log(), [""; 0]);
 }
 
 fn a_fields_calendar_goes_with_the_field() {
@@ -591,7 +629,8 @@ fn a_field_follows_the_systems_locale() {
         assert_eq!(identifier, locale);
         let (frame, fit) = (field.frame().size, field.fittingSize());
         assert!(
-            frame.width >= fit.width && frame.width <= fit.width + 1.0,
+            // Its width is for the widest date.
+            frame.width >= fit.width && frame.width <= fit.width + 8.0,
             "{locale}: {frame:?} for {fit:?}"
         );
         frame.width
@@ -814,8 +853,10 @@ fn drag_in_panel(driver: &mut MacosTestDriver) {
     let content = panel.contentView().expect("content");
     let wheel = views(&content)
         .into_iter()
-        .filter(|v| v.frame().size.width > 80.0 && v.frame().size.height > 80.0)
-        .next_back()
+        .find(|v| {
+            let name = v.class().name().to_string_lossy();
+            name.ends_with("NSColorPickerWheelView")
+        })
         .expect("a colour wheel");
     let area = wheel.convertRect_toView(wheel.bounds(), None);
     let at = |dx: f64| {
@@ -841,7 +882,13 @@ fn a_drag_in_the_colour_panel_ends_with_a_commit() {
         take_log();
         drag_in_panel(&mut driver);
         let heard = take_log();
-        let last = heard.last().expect("the drag is heard");
+        let last = heard.last().unwrap_or_else(|| {
+            let names: Vec<_> = views(&panel().contentView().unwrap())
+                .iter()
+                .map(|v| format!("{} {:?}", v.class().name().to_string_lossy(), v.frame()))
+                .collect();
+            panic!("the drag is not heard: {names:#?}")
+        });
         assert!(has_text(&driver, &format!("{} 0000FFFF", &last[2..])));
         match update {
             ColorUpdate::Live => assert!(heard.len() > 1, "each step: {heard:?}"),
@@ -984,6 +1031,9 @@ fn an_alert_blocks_the_pickers_and_the_panel() {
         click_native(&mut driver, &ok);
         driver.run_for(Duration::from_millis(600));
         assert!(!alert.window().isVisible(), "{name}");
+        panel().close();
+        driver.run_for(QUIET);
+        assert!(!well.isActive());
     }
 }
 

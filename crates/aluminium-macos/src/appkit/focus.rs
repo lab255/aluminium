@@ -231,7 +231,11 @@ impl Shared {
             }
             // SAFETY: `superview` is a plain property read on the main
             // thread.
-            view = unsafe { view.superview() }?;
+            view = match unsafe { view.superview() } {
+                Some(parent) => parent,
+                // Perhaps in the calendar over a date field.
+                None => return super::pickers::field_under(&*view.window()?, &st.widgets),
+            };
         }
     }
 

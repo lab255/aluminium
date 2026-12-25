@@ -1016,7 +1016,11 @@ impl Scenario {
 
     /// Choose `date` in a date picker, native or drawn: a drawn one is asked
     /// for a day of the month it shows, and is named by its test id.
-    pub fn choose_date(self, target: impl Into<Locator>, date: aluminium_core::protocol::Date) -> Self {
+    pub fn choose_date(
+        self,
+        target: impl Into<Locator>,
+        date: aluminium_core::protocol::Date,
+    ) -> Self {
         let midnight = aluminium_core::protocol::DateTime::UNIX_EPOCH.time;
         let at = aluminium_core::protocol::DateTime::new(date, midnight);
         self.act(target, NativeAction::SetDate(at))
