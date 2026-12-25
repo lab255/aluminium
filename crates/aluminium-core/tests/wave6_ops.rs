@@ -1621,3 +1621,56 @@ fn a_surface_nobody_listens_to_any_more_lets_the_pointer_through() {
     );
     assert_eq!(mask(&ui), PointerMask::NONE);
 }
+
+/// A surface the client gives an accessible range reports the value an
+/// assistive technology asks for, on a step of the range; its app's own
+/// listener is the only one that hears it.
+#[test]
+fn a_range_adjusted_by_assistive_technology_is_told_to_its_node() {
+    let mut ui = client();
+    let surface = NodeId(60);
+    let range = AccessibilityRange::new(0.5, 0.0, 1.0, 0.25);
+    ops(
+        &mut ui,
+        vec![
+            Op::CreateNode {
+                id: surface,
+                kind: NodeKind::Surface,
+            },
+            Op::SetProp {
+                id: surface,
+                prop: Prop::AccessibilityRole(AccessibilityRole::Slider),
+            },
+            Op::SetProp {
+                id: surface,
+                prop: Prop::AccessibilityRange(Some(Box::new(range))),
+            },
+            Op::InsertChild {
+                parent: ROOT,
+                child: surface,
+                before: None,
+            },
+        ],
+    );
+    let id = ui.only(WidgetKind::Surface);
+    ui.adjust_accessibility(id, 0.75);
+    assert_eq!(events(&mut ui), [], "nobody listens");
+    ops(
+        &mut ui,
+        vec![Op::Listen {
+            id: surface,
+            events: EventMask::VALUE,
+        }],
+    );
+    ui.adjust_accessibility(id, 0.75);
+    ui.adjust_accessibility(id, 7.0);
+    let told: Vec<NodeEventKind> = events(&mut ui)
+        .into_iter()
+        .map(|e| match e {
+            AppEvent::Node { id, kind, .. } if id == surface => kind,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let adjusted = NodeEventKind::AccessibilityAdjusted;
+    assert_eq!(told, [adjusted(0.75), adjusted(1.0)]);
+}

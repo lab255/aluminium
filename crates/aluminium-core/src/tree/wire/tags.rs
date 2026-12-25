@@ -96,6 +96,9 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
         NodeEventKind::CellsReleased(..) => 24,
         NodeEventKind::CellInput(..) => 25,
         NodeEventKind::CellsResized { .. } => 26,
+        NodeEventKind::CellsCleared => 27,
+        NodeEventKind::AccessibilityAdjusted(..) => 28,
+        NodeEventKind::RowMenuShown(..) => 29,
     }
 }
 
@@ -1127,8 +1130,11 @@ fn every_variant_encodes_as_its_declaration_index() {
             columns: 0,
             rows: 0,
         },
+        NodeEventKind::CellsCleared,
+        NodeEventKind::AccessibilityAdjusted(0.0),
+        NodeEventKind::RowMenuShown(Vec::new()),
     ];
-    assert_eq!(samples.len(), 27, "one sample per variant of NodeEventKind");
+    assert_eq!(samples.len(), 30, "one sample per variant of NodeEventKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_event_kind(value) as usize,

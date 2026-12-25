@@ -886,7 +886,7 @@ fn set_client_prop(rc: &Rc<RefCell<CoreInner>>, id: NodeId, prop: Prop) -> Resul
 
 /// Re-render the composite `id`: bump its version and its owners', up to
 /// the composite that renders them all.
-fn bump(rc: &Rc<RefCell<CoreInner>>, id: NodeId) {
+pub(crate) fn bump(rc: &Rc<RefCell<CoreInner>>, id: NodeId) {
     let mut chain = Vec::new();
     {
         let inner = rc.borrow();
@@ -1885,7 +1885,12 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         NodeEventKind::SortRequested { .. } | NodeEventKind::ColumnsChanged(_) => EventMask::ROWS,
         // Always reported: every wanted cell is released exactly once.
         NodeEventKind::CellsWanted(_) | NodeEventKind::CellsReleased(_) => EventMask::NONE,
-        NodeEventKind::CellInput(_) | NodeEventKind::CellsResized { .. } => EventMask::CELLS,
+        NodeEventKind::CellInput(_)
+        | NodeEventKind::CellsResized { .. }
+        | NodeEventKind::CellsCleared => EventMask::CELLS,
+        NodeEventKind::AccessibilityAdjusted(_) => EventMask::VALUE,
+        // The client asked for it by giving the node a menu.
+        NodeEventKind::RowMenuShown(_) => EventMask::NONE,
     }
 }
 

@@ -184,6 +184,11 @@ impl Tree {
                 EventMask::POINTER,
                 NodeEventKind::Pointer(*pointer),
             ),
+            Event::AccessibilityAdjusted { id, value } => (
+                *id,
+                EventMask::VALUE,
+                NodeEventKind::AccessibilityAdjusted(*value),
+            ),
             Event::TextEdited(edit) => (
                 edit.id,
                 EventMask::TEXT,
