@@ -3499,7 +3499,11 @@ fn a_navigation_split_takes_a_detail_and_width_ranges() {
         .take_app_events()
         .into_iter()
         .filter_map(|e| match e {
-            AppEvent::Node { id, kind, .. } if id == NodeId(1) => Some(kind),
+            AppEvent::Node {
+                id: NodeId(1),
+                kind,
+                ..
+            } => Some(kind),
             _ => None,
         })
         .collect();

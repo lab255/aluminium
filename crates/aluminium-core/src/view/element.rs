@@ -248,7 +248,8 @@ impl Element {
 pub(crate) struct DynView {
     pub builder: Rc<dyn Fn() -> View>,
     /// Style of the virtual container that hosts the rebuilt subtree.
-    pub style: Style,
+    /// Boxed, as an [`Element`] is: a [`View`] travels by value.
+    pub style: Box<Style>,
     /// The host lays out as if absent (`Tree::set_layout_transparent`): it
     /// takes its one child's outer layout, and `style` is unused. For a
     /// rebuild boundary around one view, such as a control that swaps its

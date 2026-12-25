@@ -414,7 +414,7 @@ fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
                 target.push_static_prop(Prop::AccessibilityHidden(true));
                 column.into()
             }),
-            style: Style::default(),
+            style: Box::new(Style::default()),
             transparent: true,
             inline: None,
         }),

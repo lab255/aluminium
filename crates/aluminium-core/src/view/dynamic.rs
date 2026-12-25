@@ -24,7 +24,7 @@ impl Dyn {
         Self {
             view: DynView {
                 builder: Rc::new(builder),
-                style: Style::default(),
+                style: Box::new(Style::default()),
                 transparent: false,
                 inline: None,
             },
@@ -32,7 +32,7 @@ impl Dyn {
     }
     /// Style of the container hosting the rebuilt subtree.
     pub fn container_style(mut self, style: Style) -> Self {
-        self.view.style = style;
+        self.view.style = Box::new(style);
         self
     }
     /// Let the dynamic container grow to fill available space.

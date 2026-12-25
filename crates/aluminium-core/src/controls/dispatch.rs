@@ -126,7 +126,7 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
                     }
                 })
             }),
-            style: Style::default(),
+            style: Box::new(Style::default()),
             transparent: true,
             inline: None,
         }),
