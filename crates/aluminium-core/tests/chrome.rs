@@ -170,7 +170,6 @@ fn the_toolbar_reaches_the_backend_as_plain_data() {
     assert_eq!(ids.len(), 3);
 }
 
-#[cfg(feature = "wire")]
 #[path = "common/split_toolbar.rs"]
 mod split_toolbar;
 
@@ -269,6 +268,7 @@ fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
     }
 }
 
+#[cfg(feature = "wire")]
 #[test]
 fn the_toolbar_model_round_trips_through_the_wire() {
     let mut toolbar = NativeToolbar::new(vec![aluminium_core::protocol::NativeToolbarItem::new(

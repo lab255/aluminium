@@ -1999,10 +1999,13 @@ kind. The backend then keeps the native item it has:
 
 * It takes the new title, icon, placement, state and tooltip, and its new
   place among the others.
-* A search field keeps its text, selection, focus and an unfinished input
-  method composition. The core does not send its text again
-  (`SetToolbarSearchText`), and text that the user typed and the core has not
-  heard of yet stays.
+* A search field keeps its text, selection and focus. The core does not send
+  its text again (`SetToolbarSearchText`), and text that the user typed and
+  the core has not heard of yet stays.
+* An unfinished input method composition in it goes on while its placement is
+  the same, whatever comes and goes before or after it. A backend may end the
+  composition when the placement changes, as the field may need another
+  parent for that.
 * An id that is left out is gone, as before; `None` removes every item.
 * A toolbar whose items are all repeated makes no new native item.
 
@@ -2010,7 +2013,7 @@ Every other id is new. The core never sends an id twice in one `SetToolbar`,
 one of another window or of an earlier toolbar, or one for an item of another
 kind, and the headless reference refuses each. Today only the Show Sidebar
 button, which comes and goes with a collapsed sidebar, makes the core repeat
-ids; a toolbar that the app builds again has new ones throughout. A backend
+ids, and it changes no other item's placement; a toolbar that the app builds again has new ones throughout. A backend
 that makes every item again on each `SetToolbar` loses what the user typed.
 
 * Clicking an enabled button item reports `ToolbarAction { window, item }`.
@@ -2051,11 +2054,14 @@ that makes every item again on each `SetToolbar` loses what the user typed.
   reported, and the app's attempt to write or focus it warns once.
 * Placements map to the platform's regions: AppKit's navigation, principal
   and trailing areas, GTK's `AdwHeaderBar` start, title and end. Win32 has
-  no native toolbar worth using, so it declares the capability off.
+  no native toolbar worth using: its backend draws a command bar of its own
+  below the title bar, and declares the capability.
 
-Without `toolbars`, the core composes the toolbar from ordinary widgets
-(buttons, a text input for search items, spacers and dividers) in a row
-above the window's content.
+Without `toolbars`, the core composes the toolbar of a window built in Rust
+from ordinary widgets (buttons, a text input for search items, spacers and
+dividers) in a row above the window's content. An ops client's window has no
+toolbar then: `SetToolbar` shows nothing, and a collapsed sidebar has its
+Show Sidebar button in the content.
 
 ## Split views
 
