@@ -957,6 +957,10 @@ fn misuse_says_what_is_wrong() {
             "ui.Button() has no prop 'colour'",
         ),
         (
+            "ui.ControlSizeScope({ margin: 4 }, 'x')",
+            "ui.ControlSizeScope() has no prop 'margin'",
+        ),
+        (
             "ui.Text({ text: 'x', align: 'left' })",
             "invalid ui.Text align \"left\": expected one of 'start', 'center', 'end'",
         ),

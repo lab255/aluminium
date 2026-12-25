@@ -87,6 +87,40 @@ impl View {
         self
     }
 
+    /// Tell the container around this view that the width in the client's
+    /// `style` is this control's: the layout lays the style over it.
+    pub(crate) fn with_client_width(
+        mut self,
+        style: crate::reactive::Signal<crate::style::Style>,
+    ) -> View {
+        match &mut self.node {
+            ViewNode::Scoped(sv) => {
+                if let Some((_, given)) = &mut sv.control {
+                    *given = GivenWidth::Client(style);
+                }
+                self
+            }
+            // A control with a tier of its own says what it is as one whose
+            // tier is resolved at mount does.
+            ViewNode::Element(el)
+                if matches!(
+                    el.kind,
+                    ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+                ) =>
+            {
+                View {
+                    node: ViewNode::Scoped(ScopedView {
+                        control: Some((ScopedControl::Kind(el.kind), GivenWidth::Client(style))),
+                        inline: self.stands_for(),
+                        scope: None,
+                        build: Box::new(move || self),
+                    }),
+                }
+            }
+            _ => self,
+        }
+    }
+
     /// The composites [`View::root_of`] marked this view with; a scope's are
     /// those of what it builds.
     pub(crate) fn roots(&self) -> element::Roots {
@@ -389,8 +423,8 @@ pub use chrome::{
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
-    DynProp, DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver,
-    KeyedView, Restyle, ScopedControl, ScopedView, StandsFor,
+    DynProp, DynView, Element, ElementBuilder, ElementKind, GivenWidth, Handlers, Interaction,
+    KeyedDriver, KeyedView, Restyle, ScopedControl, ScopedView, StandsFor,
 };
 pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};

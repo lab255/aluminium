@@ -291,6 +291,19 @@ from it.
   scope and follow it. An unknown token name is a `BadPropValue`. A
   `SetStyle` may carry token spacing too (`Style`'s token gap, padding,
   margin and row gap): it is resolved in the core against the node's theme.
+* **`SetStyle` on a composite** gives it its outer layout: size, minimum and
+  maximum, grow, shrink, basis, margin and self-alignment. The other fields
+  are the component's own and are ignored. Each field it sets lies over the
+  composite's own, whichever tier it is in, and gives the composite's own
+  value back when it is cleared; changing it renders nothing. On a control
+  whose tier can follow the theme it is the same layout the Rust builder's
+  setters give. A token's margin follows the theme where the composite is
+  shown. A percentage minimum replaces the theme's, and counts as none where
+  the parent has no fixed height. A composite read as data (`Section`,
+  `Field`, `LabeledContent`, `NavigableRow`, `Pane`) and a
+  `ControlSizeScope`, which adds no node, have no layout of their own: a
+  style that sets any of these fields on one is an `UnknownProp` with the
+  field's name. Style what is in the scope, or a stack around it.
 
 `Text` is a composite with a role in the theme's type scale and a token
 colour, and `Surface` takes token colours and lengths over its role's look:

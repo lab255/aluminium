@@ -316,6 +316,8 @@ run(
 ui.Field({}, ui.TextInput());
 // @ts-expect-error — a field holds one control.
 ui.Field({ label: 'x' }, ui.TextInput(), ui.TextInput());
+// @ts-expect-error — a control size scope has no layout: its content does.
+ui.ControlSizeScope({ controlSize: 'small', margin: 4 }, ui.TextInput());
 // @ts-expect-error — props come first.
 ui.VStack(ui.TextInput());
 // @ts-expect-error — a button has no children.

@@ -4471,8 +4471,11 @@ fn what_comes_and_goes_keeps_every_input_and_the_focus() {
                     themed(ThemeSpec::Inherit),
                 ),
                 ("another theme", themed(other), themed(ThemeSpec::Inherit)),
-                ("a style", with_margin(1, 3.0), with_margin(1, 0.0)),
             ];
+            // The others refuse one.
+            if spec.outer_layout {
+                toggles.push(("a style", with_margin(1, 3.0), with_margin(1, 0.0)));
+            }
             for &name in spec.client_props {
                 let value = client_value(name);
                 let off = match &value {
@@ -5222,5 +5225,1089 @@ fn a_cleared_name_leaves_a_native_table_and_a_list_mounted() {
         apply_and_take(&mut ui, &[prop(1, "label", Value::Null)]);
         assert_eq!(widgets(&ui), all, "{kind}");
         assert_eq!(dump_a11y(&ui), before, "{kind}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The client's outer layout
+
+use crate::style::{Dim, Style};
+use crate::view::ElementBuilder;
+
+/// A kind, its node 1 as ops, and the Rust builder with a style's outer
+/// layout.
+type OuterControl = (&'static str, Vec<Op>, fn(&Style) -> View);
+
+/// `$control` with each field `$style` sets given by the builder's own
+/// method: nothing here is the code that lays a client's style.
+macro_rules! built_with {
+    ($control:expr, $style:expr) => {{
+        let (mut control, style): (_, &Style) = ($control, $style);
+        control = match style.width {
+            Dim::Px(w) => control.width(w),
+            Dim::Percent(p) => control.width_percent(p),
+            Dim::Auto => control,
+        };
+        control = match style.height {
+            Dim::Px(h) => control.height(h),
+            Dim::Percent(p) => control.height_percent(p),
+            Dim::Auto => control,
+        };
+        control = match style.min_width {
+            Dim::Px(w) => control.min_width(w),
+            // No method gives it.
+            Dim::Percent(_) => {
+                control.el_mut().style.min_width = style.min_width;
+                control
+            }
+            Dim::Auto => control,
+        };
+        control = match style.min_height {
+            Dim::Px(h) => control.min_height(h),
+            // No method gives it.
+            Dim::Percent(_) => {
+                control.el_mut().style.min_height = style.min_height;
+                control
+            }
+            Dim::Auto => control,
+        };
+        control = match style.max_width {
+            Dim::Px(w) => control.max_width(w),
+            _ => control,
+        };
+        control = match style.max_height {
+            Dim::Px(h) => control.max_height(h),
+            _ => control,
+        };
+        let default = Style::default();
+        if style.flex_grow != default.flex_grow {
+            control = control.flex_grow(style.flex_grow);
+        }
+        if style.flex_shrink != default.flex_shrink {
+            control = control.flex_shrink(style.flex_shrink);
+        }
+        if style.flex_basis != default.flex_basis {
+            // No method gives it either.
+            control.el_mut().style.flex_basis = style.flex_basis;
+        }
+        let token = style.tokens.as_ref().and_then(|t| t.margin);
+        if let Some(token) = token {
+            control = control.margin(token);
+        } else if style.margin != default.margin {
+            control = control.margin(style.margin);
+        }
+        if let Some(align) = style.align_self {
+            control = control.align_self(align);
+        }
+        control
+    }};
+}
+
+/// The controls whose tier follows the theme.
+fn outer_controls() -> Vec<OuterControl> {
+    let named = |name: &str, prop_name: &str| {
+        let value = match prop_name {
+            "label" => text("Label"),
+            _ => Value::List(vec![text("A"), text("B")]),
+        };
+        vec![create(1, name), prop(1, prop_name, value)]
+    };
+    vec![
+        ("Button", named("Button", "label"), |s| {
+            built_with!(Button::new("Label"), s).into()
+        }),
+        ("TextInput", vec![create(1, "TextInput")], |s| {
+            built_with!(TextInput::new(), s).into()
+        }),
+        ("SecureInput", vec![create(1, "SecureInput")], |s| {
+            built_with!(SecureInput::new(), s).into()
+        }),
+        ("Checkbox", named("Checkbox", "label"), |s| {
+            built_with!(Checkbox::new("Label"), s).into()
+        }),
+        ("Switch", vec![create(1, "Switch")], |s| {
+            built_with!(Switch::new(), s).into()
+        }),
+        ("Select", named("Select", "items"), |s| {
+            built_with!(Select::new(["A", "B"]), s).into()
+        }),
+        ("RadioGroup", named("RadioGroup", "items"), |s| {
+            built_with!(RadioGroup::new(["A", "B"]), s).into()
+        }),
+        ("Slider", vec![create(1, "Slider")], |s| {
+            built_with!(Slider::new(0.0, 1.0), s).into()
+        }),
+        ("NumberInput", vec![create(1, "NumberInput")], |s| {
+            built_with!(NumberInput::new(0.0, 100.0), s).into()
+        }),
+        ("ProgressBar", vec![create(1, "ProgressBar")], |s| {
+            built_with!(ProgressBar::new(), s).into()
+        }),
+    ]
+}
+
+/// Controls whose Rust builder sets a width and no other layout.
+fn width_controls() -> Vec<OuterControl> {
+    fn sized<T: Into<View>>(style: &Style, control: T, width: fn(T, f32) -> T) -> View {
+        match style.width {
+            Dim::Px(w) => width(control, w).into(),
+            _ => control.into(),
+        }
+    }
+    use crate::controls::{SearchField, Segmented};
+    vec![
+        ("SearchField", vec![create(1, "SearchField")], |s| {
+            sized(s, SearchField::new(), SearchField::width)
+        }),
+        (
+            "Segmented",
+            vec![
+                create(1, "Segmented"),
+                prop(1, "items", Value::List(vec![text("A"), text("B")])),
+            ],
+            |s| sized(s, Segmented::new(["A", "B"]), Segmented::width),
+        ),
+        (
+            "DatePicker",
+            vec![
+                create(1, "DatePicker"),
+                prop(1, "value", text("2026-01-15")),
+            ],
+            |s| {
+                let date = signal("2026-01-15".parse().unwrap());
+                sized(s, DatePicker::new(date), DatePicker::width)
+            },
+        ),
+    ]
+}
+
+/// The other controls with a tier are compared as every kind is, in
+/// `a_clients_outer_layout_on_any_kind_comes_and_goes_without_a_render`.
+#[test]
+fn every_control_that_follows_the_theme_is_compared_with_its_rust_builder() {
+    let mut tested: Vec<&str> = outer_controls().iter().map(|(name, ..)| *name).collect();
+    tested.extend(["Divider", "DatePicker", "TimePicker", "DateTimePicker"]);
+    let themed: Vec<&str> = registry()
+        .iter()
+        .filter(|s| s.prop("controlStyle").is_some())
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(themed, tested);
+}
+
+fn outer_styles() -> Vec<(&'static str, Style)> {
+    let style = |edit: fn(&mut Style)| {
+        let mut style = Style::default();
+        edit(&mut style);
+        style
+    };
+    vec![
+        ("width", style(|s| s.width = Dim::Px(210.0))),
+        ("a narrow width", style(|s| s.width = Dim::Px(20.0))),
+        ("width %", style(|s| s.width = Dim::Percent(50.0))),
+        ("height", style(|s| s.height = Dim::Px(70.0))),
+        ("height %", style(|s| s.height = Dim::Percent(40.0))),
+        ("min width", style(|s| s.min_width = Dim::Px(260.0))),
+        ("min height", style(|s| s.min_height = Dim::Px(64.0))),
+        ("min height %", style(|s| s.min_height = Dim::Percent(30.0))),
+        ("max width", style(|s| s.max_width = Dim::Px(60.0))),
+        ("max height", style(|s| s.max_height = Dim::Px(12.0))),
+        ("grow", style(|s| s.flex_grow = 1.0)),
+        (
+            "basis, shrink",
+            style(|s| {
+                s.flex_basis = Dim::Px(900.0);
+                s.flex_shrink = 1.0;
+            }),
+        ),
+        ("margin", style(|s| s.margin = Edges::all(11.0))),
+        (
+            "a token's margin",
+            style(|s| s.set_margin(crate::theme::Length::from(Space::Group).into())),
+        ),
+        (
+            "a token's margin of nothing",
+            style(|s| {
+                let nothing = crate::theme::Length::Points(0.0);
+                s.tokens = Some(Box::new(crate::style::LayoutTokens {
+                    margin: Some(nothing.into()),
+                    ..Default::default()
+                }));
+            }),
+        ),
+        ("align", style(|s| s.align_self = Some(Align::End))),
+        (
+            "all",
+            style(|s| {
+                s.width = Dim::Px(150.0);
+                s.min_height = Dim::Px(50.0);
+                s.margin = Edges::all(3.0);
+                s.flex_grow = 2.0;
+                s.align_self = Some(Align::Center);
+            }),
+        ),
+    ]
+}
+
+fn restyle(id: u64, style: &Style) -> Op {
+    Op::SetStyle {
+        id: NodeId(id),
+        style: style.clone(),
+    }
+}
+
+/// Node 1 between two labels in node 100, a column or a row.
+fn in_a_line(row: bool, node: Vec<Op>) -> Vec<Op> {
+    let kind = if row { NodeKind::Row } else { NodeKind::Column };
+    let mut ops = vec![primitive(100, kind)];
+    ops.extend(label(101, "before"));
+    ops.extend(label(102, "after"));
+    ops.extend(node);
+    ops.extend([insert(100, 101), insert(100, 1), insert(100, 102)]);
+    match row {
+        // A Rust window's root is a column.
+        true => ops.extend([column(103), insert(103, 100), open(103)]),
+        false => ops.push(open(100)),
+    }
+    ops
+}
+
+/// What the Rust builders show for [`in_a_line`].
+fn rust_line(row: bool, theme: &ThemeSpec, control: fn(&Style) -> View, style: &Style) -> String {
+    let style = style.clone();
+    let root = move || {
+        let children = vec![
+            Text::new("before").into(),
+            control(&style),
+            Text::new("after").into(),
+        ];
+        match row {
+            true => Row::new().children(children).into(),
+            false => Column::new().children(children).into(),
+        }
+    };
+    let mut app = App::new().window(Window::new("Settings", root).size(480.0, 360.0));
+    if let ThemeSpec::Kit(kit) = theme {
+        let platform = crate::metrics::PlatformMetrics::platform(&crate::metrics::DefaultMetrics);
+        app = app.theme(kit.build_for(platform));
+    }
+    dump(&HeadlessUi::with_capabilities(app, headless_capabilities()))
+}
+
+/// The style a client gives a control whose tier follows the theme lays it
+/// out as the Rust builder with that style does, whenever it comes: before
+/// the control is shown, after, instead of another one, or before a change
+/// of tier. Cleared, the control is as it was; none of it builds anything.
+#[test]
+fn a_clients_outer_layout_is_the_rust_builders() {
+    let plain = Style::default();
+    let mut compared = 0;
+    for (name, node, control) in outer_controls() {
+        for theme in [ThemeSpec::System, kit_spec()] {
+            let other_theme = match theme {
+                ThemeSpec::System => kit_spec(),
+                _ => ThemeSpec::System,
+            };
+            for row in [false, true] {
+                let start = |node: Vec<Op>, theme: &ThemeSpec| {
+                    let mut ops = vec![app_theme(theme.clone())];
+                    ops.extend(in_a_line(row, node));
+                    client(&ops)
+                };
+                let unstyled = rust_line(row, &theme, control, &plain);
+                let mut live = start(node.clone(), &theme);
+                assert_eq!(dump(&live), unstyled, "{name}");
+                let control_id = |ui: &HeadlessUi| {
+                    let of = ui.core().inner.borrow().composite.controls_of(NodeId(1));
+                    of
+                };
+                // Its version is what a render follows.
+                let version = |ui: &HeadlessUi| {
+                    let inner = ui.core().inner.borrow();
+                    let version = inner.composite.composites[&NodeId(1)].version;
+                    drop(inner);
+                    untrack(|| version.get())
+                };
+                let (mounted, built) = (control_id(&live), version(&live));
+                for (what, style) in outer_styles() {
+                    let at = format!("{name}, {}, row {row}, {what}", tier(&theme));
+                    let rust = rust_line(row, &theme, control, &style);
+
+                    let mut styled = node.clone();
+                    styled.push(restyle(1, &style));
+                    let mut early = start(styled, &theme);
+                    assert_eq!(dump(&early), rust, "{at}: at the start");
+
+                    // Another tier, with the style on, and back.
+                    apply_and_take(&mut early, &[app_theme(other_theme.clone())]);
+                    let swapped = rust_line(row, &other_theme, control, &style);
+                    assert_eq!(dump(&early), swapped, "{at}: in the other tier");
+                    apply_and_take(&mut early, &[app_theme(theme.clone())]);
+                    assert_eq!(dump(&early), rust, "{at}: back");
+                    apply_and_take(&mut early, &[restyle(1, &plain)]);
+                    assert_eq!(dump(&early), unstyled, "{at}: cleared");
+
+                    // Live, over whatever style was there before.
+                    apply_and_take(&mut live, &[restyle(1, &style)]);
+                    assert_eq!(dump(&live), rust, "{at}: live");
+                    // Hidden and shown again, styled while hidden or not.
+                    apply_and_take(&mut live, &[set(1, Prop::Hidden(true))]);
+                    apply_and_take(&mut live, &[restyle(1, &plain)]);
+                    apply_and_take(&mut live, &[restyle(1, &style)]);
+                    apply_and_take(&mut live, &[set(1, Prop::Hidden(false))]);
+                    assert_eq!(dump(&live), rust, "{at}: hidden and shown");
+                    compared += 1;
+                }
+                apply_and_take(&mut live, &[restyle(1, &plain)]);
+                assert_eq!(dump(&live), unstyled, "{name}: cleared");
+                assert_eq!(control_id(&live), mounted, "{name}: the same control");
+                assert_eq!(version(&live), built, "{name}: built once");
+            }
+        }
+    }
+    assert_eq!(compared, 10 * 2 * 2 * outer_styles().len());
+}
+
+/// Under a stacked label a form widens a text entry the app gave no width.
+/// One the client gave a width keeps it, as with the Rust builder; a width
+/// that comes later wins too, and leaves without a trace.
+#[test]
+fn a_form_leaves_an_entry_the_width_its_client_gave_it() {
+    let sized = |width: Dim| Style {
+        width,
+        ..Style::default()
+    };
+    let ops = |theme: &ThemeSpec, width: Option<Dim>| {
+        let mut ops = vec![
+            app_theme(theme.clone()),
+            create(1, "TextInput"),
+            create(4, "Field"),
+            prop(4, "label", text("Name")),
+            slot(4, "control", 1),
+            create(3, "Section"),
+            slot(3, "rows", 4),
+            create(2, "Form"),
+            prop(2, "style", text("Stacked")),
+            slot(2, "sections", 3),
+        ];
+        ops.extend(width.map(|width| restyle(1, &sized(width))));
+        ops.push(open(2));
+        ops
+    };
+    let rust = |theme: &ThemeSpec, width: Dim| {
+        let mut app = App::new().window(
+            Window::new("Settings", move || {
+                Form::new()
+                    .style(crate::theme::FormStyle::Stacked)
+                    .section(Section::untitled().field(Field::new("Name", move || {
+                        let mut input = TextInput::new();
+                        input.el_mut().style.width = width;
+                        input
+                    })))
+                    .into()
+            })
+            .size(480.0, 360.0),
+        );
+        if let ThemeSpec::Kit(kit) = theme {
+            let platform =
+                crate::metrics::PlatformMetrics::platform(&crate::metrics::DefaultMetrics);
+            app = app.theme(kit.build_for(platform));
+        }
+        dump(&HeadlessUi::with_capabilities(app, headless_capabilities()))
+    };
+    for theme in [ThemeSpec::System, kit_spec()] {
+        let at = tier(&theme);
+        let (wide, narrow) = (rust(&theme, Dim::Auto), rust(&theme, Dim::Px(90.0)));
+        assert_ne!(wide, narrow, "{at}");
+        assert_eq!(
+            dump(&client(&ops(&theme, Some(Dim::Px(90.0))))),
+            narrow,
+            "{at}"
+        );
+        let mut ui = client(&ops(&theme, None));
+        assert_eq!(dump(&ui), wide, "{at}");
+        apply_and_take(&mut ui, &[restyle(1, &sized(Dim::Px(90.0)))]);
+        assert_eq!(dump(&ui), narrow, "{at}: later");
+        apply_and_take(&mut ui, &[restyle(1, &sized(Dim::Auto))]);
+        assert_eq!(dump(&ui), wide, "{at}: cleared");
+        // One that had a width when it came widens without it.
+        let mut ui = client(&ops(&theme, Some(Dim::Px(90.0))));
+        apply_and_take(&mut ui, &[restyle(1, &sized(Dim::Auto))]);
+        assert_eq!(dump(&ui), wide, "{at}: had a width");
+    }
+}
+
+/// A token's margin on a control is its theme's: it follows a live change
+/// of the app's theme, of a kit's density and of the control's own scope,
+/// and builds nothing.
+#[test]
+fn a_controls_token_margin_follows_its_theme() {
+    use crate::theme::Density;
+    let mut style = Style::default();
+    style.set_margin(crate::theme::Length::from(Space::Group).into());
+    let button = |s: &Style| {
+        let mut button = Button::new("Label");
+        button.el_mut().style.tokens = s.tokens.clone();
+        button.into()
+    };
+    let dense = |density: Density| ThemeSpec::Kit(Box::new(kit().density(density)));
+    let mut ops = vec![app_theme(dense(Density::Regular))];
+    ops.extend(in_a_line(
+        false,
+        vec![
+            create(1, "Button"),
+            prop(1, "label", text("Label")),
+            restyle(1, &style),
+        ],
+    ));
+    let mut ui = client(&ops);
+    let version = |ui: &HeadlessUi| {
+        let inner = ui.core().inner.borrow();
+        let version = inner.composite.composites[&NodeId(1)].version;
+        drop(inner);
+        untrack(|| version.get())
+    };
+    let built = version(&ui);
+    let surfaces = |ui: &HeadlessUi| ui.only(WidgetKind::Surface);
+    let mut seen = Vec::new();
+    for density in [Density::Regular, Density::Comfortable, Density::Compact] {
+        let theme = dense(density);
+        apply_and_take(&mut ui, &[app_theme(theme.clone())]);
+        let shown = dump(&ui);
+        assert_eq!(
+            shown,
+            rust_line(false, &theme, button, &style),
+            "{density:?}"
+        );
+        assert!(!seen.contains(&shown), "{density:?}: a margin of its own");
+        seen.push(shown);
+    }
+    // The theme of a container around it, and the app's again.
+    let theme_of = |id, theme| Op::SetTheme {
+        target: ThemeTarget::Node(NodeId(id)),
+        theme,
+    };
+    let end = |ui: &HeadlessUi| ui.widget(ui.find_by_text("after").unwrap()).frame.y;
+    let compact = end(&ui);
+    apply_and_take(&mut ui, &[theme_of(100, dense(Density::Comfortable))]);
+    assert!(end(&ui) > compact, "{} > {compact}", end(&ui));
+    apply_and_take(&mut ui, &[theme_of(100, ThemeSpec::Inherit)]);
+    assert_eq!(dump(&ui), seen[2]);
+    assert_eq!(version(&ui), built, "built once");
+    // A theme of its own renders it again, in place.
+    let widgets = surfaces(&ui);
+    apply_and_take(&mut ui, &[theme_of(1, dense(Density::Comfortable))]);
+    assert!(end(&ui) > compact, "{} > {compact}", end(&ui));
+    apply_and_take(&mut ui, &[theme_of(1, ThemeSpec::Inherit)]);
+    assert_eq!(dump(&ui), seen[2]);
+    assert_eq!(surfaces(&ui), widgets, "the same widgets");
+}
+
+/// A focused editor stays through a theme that would swap it, and through
+/// the client's style after that.
+#[test]
+fn a_style_leaves_a_focused_editor_waiting_for_its_tier() {
+    let mut ops = vec![app_theme(ThemeSpec::System)];
+    ops.extend(in_a_line(false, vec![create(1, "TextInput")]));
+    let mut ui = client(&ops);
+    let input = ui.only(WidgetKind::TextInput);
+    ui.focus(input);
+    apply_and_take(&mut ui, &[app_theme(kit_spec())]);
+    assert_eq!(ui.only(WidgetKind::TextInput), input, "the swap waits");
+    let style = Style {
+        width: Dim::Px(123.0),
+        ..Style::default()
+    };
+    apply_and_take(&mut ui, &[restyle(1, &style)]);
+    assert_eq!(ui.only(WidgetKind::TextInput), input, "and still does");
+    assert_eq!(ui.widget(input).frame.width, 123.0);
+    assert_eq!(ui.focused(), Some(input));
+}
+
+/// Controls with a token's margin come and go without leaving a signal, an
+/// effect or a scope behind.
+#[test]
+fn styled_controls_leave_no_reactive_state_behind() {
+    use crate::reactive::live_counts;
+    let mut style = Style::default();
+    style.set_margin(crate::theme::Length::from(Space::Group).into());
+    let mut ui = client(&[column(1), open(1)]);
+    let kinds = ["Button", "DatePicker", "Divider", "VStack"];
+    let cycle = |ui: &mut HeadlessUi, i: u64| {
+        let id = 1000 + i;
+        let kind = kinds[i as usize % kinds.len()];
+        ui.core()
+            .apply_ops(&[create(id, kind), restyle(id, &style), insert(1, id)])
+            .unwrap();
+        ui.flush();
+        ui.core()
+            .apply_ops(&[Op::RemoveNode { id: NodeId(id) }])
+            .unwrap();
+        ui.flush();
+    };
+    (0..5).for_each(|i| cycle(&mut ui, i));
+    let (warm, nodes) = (live_counts(), ui.core().inner.borrow().tree.nodes.len());
+    for i in 5..=1000 {
+        cycle(&mut ui, i);
+    }
+    assert_eq!(live_counts(), warm, "(signals, effects, scopes)");
+    assert_eq!(ui.core().inner.borrow().tree.nodes.len(), nodes);
+}
+
+/// Node 1 with `style`, as `node` makes it, between two labels.
+fn styled_line(
+    row: bool,
+    theme: &ThemeSpec,
+    mut node: Vec<Op>,
+    style: Option<&Style>,
+) -> HeadlessUi {
+    node.extend(style.map(|style| restyle(1, style)));
+    let mut ops = vec![app_theme(theme.clone())];
+    ops.extend(in_a_line(row, node));
+    client(&ops)
+}
+
+/// What is shown, without what takes no space (it keeps the place it had).
+fn shown(ui: &HeadlessUi) -> String {
+    let dump = dump(ui);
+    let seen = |l: &&str| !l.contains("width: 0.0, height: 0.0 }");
+    dump.lines().filter(seen).collect::<Vec<_>>().join("\n")
+}
+
+/// The space node 1 takes between its labels.
+fn length_of(ui: &HeadlessUi, row: bool) -> f32 {
+    let frame = |label: &str| ui.widget(ui.find_by_text(label).unwrap()).frame;
+    let (before, after) = (frame("before"), frame("after"));
+    match row {
+        true => after.x - before.x - before.width,
+        false => after.y - before.y - before.height,
+    }
+}
+
+/// On every kind with a view of its own a style is the same layout whether
+/// it comes with the node or later, and cleared leaves nothing behind. It
+/// never renders the composite.
+#[test]
+fn a_clients_outer_layout_on_any_kind_comes_and_goes_without_a_render() {
+    let version = |ui: &HeadlessUi| {
+        let inner = ui.core().inner.borrow();
+        let version = inner.composite.composites[&NodeId(1)].version;
+        drop(inner);
+        untrack(|| version.get())
+    };
+    let mut wrong = Vec::new();
+    for spec in registry().iter().filter(|s| s.outer_layout) {
+        for theme in [ThemeSpec::System, kit_spec()] {
+            for row in [false, true] {
+                let mut live = styled_line(row, &theme, filled(spec), None);
+                let (plain, built) = (shown(&live), version(&live));
+                for (what, style) in outer_styles() {
+                    let at = format!("{}, {}, row {row}, {what}", spec.name, tier(&theme));
+                    let early = styled_line(row, &theme, filled(spec), Some(&style));
+                    apply_and_take(&mut live, &[restyle(1, &style)]);
+                    if shown(&live) != shown(&early) {
+                        wrong.push(format!("{at}: later"));
+                    }
+                    apply_and_take(&mut live, &[restyle(1, &Style::default())]);
+                    if shown(&live) != plain {
+                        wrong.push(format!("{at}: cleared"));
+                    }
+                }
+                if version(&live) != built {
+                    wrong.push(format!("{}: rendered again", spec.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A minimum and a token's margin reach every kind that has room for them;
+/// the kinds that fill what they are given have the margin.
+#[test]
+fn a_minimum_and_a_tokens_margin_reach_every_kind() {
+    let least = Style {
+        min_height: Dim::Px(300.0),
+        ..Style::default()
+    };
+    let mut token = Style::default();
+    token.set_margin(crate::theme::Length::from(Space::Group).into());
+    for theme in [ThemeSpec::System, kit_spec()] {
+        for spec in registry().iter().filter(|s| s.outer_layout) {
+            let at = format!("{}, {}", spec.name, tier(&theme));
+            let plain = styled_line(false, &theme, filled(spec), None);
+            let spaced = styled_line(false, &theme, filled(spec), Some(&token));
+            // One line of a native control is as tall as its platform draws.
+            let drawn = !matches!(theme, ThemeSpec::System) || spec.prop("controlStyle").is_none();
+            if drawn && spec.name != "Icon" {
+                let tall = styled_line(false, &theme, filled(spec), Some(&least));
+                assert!(length_of(&tall, false) >= 300.0, "{at}: the minimum");
+            }
+            if spec.name != "EmptyState" {
+                assert_ne!(shown(&spaced), shown(&plain), "{at}: the margin");
+            }
+        }
+    }
+}
+
+/// A percentage minimum does what it does with the Rust builder in the same
+/// place: it replaces the theme's, also where it is of a height nothing
+/// fixes and so counts as none.
+#[test]
+fn a_percentage_minimum_is_the_rust_builders() {
+    let mut controls = outer_controls();
+    // A composite is in a host of its own, as the others are in Rust. There a
+    // percentage of a height counts as none: a core bug older than this,
+    // which goes for every `Dyn`.
+    controls.push(("Divider", vec![create(1, "Divider")], |s| {
+        let style = s.clone();
+        Dyn::new(move || built_with!(Divider::new(), &style).into()).into()
+    }));
+    let least = |height: Dim, percent: f32| Style {
+        height,
+        min_height: Dim::Percent(percent),
+        ..Style::default()
+    };
+    let wide = Style {
+        min_width: Dim::Percent(50.0),
+        ..Style::default()
+    };
+    let styles = [
+        ("30%", least(Dim::Auto, 30.0)),
+        ("28 and 56%", least(Dim::Px(28.0), 56.0)),
+        ("a width of 50%", wide),
+    ];
+    let mut wrong = Vec::new();
+    for (name, node, control) in controls {
+        for theme in [ThemeSpec::System, kit_spec()] {
+            for tall in [None, Some(50.0)] {
+                for (what, style) in &styles {
+                    let mut ops = vec![app_theme(theme.clone()), column(100)];
+                    ops.extend(node.clone());
+                    ops.push(restyle(1, style));
+                    // A stack as tall as its content, or a column of 50.
+                    ops.extend(match tall {
+                        None => vec![create(2, "VStack"), slot(2, "children", 1)],
+                        Some(h) => {
+                            let height = Style {
+                                height: Dim::Px(h),
+                                ..Style::default()
+                            };
+                            vec![column(2), restyle(2, &height), insert(2, 1)]
+                        }
+                    });
+                    ops.extend(label(102, "after"));
+                    ops.extend([insert(100, 2), insert(100, 102), open(100)]);
+                    let rust = {
+                        let style = style.clone();
+                        let root = move || {
+                            let stack: View = match tall {
+                                None => VStack::new().child(control(&style)).into(),
+                                Some(h) => Column::new().height(h).child(control(&style)).into(),
+                            };
+                            Column::new().child(stack).child(Text::new("after")).into()
+                        };
+                        let mut app =
+                            App::new().window(Window::new("Settings", root).size(480.0, 360.0));
+                        if let ThemeSpec::Kit(kit) = &theme {
+                            let platform = crate::metrics::PlatformMetrics::platform(
+                                &crate::metrics::DefaultMetrics,
+                            );
+                            app = app.theme(kit.build_for(platform));
+                        }
+                        HeadlessUi::with_capabilities(app, headless_capabilities())
+                    };
+                    let (ops, rust) = (shown(&client(&ops)), shown(&rust));
+                    if ops != rust {
+                        let at = tier(&theme);
+                        wrong.push(format!("{name}, {at}, {what} in {tall:?}: {ops}\n{rust}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n\n"));
+}
+
+/// The same for a `Segmented`, whose Rust builder has no minimum: with a
+/// height and a percentage of a fixed height it is drawn where it is placed,
+/// and a percentage of nothing leaves it as tall as its segments.
+#[test]
+fn a_percentage_minimum_on_a_segmented_is_the_place_it_is_drawn_in() {
+    let least = |height: Dim, percent: f32| Style {
+        height,
+        min_height: Dim::Percent(percent),
+        ..Style::default()
+    };
+    for (stack, style, wanted) in [
+        (None, least(Dim::Auto, 30.0), 28.0),
+        // Less than the theme's 28.
+        (Some(50.0), least(Dim::Px(20.0), 40.0), 20.0),
+    ] {
+        let mut ops = vec![app_theme(kit_spec()), column(100)];
+        ops.extend(filled(super::lookup("Segmented").unwrap()));
+        ops.push(restyle(1, &style));
+        ops.extend(label(102, "after"));
+        // In a slot, or in a host of its own.
+        ops.extend(match stack {
+            None => vec![
+                create(2, "VStack"),
+                slot(2, "children", 1),
+                slot(2, "children", 102),
+            ],
+            Some(h) => {
+                let height = Style {
+                    height: Dim::Px(h),
+                    ..Style::default()
+                };
+                vec![column(2), restyle(2, &height), insert(2, 1), insert(2, 102)]
+            }
+        });
+        ops.extend([insert(100, 2), open(100)]);
+        let ui = client(&ops);
+        let track = ui
+            .widgets
+            .values()
+            .find(|w| w.a11y_role == Some(crate::protocol::AccessibilityRole::RadioGroup))
+            .expect("the track")
+            .frame;
+        assert_eq!(track.height, wanted, "{style:?}");
+        let after = ui.widget(ui.find_by_text("after").unwrap()).frame;
+        assert!(after.y >= wanted, "{style:?}: over the label");
+    }
+}
+
+/// A kind its owner reads as data has no layout of its own to change, nor
+/// has a scope that stands for its content: a style that sets any is refused
+/// by the field, and nothing changes.
+#[test]
+fn a_kind_with_no_layout_of_its_own_refuses_one() {
+    let mut refused = Vec::new();
+    for spec in registry().iter().filter(|s| !s.outer_layout) {
+        refused.push(spec.name);
+        let mut ui = client(&between_labels(filled(spec)));
+        let before = dump(&ui);
+        let mut names = Vec::new();
+        for (what, style) in outer_styles() {
+            match ui.core().apply_ops(&[restyle(1, &style)]) {
+                Err(OpError::UnknownProp { id, name }) => {
+                    assert_eq!(id, NodeId(1));
+                    names.push(name);
+                }
+                other => panic!("{}, {what}: {other:?}", spec.name),
+            }
+        }
+        names.dedup();
+        let expected = [
+            "width",
+            "height",
+            "min_width",
+            "min_height",
+            "max_width",
+            "max_height",
+            "flex_grow",
+            "flex_basis",
+            "margin",
+            "align_self",
+            "width",
+        ];
+        assert_eq!(names, expected, "{}", spec.name);
+        // One that sets nothing of it is taken, as on any composite.
+        let inner = Style {
+            gap: 4.0,
+            ..Style::default()
+        };
+        ui.core()
+            .apply_ops(&[restyle(1, &Style::default()), restyle(1, &inner)])
+            .unwrap();
+        ui.flush();
+        assert_eq!(dump(&ui), before, "{}", spec.name);
+    }
+    assert_eq!(
+        refused,
+        [
+            "ControlSizeScope",
+            "Section",
+            "Field",
+            "LabeledContent",
+            "NavigableRow",
+            "Pane"
+        ]
+    );
+}
+
+/// A `ControlSizeScope` adds no node: the style of its content, set, changed
+/// and cleared, is the same layout as without the scope, in the theme of the
+/// scope too.
+#[test]
+fn a_style_on_a_scopes_content_is_the_same_layout_as_without_the_scope() {
+    let contents: [Vec<Op>; 3] = [
+        vec![primitive(1, NodeKind::Surface)],
+        vec![create(1, "Surface")],
+        vec![create(1, "Button"), prop(1, "label", text("Label"))],
+    ];
+    // Under two of them the content is still the one that is laid out.
+    for depth in [1, 2] {
+        for content in &contents {
+            for theme in [ThemeSpec::System, kit_spec()] {
+                let start = |scoped: bool| {
+                    let mut ops = vec![column(100)];
+                    ops.extend(label(101, "before"));
+                    ops.extend(label(102, "after"));
+                    ops.extend(content.clone());
+                    let mut outer = 1;
+                    for id in (2..2 + depth).filter(|_| scoped) {
+                        ops.extend([create(id, "ControlSizeScope"), slot(id, "content", outer)]);
+                        outer = id;
+                    }
+                    ops.push(Op::SetTheme {
+                        target: ThemeTarget::Node(NodeId(outer)),
+                        theme: theme.clone(),
+                    });
+                    ops.extend([insert(100, 101), insert(100, outer), insert(100, 102)]);
+                    ops.push(open(100));
+                    client(&ops)
+                };
+                let (mut scoped, mut bare) = (start(true), start(false));
+                let plain = shown(&bare);
+                assert_eq!(shown(&scoped), plain);
+                // The scope is a host, and a percentage of a height counts as
+                // none in one (a core bug of every `Dyn`).
+                let bare_node = content[0] == primitive(1, NodeKind::Surface);
+                let styles: Vec<_> = outer_styles()
+                    .into_iter()
+                    .filter(|(what, _)| !bare_node || *what != "min height %")
+                    .collect();
+                for (what, style) in styles.clone() {
+                    for style in [style, Style::default()] {
+                        apply_and_take(&mut scoped, &[restyle(1, &style)]);
+                        apply_and_take(&mut bare, &[restyle(1, &style)]);
+                        let at = format!("{what}, {}, {depth}", tier(&theme));
+                        assert_eq!(shown(&scoped), shown(&bare), "{at}");
+                    }
+                    assert_eq!(shown(&scoped), plain, "{what}: cleared");
+                }
+                // One changed for another.
+                for (what, style) in styles {
+                    apply_and_take(&mut scoped, &[restyle(1, &style)]);
+                    apply_and_take(&mut bare, &[restyle(1, &style)]);
+                    assert_eq!(shown(&scoped), shown(&bare), "to {what}");
+                }
+            }
+        }
+    }
+}
+
+/// In a form, whose lines are laid out by what is in them, a control with
+/// its client's style is laid out as the Rust builder with it, in every form
+/// style and with a label or without: from the start, later, and without it
+/// again. Its widget, its text and its focus stay.
+#[test]
+fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
+    use crate::theme::FormStyle;
+    let app_of = |theme: &ThemeSpec, width: f32, root: Rc<dyn Fn() -> View>| {
+        let mut app = App::new().window(Window::new("Settings", move || root()).size(width, 360.0));
+        if let ThemeSpec::Kit(kit) = theme {
+            let platform =
+                crate::metrics::PlatformMetrics::platform(&crate::metrics::DefaultMetrics);
+            app = app.theme(kit.build_for(platform));
+        }
+        HeadlessUi::with_capabilities(app, headless_capabilities())
+    };
+    let mut wrong = Vec::new();
+    let all = outer_controls().into_iter().map(|c| (c, false));
+    let width_only = width_controls().into_iter().map(|c| (c, true));
+    for ((name, node, control), width_only) in all.chain(width_only) {
+        let styles: Vec<_> = outer_styles()
+            .into_iter()
+            .filter(|(what, _)| !width_only || matches!(*what, "width" | "a narrow width"))
+            .collect();
+        for theme in [ThemeSpec::System, kit_spec()] {
+            for (form, form_style) in [
+                ("Stacked", FormStyle::Stacked),
+                ("Grouped", FormStyle::Grouped),
+                ("Columns", FormStyle::Columns),
+            ] {
+                for (label_text, width) in [("Name", 480.0), ("Name", 230.0), ("", 480.0)] {
+                    let rust = |style: &Style| {
+                        let style = style.clone();
+                        let root = move || {
+                            let style = style.clone();
+                            let field = Field::new(label_text, move || control(&style));
+                            Form::new()
+                                .style(form_style)
+                                .section(Section::untitled().field(field))
+                                .into()
+                        };
+                        shown(&app_of(&theme, width, Rc::new(root)))
+                    };
+                    let start = |style: Option<&Style>| {
+                        let mut ops = vec![app_theme(theme.clone())];
+                        ops.extend(node.clone());
+                        ops.extend(style.map(|style| restyle(1, style)));
+                        ops.extend([
+                            create(4, "Field"),
+                            prop(4, "label", text(label_text)),
+                            slot(4, "control", 1),
+                            create(3, "Section"),
+                            slot(3, "rows", 4),
+                            create(2, "Form"),
+                            prop(2, "style", text(form)),
+                            slot(2, "sections", 3),
+                            Op::OpenWindow {
+                                window: WindowId(1),
+                                options: WindowOptions::new("Settings").size(width, 360.0),
+                                root: NodeId(2),
+                            },
+                        ]);
+                        client(&ops)
+                    };
+                    let plain = rust(&Style::default());
+                    let mut live = start(None);
+                    let entry = match name {
+                        "TextInput" => Some(WidgetKind::TextInput),
+                        "SecureInput" => Some(WidgetKind::SecureInput),
+                        _ => None,
+                    };
+                    let typed = entry.is_some();
+                    if let Some(entry) = entry {
+                        let input = live.only(entry);
+                        live.focus(input);
+                    }
+                    let (focused, before) = (live.focused(), shown(&live));
+                    if !typed && before != plain {
+                        wrong.push(format!("{name} {form}: without a style"));
+                    }
+                    for (what, style) in styles.clone() {
+                        let at = format!(
+                            "{name}, {}, {form}, {label_text:?} {width}, {what}",
+                            tier(&theme)
+                        );
+                        let expected = rust(&style);
+                        if shown(&start(Some(&style))) != expected {
+                            wrong.push(format!("{at}: at the start"));
+                        }
+                        apply_and_take(&mut live, &[restyle(1, &style)]);
+                        // The focused one draws its ring.
+                        if !typed && shown(&live) != expected {
+                            wrong.push(format!("{at}: later"));
+                        }
+                        if live.focused() != focused {
+                            wrong.push(format!("{at}: the focus went"));
+                        }
+                        apply_and_take(&mut live, &[restyle(1, &Style::default())]);
+                        if shown(&live) != before {
+                            wrong.push(format!("{at}: cleared"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A token's margin is the one a Rust builder has in the same place: in the
+/// window's theme, and in a scope of the app's around the control. It
+/// follows a change of either, and a move to another scope.
+#[test]
+fn a_token_margin_is_the_theme_where_the_control_is_mounted() {
+    let spaced = |group: f32| {
+        let mut theme = Theme::system();
+        theme.layout.group = group;
+        theme
+    };
+    let mut style = Style::default();
+    style.set_margin(crate::theme::Length::from(Space::Group).into());
+
+    // In the app's own scope, beside a Rust button.
+    let (theme, elsewhere) = (signal(spaced(47.0)), signal(spaced(29.0)));
+    for late in [false, true] {
+        theme.set(spaced(47.0));
+        let moved = signal(false);
+        let shown = signal(false);
+        let core = Rc::new(RefCell::new(None::<std::rc::Weak<_>>));
+        let app = {
+            let core = core.clone();
+            App::new().window(Window::new("One", move || {
+                let core = core.clone();
+                Dyn::new(move || {
+                    if !shown.get() {
+                        return Column::new().into();
+                    }
+                    let core = core.borrow().clone().expect("the core");
+                    let theme = if moved.get() { elsewhere } else { theme };
+                    let row = move || {
+                        Column::new()
+                            .child(super::build::SlotChild::new(NodeId(1), &core).view())
+                            .child(Button::new("rust").margin(Space::Group))
+                    };
+                    match late {
+                        false => ThemeScope::new(ThemeSource::from(theme), row()).into(),
+                        true => ThemeScope::new_with(ThemeSource::from(theme), row).into(),
+                    }
+                })
+                .into()
+            }))
+        };
+        let mut ui = HeadlessUi::new(app);
+        *core.borrow_mut() = Some(Rc::downgrade(&ui.core().inner));
+        ui.core()
+            .apply_ops(&[
+                create(1, "Button"),
+                prop(1, "label", text("client")),
+                restyle(1, &style),
+            ])
+            .unwrap();
+        shown.set(true);
+        ui.flush();
+        for group in [47.0, 13.0] {
+            theme.set(spaced(group));
+            ui.flush();
+            let frame = |t: &str| ui.widget(ui.find_by_text(t).unwrap()).frame;
+            assert_eq!(frame("client").x, group, "late {late}");
+            assert_eq!(frame("rust").x, group, "late {late}");
+        }
+        moved.set(true);
+        ui.flush();
+        let frame = |t: &str| ui.widget(ui.find_by_text(t).unwrap()).frame;
+        assert_eq!(frame("client").x, 29.0, "late {late}, in another scope");
+        assert_eq!(frame("rust").x, 29.0, "late {late}, in another scope");
+    }
+
+    // In an ops window: attached itself, and in another composite's slot.
+    use crate::theme::Density;
+    let dense = |density| ThemeSpec::Kit(Box::new(kit().density(density)));
+    let themed = |target, density| Op::SetTheme {
+        target,
+        theme: dense(density),
+    };
+    let group = |density: Density| {
+        let platform = crate::metrics::PlatformMetrics::platform(&crate::metrics::DefaultMetrics);
+        kit().density(density).build_for(platform).layout.group
+    };
+    let (small, large) = (Density::Compact, Density::Comfortable);
+    assert_ne!(group(small), group(large));
+    let button = [
+        create(1, "Button"),
+        prop(1, "label", text("client")),
+        restyle(1, &style),
+    ];
+    let x = |ui: &HeadlessUi| ui.widget(ui.only(WidgetKind::Surface)).frame.x;
+    let window = ThemeTarget::Window(WindowId(1));
+    for slotted in [false, true] {
+        let mut ops = vec![column(10)];
+        ops.extend(button.clone());
+        if slotted {
+            ops.extend([create(2, "VStack"), slot(2, "children", 1), insert(10, 2)]);
+        } else {
+            ops.push(insert(10, 1));
+        }
+        ops.extend([open(10), themed(window, small)]);
+        let mut ui = client(&ops);
+        let at = format!("slotted {slotted}");
+        assert_eq!(x(&ui), group(small), "{at}: the window's");
+        apply_and_take(&mut ui, &[themed(window, large)]);
+        assert_eq!(x(&ui), group(large), "{at}: the window's changed");
     }
 }

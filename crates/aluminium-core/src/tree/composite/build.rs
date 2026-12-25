@@ -31,9 +31,12 @@ pub(crate) struct CompositeState {
     /// Owns the node's signals and its expansion; disposed when the node
     /// is removed.
     pub scope: Scope,
-    /// The layout style the client set (`Op::SetStyle`): its outer layout
-    /// (size, flex, margins, alignment) is applied to the expansion's root.
-    pub style: RefCell<Option<Style>>,
+    /// The style the client set (`Op::SetStyle`).
+    pub style: Signal<Style>,
+    /// That style with its tokens resolved in the theme where the
+    /// expansion's root is mounted: its outer layout (size, flex, margins,
+    /// alignment) lies over that root.
+    pub outer: RefCell<Option<Style>>,
     /// The widget props the client set on the node (`Op::SetProp`), at most
     /// one of a kind: laid over what the expansion mounts, if it is mounted.
     pub client_props: RefCell<Vec<Prop>>,

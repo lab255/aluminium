@@ -1,7 +1,7 @@
 //! [`CellGrid`]: a terminal's grid of character cells (`WAVE6.md` §6).
 
 use super::{Column, Element, ElementBuilder, ElementKind, IntoReactive, Menu, MenuItem, Reactive};
-use super::{DynView, ScopedControl, ScopedView, Scroll, Text, View, ViewNode};
+use super::{DynView, GivenWidth, ScopedControl, ScopedView, Scroll, Text, View, ViewNode};
 use crate::cells::grid::{cell_style, Config, GridCore};
 use crate::cells::options::*;
 use crate::cells::{CellGridHandle, CopyKey, TabKey};
@@ -344,7 +344,10 @@ impl From<CellGrid> for View {
                 // grid cell, a stacked row) reaches what it builds: the
                 // grid, or a waiting view's hidden placeholder, which
                 // then takes no slot at all.
-                control: Some((ScopedControl::Kind(ElementKind::CellGrid), width)),
+                control: Some((
+                    ScopedControl::Kind(ElementKind::CellGrid),
+                    GivenWidth::App(width),
+                )),
                 inline: None,
             }),
         }

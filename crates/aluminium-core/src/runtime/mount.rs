@@ -70,6 +70,7 @@ pub(super) fn mount_view_at(
         }
     };
     note_inline(rc, node, stands_for);
+    super::tree::composite::host::lay_client_style(rc, roots.ids());
     rc.borrow_mut().note_roots(node, roots.ids());
     Some(node)
 }
