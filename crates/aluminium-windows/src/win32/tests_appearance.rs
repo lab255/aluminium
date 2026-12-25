@@ -523,6 +523,8 @@ fn text_on_accent_and_selected_content_text_read_on_their_fills() {
                     (COLORREF(st), COLORREF(sf)),
                     "{palette:?} {text:?} on {fill:?} is not the system's pair"
                 );
+                // Not blended into another colour either.
+                assert_eq!((t.a, f.a), (255, 255), "{palette:?} {text:?} on {fill:?}");
                 continue;
             }
             let ratio = contrast_ratio(t, f);
