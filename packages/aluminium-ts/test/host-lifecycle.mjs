@@ -76,9 +76,9 @@ function watched(native) {
   return { adapter, stats };
 }
 
-function label(session) {
+function count(session) {
   const dump = session.command({ cmd: 'dump' });
-  return dump.widgets.find((w) => typeof w.text === 'string' && w.text.startsWith('Count:')).text;
+  return dump.widgets.find((w) => w.a11yLabel === 'Count').text;
 }
 
 export async function runLifecycleSuite(native, host, { liveHandles }) {
@@ -126,7 +126,7 @@ export async function runLifecycleSuite(native, host, { liveHandles }) {
     const href = pathToFileURL(COUNTER).href;
     assert.equal(await runEntry(adapter, { href }, { headless: true }), 0);
     const session = await openEntry(adapter, { href });
-    assert.equal(label(session), 'Count: 0');
+    assert.equal(count(session), '0');
     await session.close();
     assert.equal(stats.closed, stats.created);
   }));
@@ -182,7 +182,7 @@ export async function runLifecycleSuite(native, host, { liveHandles }) {
     const last = sessions[3];
     await last.act({ cmd: 'click', label: '+1' });
     await last.act({ cmd: 'click', label: '+1' });
-    assert.equal(label(last), 'Count: 2');
+    assert.equal(count(last), '2');
     await last.close();
     assert.equal(stats.afterFree, 0);
   });

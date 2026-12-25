@@ -1,0 +1,60 @@
+[
+  { "name": "the chosen button's index", "do": [
+    { "cmd": "click", "label": "Ask" },
+    { "check": "alerts", "is": [{ "title": "ask", "window": 1, "behavior": "Block", "buttons": ["Yes", "No"] }] },
+    { "cmd": "alert", "title": "ask", "button": 0 },
+    { "check": "alerts", "is": [] },
+    { "check": "text", "is": "ask: 0" }] },
+  { "name": "Escape chooses the cancel button", "do": [
+    { "cmd": "click", "label": "Ask" },
+    { "cmd": "alertKey", "title": "ask", "key": "Escape" },
+    { "check": "text", "is": "ask: 1" }] },
+  { "name": "Return does nothing without a default button, and Escape without a cancel button is null", "do": [
+    { "cmd": "click", "label": "Ask plainly" },
+    { "cmd": "alertKey", "title": "plain", "key": "Enter" },
+    { "check": "alerts", "is": [{ "title": "plain", "window": 1, "behavior": "Block", "buttons": ["One", "Two"] }] },
+    { "cmd": "alertKey", "title": "plain", "key": "Escape" },
+    { "check": "alerts", "is": [] },
+    { "check": "text", "is": "plain: null" }] },
+  { "name": "a blocking alert blocks its window", "do": [
+    { "cmd": "click", "label": "Ask" },
+    { "cmd": "click", "label": "Click", "refused": true },
+    { "cmd": "alert", "title": "ask", "button": 1 },
+    { "check": "text", "is": "clicks 0" }] },
+  { "name": "with nonBlocking the window takes clicks", "do": [
+    { "cmd": "click", "label": "Say" },
+    { "cmd": "click", "label": "Click" },
+    { "check": "text", "is": "clicks 1" },
+    { "check": "alerts", "is": [{ "title": "say", "window": 1, "behavior": "NonBlocking", "buttons": ["One", "Two"] }] },
+    { "cmd": "alert", "title": "say", "button": 1 },
+    { "check": "text", "is": "say: 1" }] },
+  { "name": "blockApp blocks every window", "do": [
+    { "cmd": "click", "label": "Block the app" },
+    { "cmd": "click", "label": "Ask here", "refused": true },
+    { "cmd": "alert", "title": "app", "button": 0 },
+    { "check": "text", "is": "app: 0" }] },
+  { "name": "the suppression checkbox is written to its signal", "do": [
+    { "cmd": "click", "label": "Ask once" },
+    { "cmd": "alertSuppress", "title": "once" },
+    { "check": "text", "is": "silent false" },
+    { "cmd": "alert", "title": "once", "button": 0 },
+    { "check": "text", "is": "silent true" },
+    { "check": "text", "is": "once: 0" }] },
+  { "name": "outside a handler the alert is the app's", "do": [
+    { "cmd": "click", "label": "Ask later" },
+    { "check": "alerts", "is": [{ "title": "later", "window": null, "behavior": "Block", "buttons": ["One", "Two"] }] },
+    { "cmd": "alert", "title": "later", "button": 0 },
+    { "check": "text", "is": "later: 0" }] },
+  { "name": "null when its window closes first", "do": [
+    { "cmd": "click", "label": "Ask here" },
+    { "check": "alerts", "is": [{ "title": "here", "window": 2, "behavior": "NonBlocking", "buttons": ["One", "Two"] }] },
+    { "cmd": "close", "window": 2 },
+    { "check": "alerts", "is": [] },
+    { "check": "text", "is": "here: null" }] },
+  { "name": "null at once for a window that is closed", "do": [
+    { "cmd": "click", "label": "Ask about second" },
+    { "check": "alerts", "is": [] },
+    { "check": "text", "is": "elsewhere: null" }] },
+  { "name": "each alert was answered once", "do": [
+    { "check": "count", "of": ": ", "is": 10 }] }
+]

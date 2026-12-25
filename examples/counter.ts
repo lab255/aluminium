@@ -1,40 +1,32 @@
-// Counter — the canonical Aluminium example, in TypeScript.
-// A direct port of examples/counter-rs: reactive text, spacing, and a
+// Counter: the canonical Aluminium example, in TypeScript. The twin of
+// examples/counter-rs: reactive text, spacing from the theme, and a
 // disabled-state binding, on real native widgets.
+//
+// `ui.Page` is the window's content root: it fills the window and keeps the
+// platform's window margin. The `ui.VStack` in it grows to fill the page and
+// centres the counter both ways, at any window size. There are no numbers:
+// the count is in the large-title role, and the gaps are the theme's.
 //
 // Run natively:            cargo run -p alu -- run examples/counter.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/counter.ts --headless
 
-// Layout values are the default macOS theme's, as the Rust twin gets them
-// from tokens (window margin 20, control spacing 8, button spacing 12; text
-// roles as point sizes) until the design kit reaches TypeScript (WS-8
-// Phase D).
+import { run, signal, ui } from 'aluminium';
 
-import { signal, Column, Row, Text, Button, run } from 'aluminium';
-
-run({ title: 'Counter', width: 320, height: 220 }, () => {
+run({ title: 'Counter', width: 360, height: 220, minWidth: 340, minHeight: 200 }, () => {
   // A signal is a reactive value: reading it inside a closure subscribes
-  // that closure, so the label below re-renders on every change.
+  // that closure, so the text below follows every change.
   const count = signal(0);
+  const add = (n: number) => () => count.update((c) => c + n);
 
-  return Column(
-    Column(
-      // The large title role: 26 pt.
-      Text(() => `Count: ${count.get()}`).fontSize(26),
-      Row(
-        Button('−1').onClick(() => count.set(count.get() - 1)),
-        Button('+1').onClick(() => count.set(count.get() + 1)),
-      ).gap(12),
-      // enabled() takes a closure too: the button greys out at zero.
-      Button('Reset')
-        .onClick(() => count.set(0))
-        .enabled(() => count.get() !== 0),
-    )
-      .grow()
-      .gap(8)
-      .align('center')
-      .justify('center'),
-  )
-    .padding(20)
-    .gap(8);
+  return ui.Page({},
+    ui.VStack({ grow: true, align: 'center', justify: 'center', gap: 'group' },
+      ui.Text({ text: () => String(count.get()), role: 'largeTitle', a11yLabel: 'Count' }),
+      ui.HStack({ gap: 'button' },
+        ui.Button({ label: '−1', onInvoke: add(-1) }),
+        // Any prop takes a closure too: the button greys out at zero.
+        ui.Button({ label: 'Reset', onInvoke: () => count.set(0), enabled: () => count.get() !== 0 }),
+        ui.Button({ label: '+1', onInvoke: add(1) }),
+      ),
+    ),
+  );
 });
