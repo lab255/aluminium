@@ -1,21 +1,23 @@
 //! Kinds for the themed controls: each mounts the native widget or the
 //! themed composition, as the theme in scope picks (`crate::controls`).
 
-use super::{control_size, pick, CONTROL_SIZE};
+use super::{control_size, pick, size_named, CONTROL_SIZE};
 use crate::controls::color::{self, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::controls::date::{self, DateCommit, DatePickerProps, DatePickerStyle, DisabledDays};
 use crate::controls::{SearchField, Segmented};
 use crate::metrics::Weekday;
 use crate::protocol::{ButtonRole, ButtonStyle, ColorUpdate, DateParts, DateTime, Rgba};
+use crate::reactive::{effect, untrack};
 use crate::theme::ControlStyle;
 use crate::tree::composite::{
-    Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Value,
+    Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, Value,
 };
 use crate::tree::NodeEventKind;
 use crate::view::{
     Button, Checkbox, Divider, NumberInput, ProgressBar, RadioGroup, Reactive, SecureInput, Select,
     Slider, Switch, TextInput, View,
 };
+use std::rc::Rc;
 
 const TIERS: &[&str] = &["Auto", "Native", "Themed"];
 
@@ -652,33 +654,52 @@ pub(crate) static COLOR_PICKER: CompositeSpec =
                 ("Swatches", ColorPickerStyle::Swatches),
             ],
         );
-        p.alpha = Reactive::Static(c.flag("alpha"));
-        p.update = pick(
-            c,
-            "update",
-            &[
-                ("Live", ColorUpdate::Live),
-                ("OnCommit", ColorUpdate::OnCommit),
-            ],
-        );
-        p.escape = match c.choice("escape").as_str() {
-            "Revert" => Some(FlyoutEscape::Revert),
-            "Keep" => Some(FlyoutEscape::Keep),
+        // What a client changes while the panel is open, or in the middle of
+        // a drag, changes the panel there is.
+        let is = |v: &Value, name: &str| matches!(v, Value::Text(t) if t == name);
+        let yes = |v: Value| matches!(v, Value::Bool(true));
+        p.alpha = Reactive::Dynamic(c.live("alpha", yes));
+        p.enabled = Reactive::Dynamic(c.live("enabled", yes));
+        p.update = Reactive::Dynamic(c.live("update", move |v| match is(&v, "OnCommit") {
+            true => ColorUpdate::OnCommit,
+            false => ColorUpdate::Live,
+        }));
+        p.escape = Reactive::Dynamic(c.live("escape", move |v| match v {
+            v if is(&v, "Revert") => Some(FlyoutEscape::Revert),
+            v if is(&v, "Keep") => Some(FlyoutEscape::Keep),
             _ => None,
-        };
-        p.hex_field = match c.choice("hexField").as_str() {
-            "Yes" => Some(true),
-            "No" => Some(false),
+        }));
+        p.hex_field = Reactive::Dynamic(c.live("hexField", move |v| match v {
+            v if is(&v, "Yes") => Some(true),
+            v if is(&v, "No") => Some(false),
             _ => None,
-        };
-        p.enabled = Reactive::Static(c.flag("enabled"));
-        p.size = control_size(c).unwrap_or_default();
+        }));
+        p.size = Reactive::Dynamic(c.live("controlSize", |v| match v {
+            Value::Text(name) => size_named(&name).unwrap_or_default(),
+            _ => Default::default(),
+        }));
         p.control_style = tier(c);
-        let palette = matches!(c.value("palette"), Value::List(_)).then(|| {
-            let swatches = c.records("palette").into_iter();
-            swatches
-                .filter_map(|s| Some((color::parse(&s.text("color")?)?, s.text("name"))))
-                .collect()
+        let palette = c.live("palette", |v| {
+            let swatches = Record::list(v)?.into_iter();
+            let named = swatches
+                .filter_map(|s| Some((color::parse(&s.text("color")?)?, s.text("name"))));
+            Some(named.collect())
+        });
+        let label = c.live("a11yLabel", |v| match v {
+            Value::Text(label) => Some(label),
+            _ => None,
+        });
+        // Without one of its own the name is that of what is around it (a
+        // `Field`), which only a render finds.
+        let named = untrack(|| label()).is_some();
+        let (now, d) = (label.clone(), c.clone());
+        effect(move || {
+            if now().is_some() != named {
+                untrack(|| d.rerender());
+            }
+        });
+        let label = named.then(|| -> Reactive<String> {
+            Reactive::Dynamic(Rc::new(move || label().unwrap_or_default()))
         });
         let changed = c.emitter_with(|(color, committed)| NodeEventKind::ColorChanged {
             color,
@@ -686,8 +707,8 @@ pub(crate) static COLOR_PICKER: CompositeSpec =
         });
         color::from_props(
             p,
-            palette,
-            c.opt_text("a11yLabel"),
+            move || palette(),
+            label,
             c.focus(),
             move |to| value.set(color::write(to)),
             move |color, committed| changed((color, committed)),
@@ -706,34 +727,38 @@ pub(crate) static COLOR_PICKER: CompositeSpec =
             "Automatic",
             "A well that opens the panel, the panel in the page, or swatches alone.",
         ),
-        PropSpec::flag("alpha", false, "Whether the user can choose an alpha; a chosen colour is opaque otherwise."),
+        PropSpec::flag("alpha", false, "Whether the user can choose an alpha; a chosen colour is opaque otherwise.").live(),
         PropSpec::new(
             "palette",
             PropType::Records(SWATCH_FIELDS),
             PropDefault::Null,
             "Colours to choose from: records with a `color`, written as `value` is, and a `name` for assistive technology.",
-        ),
+        )
+        .live(),
         PropSpec::choice(
             "update",
             &["Live", "OnCommit"],
             "Live",
             "Report each step while the user drags, or only the colour they end on.",
-        ),
+        )
+        .live(),
         PropSpec::choice(
             "escape",
             &["Automatic", "Revert", "Keep"],
             "Automatic",
             "What Escape does in the pop-up panel: takes the change back, or keeps it. Automatic leaves it to the platform's panel; the drawn one takes it back.",
-        ),
+        )
+        .live(),
         PropSpec::choice(
             "hexField",
             &["Automatic", "Yes", "No"],
             "Automatic",
             "Whether the panel has a field for the hex code. Automatic leaves it to the platform's panel; the drawn one has it.",
-        ),
-        ENABLED,
-        CONTROL_SIZE,
-        A11Y_LABEL,
+        )
+        .live(),
+        ENABLED.live(),
+        CONTROL_SIZE.live(),
+        A11Y_LABEL.live(),
         TIER,
     ])
     .events(&["ColorChanged"]);

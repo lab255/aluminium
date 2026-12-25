@@ -95,8 +95,8 @@ impl Shell {
             // platform's focused button takes Return (Windows, GTK), Return
             // presses it and is consumed, so the window's default button does
             // not also fire; on macOS Return goes on to the default button.
-            // The control's own keys are consumed when used, and anything
-            // else continues. Space presses through the click the backend
+            // The control's own keys come first and are consumed when used,
+            // and anything else continues. Space presses through the click the backend
             // reports for it, on every platform.
             let return_presses = return_presses_focused_button();
             let m = machine.clone();
@@ -104,13 +104,16 @@ impl Shell {
                 if !m.is_enabled() {
                     return false;
                 }
+                if keys.as_ref().is_some_and(|keys| keys(key, modifiers)) {
+                    return true;
+                }
                 if return_presses && key == Key::Enter && modifiers.is_empty() {
                     if let Some(activate) = &activate {
                         activate();
                         return true;
                     }
                 }
-                keys.as_ref().is_some_and(|keys| keys(key, modifiers))
+                false
             });
         } else if on_focus.is_some() {
             let m = machine.clone();

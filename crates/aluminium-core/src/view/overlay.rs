@@ -182,6 +182,17 @@ impl OverlayHandle {
         }
     }
 
+    /// Whether the keyboard focus is on something in it.
+    pub(crate) fn has_focus(&self) -> bool {
+        self.window.is_none() && self.mount.has_focus()
+    }
+
+    /// Whether the keyboard focus is on nothing, and nothing has asked for
+    /// it, while the overlay is shown: what had it there is gone.
+    pub(crate) fn lost_focus(&self) -> bool {
+        self.window.is_none() && self.mount.holds_focus() && !self.mount.has_focus()
+    }
+
     /// Whether the overlay is still shown.
     pub fn is_open(&self) -> bool {
         match &self.window {
@@ -236,29 +247,79 @@ pub(crate) fn anchored(anchor: Rect, size: Size, edge: Edge) -> Anchored {
     anchored_on(anchor, size, edge)
 }
 
-/// The edge of `anchor` where a popover whose content is `(width, height)`
-/// fits in the current window: below, above, or beside it (where it can
-/// move along the anchor's side); below when it fits nowhere.
-pub(crate) fn fitting_edge(anchor: &FocusHandle, (width, height): (f32, f32)) -> Edge {
-    let placed = current_window().and_then(|window| anchor_rect(anchor, window));
-    let Some((at, size)) = placed else {
-        return Edge::Bottom;
-    };
+/// Where a popover opens, and how high its content may be there.
+pub(crate) struct PopoverFit {
+    pub edge: Edge,
+    anchor: FocusHandle,
+    window: Option<WindowId>,
+    size: Option<crate::Signal<Size>>,
+    /// The height there is as it opens.
+    height: Option<f32>,
+}
+
+impl PopoverFit {
+    /// The edge of `anchor` where a popover whose content is `(width,
+    /// height)` fits in the current window: below, above, or beside it
+    /// (where it can move along the anchor's side). Where it fits nowhere,
+    /// the higher of below and above.
+    pub fn new(anchor: &FocusHandle, wanted: (f32, f32)) -> Self {
+        let window = current_window();
+        let placed = window.and_then(|window| anchor_rect(anchor, window));
+        let at = placed.map(|(at, size)| anchored(at, size, fitting_edge(at, size, wanted)));
+        PopoverFit {
+            edge: at.as_ref().map_or(Edge::Bottom, |at| at.edge),
+            anchor: anchor.clone(),
+            window,
+            size: window.and_then(window_size_signal),
+            height: at
+                .zip(placed)
+                .map(|(at, (_, size))| content_height(&at, size)),
+        }
+    }
+
+    /// The most height the popover's content can have and stay inside the
+    /// window, `None` where that is not known. For a `restyle`, which it
+    /// makes follow the window's size.
+    pub fn height(self) -> impl Fn() -> Option<f32> {
+        // The first run is the mount, when there is no time to lay the
+        // tree out; see `place_anchored`.
+        let mounted = Cell::new(false);
+        move || {
+            let size = self.size.map(|size| size.get());
+            if !mounted.replace(true) {
+                return self.height;
+            }
+            let at = anchor_geometry_on(&self.anchor, self.window?, self.edge)?;
+            Some(content_height(&at, size?))
+        }
+    }
+}
+
+fn content_height(at: &Anchored, size: Size) -> f32 {
+    let [_, top, _, bottom] = at.insets.map(|inset| inset.unwrap_or(0.0));
+    (size.height - top - bottom - 2.0 * POPOVER_PADDING).max(0.0)
+}
+
+fn fitting_edge(at: Rect, size: Size, (width, height): (f32, f32)) -> Edge {
     let around = 2.0 * POPOVER_PADDING + EDGE_MARGIN;
     let (wide, high) = (width + around, height + around);
-    let (below, after) = (at.y + at.height, at.x + at.width);
-    if size.height - below >= high + POPOVER_GAP {
+    let (below, after) = (
+        size.height - (at.y + at.height),
+        size.width - (at.x + at.width),
+    );
+    let beside = size.height >= high + EDGE_MARGIN;
+    if below >= high + POPOVER_GAP {
         Edge::Bottom
     } else if at.y >= high + POPOVER_GAP {
         Edge::Top
-    } else if size.height < high + EDGE_MARGIN {
-        Edge::Bottom
-    } else if size.width - after >= wide + POPOVER_GAP {
+    } else if beside && after >= wide + POPOVER_GAP {
         Edge::Trailing
-    } else if at.x >= wide + POPOVER_GAP {
+    } else if beside && at.x >= wide + POPOVER_GAP {
         Edge::Leading
-    } else {
+    } else if below >= at.y {
         Edge::Bottom
+    } else {
+        Edge::Top
     }
 }
 

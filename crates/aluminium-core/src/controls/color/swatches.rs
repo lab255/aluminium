@@ -27,6 +27,8 @@ pub(super) fn chip(p: &Rc<Picker>, color: Memo<Rgba>) -> Surface {
     let el = chip.el_mut();
     painter.paint(el, false);
     let q = p.clone();
+    push_dynamic_color_prop(el, move || q.edge(), Prop::BorderColor);
+    let q = p.clone();
     push_dynamic_color_prop(el, move || q.tint(color.get()), Prop::Background);
     chip
 }
@@ -192,13 +194,18 @@ impl Group {
         let (keys, group_handles, popup) = (p.clone(), self.handles.clone(), self.popup);
         let count = self.handles.len();
         let sized = p.clone();
+        let handle = self.handles[index].clone();
+        let mut carrier = carrier(p.id(&format!("swatch.{index}")), handle.clone());
+        let q = p.clone();
+        carrier.handlers.on_focus = Some(Rc::new(move |focused| {
+            if focused {
+                q.reveal(&handle);
+            }
+        }));
         let shell = Shell {
             role: AccessibilityRole::RadioButton,
             machine,
-            common: Common::take(&mut carrier(
-                p.id(&format!("swatch.{index}")),
-                self.handles[index].clone(),
-            )),
+            common: Common::take(&mut carrier),
             name: Some(Rc::new(move || spoken.clone())),
             activate: Some(Rc::new(move || {
                 let pressed = act.pressed.take();
@@ -218,8 +225,15 @@ impl Group {
                 }
                 let across = columns.get_untracked();
                 let to = match key {
-                    // Chosen already: on to the default button.
-                    Key::Enter if untrack(|| chosen.get()) == Some(index) => return false,
+                    // Chosen already: on to the default button, which in a
+                    // flyout is its own, whether or not Return presses a
+                    // focused control.
+                    Key::Enter if untrack(|| chosen.get()) == Some(index) => {
+                        if popup {
+                            keys.keep();
+                        }
+                        return popup;
+                    }
                     Key::Enter => {
                         at.set(Some(index));
                         keys.choose(color);

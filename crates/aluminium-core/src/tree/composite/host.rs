@@ -673,7 +673,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
             let bound: HashMap<&'static str, Signal<Value>> = spec
                 .props
                 .iter()
-                .filter(|p| p.bound)
+                .filter(|p| p.bound || p.live)
                 .map(|p| (p.name, signal(Value::Null)))
                 .collect();
             (bound, (signal(0u64), signal(0u64)))
@@ -744,7 +744,7 @@ fn set_prop(
 
 /// Re-render the composite `id`: bump its version and its owners', up to
 /// the composite that renders them all.
-fn bump(rc: &Rc<RefCell<CoreInner>>, id: NodeId) {
+pub(super) fn bump(rc: &Rc<RefCell<CoreInner>>, id: NodeId) {
     let mut chain = Vec::new();
     {
         let inner = rc.borrow();

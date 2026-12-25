@@ -11,13 +11,13 @@ use super::names::ColorStrings;
 use super::state::{Change, Part, Picker};
 use super::swatches;
 use crate::protocol::{
-    AccessibilityRange, AccessibilityRole, ButtonRole, GradientStop, Key, LinearGradient,
-    Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rgba,
+    AccessibilityRange, AccessibilityRole, ButtonRole, ControlSize, GradientStop, Key,
+    LinearGradient, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rgba,
 };
 use crate::reactive::{memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::theme::{push_dynamic_color_prop, ColorToken, Length, MetricToken, Space, Theme};
-use crate::view::overlay::{key_surface, popover_room};
+use crate::view::overlay::key_surface;
 use crate::view::{
     push_a11y_range, Column, Dyn, Element, ElementBuilder, ElementKind, FocusHandle, PathBuilder,
     Row, Shape, Surface, TextInput, View,
@@ -43,7 +43,7 @@ pub(super) fn in_page(p: &Rc<Picker>, common: Common) -> View {
     let q = p.clone();
     el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
         if style.width == Dim::Auto {
-            style.width = Dim::Px(q.units() as f32 * q.unit());
+            style.width = Dim::Px(q.panel_width());
         }
         style.max_width = Dim::Percent(100.0);
     }));
@@ -100,15 +100,6 @@ pub(super) fn popped_up(p: &Rc<Picker>) -> View {
     if let Some(id) = p.id("panel") {
         el.push_static_prop(Prop::AccessibilityIdentifier(id));
     }
-    // A popover is as wide as its content asks, whatever the window.
-    let room = crate::runtime::try_use_window_size().ok();
-    let q = p.clone();
-    el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-        style.width = Dim::Px(q.units() as f32 * q.unit());
-        if let Some(window) = room {
-            style.max_width = Dim::Px(popover_room(window.get()));
-        }
-    }));
     // After the flyout's own request for the focus, so that it wins.
     crate::runtime::after_batch(move || first.focus_if_mounted());
     surface.into()
@@ -176,7 +167,9 @@ pub(super) fn popup_size(p: &Picker) -> (f32, f32) {
     let width = across as f32 * unit;
     let slider = knob_side(p) + s.gap;
     let sliders = if p.alpha.get_untracked() { 2.0 } else { 1.0 };
-    let field = p.theme.with(|t| t.metrics.control_height(p.size));
+    let field = p
+        .theme
+        .with(|t| t.metrics.control_height(p.size.get_untracked()));
     let swatches = match p.palette.get_untracked().len().div_ceil(across) {
         0 => 0.0,
         rows => rows as f32 * unit + s.gap - 2.0 * s.ring,
@@ -193,32 +186,47 @@ fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
         .child(inset(p, track(p, hue(), popup), |s| {
             s.under(s.gap - s.slider)
         }));
-    let q = p.clone();
-    column = column.child(Dyn::new(move || match q.alpha.get() {
-        true => inset(&q, track(&q, alpha(), popup), |s| {
-            s.under(s.gap - 2.0 * s.slider)
-        }),
-        false => Column::new().into(),
+    let (q, to) = (p.clone(), first.clone());
+    column = column.child(Dyn::new(move || {
+        let shown = q.alpha.get();
+        q.keep_focus(&to);
+        match shown {
+            true => inset(&q, track(&q, alpha(), popup), |s| {
+                s.under(s.gap - 2.0 * s.slider)
+            }),
+            false => Column::new().into(),
+        }
     }));
-    let mut row = Row::new()
-        .gap(Space::Related)
-        .align(Align::Stretch)
-        .child(preview(p));
-    if p.hex_field {
-        row = row.child(hex_field(p));
-    }
+    let (q, to) = (p.clone(), first.clone());
+    let row = Dyn::new(move || {
+        let (shown, size) = (q.hex_field.get(), q.size.get());
+        q.keep_focus(&to);
+        let mut row = Row::new()
+            .gap(Space::Related)
+            .align(Align::Stretch)
+            .child(preview(&q));
+        match shown {
+            true => row = row.child(hex_field(&q, size)),
+            false => q.drop_typed(),
+        }
+        row.into()
+    });
     column = column.child(inset(p, row.into(), |s| Edges {
         bottom: s.ring,
         ..s.under(s.gap - s.slider)
     }));
-    let q = p.clone();
+    let (q, to) = (p.clone(), first.clone());
     column
-        .child(Dyn::new(move || match q.palette.with(Vec::is_empty) {
-            true => Column::new().into(),
-            false => inset(&q, swatches::palette(&q, popup), |s| Edges {
-                top: (s.gap - 2.0 * s.ring).max(0.0),
-                ..Edges::all(0.0)
-            }),
+        .child(Dyn::new(move || {
+            let none = q.palette.with(Vec::is_empty);
+            q.keep_focus(&to);
+            match none {
+                true => Column::new().into(),
+                false => inset(&q, swatches::palette(&q, popup), |s| Edges {
+                    top: (s.gap - 2.0 * s.ring).max(0.0),
+                    ..Edges::all(0.0)
+                }),
+            }
         }))
         .into()
 }
@@ -331,6 +339,19 @@ fn wash(gradient: impl Fn() -> LinearGradient + 'static) -> Shape {
     shape
 }
 
+/// Tell the picker when `part`, being built, is taken away.
+fn when_gone(p: &Rc<Picker>, part: Part) {
+    let lost = Rc::downgrade(p);
+    on_cleanup(move || {
+        let lost = lost.clone();
+        crate::runtime::after_batch(move || {
+            if let Some(p) = lost.upgrade() {
+                p.part_gone(part);
+            }
+        });
+    });
+}
+
 /// Follow a press and the drag after it on `area`, which is `part`'s.
 fn draggable(
     p: &Rc<Picker>,
@@ -340,16 +361,7 @@ fn draggable(
     focus: impl Fn() + 'static,
     set: impl Fn(&mut Hsva, (f64, f64)) + 'static,
 ) -> Surface {
-    let lost = Rc::downgrade(p);
-    // Removed under the pointer, which then reports no end.
-    on_cleanup(move || {
-        let lost = lost.clone();
-        crate::runtime::after_batch(move || {
-            if let Some(p) = lost.upgrade() {
-                p.release(part);
-            }
-        });
-    });
+    when_gone(p, part);
     let (p, area) = (p.clone(), area.clone());
     surface.on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, move |event| {
         if event.button != Some(PointerButton::Primary) {
@@ -392,9 +404,18 @@ fn percent(share: f64) -> f64 {
 /// read.
 fn square(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     let area = FocusHandle::new();
-    let width = signal(untrack(|| p.units() as f32 * p.unit()));
+    let width = signal(untrack(|| p.panel_width()));
     let stop = signal(Part::Saturation);
-    let handles = Rc::new([first.clone(), FocusHandle::new()]);
+    let handles = Rc::new([FocusHandle::new(), FocusHandle::new()]);
+    // Whoever focuses the square focuses the one that is the Tab stop.
+    let to = handles.clone();
+    first.set_action(Some(Rc::new(move || {
+        let part = stop.try_get().unwrap_or(Part::Saturation);
+        to[usize::from(part == Part::Brightness)].focus_if_mounted();
+    })));
+    let bound = first.clone();
+    on_cleanup(move || bound.set_action(None));
+    let shown = Rc::new([area.clone(), FocusHandle::new()]);
     let focus: Rc<dyn Fn(Part)> = {
         let (p, handles) = (p.clone(), handles.clone());
         Rc::new(move |part| {
@@ -405,12 +426,13 @@ fn square(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
         })
     };
 
-    let mut saturation = axis(p, Part::Saturation, stop, &handles[0], &focus, popup)
+    let axis = |part, handle| axis(p, part, stop, handle, &shown, &focus, popup);
+    let mut saturation = axis(Part::Saturation, &handles[0])
         .child(field(p, width))
-        .child(place_knob(p));
+        .child(place_knob(p, &shown[1]));
     over(saturation.el_mut());
     // A sliver at the trailing edge, so that neither covers the other.
-    let mut brightness = axis(p, Part::Brightness, stop, &handles[1], &focus, popup);
+    let mut brightness = axis(Part::Brightness, &handles[1]);
     let q = p.clone();
     brightness.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
         let sliver = q.theme.with(|t| t.metrics.get(MetricToken::FocusRingWidth));
@@ -460,7 +482,8 @@ fn square_height(width: f32) -> f32 {
 /// An edge for a colour like the window's, and corners its content is
 /// clipped to.
 fn framed(p: &Rc<Picker>, el: &mut Element, radius: fn(&Theme) -> f32) {
-    push_dynamic_color_prop(el, || ColorToken::Separator, Prop::BorderColor);
+    let q = p.clone();
+    push_dynamic_color_prop(el, move || q.edge(), Prop::BorderColor);
     let theme = p.theme.clone();
     el.push_dynamic(Prop::BorderWidth, move || {
         theme.with(|t| t.metrics.get(MetricToken::BorderWidth))
@@ -469,22 +492,27 @@ fn framed(p: &Rc<Picker>, el: &mut Element, radius: fn(&Theme) -> f32) {
     el.push_dynamic(Prop::CornerRadius, move || theme.with(radius));
 }
 
-/// One of the square's two sliders.
+/// One of the square's two sliders. `shown` are the square and its knob: in
+/// a flyout lower than the square, the knob is what the keyboard moves.
 fn axis(
     p: &Rc<Picker>,
     part: Part,
     stop: Signal<Part>,
     handle: &FocusHandle,
+    shown: &Rc<[FocusHandle; 2]>,
     focus: &Rc<dyn Fn(Part)>,
     popup: bool,
 ) -> Surface {
+    when_gone(p, part);
     let (focused, keys, go) = (p.clone(), p.clone(), focus.clone());
+    let (show, moved) = (shown.clone(), shown.clone());
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::Slider)
         .focus_handle(handle)
         .on_focus(move |on| {
             if on {
                 stop.set(part);
+                show.iter().for_each(|shown| focused.reveal(shown));
             }
             focused.focus_moved(part, on);
         })
@@ -514,6 +542,7 @@ fn axis(
                 };
                 *share = step(*share * 100.0, by, 100.0) / 100.0;
             });
+            moved.iter().for_each(|shown| keys.reveal(shown));
             if changed != part {
                 go(changed);
             }
@@ -619,11 +648,12 @@ fn samples(p: &Rc<Picker>, pure: Memo<Rgba>) -> View {
 }
 
 /// The square's knob, where the colour is.
-fn place_knob(p: &Rc<Picker>) -> View {
+fn place_knob(p: &Rc<Picker>, handle: &FocusHandle) -> View {
     let (color, focus) = (p.color, p.focus);
     let knob = knob(p, move || {
         matches!(focus.get(), Some(Part::Saturation | Part::Brightness))
-    });
+    })
+    .focus_handle(handle);
     let across = Row::new()
         .child(room(move || color.get().s))
         .child(knob)
@@ -710,7 +740,7 @@ fn track(p: &Rc<Picker>, track: Track, popup: bool) -> View {
         stops,
     } = track;
     let handle = FocusHandle::new();
-    let width = signal(untrack(|| p.units() as f32 * p.unit()));
+    let width = signal(untrack(|| p.panel_width()));
     let color = p.color;
 
     let mut bar = Surface::new().focusable(false).a11y_hidden(true);
@@ -760,11 +790,16 @@ fn track(p: &Rc<Picker>, track: Track, popup: bool) -> View {
         .child(room(move || 1.0 - share(color.get())));
     over(knobs.el_mut());
 
-    let (focused, keys) = (p.clone(), p.clone());
+    let (focused, keys, shown) = (p.clone(), p.clone(), handle.clone());
     let surface = Surface::new()
         .a11y_role(AccessibilityRole::Slider)
         .focus_handle(&handle)
-        .on_focus(move |on| focused.focus_moved(part, on))
+        .on_focus(move |on| {
+            if on {
+                focused.reveal(&shown);
+            }
+            focused.focus_moved(part, on);
+        })
         .on_key_press(move |key, modifiers| {
             if closes(&keys, key, modifiers, popup) {
                 return true;
@@ -836,7 +871,7 @@ fn preview(p: &Rc<Picker>) -> View {
     let mut chip = swatches::chip(p, p.rgba);
     let q = p.clone();
     chip.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-        let height = q.theme.with(|t| t.metrics.control_height(q.size));
+        let height = q.theme.with(|t| t.metrics.control_height(q.size.get()));
         style.width = Dim::Px(2.0 * q.unit());
         // As high as the field beside it, which a theme may make higher.
         style.min_height = Dim::Px(height);
@@ -847,21 +882,22 @@ fn preview(p: &Rc<Picker>) -> View {
     chip.into()
 }
 
-fn hex_field(p: &Rc<Picker>) -> View {
+fn hex_field(p: &Rc<Picker>, size: ControlSize) -> View {
     let (shown, input, submit, leave) = (p.clone(), p.clone(), p.clone(), p.clone());
     let enabled = p.clone();
     let mut field = TextInput::new()
         .text(move || shown.hex_text())
         .on_input(move |text| input.typed(text))
         .on_submit(move || submit.submit_typed())
-        .on_focus(move |focused| {
-            leave.typing.set(focused);
-            if !focused {
+        .on_focus(move |focused| match focused {
+            true => leave.reveal(&leave.hex),
+            false => {
                 leave.apply_typed();
             }
         })
         .enabled(move || enabled.machine.is_enabled())
-        .control_size(p.size)
+        .control_size(size)
+        .focus_handle(&p.hex)
         .a11y_label(p.strings.hex.clone())
         .grow();
     if let Some(id) = p.id("hex") {

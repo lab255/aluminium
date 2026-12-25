@@ -2234,6 +2234,70 @@ fn nothing_is_clipped_at_twice_the_text_size() {
     }
 }
 
+/// A calendar higher than its window stays inside it: the keyboard's day,
+/// and each part the focus goes to, is scrolled into view, and a press
+/// scrolls nothing under the pointer.
+#[test]
+fn a_calendar_too_high_for_the_window_scrolls() {
+    for (width, height) in [(500.0, 320.0), (320.0, 320.0)] {
+        let size = format!("{width} x {height}");
+        let mut t = T::on(large(), || {
+            let v = signal(date("2026-12-31"));
+            Column::new()
+                .padding(10.0)
+                .child(DatePicker::new(v).test_id("due"))
+                .into()
+        });
+        t.ui.resize(t.window, width, height);
+        t.settle();
+        t.click("due.open");
+        assert!(t.open());
+        let mut scrolls = t.ui.widgets.iter();
+        let scroll = scrolls.find(|(_, w)| w.kind == WidgetKind::Scroll);
+        let scroll = *scroll.expect("the flyout's scroll view").0;
+        let view = t.ui.absolute_frame(scroll);
+        assert!(
+            view.x >= 0.0
+                && view.x + view.width <= width
+                && view.y >= 0.0
+                && view.y + view.height <= height,
+            "{size}: {view:?}"
+        );
+        let shows = |t: &T, id: &str| {
+            let f = t.ui.absolute_frame(t.id(id));
+            f.y >= view.y - 0.1 && f.y + f.height <= view.y + view.height + 0.1
+        };
+        assert!(shows(&t, "due.2026-12-31"), "{size}: the cursor's day");
+        assert!(!shows(&t, "due.next"), "{size}: there is more");
+        t.press(Key::Tab);
+        assert!(shows(&t, "due.previous"), "{size}");
+        t.press_with(Key::Tab, Modifiers::SHIFT);
+        assert!(shows(&t, "due.2026-12-31"), "{size}");
+        for _ in 0..4 {
+            t.press(Key::ArrowUp);
+        }
+        assert!(shows(&t, "due.2026-12-03"), "{size}");
+
+        // A day partly out of view, pressed where it shows.
+        t.press(Key::Tab);
+        let cut = t.ui.absolute_frame(t.id("due.2026-12-03"));
+        let at = t.ui.scroll_offset(scroll).1 + (cut.y - view.y) + cut.height / 2.0;
+        t.ui.scroll_to(scroll, 0.0, at);
+        let before = t.ui.scroll_offset(scroll);
+        let day = t.id("due.2026-12-03");
+        let f = t.ui.absolute_frame(day);
+        assert!(f.y < view.y && f.y + f.height > view.y, "{size}: {f:?}");
+        let (x, y) = (f.x + f.width / 2.0, f.y + f.height - 2.0);
+        t.ui.pointer_down(t.window, x, y, PointerButton::Primary);
+        t.ui.focus(day);
+        t.settle();
+        assert_eq!(t.ui.scroll_offset(scroll), before, "{size}");
+        t.ui.pointer_up(t.window, x, y, PointerButton::Primary);
+        t.settle();
+        assert!(!t.open(), "{size}: the day under the pointer is chosen");
+    }
+}
+
 /// A date field in a form row (#124) stays readable at 320 pt and 200%
 /// text: every label whole, inside the window, and none over another.
 #[test]

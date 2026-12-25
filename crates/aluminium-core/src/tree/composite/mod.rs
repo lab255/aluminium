@@ -402,6 +402,10 @@ pub struct PropSpec {
     /// state: writes queue in order, none replaces another, and the kind
     /// takes them with [`Composite::stream`].
     pub stream: bool,
+    /// Setting it updates the control in place (no re-render), as a bound
+    /// prop does; the control never writes it. The kind reads it with
+    /// [`Composite::live`].
+    pub live: bool,
     pub doc: &'static str,
 }
 
@@ -419,6 +423,7 @@ impl PropSpec {
             default,
             bound: false,
             stream: false,
+            live: false,
             doc,
         }
     }
@@ -466,6 +471,13 @@ impl PropSpec {
     /// This prop, bound to a control (see [`PropSpec::bound`]).
     pub const fn bound(mut self) -> Self {
         self.bound = true;
+        self
+    }
+
+    /// This prop, followed by the control as it is (see
+    /// [`PropSpec::live`]).
+    pub const fn live(mut self) -> Self {
+        self.live = true;
         self
     }
 

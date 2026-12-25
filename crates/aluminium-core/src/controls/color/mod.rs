@@ -72,16 +72,16 @@ pub struct ColorPickerProps {
     pub alpha: Reactive<bool>,
     /// The colours to choose from, set with
     /// [`palette`](ColorPicker::palette).
-    palette: Option<Reactive<Vec<Choice>>>,
-    pub update: ColorUpdate,
+    palette: Reactive<Option<Vec<Choice>>>,
+    pub update: Reactive<ColorUpdate>,
     /// What Escape does in the flyout. `None` leaves it to the panel the
     /// platform has; the drawn one takes the change back.
-    pub escape: Option<FlyoutEscape>,
+    pub escape: Reactive<Option<FlyoutEscape>>,
     /// Whether the panel has a field for the hex code. `None` leaves it to
     /// the panel the platform has; the drawn one has it.
-    pub hex_field: Option<bool>,
+    pub hex_field: Reactive<Option<bool>>,
     pub strings: ColorStrings,
-    pub size: ControlSize,
+    pub size: Reactive<ControlSize>,
     pub enabled: Reactive<bool>,
     /// The tier asked for. Every picker is drawn until backends have
     /// native wells (W6-K3), whatever it says.
@@ -96,12 +96,12 @@ impl ColorPickerProps {
             value: Reactive::Dynamic(Rc::new(value)),
             style: ColorPickerStyle::Automatic,
             alpha: Reactive::Static(false),
-            palette: None,
-            update: ColorUpdate::Live,
-            escape: None,
-            hex_field: None,
+            palette: Reactive::Static(None),
+            update: Reactive::Static(ColorUpdate::Live),
+            escape: Reactive::Static(None),
+            hex_field: Reactive::Static(None),
             strings: ColorStrings::default(),
-            size: ControlSize::Regular,
+            size: Reactive::Static(ControlSize::Regular),
             enabled: Reactive::Static(true),
             control_style: None,
         }
@@ -111,12 +111,12 @@ impl ColorPickerProps {
     pub(crate) fn set_palette(&mut self, colors: Reactive<Vec<Rgba>>) {
         let unnamed = |colors: Vec<Rgba>| {
             let choices = colors.into_iter();
-            choices.map(|color| Choice { color, name: None }).collect()
+            Some(choices.map(|color| Choice { color, name: None }).collect())
         };
-        self.palette = Some(match colors {
+        self.palette = match colors {
             Reactive::Static(colors) => Reactive::Static(unnamed(colors)),
             Reactive::Dynamic(f) => Reactive::Dynamic(Rc::new(move || unnamed(f()))),
-        });
+        };
     }
 }
 
@@ -220,7 +220,7 @@ impl ColorPicker {
             color,
             name: Some(name.into()),
         });
-        self.props.palette = Some(Reactive::Static(choices.collect()));
+        self.props.palette = Reactive::Static(Some(choices.collect()));
         self
     }
 
@@ -228,19 +228,19 @@ impl ColorPicker {
     /// [`ColorUpdate::OnCommit`] once they let go, leave the slider the
     /// arrow keys changed, or close the flyout.
     pub fn update(mut self, update: ColorUpdate) -> Self {
-        self.props.update = update;
+        self.props.update = Reactive::Static(update);
         self
     }
 
     /// What Escape does in the flyout: takes the change back unless set.
     pub fn escape(mut self, escape: FlyoutEscape) -> Self {
-        self.props.escape = Some(escape);
+        self.props.escape = Reactive::Static(Some(escape));
         self
     }
 
     /// Whether the panel has a field for the hex code. It has unless set.
     pub fn hex_field(mut self, shown: bool) -> Self {
-        self.props.hex_field = Some(shown);
+        self.props.hex_field = Reactive::Static(Some(shown));
         self
     }
 
@@ -272,7 +272,7 @@ impl ColorPicker {
     }
 
     pub fn control_size(mut self, size: ControlSize) -> Self {
-        self.props.size = size;
+        self.props.size = Reactive::Static(size);
         self
     }
 
@@ -358,22 +358,25 @@ impl From<ColorPicker> for View {
     }
 }
 
+/// The colours of a composite kind's palette, with their names; `None`
+/// where it has none.
+pub(crate) type NamedPalette = Option<Vec<(Rgba, Option<String>)>>;
+
 /// A picker as its composite kind builds it (`tree::composite`): from
-/// props, with a palette of colours and their names, storing the user's colour with `store` and telling `report` of
-/// it, and whether it is final.
+/// props, with a palette of colours and their names, storing the user's
+/// colour with `store` and telling `report` of it, and whether it is final.
 pub(crate) fn from_props(
     mut props: ColorPickerProps,
-    palette: Option<Vec<(Rgba, Option<String>)>>,
-    label: Option<String>,
+    palette: impl Fn() -> NamedPalette + 'static,
+    label: Option<Reactive<String>>,
     focus: &FocusHandle,
     store: impl Fn(Rgba) + 'static,
     report: impl Fn(Rgba, bool) + 'static,
 ) -> View {
-    if let Some(palette) = palette {
-        let choices = palette.into_iter();
-        let choices = choices.map(|(color, name)| Choice { color, name });
-        props.palette = Some(Reactive::Static(choices.collect()));
-    }
+    let choice = |(color, name)| Choice { color, name };
+    props.palette = Reactive::Dynamic(Rc::new(move || {
+        palette().map(|colors| colors.into_iter().map(choice).collect())
+    }));
     let mut picker = ColorPicker::with(props, store, report).focus_handle(focus);
     if let Some(label) = label {
         picker = picker.a11y_label(label);

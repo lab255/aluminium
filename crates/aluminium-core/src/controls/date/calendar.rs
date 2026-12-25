@@ -20,7 +20,7 @@ use crate::style::{Align, Dim, Justify, Style};
 use crate::theme::{
     ColorToken, ComponentStyle, FocusRingStyle, Length, MetricToken, Space, TextRole, Theme,
 };
-use crate::view::overlay::{key_surface, popover_room};
+use crate::view::overlay::key_surface;
 use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, Row, Surface, Text, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -68,12 +68,6 @@ fn time_field(p: &Rc<Picker>) -> View {
     let mut surface = Surface::new().child(field::body(p, move || field::time_parts(&q), Vec::new));
     field::chrome(p, &mut surface);
     surface.into()
-}
-
-/// The calendar popped up from a field.
-pub(super) fn popped_up(p: &Rc<Picker>) -> View {
-    let q = p.clone();
-    flyout::content(&p.theme, move || build(&q, true))
 }
 
 /// What a mounted calendar shares between its days.
@@ -142,7 +136,17 @@ struct Look {
     available: bool,
 }
 
-fn build(p: &Rc<Picker>, popup: bool) -> View {
+/// The width of a calendar with the room it would have, and near enough
+/// its height (tracked).
+pub(super) fn size(p: &Picker) -> (f32, f32) {
+    let side = day_side(p);
+    let columns = if p.week_numbers { DAYS + 1 } else { DAYS };
+    let width = (side * columns as f32).max(header_width(p, side));
+    // The header, the days' names and the weeks.
+    (width, side * (WEEKS + 2) as f32)
+}
+
+pub(super) fn build(p: &Rc<Picker>, popup: bool) -> View {
     let q = p.clone();
     let first = memo(move || {
         let cursor = q.cursor.get();
@@ -231,18 +235,13 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         el.push_static_prop(Prop::AccessibilityIdentifier(id));
     }
     let q = p.clone();
-    // A popover is as wide as its content asks, whatever the window.
-    let room = popup
-        .then(|| crate::runtime::try_use_window_size().ok())
-        .flatten();
-    el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-        let columns = if q.week_numbers { DAYS + 1 } else { DAYS };
-        style.width = Dim::Px((side.get() * columns as f32).max(header_width(&q, side.get())));
-        style.max_width = match room {
-            Some(window) => Dim::Px(popover_room(window.get())),
-            None => Dim::Percent(100.0),
-        };
-    }));
+    // Popped up, it has the flyout's width.
+    if !popup {
+        el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+            style.width = Dim::Px(size(&q).0);
+            style.max_width = Dim::Percent(100.0);
+        }));
+    }
 
     if popup {
         // After the panel's own request for the focus, so that it wins.
@@ -551,7 +550,8 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
 
     let (hover, press, focus) = (machine.clone(), machine.clone(), machine.clone());
     let (on_focus, on_key, on_click) = (month.clone(), month.clone(), month.clone());
-    let (down, click, key_down) = (pressed.clone(), pressed.clone(), pressed);
+    let (down, click, key_down) = (pressed.clone(), pressed.clone(), pressed.clone());
+    let (held, shown) = (pressed, handle.clone());
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::Cell)
         .align(Align::Center)
@@ -566,6 +566,11 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
             let at = on_focus.focused;
             if focused {
                 at.set(Some(index));
+                // Not under a pointer that is held, which would then lie
+                // on another day.
+                if held.get().is_none() {
+                    on_focus.p.reveal(&shown);
+                }
             } else if at.get_untracked() == Some(index) {
                 at.set(None);
             }

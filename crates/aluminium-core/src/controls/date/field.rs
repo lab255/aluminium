@@ -610,9 +610,14 @@ pub(super) fn icon_button(p: &Rc<Picker>, button: IconButton) -> Surface {
     if let Some(id) = p.id(id) {
         carrier.push_static_prop(Prop::AccessibilityIdentifier(id));
     }
-    carrier.interaction.focus_handle = Some(handle);
-    let q = p.clone();
-    carrier.handlers.on_focus = Some(Rc::new(move |focused| q.focus_moved(Spot::Button, focused)));
+    carrier.interaction.focus_handle = Some(handle.clone());
+    let (q, held) = (p.clone(), machine.clone());
+    carrier.handlers.on_focus = Some(Rc::new(move |focused| {
+        if focused && !held.pressed.get_untracked() {
+            q.reveal(&handle);
+        }
+        q.focus_moved(Spot::Button, focused);
+    }));
     let q = p.clone();
     let shell = Shell {
         role: AccessibilityRole::Button,

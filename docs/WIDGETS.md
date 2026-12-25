@@ -931,7 +931,9 @@ sets shows at once, also in an open panel, where it becomes what Escape
 restores; it runs no `on_change`. An app may correct a colour in
 `on_change`: the corrected one is shown. `.enabled(..)`, `.hidden(..)`,
 `.control_size(..)`, `.focus_handle(..)`, `.autofocus()`, `.a11y_label(..)`,
-`.width(..)` and `.grow()` are as for other controls.
+`.width(..)` and `.grow()` are as for other controls. The app's focus
+handle goes to the well, to the part of the square the arrow keys left it
+on, or to the swatch that is the Tab stop.
 
 A drag cut short (the window loses the keyboard, the system takes the
 pointer) keeps the colour it got to, and counts as let go. Disabling or
@@ -950,9 +952,9 @@ remembers what `Rgba` cannot say.
 | Slider | arrows | 1 degree, or 1% |
 | | Page Up, Page Down | 10 |
 | | Home, End | the ends |
-| Hex field | Return, or leaving it | apply `RGB`, `RRGGBB` or, with alpha, `RRGGBBAA`, with or without `#`; anything else puts the old text back |
+| Hex field | Return, or leaving it | apply `RGB`, `RRGGBB` or, with alpha, `RRGGBBAA`, with or without `#`; anything else puts the old text back. A code without an alpha is of an opaque colour, also where the colour it replaces was not |
 | Palette | arrows, Home, End | move between the swatches |
-| | Return, Space | choose |
+| | Return, Space | choose; Return on the swatch chosen already closes the panel of a well |
 | Panel of a well | Escape | close, taking the change back |
 | | Return, where nothing above takes it | close, keeping the colour |
 
@@ -963,10 +965,17 @@ and Brightness, one Tab stop; each slider can be read and set by assistive
 technology. Swatches are radio buttons named by the app or by their colour.
 
 **Size.** 240 points wide at a 13-point body font, wider with larger text,
-and no wider than its place. A well's panel is no wider than its window.
+and no wider than its place. A well's panel opens below it, above it or
+beside it, where there is room, and never runs past the window: one that is
+higher than the room there is scrolls, to each part the keyboard focus goes
+to, and not under a pointer that is dragging. (A date picker's calendar
+does the same.)
 
 **Without `shape_gradients`** the square is 12 by 8 flat colours, and the
-sliders have the theme's own rail. It works the same.
+sliders have the theme's own rail. It works the same. A step of a drag
+costs more there: moving the hue repaints every sample that has one, up to
+96 `SetProp`s (12 by 8) and no layout but the knob's, where the budget is 6
+with gradients. A step on the square or the opacity keeps to 6.
 
 **Test ids.** The parts get theirs from `.test_id("accent")`:
 `accent.panel`, `accent.square`, `accent.saturation`, `accent.brightness`,
@@ -976,10 +985,17 @@ sliders have the theme's own rail. It works the same.
 **Theming.** The well is a `text_field`, the knobs are the `slider_thumb`
 and the swatches have a style of their own, `swatch`: its `rest` border is
 the edge of the colour, its `selected` and `focused` borders are the rings
-around it.
+around it. The edge is the theme's hairline, `Separator`, which is not held
+to 3:1: a colour like the window's is told from it by its place and its
+ring. The rings are held to 3:1. Where the user or the theme asks for more
+contrast the edge is `StrongBorder` instead, at 3:1 or more; so are those of
+the square, the sliders and the preview.
 
 **From TypeScript.** The composite kind `ColorPicker` takes and gives back
 hex codes and reports `ColorChanged`; the typed builder comes with W6-L2.
+Its props but `pickerStyle` and `controlStyle` change the picker there is:
+an open panel, a drag and the focus stay. (`a11yLabel` set where there was
+none, or taken away, builds it again.)
 
 ## ProgressBar
 

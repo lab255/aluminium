@@ -4,14 +4,13 @@
 use super::super::dispatch::{reader, Common};
 use super::super::flyout;
 use super::super::state::Machine;
-use super::model::{default_palette, hex, opaque, parse_hex, Hsva};
+use super::model::{default_palette, hex, parse_hex, Hsva};
 use super::names::ColorStrings;
 use super::{panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::protocol::{ColorUpdate, ControlSize, Rgba};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
-use crate::theme::{use_theme, TextRole, ThemeHandle};
-use crate::view::overlay::fitting_edge;
-use crate::view::{FocusHandle, OverlayHandle, Popover, View};
+use crate::theme::{use_theme, ColorToken, TextRole, ThemeHandle};
+use crate::view::{FocusHandle, OverlayHandle, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -51,10 +50,10 @@ pub(super) struct Choice {
 pub(super) struct Picker {
     pub theme: ThemeHandle,
     pub machine: Machine,
-    pub size: ControlSize,
+    pub size: Memo<ControlSize>,
     /// Whether the user can choose an alpha.
     pub alpha: Memo<bool>,
-    pub hex_field: bool,
+    pub hex_field: Memo<bool>,
     pub strings: ColorStrings,
     /// The colours to choose from; none hides them.
     pub palette: Memo<Vec<Choice>>,
@@ -63,8 +62,8 @@ pub(super) struct Picker {
     pub rgba: Memo<Rgba>,
     /// What the user typed in the hex field and has not applied.
     pub typed: Signal<Option<String>>,
-    /// The hex field has the keyboard focus.
-    pub typing: Cell<bool>,
+    /// The hex field, which knows whether it has the keyboard focus.
+    pub hex: FocusHandle,
     /// The part the pointer is dragging.
     pub dragging: Signal<Option<Part>>,
     /// The part the keyboard focus is on.
@@ -78,8 +77,8 @@ pub(super) struct Picker {
     /// Sets the app's signal; [`Picker::write`] is what calls it.
     store: Rc<dyn Fn(Rgba)>,
     report: Report,
-    update: ColorUpdate,
-    escape: FlyoutEscape,
+    update: Rc<dyn Fn() -> ColorUpdate>,
+    escape: Rc<dyn Fn() -> Option<FlyoutEscape>>,
     popup: RefCell<Option<OverlayHandle>>,
     /// What Escape restores: the colour from before the flyout opened, or
     /// what the app has set since.
@@ -118,9 +117,9 @@ pub(super) fn build(
         memo(move || alpha())
     };
     let palette = {
-        let (given, style) = (props.palette.map(reader), props.style);
-        memo(move || match &given {
-            Some(given) => given(),
+        let (given, style) = (reader(props.palette), props.style);
+        memo(move || match given() {
+            Some(given) => given,
             None if style == ColorPickerStyle::Swatches => default_palette()
                 .into_iter()
                 .map(|color| Choice { color, name: None })
@@ -128,18 +127,26 @@ pub(super) fn build(
             None => Vec::new(),
         })
     };
+    let hex_field = {
+        let shown = reader(props.hex_field);
+        memo(move || shown().unwrap_or(true))
+    };
+    let size = {
+        let size = reader(props.size);
+        memo(move || size())
+    };
     let picker = Rc::new(Picker {
         theme: use_theme(),
         machine: Machine::new(reader(props.enabled)),
-        size: props.size,
+        size,
         alpha,
-        hex_field: props.hex_field.unwrap_or(true),
+        hex_field,
         strings: props.strings,
         palette,
         color,
         rgba: memo(move || color.get().rgba()),
         typed: signal(None),
-        typing: Cell::new(false),
+        hex: FocusHandle::new(),
         dragging: signal(None),
         focus: signal(None),
         handle,
@@ -148,8 +155,8 @@ pub(super) fn build(
         source,
         store,
         report,
-        update: props.update,
-        escape: props.escape.unwrap_or_default(),
+        update: reader(props.update),
+        escape: reader(props.escape),
         popup: RefCell::default(),
         before: Cell::new(color.get_untracked()),
         going: Cell::new(false),
@@ -227,6 +234,11 @@ impl Picker {
         });
     }
 
+    /// The hex field is not there: neither is what was typed in it.
+    pub fn drop_typed(&self) {
+        untrack(|| self.forget_typed());
+    }
+
     fn forget_typed(&self) {
         if self.typed.with_untracked(Option::is_some) {
             self.typed.set(None);
@@ -285,7 +297,7 @@ impl Picker {
             match change {
                 Change::Going => {
                     self.going.set(true);
-                    if self.update == ColorUpdate::Live {
+                    if untrack(|| (self.update)()) == ColorUpdate::Live {
                         self.write(false);
                     }
                 }
@@ -348,7 +360,7 @@ impl Picker {
         }
         let whole = parse_hex(&text, self.alpha.get_untracked()).is_some();
         self.typed.set(Some(text));
-        if whole && !self.typing.get() {
+        if whole && !self.hex.is_focused() {
             self.apply_typed();
         }
     }
@@ -363,8 +375,9 @@ impl Picker {
         batch(|| {
             self.forget_typed();
             match parse_hex(&text, alpha) {
-                // The colour already, in other words: nothing changed.
-                Some(color) if color == opaque_unless(self.rgba.get_untracked(), alpha) => {}
+                // The colour already, in other words: nothing changed. A
+                // code without an alpha is of an opaque colour.
+                Some(color) if color == self.rgba.get_untracked() => {}
                 Some(color) => self.choose(color),
                 None => {}
             }
@@ -392,6 +405,43 @@ impl Picker {
             if self.dragging.get_untracked().is_none() {
                 self.settle();
             }
+        }
+    }
+
+    /// `part` was taken away: it reports neither the end of a drag nor that
+    /// the focus left it.
+    pub fn part_gone(&self, part: Part) {
+        if self.gone.get() {
+            return;
+        }
+        self.release(part);
+        if self.focus.get_untracked() == Some(part) {
+            self.focus_moved(part, false);
+        }
+    }
+
+    /// Bring `part`, which has the keyboard focus, into view in a flyout too
+    /// high for the window. Not under a pointer that is held: it would then
+    /// lie on another part.
+    pub fn reveal(&self, part: &FocusHandle) {
+        let held = self.dragging.get_untracked().is_some() || self.pressed.get().is_some();
+        if self.is_open() && !held {
+            part.scroll_to_visible();
+        }
+    }
+
+    /// Before a part of the flyout is built again or taken away: if the
+    /// focus goes with it, it goes on to `to`, so that the keyboard stays in
+    /// the flyout.
+    pub fn keep_focus(&self, to: &FocusHandle) {
+        let popup = self.popup.borrow().clone();
+        if let Some(popup) = popup.filter(OverlayHandle::has_focus) {
+            let to = to.clone();
+            crate::runtime::after_batch(move || {
+                if popup.lost_focus() {
+                    to.focus_if_mounted();
+                }
+            });
         }
     }
 
@@ -426,16 +476,16 @@ impl Picker {
         if !self.is_enabled() || self.popup.borrow().is_some() {
             return;
         }
-        self.before.set(self.color.get_untracked());
-        let p = self.clone();
+        self.start_afresh();
+        let (p, q) = (self.clone(), self.clone());
         let (escaped, dismissed) = (Rc::downgrade(self), Rc::downgrade(self));
-        let edge = fitting_edge(&self.handle, panel::popup_size(self));
-        let popup = Popover::new(move || {
-            let q = p.clone();
-            flyout::content(&p.theme, move || panel::popped_up(&q))
-        })
-        .anchor(&self.handle)
-        .edge(edge)
+        let popup = flyout::popover(
+            &self.theme,
+            &self.handle,
+            panel::popup_size(self),
+            move || q.panel_width(),
+            move || panel::popped_up(&p),
+        )
         .on_escape(move || {
             if let Some(p) = escaped.upgrade() {
                 p.escape();
@@ -453,6 +503,20 @@ impl Picker {
         if popup.is_open() {
             *self.popup.borrow_mut() = Some(popup);
         }
+    }
+
+    /// Nothing the last flyout left behind, whatever closed it, is this
+    /// one's.
+    fn start_afresh(&self) {
+        batch(|| {
+            self.end_drag();
+            self.settle();
+            self.forget_typed();
+            self.focus.set(None);
+        });
+        self.took_return.set(false);
+        self.pressed.set(None);
+        self.before.set(self.color.get_untracked());
     }
 
     pub fn is_open(&self) -> bool {
@@ -484,11 +548,8 @@ impl Picker {
         if !self.is_open() {
             return;
         }
-        match self.escape {
-            FlyoutEscape::Keep => {
-                self.close_popup();
-                self.finish();
-            }
+        match untrack(|| (self.escape)()).unwrap_or_default() {
+            FlyoutEscape::Keep => self.keep(),
             FlyoutEscape::Revert => batch(|| {
                 self.end_drag();
                 self.going.set(false);
@@ -505,7 +566,14 @@ impl Picker {
     /// it and keeps the colour, so that the keyboard can do what a click
     /// outside does. The press that applied a hex code only did that.
     pub fn accept(&self) {
-        if !self.took_return.take() && self.is_open() {
+        if !self.took_return.take() {
+            self.keep();
+        }
+    }
+
+    /// Close the flyout, if it is open, and keep the colour.
+    pub fn keep(&self) {
+        if self.is_open() {
             self.close_popup();
             self.finish();
         }
@@ -543,11 +611,20 @@ impl Picker {
         let body = self.theme.type_style(TextRole::Body).size;
         (WIDTH * body / BODY / self.unit()).round().max(1.0) as usize
     }
-}
 
-fn opaque_unless(color: Rgba, alpha: bool) -> Rgba {
-    match alpha {
-        true => color,
-        false => opaque(color),
+    /// The width of the panel (tracks the theme).
+    pub fn panel_width(&self) -> f32 {
+        self.units() as f32 * self.unit()
+    }
+
+    /// The colour of the edge of a colour, which may be the window's own: a
+    /// hairline, and one that stands out where the user or the theme asks
+    /// for more contrast (tracked).
+    pub fn edge(&self) -> ColorToken {
+        let increase = self.theme.increase_contrast();
+        match self.theme.with(|t| t.resolves_high(increase)) {
+            true => ColorToken::StrongBorder,
+            false => ColorToken::Separator,
+        }
     }
 }

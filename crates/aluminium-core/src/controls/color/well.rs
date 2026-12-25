@@ -3,7 +3,7 @@
 use super::super::dispatch::Common;
 use super::super::field::FieldInvalid;
 use super::super::shell::Shell;
-use super::super::state::{control_cap, Painter};
+use super::super::state::Painter;
 use super::state::Picker;
 use super::swatches;
 use crate::protocol::{AccessibilityRole, Prop};
@@ -29,7 +29,9 @@ pub(super) fn build(p: &Rc<Picker>, common: Common) -> View {
             style
         }),
         flags: Rc::new(move || m.flags(false)),
-        cap: control_cap(size),
+        cap: Some(Rc::new(move |t: &Theme| {
+            t.metrics.control_height(size.get())
+        })),
     };
     let act = p.clone();
     let shell = Shell {
@@ -56,7 +58,7 @@ pub(super) fn build(p: &Rc<Picker>, common: Common) -> View {
     let given = el.style.width;
     el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
         theme.with(|t| {
-            let height = t.metrics.control_height(size);
+            let height = t.metrics.control_height(size.get());
             let inset = Length::Space(Space::Xxs, 1.0).resolve(t);
             style.padding = Edges::all(inset);
             style.min_height = Dim::Px(height);

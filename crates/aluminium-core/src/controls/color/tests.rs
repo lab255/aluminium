@@ -572,6 +572,47 @@ fn the_square_is_one_tab_stop() {
     );
 }
 
+/// The app's handle focuses the square wherever the arrow keys left it, the
+/// swatch that is the Tab stop, or the well.
+#[test]
+fn an_apps_focus_handle_reaches_the_part_that_takes_the_focus() {
+    let styles = [
+        (ColorPickerStyle::Inline, Key::ArrowUp, "c.brightness"),
+        (ColorPickerStyle::Inline, Key::ArrowRight, "c.saturation"),
+        (ColorPickerStyle::Swatches, Key::End, "c.swatch.2"),
+        (ColorPickerStyle::Well, Key::ArrowRight, "c"),
+    ];
+    for (style, key, to) in styles {
+        let mut t = T::new(move || {
+            let (color, handle) = (signal(RED), FocusHandle::new());
+            let to = handle.clone();
+            let picker = ColorPicker::new(color).style(style);
+            Column::new()
+                .child(
+                    picker
+                        .palette(vec![RED, GREEN, BLUE])
+                        .focus_handle(&handle)
+                        .autofocus()
+                        .test_id("c"),
+                )
+                .child(
+                    Button::new("Back")
+                        .test_id("back")
+                        .on_click(move || to.focus()),
+                )
+                .into()
+        });
+        t.press(key);
+        assert_eq!(t.focused(), to, "{style:?}");
+        let id = t.id("back");
+        t.ui.focus(id);
+        assert_eq!(t.focused(), "back");
+        t.ui.click_id(id);
+        t.settle();
+        assert_eq!(t.focused(), to, "{style:?}");
+    }
+}
+
 #[test]
 fn a_drag_sets_both_to_where_the_pointer_is_and_stops_at_the_edges() {
     let (mut t, color, _) = picker(RED, inline);
@@ -879,8 +920,6 @@ fn a_hex_code_typed_in_the_flyout() {
     assert_eq!(color.get(), GREEN);
 }
 
-/// Pasting is the platform's own, in a native text field: it arrives as an
-/// edit of the text, whatever was selected.
 /// An assistive client sets the field's text without the focus: a code is
 /// applied at once, as nothing will leave the field.
 #[test]
@@ -899,6 +938,8 @@ fn a_hex_code_set_without_the_focus_is_applied() {
     assert_eq!(color.get(), RED);
 }
 
+/// Pasting is the platform's own, in a native text field: it arrives as an
+/// edit of the text, whatever was selected.
 #[test]
 fn a_pasted_hex_code_is_applied_as_a_typed_one() {
     let (mut t, color, _) = picker(BLUE, inline);
@@ -907,6 +948,93 @@ fn a_pasted_hex_code_is_applied_as_a_typed_one() {
     t.type_hex("  #11AAFF\n");
     t.press(Key::Enter);
     assert_eq!(color.get(), Rgba::rgb(0x11, 0xAA, 0xFF));
+}
+
+/// The code shown for a translucent colour without an alpha slider names an
+/// opaque one: typed, it makes the colour opaque, as a swatch does.
+#[test]
+fn a_hex_code_without_an_alpha_makes_the_colour_opaque() {
+    let half = Rgba { a: 128, ..BLUE };
+    for alpha in [false, true] {
+        let (mut t, color, told) = picker(half, move |p| inline(p).alpha(alpha));
+        t.type_hex("336699");
+        t.press(Key::Enter);
+        assert_eq!(color.get(), BLUE, "alpha {alpha}");
+        assert_eq!(*told.borrow(), [BLUE], "alpha {alpha}");
+        // The colour already: nothing to tell.
+        t.type_hex("#336699");
+        t.press(Key::Enter);
+        assert_eq!(told.borrow().len(), 1, "alpha {alpha}");
+        // Only looking at the field changes nothing.
+        color.set(half);
+        t.settle();
+        let id = t.id("c.hex");
+        t.ui.focus(id);
+        t.press(Key::Tab);
+        assert_eq!(color.get(), half, "alpha {alpha}");
+    }
+}
+
+/// What the user was in the middle of ends with the flyout, however it goes:
+/// in the next one a code set without the focus is applied, a drag is not
+/// going on, and the first press of Return closes it.
+#[test]
+fn a_flyout_starts_afresh_however_the_last_one_went() {
+    type Way = (&'static str, fn(&mut T, Signal<bool>));
+    let ways: [Way; 5] = [
+        ("Escape", |t, _| t.press(Key::Escape)),
+        ("a click outside", |t, _| t.click_outside()),
+        ("Return, twice", |t, _| {
+            t.press(Key::Enter);
+            t.press(Key::Enter);
+        }),
+        ("disabled", |t, on| {
+            on.set(false);
+            t.settle();
+            on.set(true);
+            t.settle();
+        }),
+        ("a drag outside the window", |t, on| {
+            t.down("c.hue", 0.5, 0.5);
+            on.set(false);
+            t.settle();
+            on.set(true);
+            t.settle();
+        }),
+    ];
+    for escape in [FlyoutEscape::Revert, FlyoutEscape::Keep] {
+        for (way, close) in ways {
+            let slot = Rc::new(Cell::new(None));
+            let s = slot.clone();
+            let mut t = T::new(move || {
+                let (color, on) = (signal(BLUE), signal(true));
+                s.set(Some((color, on)));
+                let picker = ColorPicker::new(color).enabled(on).escape(escape);
+                picker.palette(vec![RED]).test_id("c").into()
+            });
+            let (color, on) = slot.get().unwrap();
+            t.click("c");
+            t.type_hex("f00");
+            assert_eq!(t.focused(), "c.hex");
+            close(&mut t, on);
+            assert!(!t.is_open(), "{way}");
+
+            t.click("c");
+            let shown = color.get();
+            assert_eq!(t.focused(), "c.saturation", "{way}");
+            assert_eq!(t.text("c.hex"), model::hex(shown, false), "{way}");
+            // The pointer over the hue slider, not held.
+            t.drag("c.hue", 0.9, 0.5);
+            assert_eq!(color.get(), shown, "{way}");
+            let id = t.id("c.hex");
+            t.ui.type_text(id, "008000");
+            t.settle();
+            assert_eq!(color.get(), GREEN, "{way}");
+            t.press(Key::Enter);
+            assert!(!t.is_open(), "{way}");
+            assert_eq!(color.get(), GREEN, "{way}");
+        }
+    }
 }
 
 #[test]
@@ -992,6 +1120,74 @@ fn every_key_of_the_swatches() {
         assert_eq!(t.focused(), "after");
         t.press_with(Key::Tab, Modifiers::SHIFT);
         assert_eq!(t.focused(), "c.swatch.2");
+    }
+}
+
+/// A swatch held as its flyout goes is not held in the next one, which
+/// scrolls to where the focus goes again.
+#[test]
+fn a_press_ends_with_its_flyout() {
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let mut t = T::new(move || {
+        let (color, on) = (signal(BLUE), signal(true));
+        s.set(Some(on));
+        let picker = ColorPicker::new(color).palette(vec![RED]);
+        picker.enabled(on).test_id("c").into()
+    });
+    let on = slot.get().unwrap();
+    t.click("c");
+    t.down("c.swatch.0", 0.5, 0.5);
+    for enabled in [false, true] {
+        on.set(enabled);
+        t.settle();
+    }
+    assert!(!t.is_open());
+    t.ui.resize(t.window, 400.0, 200.0);
+    t.settle();
+    t.click("c");
+    let scroll = flyout_scroll(&t);
+    t.ui.scroll_to(scroll, 0.0, 0.0);
+    let last = t.id("c.swatch.0");
+    t.ui.focus(last);
+    t.settle();
+    assert!(t.ui.scroll_offset(scroll).1 > 0.0);
+}
+
+/// Return on the swatch that is chosen already goes on to the flyout, which
+/// closes, whether or not the platform's Return presses a focused control.
+/// On another it chooses.
+#[test]
+fn return_on_the_chosen_swatch_closes_the_flyout() {
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        for roles in [true, false] {
+            let system = System {
+                platform,
+                ..System::default()
+            };
+            let mut caps = headless_capabilities();
+            caps.surface_button_roles = roles;
+            let (mut t, color, _) = picker_on(system, caps, BLUE, |p| p.palette(vec![RED, BLUE]));
+            t.click("c");
+            let id = t.id("c.swatch.1");
+            t.ui.focus(id);
+            t.press(Key::ArrowLeft);
+            assert_eq!(t.focused(), "c.swatch.0");
+            t.press(Key::Enter);
+            assert_eq!(color.get(), RED, "{platform:?}");
+            assert!(t.is_open(), "{platform:?}");
+            // Return in the hex field only applies what is typed there.
+            t.type_hex("0000ff");
+            t.press(Key::Enter);
+            assert!(t.is_open(), "{platform:?}");
+            t.type_hex("f00");
+            t.press(Key::Enter);
+            let id = t.id("c.swatch.0");
+            t.ui.focus(id);
+            t.press(Key::Enter);
+            assert!(!t.is_open(), "{platform:?}, key roles {roles}");
+            assert_eq!(color.get(), RED, "{platform:?}");
+        }
     }
 }
 
@@ -1243,6 +1439,30 @@ fn a_step_of_a_drag_is_six_props_and_one_knob() {
     }
 }
 
+/// Without gradients the square is flat samples, which a step of the hue
+/// repaints: all but those of the grey column and the black row, which have
+/// no hue. The budget of `docs/WIDGETS.md`; no layout but the knob's.
+#[test]
+fn a_step_of_the_hue_without_gradients_repaints_the_samples() {
+    let mut caps = headless_capabilities();
+    caps.shape_gradients = false;
+    for (part, most) in [("c.hue", 96), ("c.square", 6), ("c.opacity", 6)] {
+        let (mut t, ..) = picker_on(System::default(), caps, BLUE, |p| {
+            inline(p).alpha(true).palette(vec![RED, GREEN])
+        });
+        t.down(part, 0.3, 0.6);
+        let batch = drag_step(&mut t, part, (0.7, 0.3));
+        let props = batch.iter();
+        let props = props.filter(|m| matches!(m, Mutation::SetProp { .. }));
+        let frames = batch.iter();
+        let frames = frames.filter(|m| matches!(m, Mutation::SetFrame { .. }));
+        let (props, frames) = (props.count(), frames.count());
+        assert_eq!((props + frames, frames), (batch.len(), 1), "{part}");
+        assert!(props <= most, "{part}: {props}");
+        assert_eq!(props > 6, part == "c.hue", "{part}: {props}");
+    }
+}
+
 // ---- layout -----------------------------------------------------------------------------------
 
 fn frames(t: &T) -> Vec<(String, crate::protocol::Rect)> {
@@ -1368,6 +1588,125 @@ fn the_flyout_stays_in_a_low_window() {
     }
 }
 
+/// The scroll view of the open flyout.
+fn flyout_scroll(t: &T) -> WidgetId {
+    let mut scrolls = t.ui.widgets.iter();
+    let scroll = scrolls.find(|(_, w)| w.kind == WidgetKind::Scroll);
+    *scroll.expect("the flyout's scroll view").0
+}
+
+/// At twice the text size the panel is higher than a small window: it stays
+/// inside, and each part the keyboard or an assistive client goes to is
+/// scrolled into view. A drag scrolls nothing, wherever it goes.
+#[test]
+fn a_flyout_too_high_for_the_window_scrolls() {
+    let system = System {
+        body: 2.0 * DefaultMetrics.body_font().size,
+        ..System::default()
+    };
+    for (width, height) in [(500.0, 320.0), (320.0, 320.0), (320.0, 280.0)] {
+        let size = format!("{width} x {height}");
+        let (mut t, color, _) = picker_on(system, headless_capabilities(), BLUE, |p| {
+            p.alpha(true).palette(vec![RED, GREEN, BLUE])
+        });
+        t.ui.resize(t.window, width, height);
+        t.settle();
+        t.click("c");
+        let scroll = flyout_scroll(&t);
+        let view = t.ui.absolute_frame(scroll);
+        assert!(
+            view.x >= 0.0
+                && view.y >= 0.0
+                && view.x + view.width <= width
+                && view.y + view.height <= height,
+            "{size}: {view:?}"
+        );
+        assert!(view.height > 60.0, "{size}: {view:?}");
+        let content = t.ui.absolute_frame(t.id("c.panel"));
+        assert!(content.height > view.height, "{size}: nothing to scroll");
+        assert!(content.width <= view.width, "{size}");
+
+        let shows = |t: &T, id: &str| {
+            let f = t.ui.absolute_frame(t.id(id));
+            f.y >= view.y - 0.1 && f.y + f.height <= view.y + view.height + 0.1
+        };
+        assert!(!shows(&t, "c.hex"), "{size}");
+        let parts = ["c.hue", "c.opacity", "c.hex", "c.swatch.2"];
+        for part in parts {
+            t.press(Key::Tab);
+            assert_eq!(t.focused(), part, "{size}");
+            assert!(shows(&t, part), "{size}: Tab to {part}");
+        }
+        for part in parts.iter().rev() {
+            // An assistive client's: the focus comes from outside the core.
+            let id = t.id(part);
+            t.ui.focus(id);
+            t.settle();
+            assert!(shows(&t, part), "{size}: {part}");
+        }
+
+        // The knob of a square higher than the view is what the keys move.
+        let id = t.id("c.saturation");
+        t.ui.focus(id);
+        t.settle();
+        let knob = |t: &T| {
+            let square = t.ui.absolute_frame(t.id("c.square"));
+            let v = Hsva::of(color.get(), None).v as f32;
+            let side = 20.0;
+            square.y + side / 2.0 + (1.0 - v) * (square.height - side)
+        };
+        for _ in 0..11 {
+            t.press_with(Key::ArrowDown, Modifiers::SHIFT);
+            let at = knob(&t);
+            assert!(
+                at > view.y && at < view.y + view.height,
+                "{size}: the knob is at {at} in {view:?}"
+            );
+        }
+
+        // Drags, from the top and from the end, and past both.
+        for part in ["c.square", "c.hue", "c.opacity"] {
+            for scrolled in [0.0, 40.0, 1000.0] {
+                t.ui.scroll_to(scroll, 0.0, scrolled);
+                let before = t.ui.scroll_offset(scroll);
+                let f = t.ui.absolute_frame(t.id(part));
+                let (from, to) = (f.y.max(view.y), (f.y + f.height).min(view.y + view.height));
+                if to - from < 2.0 {
+                    continue;
+                }
+                let y = ((from + to) / 2.0 - f.y) / f.height;
+                t.down(part, 0.3, y);
+                let pressed = color.get();
+                assert_eq!(t.ui.scroll_offset(scroll), before, "{size}: press {part}");
+                for (x, y) in [(0.8, y), (0.6, 3.0), (0.4, -3.0), (0.7, y)] {
+                    t.drag(part, x, y);
+                    assert_eq!(t.ui.scroll_offset(scroll), before, "{size}: {part}");
+                    assert_ne!(color.get(), pressed, "{size}: the drag of {part}");
+                }
+                t.up(part, 0.7, y);
+                assert_eq!(t.ui.scroll_offset(scroll), before, "{size}: {part}");
+            }
+        }
+    }
+}
+
+/// The room follows the window while the flyout is open.
+#[test]
+fn an_open_flyout_follows_the_windows_height() {
+    let (mut t, ..) = picker(BLUE, |p| p.alpha(true).palette(vec![RED]));
+    t.click("c");
+    let whole = t.ui.absolute_frame(flyout_scroll(&t));
+    assert_eq!(whole.height, t.ui.absolute_frame(t.id("c.panel")).height);
+    t.ui.resize(t.window, 500.0, 200.0);
+    t.settle();
+    assert!(t.is_open());
+    let low = t.ui.absolute_frame(flyout_scroll(&t));
+    assert!(low.y + low.height <= 200.0, "{low:?}");
+    t.ui.resize(t.window, 500.0, 600.0);
+    t.settle();
+    assert_eq!(t.ui.absolute_frame(flyout_scroll(&t)), whole);
+}
+
 /// In a narrow place the panel and the swatches are as wide as there is
 /// room for, with everything in them.
 #[test]
@@ -1490,6 +1829,63 @@ fn the_rings_read_against_the_window_in_every_theme() {
                         "{} {appearance:?} high {high}: a knob on {under:?} {best:.2}",
                         theme.name
                     );
+                }
+            }
+        }
+    }
+}
+
+/// The edge of a colour: a hairline as elsewhere, and 3:1 against the
+/// window where the user, or the theme, asks for more contrast (§5.5).
+#[test]
+fn a_colours_edge_stands_out_in_high_contrast() {
+    use crate::protocol::Appearance;
+    use crate::theme::kit::color_space::{composite, contrast_ratio};
+    for theme in themes() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for high in [false, true] {
+                let with = theme.clone();
+                let mut t = T::new(move || {
+                    let color = signal(BLUE);
+                    let picker = ColorPicker::new(color).palette(vec![RED, GREEN]);
+                    ThemeScope::new(with.clone(), inline(picker).test_id("c")).into()
+                });
+                t.ui.set_appearance(appearance);
+                t.ui.set_environment(crate::Environment {
+                    increase_contrast: high,
+                    ..Default::default()
+                });
+                t.settle();
+                let token = match theme.resolves_high(high) {
+                    true => ColorToken::StrongBorder,
+                    false => ColorToken::Separator,
+                };
+                let of = |c: ColorToken| theme.resolve_with(c, appearance, high);
+                let seen = |c: ColorToken| match of(c) {
+                    ColorValue::Rgba(c) => c,
+                    ColorValue::System(c) => live(c, appearance),
+                };
+                let what = format!("{} {appearance:?} high {high}", theme.name);
+                if token == ColorToken::StrongBorder {
+                    let white = Rgba::rgb(255, 255, 255);
+                    let window = composite(seen(ColorToken::WindowBackground), white);
+                    let ratio = contrast_ratio(composite(seen(token), window), window);
+                    assert!(ratio >= 3.0, "{what}: {ratio:.2}");
+                }
+                for part in ["c.preview", "c.square", "chip"] {
+                    let id = match part {
+                        "chip" => {
+                            let swatch = t.id("c.swatch.1");
+                            let on_it = NativeParent::SurfaceContent(swatch);
+                            let mut all = t.ui.widgets.iter();
+                            *all.find(|(_, w)| w.parent == on_it).expect("a chip").0
+                        }
+                        _ => t.id(part),
+                    };
+                    let w = t.ui.widget(id);
+                    assert!(w.border_width > 0.0, "{part}");
+                    let edge = w.border_color.expect("an edge");
+                    assert_eq!(edge, of(token).placeholder_rgba(), "{what}: {part}");
                 }
             }
         }

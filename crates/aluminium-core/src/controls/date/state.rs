@@ -1,6 +1,7 @@
 //! A picker's state and behaviour, shared by its field and its calendar.
 
 use super::super::dispatch::{reader, Common};
+use super::super::flyout;
 use super::super::state::Machine;
 use super::model::{Entry, Limits, Part};
 use super::{calendar, field, DateCommit, DatePickerProps, DatePickerStyle};
@@ -9,7 +10,7 @@ use crate::protocol::{ControlSize, Date, DateTime, TextStyle};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::theme::{use_theme, TextRole, ThemeHandle};
 use crate::timer::IntervalHandle;
-use crate::view::{FocusHandle, FocusOnClose, OverlayHandle, Popover, Reactive, View};
+use crate::view::{FocusHandle, FocusOnClose, OverlayHandle, Reactive, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -517,18 +518,24 @@ impl Picker {
         self.cursor.set(untrack(|| self.shown()).date);
         let p = self.clone();
         let dismissed = Rc::downgrade(self);
-        let popup = Popover::new(move || calendar::popped_up(&p))
-            .anchor(&self.anchor)
-            .focus_on_close(FocusOnClose::To(self.way_back(from)))
-            .on_dismiss(move || {
-                if let Some(p) = dismissed.upgrade() {
-                    // Closed by the picker itself when it is taken already.
-                    if p.popup.borrow_mut().take().is_some() {
-                        p.finish();
-                    }
+        let q = self.clone();
+        let popup = flyout::popover(
+            &self.theme,
+            &self.anchor,
+            untrack(|| calendar::size(self)),
+            move || calendar::size(&q).0,
+            move || calendar::build(&p, true),
+        )
+        .focus_on_close(FocusOnClose::To(self.way_back(from)))
+        .on_dismiss(move || {
+            if let Some(p) = dismissed.upgrade() {
+                // Closed by the picker itself when it is taken already.
+                if p.popup.borrow_mut().take().is_some() {
+                    p.finish();
                 }
-            })
-            .show();
+            }
+        })
+        .show();
         if popup.is_open() {
             *self.popup.borrow_mut() = Some(popup);
         }
@@ -559,6 +566,14 @@ impl Picker {
         let segments = self.segments.borrow();
         let found = segments.iter().find(|(at, _)| *at == part);
         found.map(|(_, handle)| handle.clone())
+    }
+
+    /// Bring `part` of the popped-up calendar, which has the keyboard
+    /// focus, into view where the window is too low for all of it.
+    pub fn reveal(&self, part: &FocusHandle) {
+        if self.is_open() {
+            part.scroll_to_visible();
+        }
     }
 
     /// The user closed the calendar without choosing.
