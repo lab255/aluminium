@@ -3,3 +3,6 @@
 crates/aluminium-capi/include/aluminium.h text eol=lf
 packages/aluminium-ts/schema.js text eol=lf
 packages/aluminium-ts/wire.d.ts text eol=lf
+packages/aluminium-ts/ui.js text eol=lf
+packages/aluminium-ts/ui.d.ts text eol=lf
+packages/aluminium-ts/kit.d.ts text eol=lf

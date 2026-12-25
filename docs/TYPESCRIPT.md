@@ -813,3 +813,4 @@ Within `ui`:
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
   the widget props.
 * The parts of `ui.Select`'s and the pickers' popups have no `testId`.
+* `ui.TextInput` has no `borderless`, and `ui.Button` no shortcut.
