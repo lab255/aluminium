@@ -417,9 +417,10 @@ fn themed(kind: ControlKind, el: Element) -> View {
         ControlKind::Divider => super::progress::divider_from_element(el),
         // No builder of these kinds goes through dispatch: they are
         // themed-only builders of their own.
-        ControlKind::Segmented | ControlKind::SearchField | ControlKind::DatePicker => {
-            element_view(el)
-        }
+        ControlKind::Segmented
+        | ControlKind::SearchField
+        | ControlKind::DatePicker
+        | ControlKind::ColorPicker => element_view(el),
     }
 }
 

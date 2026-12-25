@@ -34,7 +34,9 @@
 use aluminium_core::Appearance;
 use aluminium_testkit::polish::scenes::{self, Fault};
 use aluminium_testkit::visual::{self, Capture, Image, Outcome, Tolerance};
-use aluminium_testkit::{run, DriverTarget, HeadlessDriver, Scenario, ScenarioTarget};
+use aluminium_testkit::{
+    run, DriverTarget, HeadlessDriver, Scenario, ScenarioTarget, TestDriverExt,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -280,8 +282,13 @@ fn child(name: &str) -> i32 {
     let report = match mode() {
         Mode::Native => run_native(&spec, &scenario).and_then(|r| r.map_err(record)),
         _ => {
-            let mut target = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
-            run_scene(&spec, &scenario, &mut target).map_err(record)
+            let driver = HeadlessDriver::for_scenario(&scenario);
+            scenario
+                .check_capabilities(driver.capabilities())
+                .and_then(|()| {
+                    let mut target = DriverTarget::new(driver, scenario.app());
+                    run_scene(&spec, &scenario, &mut target).map_err(record)
+                })
         }
     };
     match report {
@@ -316,6 +323,7 @@ fn run_native(spec: &SceneSpec, scenario: &Scenario) -> NativeRun {
     // timers held, the accent pinned or recorded. Opaque materials come
     // from the child's environment (`spawn`).
     let (driver, accent) = aluminium_testkit::native::launch_for_capture(scenario.app())?;
+    scenario.check_capabilities(driver.capabilities())?;
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     target.compare = false;

@@ -33,6 +33,7 @@ mod layout;
 mod menu;
 mod presets;
 mod snapshot;
+mod swatch;
 mod table;
 mod terminal;
 mod tokens;

@@ -3,7 +3,8 @@
 //! another month patches their text.
 
 use super::super::dispatch::Common;
-use super::super::shell::Keys;
+use super::super::flyout;
+use super::super::shell::{when_focus_kept, Keys};
 use super::super::state::{Machine, Painter};
 use super::field;
 use super::locale::{week_start, CalendarWords};
@@ -19,10 +20,8 @@ use crate::style::{Align, Dim, Justify, Style};
 use crate::theme::{
     ColorToken, ComponentStyle, FocusRingStyle, Length, MetricToken, Space, TextRole, Theme,
 };
-use crate::view::overlay::{key_surface, popover_room};
-use crate::view::{
-    Column, Dyn, ElementBuilder, FocusHandle, Row, ScopedView, Surface, Text, View, ViewNode,
-};
+use crate::view::overlay::key_surface;
+use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, Row, Surface, Text, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -69,23 +68,6 @@ fn time_field(p: &Rc<Picker>) -> View {
     let mut surface = Surface::new().child(field::body(p, move || field::time_parts(&q), Vec::new));
     field::chrome(p, &mut surface);
     surface.into()
-}
-
-/// The calendar popped up from a field. The overlay layer it is mounted in
-/// is outside the picker's own theme scope, so it brings its theme.
-pub(super) fn popped_up(p: &Rc<Picker>) -> View {
-    let p = p.clone();
-    View {
-        node: ViewNode::Scoped(ScopedView {
-            build: Box::new(move || {
-                p.theme.provide();
-                build(&p, true)
-            }),
-            scope: None,
-            control: None,
-            inline: None,
-        }),
-    }
 }
 
 /// What a mounted calendar shares between its days.
@@ -157,7 +139,17 @@ struct Look {
     available: bool,
 }
 
-fn build(p: &Rc<Picker>, popup: bool) -> View {
+/// The width of a calendar with the room it would have, and near enough
+/// its height (tracked).
+pub(super) fn size(p: &Picker) -> (f32, f32) {
+    let side = day_side(p);
+    let columns = if p.week_numbers { DAYS + 1 } else { DAYS };
+    let width = (side * columns as f32).max(header_width(p, side));
+    // The header, the days' names and the weeks.
+    (width, side * (WEEKS + 2) as f32)
+}
+
+pub(super) fn build(p: &Rc<Picker>, popup: bool) -> View {
     let q = p.clone();
     let first = memo(move || {
         let cursor = q.cursor.get();
@@ -198,6 +190,7 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         popup,
     });
     follow_cursor(&month);
+    follow_rebuild(&month);
 
     let side = {
         let q = p.clone();
@@ -229,7 +222,7 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         .child(grid(&month, side))
         .child(chevron(&month, side, -1))
         .child(chevron(&month, side, 1));
-    if popup && current_roles() {
+    if popup && flyout::takes_return() {
         // Return chooses from anywhere in the calendar, and does not reach
         // the default button of the window beneath.
         let m = month.clone();
@@ -246,18 +239,13 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         el.push_static_prop(Prop::AccessibilityIdentifier(id));
     }
     let q = p.clone();
-    // A popover is as wide as its content asks, whatever the window.
-    let room = popup
-        .then(|| crate::runtime::try_use_window_size().ok())
-        .flatten();
-    el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-        let columns = if q.week_numbers { DAYS + 1 } else { DAYS };
-        style.width = Dim::Px((side.get() * columns as f32).max(header_width(&q, side.get())));
-        style.max_width = match room {
-            Some(window) => Dim::Px(popover_room(window.get())),
-            None => Dim::Percent(100.0),
-        };
-    }));
+    // Popped up, it has the flyout's width.
+    if !popup {
+        el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+            style.width = Dim::Px(size(&q).0);
+            style.max_width = Dim::Percent(100.0);
+        }));
+    }
 
     if popup {
         // After the panel's own request for the focus, so that it wins.
@@ -270,11 +258,6 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         crate::reactive::on_cleanup(move || handle.set_action(None));
     }
     surface.into()
-}
-
-/// Whether the backend gives Return to a surface with the default role.
-fn current_roles() -> bool {
-    super::super::dispatch::current_capabilities().surface_button_roles
 }
 
 /// A colour of the calendar's own text, dimmed with the picker.
@@ -324,7 +307,9 @@ fn follow_cursor(month: &Rc<Month>) {
         let start = m.start.get();
         untrack(|| {
             let first = m.first.get();
-            if shown.replace(Some(first)).is_some_and(|old| old != first) {
+            let turned = shown.replace(Some(first)).is_some_and(|old| old != first);
+            let restored = m.p.restored.take() == Some(cursor);
+            if turned && !restored {
                 crate::view::chrome::announce(m.p.locale.with(|l| l.month_and_year(first)));
             }
             let index = index_of(cursor, start);
@@ -334,6 +319,28 @@ fn follow_cursor(month: &Rc<Month>) {
                 m.focus_cursor();
             }
         });
+    });
+}
+
+/// Leave what the user is doing with the day that has the focus, and take
+/// over what the calendar left that this one is built in place of. The days
+/// ask afterwards which of them has the focus.
+fn follow_rebuild(month: &Rc<Month>) {
+    let m = month.clone();
+    on_cleanup(move || {
+        let focused = untrack(|| m.focused.try_get()).flatten();
+        if let Some(handle) = focused.and_then(|i| m.cells.get(i)) {
+            m.p.leave_draft(handle);
+        }
+    });
+    let m = month.clone();
+    crate::runtime::after_batch(move || {
+        for handle in &m.cells {
+            let draft = handle.take_carried();
+            if handle.is_focused() && !m.p.is_gone() {
+                m.p.go_on(draft);
+            }
+        }
     });
 }
 
@@ -365,6 +372,7 @@ impl Month {
             _ => Date::new(YEARS.1, 12, 31).ok(),
         };
         if let Some(to) = to {
+            self.p.note_terms();
             self.p.cursor.set(to);
         }
     }
@@ -571,7 +579,23 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
 
     let (hover, press, focus) = (machine.clone(), machine.clone(), machine.clone());
     let (on_focus, on_key, on_click) = (month.clone(), month.clone(), month.clone());
-    let (down, click, key_down) = (pressed.clone(), pressed.clone(), pressed);
+    let (down, click, key_down) = (pressed.clone(), pressed.clone(), pressed.clone());
+    let (held, shown) = (pressed, handle.clone());
+    let (kept, ring_of) = (month.clone(), machine.focused);
+    when_focus_kept(&handle, move || {
+        if !kept.p.is_gone() {
+            kept.focused.set(Some(index));
+            if !kept.popup {
+                kept.p.focus_moved(Spot::Calendar, true);
+            }
+            // The rebuild kept the cell, which may be another day's by now:
+            // the keyboard's place is a day.
+            match date.get_untracked() == Some(kept.p.cursor.get_untracked()) {
+                true => ring_of.set(true),
+                false => kept.focus_cursor(),
+            }
+        }
+    });
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::Cell)
         .align(Align::Center)
@@ -586,6 +610,11 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
             let at = on_focus.focused;
             if focused {
                 at.set(Some(index));
+                // Not under a pointer that is held, which would then lie
+                // on another day.
+                if held.get().is_none() {
+                    on_focus.p.reveal(&shown);
+                }
             } else if at.get_untracked() == Some(index) {
                 at.set(None);
             }

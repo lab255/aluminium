@@ -629,6 +629,9 @@ pub fn scenarios() -> Vec<Scenario> {
         // W6-K2: gradients and adjustable surfaces (WAVE6.md §2.3).
         shape_gradient(),
         adjustable_surface(),
+        color_picker_flyout(),
+        color_picker_drag(),
+        color_picker_low_window(),
         // W6-D: the cell grid (WAVE6.md §6.9).
         cells_type(),
         cells_keys(),
@@ -3443,6 +3446,134 @@ fn date_calendar_choose() -> Scenario {
         .key(Key::ArrowRight)
         .key(Key::Escape)
         .expect_shown("due 2024-11-05")
+}
+
+/// The colour scenarios' window: a picker labelled "Tint" (test id
+/// `tint`), and its colour in quarters of a channel ("400" is red): where a
+/// click on the middle of a part lands is the same to a pixel, not to a
+/// 255th.
+fn color_window(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> App {
+    window("Colours", color_page(picker))
+}
+
+fn color_page(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> impl Fn() -> View {
+    move || {
+        let value = signal(Rgba::rgb(255, 0, 0));
+        let picker = picker.clone();
+        let quarters = |c: u8| (f32::from(c) / 64.0).round();
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .align(Align::Start)
+            .child(picker(
+                ColorPicker::new(value).a11y_label("Tint").test_id("tint"),
+            ))
+            .child(Text::dynamic(move || {
+                let Rgba { r, g, b, .. } = value.get();
+                format!("tint {}{}{}", quarters(r), quarters(g), quarters(b))
+            }))
+            .into()
+    }
+}
+
+/// The drawn colour picker's flyout: opened with a click, changed with
+/// clicks on its parts, taken back with Escape; a hex code typed, and
+/// Return, which closes it and keeps the colour.
+fn color_picker_flyout() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("color-picker-flyout", || color_window(|p| p))
+        .expect_shown("tint 400")
+        // The first click in a window that is not key only makes it so on
+        // macOS.
+        .focus(Locator::test_id("tint"))
+        .pointer_click(Locator::test_id("tint"))
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .a11y("an open panel")
+        // The middle of the hue and of the square, at whole points: a
+        // display's pointer goes to no others, and the colour is exact.
+        .pointer_down(147.0, 232.0, primary)
+        .pointer_up(147.0, 232.0, primary)
+        .expect_focused(Locator::test_id("tint.hue"), true)
+        .expect_shown("tint 044")
+        .pointer_down(147.0, 138.0, primary)
+        .pointer_up(147.0, 138.0, primary)
+        .expect_shown("tint 122")
+        .key(Key::Escape)
+        .expect_shown("tint 400")
+        .expect_absent(Locator::test_id("tint.hue"))
+        .expect_focused(Locator::test_id("tint"), true)
+        .key(Key::Space)
+        .focus(Locator::test_id("tint.hex"))
+        .type_text(Locator::test_id("tint.hex"), "#0F0")
+        .expect_shown("tint 400")
+        .focus(Locator::test_id("tint.hue"))
+        .expect_shown("tint 040")
+        .key(Key::Home)
+        .expect_shown("tint 400")
+        .key(Key::Enter)
+        .expect_absent(Locator::test_id("tint.hue"))
+        .expect_shown("tint 400")
+}
+
+/// A drag on the square of a panel in the page goes on outside it and
+/// stops at its edges, and a capture taken away keeps the colour.
+fn color_picker_drag() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("color-picker-drag", || {
+        color_window(|p| p.style(ColorPickerStyle::Inline))
+    })
+    .focus(Locator::test_id("tint.hue"))
+    .key(Key::End)
+    .pointer_down(60.0, 60.0, primary)
+    .pointer_move(300.0, 220.0)
+    .expect_shown("tint 000")
+    .pointer_move(300.0, 4.0)
+    .expect_shown("tint 400")
+    .pointer_move(4.0, 4.0)
+    .expect_shown("tint 444")
+    .pointer_up(4.0, 4.0, primary)
+    .pointer_move(300.0, 4.0)
+    .expect_shown("tint 444")
+    .pointer_down(60.0, 60.0, primary)
+    .pointer_move(300.0, 4.0)
+    .pointer_cancel()
+    .pointer_move(4.0, 220.0)
+    .expect_shown("tint 400")
+    // The user lets go in the end. (Left down, an X server keeps the button
+    // pressed for the scenario after this one.)
+    .pointer_up(4.0, 220.0, primary)
+    .expect_shown("tint 400")
+}
+
+/// A window too low for the colour picker's flyout, which scrolls: to what
+/// the focus goes to, and not under a pointer that presses and drags. At
+/// the end of it the square shows only its lower part.
+fn color_picker_low_window() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    let hex = || Locator::test_id("tint.hex");
+    let app = || App::new().window(Window::new("Colours", color_page(|p| p)).size(420.0, 240.0));
+    Scenario::new("color-picker-low-window", app)
+        .focus(Locator::test_id("tint"))
+        .pointer_click(Locator::test_id("tint"))
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .expect_scrolled_into_view(hex(), false)
+        .focus(hex())
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_down(100.0, 84.0, primary)
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_move(200.0, 230.0)
+        .expect_scrolled_into_view(hex(), true)
+        .expect_shown("tint 000")
+        .pointer_move(150.0, 84.0)
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_up(150.0, 84.0, primary)
+        .expect_scrolled_into_view(hex(), true)
+        .focus(Locator::test_id("tint.hue"))
+        .expect_scrolled_into_view(Locator::test_id("tint.hue"), true)
+        .key(Key::Escape)
+        .expect_absent(Locator::test_id("tint.hue"))
+        .expect_shown("tint 400")
 }
 
 /// An optional date: a button while it is empty, a field once it has a

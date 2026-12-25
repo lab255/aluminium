@@ -907,6 +907,9 @@ scenes named `*-high-contrast`), `wait MS`,
 `scene` line it declares this of the initial window),
 `capture-newest-window` (no step: the capture is of the window opened last
 and still open, such as a Settings window, not of the main window),
+`without-gradients` (no step: the backend has no `shape_gradients`; headless
+only, so the scene names every platform in `headless-only` too; a run whose
+backend does not have the change fails, `Scenario::check_capabilities`),
 `expect-shown "text"`, `expect-alert "Title"`, `expect-context-menu
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
 `expect-absent L`, `expect-hidden "text"` (there, but hidden: a collapsed

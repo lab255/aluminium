@@ -768,6 +768,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "Toggled",
     "ValueChanged",
     "DateChanged",
+    "ColorChanged",
     "SelectionChanged",
     "Invoked",
     "Selected",
@@ -1677,6 +1678,28 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
                     .into()
             },
         ),
+        ("ColorPicker", vec![create(1, "ColorPicker")], || {
+            ColorPicker::new(signal(Rgba::rgb(0, 0, 0))).into()
+        }),
+        (
+            "ColorPicker, in the page",
+            vec![
+                create(1, "ColorPicker"),
+                prop(1, "value", text("#33669980")),
+                prop(1, "pickerStyle", text("Inline")),
+                prop(1, "alpha", Value::Bool(true)),
+                prop(1, "palette", swatches(&[("#c33", Some("Urgent"))])),
+                prop(1, "hexField", text("No")),
+            ],
+            || {
+                ColorPicker::new(signal(Rgba::new(0x33, 0x66, 0x99, 0x80)))
+                    .style(ColorPickerStyle::Inline)
+                    .alpha(true)
+                    .palette_named([(Rgba::rgb(0xCC, 0x33, 0x33), "Urgent")])
+                    .hex_field(false)
+                    .into()
+            },
+        ),
         ("ProgressView", vec![create(1, "ProgressView")], || {
             ProgressView::new(0.0).into()
         }),
@@ -1949,6 +1972,468 @@ fn a_date_picker_takes_and_reports_dates() {
     ui.flush();
     // Today is before the first day it may be.
     assert_eq!(ui.core().take_app_events(), [node(at("2026-03-02"))]);
+}
+
+fn swatches(colors: &[(&str, Option<&str>)]) -> Value {
+    let record = |(color, name): &(&str, Option<&str>)| {
+        let mut fields = vec![("color".into(), text(color))];
+        fields.extend(name.map(|name| ("name".into(), text(name))));
+        Value::Record(fields)
+    };
+    Value::List(colors.iter().map(record).collect())
+}
+
+/// A colour goes in and comes back as a hex code; the user's changes are
+/// `ColorChanged`, the last one `committed`.
+#[test]
+fn a_color_picker_takes_and_reports_colours() {
+    let color = |hex| crate::controls::color::parse(hex).unwrap();
+    let node = |hex, committed| AppEvent::Node {
+        id: NodeId(1),
+        seq: 0,
+        kind: NodeEventKind::ColorChanged {
+            color: color(hex),
+            committed,
+        },
+    };
+    let window = WindowId(1);
+    let key = |ui: &mut HeadlessUi, key| {
+        ui.press_key(window, key, crate::protocol::Modifiers::NONE);
+        ui.flush();
+    };
+    let well = |ui: &HeadlessUi| {
+        let mut wells = ui.widgets.iter();
+        let well = wells
+            .find(|(_, w)| w.a11y_role == Some(crate::protocol::AccessibilityRole::ColorWell))
+            .expect("a well");
+        (*well.0, well.1.text.clone())
+    };
+    for update in ["Live", "OnCommit"] {
+        let mut ui = client(&[
+            create(1, "ColorPicker"),
+            prop(1, "value", text("#000000")),
+            prop(1, "update", text(update)),
+            prop(1, "palette", swatches(&[("#CC3333", Some("Urgent"))])),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::VALUE,
+            },
+            create(100, "VStack"),
+            slot(100, "children", 1),
+            open(100),
+        ]);
+        ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+        ui.flush();
+        key(&mut ui, Key::Space);
+        ui.core().take_app_events();
+        // The square: one step brighter, then away from it by Return.
+        key(&mut ui, Key::ArrowUp);
+        let live = update == "Live";
+        let steps = ui.core().take_app_events();
+        assert_eq!(
+            steps,
+            Vec::from_iter(live.then(|| node("#030303", false))),
+            "{update}"
+        );
+        key(&mut ui, Key::Enter);
+        assert_eq!(ui.core().take_app_events(), [node("#030303", true)]);
+        assert!(well(&ui).1.ends_with("#030303"), "{}", well(&ui).1);
+
+        // The client's own change is shown and not reported.
+        ui.core()
+            .apply_ops(&[prop(1, "value", text("#336699"))])
+            .unwrap();
+        ui.flush();
+        assert!(ui.core().take_app_events().is_empty());
+        assert_eq!(well(&ui).1, "blue, #336699");
+
+        // A colour of the palette, once.
+        ui.click_id(well(&ui).0);
+        ui.flush();
+        let swatch = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y_label.as_deref() == Some("Urgent"))
+            .map(|(id, _)| *id)
+            .expect("the swatch, by its name");
+        ui.click_id(swatch);
+        ui.flush();
+        assert_eq!(ui.core().take_app_events(), [node("#CC3333", true)]);
+    }
+}
+
+/// A client's colour picker (node 1) with its panel, driven by a real
+/// pointer and keyboard.
+struct Colours {
+    ui: HeadlessUi,
+}
+
+impl Colours {
+    /// Of `#336699`, with `props`, and its panel open.
+    fn open(props: &[(&str, Value)]) -> Self {
+        let mut ops = vec![create(1, "ColorPicker"), prop(1, "value", text("#336699"))];
+        ops.extend(
+            props
+                .iter()
+                .map(|(name, value)| Self::prop(name, value.clone())),
+        );
+        ops.extend([
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::VALUE,
+            },
+            create(100, "VStack"),
+            slot(100, "children", 1),
+            open(100),
+        ]);
+        let mut c = Colours { ui: client(&ops) };
+        c.apply(&[Op::Focus { id: NodeId(1) }]);
+        c.key(Key::Space);
+        assert!(c.is_open());
+        c.told();
+        c
+    }
+
+    fn apply(&mut self, ops: &[Op]) {
+        self.ui.core().apply_ops(ops).unwrap();
+        self.ui.flush();
+        self.ui
+            .run_until_idle(std::time::Duration::from_secs(1))
+            .unwrap();
+    }
+
+    fn set(&mut self, name: &str, value: Value) {
+        self.apply(&[Self::prop(name, value)]);
+    }
+
+    /// As the JavaScript package sends it: the name is a widget prop.
+    fn prop(name: &str, value: Value) -> Op {
+        let label = match value {
+            _ if name != "a11yLabel" => return prop(1, name, value),
+            Value::Text(label) => label,
+            _ => String::new(),
+        };
+        set(1, Prop::AccessibilityLabel(label))
+    }
+
+    fn key(&mut self, key: Key) {
+        let none = crate::protocol::Modifiers::NONE;
+        self.ui.press_key(WindowId(1), key, none);
+        self.ui.flush();
+    }
+
+    /// The part assistive technology calls `name`.
+    fn part(&self, name: &str) -> Option<crate::protocol::WidgetId> {
+        let mut all = self.ui.widgets.iter();
+        let part = all.find(|(_, w)| w.accessible_name() == Some(name));
+        part.map(|(id, _)| *id)
+    }
+
+    fn is_open(&self) -> bool {
+        self.part("Saturation").is_some()
+    }
+
+    /// The pointer at `x` of the way along the part, `y` down it.
+    fn at(&self, name: &str, x: f32, y: f32) -> (f32, f32) {
+        let f = self.ui.absolute_frame(self.part(name).expect(name));
+        (f.x + f.width * x, f.y + f.height * y)
+    }
+
+    fn down(&mut self, name: &str, x: f32, y: f32) {
+        let (x, y) = self.at(name, x, y);
+        let button = crate::protocol::PointerButton::Primary;
+        self.ui.pointer_down(WindowId(1), x, y, button);
+        self.ui.flush();
+    }
+
+    fn drag(&mut self, name: &str, x: f32, y: f32) {
+        let (x, y) = self.at(name, x, y);
+        self.ui.pointer_move(WindowId(1), x, y);
+        self.ui.flush();
+    }
+
+    fn up(&mut self) {
+        let button = crate::protocol::PointerButton::Primary;
+        self.ui.pointer_up(WindowId(1), 0.0, 0.0, button);
+        self.ui.flush();
+    }
+
+    /// What it reported: each colour, and whether it was final.
+    fn told(&mut self) -> Vec<(Rgba, bool)> {
+        let events = self.ui.core().take_app_events().into_iter();
+        let changes = events.filter_map(|event| match event {
+            AppEvent::Node {
+                kind: NodeEventKind::ColorChanged { color, committed },
+                ..
+            } => Some((color, committed)),
+            _ => None,
+        });
+        changes.collect()
+    }
+}
+
+/// Every prop a client changes while the panel is open, in the middle of a
+/// drag and with the focus in it: the panel, the drag and the focus stay,
+/// and the picker is as the prop says from then on.
+#[test]
+fn a_color_pickers_props_change_its_open_panel() {
+    let red = || swatches(&[("#CC3333", Some("Urgent"))]);
+    let both = || swatches(&[("#CC3333", Some("Urgent")), ("#33CC33", Some("Done"))]);
+    let shows = |c: &Colours, name: &str| c.part(name).is_some();
+    type Check = Box<dyn Fn(&mut Colours)>;
+    let is_there = move |name: &'static str, there: bool| -> Check {
+        Box::new(move |c: &mut Colours| assert_eq!(shows(c, name), there, "{name}"))
+    };
+    let changes: Vec<(&str, Value, Value, Check)> = vec![
+        (
+            "alpha",
+            Value::Bool(true),
+            Value::Bool(false),
+            is_there("Opacity", false),
+        ),
+        (
+            "alpha",
+            Value::Bool(false),
+            Value::Bool(true),
+            is_there("Opacity", true),
+        ),
+        ("palette", red(), both(), is_there("Done", true)),
+        ("palette", red(), Value::Null, is_there("Urgent", false)),
+        ("palette", Value::Null, red(), is_there("Urgent", true)),
+        (
+            "hexField",
+            text("Automatic"),
+            text("No"),
+            is_there("Hex", false),
+        ),
+        ("hexField", text("No"), text("Yes"), is_there("Hex", true)),
+        (
+            "controlSize",
+            text("Regular"),
+            text("Large"),
+            Box::new(|c: &mut Colours| {
+                let field = c.part("Hex").expect("the field");
+                assert_eq!(
+                    c.ui.widget(field).control_size,
+                    crate::protocol::ControlSize::Large
+                );
+            }),
+        ),
+        (
+            "a11yLabel",
+            text("Accent"),
+            text("Tint"),
+            is_there("Tint", true),
+        ),
+        (
+            "escape",
+            text("Revert"),
+            text("Keep"),
+            Box::new(|c: &mut Colours| {
+                let before = c.told();
+                c.key(Key::Escape);
+                assert!(!c.is_open());
+                assert_eq!(c.told(), [], "kept, after {before:?}");
+            }),
+        ),
+        (
+            "escape",
+            text("Keep"),
+            text("Revert"),
+            Box::new(|c: &mut Colours| {
+                c.told();
+                c.key(Key::Escape);
+                assert_eq!(c.told(), [(Rgba::rgb(0x33, 0x66, 0x99), true)]);
+            }),
+        ),
+    ];
+    for (name, from, to, check) in changes {
+        let what = format!("{name}: {from:?} to {to:?}");
+        let mut c = Colours::open(&[(name, from)]);
+        let saturation = c.part("Saturation").unwrap();
+        assert_eq!(c.ui.focused(), Some(saturation), "{what}");
+        c.down("Hue", 0.2, 0.5);
+        let hue = c.part("Hue").unwrap();
+        c.set(name, to);
+        assert!(c.is_open(), "{what}");
+        assert_eq!(c.part("Saturation"), Some(saturation), "{what}");
+        assert_eq!(c.ui.focused(), Some(hue), "{what}");
+        c.told();
+        c.drag("Hue", 0.8, 0.5);
+        let step = c.told();
+        assert!(matches!(step[..], [(_, false)]), "{what}: {step:?}");
+        c.up();
+        assert_eq!(c.told(), [(step[0].0, true)], "{what}");
+        check(&mut c);
+    }
+}
+
+/// `update` in the middle of a drag: the steps after it are reported, or
+/// not, as it says.
+#[test]
+fn a_color_pickers_update_changes_in_the_middle_of_a_drag() {
+    let mut c = Colours::open(&[]);
+    c.down("Hue", 0.2, 0.5);
+    assert_eq!(c.told().len(), 1);
+    c.set("update", text("OnCommit"));
+    c.drag("Hue", 0.4, 0.5);
+    assert_eq!(c.told(), []);
+    c.set("update", text("Live"));
+    c.drag("Hue", 0.6, 0.5);
+    let step = c.told();
+    assert!(matches!(step[..], [(_, false)]), "{step:?}");
+    c.set("update", text("OnCommit"));
+    c.drag("Hue", 0.8, 0.5);
+    assert_eq!(c.told(), []);
+    c.up();
+    let end = c.told();
+    assert!(matches!(end[..], [(_, true)]), "{end:?}");
+    assert_ne!(end[0].0, step[0].0);
+}
+
+/// A name that comes or goes builds nothing: an open panel, a drag that is
+/// not committed and the focus stay, and it is reported once.
+#[test]
+fn a_color_pickers_name_comes_and_goes_in_the_middle_of_a_drag() {
+    for (from, to) in [(Value::Null, text("Accent")), (text("Accent"), Value::Null)] {
+        let mut c = Colours::open(&[("update", text("OnCommit")), ("a11yLabel", from)]);
+        let widgets: Vec<_> = c.ui.widgets.keys().copied().collect();
+        c.down("Hue", 0.2, 0.5);
+        c.drag("Hue", 0.8, 0.5);
+        c.set("a11yLabel", to.clone());
+        assert_eq!(c.part("Accent").is_some(), to != Value::Null);
+        assert!(c.ui.widgets.keys().copied().eq(widgets), "{to:?}");
+        assert_eq!(c.told(), []);
+        c.up();
+        let told = c.told();
+        assert!(matches!(told[..], [(_, true)]), "{to:?}: {told:?}");
+        c.key(Key::Escape);
+    }
+}
+
+/// Disabled in the middle of a drag, the picker closes its panel and takes
+/// no more; its well stays the same one.
+#[test]
+fn disabling_a_color_picker_closes_its_panel() {
+    let mut c = Colours::open(&[("a11yLabel", text("Accent"))]);
+    let well = c.part("Accent").expect("the well");
+    c.down("Hue", 0.2, 0.5);
+    c.told();
+    c.set("enabled", Value::Bool(false));
+    assert!(!c.is_open());
+    c.ui.pointer_move(WindowId(1), 40.0, 40.0);
+    c.up();
+    assert_eq!(c.told(), []);
+    assert_eq!(c.part("Accent"), Some(well));
+    c.ui.click_id(well);
+    assert!(!c.is_open());
+    c.set("enabled", Value::Bool(true));
+    c.ui.click_id(well);
+    c.ui.flush();
+    assert!(c.is_open());
+}
+
+/// When what has the focus goes, the focus goes on in the panel; what was
+/// half typed goes with its field.
+#[test]
+fn the_focus_stays_in_a_panel_whose_part_goes() {
+    for (name, from, to, part) in [
+        ("alpha", Value::Bool(true), Value::Bool(false), "Opacity"),
+        ("hexField", text("Yes"), text("No"), "Hex"),
+        (
+            "palette",
+            swatches(&[("#CC3333", Some("Urgent"))]),
+            Value::Null,
+            "Urgent",
+        ),
+    ] {
+        let mut c = Colours::open(&[(name, from.clone())]);
+        let id = c.part(part).expect(part);
+        c.ui.focus(id);
+        c.ui.flush();
+        if name == "hexField" {
+            c.ui.type_text(id, "f00");
+            c.ui.flush();
+        }
+        c.told();
+        c.set(name, to);
+        assert_eq!(c.part(part), None);
+        assert_eq!(c.ui.focused(), c.part("Saturation"), "{part}");
+        assert_eq!(c.told(), [], "{part}");
+        c.set(name, from);
+        let back = c.ui.widget(c.part(part).expect(part));
+        assert!(name != "hexField" || back.text == "#336699", "{part}");
+        c.key(Key::Escape);
+        assert!(!c.is_open(), "{part}");
+    }
+    // Built again, the field keeps the focus and what is typed.
+    let mut c = Colours::open(&[]);
+    let id = c.part("Hex").unwrap();
+    c.ui.focus(id);
+    c.ui.type_text(id, "f0");
+    c.ui.flush();
+    c.set("controlSize", text("Small"));
+    assert_eq!(c.ui.focused(), Some(id));
+    assert_eq!(c.ui.widget(id).text, "f0");
+}
+
+/// A date half typed goes on across the re-render of a client's node, whose
+/// own signal is another one each time.
+#[test]
+fn a_date_pickers_re_render_keeps_what_the_user_was_typing() {
+    let mut ui = client(&[
+        create(1, "DatePicker"),
+        prop(1, "value", text("2026-03-31")),
+        create(100, "VStack"),
+        slot(100, "children", 1),
+        open(100),
+    ]);
+    let year = |ui: &HeadlessUi| {
+        let part = NativeParent::SurfaceContent(ui.focused().unwrap());
+        ui.widget(ui.native_children(part)[0]).text.clone()
+    };
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+    ui.flush();
+    for key in [Key::Character('1'), Key::Character('9')] {
+        ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+        ui.flush();
+    }
+    let (on, typed) = (ui.focused(), year(&ui));
+    let dates = dump(&ui);
+    ui.core()
+        .apply_ops(&[prop(1, "controlSize", text("Small"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.focused(), on);
+    assert_eq!(year(&ui), typed);
+    assert_ne!(dump(&ui), dates, "it was built again");
+    for key in [Key::Character('9'), Key::Character('8')] {
+        ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+        ui.flush();
+    }
+    assert!(dump(&ui).contains("1998"), "{}", dump(&ui));
+}
+
+/// `Focus` on a picker in the page reaches the square, on the part the
+/// arrow keys left it on.
+#[test]
+fn focus_reaches_a_color_picker_in_the_page() {
+    let mut c = Colours {
+        ui: client(&[
+            create(1, "ColorPicker"),
+            prop(1, "pickerStyle", text("Inline")),
+            prop(1, "value", text("#336699")),
+            create(100, "VStack"),
+            slot(100, "children", 1),
+            open(100),
+        ]),
+    };
+    c.apply(&[Op::Focus { id: NodeId(1) }]);
+    assert_eq!(c.ui.focused(), c.part("Saturation"));
+    c.key(Key::ArrowUp);
+    c.ui.focus(c.part("Hue").unwrap());
+    c.apply(&[Op::Focus { id: NodeId(1) }]);
+    assert_eq!(c.ui.focused(), c.part("Brightness"));
 }
 
 // ---------------------------------------------------------------------------
@@ -5378,6 +5863,14 @@ fn width_controls() -> Vec<OuterControl> {
                 sized(s, DatePicker::new(date), DatePicker::width)
             },
         ),
+        (
+            "ColorPicker",
+            vec![create(1, "ColorPicker"), prop(1, "value", text("#336699"))],
+            |s| {
+                let color = signal(Rgba::rgb(0x33, 0x66, 0x99));
+                sized(s, ColorPicker::new(color), ColorPicker::width)
+            },
+        ),
     ]
 }
 
@@ -5387,6 +5880,7 @@ fn width_controls() -> Vec<OuterControl> {
 fn every_control_that_follows_the_theme_is_compared_with_its_rust_builder() {
     let mut tested: Vec<&str> = outer_controls().iter().map(|(name, ..)| *name).collect();
     tested.extend(["Divider", "DatePicker", "TimePicker", "DateTimePicker"]);
+    tested.push("ColorPicker");
     let themed: Vec<&str> = registry()
         .iter()
         .filter(|s| s.prop("controlStyle").is_some())

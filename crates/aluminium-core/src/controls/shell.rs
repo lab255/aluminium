@@ -95,8 +95,8 @@ impl Shell {
             // platform's focused button takes Return (Windows, GTK), Return
             // presses it and is consumed, so the window's default button does
             // not also fire; on macOS Return goes on to the default button.
-            // The control's own keys are consumed when used, and anything
-            // else continues. Space presses through the click the backend
+            // The control's own keys come first and are consumed when used,
+            // and anything else continues. Space presses through the click the backend
             // reports for it, on every platform.
             let return_presses = return_presses_focused_button();
             let m = machine.clone();
@@ -104,13 +104,16 @@ impl Shell {
                 if !m.is_enabled() {
                     return false;
                 }
+                if keys.as_ref().is_some_and(|keys| keys(key, modifiers)) {
+                    return true;
+                }
                 if return_presses && key == Key::Enter && modifiers.is_empty() {
                     if let Some(activate) = &activate {
                         activate();
                         return true;
                     }
                 }
-                keys.as_ref().is_some_and(|keys| keys(key, modifiers))
+                false
             });
         } else if on_focus.is_some() {
             let m = machine.clone();
@@ -232,9 +235,19 @@ pub(super) fn restore_focus(interaction: &mut crate::view::Interaction, machine:
         .get_or_insert_with(crate::view::FocusHandle::new)
         .clone();
     let focused = machine.focused;
+    when_focus_kept(&handle, move || {
+        let _ = focused.try_set(true);
+    });
+}
+
+/// Run `f` once the build being made is mounted, where the widget of
+/// `handle` has the keyboard focus by then: a rebuild kept it, and the new
+/// build has not heard of it (see [`restore_focus`]).
+pub(super) fn when_focus_kept(handle: &crate::view::FocusHandle, f: impl FnOnce() + 'static) {
+    let handle = handle.clone();
     crate::runtime::after_batch(move || {
         if handle.is_focused() {
-            let _ = focused.try_set(true);
+            f();
         }
     });
 }

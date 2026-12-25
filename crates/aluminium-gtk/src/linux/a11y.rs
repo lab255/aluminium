@@ -32,7 +32,11 @@ pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
         // A drawn calendar and its days: GTK's grid cells need rows around
         // them, and a day is pressed as a button is.
         AccessibilityRole::Calendar => G::Group,
-        AccessibilityRole::Button | AccessibilityRole::Cell => G::Button,
+        // GTK has no role for a colour well: its own is a button too, with
+        // the colour as its value.
+        AccessibilityRole::Button | AccessibilityRole::Cell | AccessibilityRole::ColorWell => {
+            G::Button
+        }
         AccessibilityRole::Link => G::Link,
         AccessibilityRole::Checkbox => G::Checkbox,
         AccessibilityRole::Switch => G::Switch,
@@ -353,8 +357,8 @@ fn resync_selected(entry: &mut WidgetEntry) {
 }
 
 /// The selected item's title as the value text (a themed select or radio
-/// group is one element whose value is its choice), or a group's text (a
-/// date picker's date).
+/// group is one element whose value is its choice), or the text of a
+/// group (a date picker's date) or a colour well (its colour in words).
 ///
 /// GTK (4.22) exports no value for these roles, so the choice is also said
 /// with what it does export: the accessible name while the app gives the
@@ -1499,7 +1503,7 @@ pub(crate) mod atspi {
                     let item = choice(&mut help);
                     let _ = write!(out, " selected={item:?}");
                 }
-                // A group's value: a date picker's date in words.
+                // The value in words of a date picker or a colour well.
                 _ if item.group_value => {
                     let value = choice(&mut help);
                     if !value.is_empty() {

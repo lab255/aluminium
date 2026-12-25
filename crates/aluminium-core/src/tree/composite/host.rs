@@ -752,7 +752,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
             let bound: HashMap<&'static str, Signal<Value>> = spec
                 .props
                 .iter()
-                .filter(|p| p.bound)
+                .filter(|p| p.bound || p.live)
                 .map(|p| (p.name, signal(Value::Null)))
                 .collect();
             let versions = (signal(0u64), signal(0u64));

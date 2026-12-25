@@ -8,7 +8,8 @@
 //!   Select All over 100,000 rows, with and without disabled rows.
 //! - `cells`: the patch applier on a full screen and on a scroll.
 //! - `controls`: the date and gradient helpers the pickers use, and
-//!   opening the drawn calendar (W6-K1, §4.6: 5 ms in the core).
+//!   opening the drawn calendar (W6-K1, §4.6: 5 ms in the core), and one
+//!   step of a drag in the colour picker (W6-K2, §5.6: 1 ms).
 //! - `kit` (W6-P): building each built-in design kit cold (no kept
 //!   builds) and kept, `DesignKit::validate`, and the kit playground
 //!   (`examples/theme-rs`) through the headless reference: a slider step
@@ -27,7 +28,7 @@ use aluminium_core::rows::EditLog;
 use aluminium_core::runtime::{OwnerReply, WidgetOwner};
 use aluminium_core::theme::kit::{BuildCache, DesignKit};
 use aluminium_core::theme::Platform;
-use aluminium_core::{signal, App, Column, DatePicker, Window};
+use aluminium_core::{signal, App, ColorPicker, Column, DatePicker, Window};
 use aluminium_testkit::examples::Example;
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::cell::RefCell;
@@ -343,6 +344,41 @@ fn controls(c: &mut Criterion) {
                 }
             }
             spent
+        });
+    });
+    // One step of a drag on the colour picker's square, from the pointer
+    // event to the end of layout; the budget is 1 ms. What it sends is
+    // counted in the core's own tests (at most 6 props and the knob's
+    // frame).
+    group.bench_function("color_drag", |b| {
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("t", || {
+            let color = signal(Rgba::rgb(0x33, 0x66, 0x99));
+            Column::new()
+                .child(ColorPicker::new(color).alpha(true).test_id("c"))
+                .into()
+        })));
+        let well = ui.find_by_test_id("c").expect("the well");
+        ui.click_id(well);
+        let square = ui.find_by_test_id("c.square").expect("the square");
+        let at = |phase, x, y| {
+            Event::Pointer(
+                PointerEvent::new(square, phase, x, y).button(Some(PointerButton::Primary)),
+            )
+        };
+        let batch = ui.core().handle_event(at(PointerPhase::Down, 60.0, 60.0));
+        ui.apply_mutations(batch);
+        let mut step = 0u32;
+        b.iter(|| {
+            for _ in 0..reps {
+                // Another colour each time, there and back.
+                step += 1;
+                let along = 20.0 + (step % 200) as f32;
+                let batch =
+                    ui.core()
+                        .handle_event(at(PointerPhase::Move, along, 140.0 - along / 2.0));
+                assert!(!batch.is_empty(), "a step changes the colour");
+                black_box(batch);
+            }
         });
     });
     // The check a backend makes before drawing a gradient, at 16 stops.

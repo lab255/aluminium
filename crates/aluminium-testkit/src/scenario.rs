@@ -955,6 +955,25 @@ impl Scenario {
             .unwrap_or_else(aluminium_core::headless::headless_capabilities)
     }
 
+    /// Whether a backend that has `capabilities` is the one the scenario is
+    /// about: an error where it changed them
+    /// ([`Scenario::with_capabilities`]) and the change is not in effect.
+    /// For runs that are about one backend (a visual scene): the scenario
+    /// would pass there and show something else.
+    pub fn check_capabilities(
+        &self,
+        capabilities: Option<aluminium_core::Capabilities>,
+    ) -> Result<(), String> {
+        if self.capabilities.is_none() || self.capabilities == capabilities {
+            return Ok(());
+        }
+        Err(format!(
+            "{} changes the backend's capabilities, and this run does not have the change: \
+             it would show another picture than its own",
+            self.name
+        ))
+    }
+
     /// Build a fresh instance of the scenario's app.
     pub fn app(&self) -> App {
         (self.app)()

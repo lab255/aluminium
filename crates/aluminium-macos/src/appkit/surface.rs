@@ -713,7 +713,7 @@ impl SurfaceView {
             && ivars.control.borrow().text.is_empty()
     }
 
-    /// `Text` on a surface: a group's value in words.
+    /// `Text` on a surface: the value in words of a group or a colour well.
     pub(super) fn set_value_text(&self, text: String) {
         self.update_control(|c| c.text = text);
     }
@@ -791,7 +791,7 @@ impl SurfaceView {
                 let item = control.items.get(control.selected)?;
                 Some(NSString::from_str(item).into())
             }
-            AccessibilityRole::Group if !control.text.is_empty() => {
+            AccessibilityRole::Group | AccessibilityRole::ColorWell if !control.text.is_empty() => {
                 Some(NSString::from_str(&control.text).into())
             }
             _ => None,

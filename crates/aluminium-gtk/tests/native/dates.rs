@@ -23,10 +23,21 @@ mod adjustable;
 #[path = "../../../../tests/native/own_name.rs"]
 mod own_name;
 
+#[path = "../../../../tests/native/color_picker.rs"]
+mod color_picker;
+
 pub const CASES: &[Case] = &[
     (
         "an_assistive_client_adjusts_a_surface_and_a_dates_segments",
         an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
+    (
+        "an_assistive_client_sets_a_colour",
+        an_assistive_client_sets_a_colour,
+    ),
+    (
+        "a_hex_code_is_pasted_into_the_colour_field",
+        a_hex_code_is_pasted_into_the_colour_field,
     ),
     (
         "a_control_has_its_own_name_back_when_the_app_stops_naming_it",
@@ -637,4 +648,50 @@ fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
     let mut driver = GtkTestDriver::new(adjustable::app()).expect("a driver");
     driver.pump(SETTLE);
     adjustable::run(&mut Client(driver));
+}
+
+/// The hex field is a text field, so the platform pastes into it: a real
+/// Ctrl+V, from the harness's own display's clipboard (nobody's).
+fn a_hex_code_is_pasted_into_the_colour_field() {
+    use adjustable::Assistive as _;
+    use gtk4::prelude::DisplayExt;
+    if !crate::harness::private_display() {
+        println!("    (not the harness's own display: its clipboard is left alone)");
+        return;
+    }
+    let display = gtk4::gdk::Display::default().expect("a display");
+    display.clipboard().set_text(" #11aaff\n");
+    let mut client = Client(GtkTestDriver::new(color_picker::app()).expect("a driver"));
+    client.0.pump(SETTLE);
+    let hex = client.find("accent.hex").expect("the hex field");
+    client.0.perform(hex, NativeAction::Focus);
+    client.0.pump(SETTLE);
+    let window = WindowId(1);
+    client
+        .0
+        .key_press(window, Key::Character('a'), Modifiers::CONTROL);
+    client
+        .0
+        .key_press(window, Key::Character('v'), Modifiers::CONTROL);
+    client.0.pump(SETTLE);
+    let text = client.0.snapshot(hex).and_then(|s| s.text);
+    assert!(
+        text.as_deref().is_some_and(|t| t.contains("#11aaff")),
+        "{text:?}"
+    );
+    assert!(client.shows("color 336699FF"), "not before Return");
+    client.0.key_press(window, Key::Enter, Modifiers::NONE);
+    client.0.pump(SETTLE);
+    assert!(client.shows("color 11AAFFFF"), "applied");
+    let text = client.0.snapshot(hex).and_then(|s| s.text);
+    assert_eq!(text.as_deref(), Some("#11AAFFFF"));
+}
+
+/// The drawn colour picker's numbers over AT-SPI's Value.
+fn an_assistive_client_sets_a_colour() {
+    let mut driver = GtkTestDriver::new(color_picker::app()).expect("a driver");
+    driver.pump(SETTLE);
+    color_picker::run(&mut Client(driver), |client| {
+        client.0.a11y_tree().expect("the tree")
+    });
 }

@@ -74,6 +74,31 @@ scene pickers-kit
   select id pickers.design 2
   expect-shown "October 2024"
 
+# The colour pickers, which another View command shows on the same page.
+scene pickers-color
+  menu "View" "Show Color Pickers"
+  expect-shown "Wells and swatches"
+
+scene pickers-color-open
+  menu "View" "Show Color Pickers"
+  focus id colors.accent
+  click id colors.accent
+  expect-shown "Wells and swatches"
+
+# The focus ring beside the chosen swatch's.
+scene pickers-swatches
+  menu "View" "Show Color Pickers"
+  focus id colors.tag.swatch.2
+  key ArrowRight
+  expect-shown "Wells and swatches"
+
+# The square as flat shapes, and the sliders with the theme's own rail.
+scene pickers-color-no-gradient
+  headless-only "every backend draws gradients" macos windows linux
+  without-gradients
+  menu "View" "Show Color Pickers"
+  expect-shown "Wells and swatches"
+
 # The terminal (WAVE6.md §6.9), which the View menu's command shows in
 # place of the Text page: a recorded session of the 16 colours, the styles,
 # a box-drawn table with wide characters, and the block cursor. Each scene

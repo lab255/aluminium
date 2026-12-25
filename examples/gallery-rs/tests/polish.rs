@@ -269,6 +269,16 @@ fn pickers(design: usize) -> impl Fn() -> aluminium::View + Clone + 'static {
     }
 }
 
+/// [`pickers`] for the Show Color Pickers command.
+fn colors(design: usize) -> impl Fn() -> aluminium::View + Clone + 'static {
+    move || {
+        let gallery = Gallery::new();
+        gallery.show_colors.set(true);
+        gallery.set_picker_design(design);
+        gallery::page(gallery, D::Controls)
+    }
+}
+
 /// Every assertion on `page` under every preset, at the default and the
 /// minimum size, light and dark: each layout checked whole, its content
 /// tagged as a page; the pixel grid at four scales and text at 200% on
@@ -387,6 +397,44 @@ fn pickers_in_sorbet_pass_polish() {
 #[test]
 fn pickers_in_paper_pass_polish() {
     check("Pickers in Paper", pickers(4), &[&KIT_PICKERS_KNOWN[0]]);
+}
+
+/// The colour pickers: the platform's, and drawn by each kit.
+#[test]
+fn color_pickers_pass_polish() {
+    check("Color pickers", colors(0), &[]);
+}
+
+#[test]
+fn color_pickers_in_aluminium_pass_polish() {
+    check("Color pickers in Aluminium", colors(1), &[]);
+}
+
+#[test]
+fn color_pickers_in_graphite_pass_polish() {
+    check(
+        "Color pickers in Graphite",
+        colors(2),
+        &KIT_PICKERS_KNOWN.each_ref(),
+    );
+}
+
+#[test]
+fn color_pickers_in_sorbet_pass_polish() {
+    check(
+        "Color pickers in Sorbet",
+        colors(3),
+        &[&KIT_PICKERS_KNOWN[1]],
+    );
+}
+
+#[test]
+fn color_pickers_in_paper_pass_polish() {
+    check(
+        "Color pickers in Paper",
+        colors(4),
+        &[&KIT_PICKERS_KNOWN[0]],
+    );
 }
 
 #[test]
