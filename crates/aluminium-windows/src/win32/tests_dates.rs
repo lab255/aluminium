@@ -557,6 +557,166 @@ fn an_unnamed_clickable_surface_is_called_by_the_text_inside_it() {
     assert!(tree.contains("button id=\"card\""), "{tree}");
 }
 
+/// A client that listens to an unnamed clickable surface hears its name
+/// change when the text inside changes, or a label is hidden, shown, added
+/// or taken away; not when the name stays what it was. Through UI Automation
+/// and through MSAA (a WinEvent of the surface's own window).
+#[test]
+fn a_listening_client_hears_a_surfaces_name_change_with_its_text() {
+    use own_name::Named;
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
+    use windows::core::{implement, Ref};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationElement, IUIAutomationPropertyChangedEventHandler,
+        IUIAutomationPropertyChangedEventHandler_Impl, SetWinEventHook, TreeScope_Element,
+        UIA_NamePropertyId, UnhookWinEvent, HWINEVENTHOOK, UIA_PROPERTY_ID,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT, WINEVENT_OUTOFCONTEXT,
+    };
+
+    #[implement(IUIAutomationPropertyChangedEventHandler)]
+    struct Names(Arc<Mutex<Vec<String>>>);
+    impl IUIAutomationPropertyChangedEventHandler_Impl for Names_Impl {
+        fn HandlePropertyChangedEvent(
+            &self,
+            _sender: Ref<IUIAutomationElement>,
+            property: UIA_PROPERTY_ID,
+            new: &VARIANT,
+        ) -> windows::core::Result<()> {
+            assert_eq!(property, UIA_NamePropertyId);
+            // SAFETY: a name is a string.
+            let name = unsafe { new.Anonymous.Anonymous.Anonymous.bstrVal.to_string() };
+            self.0.lock().unwrap().push(name);
+            Ok(())
+        }
+    }
+    thread_local! {
+        /// The windows whose client object got another name.
+        static RENAMED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    }
+    unsafe extern "system" fn renamed(
+        _: HWINEVENTHOOK,
+        _: u32,
+        hwnd: HWND,
+        object: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if object == OBJID_CLIENT.0 {
+            RENAMED.with(|r| r.borrow_mut().push(hwnd.0 as isize));
+        }
+    }
+
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    let (what, more, extra, quiet) = (signal("Report"), signal(true), signal(false), signal("a"));
+    let mut client = Client::start(window(move || {
+        let card = Column::new()
+            .child(Text::dynamic(move || what.get().to_string()))
+            .child(Column::new().child(Text::new("more").hidden(move || !more.get())))
+            .child(aluminium_core::view::show(
+                move || extra.get(),
+                || Text::new("extra").into(),
+            ))
+            .child(Text::dynamic(move || quiet.get().to_string()).a11y_hidden(true));
+        Surface::new()
+            .on_click(|| {})
+            .test_id("card")
+            .child(card)
+            .into()
+    }));
+    let card = Named::find(&client, "card").expect("the card");
+    let hwnd = client.driver.hwnd(card).expect("a window");
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let handler: IUIAutomationPropertyChangedEventHandler = Names(heard.clone()).into();
+    // SAFETY: COM calls on live objects of this thread; a hook on this
+    // thread, called while it pumps, and removed below.
+    let hook = unsafe {
+        let element = client.automation.ElementFromHandle(hwnd).expect("element");
+        client
+            .automation
+            .AddPropertyChangedEventHandlerNativeArray(
+                &element,
+                TreeScope_Element,
+                None,
+                &handler,
+                &[UIA_NamePropertyId],
+            )
+            .expect("listen");
+        SetWinEventHook(
+            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_NAMECHANGE,
+            None,
+            Some(renamed),
+            std::process::id(),
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    assert!(!hook.is_invalid());
+    let ui = client.driver.core().handle();
+    /// What it is, the change, and the name heard.
+    type Step<'a> = (&'a str, Box<dyn Fn() + 'a>, Option<&'a str>);
+    let steps: [Step; 7] = [
+        (
+            "text",
+            Box::new(|| ui.setter(&what).set("Plan")),
+            Some("Plan more"),
+        ),
+        (
+            "hide",
+            Box::new(|| ui.setter(&more).set(false)),
+            Some("Plan"),
+        ),
+        ("silent text", Box::new(|| ui.setter(&quiet).set("b")), None),
+        (
+            "add",
+            Box::new(|| ui.setter(&extra).set(true)),
+            Some("Plan extra"),
+        ),
+        (
+            "take away",
+            Box::new(|| ui.setter(&extra).set(false)),
+            Some("Plan"),
+        ),
+        (
+            "show",
+            Box::new(|| ui.setter(&more).set(true)),
+            Some("Plan more"),
+        ),
+        (
+            "another silent text",
+            Box::new(|| ui.setter(&quiet).set("c")),
+            None,
+        ),
+    ];
+    for (step, change, name) in steps {
+        heard.lock().unwrap().clear();
+        RENAMED.with(|r| r.borrow_mut().clear());
+        change();
+        client.driver.run_for(Duration::from_millis(300));
+        let names = std::mem::take(&mut *heard.lock().unwrap());
+        let windows = RENAMED.with(|r| r.take());
+        let own = windows.iter().filter(|w| **w == hwnd.0 as isize).count();
+        assert_eq!(own, usize::from(name.is_some()), "{step}: MSAA");
+        let expected: Vec<String> = name.iter().map(|n| n.to_string()).collect();
+        assert_eq!(names, expected, "{step}: UI Automation");
+        if let Some(name) = name {
+            assert_eq!(client.name(card, ""), name, "{step}");
+        }
+    }
+    // SAFETY: as above.
+    unsafe {
+        let _ = UnhookWinEvent(hook);
+        let _ = client.automation.RemoveAllEventHandlers();
+    }
+}
+
 /// `AccessibilityRange` through UI Automation: `RangeValue` reads, limits,
 /// steps and sets the value, and `Value` reads its words.
 #[test]

@@ -15,8 +15,10 @@
 //!
 //! A button needs a name: a clickable surface the app has not named is
 //! called by the text inside it, as on macOS. The text is read when it is
-//! asked for, so it is always what the surface shows.
+//! asked for, so it is always what the surface shows; [`NameChanges`] tells
+//! listening clients when a batch changed it.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -24,7 +26,7 @@ use super::state::Shared;
 use super::util::key;
 use super::widgets::get_window_text;
 
-use aluminium_core::protocol::WidgetKind;
+use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
 
 use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -33,11 +35,12 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CreateStdAccessibleObject, IAccessible, IAccessible_Impl, LresultFromObject,
+    CreateStdAccessibleObject, IAccessible, IAccessible_Impl, IsWinEventHookInstalled,
+    LresultFromObject, NotifyWinEvent, UiaClientsAreListening,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindow, GetWindowLongW, PostMessageW, RegisterWindowMessageW, CHILDID_SELF, GWL_STYLE,
-    GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WM_NULL, WS_VISIBLE,
+    GetWindow, GetWindowLongW, PostMessageW, RegisterWindowMessageW, CHILDID_SELF,
+    EVENT_OBJECT_NAMECHANGE, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WM_NULL, WS_VISIBLE,
 };
 
 /// The private message a pressed surface posts to itself.
@@ -136,14 +139,17 @@ impl PressableSurface {
                 let w = st.widgets.get(&id.0)?;
                 super::a11y::content_names(w.kind, &w.a11y, w.clickable)
             };
-            unnamed.then(|| {
-                let mut texts = Vec::new();
-                collect_texts(shared, hwnd, &mut texts);
-                texts.join(" ")
-            })
+            unnamed.then(|| text_inside(shared, hwnd))
         })
         .flatten()
     }
+}
+
+/// What a surface is called by if the app has not named it.
+fn text_inside(shared: &Shared, surface: HWND) -> String {
+    let mut texts = Vec::new();
+    collect_texts(shared, surface, &mut texts);
+    texts.join(" ")
 }
 
 /// The text of the labels under `parent`, in sibling order, without what
@@ -177,6 +183,93 @@ fn collect_texts(shared: &Shared, parent: HWND, texts: &mut Vec<String>) {
         }
         // SAFETY: as above.
         next = unsafe { GetWindow(child, GW_HWNDNEXT) }.ok();
+    }
+}
+
+/// The surfaces a batch may rename by changing the text inside them, each
+/// with its name before. Worked out only while a client listens for names,
+/// and only for the surfaces around a widget the batch touches.
+#[derive(Default)]
+pub(super) struct NameChanges {
+    /// Asked once, by the first mutation that could change a name.
+    listening: Option<bool>,
+    /// Created by this batch: nobody knows a name of theirs.
+    created: HashSet<WidgetId>,
+    before: HashMap<WidgetId, String>,
+}
+
+impl NameChanges {
+    /// `mutation` is about to be applied.
+    pub(super) fn before(&mut self, shared: &Shared, mutation: &Mutation) {
+        // The widget whose text goes, comes or changes, or where it goes.
+        let mut at = match mutation {
+            Mutation::SetProp {
+                id,
+                prop: Prop::Text(_) | Prop::Hidden(_) | Prop::AccessibilityHidden(_),
+            }
+            | Mutation::Destroy { id }
+            | Mutation::Reorder { id, .. } => {
+                let st = shared.state.borrow();
+                st.widgets.get(&id.0).and_then(|w| w.parent.container())
+            }
+            Mutation::Create { parent, .. } => parent.container(),
+            _ => return,
+        };
+        if !*self.listening.get_or_insert_with(listening) {
+            return;
+        }
+        if let Mutation::Create { id, .. } = mutation {
+            self.created.insert(*id);
+        }
+        while let Some(id) = at {
+            let named = {
+                let st = shared.state.borrow();
+                let Some(w) = st.widgets.get(&id.0) else {
+                    return;
+                };
+                at = w.parent.container();
+                super::a11y::content_names(w.kind, &w.a11y, w.clickable).then_some(w.hwnd)
+            };
+            if let Some(hwnd) = named.filter(|_| !self.created.contains(&id)) {
+                self.before
+                    .entry(id)
+                    .or_insert_with(|| text_inside(shared, hwnd));
+            }
+        }
+    }
+
+    /// The batch is applied: tell of the names that are not what they were.
+    /// UI Automation hears this event of the window as a change of its
+    /// `Name`.
+    pub(super) fn raise(self, shared: &Shared) {
+        for (id, before) in self.before {
+            let hwnd = {
+                let st = shared.state.borrow();
+                (st.widgets.get(&id.0))
+                    .filter(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable))
+                    .map(|w| w.hwnd)
+            };
+            if let Some(hwnd) = hwnd.filter(|hwnd| text_inside(shared, *hwnd) != before) {
+                // SAFETY: a live window of this thread.
+                unsafe {
+                    NotifyWinEvent(
+                        EVENT_OBJECT_NAMECHANGE,
+                        hwnd,
+                        OBJID_CLIENT.0,
+                        CHILDID_SELF as i32,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whether some client may want to hear of a changed name.
+fn listening() -> bool {
+    // SAFETY: plain queries.
+    unsafe {
+        IsWinEventHookInstalled(EVENT_OBJECT_NAMECHANGE).as_bool()
+            || UiaClientsAreListening().as_bool()
     }
 }
 

@@ -155,11 +155,13 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     // prints it again; one over another window, or a batch that changes
     // nothing on screen, prints nothing.
     let mut touched: Vec<WindowId> = Vec::new();
+    let mut names = super::surface_acc::NameChanges::default();
     for mutation in batch {
         if !shared.state.borrow_mut().skipped.admit(&mutation) {
             continue;
         }
         note_change(shared, &mutation);
+        names.before(shared, &mutation);
         if let Some(window) = window_touched(&shared.state.borrow(), &mutation) {
             if !touched.contains(&window) {
                 touched.push(window);
@@ -180,7 +182,9 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             }
         }
     }
-    finish_batch(shared, &touched)
+    finish_batch(shared, &touched)?;
+    names.raise(shared);
+    Ok(())
 }
 
 /// The window whose content `mutation` changes, as it stands before it is
