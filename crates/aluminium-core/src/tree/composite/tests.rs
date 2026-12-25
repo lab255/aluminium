@@ -4471,8 +4471,11 @@ fn what_comes_and_goes_keeps_every_input_and_the_focus() {
                     themed(ThemeSpec::Inherit),
                 ),
                 ("another theme", themed(other), themed(ThemeSpec::Inherit)),
-                ("a style", with_margin(1, 3.0), with_margin(1, 0.0)),
             ];
+            // A kind read as data refuses one.
+            if !spec.is_data() {
+                toggles.push(("a style", with_margin(1, 3.0), with_margin(1, 0.0)));
+            }
             for &name in spec.client_props {
                 let value = client_value(name);
                 let off = match &value {
@@ -5284,17 +5287,18 @@ fn outer_controls() -> Vec<OuterControl> {
     ]
 }
 
+/// The other controls with a tier are compared as every kind is, in
+/// `a_clients_outer_layout_on_any_kind_comes_and_goes_without_a_render`.
 #[test]
-fn every_control_that_follows_the_theme_lays_the_clients_style_over() {
-    let laid: Vec<&str> = registry()
+fn every_control_that_follows_the_theme_is_compared_with_its_rust_builder() {
+    let mut tested: Vec<&str> = outer_controls().iter().map(|(name, ..)| *name).collect();
+    tested.extend(["Divider", "DatePicker", "TimePicker", "DateTimePicker"]);
+    let themed: Vec<&str> = registry()
         .iter()
-        .filter(|s| s.lays_over())
+        .filter(|s| s.prop("controlStyle").is_some())
         .map(|s| s.name)
         .collect();
-    let mut tested: Vec<&str> = outer_controls().iter().map(|(name, ..)| *name).collect();
-    tested.retain(|name| !laid.contains(name));
-    assert!(tested.is_empty(), "{tested:?}");
-    assert_eq!(laid.len(), outer_controls().len(), "{laid:?}");
+    assert_eq!(themed, tested);
 }
 
 fn outer_styles() -> Vec<(&'static str, Style)> {
@@ -5625,10 +5629,19 @@ fn styled_controls_leave_no_reactive_state_behind() {
     let mut style = Style::default();
     style.set_margin(crate::theme::Length::from(Space::Group).into());
     let mut ui = client(&[column(1), open(1)]);
+    // The scope has no content: its style waits for one.
+    let kinds = [
+        "Button",
+        "DatePicker",
+        "Divider",
+        "VStack",
+        "ControlSizeScope",
+    ];
     let cycle = |ui: &mut HeadlessUi, i: u64| {
         let id = 1000 + i;
+        let kind = kinds[i as usize % kinds.len()];
         ui.core()
-            .apply_ops(&[create(id, "Button"), restyle(id, &style), insert(1, id)])
+            .apply_ops(&[create(id, kind), restyle(id, &style), insert(1, id)])
             .unwrap();
         ui.flush();
         ui.core()
@@ -5636,11 +5649,247 @@ fn styled_controls_leave_no_reactive_state_behind() {
             .unwrap();
         ui.flush();
     };
-    cycle(&mut ui, 0);
+    (0..5).for_each(|i| cycle(&mut ui, i));
     let (warm, nodes) = (live_counts(), ui.core().inner.borrow().tree.nodes.len());
-    for i in 1..=1000 {
+    for i in 5..=1000 {
         cycle(&mut ui, i);
     }
     assert_eq!(live_counts(), warm, "(signals, effects, scopes)");
     assert_eq!(ui.core().inner.borrow().tree.nodes.len(), nodes);
+}
+
+/// Node 1 with `style`, as `node` makes it, between two labels.
+fn styled_line(
+    row: bool,
+    theme: &ThemeSpec,
+    mut node: Vec<Op>,
+    style: Option<&Style>,
+) -> HeadlessUi {
+    node.extend(style.map(|style| restyle(1, style)));
+    let mut ops = vec![app_theme(theme.clone())];
+    ops.extend(in_a_line(row, node));
+    client(&ops)
+}
+
+/// What is shown, without what takes no space (it keeps the place it had).
+fn shown(ui: &HeadlessUi) -> String {
+    let dump = dump(ui);
+    let seen = |l: &&str| !l.contains("width: 0.0, height: 0.0 }");
+    dump.lines().filter(seen).collect::<Vec<_>>().join("\n")
+}
+
+/// The space node 1 takes between its labels.
+fn length_of(ui: &HeadlessUi, row: bool) -> f32 {
+    let frame = |label: &str| ui.widget(ui.find_by_text(label).unwrap()).frame;
+    let (before, after) = (frame("before"), frame("after"));
+    match row {
+        true => after.x - before.x - before.width,
+        false => after.y - before.y - before.height,
+    }
+}
+
+/// On every kind with a view of its own a style is the same layout whether
+/// it comes with the node or later, and cleared leaves nothing behind. It
+/// never renders the composite.
+#[test]
+fn a_clients_outer_layout_on_any_kind_comes_and_goes_without_a_render() {
+    let version = |ui: &HeadlessUi| {
+        let inner = ui.core().inner.borrow();
+        let version = inner.composite.composites[&NodeId(1)].version;
+        drop(inner);
+        untrack(|| version.get())
+    };
+    let mut wrong = Vec::new();
+    for spec in registry().iter().filter(|s| !s.is_data()) {
+        for theme in [ThemeSpec::System, kit_spec()] {
+            for row in [false, true] {
+                let mut live = styled_line(row, &theme, filled(spec), None);
+                let (plain, built) = (shown(&live), version(&live));
+                for (what, style) in outer_styles() {
+                    let at = format!("{}, {}, row {row}, {what}", spec.name, tier(&theme));
+                    let early = styled_line(row, &theme, filled(spec), Some(&style));
+                    apply_and_take(&mut live, &[restyle(1, &style)]);
+                    if shown(&live) != shown(&early) {
+                        wrong.push(format!("{at}: later"));
+                    }
+                    apply_and_take(&mut live, &[restyle(1, &Style::default())]);
+                    if shown(&live) != plain {
+                        wrong.push(format!("{at}: cleared"));
+                    }
+                }
+                if version(&live) != built {
+                    wrong.push(format!("{}: rendered again", spec.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A minimum and a token's margin reach every kind that has room for them;
+/// the kinds that fill what they are given have the margin.
+#[test]
+fn a_minimum_and_a_tokens_margin_reach_every_kind() {
+    let least = Style {
+        min_height: Dim::Px(300.0),
+        ..Style::default()
+    };
+    let mut token = Style::default();
+    token.set_margin(crate::theme::Length::from(Space::Group).into());
+    for theme in [ThemeSpec::System, kit_spec()] {
+        for spec in registry().iter().filter(|s| !s.is_data()) {
+            let at = format!("{}, {}", spec.name, tier(&theme));
+            let plain = styled_line(false, &theme, filled(spec), None);
+            let spaced = styled_line(false, &theme, filled(spec), Some(&token));
+            // One line of a native control is as tall as its platform draws.
+            let drawn = !matches!(theme, ThemeSpec::System) || spec.prop("controlStyle").is_none();
+            if drawn && spec.name != "Icon" {
+                let tall = styled_line(false, &theme, filled(spec), Some(&least));
+                assert!(length_of(&tall, false) >= 300.0, "{at}: the minimum");
+            }
+            if spec.name != "EmptyState" {
+                assert_ne!(shown(&spaced), shown(&plain), "{at}: the margin");
+            }
+        }
+    }
+}
+
+/// A percentage minimum with nothing to refer to is no minimum: a drawn
+/// divider or segmented control then has its theme's, in either direction.
+#[test]
+fn a_percentage_minimum_leaves_a_drawn_divider_its_thickness() {
+    let least = |edit: fn(&mut Style)| {
+        let mut style = Style::default();
+        edit(&mut style);
+        style
+    };
+    for name in ["Divider", "Segmented"] {
+        let spec = super::lookup(name).unwrap();
+        for theme in [ThemeSpec::System, kit_spec()] {
+            let at = format!("{name}, {}", tier(&theme));
+            // In a column whose own height is its content's.
+            let line = |style: Option<&Style>| {
+                let mut ops = vec![app_theme(theme.clone()), column(200)];
+                let mut node = filled(spec);
+                node.extend(style.map(|style| restyle(1, style)));
+                ops.extend(in_a_line(false, node));
+                ops.retain(|op| !matches!(op, Op::OpenWindow { .. }));
+                ops.extend([insert(200, 100), open(200)]);
+                client(&ops)
+            };
+            let tall = least(|s| s.min_height = Dim::Percent(30.0));
+            let (plain, tall) = (line(None), line(Some(&tall)));
+            assert!(length_of(&plain, false) >= 1.0, "{at}");
+            assert_eq!(shown(&tall), shown(&plain), "{at}");
+        }
+    }
+    // A percentage of a width there is counts.
+    let wide = least(|s| s.min_width = Dim::Percent(50.0));
+    let spec = super::lookup("Divider").unwrap();
+    let ui = styled_line(true, &kit_spec(), filled(spec), Some(&wide));
+    assert_eq!(length_of(&ui, true), 240.0);
+}
+
+/// A kind its owner reads as data has no layout of its own to change: a
+/// style that sets any is refused by the field, and nothing changes.
+#[test]
+fn a_kind_read_as_data_refuses_an_outer_layout() {
+    let mut refused = Vec::new();
+    for spec in registry().iter().filter(|s| s.is_data()) {
+        refused.push(spec.name);
+        let mut ui = client(&between_labels(filled(spec)));
+        let before = dump(&ui);
+        let mut names = Vec::new();
+        for (what, style) in outer_styles() {
+            match ui.core().apply_ops(&[restyle(1, &style)]) {
+                Err(OpError::UnknownProp { id, name }) => {
+                    assert_eq!(id, NodeId(1));
+                    names.push(name);
+                }
+                other => panic!("{}, {what}: {other:?}", spec.name),
+            }
+        }
+        names.dedup();
+        let expected = [
+            "width",
+            "height",
+            "min_width",
+            "min_height",
+            "max_width",
+            "max_height",
+            "flex_grow",
+            "flex_basis",
+            "margin",
+            "align_self",
+            "width",
+        ];
+        assert_eq!(names, expected, "{}", spec.name);
+        // One that sets nothing of it is taken, as on any composite.
+        let inner = Style {
+            gap: 4.0,
+            ..Style::default()
+        };
+        ui.core()
+            .apply_ops(&[restyle(1, &Style::default()), restyle(1, &inner)])
+            .unwrap();
+        ui.flush();
+        assert_eq!(dump(&ui), before, "{}", spec.name);
+    }
+    assert_eq!(
+        refused,
+        ["Section", "Field", "LabeledContent", "NavigableRow", "Pane"]
+    );
+}
+
+/// A `ControlSizeScope` adds no node: its layout goes over its content's.
+/// Each field it sets wins, the others are the content's own, and either
+/// side's changes, in any order, keep the other's.
+#[test]
+fn a_scopes_outer_layout_lies_over_the_style_of_the_clients_node_in_it() {
+    let own = Style {
+        width: Dim::Px(120.0),
+        height: Dim::Px(40.0),
+        ..Style::default()
+    };
+    let wide = Style {
+        width: Dim::Px(200.0),
+        margin: Edges::all(5.0),
+        ..Style::default()
+    };
+    let plain = Style::default();
+    let scoped = |inner: &[Op]| {
+        let mut node = vec![create(1, "ControlSizeScope")];
+        node.extend_from_slice(inner);
+        node.push(slot(1, "content", 2));
+        styled_line(false, &ThemeSpec::System, node, None)
+    };
+    // The content is a node of the client's own, or a composite.
+    let contents: [Vec<Op>; 2] = [
+        vec![primitive(2, NodeKind::Surface)],
+        vec![create(2, "Surface")],
+    ];
+    for content in contents {
+        let mut ui = scoped(&content);
+        let frame = |ui: &HeadlessUi| {
+            let f = ui.widget(ui.only(WidgetKind::Surface)).frame;
+            (f.x, f.width, f.height)
+        };
+        let empty = frame(&ui);
+        apply_and_take(&mut ui, &[restyle(2, &own)]);
+        assert_eq!(frame(&ui), (0.0, 120.0, 40.0));
+        apply_and_take(&mut ui, &[restyle(1, &wide)]);
+        assert_eq!(frame(&ui), (5.0, 200.0, 40.0), "the scope's width");
+        // The content's own changes under it.
+        let mut taller = own.clone();
+        taller.width = Dim::Px(90.0);
+        taller.height = Dim::Px(50.0);
+        apply_and_take(&mut ui, &[restyle(2, &taller)]);
+        assert_eq!(frame(&ui), (5.0, 200.0, 50.0));
+        apply_and_take(&mut ui, &[restyle(1, &plain)]);
+        assert_eq!(frame(&ui), (0.0, 90.0, 50.0), "its own comes back");
+        apply_and_take(&mut ui, &[restyle(1, &wide), restyle(2, &plain)]);
+        assert_eq!((frame(&ui).0, frame(&ui).1), (5.0, 200.0));
+        apply_and_take(&mut ui, &[restyle(1, &plain)]);
+        assert_eq!((frame(&ui).0, frame(&ui).1), (empty.0, empty.1));
+    }
 }

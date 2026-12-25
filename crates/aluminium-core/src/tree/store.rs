@@ -117,6 +117,31 @@ pub(crate) struct ClientOuter {
     own: Option<Style>,
 }
 
+/// The first field of the outer layout `style` sets, if any.
+pub(crate) fn outer_field(style: &Style) -> Option<&'static str> {
+    let default = Style::default();
+    macro_rules! set {
+        ($($field:ident),*) => {
+            $( if style.$field != default.$field { return Some(stringify!($field)); } )*
+        };
+    }
+    set!(
+        width,
+        height,
+        min_width,
+        min_height,
+        max_width,
+        max_height,
+        flex_grow,
+        flex_shrink,
+        flex_basis,
+        margin,
+        align_self
+    );
+    let token = style.tokens.as_ref().is_some_and(|t| t.margin.is_some());
+    token.then_some("margin")
+}
+
 /// Copy the outer layout (size, flex, margins, self-alignment) of `client`
 /// onto `own`: the fields that differ from the default.
 pub(crate) fn outer_layout(own: &mut Style, client: &Style) {
@@ -1661,6 +1686,10 @@ impl Tree {
             (None, None) => return,
             (_, outer) => outer.get_or_insert_default().client = client,
         }
+        // It may have another width: as when a window has one, what a grid
+        // in it settled on at the old width is decided again. First, while
+        // the grid's columns still say that its cells are stacked.
+        layout::unstack_grids(&self.nodes, &mut self.taffy, key);
         self.lay_client_outer(key);
     }
 
@@ -1751,8 +1780,39 @@ impl Tree {
         let node = &self.nodes[key];
         if node.parent.is_some_and(|p| self.hosts_transparently(p)) {
             fill_host(&mut style);
+            self.keep_theme_minimum(key, &mut style);
         }
         style
+    }
+
+    /// A client's percentage minimum over a drawn divider or segmented
+    /// control is its host's, and the control keeps the minimum of its theme
+    /// under it: where the percentage has nothing to refer to there would be
+    /// no minimum at all, and no divider. (A radio group is drawn in the same
+    /// role as a segmented control, and its theme gives it none.) The other
+    /// controls do as their Rust builders, which drop the theme's.
+    fn keep_theme_minimum(&self, key: LKey, style: &mut taffy::Style) {
+        use crate::style::Dim;
+        let node = &self.nodes[key];
+        let Some(own) = node.client_outer.as_ref().and_then(|o| o.own.as_ref()) else {
+            return;
+        };
+        if !matches!(
+            own.control_kind,
+            Some(WidgetKind::Divider | WidgetKind::RadioGroup)
+        ) {
+            return;
+        }
+        let kept = |own: Dim, laid: Dim| match (own, laid) {
+            (Dim::Px(least), Dim::Percent(_)) => Some(taffy::prelude::length(least)),
+            _ => None,
+        };
+        if let Some(least) = kept(own.min_width, node.style.min_width) {
+            style.min_size.width = least;
+        }
+        if let Some(least) = kept(own.min_height, node.style.min_height) {
+            style.min_size.height = least;
+        }
     }
 
     /// Whether `key` is a transparent host with its one child.

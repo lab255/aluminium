@@ -31,12 +31,12 @@ pub(crate) struct CompositeState {
     /// Owns the node's signals and its expansion; disposed when the node
     /// is removed.
     pub scope: Scope,
-    /// The layout style the client set (`Op::SetStyle`): its outer layout
-    /// (size, flex, margins, alignment) is applied to the expansion's root.
-    pub style: RefCell<Option<Style>>,
-    /// That style with its tokens resolved, for a kind that lays it over
-    /// what it mounts ([`CompositeSpec::lays_over`]).
+    /// The style the client set (`Op::SetStyle`), its tokens resolved: its
+    /// outer layout (size, flex, margins, alignment) lies over the
+    /// expansion's root.
     pub outer: RefCell<Option<Style>>,
+    /// The width the client gives it now.
+    pub width: Cell<Dim>,
     /// The width the client had set when the composite was first shown: a
     /// container may lay a control out by whether it has one (a form gives
     /// a text entry without one its whole line), and does so once.

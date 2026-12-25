@@ -293,15 +293,16 @@ from it.
   margin and row gap): it is resolved in the core against the node's theme.
 * **`SetStyle` on a composite** gives it its outer layout: size, minimum and
   maximum, grow, shrink, basis, margin and self-alignment. The other fields
-  are the component's own and are ignored. On a control whose tier can
-  follow the theme (`Button`, `TextInput`, `SecureInput`, `Checkbox`,
-  `Switch`, `Select`, `RadioGroup`, `Slider`, `NumberInput`, `ProgressBar`)
-  it is the same layout the Rust builder's setters give, in either tier, and
-  changing it builds nothing. Elsewhere, for now: a token's margin is
-  ignored on a composite, `ControlSizeScope` ignores the style, so does a
-  composite read as data (`Section`, `Field`, `LabeledContent`,
-  `NavigableRow`, `Pane`), and the theme's minimum height wins over
-  `min_height` on the date and time pickers, `SearchField` and `Segmented`.
+  are the component's own and are ignored. Each field it sets lies over the
+  composite's own, whichever tier it is in, and gives the composite's own
+  value back when it is cleared; changing it renders nothing. On a control
+  whose tier can follow the theme it is the same layout the Rust builder's
+  setters give. A token's margin follows the composite's theme. A
+  `ControlSizeScope` adds no node, so its style lies over that of its
+  content: a field both set is the scope's, the others are the content's.
+  A composite read as data (`Section`, `Field`, `LabeledContent`,
+  `NavigableRow`, `Pane`) has no layout of its own, and a style that sets
+  any of these fields on one is an `UnknownProp` with the field's name.
 
 `Text` is a composite with a role in the theme's type scale and a token
 colour, and `Surface` takes token colours and lengths over its role's look:

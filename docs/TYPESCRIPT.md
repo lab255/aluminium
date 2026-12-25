@@ -801,10 +801,8 @@ Within `ui`:
   put typing into the wrong field. A
   `Field`'s `error`, `help` and `subtitle` can come and go freely if they
   are given from the start (as a closure that returns `''`).
-* Some layout props do nothing yet: all of them on `ui.ControlSizeScope`
-  (put them on the stack around it or in it), and a `minHeight` above the
-  control's own height on `ui.SearchField` and `ui.Segmented`, where
-  `height` works.
+* A percentage `minHeight` does nothing yet, on any component; `height`
+  takes one, and so do the widths.
 * A prop that changes what a component is made of mounts its content again:
   `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
   becomes empty or stops being; `scroll` of `ui.Page`; `role` of

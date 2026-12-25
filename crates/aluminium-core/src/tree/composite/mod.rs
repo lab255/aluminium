@@ -577,15 +577,10 @@ pub struct CompositeSpec {
 }
 
 impl CompositeSpec {
-    /// Whether the client's outer layout lies over what the kind mounts
-    /// (`Tree::set_client_outer`), rather than in the style of what it
-    /// builds: so for the controls whose tier can follow the theme, which
-    /// have nothing to put it on until the tier is known, and other widgets
-    /// when it changes.
-    pub(crate) fn lays_over(&self) -> bool {
-        const IN_WHAT_THEY_BUILD: [&str; 4] =
-            ["Divider", "DatePicker", "TimePicker", "DateTimePicker"];
-        self.prop("controlStyle").is_some() && !IN_WHAT_THEY_BUILD.contains(&self.name)
+    /// Whether the kind is only ever read by its owner, which builds and lays
+    /// out what it says: it takes no widget prop and no outer layout.
+    pub(crate) fn is_data(&self) -> bool {
+        self.client_props.is_empty()
     }
 
     /// A kind named `name` exposing the Rust builder `builder`, built by
