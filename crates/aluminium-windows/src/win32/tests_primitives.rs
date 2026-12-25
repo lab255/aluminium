@@ -127,6 +127,58 @@ fn a_press_captures_the_pointer_until_its_release_wherever_it_moves() {
     );
 }
 
+/// A press on a surface inside a draggable one goes through it, focusable
+/// or not, unless it takes the pointer itself (BACKEND_CONTRACT.md, "Hit testing"), and
+/// the focus it takes stays with it.
+#[test]
+fn a_press_goes_through_a_focusable_surface_that_takes_none() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let part = || Surface::new().width(60.0).height(60.0);
+        Surface::new()
+            .focusable(true)
+            .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, |_| {})
+            .child(
+                Row::new()
+                    .child(part())
+                    .child(part().focusable(true))
+                    .child(part().focusable(true).on_click(|| {}))
+                    .child(part().on_pointer_events(PointerMask::HOVER, |_| {})),
+            )
+            .into()
+    }));
+    let [pad, _plain, focusable, clickable] =
+        [0, 1, 2, 3].map(|n| nth(&driver, WidgetKind::Surface, n));
+    let through = |x| {
+        vec![
+            (PointerPhase::Down, P, x, 30, 1),
+            (PointerPhase::Move, P, x + 100, 90, 0),
+            (PointerPhase::Up, P, x + 100, 90, 1),
+        ]
+    };
+    for (x, expected, focus) in [
+        (30, through(30), None),
+        (90, through(90), Some(focusable)),
+        (150, vec![], Some(clickable)),
+        (210, vec![], None),
+    ] {
+        driver.take_events();
+        let (at, to) = ((x as f32, 30.0), ((x + 100) as f32, 90.0));
+        let (left, none) = (PointerButton::Primary, Modifiers::NONE);
+        driver.pointer_down(W, at, left, none).unwrap();
+        driver.pointer_move(W, to, none).unwrap();
+        driver.pointer_up(W, to, left, none).unwrap();
+        let events = pointer_events(&driver.take_events());
+        assert_eq!(summary(&events), expected, "pressed at {x}");
+        assert!(events.iter().all(|e| e.id == pad), "pressed at {x}");
+        if focus.is_some() {
+            assert_eq!(driver.focused(), focus, "pressed at {x}");
+        }
+        // SAFETY: plain query.
+        assert!(unsafe { GetCapture() }.0.is_null(), "still captured: {x}");
+    }
+}
+
 #[test]
 fn without_drag_a_capture_reports_no_moves_and_another_button_is_ignored() {
     let _serial = serial();
