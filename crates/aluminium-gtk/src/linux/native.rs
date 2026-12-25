@@ -540,7 +540,13 @@ fn build(
             use gtk4::AccessibleRole as R;
             let canvas = match role.unwrap_or(R::Group) {
                 role @ (R::Slider | R::SpinButton | R::ProgressBar) => {
-                    Canvas::range_with_role(role)
+                    let weak = Rc::downgrade(shared);
+                    let adjust = move |value| {
+                        if let Some(shared) = weak.upgrade() {
+                            super::a11y::adjust(&shared, id, value);
+                        }
+                    };
+                    Canvas::range_with_role(role, Box::new(adjust))
                 }
                 role => Canvas::with_role(role),
             };

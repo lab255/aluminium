@@ -93,6 +93,7 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
     match *event {
         Event::Clicked { id }
         | Event::Submitted { id }
+        | Event::AccessibilityAdjusted { id, .. }
         | Event::ContextMenuRequested { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }
         | Event::ValueChanged { id, .. }
