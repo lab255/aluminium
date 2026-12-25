@@ -913,13 +913,25 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
     }
 
-    /// The content of `cell` came after the cell was mounted.
-    fn hosted_placed(self: &Rc<Self>, cell: crate::protocol::CellKey) {
+    /// The content of `changed` is not what was measured: size those cells
+    /// again, and their neighbours where the row's height changes.
+    fn hosted_changed(self: &Rc<Self>, changed: &[crate::protocol::CellKey]) {
         let mut out = Vec::new();
-        // Still being mounted, it is sized at the end of that.
+        // Still being mounted, a cell is sized at the end of that.
         if let Ok(cells) = self.cells.try_borrow() {
-            if let Some(root) = cells.get(&cell) {
-                self.size_cell(cell, root, &mut out);
+            for cell in changed {
+                let Some(root) = cells.get(cell) else {
+                    continue;
+                };
+                let height = || Some(self.core.borrow().hosted_slot(*cell)?.1);
+                let was = height();
+                self.size_cell(*cell, root, &mut out);
+                if height() == was {
+                    continue;
+                }
+                for (other, root) in cells.iter().filter(|(c, _)| c.row == cell.row) {
+                    self.size_cell(*other, root, &mut out);
+                }
             }
         }
         if !out.is_empty() {
@@ -943,7 +955,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 .iter()
                 .find(|(c, _)| *c == cell.column)
                 .map_or(0.0, |(_, w)| *w);
-            // A taller view grows its row where the height is automatic.
+            // A row is as tall as its views where the height is automatic.
             let grows = self.metrics.get().mode == RowHeight::Automatic;
             let (size, needs) = match placement {
                 // Its own size, no wider than the column (a column 0 wide,
@@ -1534,9 +1546,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> WidgetOwner for Owner<T, K> {
         }
     }
 
-    fn hosted_placed(&self, cell: crate::protocol::CellKey) {
+    fn hosted_changed(&self, cells: &[crate::protocol::CellKey]) {
         if let Some(native) = self.0.upgrade() {
-            native.hosted_placed(cell);
+            native.hosted_changed(cells);
         }
     }
 }
@@ -3073,8 +3085,6 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         if !first.props.detail.is_empty() {
             row = row.subtitle(first.props.detail.clone());
         }
-        row.icon = first.props.icon.clone();
-        row.title_lines = first.props.lines as u32;
         let enabled = match &row_info {
             Some(info) => info(item).enabled,
             None => !disabled.as_ref().is_some_and(|d| d(item)),

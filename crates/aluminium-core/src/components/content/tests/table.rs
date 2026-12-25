@@ -1621,6 +1621,53 @@ fn a_cell_root_lays_out_at_its_cells_box_and_follows_the_row_and_column() {
     assert!(hosted.height >= frame.height);
 }
 
+/// Two views in a row, of an app's own: the row is as tall as the taller
+/// one is now, never less than its text, and both are its height.
+#[test]
+fn a_row_is_as_tall_as_the_taller_of_its_views_is_now() {
+    let heights = [signal(20.0f32), signal(20.0f32)];
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let mut table = Table::new(|| vms(3), |vm: &Vm| vm.id).column(TableColumn::new(
+            "name",
+            "Name",
+            |vm: &Vm| Cell::text(vm.name.clone()),
+        ));
+        for (i, height) in heights.into_iter().enumerate() {
+            table = table.column(TableColumn::new(format!("view{i}"), "", move |vm: &Vm| {
+                let first = vm.id == 0;
+                Cell::view(move || {
+                    crate::view::Dyn::new(move || {
+                        let height = if first { height.get() } else { 20.0 };
+                        crate::view::Column::new().height(height).into()
+                    })
+                })
+            }));
+        }
+        table.into()
+    });
+    let table = the_table(&ui);
+    let at_rest = ui.table(table).height_of(0);
+    let sizes = |ui: &HeadlessUi| {
+        let row = ui.table(table).row(0).unwrap();
+        let hosted = |i: usize| row.cells[i].hosted.unwrap().height;
+        [ui.table(table).height_of(0), hosted(1), hosted(2)]
+    };
+    for (a, b, row) in [
+        (80.0, 20.0, 80.0),
+        (80.0, 110.0, 110.0),
+        (90.0, 60.0, 90.0),
+        (20.0, 60.0, 60.0),
+        (5.0, 5.0, at_rest),
+    ] {
+        heights[0].set(a);
+        heights[1].set(b);
+        ui.flush();
+        assert_eq!(sizes(&ui), [row; 3], "{a}, {b}");
+        assert_eq!(ui.table(table).top_of(1), f64::from(row), "{a}, {b}");
+        assert_eq!(ui.core().flush(), [], "{a}, {b}: settled");
+    }
+}
+
 #[test]
 fn a_cell_root_follows_a_column_resize_without_a_layout_signal() {
     let items = signal(vms(5));

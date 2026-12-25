@@ -132,6 +132,20 @@ pub enum Pin {
     Popover,
 }
 
+/// What a row whose height follows its hosted views needs.
+struct Grown {
+    /// The height its text needs.
+    own: f32,
+    /// The height each hosted view does.
+    cells: Vec<(ColumnId, f32)>,
+}
+
+impl Grown {
+    fn height(&self) -> f32 {
+        self.cells.iter().fold(self.own, |h, (_, c)| h.max(*c))
+    }
+}
+
 /// The rows core of one table.
 pub struct RowsCore<K> {
     table: Option<WidgetId>,
@@ -178,9 +192,9 @@ pub struct RowsCore<K> {
     /// The model's columns, in order: cell `i` of a row is in column
     /// `columns[i]`.
     columns: Vec<ColumnId>,
-    /// Rows a hosted view made taller than their text: the height it
-    /// needs, kept while the row is built.
-    grown: HashMap<RowId, f32>,
+    /// The rows whose height follows their hosted views, kept while the row
+    /// is built.
+    grown: HashMap<RowId, Grown>,
     /// Widgets hosted in rows, to the row: what pins their row.
     hosted_widgets: HashMap<WidgetId, RowId>,
     /// Whether Return would activate a row now (`TableActivates`), as
@@ -784,19 +798,19 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         row.label = content.label;
         row.help = content.help;
         row.identifier = content.identifier;
+        if let Some(grown) = self.grown.get_mut(&id) {
+            grown.own = row.height;
+            row.height = grown.height();
+        }
         self.stamp_mounts(&mut row);
         row
     }
 
-    /// Give `row`'s hosted cells the mount and size they already have, and
-    /// the row the height its hosted views need, if it has them.
+    /// Give `row`'s hosted cells the mount and size they already have.
     fn stamp_mounts(&self, row: &mut TableRow) {
         let Some(keys) = self.hosts.get(&row.id) else {
             return;
         };
-        if let Some(h) = self.grown.get(&row.id) {
-            row.height = row.height.max(*h);
-        }
         let sent = self.sent.get(&row.id);
         for (i, cell) in row.cells.iter_mut().enumerate() {
             let Some(column) = self.columns.get(i) else {
@@ -841,9 +855,16 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             }
             _ => return,
         }
-        if let Some(least) = grow.filter(|h| *h > row.height) {
-            row.height = least;
-            self.grown.insert(row.id, least);
+        if let Some(needs) = grow {
+            let grown = self.grown.entry(row.id).or_insert_with(|| Grown {
+                own: row.height,
+                cells: Vec::new(),
+            });
+            match grown.cells.iter_mut().find(|(c, _)| *c == cell.column) {
+                Some((_, h)) => *h = needs,
+                None => grown.cells.push((cell.column, needs)),
+            }
+            row.height = grown.height();
         }
         if self.sent.get(&row.id) == Some(&row) {
             return;
@@ -897,7 +918,20 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             if !fresh && !self.pinned(row.id) {
                 let old = self.hosts.remove(&row.id).unwrap_or_default();
                 if !old.is_empty() {
-                    self.grown.remove(&row.id);
+                    // Its new views are measured as they are mounted: until
+                    // then those still in it need what they did.
+                    if let Some(grown) = self.grown.get_mut(&row.id) {
+                        let columns = &self.columns;
+                        grown.cells.retain(|(column, _)| {
+                            let i = columns.iter().position(|c| c == column);
+                            i.and_then(|i| row.cells.get(i))
+                                .is_some_and(|c| c.hosted.is_some())
+                        });
+                        row.height = grown.height();
+                        if grown.cells.is_empty() {
+                            self.grown.remove(&row.id);
+                        }
+                    }
                     self.hosted_widgets.retain(|_, r| *r != row.id);
                 }
                 out.extend(old.into_iter().map(Out::Unmount));

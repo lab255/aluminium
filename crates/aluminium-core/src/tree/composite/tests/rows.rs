@@ -389,10 +389,232 @@ fn a_row_is_as_tall_as_the_view_that_came_for_it() {
     }
 }
 
+/// Metrics whose text is `size` points: the user's text size.
+struct TextSize(f32);
+
+impl crate::metrics::PlatformMetrics for TextSize {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::protocol::TextStyle {
+            size: self.0,
+            ..crate::protocol::TextStyle::default()
+        }
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+}
+
+/// Text whose size goes with the window's scale, as hinted text's does.
+struct Hinted(Rc<std::cell::Cell<f32>>);
+
+impl crate::protocol::TextMeasurer for Hinted {
+    fn measure(
+        &self,
+        text: &str,
+        style: &crate::protocol::TextStyle,
+        max_width: Option<f32>,
+    ) -> crate::protocol::Size {
+        let mut size = crate::protocol::HeuristicMeasurer.measure(text, style, max_width);
+        size.height *= self.0.get();
+        size
+    }
+}
+
+#[test]
+fn a_row_follows_its_view_at_another_scale() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let scale = Rc::new(std::cell::Cell::new(1.0));
+        ui.core().set_measurer(Hinted(scale.clone()));
+        let (wanted, ..) = cells(&heard(&mut ui));
+        for (i, (cell, _)) in wanted.iter().enumerate() {
+            let id = 10 + i as u64;
+            apply(
+                &mut ui,
+                &[
+                    new_node(id, NodeKind::Label),
+                    set(id, Prop::Text(format!("view {i}"))),
+                    Op::AttachCell {
+                        cell: *cell,
+                        content: NodeId(id),
+                    },
+                ],
+            );
+        }
+        let frame = |ui: &HeadlessUi, i: u32| {
+            ui.absolute_frame(ui.find_by_text(&format!("view {i}")).unwrap())
+        };
+        let was = frame(&ui, 0).height;
+        scale.set(5.0);
+        ui.set_scale(WindowId(1), 2.0);
+        ui.flush();
+        let first = frame(&ui, 0);
+        assert!(first.height > was * 4.0, "{way:?}: {first:?}");
+        assert!(frame(&ui, 1).y >= first.y + first.height, "{way:?}");
+    }
+}
+
+fn set(id: u64, prop: Prop) -> Op {
+    Op::SetProp {
+        id: NodeId(id),
+        prop,
+    }
+}
+
 fn new_node(id: u64, kind: NodeKind) -> Op {
     Op::CreateNode {
         id: NodeId(id),
         kind,
+    }
+}
+
+fn put_in(parent: u64, child: u64) -> Op {
+    Op::InsertChild {
+        parent: NodeId(parent),
+        child: NodeId(child),
+        before: None,
+    }
+}
+
+fn high(id: u64, height: f32) -> Op {
+    Op::SetStyle {
+        id: NodeId(id),
+        style: Style {
+            height: Dim::Px(height),
+            ..Style::default()
+        },
+    }
+}
+
+/// Whatever makes an attached view taller, its row makes room for it, and
+/// gives it back when the view is as it was.
+#[test]
+fn a_row_follows_the_height_of_its_view() {
+    type Change = Box<dyn Fn(&mut HeadlessUi)>;
+    let ops = |list: Vec<Op>| -> Change { Box::new(move |ui| apply(ui, &list)) };
+    let long = "a long text that takes many lines ".repeat(20);
+    let label_text = |t: &str| set(12, Prop::Text(t.into()));
+    let control = |height: f32| Op::SetTheme {
+        target: ThemeTarget::Node(NodeId(14)),
+        theme: ThemeSpec::Kit(Box::new(DesignKit::fluent().control_height(height))),
+    };
+    let causes: Vec<(&str, Change, Change)> = vec![
+        (
+            "a style",
+            ops(vec![high(13, 110.0)]),
+            ops(vec![high(13, 10.0)]),
+        ),
+        (
+            "a text",
+            ops(vec![label_text(&long)]),
+            ops(vec![label_text("short")]),
+        ),
+        (
+            "a child deep inside",
+            ops(vec![
+                new_node(20, NodeKind::Column),
+                high(20, 120.0),
+                put_in(11, 20),
+            ]),
+            ops(vec![Op::RemoveNode { id: NodeId(20) }]),
+        ),
+        (
+            "a theme",
+            ops(vec![control(120.0)]),
+            ops(vec![control(20.0)]),
+        ),
+        (
+            "the text size",
+            Box::new(|ui| {
+                ui.core().set_metrics(TextSize(90.0));
+                ui.flush();
+            }),
+            Box::new(|ui| {
+                ui.core().set_metrics(TextSize(13.0));
+                ui.flush();
+            }),
+        ),
+    ];
+    for way in WAYS {
+        for (cause, grow, shrink) in &causes {
+            let at = format!("{way:?}, {cause}");
+            let mut ui = views_of(way);
+            ui.core().set_metrics(TextSize(13.0));
+            ui.flush();
+            let (wanted, ..) = cells(&heard(&mut ui));
+            let wrapping = Style {
+                width: Dim::Px(100.0),
+                ..Style::default()
+            };
+            apply(
+                &mut ui,
+                &[
+                    new_node(10, NodeKind::Column),
+                    new_node(11, NodeKind::Column),
+                    new_node(12, NodeKind::Label),
+                    label_text("short"),
+                    set(12, Prop::Wrap(true)),
+                    Op::SetStyle {
+                        id: NodeId(12),
+                        style: wrapping,
+                    },
+                    new_node(13, NodeKind::Column),
+                    high(13, 10.0),
+                    create(14, "Button"),
+                    prop(14, "label", text("go")),
+                    control(20.0),
+                    put_in(11, 12),
+                    put_in(11, 13),
+                    put_in(11, 14),
+                    put_in(10, 11),
+                    Op::AttachCell {
+                        cell: wanted[0].0,
+                        content: NodeId(10),
+                    },
+                ],
+            );
+            attach(&mut ui, wanted[1].0, 30, "next");
+            // Where the first view ends (its button is its last part, or
+            // what was added after it), and where the next row's is.
+            let ends = |ui: &HeadlessUi| {
+                let go = ui.absolute_frame(ui.find_by_text("go").unwrap());
+                let known = Op::SetProp {
+                    id: NodeId(20),
+                    prop: Prop::Hidden(false),
+                };
+                let added = ui.core().apply_ops(&[known]).is_ok();
+                go.y + go.height + if added { 120.0 } else { 0.0 }
+            };
+            let next = |ui: &HeadlessUi| {
+                let next = ui.find_by_text("next").unwrap();
+                ui.absolute_frame(next).y
+            };
+            let was = next(&ui);
+            assert!(was >= ends(&ui), "{at}: {was} at first");
+            grow(&mut ui);
+            assert!(
+                next(&ui) > was + 30.0,
+                "{at}: {was}, then {}; ends {}",
+                next(&ui),
+                ends(&ui)
+            );
+            assert!(next(&ui) >= ends(&ui), "{at}: it overlaps the next row");
+            // Settled: nothing more to say.
+            assert_eq!(ui.core().flush(), [], "{at}");
+            shrink(&mut ui);
+            assert_eq!(next(&ui), was, "{at}: given back");
+        }
     }
 }
 

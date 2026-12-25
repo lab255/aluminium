@@ -885,11 +885,12 @@ pub trait WidgetOwner {
         let _ = (widget, open);
     }
 
-    /// The content an ops client built for `cell`, one of the owner's, is
-    /// now in it: later than the cell, and of a size the owner did not
-    /// know. Nothing by default.
-    fn hosted_placed(&self, cell: crate::protocol::CellKey) {
-        let _ = cell;
+    /// The content of these cells of the owner's changed since it was last
+    /// measured (a view that came later than its cell, a longer text, a
+    /// child added deep inside, another text size): it may need another
+    /// size. Called before the layout that shows it. Nothing by default.
+    fn hosted_changed(&self, cells: &[crate::protocol::CellKey]) {
+        let _ = cells;
     }
 }
 

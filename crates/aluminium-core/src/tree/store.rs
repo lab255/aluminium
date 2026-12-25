@@ -1970,7 +1970,8 @@ impl Tree {
                 }
             }
         }
-        let roots: Vec<LKey> = self.windows.iter().map(|w| w.root).collect();
+        let windows = self.windows.iter().map(|w| w.root);
+        let roots: Vec<LKey> = windows.chain(self.cells.iter().map(|c| c.root)).collect();
         for root in roots {
             super::layout_pass::invalidate_measurements(self, root);
         }
@@ -2201,22 +2202,29 @@ impl Tree {
         if self.cells.is_empty() {
             return None;
         }
-        self.cell_around(*self.widget_lookup.get(&id)?)
-    }
-
-    /// The table cell whose root holds node `id`, if one does.
-    pub(crate) fn cell_of_node(&self, id: NodeId) -> Option<crate::protocol::CellKey> {
-        if self.cells.is_empty() {
-            return None;
-        }
-        self.cell_around(*self.ids.get(&id)?)
-    }
-
-    fn cell_around(&self, mut key: LKey) -> Option<crate::protocol::CellKey> {
+        let mut key = *self.widget_lookup.get(&id)?;
         while let Some(parent) = self.nodes[key].parent {
             key = parent;
         }
         self.cells.iter().find(|c| c.root == key).map(|c| c.cell)
+    }
+
+    /// The table cells whose content changed since it was last laid out or
+    /// measured: nothing is computed, so a tree without cells pays nothing.
+    pub(crate) fn changed_cells(&mut self) -> Vec<crate::protocol::CellKey> {
+        if self.cells.is_empty() {
+            return Vec::new();
+        }
+        // A font that came changes what is measured.
+        self.refresh_fonts();
+        if !self.layout_dirty {
+            return Vec::new();
+        }
+        let changed = |c: &&TreeCell| {
+            let root = self.nodes[c.root].taffy;
+            self.taffy.dirty(root).unwrap_or(false)
+        };
+        self.cells.iter().filter(changed).map(|c| c.cell).collect()
     }
 
     /// Where cell `cell` is in its table's content (see [`TreeCell::origin`]).
