@@ -856,6 +856,13 @@ runs no `on_change`. `.enabled(..)`, `.control_size(..)`, `.focus_handle(..)`,
 `.autofocus()`, `.a11y_label(..)`, `.width(..)` and `.grow()` are as for
 other controls. A disabled picker takes no input and closes its calendar.
 
+A `Dyn` that rebuilds around a picker and keeps the part with the keyboard
+focus keeps what the user is doing there: the digits typed so far, a value
+not written yet, and the day the calendar's keyboard focus is on, with its
+month. Where the value, the limits or the parts shown changed in that
+rebuild, the app's value stands. A day that new limits rule out gives way to
+the chosen one.
+
 **Keys.**
 
 | Where | Key | Effect |
@@ -939,6 +946,11 @@ A drag cut short (the window loses the keyboard, the system takes the
 pointer) keeps the colour it got to, and counts as let go. Disabling or
 hiding the picker closes its panel; with `OnCommit`, a colour not let go of
 yet is dropped.
+
+A `Dyn` that rebuilds around the picker and keeps the part with the
+keyboard focus, or the one dragged, keeps what the user is changing: a
+colour not committed yet and a hex code half typed. Where the app's colour
+or `.alpha(..)` changed in that rebuild, the app's colour stands.
 
 Dragging to black or grey and back returns to the same hue: the picker
 remembers what `Rgba` cannot say.
