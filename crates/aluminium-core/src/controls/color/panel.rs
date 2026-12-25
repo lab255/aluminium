@@ -588,7 +588,7 @@ fn axis(
     popup: bool,
 ) -> Surface {
     when_gone(p, part);
-    p.follow_kept_focus(handle, part);
+    p.follow_kept_focus(handle, Some(part));
     when_focus_kept(handle, move || {
         let _ = stop.try_set(part);
     });
@@ -878,7 +878,7 @@ fn track(p: &Rc<Picker>, track: Track, popup: bool) -> View {
         .child(room(move || 1.0 - share(color.get())));
     over(knobs.el_mut());
 
-    p.follow_kept_focus(&handle, part);
+    p.follow_kept_focus(&handle, Some(part));
     let (focused, keys, shown) = (p.clone(), p.clone(), handle.clone());
     let surface = Surface::new()
         .a11y_role(AccessibilityRole::Slider)
@@ -974,8 +974,22 @@ fn preview(p: &Rc<Picker>) -> View {
 fn hex_field(p: &Rc<Picker>, size: ControlSize) -> View {
     let (shown, input, submit, leave) = (p.clone(), p.clone(), p.clone(), p.clone());
     let enabled = p.clone();
+    p.follow_kept_focus(&p.hex, None);
+    // An editor a rebuild keeps goes on showing its text until it is known
+    // whether that is a draft that stays: to set it twice would move the
+    // caret.
+    let deciding = signal(true);
+    crate::runtime::after_batch(move || {
+        let _ = deciding.try_set(false);
+    });
     let mut field = TextInput::new()
-        .text(move || shown.hex_text())
+        .text(move || {
+            let text = shown.hex_text();
+            match crate::runtime::reused_editor_text() {
+                Some(kept) if deciding.get() => kept,
+                _ => text,
+            }
+        })
         .on_input(move |text| input.typed(text))
         .on_submit(move || submit.submit_typed())
         .on_focus(move |focused| match focused {

@@ -2291,3 +2291,159 @@ fn a_rebuild_keeps_the_ring_and_the_keyboards_place() {
         }
     }
 }
+
+/// An inline `OnCommit` picker with an opacity slider, and signals for a
+/// rebuild around it, the app's colour and whether an alpha is offered.
+type Rebuilt = (T, Signal<u32>, Signal<Rgba>, Rc<Cell<bool>>, Told);
+
+fn rebuilt() -> Rebuilt {
+    let (slot, told) = (Rc::new(Cell::new(None)), Told::default());
+    let alpha = Rc::new(Cell::new(true));
+    let (to, log, offered) = (slot.clone(), told.clone(), alpha.clone());
+    let mut t = T::new(move || {
+        let (n, color) = (signal(0), signal(BLUE));
+        to.set(Some((n, color)));
+        let (log, offered) = (log.clone(), offered.clone());
+        crate::view::Dyn::new(move || {
+            let _ = n.get();
+            let log = log.clone();
+            let picker = inline(ColorPicker::new(color))
+                .alpha(offered.get())
+                .update(ColorUpdate::OnCommit)
+                .on_change(move |c| log.borrow_mut().push(c))
+                .test_id("c");
+            Column::new()
+                .child(picker)
+                .child(Button::new("After").test_id("after"))
+                .into()
+        })
+        .into()
+    });
+    t.settle();
+    let (n, color) = slot.get().unwrap();
+    (t, n, color, alpha, told)
+}
+
+fn rebuild(t: &mut T, n: Signal<u32>) {
+    n.update(|n| *n += 1);
+    t.settle();
+}
+
+/// What the user is in the middle of goes on after a rebuild that keeps the
+/// focused part, and the app hears of it once, at the end.
+#[test]
+fn a_rebuild_keeps_what_the_user_was_changing() {
+    // The keys.
+    let (mut t, n, color, _, told) = rebuilt();
+    let hue = t.id("c.hue");
+    t.ui.focus(hue);
+    t.press(Key::PageUp);
+    assert_eq!(t.says("c.hue"), "220°");
+    for _ in 0..2 {
+        rebuild(&mut t, n);
+        assert_eq!(t.ui.focused(), Some(hue));
+        assert_eq!(t.says("c.hue"), "220°");
+    }
+    assert_eq!((color.get(), told.borrow().len()), (BLUE, 0));
+    t.press(Key::Tab);
+    assert_eq!(hsv(color.get()).2, 220);
+    assert_eq!(*told.borrow(), [color.get()]);
+
+    // A drag, of a slider and of the square.
+    for part in ["c.hue", "c.square"] {
+        let (mut t, n, color, _, told) = rebuilt();
+        t.down(part, 0.3, 0.5);
+        rebuild(&mut t, n);
+        t.drag(part, 0.5, 0.5);
+        assert_eq!((color.get(), told.borrow().len()), (BLUE, 0), "{part}");
+        t.up(part, 0.5, 0.5);
+        let now = hsv(color.get());
+        match part {
+            "c.hue" => assert_eq!(now.2, 180),
+            _ => assert_eq!((now.0, now.1), (50, 50)),
+        }
+        assert_eq!(told.borrow().len(), 1, "{part}");
+        t.press(Key::Tab);
+        assert_eq!(told.borrow().len(), 1, "{part}: once");
+    }
+
+    // A hex code, half typed.
+    let (mut t, n, color, _, told) = rebuilt();
+    t.type_hex("#ff");
+    let batch = {
+        n.update(|n| *n += 1);
+        t.ui.core().flush()
+    };
+    let hex = t.id("c.hex");
+    let texts = batch.iter().filter(|m| {
+        matches!(m, Mutation::SetProp { id, prop: crate::protocol::Prop::Text(_) } if *id == hex)
+    });
+    assert_eq!(
+        texts.count(),
+        0,
+        "the field's text is left alone, and its caret"
+    );
+    t.ui.apply_mutations(batch);
+    t.settle();
+    assert_eq!(t.focused(), "c.hex");
+    assert_eq!(t.text("c.hex"), "#ff");
+    t.type_hex("#ff0000");
+    t.press(Key::Enter);
+    assert_eq!(color.get(), RED);
+    assert_eq!(*told.borrow(), [RED]);
+}
+
+/// The app's own change in that rebuild wins, of the colour or of what can
+/// be chosen, and the draft goes without a word.
+#[test]
+fn an_apps_change_in_a_rebuild_drops_what_the_user_was_changing() {
+    for what in ["colour", "alpha"] {
+        let (mut t, n, color, alpha, told) = rebuilt();
+        t.ui.focus(t.id("c.hue"));
+        t.press(Key::PageUp);
+        let expected = match what {
+            "colour" => GREEN,
+            _ => BLUE,
+        };
+        crate::reactive::batch(|| {
+            match what {
+                "colour" => color.set(GREEN),
+                _ => alpha.set(false),
+            }
+            n.update(|n| *n += 1);
+        });
+        t.settle();
+        assert_eq!(t.focused(), "c.hue", "{what}");
+        assert_eq!(t.says("c.hue"), format!("{}°", hsv(expected).2), "{what}");
+        t.press(Key::Tab);
+        assert_eq!(color.get(), expected, "{what}");
+        assert!(told.borrow().is_empty(), "{what}");
+    }
+}
+
+/// An app whose build reads the colour builds again at each change: the hue
+/// of a grey, which no colour the app has can say, stays.
+#[test]
+fn a_rebuild_for_each_change_keeps_the_hue_of_a_grey() {
+    let slot = Rc::new(Cell::new(None));
+    let to = slot.clone();
+    let mut t = T::new(move || {
+        let color = signal(BLUE);
+        to.set(Some(color));
+        crate::view::Dyn::new(move || {
+            let _ = color.get();
+            inline(ColorPicker::new(color)).test_id("c").into()
+        })
+        .into()
+    });
+    t.settle();
+    let color = slot.get().unwrap();
+    t.down("c.square", 0.5, 0.5);
+    for x in [0.3, 0.1, -0.5] {
+        t.drag("c.square", x, 0.5);
+    }
+    t.up("c.square", -0.5, 0.5);
+    let grey = color.get();
+    assert_eq!((grey.r, grey.g), (grey.g, grey.b));
+    assert_eq!(t.says("c.hue"), "210°");
+}

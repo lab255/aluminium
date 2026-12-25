@@ -3,7 +3,6 @@
 
 use super::super::dispatch::{reader, Common};
 use super::super::flyout;
-use super::super::shell::when_focus_kept;
 use super::super::state::Machine;
 use super::model::{default_palette, hex, parse_hex, Hsva};
 use super::names::ColorStrings;
@@ -13,7 +12,7 @@ use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Si
 use crate::theme::{use_theme, ColorToken, TextRole, ThemeHandle};
 use crate::view::{FocusHandle, OverlayHandle, View};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// The parts of the panel the keyboard and the pointer change a number
 /// with.
@@ -45,6 +44,21 @@ pub(super) struct Choice {
     pub color: Rgba,
     /// The app's name for it.
     pub name: Option<String>,
+}
+
+/// What a picker leaves the one an ancestor's rebuild puts in its place,
+/// where that keeps the widget with the keyboard focus.
+struct Draft {
+    /// The picker it is of.
+    of: Weak<Picker>,
+    /// What the app had, and whether an alpha could be chosen: with another
+    /// of either the app's colour stands.
+    known: Rgba,
+    alpha: bool,
+    color: Hsva,
+    going: bool,
+    typed: Option<String>,
+    dragging: Option<Part>,
 }
 
 /// One mounted picker.
@@ -91,6 +105,8 @@ pub(super) struct Picker {
     /// The colour this picker last wrote, to tell its own write from the
     /// app's.
     written: Cell<Option<Rgba>>,
+    /// The app's colour, as this picker last heard.
+    known: Cell<Rgba>,
     /// The swatch the pointer is held on, and its colour as it went down: a
     /// click is of the colour the user pressed, not of the one the app has
     /// put there since.
@@ -108,7 +124,8 @@ pub(super) fn build(
     report: Report,
 ) -> View {
     let source = reader(props.value);
-    let color = signal(Hsva::of(untrack(|| source()), None));
+    let known = untrack(|| source());
+    let color = signal(Hsva::of(known, None));
     let handle = common
         .interaction
         .focus_handle
@@ -164,6 +181,7 @@ pub(super) fn build(
         going: Cell::new(false),
         took_return: Cell::new(false),
         written: Cell::new(None),
+        known: Cell::new(known),
         pressed: Cell::new(None),
         gone: Cell::new(false),
     });
@@ -218,6 +236,7 @@ impl Picker {
 
     /// The app's signal changed, or this picker wrote it.
     fn app_changed(&self, color: Rgba) {
+        self.known.set(color);
         if self.written.take() == Some(color) {
             return;
         }
@@ -349,6 +368,7 @@ impl Picker {
         }
         // The app may have answered with a colour of its own.
         let now = untrack(|| (self.source)());
+        self.known.set(now);
         if now != color {
             self.written.set(None);
             self.adopt(now);
@@ -404,12 +424,64 @@ impl Picker {
     // ---- focus ---------------------------------------------------------------
 
     /// A rebuild may keep the focused widget, now `part`'s with `handle`:
-    /// then the focus is there.
-    pub fn follow_kept_focus(self: &Rc<Self>, handle: &FocusHandle, part: Part) {
-        let p = self.clone();
-        when_focus_kept(handle, move || {
-            if !p.gone.get() {
+    /// then the focus is there, and what the user was in the middle of goes
+    /// on, a drag of `part` with it. The hex field is no `part`: it follows its own focus.
+    pub fn follow_kept_focus(self: &Rc<Self>, handle: &FocusHandle, part: Option<Part>) {
+        let (p, left) = (self.clone(), handle.clone());
+        on_cleanup(move || {
+            if let Some(draft) = untrack(|| p.draft()) {
+                left.set_carried(Rc::new(draft));
+            }
+        });
+        let (p, handle) = (self.clone(), handle.clone());
+        crate::runtime::after_batch(move || {
+            // Taken in any case: it is of this rebuild alone.
+            let draft = handle.take_carried();
+            let draft = draft.and_then(|draft| draft.downcast::<Draft>().ok());
+            if p.gone.get() {
+                return;
+            }
+            let focused = handle.is_focused();
+            // A press can change the colour before it moves the focus.
+            let dragged = |draft: &&Rc<Draft>| part.is_some() && draft.dragging == part;
+            if let Some(draft) = draft.as_ref().filter(|draft| focused || dragged(draft)) {
+                p.go_on(draft);
+            }
+            if let Some(part) = part.filter(|_| focused) {
                 p.focus_moved(part, true);
+            }
+        });
+    }
+
+    /// What the user is in the middle of. `None` once the picker's signals
+    /// are gone: a flyout's parts can go after them.
+    fn draft(self: &Rc<Self>) -> Option<Draft> {
+        Some(Draft {
+            of: Rc::downgrade(self),
+            known: self.known.get(),
+            alpha: self.alpha.try_get()?,
+            color: self.color.try_get()?,
+            going: self.going.get(),
+            typed: self.typed.try_get()?,
+            dragging: self.dragging.try_get()?,
+        })
+    }
+
+    /// Go on with `draft`, another picker's.
+    fn go_on(self: &Rc<Self>, draft: &Draft) {
+        let own = Weak::ptr_eq(&draft.of, &Rc::downgrade(self));
+        let same = draft.known == self.known.get() && draft.alpha == self.alpha.get_untracked();
+        if own || !same || !self.is_enabled() {
+            return;
+        }
+        batch(|| {
+            self.show(draft.color);
+            self.going.set(draft.going);
+            if draft.typed.is_some() && self.hex_field.get_untracked() {
+                self.typed.set(draft.typed.clone());
+            }
+            if draft.dragging.is_some() {
+                self.dragging.set(draft.dragging);
             }
         });
     }

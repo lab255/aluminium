@@ -2830,3 +2830,137 @@ fn a_rebuild_keeps_the_ring_and_the_keyboards_place() {
         }
     }
 }
+
+/// A picker, and signals for a rebuild around it, its value, its last
+/// moment and whether it has seconds.
+struct Rebuilt {
+    t: T,
+    n: Signal<u32>,
+    value: Signal<DateTime>,
+    max: Signal<DateTime>,
+    seconds: Signal<bool>,
+    told: Rc<RefCell<Vec<DateTime>>>,
+}
+
+impl Rebuilt {
+    /// With `reads` the app's build reads the value: each change rebuilds.
+    fn new(value: &str, style: DatePickerStyle, commit: DateCommit, reads: bool) -> Self {
+        let slot = Rc::new(Cell::new(None));
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let (to, log, first) = (slot.clone(), told.clone(), at(value));
+        let mut t = T::new(move || {
+            let (n, value) = (signal(0), signal(first));
+            let (max, seconds) = (signal(at("9000-01-01T00:00:00")), signal(false));
+            to.set(Some((n, value, max, seconds)));
+            let log = log.clone();
+            crate::view::Dyn::new(move || {
+                let _ = n.get();
+                if reads {
+                    let _ = value.get();
+                }
+                let log = log.clone();
+                let picker = DateTimePicker::new(value)
+                    .style(style)
+                    .commit(commit)
+                    .until(max)
+                    .seconds(seconds.get())
+                    .on_change(move |at| log.borrow_mut().push(at))
+                    .test_id("due");
+                Column::new()
+                    .child(picker)
+                    .child(Button::new("After").test_id("after"))
+                    .into()
+            })
+            .into()
+        });
+        t.settle();
+        let (n, value, max, seconds) = slot.get().unwrap();
+        Rebuilt {
+            t,
+            n,
+            value,
+            max,
+            seconds,
+            told,
+        }
+    }
+
+    fn rebuild(&mut self) {
+        self.n.update(|n| *n += 1);
+        self.t.settle();
+    }
+
+    fn focus(&mut self, id: &str) {
+        self.t.ui.focus(self.t.id(id));
+        self.t.settle();
+    }
+}
+
+/// What the user is typing goes on after a rebuild that keeps the part it is
+/// typed in, whether the rebuild is the app's own or follows from the change,
+/// and the app hears of it once.
+#[test]
+fn a_rebuild_keeps_what_the_user_was_typing() {
+    const FIELD: DatePickerStyle = DatePickerStyle::Field;
+    for commit in [DateCommit::OnChange, DateCommit::OnEnd] {
+        let mut r = Rebuilt::new("2026-12-15T10:30:00", FIELD, commit, false);
+        r.focus("due.year");
+        r.t.type_keys("19");
+        let typed = r.t.shows("due.year");
+        r.rebuild();
+        assert_eq!(r.t.focused(), "due.year");
+        assert_eq!(r.t.shows("due.year"), typed);
+        assert!(r.told.borrow().is_empty());
+        r.t.type_keys("98");
+        r.rebuild();
+        assert_eq!(r.t.shows("due.year"), "1998");
+        r.focus("after");
+        let then = at("1998-12-15T10:30:00");
+        assert_eq!(r.value.get(), then, "{commit:?}");
+        assert_eq!(*r.told.borrow(), [then], "{commit:?}: once");
+    }
+
+    // A settled part, not written yet, and another being typed.
+    let mut r = Rebuilt::new("2026-12-15T10:30:00", FIELD, DateCommit::OnEnd, false);
+    r.focus("due.day");
+    r.t.press(Key::ArrowUp);
+    r.focus("due.year");
+    r.rebuild();
+    r.t.type_keys("1998");
+    r.focus("after");
+    assert_eq!(*r.told.borrow(), [at("1998-12-16T10:30:00")]);
+
+    // `1` is a day already: the app is told, and builds again for it.
+    let mut r = Rebuilt::new("2026-12-15T10:30:00", FIELD, DateCommit::OnChange, true);
+    r.focus("due.day");
+    r.t.type_keys("1");
+    r.t.type_keys("2");
+    assert_eq!(r.value.get(), at("2026-12-12T10:30:00"));
+}
+
+/// The app's own change in that rebuild wins, of the value, of the limits or
+/// of what is shown, and what was typed goes without a word.
+#[test]
+fn an_apps_change_in_a_rebuild_drops_what_the_user_was_typing() {
+    for what in ["value", "limits", "format"] {
+        let field = DatePickerStyle::Field;
+        let mut r = Rebuilt::new("2026-12-15T10:30:00", field, DateCommit::OnEnd, false);
+        r.focus("due.year");
+        r.t.type_keys("19");
+        crate::reactive::batch(|| {
+            match what {
+                "value" => r.value.set(at("2027-12-15T10:30:00")),
+                "limits" => r.max.set(at("2030-01-01T00:00:00")),
+                _ => r.seconds.set(true),
+            }
+            r.n.update(|n| *n += 1);
+        });
+        r.t.settle();
+        let now = r.value.get();
+        assert_eq!(r.t.focused(), "due.year", "{what}");
+        assert_eq!(r.t.shows("due.year"), now.date.year.to_string(), "{what}");
+        r.focus("after");
+        assert_eq!(r.value.get(), now, "{what}");
+        assert!(r.told.borrow().is_empty(), "{what}");
+    }
+}

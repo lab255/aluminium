@@ -2,7 +2,6 @@
 
 use super::super::dispatch::{reader, Common};
 use super::super::flyout;
-use super::super::shell::when_focus_kept;
 use super::super::state::Machine;
 use super::model::{Entry, Limits, Part};
 use super::{calendar, field, DateCommit, DatePickerProps, DatePickerStyle};
@@ -13,7 +12,7 @@ use crate::theme::{use_theme, TextRole, ThemeHandle};
 use crate::timer::IntervalHandle;
 use crate::view::{FocusHandle, FocusOnClose, OverlayHandle, Reactive, View};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// How long the focus may be on nothing before the picker counts as left.
 /// Backends report a move as a loss and then a gain, with nothing between
@@ -28,6 +27,30 @@ pub(super) enum Spot {
     Button,
     /// The calendar in the page.
     Calendar,
+}
+
+/// What a picker leaves the one an ancestor's rebuild puts in its place,
+/// where that keeps the widget with the keyboard focus.
+pub(super) struct Draft {
+    /// The picker it is of.
+    of: Weak<Picker>,
+    /// What the app had and asked for: where any of it is another now, the
+    /// app's value stands.
+    known: Option<DateTime>,
+    limits: Limits,
+    format: Format,
+    entry: Entry,
+    unsent: Option<DateTime>,
+}
+
+/// Which parts a value has, and its clock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Format {
+    date: bool,
+    time: bool,
+    seconds: bool,
+    optional: bool,
+    twelve: bool,
 }
 
 /// One mounted picker.
@@ -78,6 +101,10 @@ pub(super) struct Picker {
     /// The value this picker last wrote, to tell its own write from the
     /// app's.
     written: Cell<Option<DateTime>>,
+    /// The app's value, as this picker last heard.
+    known: Cell<Option<DateTime>>,
+    /// The limits as the user last changed something.
+    limits_then: RefCell<Limits>,
     leaving: RefCell<Option<IntervalHandle>>,
     /// Unmounted: its signals can no longer be read. What was queued before
     /// asks this first.
@@ -126,7 +153,8 @@ pub(super) fn build(
         })
     };
     let twelve = untrack(|| locale.get().hour_cycle == HourCycle::H12);
-    let start = untrack(|| source()).unwrap_or_else(now);
+    let known = untrack(|| source());
+    let start = known.unwrap_or_else(now);
     let entry = Entry::new(start, twelve);
     let cursor = signal(entry.whole().date);
     let entry = signal(entry);
@@ -169,9 +197,12 @@ pub(super) fn build(
         popup: RefCell::default(),
         unsent: Cell::new(None),
         written: Cell::new(None),
+        known: Cell::new(known),
+        limits_then: RefCell::default(),
         leaving: RefCell::default(),
         gone: Cell::new(false),
     });
+    picker.note_limits();
     picker.follow_app();
     let view = if inline {
         calendar::in_page(&picker, common)
@@ -245,6 +276,7 @@ impl Picker {
 
     /// The app's signal changed, or this picker wrote it.
     fn app_changed(&self, value: Option<DateTime>) {
+        self.known.set(value);
         let own = self.written.take();
         let Some(value) = value else {
             self.unsent.set(None);
@@ -277,6 +309,12 @@ impl Picker {
         untrack(|| (self.limits)())
     }
 
+    /// The user changes something: under the limits of now.
+    pub fn note_limits(&self) {
+        let limits = self.limits_now();
+        *self.limits_then.borrow_mut() = limits;
+    }
+
     /// The value as it stands: what is being edited where that is a date,
     /// else the last one that was (tracked).
     pub fn shown(&self) -> DateTime {
@@ -298,7 +336,8 @@ impl Picker {
     /// Edit the entry, and write the value if it is one the user may
     /// choose and the picker writes at each change.
     pub fn edit<R>(&self, f: impl FnOnce(&mut Entry) -> R) -> R {
-        let limits = self.limits_now();
+        self.note_limits();
+        let limits = self.limits_then.borrow().clone();
         let mut out = None;
         let mut value = None;
         batch(|| {
@@ -374,6 +413,8 @@ impl Picker {
             return;
         }
         self.written.set(value);
+        // Now: a rebuild it leads to comes before the picker hears of it.
+        self.known.set(value);
         (self.store)(value);
         if let Some(f) = &self.on_change {
             f(value);
@@ -445,14 +486,65 @@ impl Picker {
     }
 
     /// A rebuild may keep the focused widget, now `spot`'s with `handle`:
-    /// then the focus is there.
+    /// then the focus is there, and what the user was in the middle of goes
+    /// on.
     pub fn follow_kept_focus(self: &Rc<Self>, handle: &FocusHandle, spot: Spot) {
-        let p = self.clone();
-        when_focus_kept(handle, move || {
-            if !p.gone.get() {
-                p.focus_moved(spot, true);
+        let (p, left) = (self.clone(), handle.clone());
+        on_cleanup(move || p.leave_draft(&left));
+        let (p, handle) = (self.clone(), handle.clone());
+        crate::runtime::after_batch(move || {
+            // Taken in any case: it is of this rebuild alone.
+            let draft = handle.take_carried();
+            if p.gone.get() || !handle.is_focused() {
+                return;
             }
+            p.go_on(draft);
+            p.focus_moved(spot, true);
         });
+    }
+
+    /// Leave what the user is in the middle of with `handle`, for a picker
+    /// that takes over its widget.
+    pub fn leave_draft(self: &Rc<Self>, handle: &FocusHandle) {
+        // `None` once the picker's signals are gone: a calendar's parts can
+        // go after them.
+        if let Some(entry) = untrack(|| self.entry.try_get()) {
+            handle.set_carried(Rc::new(Draft {
+                of: Rc::downgrade(self),
+                known: self.known.get(),
+                limits: self.limits_then.borrow().clone(),
+                format: self.format(&entry),
+                entry,
+                unsent: self.unsent.get(),
+            }));
+        }
+    }
+
+    fn format(&self, entry: &Entry) -> Format {
+        Format {
+            date: self.has_date,
+            time: self.has_time,
+            seconds: self.seconds,
+            optional: self.optional,
+            twelve: entry.is_twelve(),
+        }
+    }
+
+    /// Go on with `draft`, if it is another picker's [`Draft`].
+    pub fn go_on(self: &Rc<Self>, draft: Option<Rc<dyn std::any::Any>>) {
+        let Some(draft) = draft.and_then(|draft| draft.downcast::<Draft>().ok()) else {
+            return;
+        };
+        let own = Weak::ptr_eq(&draft.of, &Rc::downgrade(self));
+        if own || draft.known != self.known.get() || !self.is_enabled() {
+            return;
+        }
+        let same = draft.limits == self.limits_now()
+            && draft.format == self.entry.with_untracked(|e| self.format(e));
+        if same {
+            self.entry.set(draft.entry.clone());
+            self.unsent.set(draft.unsent);
+        }
     }
 
     /// The focus came to `spot` or left it.
