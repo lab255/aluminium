@@ -34,6 +34,8 @@ export class RowStore {
     this._rows = Array.from(items);
     this._version = createSignal(0);
     this._readers = new Set();
+    /** Where the rows are that an `update` is changing: they may move, or go. */
+    this._updating = [];
   }
   get length() {
     this._version.get();
@@ -73,21 +75,31 @@ export class RowStore {
   }
   /** Replace `count` rows from `start` with `items`. */
   splice(start, count, items = []) {
+    const added = Array.from(items);
     this._within(start, this._rows.length, 'splice');
     this._within(start + count, this._rows.length, 'splice');
-    const added = Array.from(items);
     if (count === 0 && added.length === 0) return;
+    this._moving((at) => (at < start ? at : at < start + count ? -1 : at + added.length - count));
     this._rows = replaced(this._rows, start, count, added);
     this._changed({ at: start, remove: count, items: added });
   }
   /** Replace the row at `index` with `f(row)`; what `f` changes in place
-   *  counts too, when it returns nothing. */
+   *  counts too, when it returns nothing. Where `f` itself moves the row, it
+   *  is replaced where it is then; where `f` removes it, it stays gone. */
   update(index, f) {
     this._within(index, this._rows.length - 1, 'update');
-    const old = this._rows[index];
-    const next = untrack(() => f(old));
-    this._rows[index] = next === undefined ? old : next;
-    this._changed({ at: index, set: this._rows[index] });
+    const row = { at: index };
+    this._updating.push(row);
+    let next;
+    try {
+      next = untrack(() => f(this._rows[index]));
+    } finally {
+      this._updating.splice(this._updating.indexOf(row), 1);
+    }
+    const { at } = row;
+    if (at < 0) return;
+    if (next !== undefined) this._rows[at] = next;
+    this._changed({ at, set: this._rows[at] });
   }
   /** Move `count` rows from `from` to `to`, an index among the rest. */
   moveRow(from, count, to) {
@@ -95,13 +107,24 @@ export class RowStore {
     this._within(from, rest, 'moveRow');
     this._within(to, rest, 'moveRow');
     if (from === to || count === 0) return;
+    this._moving((at) => {
+      if (at >= from && at < from + count) return to + at - from;
+      const among = at < from ? at : at - count;
+      return among < to ? among : among + count;
+    });
     moved(this._rows, from, count, to);
     this._changed({ from, count, to });
   }
   /** Replace every row. A row whose key and object are the same is kept. */
   setAll(items) {
-    this._rows = Array.from(items);
+    const rows = Array.from(items);
+    this._moving((at) => rows.indexOf(this._rows[at]));
+    this._rows = rows;
     this._changed(null);
+  }
+  /** The rows are about to move: the one at `at` to `to(at)`, below 0 when it goes. */
+  _moving(to) {
+    for (const row of this._updating) if (row.at >= 0) row.at = to(row.at);
   }
   _within(index, last, what) {
     if (!Number.isInteger(index) || index < 0 || index > last) {
@@ -156,6 +179,11 @@ class Reader {
     this.edits = [];
     this.touched = new Set();
     return { edits, touched };
+  }
+  /** What was taken could not be shown: compare the next time. */
+  missed(touched) {
+    this.edits = null;
+    for (const item of touched) this.touched.add(item);
   }
   close() {
     this.store._readers.delete(this);
@@ -334,20 +362,28 @@ class Rows {
       let touched = new Set();
       try {
         items = this.read(props.items);
+        // The rows as they are now, and what changed in them until now. The
+        // app's functions may change the store while they are shown: that is
+        // another change, which runs this again.
         if (this.reader) ({ edits, touched } = this.reader.take());
         compare = this.comparator();
-        items = compare.by ? sorted(items, compare.by) : items;
+        const direct = edits && !compare.by && !this.sortedBy && this.sent && !fresh && !this.byPlace();
+        if (!direct) {
+          edits = null;
+          items = items.slice();
+        }
+        if (compare.by) items.sort(compare.by);
       } catch (e) {
+        this.reader?.missed(touched);
         I.report(`error in the items of ui.${view.spec.name}`, e);
         return;
       }
       untrack(() => {
         try {
           this.settle();
-          const direct = edits && !compare.by && !this.sortedBy && this.sent && !fresh;
           const sort = compare.id !== this.sortedBy;
           this.sortedBy = compare.id;
-          if (direct) this.replay(edits);
+          if (edits) this.replay(edits);
           else this.show(items, touched, { fresh, sort });
         } catch (e) {
           I.report(`error in the rows of ui.${view.spec.name}`, e);
@@ -366,25 +402,31 @@ class Rows {
     return same(made(old), made(how));
   }
 
-  /** The items now, followed: a store's, a signal's, a closure's or an array. */
+  /** The items now, followed: a store's, a signal's, a closure's or an array.
+   *  A store that is the same as before keeps its reader, however it is given. */
   read(source) {
-    if (source instanceof RowStore) {
-      if (this.reader?.store !== source) {
+    const items = source instanceof RowStore ? source : I.withWindow(this.m.win, () => I.read(source));
+    if (items instanceof RowStore) {
+      if (this.reader?.store !== items) {
         this.reader?.close();
-        this.reader = new Reader(source);
+        this.reader = new Reader(items);
         this.reader.edits = null; // compared the first time
       }
-      source._version.get();
-      return source._rows;
+      items._version.get();
+      return items._rows;
     }
     this.reader?.close();
     this.reader = null;
-    const items = I.withWindow(this.m.win, () => I.read(source));
-    if (items instanceof RowStore) return this.read(items);
     if (items === null || items === undefined || typeof items[Symbol.iterator] !== 'function') {
       throw new I.ViewError(`items must be an array, a RowStore, or a signal or closure of one, got ${q(items)}`);
     }
     return Array.isArray(items) ? items : Array.from(items);
+  }
+
+  /** Whether `key` may name a row by where it is: an edit of one row can then
+   *  rename every other. */
+  byPlace() {
+    return this.how.key.length !== 1;
   }
 
   /** How the rows are sorted now: `by` compares two items. */
@@ -399,7 +441,9 @@ class Rows {
 
   /** The key of `item`, as text the core can have it by. */
   keyOf(item, index, taken) {
-    const raw = this.how.key(item, index);
+    const { key: name } = this.how;
+    // An index that `byPlace` does not see is none, not one that goes stale.
+    const raw = this.reader && !this.byPlace() ? name(item) : name(item, index);
     let key = String(raw);
     if (taken(key)) {
       if (!this.repeated) {
@@ -633,11 +677,6 @@ class Rows {
     this.byKey = new Map();
     this.dirty.clear();
   }
-}
-
-/** `items` sorted by `by`, those that are equal in the order they had. */
-function sorted(items, by) {
-  return items.slice().sort(by);
 }
 
 /** The records of `entries` from `from` to `to`, for a list. */

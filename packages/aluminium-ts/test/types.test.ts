@@ -431,6 +431,23 @@ ui.ColorPicker({ value: name, onChange: (hex: string, final: boolean) => [hex, f
 // @ts-expect-error — a picker's value is text.
 ui.DatePicker({ value: signal(new Date()) });
 
+// What a selection reports is typed by the key, one or several.
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [], onSelect: (id: number | null) => id });
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [], selection: signal<number | null>(null), onSelect: (id) => id?.toFixed() });
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [], multiSelection: signal<number[]>([]), onSelect: (ids) => ids.map((id) => id.toFixed()) });
+ui.List({ items: machines, key: (vm) => vm.id, row: (vm) => vm.name, selectionMode: 'multiple', onSelect: (ids) => ids.length });
+// @ts-expect-error — the keys are numbers.
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [], onSelect: (id: string) => id });
+// @ts-expect-error — several rows can be selected: their keys.
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [], multiSelection: signal<number[]>([]), onSelect: (id: number | null) => id });
+// @ts-expect-error — several rows can be selected: numbers.
+ui.List({ items: machines, key: (vm) => vm.id, row: (vm) => vm.name, selectionMode: 'multiple', onSelect: (ids: string[]) => ids });
+// @ts-expect-error — one selection or the other.
+ui.List({ items: machines, key: (vm) => vm.id, row: (vm) => vm.name, selection: signal<number | null>(null), multiSelection: signal<number[]>([]) });
+
+ui.CellGrid({ contextMenu: false, mode: 'auto' });
+// @ts-expect-error — a menu, or none.
+ui.CellGrid({ contextMenu: true });
 const grid = ui.CellGrid.handle();
 grid.update((f) => f.put(0, 0, 'x', cellStyle({ foreground: 'brightRed', bold: true })).cursor({ row: 0, column: 1 }));
 ui.CellGrid({ handle: grid, onInput: (input) => (input.type === 'key' ? input.key : null) });

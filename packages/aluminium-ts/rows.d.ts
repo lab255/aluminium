@@ -47,22 +47,44 @@ export interface RowsHandle<K extends RowKey = RowKey> extends Handle {
 /** What the rows of a list and a table both take. */
 interface RowsProps<T, K extends RowKey> {
   items: Items<T>;
-  /** Names a row: what a selection holds and events report. No two rows have the same. */
+  /**
+   * Names a row: what a selection holds and events report. No two rows have
+   * the same. `index` is where the row is among `items` now: with it, a row
+   * that moves is another row. A key of the item's own is better, and
+   * changes to a store cost more without one.
+   */
   key: (item: T, index: number) => K;
-  /** The selected row's key: the user can select one. */
-  selection?: Signal<K | null>;
-  /** The selected rows' keys: the user can select several. */
-  multiSelection?: Signal<K[]>;
-  /** What the user can select, when neither signal says it. */
-  selectionMode?: 'none' | 'single' | 'multiple';
-  /** The user changed the selection: the keys, or with a single selection the key. */
-  onSelect?: (selected: any) => void;
   /** A double click, or Return: the selected rows' keys (see `activation`). */
   onActivate?: (keys: K[]) => void;
   /** The menu of a row, or of the selection it is in: the handlers get the keys. */
   contextMenu?: readonly MenuEntry<K[]>[] | (() => readonly MenuEntry<K[]>[]);
   handle?: RowsHandle<K>;
 }
+
+/** At most one row can be selected. */
+interface SelectsOne<K extends RowKey> {
+  /** The selected row's key: the user can select one. */
+  selection?: Signal<K | null>;
+  multiSelection?: undefined;
+  /** What the user can select, when no signal says it. */
+  selectionMode?: 'none' | 'single';
+  /** The user changed the selection: the row's key, or `null`; with `multiSelection` or `selectionMode: 'multiple'` the rows' keys. */
+  onSelect?: (key: K | null) => void;
+}
+
+/** Several rows can be selected: by the signal, or by the mode. */
+type SelectsSeveral<K extends RowKey> = {
+  selection?: undefined;
+  /** The user changed the selection: the rows' keys. */
+  onSelect?: (keys: K[]) => void;
+} & (
+  | {
+      /** The selected rows' keys: the user can select several. */
+      multiSelection: Signal<K[]>;
+      selectionMode?: 'none' | 'multiple';
+    }
+  | { multiSelection?: undefined; selectionMode: 'multiple' }
+);
 
 /** What a list shows of an item. */
 export interface ListRow {
@@ -81,7 +103,9 @@ export interface ListRow {
 }
 
 /** Props of {@link List}. */
-export interface ListProps<T, K extends RowKey = RowKey>
+export type ListProps<T, K extends RowKey = RowKey> = ListOwnProps<T, K> & (SelectsOne<K> | SelectsSeveral<K>);
+
+interface ListOwnProps<T, K extends RowKey>
   extends Omit<ListBaseProps, 'key' | 'buildRows'>,
     RowsProps<T, K> {
   /** What is shown of an item: a title, or more. Signals it reads are followed. */
@@ -146,7 +170,9 @@ export interface ColumnWidth {
 }
 
 /** Props of {@link Table}. */
-export interface TableProps<T, K extends RowKey = RowKey>
+export type TableProps<T, K extends RowKey = RowKey> = TableOwnProps<T, K> & (SelectsOne<K> | SelectsSeveral<K>);
+
+interface TableOwnProps<T, K extends RowKey>
   extends Omit<TableBaseProps, 'key' | 'buildRows'>,
     RowsProps<T, K> {
   columns: readonly TableColumn<T>[];
@@ -164,6 +190,8 @@ export interface TableProps<T, K extends RowKey = RowKey>
 }
 
 /** Rows of a title and more, from data. */
+export function List<T, K extends RowKey = RowKey>(props: ListOwnProps<T, K> & SelectsSeveral<K>): View;
+export function List<T, K extends RowKey = RowKey>(props: ListOwnProps<T, K> & SelectsOne<K>): View;
 export function List<T, K extends RowKey = RowKey>(props: ListProps<T, K>): View;
 export namespace List {
   /** A handle to pass as `handle`. */
@@ -171,6 +199,8 @@ export namespace List {
 }
 
 /** Rows from data under column headers. */
+export function Table<T, K extends RowKey = RowKey>(props: TableOwnProps<T, K> & SelectsSeveral<K>): View;
+export function Table<T, K extends RowKey = RowKey>(props: TableOwnProps<T, K> & SelectsOne<K>): View;
 export function Table<T, K extends RowKey = RowKey>(props: TableProps<T, K>): View;
 export namespace Table {
   /** A handle to pass as `handle`. */
