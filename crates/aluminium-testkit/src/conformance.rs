@@ -1304,10 +1304,13 @@ fn surface_shortcut_app() -> App {
 }
 
 /// `KeyEquivalent` on a clickable `Surface` (`surface_key_equivalents`):
-/// one press clicks the first enabled, visible one, once.
+/// one press clicks the first enabled, visible one, once. The three buttons
+/// must be surfaces: without the capability they fall back to native ones,
+/// which answer too.
 fn surface_shortcuts() -> Scenario {
     let log = || Locator::test_id("log");
     Scenario::new("surface-shortcuts", surface_shortcut_app)
+        .expect_hidden(Locator::nth(WidgetKind::Surface, 2), false)
         .key_with(Key::Enter, Modifiers::PRIMARY)
         .expect_text(log(), "pressed 1")
         .key_with(Key::Character('a'), Modifiers::PRIMARY)

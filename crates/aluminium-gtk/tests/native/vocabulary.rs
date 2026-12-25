@@ -951,14 +951,23 @@ fn a_surface_shortcut_is_its_own_windows() {
                 .into()
         })
     };
-    // Without a window manager both sit at the origin: the centre of the
-    // large one is clear of the small one over it.
     let mut driver = boot(
         App::new()
             .window(window("One", one, "one").size(640.0, 480.0))
             .window(window("Two", two, "two").size(200.0, 120.0)),
     );
+    assert_eq!(all_of(&driver, WidgetKind::Surface).len(), 2, "drawn");
     for (id, all) in [(WindowId(2), &["two"][..]), (MAIN, &["two", "one"][..])] {
+        // The keys go to the active window: switch as a window manager does.
+        driver.activate_window(id);
+        let native = driver.window(id).unwrap();
+        for _ in 0..40 {
+            driver.pump(Duration::from_millis(50));
+            if native.is_active() {
+                break;
+            }
+        }
+        assert!(native.is_active(), "{id:?} never became active");
         driver.key_press(id, Key::Enter, Modifiers::CONTROL);
         driver.pump(SETTLE);
         assert_eq!(*hits.borrow(), all);
