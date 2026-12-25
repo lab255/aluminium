@@ -1548,7 +1548,10 @@ fn the_parts_are_evenly_spaced() {
             let (panel, hex) = (t.ui.absolute_frame(t.id("c")), t.id("c.hex"));
             let hex = t.ui.absolute_frame(hex);
             let right = panel.x + panel.width - hex.x - hex.width;
-            assert!((right - ring).abs() < 0.1, "{platform:?}: {right}");
+            assert!(
+                (ring - 0.1..ring + 1.1).contains(&right),
+                "{platform:?}: {right}"
+            );
             let left = |id: &str| t.ui.absolute_frame(t.id(id)).x;
             assert_eq!(left("c.square"), left("c.hue"));
             if swatches > 0 {

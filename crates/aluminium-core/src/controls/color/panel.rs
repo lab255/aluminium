@@ -107,7 +107,8 @@ pub(super) fn popped_up(p: &Rc<Picker>) -> View {
 
 /// The space above the panel's parts. A slider is higher than its bar, and
 /// a swatch than its colour, for the pointer; what is seen lies at even
-/// distances all the same. The panel's surface clips what is in it, so the
+/// distances all the same, as near as the theme's steps of spacing allow
+/// ([`Spacing::step`]). The panel's surface clips what is in it, so the
 /// parts keep a ring's width from its edges: a native field's border and
 /// focus ring lie a little outside its frame.
 struct Spacing {
@@ -118,15 +119,18 @@ struct Spacing {
     /// What a ring takes: a swatch has it around its colour, and the other
     /// parts keep it from the panel's edges.
     ring: f32,
+    /// The theme's steps.
+    steps: [f32; Space::ALL.len()],
 }
 
 fn spacing(p: &Picker) -> Spacing {
     let bar = knob_side(p);
     let slider = (p.unit().max(bar) - bar) / 2.0;
-    let (related, ring) = p.theme.with(|t| {
+    let (related, ring, steps) = p.theme.with(|t| {
         (
             Length::Space(Space::Related, 1.0).resolve(t),
             t.metrics.get(MetricToken::FocusRingWidth),
+            Space::ALL.map(|space| t.space(space)),
         )
     });
     Spacing {
@@ -134,6 +138,7 @@ fn spacing(p: &Picker) -> Spacing {
         gap: (related + slider).max(2.0 * slider),
         slider,
         ring,
+        steps,
     }
 }
 
@@ -149,11 +154,43 @@ fn inset(p: &Rc<Picker>, part: View, room: fn(&Spacing) -> Edges) -> View {
 }
 
 impl Spacing {
+    /// The step nearest to `space`, the higher of two as near.
+    fn step(&self, space: f32) -> f32 {
+        let far = |step: f32| (step - space).abs();
+        let nearer = |a: f32, b: f32| match far(b) < far(a) || (far(b) == far(a) && b > a) {
+            true => b,
+            false => a,
+        };
+        self.steps.iter().copied().fold(0.0, nearer)
+    }
+
+    /// Room for a ring at the trailing side, on a step; the leading side is
+    /// where the swatches' colours start.
+    fn trailing(&self) -> f32 {
+        let steps = self.steps.iter().copied();
+        let room = steps.filter(|step| *step >= self.ring);
+        room.fold(f32::INFINITY, f32::min).min(2.0 * self.ring)
+    }
+
+    /// Above a slider, or below one, next to what fills its box.
+    fn by_slider(&self) -> f32 {
+        self.step(self.gap - self.slider)
+    }
+
+    fn between_sliders(&self) -> f32 {
+        self.step(self.gap - 2.0 * self.slider)
+    }
+
+    /// Above the swatches: the field keeps a ring's room below it.
+    fn above_swatches(&self) -> f32 {
+        (self.step(self.gap - self.ring) - self.ring).max(0.0)
+    }
+
     fn under(&self, above: f32) -> Edges {
         Edges {
-            top: above.max(0.0),
+            top: above,
             left: self.ring,
-            right: self.ring,
+            right: self.trailing(),
             bottom: 0.0,
         }
     }
@@ -165,17 +202,20 @@ pub(super) fn popup_size(p: &Picker) -> (f32, f32) {
     let s = spacing(p);
     let (unit, across) = (p.unit(), p.units());
     let width = across as f32 * unit;
-    let slider = knob_side(p) + s.gap;
-    let sliders = if p.alpha.get_untracked() { 2.0 } else { 1.0 };
+    let slider = knob_side(p) + 2.0 * s.slider;
+    let sliders = match p.alpha.get_untracked() {
+        true => 2.0 * slider + s.between_sliders(),
+        false => slider,
+    };
     let field = p
         .theme
         .with(|t| t.metrics.control_height(p.size.get_untracked()));
     let swatches = match p.palette.get_untracked().len().div_ceil(across) {
         0 => 0.0,
-        rows => rows as f32 * unit + s.gap - 2.0 * s.ring,
+        rows => rows as f32 * unit + s.above_swatches(),
     };
-    let square = square_height(width - 2.0 * s.ring);
-    let height = square + sliders * slider + s.gap + field + 2.0 * s.ring + swatches;
+    let square = square_height(width - s.ring - s.trailing());
+    let height = square + sliders + 2.0 * s.by_slider() + field + 2.0 * s.ring + swatches;
     (width, height)
 }
 
@@ -183,16 +223,14 @@ fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     let mut column = Column::new()
         .align(Align::Stretch)
         .child(inset(p, square(p, first, popup), |s| s.under(s.ring)))
-        .child(inset(p, track(p, hue(), popup), |s| {
-            s.under(s.gap - s.slider)
-        }));
+        .child(inset(p, track(p, hue(), popup), |s| s.under(s.by_slider())));
     let (q, to) = (p.clone(), first.clone());
     column = column.child(Dyn::new(move || {
         let shown = q.alpha.get();
         q.keep_focus(&to);
         match shown {
             true => inset(&q, track(&q, alpha(), popup), |s| {
-                s.under(s.gap - 2.0 * s.slider)
+                s.under(s.between_sliders())
             }),
             false => Column::new().into(),
         }
@@ -213,7 +251,7 @@ fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     });
     column = column.child(inset(p, row.into(), |s| Edges {
         bottom: s.ring,
-        ..s.under(s.gap - s.slider)
+        ..s.under(s.by_slider())
     }));
     let (q, to) = (p.clone(), first.clone());
     column
@@ -223,7 +261,7 @@ fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
             match none {
                 true => Column::new().into(),
                 false => inset(&q, swatches::palette(&q, popup), |s| Edges {
-                    top: (s.gap - 2.0 * s.ring).max(0.0),
+                    top: s.above_swatches(),
                     ..Edges::all(0.0)
                 }),
             }
