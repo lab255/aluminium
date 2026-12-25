@@ -54,6 +54,10 @@ pub const TESTS: &[(&str, fn())] = &[
         an_app_write_waits_for_the_composition_in_a_toolbar_search,
     ),
     (
+        "chrome::a_composition_that_disabling_a_toolbar_search_ends_is_reported_once",
+        a_composition_that_disabling_a_toolbar_search_ends_is_reported_once,
+    ),
+    (
         "chrome::a_composition_the_app_ends_by_moving_the_focus_is_reported",
         a_composition_the_app_ends_by_moving_the_focus_is_reported,
     ),
@@ -953,6 +957,57 @@ fn a_composition_the_app_ends_by_moving_the_focus_is_reported() {
     assert!(field.currentEditor().is_none(), "the body has the focus");
     assert_eq!(field.stringValue().to_string(), "に");
     assert_eq!(query.get(), "に", "the app agrees with the field");
+}
+
+/// The app disables a toolbar search while the user composes in it. The
+/// field took that text while it was enabled: what it kept of it is reported
+/// once, and the app agrees with the field. A field that is taken out of the
+/// toolbar instead reports nothing.
+fn a_composition_that_disabling_a_toolbar_search_ends_is_reported_once() {
+    for removed in [false, true] {
+        let what = format!("removed: {removed}");
+        let mut driver = driver(search_control_app(700.0, 1));
+        let window = WindowId(1);
+        make_key(&mut driver, window);
+        let field = search_field(&driver);
+        let query = QUERY.with(|q| q.borrow().unwrap());
+        query.set(String::new());
+        FIND.with(|f| f.borrow().clone().unwrap()).focus();
+        flush(&mut driver);
+        take_log();
+        let editor = field.currentEditor().unwrap();
+        // SAFETY: the editor implements NSTextInputClient.
+        let _: () = unsafe {
+            msg_send![&*editor, setMarkedText: &*NSString::from_str("に"),
+                selectedRange: objc2_foundation::NSRange::new(1, 0),
+                replacementRange: objc2_foundation::NSRange::new(isize::MAX as usize, 0)]
+        };
+        driver.pump(SETTLE);
+        assert_eq!(take_log(), Vec::<String>::new(), "{what}: provisional");
+        let item = item_id(&driver, "Search");
+        driver.apply(vec![if removed {
+            Mutation::SetToolbar {
+                window,
+                toolbar: None,
+            }
+        } else {
+            Mutation::SetToolbarItemState {
+                window,
+                item,
+                enabled: false,
+                checked: None,
+            }
+        }]);
+        driver.run_for(QUIET);
+        if removed {
+            assert_eq!(take_log(), Vec::<String>::new(), "{what}");
+            continue;
+        }
+        assert!(field.currentEditor().is_none(), "{what}: it takes no input");
+        assert_eq!(field.stringValue().to_string(), "に", "{what}");
+        assert_eq!(take_log(), ["search に"], "{what}");
+        assert_eq!(query.get(), "に", "{what}: the app agrees with the field");
+    }
 }
 
 /// `FocusToolbarItem` for a field AppKit has moved into the overflow menu,
