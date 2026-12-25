@@ -449,9 +449,9 @@ fn readbacks_report_what_the_native_controls_do() {
     assert_eq!(driver.line_limit(label(2)), Some(3));
     assert_eq!(driver.selectable(label(0)), Some(false));
     let button = button_named(&driver, "Go");
-    // Win32 has one bordered push button and one control size; the
-    // capabilities say so, and the readback reports what is drawn.
-    assert_eq!(driver.button_style(button), Some(ButtonStyle::Bordered));
+    // Win32 has one control size; the capabilities say so, and the readback
+    // reports what is drawn.
+    assert_eq!(driver.button_style(button), Some(ButtonStyle::Prominent));
     assert_eq!(driver.control_size(button), Some(ControlSize::Regular));
     let check = nth(&driver, WidgetKind::Checkbox, 0);
     assert_eq!(driver.button_style(check), None);

@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, DeleteDC, DrawTextW, SelectObject, DT_CALCRECT,
     DT_NOPREFIX, HGDIOBJ, SYS_COLOR_INDEX,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_SPACE, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, BM_SETSTATE, SPI_SETHIGHCONTRAST, WM_GETFONT, WM_MOUSEMOVE, WM_SETTINGCHANGE,
 };
@@ -450,19 +450,21 @@ fn a_container_left_with_the_focus_shows_no_focus_visual() {
     if high_contrast() {
         return;
     }
-    let there = std::rc::Rc::new(std::cell::Cell::new(None));
-    let slot = there.clone();
     let mut driver = start(
         App::new().window(
-            Window::new("Container", move || {
+            Window::new("Container", || {
                 let shown = signal(true);
-                slot.set(Some(shown));
                 Surface::new()
                     .width(200.0)
                     .height(120.0)
                     .child(show(
                         move || shown.get(),
-                        || Button::new("Stop").width(100.0).into(),
+                        move || {
+                            Button::new("Stop")
+                                .width(100.0)
+                                .on_click(move || shown.set(false))
+                                .into()
+                        },
                     ))
                     .into()
             })
@@ -478,8 +480,10 @@ fn a_container_left_with_the_focus_shows_no_focus_visual() {
     driver.press_key(button, VK_TAB.0);
     driver.pump(SETTLE);
     assert!(ringed(&driver, button), "the button is focused by keyboard");
-    there.get().unwrap().set(false);
+    // Its own press removes it.
+    driver.press_key(button, VK_SPACE.0);
     driver.pump(SETTLE);
+    assert!(driver.hwnd(button).is_none(), "the button is gone");
     // SAFETY: a plain query.
     assert_eq!(unsafe { GetFocus() }, hwnd, "Windows moved the focus");
     assert!(!ringed(&driver, surface), "a frame round the container");
