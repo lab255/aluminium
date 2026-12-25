@@ -43,9 +43,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetLastActivePopup, GetParent, IsChild, IsIconic, IsWindowVisible,
-    SetForegroundWindow, SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
+    GetAncestor, GetLastActivePopup, GetParent, IsIconic, IsWindowVisible, SetForegroundWindow,
+    SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_RESTORE, SW_SHOWNOACTIVATE,
 };
 
 /// While held, focus changes are reported as a pointer press's, which
@@ -232,9 +232,9 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
     // R5-W1: focus that comes to a widget any way but a pointer press
     // (Tab, a mnemonic, UI Automation's SetFocus, the app) brings it into
     // view, once the batch its report answers is applied. A press focuses
-    // what is already under the pointer.
+    // what is already under the pointer, and a held one goes on under it.
     if let Event::FocusChanged { id, focused: true } = event {
-        if !shared.pointer_press.get() {
+        if !shared.pointer_press.get() && !pointer_holds(shared, id) {
             shared.state.borrow_mut().reveal.push(id);
         }
     }
@@ -292,14 +292,22 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
     // R5-W1: focus moved by the app is revealed as keyboard focus is, but
     // for what a press is on, which would move under the pointer: a colour
     // picker's square, taller than the flyout it scrolls in.
-    // SAFETY: plain queries.
-    let pressed = unsafe {
-        let held = GetCapture();
-        !held.is_invalid() && (held == hwnd || IsChild(held, hwnd).as_bool())
-    };
-    if !(shared.pointer_press.get() && pressed) {
+    if !pointer_holds(shared, id) {
         super::frames::scroll_to_visible(shared, id);
     }
+}
+
+/// Whether a pointer button is held on widget `id` or on something it is
+/// in, from the press until its release, its cancellation or the loss of
+/// the capture: the capture says so, whichever message is being handled.
+fn pointer_holds(shared: &Shared, id: WidgetId) -> bool {
+    let Some(hwnd) = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd) else {
+        return false;
+    };
+    // SAFETY: plain queries.
+    let capture = Some(unsafe { GetCapture() }).filter(|held| !held.is_invalid());
+    let around = std::iter::successors(Some(hwnd), |hwnd| unsafe { GetParent(*hwnd) }.ok());
+    crate::logic::held_on(capture, around)
 }
 
 /// `FocusWindow`, once the batch's windows are shown: bring each window to
