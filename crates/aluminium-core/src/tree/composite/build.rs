@@ -6,7 +6,7 @@ use crate::protocol::Prop;
 use crate::reactive::{effect, signal, untrack, Scope, Signal};
 use crate::runtime::tree::{NodeEventKind, NodeId};
 use crate::runtime::CoreInner;
-use crate::style::{Dim, Style};
+use crate::style::Style;
 use crate::theme::{Color, Length};
 use crate::view::View;
 use std::cell::{Cell, RefCell};
@@ -31,16 +31,12 @@ pub(crate) struct CompositeState {
     /// Owns the node's signals and its expansion; disposed when the node
     /// is removed.
     pub scope: Scope,
-    /// The style the client set (`Op::SetStyle`), its tokens resolved: its
-    /// outer layout (size, flex, margins, alignment) lies over the
-    /// expansion's root.
+    /// The style the client set (`Op::SetStyle`).
+    pub style: Signal<Style>,
+    /// That style with its tokens resolved in the theme where the
+    /// expansion's root is mounted: its outer layout (size, flex, margins,
+    /// alignment) lies over that root.
     pub outer: RefCell<Option<Style>>,
-    /// The width the client gives it now.
-    pub width: Cell<Dim>,
-    /// The width the client had set when the composite was first shown: a
-    /// container may lay a control out by whether it has one (a form gives
-    /// a text entry without one its whole line), and does so once.
-    pub width_hint: std::cell::OnceCell<Dim>,
     /// The widget props the client set on the node (`Op::SetProp`), at most
     /// one of a kind: laid over what the expansion mounts, if it is mounted.
     pub client_props: RefCell<Vec<Prop>>,

@@ -305,7 +305,7 @@ pub(crate) struct ScopedView {
     /// mount (a themed or native control: `controls::dispatch`): what it is
     /// and the width the app gave it, so a container can lay it out by kind
     /// before it is built (a stacked form stretches a text entry).
-    pub control: Option<(ScopedControl, crate::style::Dim)>,
+    pub control: Option<(ScopedControl, GivenWidth)>,
     /// The client's node this view stands for, as far as it is known before
     /// `build` runs.
     pub inline: Option<StandsFor>,
@@ -324,6 +324,27 @@ impl StandsFor {
     pub fn id(self) -> crate::runtime::tree::NodeId {
         match self {
             StandsFor::Adopted(id) | StandsFor::Inline(id) => id,
+        }
+    }
+}
+
+/// The width a control was given, for the container that lays it out.
+#[derive(Clone, Copy)]
+pub(crate) enum GivenWidth {
+    /// By the app, when it built the control.
+    App(crate::style::Dim),
+    /// By an ops client, in the style it gives the control: it can change
+    /// while the control is mounted, and the container follows it.
+    Client(crate::reactive::Signal<Style>),
+}
+
+impl GivenWidth {
+    /// Whether there is one now. Tracked, for a client's.
+    pub fn is_set(self) -> bool {
+        use crate::style::Dim;
+        match self {
+            GivenWidth::App(width) => width != Dim::Auto,
+            GivenWidth::Client(style) => style.try_with(|s| s.width != Dim::Auto).unwrap_or(false),
         }
     }
 }

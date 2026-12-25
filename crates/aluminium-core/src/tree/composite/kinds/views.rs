@@ -68,6 +68,7 @@ pub(crate) static PANE: CompositeSpec = CompositeSpec::new("Pane", "view::Pane",
 .doc("One pane of a `SplitView`, read as data by its split view (outside one, just its content).")
 // Read as data by its split view, so it has no view of its own.
 .client_props(&[])
+.no_outer_layout()
 .props(&[
     PropSpec::number(
         "size",

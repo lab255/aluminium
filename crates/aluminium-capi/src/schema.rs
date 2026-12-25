@@ -499,6 +499,7 @@ pub fn composites() -> Value {
                 "slots": slots,
                 "events": spec.events,
                 "clientProps": spec.client_props,
+                "outerLayout": spec.outer_layout,
             })
         })
         .collect();

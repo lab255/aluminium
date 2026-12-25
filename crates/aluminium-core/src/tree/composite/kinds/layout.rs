@@ -228,4 +228,5 @@ pub(crate) static CONTROL_SIZE_SCOPE: CompositeSpec = CompositeSpec::new(
     "Regular",
     "The size class the content's controls inherit.",
 )])
-.slots(&[SlotSpec::one("content", "The scoped content.")]);
+.slots(&[SlotSpec::one("content", "The scoped content.")])
+.no_outer_layout();

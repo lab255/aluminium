@@ -215,7 +215,10 @@ impl Builder {
         let is_field = !self.props.has_date() || self.props.style != DatePickerStyle::Calendar;
         // Laid out in a form as the text entry it reads as, but never
         // narrower than its parts: a surface, not a text input.
-        let control = is_field.then_some((ScopedControl::DateField, self.el.style.width));
+        let control = is_field.then_some((
+            ScopedControl::DateField,
+            crate::view::GivenWidth::App(self.el.style.width),
+        ));
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {

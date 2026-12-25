@@ -11,13 +11,14 @@ use crate::reactive::{
 };
 use crate::runtime::mount::{set_host, spawn_rebuild_effect};
 use crate::runtime::reconcile::reconcile_children;
-use crate::runtime::tree::store::{outer_field, outer_layout, LKey, Removed};
+use crate::runtime::tree::store::{outer_field, LKey, Removed};
 use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError};
 use crate::runtime::{CoreInner, FocusHandle, HostRole};
-use crate::style::{Dim, Style};
+use crate::style::Style;
 use crate::theme::{Theme, ThemeScope, ThemeSource};
 use crate::view::{
-    is_native_control, AdoptDefault, AdoptView, Handlers, ScopedControl, ScopedView, View, ViewNode,
+    is_native_control, AdoptDefault, AdoptView, GivenWidth, Handlers, ScopedControl, ScopedView,
+    View, ViewNode,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -746,7 +747,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         inner.tree.set_layout_transparent(key, true);
     }
     let parent = client_scope(rc);
-    let (scope, (bound, version)) = run_in_scope(parent, || {
+    let (scope, (bound, version, style)) = run_in_scope(parent, || {
         create_scope(|| {
             let bound: HashMap<&'static str, Signal<Value>> = spec
                 .props
@@ -754,7 +755,8 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
                 .filter(|p| p.bound)
                 .map(|p| (p.name, signal(Value::Null)))
                 .collect();
-            (bound, (signal(0u64), signal(0u64)))
+            let versions = (signal(0u64), signal(0u64));
+            (bound, versions, signal(Style::default()))
         })
     });
     let (version, streamed) = version;
@@ -767,9 +769,8 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         slots: RefCell::new(spec.slots.iter().map(|s| (s.name, Vec::new())).collect()),
         owner: Cell::new(None),
         scope,
+        style,
         outer: RefCell::new(None),
-        width: Cell::new(Dim::Auto),
-        width_hint: std::cell::OnceCell::new(),
         client_props: RefCell::new(Vec::new()),
         focus: FocusHandle::new(),
         data: Cell::new(false),
@@ -966,8 +967,7 @@ fn set_style(rc: &Rc<RefCell<CoreInner>>, id: NodeId, style: Style) -> Result<()
         inner.composite.composites.get(&id).cloned()
     };
     if let Some(state) = &composite {
-        if state.spec.is_data() {
-            // Its owner lays out what it reads.
+        if !state.spec.outer_layout {
             return match outer_field(&style) {
                 Some(name) => Err(OpError::UnknownProp {
                     id,
@@ -976,7 +976,13 @@ fn set_style(rc: &Rc<RefCell<CoreInner>>, id: NodeId, style: Style) -> Result<()
                 None => Ok(()),
             };
         }
-        state.width.set(style.width);
+        if state.style.with_untracked(|s| *s == style) {
+            return Ok(());
+        }
+        rc.borrow_mut().unstack_around_client(id);
+        // Its effects lay it over what is mounted (`lay_client_style`).
+        state.style.set(style);
+        return Ok(());
     }
     // A token-valued style: resolved against the node's theme, and again
     // when that theme changes.
@@ -986,10 +992,6 @@ fn set_style(rc: &Rc<RefCell<CoreInner>>, id: NodeId, style: Style) -> Result<()
     }
     if !style.has_tokens() {
         // Points only: nothing to resolve or follow.
-        if composite.is_some() {
-            rc.borrow_mut().set_client_outer(id, style);
-            return Ok(());
-        }
         return rc
             .borrow_mut()
             .tree
@@ -1010,9 +1012,7 @@ fn set_style(rc: &Rc<RefCell<CoreInner>>, id: NodeId, style: Style) -> Result<()
                 let resolved = style.resolved(&theme);
                 let borrowed = rc.try_borrow_mut();
                 if let Ok(mut inner) = borrowed {
-                    if inner.composite.composites.contains_key(&id) {
-                        inner.set_client_outer(id, resolved);
-                    } else if let Ok(key) = inner.tree.key(id) {
+                    if let Ok(key) = inner.tree.key(id) {
                         let kind = inner.tree.nodes[key].kind;
                         inner.tree.set_style(key, kind, &resolved);
                     }
@@ -1266,6 +1266,13 @@ impl CoreInner {
     /// goes straight to what is mounted, and waits for what is not.
     fn set_client_outer(&mut self, id: NodeId, style: Style) {
         if let Some(state) = self.composite.composites.get(&id) {
+            let same = match &*state.outer.borrow() {
+                Some(outer) => *outer == style,
+                None => style == Style::default(),
+            };
+            if same {
+                return;
+            }
             *state.outer.borrow_mut() = Some(style);
         }
         for node in self.composite.roots.nodes(id) {
@@ -1273,19 +1280,32 @@ impl CoreInner {
         }
     }
 
-    /// One composite around another lays its own over the inner one's.
-    fn sync_client_outer(&mut self, node: NodeId) {
-        let mut client: Option<Style> = None;
-        for id in self.composite.roots.of(node) {
-            let state = self.composite.composites.get(id);
-            let Some(outer) = state.and_then(|s| s.outer.borrow().clone()) else {
-                continue;
-            };
-            outer_layout(client.get_or_insert_default(), &outer);
+    /// The composite `id` is about to get another style: see
+    /// [`Tree::unstack_around`](crate::runtime::tree::store::Tree::unstack_around).
+    fn unstack_around_client(&mut self, id: NodeId) {
+        for node in self.composite.roots.nodes(id) {
+            if let Ok(key) = self.tree.key(node) {
+                self.tree.unstack_around(key);
+            }
         }
+    }
+
+    /// `node` is laid out as the client asked of the composite it is the root
+    /// of. (Others around it, `ControlSizeScope`s, take no layout.)
+    fn sync_client_outer(&mut self, node: NodeId) {
+        let state = self.laid_out_as(self.composite.roots.of(node));
+        let client = state.and_then(|state| state.outer.borrow().clone());
         if let Ok(key) = self.tree.key(node) {
             self.tree.set_client_outer(key, client);
         }
+    }
+
+    /// The one of the composites `ids`, of one root, that takes a layout.
+    fn laid_out_as(&self, ids: &[NodeId]) -> Option<&Rc<CompositeState>> {
+        let mut states = ids
+            .iter()
+            .filter_map(|id| self.composite.composites.get(id));
+        states.find(|state| state.spec.outer_layout)
     }
 
     fn sync_veil(&mut self, node: NodeId) {
@@ -1316,12 +1336,32 @@ impl CoreInner {
     }
 }
 
+/// Lay the client's style of the composite with the root `ids`, which is being
+/// mounted or patched in the current reactive scope, over that root: tokens
+/// resolve in the theme there, as a Rust builder's do, and follow it.
+pub(crate) fn lay_client_style(rc: &Rc<RefCell<CoreInner>>, ids: &[NodeId]) {
+    let Some(state) = rc.borrow().laid_out_as(ids).cloned() else {
+        return;
+    };
+    let theme = crate::theme::use_theme();
+    let (weak, id, style) = (Rc::downgrade(rc), state.id, state.style);
+    effect(move || {
+        let resolved = style.with(|style| match style.has_tokens() {
+            true => theme.with(|t| style.resolved(t)),
+            false => style.clone(),
+        });
+        if let Some(rc) = weak.upgrade() {
+            rc.borrow_mut().set_client_outer(id, resolved);
+        }
+    });
+}
+
 /// A composite's view: its kind's build. The client's outer layout lies over
 /// what it mounts ([`CoreInner::set_client_outer`]).
 fn render(composite: &Composite) -> View {
     let view = untrack(|| (composite.state.spec.build)(composite));
     let state = &composite.state;
-    let view = view.with_width_hint(*state.width_hint.get_or_init(|| state.width.get()));
+    let view = view.with_client_width(state.style);
     let id = composite.state.id;
     let view = match super::build::names_its_root(composite.state.spec) {
         true => view.control_of(id),
@@ -1354,7 +1394,10 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
     };
     let (scope, child) = crate::runtime::mount::in_view_scope(sv, |child| child);
     let control = match &child.node {
-        ViewNode::Element(el) => Some((ScopedControl::Kind(el.kind), el.style.width)),
+        ViewNode::Element(el) => Some((
+            ScopedControl::Kind(el.kind),
+            GivenWidth::App(el.style.width),
+        )),
         ViewNode::Scoped(sv) => sv.control,
         _ => None,
     };

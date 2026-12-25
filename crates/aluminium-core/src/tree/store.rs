@@ -1693,9 +1693,31 @@ impl Tree {
         self.lay_client_outer(key);
     }
 
+    /// Undo what the grids around `key` settled on, before the node gets
+    /// another width: they stack, or not, by what is in them.
+    pub(crate) fn unstack_around(&mut self, key: LKey) {
+        let mut outermost = None;
+        let mut cursor = Some(key);
+        while let Some(at) = cursor {
+            let node = &self.nodes[at];
+            if node.style.semantics().is_some_and(|s| s.grid.is_some()) {
+                outermost = Some(at);
+            }
+            cursor = node.parent;
+        }
+        if let Some(grid) = outermost {
+            layout::unstack_grids(&self.nodes, &mut self.taffy, grid);
+        }
+    }
+
     /// `own` with the client's outer layout over it, if `key` has any, from
     /// itself and from the transparent hosts it stands in for.
     fn under_client_outer(&self, key: LKey, own: &Style) -> Option<Style> {
+        // A host has its child's: over its own style too, the child's
+        // minimum would be the host's own, and one the app could not give.
+        if self.hosts_transparently(key) {
+            return None;
+        }
         let mut laid = None;
         let mut cursor = key;
         loop {
@@ -1720,8 +1742,9 @@ impl Tree {
             self.set_style(key, kind, &given);
         }
         if self.nodes[key].layout_transparent {
-            for child in self.nodes[key].children.clone() {
-                self.lay_client_outer(child);
+            // By index: an app without a client pays no copy of the list.
+            for i in 0..self.nodes[key].children.len() {
+                self.lay_client_outer(self.nodes[key].children[i]);
             }
         }
     }
@@ -1780,39 +1803,8 @@ impl Tree {
         let node = &self.nodes[key];
         if node.parent.is_some_and(|p| self.hosts_transparently(p)) {
             fill_host(&mut style);
-            self.keep_theme_minimum(key, &mut style);
         }
         style
-    }
-
-    /// A client's percentage minimum over a drawn divider or segmented
-    /// control is its host's, and the control keeps the minimum of its theme
-    /// under it: where the percentage has nothing to refer to there would be
-    /// no minimum at all, and no divider. (A radio group is drawn in the same
-    /// role as a segmented control, and its theme gives it none.) The other
-    /// controls do as their Rust builders, which drop the theme's.
-    fn keep_theme_minimum(&self, key: LKey, style: &mut taffy::Style) {
-        use crate::style::Dim;
-        let node = &self.nodes[key];
-        let Some(own) = node.client_outer.as_ref().and_then(|o| o.own.as_ref()) else {
-            return;
-        };
-        if !matches!(
-            own.control_kind,
-            Some(WidgetKind::Divider | WidgetKind::RadioGroup)
-        ) {
-            return;
-        }
-        let kept = |own: Dim, laid: Dim| match (own, laid) {
-            (Dim::Px(least), Dim::Percent(_)) => Some(taffy::prelude::length(least)),
-            _ => None,
-        };
-        if let Some(least) = kept(own.min_width, node.style.min_width) {
-            style.min_size.width = least;
-        }
-        if let Some(least) = kept(own.min_height, node.style.min_height) {
-            style.min_size.height = least;
-        }
     }
 
     /// Whether `key` is a transparent host with its one child.

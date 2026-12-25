@@ -571,18 +571,15 @@ pub struct CompositeSpec {
     /// node with [`Op::SetProp`](super::Op::SetProp), by name (see
     /// [`CompositeSpec::client_props`]).
     pub client_props: &'static [&'static str],
+    /// Whether [`Op::SetStyle`](super::Op::SetStyle) may give its node an
+    /// outer layout (see [`CompositeSpec::no_outer_layout`]).
+    pub outer_layout: bool,
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
 }
 
 impl CompositeSpec {
-    /// Whether the kind is only ever read by its owner, which builds and lays
-    /// out what it says: it takes no widget prop and no outer layout.
-    pub(crate) fn is_data(&self) -> bool {
-        self.client_props.is_empty()
-    }
-
     /// A kind named `name` exposing the Rust builder `builder`, built by
     /// `build`.
     pub const fn new(
@@ -599,6 +596,7 @@ impl CompositeSpec {
             slots: &[],
             events: &[],
             client_props: CONTAINER_PROPS,
+            outer_layout: true,
             build,
         }
     }
@@ -632,6 +630,14 @@ impl CompositeSpec {
     /// Setting any other prop is an error, never ignored.
     pub const fn client_props(mut self, names: &'static [&'static str]) -> Self {
         self.client_props = names;
+        self
+    }
+
+    /// The kind has no layout of its own to change: its owner lays out what
+    /// it reads of it, or it stands for its content. A style that sets an
+    /// outer layout on it is an error, never ignored.
+    pub const fn no_outer_layout(mut self) -> Self {
+        self.outer_layout = false;
         self
     }
 

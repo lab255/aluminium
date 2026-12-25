@@ -285,10 +285,10 @@ props throw, and are type errors. What the types require (`Field`'s
 **Every component** also takes the outer layout (`width`, `height`, their
 `min` and `max`, `grow`, `margin`, `alignSelf`), `hidden`, `tooltip`,
 `testId` and the `a11y…` props where the component has a view for them;
-its props type lists exactly those.
+its props type lists exactly those. A `ControlSizeScope` takes no layout:
+give it to the content, or to a stack around it.
 In a form with its labels above the controls, a text field you give no
-`width` is as wide as the form. A field that had a `width` when it was
-created does not widen when you take it away.
+`width` is as wide as the form.
 
 **Slots.** The main slot is the children after the props. Any other slot is
 a prop holding a view: `ui.Banner({ …, action: ui.Button(…) })`. `null`,

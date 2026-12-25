@@ -300,7 +300,7 @@ fn component(out: &mut String, spec: &CompositeSpec) {
         .filter(|n| spec.prop(n).is_some())
         .map(|n| format!("'{n}'"))
         .collect();
-    let layout = match (has_view, own.is_empty()) {
+    let layout = match (spec.outer_layout, own.is_empty()) {
         (false, _) => String::new(),
         (true, true) => ", LayoutProps".into(),
         (true, false) => format!(", Omit<LayoutProps, {}>", own.join(" | ")),
