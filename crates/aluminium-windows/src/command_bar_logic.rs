@@ -579,6 +579,28 @@ pub(crate) fn field_hides(layout: &BarLayout, index: usize) -> bool {
     layout.find(field).is_none()
 }
 
+/// Whether an operation of the bar may still give the keyboard to the field it
+/// was for, after it called out: the field is the `latest` one asked for, and
+/// the keyboard is where the bar `expects` it, so neither the app nor the user
+/// has moved it since, in the bar or out of it.
+pub(crate) fn may_take_focus<F: PartialEq>(latest: bool, expects: F, focus: F) -> bool {
+    latest && expects == focus
+}
+
+/// Where in the bar the keyboard is safe from a field that is about to hide:
+/// at the slot it was at last, if that can have it, else at the first that
+/// can. No field: the app could take it out of one again. `None`: the bar has
+/// no such slot.
+pub(crate) fn refuge(
+    layout: &BarLayout,
+    items: &[NativeToolbarItem],
+    last: Option<Slot>,
+) -> Option<Slot> {
+    let order = layout.focus_order(items);
+    last.filter(|slot| order.contains(slot))
+        .or_else(|| order.first().copied())
+}
+
 /// Where the keyboard is as its search field stops having it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum From {
@@ -1336,6 +1358,51 @@ mod tests {
         // Opened over the bar: only that one shows.
         let covered = layout(&items, 330.0, &ten, Some(3), None);
         assert!((0..3).all(|i| field_hides(&covered, i)) && !field_hides(&covered, 3));
+    }
+
+    /// The keyboard goes to a field that was asked for unless somebody has
+    /// moved it meanwhile: to another field of the bar, or out of the bar.
+    #[test]
+    fn a_field_takes_the_keyboard_only_from_where_the_bar_knows_it_to_be() {
+        let (a, b, content) = (1, 2, 3);
+        // Nothing moved it, or the bar's own layout did.
+        assert!(may_take_focus(true, a, a) && may_take_focus(true, b, b));
+        // The app moved it out of the bar, and asked the bar for nothing.
+        assert!(!may_take_focus(true, a, content) && !may_take_focus(true, b, content));
+        // Another field was asked for.
+        assert!(!may_take_focus(false, b, b));
+    }
+
+    #[test]
+    fn the_refuge_of_the_keyboard_is_a_button_of_the_bar() {
+        let mut items = vec![
+            button(1, "Add", Primary, true),
+            button(2, "Edit", Primary, true),
+            search(3),
+        ];
+        let bar = |items: &[_]| layout(items, 260.0, &ten, None, None);
+        let refuge = |items: &[_], last| super::refuge(&bar(items), items, last);
+        let button_of = |index| {
+            Some(Slot::Search {
+                index,
+                collapsed: true,
+            })
+        };
+        assert_eq!(refuge(&items, Some(Slot::Item(1))), Some(Slot::Item(1)));
+        assert_eq!(refuge(&items, button_of(2)), button_of(2));
+        assert_eq!(refuge(&items, None), Some(Slot::Item(0)));
+        items[1].enabled = false;
+        assert_eq!(refuge(&items, Some(Slot::Item(1))), Some(Slot::Item(0)));
+        let alone = [search(3)];
+        let narrow = layout(&alone, 100.0, &ten, None, None);
+        assert_eq!(super::refuge(&narrow, &alone, None), button_of(0));
+        for item in &mut items {
+            item.enabled = false;
+        }
+        assert_eq!(refuge(&items, Some(Slot::Item(0))), None);
+        // An open field is none: the keyboard would leave it again.
+        let wide = layout(&alone, 700.0, &ten, None, None);
+        assert_eq!(super::refuge(&wide, &alone, None), None);
     }
 
     /// Only a search field counts as one with the focus.

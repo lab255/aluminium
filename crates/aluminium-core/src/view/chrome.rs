@@ -955,11 +955,18 @@ pub(crate) fn toolbar_action(handle: &HostHandle, item: ToolbarItemId) {
 /// Answer a `ToolbarSearchChanged`: report the text to a live search field's
 /// handler, though the item is disabled by now: `enabled` decides whether
 /// the field takes input, not whether what it took is reported (an input
-/// method may finish after the app disabled the item).
-pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: String) {
+/// method may finish after the app disabled the item). One that names another
+/// window than the item's is dropped.
+pub(crate) fn toolbar_search(
+    handle: &HostHandle,
+    window: WindowId,
+    item: ToolbarItemId,
+    text: String,
+) {
     let mut run = None;
     handle(&mut |host| {
-        let Some(entry) = host.presentation().chrome.toolbar_items.get(&item) else {
+        let entries = &host.presentation().chrome.toolbar_items;
+        let Some(entry) = entries.get(&item).filter(|e| e.window == window) else {
             return;
         };
         if let Some(shown) = &entry.search_text {
