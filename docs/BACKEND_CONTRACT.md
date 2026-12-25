@@ -400,8 +400,9 @@ always hold the effective concrete `Rgba`.
 * `TextChanged { text }` — after every user edit of a text input or text
   area, with the full new value.
 * `Submitted` — Enter pressed in a text input (in addition to any
-  `TextChanged`). Text inputs only: in a text area Enter inserts a newline
-  and emits no `Submitted`.
+  `TextChanged`). Text inputs only: a text area emits no `Submitted`. There
+  Enter inserts a newline, unless Control or Command is held and a shortcut
+  takes it (step 2 of [Keyboard dispatch](#keyboard-dispatch)).
 * `Toggled { value }` — user toggled a checkbox or flipped a switch;
   `value` is the new state.
 * `ValueChanged { value }` — user moved a slider (send continuously during
@@ -534,7 +535,9 @@ so the two can be compared.
   (`UiCore::set_keyboard_platform`), so their goldens are the same on every
   host and their test input (`press_key`, `pointer_down_with`) reads
   `PRIMARY` as macOS'. A backend's dispatch comparison against headless
-  sets its own platform there. Backends draw the default button
+  sets its own platform there, and the TypeScript hosts' headless drivers
+  (`aluminium_capi::driver`, `ScriptCore::headless`) the host's. Backends
+  draw the default button
   with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists
@@ -562,9 +565,16 @@ consumes it ends dispatch. "Plain" means no modifiers.
        extend the selection);
      * the primary-modifier editing shortcuts A, C, V, X and Z (with or
        without Shift), plus Y off Apple platforms;
+     * on Linux, Control+Shift+U, which starts GTK's Unicode entry (the
+       input method has no marked text yet, so step 1 does not claim it);
      * on Apple platforms, the Control text bindings A, B, D, E, F, H, K, N,
        O, P, T, V and Y.
-   * A text area consumes Return (any modifiers): it inserts a newline.
+   * A text area consumes Return, plain or with Shift or Alt: it inserts a
+     newline. Return with Control or Command (Super, the Windows key), with
+     or without Shift and Alt, goes on to the key equivalents and menu
+     shortcuts of step 3 (Ctrl+Enter sends a comment), and is the text
+     area's when none of them takes it. (It used to be the text area's
+     always; see [MIGRATING.md](MIGRATING.md#return-with-control-or-command-in-a-text-area).)
    * A text input or secure input reports plain Return as `Submitted`. The
      key then **continues** to step 3, so Return in a form field submits it
      and activates the default button, in that order.
