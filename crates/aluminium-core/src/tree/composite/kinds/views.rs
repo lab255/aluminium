@@ -291,6 +291,7 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     // it disables it too.
     let button = c.mounted_listening(
         EventMask::INVOKED,
+        true,
         "listen before the surface is shown, and switch it off with `enabled`",
     );
     let own = c.bound::<bool>("enabled");

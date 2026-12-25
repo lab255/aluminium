@@ -90,14 +90,17 @@ pub(crate) static CELL_GRID: CompositeSpec =
         register_cell_grid(c.id(), Rc::new(OpsGrid(handle.clone())));
         let mut grid = CellGrid::new(&handle);
         let mode = c.choice("mode");
-        // Without a listener the grid is read-only, unless `mode` says.
+        // Without a listener the grid is read-only, unless `mode` says. What
+        // was there when it was shown counts whenever `mode` is `auto`.
+        let listened = c.mounted_listening(
+            crate::runtime::tree::EventMask::CELLS,
+            mode == "auto",
+            "listen before the grid is shown, or set `mode` to `interactive`",
+        );
         let takes_keys = match mode.as_str() {
             "interactive" => true,
             "readOnly" => false,
-            _ => c.mounted_listening(
-                crate::runtime::tree::EventMask::CELLS,
-                "listen before the grid is shown, or set `mode` to `interactive`",
-            ),
+            _ => listened,
         };
         if takes_keys {
             grid = grid.on_input(c.emitter_with(NodeEventKind::CellInput));

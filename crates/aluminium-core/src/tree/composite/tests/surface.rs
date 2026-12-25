@@ -343,40 +343,88 @@ fn a_listener_counts_until_the_surface_is_shown() {
     }
 }
 
+/// How often Return, pressed in the window's grid, is reported.
+fn typed(ui: &mut HeadlessUi) -> usize {
+    let grid = ui.only(WidgetKind::CellGrid);
+    ui.focus(grid);
+    ui.press_key(W, Key::Enter, Modifiers::NONE);
+    let events = ui.core().take_app_events();
+    let input = |e: &&AppEvent| {
+        matches!(
+            e,
+            AppEvent::Node {
+                kind: NodeEventKind::CellInput(crate::protocol::CellInput::Key { .. }),
+                ..
+            }
+        )
+    };
+    events.iter().filter(input).count()
+}
+
+/// A window with a grid (1) in `mode`, whose client listens or not.
+fn grid(mode: &str, listens: bool) -> HeadlessUi {
+    let mut ops = vec![create(1, "CellGrid"), prop(1, "mode", text(mode))];
+    if listens {
+        ops.push(listen(1, EventMask::CELLS));
+    }
+    ops.extend([create(100, "VStack"), slot(100, "children", 1), open(100)]);
+    let ui = client(&ops);
+    let _ = told_too_late();
+    ui
+}
+
+/// `auto` goes by the listener there was when the grid was shown, in
+/// whichever mode it was shown.
+#[test]
+fn a_grid_switched_to_auto_goes_by_the_listener_it_was_shown_with() {
+    for mode in ["readOnly", "interactive"] {
+        for first in [false, true] {
+            let mut ui = grid(mode, first);
+            let at = format!("{mode}, first: {first}");
+            // The other way round, then to `auto`, then listening.
+            let other = match first {
+                true => EventMask::NONE,
+                false => EventMask::CELLS,
+            };
+            apply(&mut ui, listen(1, other));
+            assert_eq!(told_too_late(), 0, "{at}: `mode` does not go by it");
+            apply(&mut ui, prop(1, "mode", text("auto")));
+            apply(&mut ui, listen(1, EventMask::CELLS));
+            assert_eq!(typed(&mut ui), usize::from(first), "{at}");
+        }
+    }
+}
+
+/// The warning is about the mode the grid has now.
+#[test]
+fn a_late_listener_is_told_so_only_while_the_mode_goes_by_it() {
+    let mut ui = grid("auto", false);
+    for (mode, told, takes_keys) in [
+        ("interactive", 0, true),
+        ("auto", 1, false),
+        ("readOnly", 0, false),
+        ("auto", 1, false),
+    ] {
+        apply(&mut ui, prop(1, "mode", text(mode)));
+        apply(&mut ui, listen(1, EventMask::NONE));
+        apply(&mut ui, listen(1, EventMask::CELLS));
+        assert_eq!(told_too_late(), told, "{mode}");
+        assert_eq!(typed(&mut ui), usize::from(takes_keys), "{mode}");
+    }
+}
+
 /// A grid whose `mode` is `auto` takes keys if the client listens when it is
 /// first shown; an `interactive` one reports them to whoever listens.
 #[test]
 fn a_cell_grid_takes_keys_or_not_from_when_it_is_first_shown() {
-    let typed = |ui: &mut HeadlessUi| {
-        let grid = ui.only(WidgetKind::CellGrid);
-        ui.focus(grid);
-        ui.press_key(W, Key::Enter, Modifiers::NONE);
-        let events = ui.core().take_app_events();
-        let input = |e: &&AppEvent| {
-            matches!(
-                e,
-                AppEvent::Node {
-                    kind: NodeEventKind::CellInput(crate::protocol::CellInput::Key { .. }),
-                    ..
-                }
-            )
-        };
-        events.iter().filter(input).count()
-    };
     for (mode, first, takes_keys) in [
         ("auto", false, false),
         ("auto", true, true),
         ("interactive", false, true),
         ("readOnly", true, false),
     ] {
-        let mut ops = vec![create(1, "CellGrid"), prop(1, "mode", text(mode))];
-        if first {
-            ops.push(listen(1, EventMask::CELLS));
-        }
-        ops.extend([create(100, "VStack"), slot(100, "children", 1), open(100)]);
-        let mut ui = client(&ops);
-        let grid = ui.only(WidgetKind::CellGrid);
-        let _ = told_too_late();
+        let mut ui = grid(mode, first);
+        let shown = ui.only(WidgetKind::CellGrid);
         for listens in [first, true, false, true] {
             let mask = match listens {
                 true => EventMask::CELLS,
@@ -385,7 +433,7 @@ fn a_cell_grid_takes_keys_or_not_from_when_it_is_first_shown() {
             let at = format!("{mode}, first: {first}, listens: {listens}");
             let sent = apply_and_take(&mut ui, &[listen(1, mask)]);
             assert!(sent.is_empty(), "{at}: {sent:?}");
-            assert_eq!(ui.only(WidgetKind::CellGrid), grid);
+            assert_eq!(ui.only(WidgetKind::CellGrid), shown);
             assert_eq!(typed(&mut ui), usize::from(takes_keys && listens), "{at}");
             let told = usize::from(mode == "auto" && !first && listens);
             assert_eq!(told_too_late(), told, "{at}");

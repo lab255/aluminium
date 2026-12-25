@@ -507,10 +507,13 @@ impl Composite {
     /// Whether the client listened for any of `mask` when the node was first
     /// shown, for a kind that is something else for a listener (a button, a
     /// grid that takes keys). It stays what it is from then on, as a native
-    /// role does; `instead` tells a client that listens later what to do.
+    /// role does. Ask on every build, also while the answer makes no
+    /// difference (`matters`), so that it is known when it does: `instead`
+    /// then tells a client that listens later what to do.
     pub(crate) fn mounted_listening(
         &self,
         mask: crate::runtime::tree::EventMask,
+        matters: bool,
         instead: &'static str,
     ) -> bool {
         let mounted = self.keep(|| MountedListening {
@@ -520,8 +523,10 @@ impl Composite {
                 .core
                 .upgrade()
                 .map(|rc| rc.borrow().presentation.chrome.batches),
+            matters: Rc::default(),
             instead,
         });
+        mounted.matters.set(matters);
         mounted.listening.get()
     }
 }
@@ -534,6 +539,8 @@ struct MountedListening {
     /// The batch it was mounted in: until that is sent nothing is shown, and
     /// the order of the ops in it does not matter.
     batch: Option<u64>,
+    /// Whether the last build was one thing or the other for it.
+    matters: Rc<std::cell::Cell<bool>>,
     instead: &'static str,
 }
 
@@ -563,7 +570,7 @@ impl CompositeState {
         } else if mounted.batch == Some(batch) {
             mounted.listening.set(now);
             Listened::Rebuild
-        } else if now {
+        } else if now && mounted.matters.get() {
             Listened::TooLate(mounted.instead)
         } else {
             Listened::Same
