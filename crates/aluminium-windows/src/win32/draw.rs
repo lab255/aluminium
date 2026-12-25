@@ -122,8 +122,10 @@ fn dc_target(factory: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: Direct2D fails, as it does when the device is lost.
-    pub(super) static FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: how many more drawings succeed before Direct2D fails, as it
+    /// does when the device is lost.
+    pub(super) static DRAWS_LEFT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(usize::MAX) };
 }
 
 /// Paint into `hdc` (whose client area is `rect`, pixels) with `draw`,
@@ -136,8 +138,12 @@ pub(super) fn with_target(
     draw: impl FnOnce(&ID2D1Factory, &ID2D1RenderTarget) -> Result<()>,
 ) -> bool {
     #[cfg(test)]
-    if FAIL.with(std::cell::Cell::get) {
-        return false;
+    {
+        let left = DRAWS_LEFT.with(std::cell::Cell::get);
+        if left == 0 {
+            return false;
+        }
+        DRAWS_LEFT.with(|d| d.set(left - 1));
     }
     let mut slot = shared.d2d.borrow_mut();
     if slot.is_none() {

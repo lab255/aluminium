@@ -115,7 +115,10 @@ fn drawn_style(style: ButtonStyle, role: ButtonRole) -> ButtonStyle {
     }
 }
 
-/// WinUI's colours for a button of `style` in `pointer`'s state.
+/// The colours of a button of `style` in `pointer`'s state: WinUI's, but
+/// for the accent and a link's label, which are this backend's
+/// `SystemColor::Accent` and `Link` (WinUI's shades of them are asked for in
+/// `docs/design/WAVE4B.md`).
 pub(super) fn look(style: ButtonStyle, pointer: Pointer, palette: Palette) -> Look {
     match palette {
         Palette::HighContrast => contrast_look(style, pointer),
@@ -318,7 +321,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
     );
     if state & BST_FOCUS != 0 && focus_cues_shown(hwnd) {
         let radii = CornerRadii::all(RADIUS);
-        super::draw::paint_focus_visual(shared, hdc, &rect, palette, radii, dpi);
+        return super::draw::paint_focus_visual(shared, hdc, &rect, palette, radii, dpi);
     }
     true
 }

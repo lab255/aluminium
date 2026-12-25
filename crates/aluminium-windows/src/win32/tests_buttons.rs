@@ -1,13 +1,15 @@
 //! Native tests for the drawn push button (`button.rs`) and for when the
 //! focus visual shows (`cues.rs`), read from captured pixels. The colours
 //! expected are WinUI's published ones (`Button_themeresources.xaml`)
-//! composited over the window's face, at 100, 150 and 200 percent.
+//! composited over the window's face, at 100, 150 and 200 percent, but for
+//! the accent and `Link`, which are this backend's (WinUI's shades of them,
+//! asked for in `docs/design/WAVE4B.md`, are still to come).
 
 use std::cell::RefCell;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Appearance, Key, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Appearance, Key, MenuPresentation, WidgetId, WidgetKind, WindowId};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -35,11 +37,13 @@ use super::button::button_proc;
 use super::comctl::comctl32;
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
+use super::procs::focus_cues_shown;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_command_bar::{bar_app, item, Log};
+use super::tests_drawn_menu_bar;
 use super::tests_drawn_menus::{shown, to_front, until};
 use super::tests_interaction::button_named;
-use super::tests_primitives::capture;
+use super::tests_primitives::{capture, focus_cues};
 
 const W: WindowId = WindowId(1);
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
@@ -51,7 +55,8 @@ impl Drop for Restore {
     fn drop(&mut self) {
         ACCENT_OVERRIDE.with(|a| a.set(None));
         CONTRAST_THEME.with(|t| t.set(None));
-        super::draw::FAIL.with(|f| f.set(false));
+        super::draw::DRAWS_LEFT.with(|d| d.set(usize::MAX));
+        super::behind::FAIL_COPY.with(|f| f.set(false));
     }
 }
 
@@ -227,10 +232,10 @@ fn point_at(hwnd: HWND, down: bool) {
     }
 }
 
-/// Every style and state has WinUI's fill, label and border, in light and
-/// dark and at each scale.
+/// Every style and state has its fill, label and border, in light and dark
+/// and at each scale: WinUI's, over this backend's accent and link colour.
 #[test]
-fn buttons_have_winuis_colours_in_every_style_and_state() {
+fn buttons_have_their_colours_in_every_style_and_state() {
     let _serial = serial();
     if high_contrast() {
         return; // `a_contrast_theme_…` is this test's twin
@@ -556,6 +561,18 @@ fn the_focus_visual_follows_the_keyboard_and_leaves_with_the_pointer() {
     assert!(ringed(&driver, link), "and the keyboard brings it back");
 }
 
+/// Where `slot` of `bar` is on the screen.
+fn rect_of(bar: &super::command_bar::CommandBar, slot: Slot, dpi: u32) -> RECT {
+    let r = bar.slot_rect(slot, dpi).unwrap();
+    let at = screen_rect(bar.hwnd);
+    RECT {
+        left: at.left + r.left,
+        top: at.top + r.top,
+        right: at.left + r.right,
+        bottom: at.top + r.bottom,
+    }
+}
+
 /// The command bar's focus visual follows the keyboard as the content's
 /// does: F6 and the arrows show it, a press on the bar hides it, though
 /// the bar keeps the focus.
@@ -576,14 +593,7 @@ fn a_press_after_f6_takes_the_focus_visual_off_the_bar() {
         let st = driver.session().shared.state.borrow();
         let w = &st.windows[&W.0];
         let bar = w.bar.as_ref().unwrap();
-        let r = bar.slot_rect(Slot::Item(index), w.dpi).unwrap();
-        let at = screen_rect(bar.hwnd);
-        RECT {
-            left: at.left + r.left,
-            top: at.top + r.top,
-            right: at.left + r.right,
-            bottom: at.top + r.bottom,
-        }
+        rect_of(bar, Slot::Item(index), w.dpi)
     };
     let ringed = |driver: &Win32TestDriver, title: &str| {
         Shot::at_screen(driver, slot(driver, title)).ringed()
@@ -603,6 +613,107 @@ fn a_press_after_f6_takes_the_focus_visual_off_the_bar() {
     driver.pump(SETTLE);
     assert!(ringed(&driver, "Share"), "an arrow brings it back");
     assert!(!ringed(&driver, "Add"));
+    // So does every other key that moves in the bar.
+    for key in [Key::End, Key::Home, Key::ArrowRight, Key::ArrowLeft] {
+        focus_cues(&mut driver, false);
+        let before = driver.toolbar_focus(W);
+        driver.key_press(W, key, Modifiers::NONE).unwrap();
+        driver.pump(SETTLE);
+        assert!(driver.toolbar_focus(W) != before, "{key:?} moves");
+        let slot = {
+            let st = driver.session().shared.state.borrow();
+            let w = &st.windows[&W.0];
+            let bar = w.bar.as_ref().unwrap();
+            rect_of(bar, bar.focus.unwrap(), w.dpi)
+        };
+        let shot = Shot::at_screen(&driver, slot);
+        assert!(shot.ringed(), "{key:?} shows it where it went");
+    }
+}
+
+/// Outside the bar too, a key that moves the focus or a selection shows the
+/// focus visual, and one that types or does nothing leaves it.
+#[test]
+fn the_keys_that_move_show_the_focus_visual() {
+    let _serial = serial();
+    let picked = signal(None::<&'static str>);
+    let chosen = signal(0usize);
+    let handle = FocusHandle::new();
+    let target = handle.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Keys", move || {
+                let target = target.clone();
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Button::new("Go").on_click(move || target.focus()))
+                    .child(TextInput::new().a11y_label("Name").focus_handle(&handle))
+                    .child(Select::new(["Free", "Pro", "Team"]).bind(chosen))
+                    .child(
+                        List::new(
+                            || vec!["Apple", "Banana", "Cherry"],
+                            |name| *name,
+                            |name| ListRow::new(name.to_string()),
+                        )
+                        .label("Fruit")
+                        .selection(picked),
+                    )
+                    .into()
+            })
+            .size(320.0, 360.0),
+        ),
+    );
+    driver.pump(SETTLE);
+    let go = button_named(&driver, "Go");
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    let select = nth(&driver, WidgetKind::Select, 0);
+    // The one surface here that takes the focus.
+    let list = *driver
+        .widgets()
+        .iter()
+        .find(|id| {
+            let st = driver.session().shared.state.borrow();
+            let w = &st.widgets[&id.0];
+            w.kind == WidgetKind::Surface && w.focusable
+        })
+        .expect("the list");
+    let shown_after = |driver: &mut Win32TestDriver, id: WidgetId, key: Key| {
+        driver.perform(id, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(id));
+        focus_cues(driver, false);
+        driver.key_press(W, key, Modifiers::NONE).unwrap();
+        driver.pump(SETTLE);
+        focus_cues_shown(driver.window_hwnd(W).unwrap())
+    };
+    for key in [
+        Key::Tab,
+        Key::F(6),
+        Key::ArrowLeft,
+        Key::ArrowUp,
+        Key::ArrowRight,
+        Key::ArrowDown,
+        Key::Home,
+        Key::End,
+        Key::PageUp,
+        Key::PageDown,
+    ] {
+        assert!(shown_after(&mut driver, list, key), "{key:?}");
+    }
+    let letter = Key::Character;
+    assert!(shown_after(&mut driver, list, letter('b')), "into the list");
+    assert_eq!(picked.get(), Some("Banana"));
+    assert!(
+        shown_after(&mut driver, select, letter('t')),
+        "to an option"
+    );
+    assert_eq!(chosen.get(), 2);
+    assert!(!shown_after(&mut driver, field, letter('b')), "typed");
+    assert!(!shown_after(&mut driver, go, letter('b')), "nothing");
+    // Return moves nothing itself: what it presses does.
+    assert!(shown_after(&mut driver, go, Key::Enter), "to the field");
+    assert_eq!(driver.focused(), Some(field));
 }
 
 /// The keys that move in an open menu are the menu's: they show no focus
@@ -681,8 +792,33 @@ fn on_screen(hwnd: HWND) -> Vec<u32> {
     }
 }
 
-/// When Direct2D fails in a paint, the button is painted all the same, by
-/// comctl32, in that paint: another comes only when something changes.
+const BLANK: u32 = 0x00FF00FF;
+
+/// Cover the live window `hwnd`, have it painted, and count what of the
+/// cover is left.
+fn left_blank(hwnd: HWND) -> usize {
+    // SAFETY: a brush of our own, over a live window of this thread.
+    unsafe {
+        let dc = GetDC(Some(hwnd));
+        let brush = CreateSolidBrush(COLORREF(BLANK));
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        FillRect(dc, &rect, brush);
+        let _ = DeleteObject(brush.into());
+        ReleaseDC(Some(hwnd), dc);
+    }
+    repaint(hwnd);
+    on_screen(hwnd).iter().filter(|p| **p == BLANK).count()
+}
+
+fn repaint(hwnd: HWND) {
+    // SAFETY: a live window of this thread.
+    let _ = unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
+}
+
+/// When Direct2D or the copy to the window fails in a paint, the button is
+/// painted all the same, by comctl32, in that paint: another comes only
+/// when something changes.
 #[test]
 fn a_button_whose_drawing_fails_is_not_left_blank() {
     let _serial = serial();
@@ -690,26 +826,78 @@ fn a_button_whose_drawing_fails_is_not_left_blank() {
     let mut driver = start(styles());
     driver.pump(SETTLE);
     let hwnd = driver.hwnd(button_named(&driver, "Bordered")).unwrap();
-    let blank = 0x00FF00FF;
-    super::draw::FAIL.with(|f| f.set(true));
-    // SAFETY: a brush of our own, over a live window of this thread.
-    unsafe {
-        let dc = GetDC(Some(hwnd));
-        let brush = CreateSolidBrush(COLORREF(blank));
-        let mut rect = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rect);
-        FillRect(dc, &rect, brush);
-        let _ = DeleteObject(brush.into());
-        ReleaseDC(Some(hwnd), dc);
-        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+    for copy in [false, true] {
+        super::draw::DRAWS_LEFT.with(|d| d.set(if copy { usize::MAX } else { 0 }));
+        super::behind::FAIL_COPY.with(|f| f.set(copy));
+        let left = left_blank(hwnd);
+        let shown = on_screen(hwnd);
+        // comctl32 leaves the corners outside its rounded shape to the
+        // parent.
+        assert!(
+            left * 50 < shown.len(),
+            "copy {copy}: {left} of {} blank",
+            shown.len()
+        );
+        let face = shown[shown.len() / 2 + 4];
+        let ink = |p: &u32| off(*p, face) > 100 && *p != BLANK;
+        let inked = shown.iter().filter(|p| ink(p)).count();
+        assert!(inked > 20, "copy {copy}: a label");
     }
-    let shown = on_screen(hwnd);
-    let left = shown.iter().filter(|p| **p == blank).count();
-    // comctl32 leaves the corners outside its rounded shape to the parent.
-    assert!(left * 50 < shown.len(), "{left} of {} blank", shown.len());
-    let face = shown[shown.len() / 2 + 4];
-    let ink = |p: &u32| off(*p, face) > 100 && *p != blank;
-    assert!(shown.iter().filter(|p| ink(p)).count() > 20, "a label");
+}
+
+/// A focus visual that cannot be drawn is a failed paint too: comctl32
+/// draws the button, with its own.
+#[test]
+fn a_button_whose_focus_visual_fails_is_drawn_by_comctl32() {
+    let _serial = serial();
+    let _restore = Restore;
+    let mut driver = start(styles());
+    let id = button_named(&driver, "Bordered");
+    let hwnd = driver.hwnd(id).unwrap();
+    driver.perform(id, NativeAction::Focus);
+    focus_cues(&mut driver, true);
+    let with_draws = |left: usize| {
+        super::draw::DRAWS_LEFT.with(|d| d.set(left));
+        repaint(hwnd);
+        (
+            on_screen(hwnd),
+            left - super::draw::DRAWS_LEFT.with(std::cell::Cell::get),
+        )
+    };
+    let (own, draws) = with_draws(1000);
+    let (native, _) = with_draws(0);
+    assert!(own != native);
+    let (last_fails, _) = with_draws(draws - 1);
+    assert!(last_fails == native, "all but the focus visual was drawn");
+}
+
+/// The bars have no other look to fall back on: they are drawn straight
+/// onto the window.
+#[test]
+fn a_bar_that_cannot_be_copied_is_not_left_blank() {
+    let _serial = serial();
+    let _restore = Restore;
+    let auto = MenuPresentation::Auto;
+    let (driver, _log) = tests_drawn_menu_bar::launch(auto, auto);
+    let strip = tests_drawn_menu_bar::strip(&driver).unwrap();
+    let bar = {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&W.0].bar.as_ref().unwrap().hwnd
+    };
+    for (what, hwnd) in [("toolbar", bar), ("menu bar", strip)] {
+        repaint(hwnd);
+        let drawn = on_screen(hwnd);
+        super::behind::FAIL_COPY.with(|f| f.set(true));
+        assert_eq!(left_blank(hwnd), 0, "{what}");
+        // But for the rounding of what Direct2D blends.
+        let far = on_screen(hwnd)
+            .iter()
+            .zip(&drawn)
+            .map(|(a, b)| off(*a, *b))
+            .max();
+        assert!(far <= Some(3), "{what}: as it always is, {far:?}");
+        super::behind::FAIL_COPY.with(|f| f.set(false));
+    }
 }
 
 /// The style read back is the one drawn: with the renderer gone, it is

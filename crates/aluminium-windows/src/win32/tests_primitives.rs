@@ -1248,7 +1248,7 @@ fn luma(p: u32) -> i32 {
 }
 
 /// Show or hide `window`'s keyboard focus cues, as Tab or a click would.
-fn focus_cues(driver: &mut super::driver::Win32TestDriver, shown: bool) {
+pub(super) fn focus_cues(driver: &mut super::driver::Win32TestDriver, shown: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
     const UIS_SET: usize = 1;
     const UIS_CLEAR: usize = 2;

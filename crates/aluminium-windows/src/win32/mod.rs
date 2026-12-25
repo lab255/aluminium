@@ -638,6 +638,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     // The focus visual follows what was used last. Input a menu took above
     // was the menu's, and leaves the content's as it was.
     cues::follow(msg);
+    let _key = cues::KeyPress::enter(msg);
     // An alert drawn inside its window is a dialog of its own, with no
     // modal loop: its keys go through the dialog manager here.
     if let Some(popup) = drawn_alert::popup_of(shared, msg) {

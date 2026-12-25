@@ -1745,7 +1745,7 @@ fn rect_f(r: RECT) -> D2D_RECT_F {
 }
 
 /// Paint the bar into `hdc`.
-fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC) {
+fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC, print: bool) {
     let Some(p) = read_paint(shared, bar_hwnd) else {
         return;
     };
@@ -1755,10 +1755,15 @@ fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC) {
         right: p.size.0,
         bottom: p.size.1,
     };
-    super::behind::buffered(hdc, &all, |dc| {
+    let painted = super::behind::buffered(hdc, &all, |dc| {
         paint_into(shared, dc, &all, &p);
         true
     });
+    // Straight onto the window, then. A print's DC may start elsewhere,
+    // which Direct2D ignores (`behind::buffered`).
+    if !painted && !print {
+        paint_into(shared, hdc, &all, &p);
+    }
 }
 
 fn paint_into(shared: &Shared, dc: HDC, all: &RECT, p: &BarPaint) {
@@ -1967,14 +1972,14 @@ fn bar_message(
             // SAFETY: this window's WM_PAINT; the DC is released by EndPaint.
             unsafe {
                 let hdc = BeginPaint(hwnd, &mut ps);
-                paint(shared, hwnd, hdc);
+                paint(shared, hwnd, hdc, false);
                 let _ = EndPaint(hwnd, &ps);
             }
             Some(LRESULT(0))
         }
         // A print (PrintWindow, a capture) draws what WM_PAINT draws.
         WM_PRINTCLIENT => {
-            paint(shared, hwnd, HDC(wparam.0 as *mut c_void));
+            paint(shared, hwnd, HDC(wparam.0 as *mut c_void), true);
             Some(LRESULT(0))
         }
         WM_GETDLGCODE => Some(LRESULT(DLGC_WANTARROWS)),
