@@ -518,7 +518,7 @@ macro_rules! time_methods {
 /// # let due = signal(Date::new(2026, 12, 15)?);
 /// let form = Column::new()
 ///     .child(DatePicker::new(due))
-///     .child(Dyn::new(move || Text::new(due.get().to_string())));
+///     .child(Dyn::new(move || Text::new(due.get().to_string()).into()));
 /// # Ok(form.into())
 /// # }
 /// ```
