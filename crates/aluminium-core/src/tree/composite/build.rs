@@ -34,12 +34,6 @@ pub(crate) struct CompositeState {
     /// The layout style the client set (`Op::SetStyle`): its outer layout
     /// (size, flex, margins, alignment) is applied to the expansion's root.
     pub style: RefCell<Option<Style>>,
-    /// The style of the scope this composite is the whole content of
-    /// ([`Composite::scoped_view`]), over its own.
-    pub scope_style: RefCell<Option<Style>>,
-    /// The kind's build has given its root the client's style already
-    /// ([`Composite::client_props_on`]).
-    pub styled: Cell<bool>,
     /// The widget props the client set on the node (`Op::SetProp`), at most
     /// one of a kind: applied over the expansion's own on every render.
     pub client_props: RefCell<Vec<Prop>>,
@@ -78,13 +72,6 @@ pub(crate) struct EditCount {
 }
 
 impl CompositeState {
-    /// The client's styles for the root of what this renders, each over the
-    /// one before.
-    pub fn styles(&self) -> impl Iterator<Item = Style> {
-        let own = self.style.borrow().clone();
-        own.into_iter().chain(self.scope_style.borrow().clone())
-    }
-
     /// The current value of `name`, with the default filled in.
     pub(crate) fn value(&self, name: &str) -> Value {
         let Some(spec) = self.spec.prop(name) else {
@@ -388,21 +375,6 @@ impl Composite {
             .collect()
     }
 
-    /// The first node in slot `name` as all of this composite's view: a
-    /// composite there takes this one's outer layout, over its own.
-    pub fn scoped_view(&self, name: &str) -> Option<View> {
-        let child = self.first(name)?;
-        if !child.is_composite() {
-            return Some(child.view());
-        }
-        self.state.styled.set(true);
-        let style = self.state.styles().reduce(|mut own, scope| {
-            super::host::outer_layout(&mut own, &scope);
-            own
-        });
-        Some(child.view_in(style))
-    }
-
     /// The first node in slot `name`.
     pub fn first(&self, name: &str) -> Option<SlotChild> {
         self.slot(name).into_iter().next()
@@ -418,13 +390,6 @@ impl Composite {
     /// back to its default on the same widget (`reconcile::patch_element`).
     pub(crate) fn client_props_on<B: crate::view::ElementBuilder>(&self, mut builder: B) -> B {
         let el = builder.el_mut();
-        // The style too, here rather than on the finished view: a control
-        // becomes a boundary that has no layout of its own, around whichever
-        // tier the theme picks. So it is laid out as Rust's builder is.
-        for style in self.state.styles() {
-            super::host::outer_layout(&mut el.style, &style);
-        }
-        self.state.styled.set(true);
         for prop in self.state.client_props.borrow().iter() {
             // `host::render` hides the whole view.
             if !matches!(prop, Prop::Hidden(_)) && client_prop_default(prop).as_ref() != Some(prop)
@@ -562,16 +527,8 @@ impl SlotChild {
     /// The child as a view: a composite renders as part of its parent, any
     /// other node is placed as it is, keeping its widgets.
     pub fn view(&self) -> View {
-        self.view_in(None)
-    }
-
-    /// [`view`](Self::view), with the outer layout of a scope around it.
-    fn view_in(&self, scope: Option<Style>) -> View {
         match &self.composite {
-            Some(state) => {
-                *state.scope_style.borrow_mut() = scope;
-                super::host::inline_view(&self.core, state.clone()).inlined(self.id)
-            }
+            Some(state) => super::host::inline_view(&self.core, state.clone()).inlined(self.id),
             None => View {
                 node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(self.id)),
             },

@@ -7,7 +7,7 @@ use crate::components::layout::{
 use crate::protocol::ControlSize;
 use crate::style::{Align, Justify};
 use crate::tree::composite::{CompositeSpec, PropDefault, PropSpec, PropType, SlotSpec};
-use crate::view::{Column, View};
+use crate::view::View;
 
 const ALIGNS: &[&str] = &["Default", "Start", "Center", "End", "Stretch", "Baseline"];
 const ALIGN_TABLE: &[(&str, Option<Align>)] = &[
@@ -218,8 +218,7 @@ pub(crate) static CONTROL_SIZE_SCOPE: CompositeSpec = CompositeSpec::new(
     "components::layout::ControlSizeScope",
     |c| {
         let size = control_size(c).unwrap_or(ControlSize::Regular);
-        let content = c.scoped_view("content");
-        ControlSizeScope::new(size, content.unwrap_or_else(|| Column::new().into())).into()
+        ControlSizeScope::new(size, first_view(c, "content")).into()
     },
 )
 .doc("Gives the controls in its content a size class.")

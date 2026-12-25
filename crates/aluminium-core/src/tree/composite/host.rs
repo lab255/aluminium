@@ -712,8 +712,6 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         owner: Cell::new(None),
         scope,
         style: RefCell::new(None),
-        scope_style: RefCell::new(None),
-        styled: Cell::new(false),
         client_props: RefCell::new(Vec::new()),
         focus: FocusHandle::new(),
         data: Cell::new(false),
@@ -1157,11 +1155,10 @@ fn expand(rc: &Rc<RefCell<CoreInner>>, state: Rc<CompositeState>) {
 /// A composite's view: its kind's build, with the client's outer layout,
 /// hidden if the client hid it.
 fn render(composite: &Composite) -> View {
-    composite.state.styled.set(false);
     let view = untrack(|| (composite.state.spec.build)(composite));
-    let view = match composite.state.styled.get() {
-        true => view,
-        false => composite.state.styles().fold(view, restyle_root),
+    let view = match composite.state.style.borrow().clone() {
+        Some(style) => restyle_root(view, style),
+        None => view,
     };
     let props = composite.state.client_props.borrow();
     if props.contains(&Prop::Hidden(true)) {
@@ -1280,12 +1277,6 @@ fn restyle_root(view: View, style: Style) -> View {
             outer_layout(&mut el.style, &style);
             ViewNode::Element(el)
         }
-        // A boundary with no layout of its own: its content's root has it.
-        ViewNode::Dyn(mut dv) if dv.transparent => {
-            let builder = dv.builder;
-            dv.builder = Rc::new(move || restyle_root(builder(), style.clone()));
-            ViewNode::Dyn(dv)
-        }
         ViewNode::Dyn(mut dv) => {
             outer_layout(&mut dv.style, &style);
             ViewNode::Dyn(dv)
@@ -1301,7 +1292,7 @@ fn restyle_root(view: View, style: Style) -> View {
 }
 
 /// Copy the fields of `client` that differ from the default onto `own`.
-pub(super) fn outer_layout(own: &mut Style, client: &Style) {
+fn outer_layout(own: &mut Style, client: &Style) {
     let default = Style::default();
     macro_rules! take {
         ($($field:ident),*) => {
