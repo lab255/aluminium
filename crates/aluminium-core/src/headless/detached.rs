@@ -14,7 +14,7 @@ use crate::runtime::tree::composite::lookup;
 use crate::runtime::tree::{NodeId, Op};
 use crate::UiCore;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,7 @@ pub(crate) fn trace_batch(batch: &[Mutation]) {
         return;
     }
     let Some(mut file) = trace_file() else {
+        forget_midnights();
         return;
     };
     for mutation in settled(batch) {
@@ -77,18 +78,30 @@ pub(crate) fn trace_batch(batch: &[Mutation]) {
 }
 
 thread_local! {
-    /// The lengths of the timers that run until midnight on this thread.
-    static UNTIL_MIDNIGHT: RefCell<HashSet<u64>> = RefCell::default();
+    /// The lengths of the timers until midnight that no trace has shown
+    /// yet, one for each timer.
+    static UNTIL_MIDNIGHT: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A calendar starts a timer of `ms` that ends at midnight: the one timer
 /// whose length depends on when it starts, so another each run.
 pub(crate) fn note_until_midnight(ms: u64) {
-    UNTIL_MIDNIGHT.with_borrow_mut(|all| all.insert(ms));
+    UNTIL_MIDNIGHT.with_borrow_mut(|all| all.push(ms));
 }
 
+/// Called when a core closes, in a build with debug assertions: a timer it
+/// has not sent by now is never started.
+pub(crate) fn forget_midnights() {
+    let _ = UNTIL_MIDNIGHT.try_with(|all| all.take());
+}
+
+/// Whether a timer of `ms` was noted. That uses the note up: the next one
+/// of this length is another timer.
 fn until_midnight(ms: u64) -> bool {
-    UNTIL_MIDNIGHT.with_borrow(|all| all.contains(&ms))
+    UNTIL_MIDNIGHT.with_borrow_mut(|all| {
+        let noted = all.iter().position(|noted| *noted == ms);
+        noted.map(|at| all.swap_remove(at)).is_some()
+    })
 }
 
 /// `batch` in an order that is the same each time: a table sends the
@@ -206,6 +219,20 @@ fn traces(dir: &Path) -> BTreeMap<String, String> {
 mod tests {
     use super::*;
     use crate::protocol::TableRow;
+
+    #[test]
+    fn a_note_of_a_timer_until_midnight_is_for_that_timer() {
+        note_until_midnight(52_200_000);
+        note_until_midnight(52_200_000);
+        let noted = [(); 3].map(|()| until_midnight(52_200_000));
+        assert_eq!(noted, [true, true, false]);
+        // One a core never sent goes with the core.
+        let window = crate::Window::new("One", || crate::view::Text::new("text").into());
+        let ui = crate::headless::HeadlessUi::new(crate::App::new().window(window));
+        note_until_midnight(52_200_000);
+        drop(ui);
+        assert!(!until_midnight(52_200_000));
+    }
 
     #[test]
     fn two_writes_to_one_row_keep_their_order() {

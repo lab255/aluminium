@@ -162,8 +162,9 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
         }
         Prop::AccessibilityIdentifier(identifier) => {
             match identifier.is_empty() {
-                // As on a new widget: GTK names it after its type.
-                true => node.set_widget_name(node.type_().name()),
+                // No name, as on a new widget: its type's name given to it
+                // would be a CSS id.
+                true => node.set_property("name", None::<&str>),
                 false => node.set_widget_name(identifier),
             }
             entry.state.a11y_identifier = (!identifier.is_empty()).then(|| identifier.clone());

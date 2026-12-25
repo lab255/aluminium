@@ -38,6 +38,9 @@ impl Drop for QueueOwner {
         for message in self.shared.close() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(message)));
         }
+        if cfg!(debug_assertions) {
+            crate::headless::detached::forget_midnights();
+        }
     }
 }
 

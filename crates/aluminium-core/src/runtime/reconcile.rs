@@ -329,8 +329,12 @@ impl CoreInner {
 ///
 /// The first `done` children have had their views already.
 fn reconcile_by_identity(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>, done: usize) {
-    let mut before = rc.borrow().tree.children(host);
-    let children = before.split_off(done.min(before.len()));
+    let mut children = rc.borrow().tree.children(host);
+    let mut before = Vec::new();
+    if done > 0 {
+        let rest = children.split_off(done.min(children.len()));
+        before = std::mem::replace(&mut children, rest);
+    }
     let mut old = OldChildren::new(&rc.borrow(), &children);
     let claims: Vec<Option<NodeId>> = views
         .iter()
