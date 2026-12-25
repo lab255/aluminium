@@ -897,6 +897,90 @@ so does Windows. Linux has no signal for one: the locale is `LC_TIME`'s,
 read when the app starts and again whenever the desktop reports another
 setting (dark mode, text size, motion).
 
+## ColorPicker
+
+```rust
+ColorPicker::new(accent)                                   // Signal<Rgba>
+ColorPicker::new(accent).alpha(true).palette(BRAND.to_vec())
+ColorPicker::new(accent).style(ColorPickerStyle::Inline)
+ColorPicker::new(tag).style(ColorPickerStyle::Swatches)
+    .palette_named([(RED, "Urgent"), (GREEN, "Done")])
+
+Field::new("Accent", move || ColorPicker::new(accent))
+```
+
+A colour, chosen from a panel: a square for the saturation and the
+brightness, a slider for the hue and, when asked for, one for the opacity,
+then the colour itself, its hex code and a palette. Aluminium draws it on
+every platform, in the theme's colours.
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Style | `Automatic`: a well that opens the panel | `.style(ColorPickerStyle::Well)`; `Inline`: the panel in the page; `Swatches`: the palette alone |
+| Alpha | Not offered: a colour the user chooses is opaque. One the app sets is shown as it is | `.alpha(true)`, a value, closure or signal |
+| When the signal changes | `ColorUpdate::Live`: while the user drags | `.update(ColorUpdate::OnCommit)`: on release, when the focus leaves what the arrow keys changed, or when the panel closes |
+| Escape in the panel | `FlyoutEscape::Revert`: closes it and restores the colour from before it opened | `.escape(FlyoutEscape::Keep)`: closes it and keeps the new one |
+| A click outside the panel, or Return in it | Closes it and keeps the colour | None: Escape is the cancel |
+| Swatches | None under the panel; `Swatches` alone has twelve hues, black, white and two greys | `.palette(..)`, `.palette_named(..)`; `.palette` takes a closure or signal too |
+| Hex field | Shown | `.hex_field(false)` |
+| Names | English | `.strings(ColorStrings { .. })`: the parts' names and the 24 colour names |
+| Colour space | sRGB, 8 bits a channel, as `Rgba` is | None |
+
+`.on_change(f)` runs after the user changed the colour. A colour the app
+sets shows at once, also in an open panel, where it becomes what Escape
+restores; it runs no `on_change`. An app may correct a colour in
+`on_change`: the corrected one is shown. `.enabled(..)`, `.hidden(..)`,
+`.control_size(..)`, `.focus_handle(..)`, `.autofocus()`, `.a11y_label(..)`,
+`.width(..)` and `.grow()` are as for other controls.
+
+A drag cut short (the window loses the keyboard, the system takes the
+pointer) keeps the colour it got to, and counts as let go. Disabling or
+hiding the picker closes its panel; with `OnCommit`, a colour not let go of
+yet is dropped.
+
+Dragging to black or grey and back returns to the same hue: the picker
+remembers what `Rgba` cannot say.
+
+**Keys.**
+
+| Where | Key | Effect |
+|---|---|---|
+| Well | Space; Return on Windows and Linux | open the panel |
+| Square | arrows; with Shift | 1% of saturation or brightness; 10% |
+| Slider | arrows | 1 degree, or 1% |
+| | Page Up, Page Down | 10 |
+| | Home, End | the ends |
+| Hex field | Return, or leaving it | apply `RGB`, `RRGGBB` or, with alpha, `RRGGBBAA`, with or without `#`; anything else puts the old text back |
+| Palette | arrows, Home, End | move between the swatches |
+| | Return, Space | choose |
+| Panel of a well | Escape | close, taking the change back |
+| | Return, where nothing above takes it | close, keeping the colour |
+
+**Accessibility.** The well has the colour well role (a button on Windows
+and Linux, which have none), named by its label, with the colour in words
+as its value: "dark blue, #1A2B6C". The square is two sliders, Saturation
+and Brightness, one Tab stop; each slider can be read and set by assistive
+technology. Swatches are radio buttons named by the app or by their colour.
+
+**Size.** 240 points wide at a 13-point body font, wider with larger text,
+and no wider than its place. A well's panel is no wider than its window.
+
+**Without `shape_gradients`** the square is 12 by 8 flat colours, and the
+sliders have the theme's own rail. It works the same.
+
+**Test ids.** The parts get theirs from `.test_id("accent")`:
+`accent.panel`, `accent.square`, `accent.saturation`, `accent.brightness`,
+`accent.hue`, `accent.opacity`, `accent.preview`, `accent.hex`,
+`accent.swatches`, and a swatch by its place, `accent.swatch.0`.
+
+**Theming.** The well is a `text_field`, the knobs are the `slider_thumb`
+and the swatches have a style of their own, `swatch`: its `rest` border is
+the edge of the colour, its `selected` and `focused` borders are the rings
+around it.
+
+**From TypeScript.** The composite kind `ColorPicker` takes and gives back
+hex codes and reports `ColorChanged`; the typed builder comes with W6-L2.
+
 ## ProgressBar
 
 ```rust
