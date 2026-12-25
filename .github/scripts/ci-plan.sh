@@ -5,6 +5,9 @@
 #   native=true|false    whether the native jobs run
 #   bench=true|false     whether the benchmarks run
 #   selftest=true|false  whether the benchmark check's 2x self-test runs
+#   captures=true        only for a dispatch with CAPTURES_ONLY: `check` only
+#                        builds the visual runner, `native` only takes the
+#                        captures, and ci-ok fails, as nothing was tested
 #
 # after a line on stderr saying why. Runner minutes are the scarce
 # resource: macOS bills ten times Linux and a full run costs about 45 macOS
@@ -28,6 +31,7 @@
 #   LABELS     its label names, one per line
 #   CHANGED    the paths it changes, one per line
 #   PLATFORMS  workflow_dispatch's platforms input
+#   CAPTURES_ONLY  its captures_only input, true or false
 set -uo pipefail
 
 ALL='["macos-26","ubuntu-26.04","windows-2025"]'
@@ -57,6 +61,10 @@ case ${EVENT:-} in
       linux)   emit "$LINUX" true false false "dispatched, Linux only" ;;
       *) echo "::error::unknown platforms input: ${PLATFORMS}" >&2; exit 1 ;;
     esac
+    if [[ ${CAPTURES_ONLY:-} == true ]]; then
+      echo "plan: captures only, no gate" >&2
+      echo "captures=true"
+    fi
     exit 0 ;;
   pull_request) ;;
   *)
