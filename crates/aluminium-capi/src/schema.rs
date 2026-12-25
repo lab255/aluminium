@@ -272,6 +272,18 @@ pub fn schema() -> Value {
         "windowEvents": variants(&registry, "WindowEventKind"),
         "eventMask": mask,
         "composites": composites(),
+        // How a composite's events and widget props are named in an API:
+        // `{ event: { handler, mask } }` and `{ prop: name }`.
+        "handlers": crate::ui::HANDLERS
+            .iter()
+            .map(|(event, handler, mask, ..)| {
+                (event.to_string(), json!({ "handler": handler, "mask": mask }))
+            })
+            .collect::<serde_json::Map<_, _>>(),
+        "clientProps": crate::ui::CLIENT_PROPS
+            .iter()
+            .map(|(wire, api, ..)| (wire.to_string(), json!(api)))
+            .collect::<serde_json::Map<_, _>>(),
         "nodeIdReserved": aluminium_core::tree::NodeId::RESERVED.to_string(),
         "breakpoints": {
             "medium": first_width(Breakpoint::Medium),
@@ -282,8 +294,25 @@ pub fn schema() -> Value {
                 .expect("Style serialises"),
             "windowOptions": serde_json::to_value(WindowOptions::new(""))
                 .expect("WindowOptions serialises"),
+            "alertOptions": serde_json::to_value(aluminium_core::protocol::AlertOptions::default())
+                .expect("AlertOptions serialises"),
+            "designKit": serde_json::to_value(aluminium_core::theme::DesignKit::new(""))
+                .expect("DesignKit serialises"),
         },
+        "tokens": tokens(),
+        "icons": aluminium_core::protocol::Icon::ALL.iter().map(|i| i.name()).collect::<Vec<_>>(),
         "registry": serde_json::to_value(&registry).expect("registry serialises"),
+    })
+}
+
+/// The theme tokens by group, by the names the wire takes.
+fn tokens() -> Value {
+    use aluminium_core::theme::{ColorToken, Space};
+    use aluminium_core::tree::composite::metric_tokens;
+    json!({
+        "colors": ColorToken::ALL.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>(),
+        "spaces": Space::ALL.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>(),
+        "metrics": metric_tokens().iter().map(|t| format!("{t:?}")).collect::<Vec<_>>(),
     })
 }
 
@@ -429,6 +458,7 @@ pub fn composites() -> Value {
                 json!({
                     "name": f.name,
                     "type": f.ty.name(),
+                    "required": f.required,
                     "fields": fields_json(f.ty),
                 })
             })
@@ -449,6 +479,8 @@ pub fn composites() -> Value {
                         "default": default(p.default),
                         "bound": p.bound,
                         "stream": p.stream,
+                        "required": p.required,
+                        "reportedBy": crate::ui::reported_by(spec, p),
                         "doc": p.doc,
                     })
                 })
@@ -456,7 +488,7 @@ pub fn composites() -> Value {
             let slots: Vec<Value> = spec
                 .slots
                 .iter()
-                .map(|s| json!({ "name": s.name, "doc": s.doc }))
+                .map(|s| json!({ "name": s.name, "single": s.single, "doc": s.doc }))
                 .collect();
             json!({
                 "name": spec.name,
@@ -466,6 +498,7 @@ pub fn composites() -> Value {
                 "props": props,
                 "slots": slots,
                 "events": spec.events,
+                "clientProps": spec.client_props,
             })
         })
         .collect();

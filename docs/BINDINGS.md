@@ -45,7 +45,7 @@ any failing op (below).
 | Op | Effect |
 |---|---|
 | `CreateNode { id, kind }` | A detached node of a `NodeKind`. |
-| `SetProp { id, prop }` | Set one `Prop`. An unchanged value costs nothing. `Hidden(true)` hides the subtree: no layout space, widgets kept. |
+| `SetProp { id, prop }` | Set one `Prop`. An unchanged value costs nothing. `Hidden(true)` hides the subtree: no layout space, widgets kept. On a composite, only the props its kind lists (see [Composites](#composites)). |
 | `SetStyle { id, style }` | Replace the node's layout `Style`. |
 | `InsertChild { parent, child, before }` | Insert `child` before `before` (last when `None`). A child already under `parent` moves (its widgets get a `Reorder`). |
 | `RemoveNode { id }` | Remove the node and its subtree; their widgets are destroyed, leaves first. |
@@ -204,23 +204,58 @@ equivalent Rust code.
 
 The schema export (`aluminium_capi::schema`, and `schema.js` in the JS
 package) lists every kind under `composites`: its `name`, `tag`, the Rust
-`builder` it exposes, and its `props`, `slots` and `events`. Generate
-bindings from it.
+`builder` it exposes, and its `props`, `slots`, `events` and `clientProps`.
+A prop says whether the binding must give it (`required`; a record's field
+too), and a slot whether it holds one node (`single`). Generate bindings
+from it.
 
 * **Props** are set by name with `SetCompositeProp`. A value is a `Value`:
   `Null` (the default), `Bool`, `Int`, `Number`, `Text`, `Color`, `Length`,
   `List` or `Record`, checked against the prop's type (`Enum` props take
-  one of their `names` as `Text`; `Records` props take a list of records
+  one of their `names` as `Text`; `Record` props take one record, and `Records` props a list of them,
   with those fields, which are text except for a list row's `titleLines`
   and `subtitleLines`, which are `Int`). `spacing`, `rowSpacing` and
   `columnSpacing` are other names for `gap`, `rowGap` and `columnGap`: both
   write the same prop, so the last write wins. A prop marked `bound` drives a control in place
   (a switch's `on`, a field's `text`), and the user's changes are kept as
   its value; a prop marked `stream` is a stream of writes into the control
-  (a log's `append`, a web view's `postMessage`): each write is taken in
-  order, none replaces another, and writes made before the composite is
-  shown are kept; any other prop re-renders the composite, and the
+  (a log's `append` and `clear`, a web view's `postMessage` and `reload`):
+  each write is taken once, in the order it was made among all the
+  composite's stream props, none replaces another, and writes made before
+  the composite is shown are kept. No re-render, theme or new widget takes
+  one again; any other prop re-renders the composite, and the
   reconciler patches only what changed.
+* **Widget props**: `SetProp` on a composite sets a prop of the view it
+  builds, if the kind takes it: its names are the schema's `clientProps`.
+  Every kind with a view of its own takes `Hidden`; one that builds a
+  control or a text also takes `Tooltip` and the `Accessibility` props (a
+  search field, segmented control, icon or picker fewer). Any other prop
+  is an `UnknownProp`, never ignored, and so is every one on a kind its
+  owner reads as data (`Section`, `Field`, `LabeledContent`,
+  `NavigableRow`, `Pane`). The client's value lies over the composite's own
+  on the control the composite builds: setting, changing and clearing it
+  go straight to that widget and render nothing. It stays through
+  re-renders, themes and new widgets, and one set while no widget is there
+  to take it waits for the next. An empty text or `false`
+  sets nothing: the composite's own value comes back, or what its owner
+  gives it (a field's name, a control size scope's size), or the widget's
+  default; a client therefore
+  cannot show assistive technology what the kind hides from it. A composite
+  whose view is the client's own node (`ControlSizeScope`) hides that node
+  where it is; shown again, the node is as the client's own `Hidden` says.
+* **What keeps the widgets**: a theme, a style, a widget prop or `Hidden`
+  that comes, changes or goes on a composite leaves the native widgets in it
+  and in its slots mounted, with their focus and text (a hidden or disabled
+  control gives up the focus). So do the kind's own props, except those that
+  change what it is made of: a `Group`'s or `Section`'s `title`, and a
+  `Field`'s or `LabeledContent`'s `label`, between empty and not; a `Page`'s
+  `scroll`; a `Surface`'s `role` to or from `None`; a split's `autosave`; a
+  `Table`'s `columns` and `header`; a `List`'s `buildRows`; a control's
+  `controlStyle`; and the `controlSize` of a stack, `Grid` or `Page` that is
+  itself in a cell of a `Grid`. A `Sidebar`, and a `Table` drawn by the
+  core, get a new widget when their `label` comes or goes. A theme that
+  changes the tier of a control (native or drawn) gives it a new widget,
+  with its value and focus.
 * **Slots** are filled with `InsertSlotChild`. A composite in a slot is read
   by its parent as data (a `Section` in a `Form`'s `sections`, a `Field` in
   a `Section`'s `rows`, a `Pane` in a `SplitView`'s `panes`); any other node
@@ -233,7 +268,12 @@ bindings from it.
   inserts later under the slotted node gets them too. A `List`'s `accessory` slot pairs each child
   with a row by `accessoryKeys`. `InsertChild` into a
   composite fills its first slot. `RemoveNode` on a slotted node takes it
-  out of the slot.
+  out of the slot. Putting a child into a slot, moving one or removing one
+  leaves the other children mounted: each is matched by its node id, a
+  composite as well as a primitive. Two cases are matched by position
+  instead, and may mount again what comes after the change: children a
+  component builds something around (the rows of a `Form`, the cells of a
+  `Grid`), and the panes of a `SplitView`.
 * **Events** come back as `AppEvent::Node` for the composite's id, when the
   binding listens for them: `INVOKED`, `SELECTION` (for `Selected`),
   `ACTIVATED`, `DISMISSED`, and `CONTENT` (split, navigation, title and
@@ -252,12 +292,20 @@ bindings from it.
   `SetStyle` may carry token spacing too (`Style`'s token gap, padding,
   margin and row gap): it is resolved in the core against the node's theme.
 
+`Text` is a composite with a role in the theme's type scale and a token
+colour, and `Surface` takes token colours and lengths over its role's look:
+both follow the theme, where a `Label` or a raw surface has the values the
+binding resolved. A `Surface` with no `role` sent is a `Group`; `None` is
+the plain container that `Surface::new()` makes in Rust.
+
 The app shell's views are composites too: `NavigationSplit` (`sidebar`,
-`content` and `inspector` slots), `Sidebar` (destinations as `items`
+`content`, `detail` and `inspector` slots; `detailShown` is bound and
+reports `Toggled`), `Sidebar` (destinations as `items`
 records, grouped by their `section`; `selected` is bound and reports
 `Selected`), `Tabs` (`tabs` records, with the `content` slot child at each
 tab's index; `selected` is bound) and `StatusBar`. A `NavigationSplit`'s
-sidebar widths follow the theme. While its collapsed sidebar is shown over
+pane widths follow the theme unless `sidebarWidth`, `contentWidth` or
+`inspectorWidth` give a `min`, `ideal` and `max`. While its collapsed sidebar is shown over
 the content, a primitive placed in the `sidebar` slot moves to the overlay
 (a node has one place), so put a composite such as `Sidebar` there.
 

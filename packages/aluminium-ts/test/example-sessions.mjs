@@ -43,6 +43,12 @@ class View {
   byId(id) {
     return this.widgets.find((w) => w.id === id);
   }
+  /** The widget with this accessible name. */
+  labelled(label) {
+    const w = this.widgets.find((x) => x.a11yLabel === label);
+    assert.ok(w, `nothing is named ${JSON.stringify(label)}`);
+    return w;
+  }
   input(placeholder) {
     const w = this.all('TextInput').find((x) => x.placeholder === placeholder);
     assert.ok(w, `no input with placeholder ${JSON.stringify(placeholder)}`);
@@ -67,20 +73,18 @@ function wrap(session) {
 
 export const SESSIONS = {
   async 'counter.ts'(ui) {
-    let v = ui.view();
-    assert.ok(v.has('Count: 0'), v.texts());
-    const reset = v.find('Reset');
+    const count = () => ui.view().labelled('Count').text;
+    assert.equal(count(), '0');
+    const reset = ui.view().find('Reset');
     assert.equal(reset.enabled, false);
     await ui.click('+1');
     await ui.click('+1');
     await ui.click('−1');
-    v = ui.view();
-    assert.ok(v.has('Count: 1'), v.texts());
-    assert.equal(v.byId(reset.id).enabled, true);
+    assert.equal(count(), '1');
+    assert.equal(ui.view().byId(reset.id).enabled, true);
     await ui.click('Reset');
-    v = ui.view();
-    assert.ok(v.has('Count: 0'));
-    assert.equal(v.byId(reset.id).enabled, false);
+    assert.equal(count(), '0');
+    assert.equal(ui.view().byId(reset.id).enabled, false);
   },
 
   async 'calc.ts'(ui) {
@@ -99,32 +103,35 @@ export const SESSIONS = {
     assert.equal(ui.view().byId(fahrenheit).text, '212');
     await ui.type(fahrenheit, 'abc');
     let v = ui.view();
-    assert.ok(v.texts().some((t) => t.startsWith("Fahrenheit doesn't parse")), v.texts());
+    const error = 'Not a number. Celsius keeps its last value.';
+    assert.ok(v.has(error), v.texts());
     assert.equal(v.byId(celsius).text, '100', 'keeps its last value');
-    await ui.click('-40°');
+    await ui.click('−40°');
     v = ui.view();
     assert.equal(v.byId(celsius).text, '-40');
     assert.equal(v.byId(fahrenheit).text, '-40');
-    assert.ok(!v.texts().some((t) => t.includes("doesn't parse")));
+    assert.ok(!v.has(error), v.texts());
   },
 
   async 'colors.ts'(ui) {
+    const preset = () => ui.view().labelled('Preset');
     assert.ok(ui.view().has('#3A7BD5'), ui.view().texts());
+    assert.equal(preset().selected, 6, 'Custom');
     await ui.click('Sky');
     let v = ui.view();
     assert.ok(v.has('#87CEEB'), v.texts());
     assert.ok(v.has('rgb(135, 206, 235)'));
     // The swatch surface's background follows the mix.
-    const swatch = v.all('Surface')[0];
-    assert.ok(swatch, 'swatch');
-    assert.deepEqual(swatch.background.slice(0, 3), [135, 206, 235]);
-    await ui.toggle('Web safe');
+    assert.deepEqual(v.labelled('Swatch').background.slice(0, 3), [135, 206, 235]);
+    await ui.act({ cmd: 'flip', id: v.labelled('Web safe').id });
     assert.ok(ui.view().has('#99CCFF'), ui.view().texts());
-    const red = ui.view().all('Slider')[0].id;
-    await ui.slide(red, 10);
-    v = ui.view();
-    assert.ok(v.has('#00CCFF'), v.texts());
-    assert.ok(v.has('10'), 'the raw value label');
+    await ui.slide(ui.view().labelled('Red').id, 10);
+    assert.ok(ui.view().has('#00CCFF'), ui.view().texts());
+    assert.equal(preset().selected, 6, 'a mix of the user’s own');
+    // Custom brings the user's mix back after a preset.
+    await ui.click('Coral');
+    await ui.click('Custom');
+    assert.ok(ui.view().has('#00CCFF'), ui.view().texts());
   },
 
   async 'crud.ts'(ui) {

@@ -31,6 +31,7 @@ dependencies = [
  "aluminium-capi",
  "aluminium-js",
  "clap",
+ "serde_json",
 ]
 
 [[package]]

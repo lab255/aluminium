@@ -2722,6 +2722,7 @@ fn only_a_picker_is_a_pickers_field_to_a_form() {
                         crate::style::Dim::Auto,
                     )),
                     build: Box::new(|| Segmented::new(["List", "Grid"]).test_id("mode").into()),
+                    inline: None,
                 }),
             };
             let view: View = match form {

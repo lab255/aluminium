@@ -438,7 +438,7 @@ impl UiCore {
             owners: Default::default(),
             shell_ops: Default::default(),
         }));
-        UiCore {
+        let core = UiCore {
             _queue: Rc::new(client::QueueOwner {
                 shared,
                 inner: Rc::downgrade(&inner),
@@ -446,7 +446,11 @@ impl UiCore {
             inner,
             app,
             row_step: Rc::default(),
+        };
+        if cfg!(debug_assertions) {
+            crate::headless::detached::trace_core(&core);
         }
+        core
     }
 
     /// Install the backend's text measurer. Call before [`UiCore::init`].

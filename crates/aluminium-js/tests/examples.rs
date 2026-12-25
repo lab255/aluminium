@@ -41,19 +41,37 @@ fn input(ui: &ScriptUi, placeholder: &str) -> WidgetId {
         .0
 }
 
+/// The widget with the accessible name `label`.
+fn labelled(ui: &ScriptUi, label: &str) -> WidgetId {
+    let hit = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.a11y_label.as_deref() == Some(label));
+    *hit.unwrap_or_else(|| panic!("nothing is named {label:?}"))
+        .0
+}
+
+/// Click the button with this text, native or drawn.
+fn press(ui: &mut ScriptUi, label: &str) {
+    let command = serde_json::json!({ "cmd": "click", "label": label });
+    aluminium_capi::driver::command(ui.driver(), &command).expect("a button");
+    ui.settle();
+}
+
 #[test]
 fn counter() {
     let (mut ui, errors) = example("counter.ts");
-    assert!(ui.has_text("Count: 0"), "{:?}", ui.texts());
+    let count = labelled(&ui, "Count");
+    assert_eq!(ui.widget(count).text, "0");
     let reset = ui.find_by_text("Reset").expect("Reset");
     assert!(!ui.widget(reset).enabled);
     ui.click("+1");
     ui.click("+1");
     ui.click("−1");
-    assert!(ui.has_text("Count: 1"), "{:?}", ui.texts());
+    assert_eq!(ui.widget(count).text, "1");
     assert!(ui.widget(reset).enabled);
     ui.click("Reset");
-    assert!(ui.has_text("Count: 0"));
+    assert_eq!(ui.widget(count).text, "0");
     assert!(!ui.widget(reset).enabled);
     no_errors(&errors);
 }
@@ -62,14 +80,14 @@ fn counter() {
 fn calc() {
     let (mut ui, errors) = example("calc.ts");
     for key in ["7", "×", "6", "="] {
-        ui.click(key);
+        press(&mut ui, key);
     }
     assert!(ui.has_text("42"), "{:?}", ui.texts());
     // `=` repeats the last operation.
-    ui.click("=");
+    press(&mut ui, "=");
     assert!(ui.has_text("252"), "{:?}", ui.texts());
     for key in ["C", "1", "÷", "0", "="] {
-        ui.click(key);
+        press(&mut ui, key);
     }
     assert!(ui.has_text("Error"), "{:?}", ui.texts());
     no_errors(&errors);
@@ -83,18 +101,13 @@ fn temperature() {
     ui.type_text(celsius, "100");
     assert_eq!(ui.widget(fahrenheit).text, "212");
     ui.type_text(fahrenheit, "abc");
-    assert!(
-        ui.texts()
-            .iter()
-            .any(|t| t.starts_with("Fahrenheit doesn't parse")),
-        "{:?}",
-        ui.texts()
-    );
+    let error = "Not a number. Celsius keeps its last value.";
+    assert!(ui.has_text(error), "{:?}", ui.texts());
     assert_eq!(ui.widget(celsius).text, "100", "keeps its last value");
-    ui.click("-40°");
+    ui.click("−40°");
     assert_eq!(ui.widget(celsius).text, "-40");
     assert_eq!(ui.widget(fahrenheit).text, "-40");
-    assert!(!ui.texts().iter().any(|t| t.contains("doesn't parse")));
+    assert!(!ui.has_text(error), "{:?}", ui.texts());
     no_errors(&errors);
 }
 
@@ -102,19 +115,24 @@ fn temperature() {
 fn colors() {
     let (mut ui, errors) = example("colors.ts");
     assert!(ui.has_text("#3A7BD5"), "{:?}", ui.texts());
-    ui.click("Sky");
+    let preset = labelled(&ui, "Preset");
+    assert_eq!(ui.widget(preset).selected, 6, "Custom");
+    press(&mut ui, "Sky");
     assert!(ui.has_text("#87CEEB"), "{:?}", ui.texts());
     assert!(ui.has_text("rgb(135, 206, 235)"));
     // The swatch surface's background follows the mix.
-    let swatch = all(&ui, WidgetKind::Surface)[0].1;
+    let swatch = ui.widget(labelled(&ui, "Swatch"));
     let fill = swatch.background.expect("swatch colour");
     assert_eq!((fill.r, fill.g, fill.b), (135, 206, 235));
-    ui.toggle("Web safe");
+    ui.flip(labelled(&ui, "Web safe"));
     assert!(ui.has_text("#99CCFF"), "{:?}", ui.texts());
-    let red = all(&ui, WidgetKind::Slider)[0].0;
-    ui.set_slider(red, 10.0);
+    ui.set_slider(labelled(&ui, "Red"), 10.0);
     assert!(ui.has_text("#00CCFF"), "{:?}", ui.texts());
-    assert!(ui.has_text("10"), "the raw value label");
+    assert_eq!(ui.widget(preset).selected, 6, "a mix of the user's own");
+    // Custom brings the user's mix back after a preset.
+    press(&mut ui, "Coral");
+    press(&mut ui, "Custom");
+    assert!(ui.has_text("#00CCFF"), "{:?}", ui.texts());
     no_errors(&errors);
 }
 

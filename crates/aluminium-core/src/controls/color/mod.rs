@@ -353,6 +353,7 @@ impl From<ColorPicker> for View {
                 }),
                 scope: None,
                 control: None,
+                inline: None,
             }),
         }
     }
@@ -368,7 +369,7 @@ pub(crate) type NamedPalette = Option<Vec<(Rgba, Option<String>)>>;
 pub(crate) fn from_props(
     mut props: ColorPickerProps,
     palette: impl Fn() -> NamedPalette + 'static,
-    label: Option<Reactive<String>>,
+    client: crate::runtime::tree::NodeId,
     focus: &FocusHandle,
     store: impl Fn(Rgba) + 'static,
     report: impl Fn(Rgba, bool) + 'static,
@@ -378,8 +379,6 @@ pub(crate) fn from_props(
         palette().map(|colors| colors.into_iter().map(choice).collect())
     }));
     let mut picker = ColorPicker::with(props, store, report).focus_handle(focus);
-    if let Some(label) = label {
-        picker = picker.a11y_label(label);
-    }
+    picker.el.interaction.client = Some(client);
     picker.into()
 }

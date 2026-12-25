@@ -1011,8 +1011,8 @@ the accent would be lost on a colour like it.
 **From TypeScript.** The composite kind `ColorPicker` takes and gives back
 hex codes and reports `ColorChanged`; the typed builder comes with W6-L2.
 Its props but `pickerStyle` and `controlStyle` change the picker there is:
-an open panel, a drag and the focus stay. (`a11yLabel` set where there was
-none, or taken away, builds it again.)
+an open panel, a drag and the focus stay. Its accessible name is the widget
+prop `AccessibilityLabel`, which can come and go in the same way.
 
 ## ProgressBar
 

@@ -27,7 +27,7 @@
 //! | `posted` | | | whether posted work is queued |
 //! | `flush` | | drains posted work (what a backend's waker does) | `null` |
 //! | `quit?` | | | whether the core has quit |
-//! | `click` | `label` | clicks the button with this text | `null` |
+//! | `click` | `label` | clicks the button with this text, native or drawn | `null` |
 //! | `clickId` | `id` | clicks the widget | `null` |
 //! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
 //! | `submit` | `id` | presses Enter in an input | `null` |
@@ -40,13 +40,18 @@
 //! | `resize` | `window`, `width`, `height` (points, `0..=f32::MAX`) | resizes a window | `null` |
 //! | `close` | `window` | asks to close a window | `null` |
 //! | `timers` | `ms` | advances the core's timers | `null` |
+//! | `alerts` | | | the alerts asked for and not answered: `[{ title, message, window, behavior, buttons }]` |
+//! | `alert` | `title`, `button` (an index, or `null`) | answers the alert with this title | `null` |
+//! | `alertKey` | `title`, `key` (`Enter` or `Escape`) | presses a key in the alert | whether it ended it |
+//! | `alertSuppress` | `title` | flips the alert's "Don't ask again" checkbox | `null` |
 //! | `quit` | | the platform's Quit | whether the core quit |
 //!
 //! A command the headless backend refuses (no button with that text, an
-//! action on the wrong kind of widget) is an error, not a panic.
+//! action on the wrong kind of widget) is an error, not a panic, and so is
+//! a user's action in a window that an alert blocks.
 
 use aluminium_core::headless::{headless_capabilities, FakeWidget, HeadlessUi};
-use aluminium_core::{NativeParent, Rgba, UiCore, WidgetId, WindowId};
+use aluminium_core::{Key, NativeParent, Rgba, UiCore, WidgetId, WidgetKind, WindowId};
 use serde_json::{json, Value};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -79,20 +84,51 @@ impl Driver {
     /// Run one command (JSON, see the module docs) and return its result
     /// as JSON.
     pub fn command(&mut self, json: &str) -> Result<String, String> {
-        let command: Value =
+        let parsed: Value =
             serde_json::from_str(json).map_err(|e| format!("invalid driver command JSON: {e}"))?;
-        let ui = &mut self.ui;
-        let result = catch_unwind(AssertUnwindSafe(|| run(ui, &command)));
-        match result {
-            Ok(Ok(value)) => Ok(value.to_string()),
-            Ok(Err(message)) => Err(message),
-            Err(payload) => Err(payload
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "the headless backend refused the command".into())),
-        }
+        command(&mut self.ui, &parsed).map(|value| value.to_string())
     }
+}
+
+/// Run one command (see the module docs) on a headless backend, whoever
+/// drives it: a session written as commands plays on every host.
+pub fn command(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
+    match catch_unwind(AssertUnwindSafe(|| run(ui, command))) {
+        Ok(result) => result,
+        Err(payload) => Err(payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "the headless backend refused the command".into())),
+    }
+}
+
+/// The alert the command names by its `title`.
+fn alert(ui: &HeadlessUi, command: &Value) -> Result<u64, String> {
+    let title = text(command, "title")?;
+    ui.alerts
+        .iter()
+        .find(|(_, a)| a.title == title)
+        .map(|(id, _)| *id)
+        .ok_or_else(|| format!("no alert titled {title:?}"))
+}
+
+/// The alerts not answered yet, in the order they were asked for.
+fn alerts(ui: &HeadlessUi) -> Value {
+    let mut alerts: Vec<_> = ui.alerts.iter().collect();
+    alerts.sort_by_key(|(id, _)| **id);
+    alerts
+        .into_iter()
+        .map(|(_, a)| {
+            json!({
+                "title": a.title,
+                "message": a.message,
+                "window": a.window.map(|w| w.0),
+                "behavior": format!("{:?}", a.behavior),
+                "buttons": a.buttons.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 fn field<'a>(command: &'a Value, name: &str) -> Result<&'a Value, String> {
@@ -134,9 +170,47 @@ fn widget(ui: &HeadlessUi, command: &Value) -> Result<WidgetId, String> {
         .ok_or("`id` must be a widget id")?;
     let id = WidgetId(id);
     if ui.widgets.contains_key(&id) {
-        Ok(id)
+        reachable(ui, id)
     } else {
         Err(format!("no widget {id}"))
+    }
+}
+
+/// `id`, unless an alert keeps the user from its window.
+fn reachable(ui: &HeadlessUi, id: WidgetId) -> Result<WidgetId, String> {
+    unblocked(ui, ui.window_of(id)).map(|_| id)
+}
+
+fn unblocked(ui: &HeadlessUi, window: WindowId) -> Result<WindowId, String> {
+    if ui.alert_blocks_window(window) {
+        return Err(format!("an alert blocks window {}", window.0));
+    }
+    Ok(window)
+}
+
+/// The widget with the text in the command's `label`.
+fn labelled(ui: &HeadlessUi, command: &Value) -> Result<WidgetId, String> {
+    let label = text(command, "label")?;
+    let id = ui
+        .find_by_text(label)
+        .ok_or_else(|| format!("no widget with text {label:?}"))?;
+    reachable(ui, id)
+}
+
+/// The button the command names by its `label`: a native one, or the
+/// clickable surface that a themed button's label is in.
+fn button(ui: &HeadlessUi, command: &Value) -> Result<WidgetId, String> {
+    let hit = labelled(ui, command)?;
+    let mut id = hit;
+    loop {
+        let w = &ui.widgets[&id];
+        if w.kind == WidgetKind::Button || w.clickable {
+            return Ok(id);
+        }
+        id = w
+            .parent
+            .container()
+            .ok_or_else(|| format!("{:?} is not on a button", ui.widgets[&hit].text))?;
     }
 }
 
@@ -156,7 +230,10 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
         "posted" => return Ok(Value::Bool(ui.core().has_posted_work())),
         "quit?" => return Ok(Value::Bool(ui.is_quit())),
         "flush" => ui.flush(),
-        "click" => ui.click(text(command, "label")?),
+        "click" => {
+            let id = button(ui, command)?;
+            ui.click_id(id);
+        }
         "clickId" => {
             let id = widget(ui, command)?;
             ui.click_id(id);
@@ -169,7 +246,10 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             let id = widget(ui, command)?;
             ui.submit(id);
         }
-        "toggle" => ui.toggle(text(command, "label")?),
+        "toggle" => {
+            labelled(ui, command)?;
+            ui.toggle(text(command, "label")?);
+        }
         "flip" => {
             let id = widget(ui, command)?;
             ui.flip(id);
@@ -202,12 +282,34 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             let height = dimension(command, "height")?;
             ui.resize(window, width, height);
         }
-        "close" => ui.request_close(window(command)?),
+        "close" => ui.request_close(unblocked(ui, window(command)?)?),
         "timers" => {
             let ms = field(command, "ms")?
                 .as_u64()
                 .ok_or("`ms` must be a non-negative integer")?;
             ui.advance_timers(ms);
+        }
+        "alerts" => return Ok(alerts(ui)),
+        "alert" => {
+            let id = alert(ui, command)?;
+            let button = match field(command, "button")? {
+                Value::Null => None,
+                index => Some(index.as_u64().ok_or("`button` must be an index or null")? as usize),
+            };
+            ui.complete_alert(id, button);
+        }
+        "alertKey" => {
+            let id = alert(ui, command)?;
+            let key = match text(command, "key")? {
+                "Enter" => Key::Enter,
+                "Escape" => Key::Escape,
+                other => return Err(format!("`key` must be Enter or Escape, not {other}")),
+            };
+            return Ok(Value::Bool(ui.press_alert_key(id, key)));
+        }
+        "alertSuppress" => {
+            let id = alert(ui, command)?;
+            ui.toggle_alert_suppression(id);
         }
         "quit" => return Ok(Value::Bool(ui.request_quit())),
         other => return Err(format!("unknown driver command `{other}`")),

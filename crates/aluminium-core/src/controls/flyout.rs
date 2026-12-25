@@ -35,6 +35,7 @@ pub(super) fn popover(
                 }),
                 scope: None,
                 control: None,
+                inline: None,
             }),
         }
     })

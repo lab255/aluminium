@@ -93,6 +93,7 @@
 pub mod driver;
 pub mod platform;
 pub mod schema;
+pub mod ui;
 
 use aluminium_core::tree::{wire, AppEvent, Op, OpError};
 use aluminium_core::{UiCore, UiHandle};
