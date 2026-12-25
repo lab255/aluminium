@@ -2,14 +2,14 @@
 //! surfaces and text.
 
 use super::{children, pick};
-use crate::protocol::{FontWeight, Icon, Prop, SurfaceRole, TextAlign, Truncation};
+use crate::protocol::{FontWeight, Icon, SurfaceRole, TextAlign, Truncation};
 use crate::theme::TextRole;
 use crate::tree::composite::{
     Composite, CompositeSpec, PropDefault, PropSpec, PropType, SlotSpec, Value, WIDGET_PROPS,
 };
 use crate::tree::NodeEventKind;
 use crate::view::web::{LogHandle, WebViewHandle};
-use crate::view::{icon, Column, LogView, Pane, SplitView, Surface, Text, WebView};
+use crate::view::{icon, Column, LogView, Pane, SplitView, Surface, Text, View, WebView};
 
 // --- Split view -----------------------------------------------------------------
 
@@ -232,14 +232,10 @@ pub(crate) static ICON: CompositeSpec = CompositeSpec::new("Icon", "view::IconVi
     if let Some(color) = c.color("color") {
         view = view.color(color);
     }
-    let label = c.client_text(Prop::AccessibilityLabel(String::new()));
-    if let Some(label) = label.or_else(|| c.opt_text("a11yLabel")) {
+    if let Some(label) = c.opt_text("a11yLabel") {
         view = view.a11y_label(label);
     }
-    if let Some(id) = c.client_text(Prop::AccessibilityIdentifier(String::new())) {
-        view = view.test_id(id);
-    }
-    view.into()
+    View::from(view).control_of(c.id())
 })
 .doc(
     "A standard icon: the platform's symbol where it has one, else the drawn \
@@ -288,7 +284,7 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     if let Some(label) = c.opt_text("a11yLabel") {
         surface = surface.a11y_label(label);
     }
-    c.client_props_on(surface).into()
+    c.control(surface).into()
 })
 .doc(
     "A surface in a role: the platform's own background, border and radius for \
@@ -385,7 +381,7 @@ pub(crate) static TEXT: CompositeSpec = CompositeSpec::new("Text", "view::Text",
     if c.flag("a11yHidden") {
         text = text.a11y_hidden(true);
     }
-    c.client_props_on(text).into()
+    c.control(text).into()
 })
 .doc("Text, in a role of the theme's type scale and a colour of its palette.")
 .client_props(WIDGET_PROPS)

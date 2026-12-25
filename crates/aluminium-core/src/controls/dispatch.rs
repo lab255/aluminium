@@ -129,6 +129,7 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
             style: Box::new(Style::default()),
             transparent: true,
             inline: None,
+            roots: Default::default(),
         }),
     }
 }
@@ -391,7 +392,8 @@ fn clone_control(el: &Element) -> Element {
         autofocus: i.autofocus,
         focus_handle: i.focus_handle.clone(),
         restyle: i.restyle.clone(),
-        shown_width: el.interaction.shown_width,
+        shown_width: i.shown_width,
+        client: i.client,
     };
     copy
 }

@@ -43,6 +43,7 @@ pub struct Segmented {
     writeback: Option<Rc<dyn Fn(usize)>>,
     a11y_label: Option<String>,
     test_id: Option<String>,
+    client: Option<crate::runtime::tree::NodeId>,
     grow: bool,
     width: Option<f32>,
 }
@@ -72,6 +73,7 @@ impl Segmented {
             writeback: None,
             a11y_label: None,
             test_id: None,
+            client: None,
             grow: false,
             width: None,
         }
@@ -100,6 +102,11 @@ impl Segmented {
     }
     pub fn control_size(mut self, size: ControlSize) -> Self {
         self.props.size = size;
+        self
+    }
+    /// See `Interaction::client`.
+    pub(crate) fn client(mut self, id: crate::runtime::tree::NodeId) -> Self {
+        self.client = Some(id);
         self
     }
     /// The accessible name of the group.
@@ -137,6 +144,7 @@ fn build(s: Segmented) -> View {
         writeback,
         a11y_label,
         test_id,
+        client,
         grow,
         width,
     } = s;
@@ -154,6 +162,7 @@ fn build(s: Segmented) -> View {
     if let Some(width) = width {
         el.style.width = Dim::Px(width);
     }
+    el.interaction.client = client;
     let common = Common::take(&mut el);
 
     let theme = use_theme();

@@ -10,6 +10,7 @@ use crate::runtime::tree::{
     AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError, Prop, WindowOptions,
 };
 use crate::theme::DesignKit;
+use crate::tree::store::prop_default;
 use crate::UiCore;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -4475,7 +4476,7 @@ fn what_comes_and_goes_keeps_every_input_and_the_focus() {
                 let value = client_value(name);
                 let off = match &value {
                     Prop::Hidden(_) => Prop::Hidden(false),
-                    value => client_prop_default(value).expect("a default"),
+                    value => prop_default(value).expect("a default"),
                 };
                 toggles.push((name, set(1, value), set(1, off)));
             }
@@ -4513,7 +4514,12 @@ fn what_comes_and_goes_keeps_every_input_and_the_focus() {
 /// leaves the inputs in it alone.
 const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     ("Field.label", "none: the control starts the line"),
+    (
+        "Grid.controlSize",
+        "in a grid: a scope gets a cell of its own, a stack is one",
+    ),
     ("Group.title", "a title makes a column of the box"),
+    ("HStack.controlSize", "as for Grid"),
     ("LabeledContent.label", "none: the content starts the line"),
     ("List.buildRows", "other rows"),
     ("List.items", "the focused row leaves"),
@@ -4525,7 +4531,9 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
         "NavigationSplit.detailShown",
         "a hidden pane cannot have focus",
     ),
+    ("Page.controlSize", "as for Grid"),
     ("Page.scroll", "a scroll view around the page"),
+    ("Pane.collapsed", "a hidden pane cannot have focus"),
     ("SearchField.enabled", "a disabled input cannot have focus"),
     ("Section.enabled", "a disabled input cannot have focus"),
     (
@@ -4542,229 +4550,581 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     ),
     ("Table.columns", "other cells"),
     ("Table.header", "another table"),
+    (
+        "Table.label",
+        "a table without columns, or without the platform's tables, is composed",
+    ),
     ("TextInput.controlStyle", "another tier"),
     ("TextInput.enabled", "a disabled input cannot have focus"),
+    ("VStack.controlSize", "as for Grid"),
 ];
 
 /// Every value of each kind's own flags and names, and some of its other
-/// props, set and unset: the same, but for the listed props.
-#[test]
-fn a_prop_that_comes_and_goes_keeps_every_input_and_the_focus() {
-    let mut reach = std::collections::BTreeSet::new();
+/// props, set and unset, in every place: the same, but for the listed props.
+fn props_leave_inputs_alone(theme: ThemeSpec) {
+    let mut reach = std::collections::BTreeMap::<String, String>::new();
     let mut checked = 0;
     let mut rng = Rng(7);
-    for spec in registry() {
-        for p in spec.props {
-            let values = match p.ty {
-                PropType::Bool => vec![Value::Bool(true), Value::Bool(false)],
-                PropType::Enum(names) => names.iter().map(|n| text(n)).collect(),
-                ty => (0..4).map(|_| random_value(&mut rng, ty)).collect(),
-            };
-            for (theme, node) in [
-                (ThemeSpec::System, own_input as fn(u64) -> Vec<Op>),
-                (ThemeSpec::System, composite_input),
-                (kit_spec(), own_input),
-                (kit_spec(), composite_input),
-            ] {
-                let mut ops = vec![app_theme(theme)];
-                ops.extend(between_labels(filled_with_inputs(spec, node)));
+    for place in places() {
+        for spec in registry() {
+            // A client's own inputs too, where the place reads the kind.
+            let own = place.len() != 1;
+            let nodes = [
+                (composite_input as fn(u64) -> Vec<Op>, true),
+                (own_input, own),
+            ];
+            for (node, _) in nodes.into_iter().filter(|(_, run)| *run) {
+                let mut ops = vec![app_theme(theme.clone())];
+                ops.extend(placed_in(&place, spec, node));
                 let mut ui = client(&ops);
-                for (value, i) in values
-                    .iter()
-                    .flat_map(|v| (0..inputs(&ui).len()).map(move |i| (v, i)))
-                    .collect::<Vec<_>>()
-                {
-                    let before = inputs(&ui);
-                    let Some(input) = before.get(i) else { continue };
-                    ui.focus(*input);
-                    let focused = ui.focused();
-                    for value in [value.clone(), Value::Null] {
-                        // Not every value of the type is one of the prop's.
-                        if ui.core().apply_ops(&[prop(1, p.name, value)]).is_err() {
-                            continue;
+                for p in spec.props {
+                    let values = match p.ty {
+                        PropType::Bool => vec![Value::Bool(true), Value::Bool(false)],
+                        PropType::Enum(names) => names.iter().map(|n| text(n)).collect(),
+                        ty => (0..3).map(|_| random_value(&mut rng, ty)).collect(),
+                    };
+                    let inputs_at_first = inputs(&ui).len();
+                    for (value, i) in values
+                        .iter()
+                        .flat_map(|v| (0..inputs_at_first).map(move |i| (v, i)))
+                    {
+                        let before = inputs(&ui);
+                        let Some(input) = before.get(i) else { continue };
+                        ui.focus(*input);
+                        let focused = ui.focused();
+                        for value in [value.clone(), Value::Null] {
+                            // Not every value of the type is one of the prop's.
+                            if ui.core().apply_ops(&[prop(1, p.name, value)]).is_err() {
+                                continue;
+                            }
+                            ui.flush();
+                            checked += 1;
+                            if inputs(&ui) != before || ui.focused() != focused {
+                                let name = format!("{}.{}", spec.name, p.name);
+                                reach.entry(name).or_insert(format!("in {place:?}"));
+                            }
                         }
-                        ui.flush();
-                        checked += 1;
-                        if inputs(&ui) != before || ui.focused() != focused {
-                            reach.insert(format!("{}.{}", spec.name, p.name));
-                        }
+                    }
+                    // The next one with what `filled` gave this one.
+                    let filled = |op: &Op| matches!(op, Op::SetCompositeProp { id, name, .. } if *id == NodeId(1) && name == p.name);
+                    if ops.iter().any(filled) {
+                        ui = client(&ops);
                     }
                 }
             }
         }
     }
+    println!("{checked} steps");
     let known: Vec<&str> = PROPS_THAT_REACH_AN_INPUT.iter().map(|(p, _)| *p).collect();
-    assert_eq!(reach.iter().collect::<Vec<_>>(), known, "of {checked}");
-    assert!(checked > 2000, "{checked}");
+    let found: Vec<&String> = reach.keys().collect();
+    assert_eq!(found, known, "of {checked}: {reach:#?}");
+    assert!(checked > 20_000, "{checked}");
 }
 
-/// A client's own input next to a composite: a new composite with a theme
-/// of its own comes in before it, and neither takes the other's widget.
 #[test]
-fn a_scoped_view_before_an_adopted_node_does_not_claim_it() {
-    let mut ui = stack_of(&[2]);
-    let input = named_widgets(&ui)[0].1;
-    ui.focus(input);
-    let mut ops = inline_text(100);
-    ops.push(Op::SetTheme {
-        target: ThemeTarget::Node(NodeId(100)),
-        theme: kit_spec(),
-    });
-    ops.extend(arrange(&[100, 2]));
-    let batch = apply_and_take(&mut ui, &ops);
-    assert_eq!(widgets_made(&batch), 1, "{batch:?}");
-    let after = named_widgets(&ui);
-    assert_eq!(after.iter().map(|w| w.0).collect::<Vec<_>>(), [100, 2]);
-    assert_eq!(after[1].1, input);
-    assert_eq!(ui.focused(), Some(input));
-
-    // The same with views as the core sees them.
-    let list = signal(vec![Listed::Own(2)]);
-    let scopes = Rc::new(RefCell::new(vec![]));
-    let mut ui = listed_in_scopes(list, text_named, scopes.clone());
-    ui.core().apply_ops(&[create(1, "VStack")]).unwrap();
-    ui.core().apply_ops(&label(2, "2")).unwrap();
-    list.update(|_| {});
-    ui.flush();
-    let own = listed_widgets(&ui);
-    assert_eq!(own.len(), 1);
-    *scopes.borrow_mut() = vec![1, 0];
-    list.set(vec![Listed::Plain, Listed::Own(2)]);
-    ui.flush();
-    let after = listed_widgets(&ui);
-    assert_eq!(after.len(), 2);
-    assert_eq!((after[0].0, after[1]), (None, own[0]));
+fn a_prop_that_comes_and_goes_keeps_every_input_and_the_focus() {
+    props_leave_inputs_alone(ThemeSpec::System);
 }
 
-/// A pane outside a split view shows its content; a theme on it comes and
-/// goes around the content, not in its place.
 #[test]
-fn a_theme_on_a_pane_leaves_its_content_mounted() {
-    for (node, theme) in [
-        (own_input as fn(u64) -> Vec<Op>, ThemeSpec::System),
-        (own_input, kit_spec()),
-        (composite_input, ThemeSpec::System),
-    ] {
-        let mut ops = vec![create(100, "VStack"), create(1, "Pane")];
-        ops.extend(node(2));
-        ops.extend([slot(1, "content", 2), slot(100, "children", 1), open(100)]);
-        let mut ui = client(&ops);
-        let input = ui.only(WidgetKind::TextInput);
-        ui.type_text(input, "typed");
-        ui.focus(input);
-        for theme in [theme.clone(), ThemeSpec::Inherit, theme] {
-            let target = ThemeTarget::Node(NodeId(1));
-            apply_and_take(&mut ui, &[Op::SetTheme { target, theme }]);
-            assert_eq!(ui.only(WidgetKind::TextInput), input);
-            assert_eq!(ui.focused(), Some(input));
-            assert_eq!(ui.widget(input).text, "typed");
+fn a_prop_that_comes_and_goes_keeps_every_input_and_the_focus_in_a_kit() {
+    props_leave_inputs_alone(kit_spec());
+}
+
+// ---------------------------------------------------------------------------
+// Props that come and go, wherever the composite is
+
+/// `ops` with every node id moved up by `by`.
+fn moved(ops: Vec<Op>, by: u64) -> Vec<Op> {
+    let up = |id: NodeId| NodeId(id.0 + by);
+    ops.into_iter()
+        .map(|op| match op {
+            Op::CreateNode { id, kind } => Op::CreateNode { id: up(id), kind },
+            Op::SetProp { id, prop } => Op::SetProp { id: up(id), prop },
+            Op::SetCompositeProp { id, name, value } => Op::SetCompositeProp {
+                id: up(id),
+                name,
+                value,
+            },
+            Op::InsertSlotChild {
+                parent,
+                slot,
+                child,
+                before,
+            } => Op::InsertSlotChild {
+                parent: up(parent),
+                slot,
+                child: up(child),
+                before: before.map(up),
+            },
+            other => panic!("not moved: {other:?}"),
+        })
+        .collect()
+}
+
+/// Every place a composite can be in: a stack, each slot of each kind, and
+/// the rows of a form as its sections and fields read them.
+fn places() -> Vec<Vec<(&'static str, &'static str)>> {
+    let slots = registry()
+        .iter()
+        .flat_map(|spec| spec.slots.iter().map(|s| vec![(spec.name, s.name)]));
+    let form = [("Form", "sections"), ("Section", "rows")];
+    let mut places = vec![vec![]];
+    places.extend(slots);
+    places.push(form.to_vec());
+    for row in [("Field", "control"), ("LabeledContent", "content")] {
+        places.push([&form[..], &[row]].concat());
+        places.push(vec![form[0], row]);
+    }
+    places.push(vec![("SplitView", "panes"), ("Pane", "content")]);
+    places
+}
+
+/// The composite `spec` as node 1, with inputs in its slots, in `place`.
+fn placed_in(
+    place: &[(&'static str, &'static str)],
+    spec: &CompositeSpec,
+    input: fn(u64) -> Vec<Op>,
+) -> Vec<Op> {
+    let mut ops = vec![create(100, "VStack")];
+    ops.extend(filled_with_inputs(spec, input));
+    let mut inner = 1;
+    for (i, (kind, name)) in place.iter().enumerate().rev() {
+        let by = 1000 * (i as u64 + 1);
+        let around = lookup(kind).unwrap();
+        ops.extend(moved(filled(around), by).into_iter().filter(|op| {
+            // Not the label this node replaces.
+            !matches!(op, Op::InsertSlotChild { slot, .. } if slot == name)
+        }));
+        ops.push(slot(by + 1, name, inner));
+        inner = by + 1;
+    }
+    ops.extend([slot(100, "children", inner), open(100)]);
+    ops
+}
+
+/// The widget props of `spec` that come and go, each with two values and
+/// unset: what the client lays over it, and what its kind declares.
+fn coming_and_going(spec: &CompositeSpec) -> Vec<(String, Op, Op, Op)> {
+    let mut all = Vec::new();
+    for &name in spec.client_props {
+        let value = client_value(name);
+        let other = match &value {
+            Prop::Tooltip(_) => Prop::Tooltip("other".into()),
+            Prop::AccessibilityLabel(_) => Prop::AccessibilityLabel("other".into()),
+            Prop::AccessibilityHelp(_) => Prop::AccessibilityHelp("other".into()),
+            Prop::AccessibilityIdentifier(_) => Prop::AccessibilityIdentifier("other".into()),
+            value => value.clone(),
+        };
+        let off = prop_default(&value).unwrap_or(Prop::Hidden(false));
+        all.push((name.into(), set(1, value), set(1, other), set(1, off)));
+    }
+    for p in spec.props {
+        let named = p.name == "label" && p.ty == PropType::OptText;
+        let handed_down = spec.name == "Field" && ["help", "required"].contains(&p.name);
+        // A bar's label is a text above it: another shape.
+        let shape = spec.name == "ProgressView";
+        if shape || !named && !handed_down && super::build::widget_prop(p.name).is_none() {
+            continue;
+        }
+        let values = match p.ty {
+            PropType::Bool => [Value::Bool(true), Value::Bool(true)],
+            PropType::Enum(_) => [text("Small"), text("Large")],
+            _ => [text("own"), text("another")],
+        };
+        let [on, other] = values.map(|v| prop(1, p.name, v));
+        all.push((p.name.into(), on, other, prop(1, p.name, Value::Null)));
+    }
+    all
+}
+
+/// [`dump`], and what it leaves out that a client can set.
+fn dump_a11y(ui: &HeadlessUi) -> String {
+    let mut out = dump(ui);
+    let mut ids: Vec<_> = ui.widgets.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let w = ui.widget(id);
+        let text = |t: &Option<String>| t.clone().unwrap_or_default();
+        out.push_str(&format!(
+            "{id:?} {:?} {:?} {} {} {} {:?}\n",
+            text(&w.tooltip),
+            text(&w.a11y_identifier),
+            w.a11y_hidden,
+            w.chrome.a11y_selected,
+            w.chrome.a11y_required,
+            w.control_size,
+        ));
+    }
+    out
+}
+
+/// Focus a text input, else a control the kind draws or has.
+fn focus_something(ui: &mut HeadlessUi) {
+    ui.blur();
+    let mut ids: Vec<_> = ui.widgets.keys().copied().collect();
+    ids.sort_unstable();
+    for id in inputs(ui).into_iter().chain(ids) {
+        ui.focus(id);
+        if ui.focused().is_some() {
+            break;
         }
     }
+    ui.flush();
 }
 
-/// A client prop set and unset on an input that has no value of its own for
-/// it: back to the default, on the same widget, with the focus in it.
-#[test]
-fn a_client_prop_unset_on_a_focused_input_leaves_it_mounted() {
-    let unset = |prop: &Prop| match prop {
-        Prop::Hidden(_) => Prop::Hidden(false),
-        prop => client_prop_default(prop).expect("a default"),
-    };
-    for kind in ["TextInput", "SearchField"] {
-        for theme in [ThemeSpec::System, kit_spec()] {
-            let mut ui = client(&[
-                app_theme(theme.clone()),
-                create(100, "VStack"),
-                create(1, kind),
-                slot(100, "children", 1),
-                open(100),
-            ]);
-            let input = ui.only(WidgetKind::TextInput);
-            ui.focus(input);
-            ui.flush();
-            let bare = dump(&ui);
-            for &name in lookup(kind).unwrap().client_props {
-                let value = client_value(name);
-                let hides = name == "Hidden";
-                let at = format!("{kind} {name} under {}", tier(&theme));
-                for prop in [value.clone(), unset(&value), value.clone(), unset(&value)] {
-                    apply_and_take(&mut ui, &[set(1, prop)]);
-                    assert_eq!(ui.only(WidgetKind::TextInput), input, "{at}");
-                    assert!(hides || ui.focused() == Some(input), "{at}: the focus");
+/// What still mounts something again, and why.
+const KNOWN_TO_REMOUNT: &[(&str, &str)] = &[
+    (
+        "Grid.controlSize in [(\"Grid\", ",
+        "a size makes a scope of it, and a grid gives a scope a cell of its own where a stack is one",
+    ),
+    ("HStack.controlSize in [(\"Grid\", ", "as for Grid"),
+    ("Page.controlSize in [(\"Grid\", ", "as for Grid"),
+    ("VStack.controlSize in [(\"Grid\", ", "as for Grid"),
+    (
+        "Sidebar.label",
+        "the sidebar's name also names the list of a section without a title",
+    ),
+    (
+        "Table.label",
+        "only a table without columns, or without the platform's tables: a composed one names its list",
+    ),
+];
+
+/// Sets, changes and clears each of [`coming_and_going`] on every kind in
+/// every place, without a value of the kind's own under it and with one:
+/// no widget goes, the focus stays, and cleared, all is as it was.
+fn props_come_and_go_everywhere(theme: ThemeSpec) {
+    let mut wrong = std::collections::BTreeSet::new();
+    let (mut checked, mut focused) = (0, 0);
+    for place in places() {
+        for spec in registry() {
+            let mut ops = vec![app_theme(theme.clone())];
+            ops.extend(placed_in(&place, spec, composite_input));
+            let mut ui = client(&ops);
+            let steps = coming_and_going(spec);
+            let own_name = spec.prop("a11yLabel").is_some();
+            for own in [false, true] {
+                if own && !own_name {
+                    continue;
                 }
+                if own {
+                    apply_and_take(&mut ui, &[prop(1, "a11yLabel", text("the kind's"))]);
+                }
+                for (name, on, other, off) in &steps {
+                    if own && name == "a11yLabel" {
+                        continue;
+                    }
+                    // From unset, whatever `filled` gave it.
+                    apply_and_take(&mut ui, std::slice::from_ref(off));
+                    focus_something(&mut ui);
+                    let before = dump_a11y(&ui);
+                    let widgets: Vec<_> = ui.widgets.keys().copied().collect();
+                    let focus = ui.focused();
+                    focused += usize::from(focus.is_some());
+                    for (op, when) in [(on, "set"), (other, "changed"), (off, "cleared")] {
+                        apply_and_take(&mut ui, std::slice::from_ref(op));
+                        checked += 1;
+                        let mut fail = |what: &str| {
+                            wrong.insert(format!(
+                                "{}.{name} in {place:?}, own {own}, {when}: {what}",
+                                spec.name
+                            ));
+                        };
+                        if widgets.iter().any(|w| !ui.widgets.contains_key(w)) {
+                            fail("a widget went");
+                        } else if name != "Hidden" && ui.focused() != focus {
+                            fail("the focus went");
+                        }
+                    }
+                    // Focused again: hiding takes the focus, and a date
+                    // picker built again does not draw it until then (as in
+                    // an app's own `Dyn`).
+                    focus_something(&mut ui);
+                    if dump_a11y(&ui) != before {
+                        wrong.insert(format!(
+                            "{}.{name} in {place:?}, own {own}: not as before",
+                            spec.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    println!("{checked} steps, {focused} with a focused control");
+    for (known, why) in KNOWN_TO_REMOUNT {
+        let all = wrong.len();
+        wrong.retain(|at: &String| !at.starts_with(known));
+        assert!(wrong.len() < all, "no longer: {known} ({why})");
+    }
+    let shown: Vec<_> = wrong.iter().take(60).collect();
+    assert!(wrong.is_empty(), "{} of {checked}: {shown:#?}", wrong.len());
+    assert!(checked > 10_000 && focused > 3_000, "{checked}, {focused}");
+}
+
+#[test]
+fn props_come_and_go_in_every_place_in_the_platforms_tier() {
+    props_come_and_go_everywhere(ThemeSpec::System);
+}
+
+#[test]
+fn props_come_and_go_in_every_place_in_a_kits_tier() {
+    props_come_and_go_everywhere(kit_spec());
+}
+
+/// A `Form` builds its fields itself: marking one required, or describing
+/// it, and stopping, leaves the control and what is typed in it alone, as in
+/// a field on its own.
+#[test]
+fn a_field_in_a_form_keeps_its_control_when_it_is_no_longer_required() {
+    for theme in [ThemeSpec::System, kit_spec()] {
+        for input in [own_input as fn(u64) -> Vec<Op>, composite_input] {
+            for in_form in [false, true] {
+                let mut ops = vec![
+                    app_theme(theme.clone()),
+                    create(1, "Field"),
+                    prop(1, "label", text("Code")),
+                ];
+                ops.extend(input(2));
+                ops.push(slot(1, "control", 2));
+                ops.extend(match in_form {
+                    false => vec![open(1)],
+                    true => vec![create(3, "Form"), slot(3, "sections", 1), open(3)],
+                });
+                let mut ui = client(&ops);
+                let input = ui.only(WidgetKind::TextInput);
+                ui.type_text(input, "456");
                 ui.focus(input);
-                ui.flush();
-                assert_eq!(dump(&ui), bare, "{at}");
+                for (name, on) in [
+                    ("required", Value::Bool(true)),
+                    ("help", text("Six digits")),
+                ] {
+                    for value in [on, Value::Null] {
+                        apply_and_take(&mut ui, &[prop(1, name, value)]);
+                        assert_eq!(ui.only(WidgetKind::TextInput), input, "{name} {in_form}");
+                        assert_eq!(ui.focused(), Some(input), "{name} {in_form}");
+                        assert_eq!(ui.widget(input).text, "456");
+                    }
+                }
+                let w = ui.widget(input);
+                assert!(!w.chrome.a11y_required);
+                assert_eq!(w.a11y_help.as_deref().unwrap_or_default(), "");
             }
         }
     }
 }
 
-/// A scope or a pane has no element of its own to hide: its content is
-/// hidden where it is, and shows again as the client has it.
-#[test]
-fn hiding_a_composite_around_a_client_node_leaves_it_mounted() {
-    let visible = |ui: &HeadlessUi| ui.widget(ui.find_by_text("after").unwrap()).frame.y > 40.0;
-    let mut checked = 0;
-    for spec in registry() {
-        let one = spec.slots.len() == 1 && spec.client_props.contains(&"Hidden");
-        if !one {
-            continue;
-        }
-        checked += 1;
-        let mut ops = vec![create(1, spec.name)];
-        ops.extend(own_input(2));
-        ops.push(slot(1, spec.slots[0].name, 2));
-        let mut ui = client(&between_labels(ops));
-        let Some(input) = inputs(&ui).first().copied() else {
-            continue;
-        };
-        ui.type_text(input, "typed");
-        let shown = visible(&ui);
-        let kept = |ui: &HeadlessUi| {
-            assert_eq!(inputs(ui).first(), Some(&input), "{}", spec.name);
-            assert_eq!(ui.widget(input).text, "typed", "{}", spec.name);
-        };
-        for _ in 0..2 {
-            apply_and_take(&mut ui, &[set(1, Prop::Hidden(true))]);
-            kept(&ui);
-            assert!(!visible(&ui), "{} is hidden", spec.name);
-            apply_and_take(&mut ui, &[set(1, Prop::Hidden(false))]);
-            kept(&ui);
-            assert_eq!(visible(&ui), shown, "{} is back", spec.name);
-        }
-    }
-    assert!(checked >= 4, "{checked}");
+/// The accessible name of the control the composite 1 draws or is.
+fn control_name(ui: &HeadlessUi) -> String {
+    let inner = ui.core().inner.borrow();
+    let node = inner.composite.controls_of(NodeId(1));
+    let widget = inner.tree.widget(node[0]).expect("a widget");
+    drop(inner);
+    let w = ui.widget(widget);
+    let label = w.a11y_label.clone().filter(|l| !l.is_empty());
+    label.unwrap_or_else(|| w.text.clone())
 }
 
-/// The client hides its own node while the scope around it is hidden, or
-/// before: showing the scope shows only what the client has shown.
+/// "Not set" stays visible to who may fill it in: a client's name set and
+/// cleared leaves a button its title, on the widget it had.
 #[test]
-fn a_shown_scope_leaves_what_the_client_hid_hidden() {
-    let mut ops = vec![create(1, "ControlSizeScope")];
-    ops.extend(own_input(2));
-    ops.push(slot(1, "content", 2));
-    let mut ui = client(&between_labels(ops));
-    let input = ui.only(WidgetKind::TextInput);
-    let hidden = |ui: &HeadlessUi| ui.widget(input).hidden;
-    let own = |on| set(2, Prop::Hidden(on));
-    let scope = |on| set(1, Prop::Hidden(on));
-    assert!(!hidden(&ui));
-    // (the op, whether the input is hidden after it)
-    for (op, wanted) in [
-        (scope(true), true),
-        (own(true), true),
-        (scope(false), true),
-        (own(false), false),
-        (own(true), true),
-        (scope(true), true),
-        (scope(false), true),
-        (scope(true), true),
-        (own(false), true),
-        (scope(false), false),
+fn a_cleared_name_gives_a_button_its_title_back() {
+    let name = |t: &str| set(1, Prop::AccessibilityLabel(t.into()));
+    let own = |value| prop(1, "a11yLabel", value);
+    for theme in [ThemeSpec::System, kit_spec()] {
+        for (on, off) in [
+            (name("Custom"), name("")),
+            (own(text("Custom")), own(Value::Null)),
+        ] {
+            let mut ui = client(&[
+                app_theme(theme.clone()),
+                create(1, "Button"),
+                prop(1, "label", text("Save")),
+                open(1),
+            ]);
+            focus_something(&mut ui);
+            let (focused, before) = (ui.focused(), dump_a11y(&ui));
+            assert!(focused.is_some());
+            assert_eq!(control_name(&ui), "Save");
+            apply_and_take(&mut ui, &[on]);
+            assert_eq!(control_name(&ui), "Custom");
+            let batch = apply_and_take(&mut ui, &[off]);
+            assert_eq!(widgets_made(&batch), 0, "{batch:?}");
+            assert_eq!(control_name(&ui), "Save");
+            assert_eq!(ui.focused(), focused);
+            assert_eq!(dump_a11y(&ui), before);
+            // The title is still what names it.
+            apply_and_take(&mut ui, &[prop(1, "label", text("Send"))]);
+            assert_eq!(control_name(&ui), "Send");
+        }
+    }
+}
+
+/// The same for the name a field gives its control.
+#[test]
+fn a_cleared_name_lets_the_field_name_its_control_again() {
+    let name = |t: &str| set(1, Prop::AccessibilityLabel(t.into()));
+    let own = |value| prop(1, "a11yLabel", value);
+    for theme in [ThemeSpec::System, kit_spec()] {
+        for kind in ["TextInput", "Switch", "Slider", "Segmented", "DatePicker"] {
+            for (on, off) in [
+                (name("Custom"), name("")),
+                (own(text("Custom")), own(Value::Null)),
+            ] {
+                let mut ui = client(&[
+                    app_theme(theme.clone()),
+                    create(3, "Form"),
+                    create(2, "Field"),
+                    prop(2, "label", text("From the field")),
+                    create(1, kind),
+                    slot(2, "control", 1),
+                    slot(3, "sections", 2),
+                    open(3),
+                ]);
+                assert_eq!(control_name(&ui), "From the field", "{kind}");
+                apply_and_take(&mut ui, &[on]);
+                assert_eq!(control_name(&ui), "Custom", "{kind}");
+                // The field's own changes wait under the client's.
+                let renamed = prop(2, "label", text("Renamed"));
+                apply_and_take(&mut ui, &[renamed]);
+                assert_eq!(control_name(&ui), "Custom", "{kind}");
+                let batch = apply_and_take(&mut ui, &[off]);
+                assert_eq!(control_name(&ui), "Renamed", "{kind}");
+                assert_eq!(widgets_made(&batch), 0, "{kind}: {batch:?}");
+            }
+        }
+    }
+}
+
+/// And for the size a scope or a stack gives the controls in it.
+#[test]
+fn a_cleared_size_lets_the_scope_size_the_control_again() {
+    use crate::protocol::ControlSize;
+    for (around, slot_name) in [("ControlSizeScope", "content"), ("VStack", "children")] {
+        let mut ui = client(&[
+            create(2, around),
+            prop(2, "controlSize", text("Small")),
+            create(1, "Button"),
+            prop(1, "label", text("Save")),
+            slot(2, slot_name, 1),
+            open(2),
+        ]);
+        let button = ui.only(WidgetKind::Button);
+        for (id, value, wanted) in [
+            (1, text("Large"), ControlSize::Large),
+            (1, Value::Null, ControlSize::Small),
+            (2, text("Large"), ControlSize::Large),
+            (2, Value::Null, ControlSize::Regular),
+        ] {
+            assert_eq!(ui.only(WidgetKind::Button), button);
+            apply_and_take(&mut ui, &[prop(id, "controlSize", value)]);
+            assert_eq!(ui.widget(button).control_size, wanted, "{around}");
+        }
+        assert_eq!(ui.only(WidgetKind::Button), button);
+    }
+}
+
+/// What a client sets on a composite goes to its widget without building
+/// anything, and waits for the widget while there is none.
+#[test]
+fn a_clients_widget_props_need_no_build_and_wait_for_the_widget() {
+    let mut ops = vec![create(1, "Button"), prop(1, "label", text("Save"))];
+    ops.push(set(1, Prop::Tooltip("early".into())));
+    let mut ui = client(&ops);
+    apply_and_take(&mut ui, &[set(1, Prop::AccessibilityHelp("early".into()))]);
+    apply_and_take(
+        &mut ui,
+        &[create(2, "VStack"), slot(2, "children", 1), open(2)],
+    );
+    let button = ui.only(WidgetKind::Button);
+    assert_eq!(ui.widget(button).tooltip.as_deref(), Some("early"));
+    assert_eq!(ui.widget(button).a11y_help.as_deref(), Some("early"));
+
+    // Its version is what a render follows.
+    let version = |ui: &HeadlessUi| {
+        let inner = ui.core().inner.borrow();
+        let version = inner.composite.composites[&NodeId(1)].version;
+        drop(inner);
+        untrack(|| version.get())
+    };
+    let before = version(&ui);
+    for value in [
+        Prop::Tooltip("late".into()),
+        Prop::Tooltip(String::new()),
+        Prop::Hidden(true),
+        Prop::Hidden(false),
     ] {
-        apply_and_take(&mut ui, std::slice::from_ref(&op));
-        assert_eq!(hidden(&ui), wanted, "after {op:?}");
-        assert_eq!(ui.only(WidgetKind::TextInput), input);
+        let batch = apply_and_take(&mut ui, &[set(1, value)]);
+        assert!(!batch.is_empty());
+    }
+    assert_eq!(version(&ui), before);
+    assert_eq!(ui.only(WidgetKind::Button), button);
+}
+
+/// An input that is the client's, behind a scope that tells only when it
+/// builds, takes nothing over from an app's own input in its place.
+#[test]
+fn a_scope_that_reveals_a_clients_node_mounts_it_fresh() {
+    let clients = signal(false);
+    let core = Rc::new(RefCell::new(None::<std::rc::Weak<_>>));
+    let app = {
+        let core = core.clone();
+        App::new().window(Window::new("One", move || {
+            let core = core.clone();
+            Dyn::new(move || {
+                if !clients.get() {
+                    return TextInput::new().into();
+                }
+                let core = core.borrow().clone().expect("the core");
+                ThemeScope::new_with(ThemeSource::from(signal(Theme::default())), move || {
+                    super::build::SlotChild::new(NodeId(2), &core).view()
+                })
+                .into()
+            })
+            .into()
+        }))
+    };
+    let mut ui = HeadlessUi::new(app);
+    *core.borrow_mut() = Some(Rc::downgrade(&ui.core().inner));
+    ui.core().apply_ops(&composite_input(2)).unwrap();
+    let old = ui.only(WidgetKind::TextInput);
+    ui.type_text(old, "the app's");
+    ui.focus(old);
+    clients.set(true);
+    ui.flush();
+    let new = ui.only(WidgetKind::TextInput);
+    assert_ne!(new, old);
+    assert_eq!(ui.focused(), None);
+    assert_eq!(ui.widget(new).text, "");
+    // Its own, it keeps.
+    ui.focus(new);
+    clients.update(|_| {});
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::TextInput), new);
+    assert_eq!(ui.focused(), Some(new));
+}
+
+/// A native table's and a list's name comes and goes on the same widget.
+#[test]
+fn a_cleared_name_leaves_a_native_table_and_a_list_mounted() {
+    let columns = Value::List(vec![Value::Record(vec![
+        ("key".into(), text("a")),
+        ("title".into(), text("A")),
+    ])]);
+    for (kind, columns) in [("Table", Some(columns)), ("List", None)] {
+        let mut ops = vec![create(1, kind)];
+        ops.extend(columns.map(|columns| prop(1, "columns", columns)));
+        ops.push(open(1));
+        let mut ui = client(&ops);
+        let widgets = |ui: &HeadlessUi| -> std::collections::BTreeSet<_> {
+            ui.widgets.keys().copied().collect()
+        };
+        let (before, all) = (dump_a11y(&ui), widgets(&ui));
+        apply_and_take(&mut ui, &[prop(1, "label", text("Files"))]);
+        assert!(dump(&ui).contains("Files"), "{kind}");
+        apply_and_take(&mut ui, &[prop(1, "label", Value::Null)]);
+        assert_eq!(widgets(&ui), all, "{kind}");
+        assert_eq!(dump_a11y(&ui), before, "{kind}");
     }
 }

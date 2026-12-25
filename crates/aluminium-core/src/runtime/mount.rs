@@ -33,6 +33,7 @@ pub(super) fn mount_view_at(
     at: Option<usize>,
 ) -> Option<NodeId> {
     let stands_for = view.stands_for();
+    let roots = view.roots();
     let node = match view.node {
         ViewNode::Element(el) => mount_element(rc, *el, parent, at),
         ViewNode::Dyn(dv) => {
@@ -56,7 +57,11 @@ pub(super) fn mount_view_at(
             spawn_keyed_effect(rc, host, kv.driver);
             host
         }
-        ViewNode::Scoped(sv) => in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?,
+        ViewNode::Scoped(sv) => {
+            let node = in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?;
+            note_inline(rc, node, stands_for);
+            return Some(node);
+        }
         ViewNode::Adopt(adopt) => {
             let id = adopt.id;
             super::tree::composite::host::adopt(rc, adopt, parent, at);
@@ -64,12 +69,21 @@ pub(super) fn mount_view_at(
             id
         }
     };
-    // For the next reconciliation: the outermost composite this view renders
-    // (`reconcile::resolve`). An adopted node stands for itself.
+    note_inline(rc, node, stands_for);
+    rc.borrow_mut().note_roots(node, roots.ids());
+    Some(node)
+}
+
+/// Remember, for the next reconciliation, the outermost composite the view
+/// mounted as `node` renders. An adopted node stands for itself.
+pub(super) fn note_inline(
+    rc: &Rc<RefCell<CoreInner>>,
+    node: NodeId,
+    stands_for: Option<StandsFor>,
+) {
     if let Some(StandsFor::Inline(id)) = stands_for {
         rc.borrow_mut().composite.note_inline(node, id);
     }
-    Some(node)
 }
 
 /// Make a `Dyn` host lay out as if absent, or stop (`DynView::transparent`).
@@ -283,6 +297,7 @@ fn mount_element(
         min_lines,
         mut interaction,
         inline: _,
+        roots: _,
     } = el;
 
     let node = {
@@ -292,6 +307,7 @@ fn mount_element(
             .tree
             .create(node, kind, &style, props, reserve_bold, min_lines)
             .expect("fresh builder node id");
+        inner.note_client(node, interaction.client);
         node
     };
     insert_existing(rc, node, parent, at);

@@ -232,9 +232,14 @@ from it.
   search field, segmented control, icon or picker fewer). Any other prop
   is an `UnknownProp`, never ignored, and so is every one on a kind its
   owner reads as data (`Section`, `Field`, `LabeledContent`,
-  `NavigableRow`, `Pane`). The client's value wins over the composite's own
-  and stays through its re-renders and themes. An empty text or `false`
-  sets nothing, so the composite's own value comes back; a client therefore
+  `NavigableRow`, `Pane`). The client's value lies over the composite's own
+  on the control the composite builds: setting, changing and clearing it
+  go straight to that widget and render nothing. It stays through
+  re-renders, themes and new widgets, and one set while no widget is there
+  to take it waits for the next. An empty text or `false`
+  sets nothing: the composite's own value comes back, or what its owner
+  gives it (a field's name, a control size scope's size), or the widget's
+  default; a client therefore
   cannot show assistive technology what the kind hides from it. A composite
   whose view is the client's own node (`ControlSizeScope`) hides that node
   where it is; shown again, the node is as the client's own `Hidden` says.
@@ -246,8 +251,11 @@ from it.
   `Field`'s or `LabeledContent`'s `label`, between empty and not; a `Page`'s
   `scroll`; a `Surface`'s `role` to or from `None`; a split's `autosave`; a
   `Table`'s `columns` and `header`; a `List`'s `buildRows`; a control's
-  `controlStyle`. A theme that changes the tier of a control (native or
-  drawn) gives it a new widget, with its value and focus.
+  `controlStyle`; and the `controlSize` of a stack, `Grid` or `Page` that is
+  itself in a cell of a `Grid`. A `Sidebar`, and a `Table` drawn by the
+  core, get a new widget when their `label` comes or goes. A theme that
+  changes the tier of a control (native or drawn) gives it a new widget,
+  with its value and focus.
 * **Slots** are filled with `InsertSlotChild`. A composite in a slot is read
   by its parent as data (a `Section` in a `Form`'s `sections`, a `Field` in
   a `Section`'s `rows`, a `Pane` in a `SplitView`'s `panes`); any other node

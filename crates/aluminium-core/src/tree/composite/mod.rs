@@ -69,7 +69,7 @@ pub(crate) mod values;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use build::{client_prop_default, unset_prop};
+pub(crate) use build::kind_sets;
 pub use build::{Bindable, Composite, Record, SlotChild};
 pub use values::{color_token_named, metric_token_named, metric_tokens, space_named};
 
@@ -619,9 +619,9 @@ impl CompositeSpec {
     }
 
     /// Which props [`Op::SetProp`](super::Op::SetProp) may set on the
-    /// composite's node: they apply to the view the kind builds, over its
-    /// own, on every render. [`CONTAINER_PROPS`] unless the kind says more
-    /// (its build then applies them with `Composite::client_props_on`) or
+    /// composite's node: they apply to the widget the kind builds, over
+    /// its own. [`CONTAINER_PROPS`] unless the kind says more
+    /// (its build then marks the widget with `Composite::control`) or
     /// less (a kind its owner reads as data has no view of its own).
     /// Setting any other prop is an error, never ignored.
     pub const fn client_props(mut self, names: &'static [&'static str]) -> Self {

@@ -5,7 +5,7 @@ use super::{control_size, pick, CONTROL_SIZE};
 use crate::controls::date::{self, DateCommit, DatePickerProps, DatePickerStyle, DisabledDays};
 use crate::controls::{SearchField, Segmented};
 use crate::metrics::Weekday;
-use crate::protocol::{ButtonRole, ButtonStyle, DateParts, DateTime, Prop};
+use crate::protocol::{ButtonRole, ButtonStyle, DateParts, DateTime};
 use crate::theme::ControlStyle;
 use crate::tree::composite::{
     Composite, CompositeSpec, PropDefault, PropSpec, PropType, WIDGET_PROPS,
@@ -46,14 +46,7 @@ const NAMED_PROPS: &[&str] = &["Hidden", "AccessibilityLabel", "AccessibilityIde
 /// What a client may set on a picker.
 const PICKER_PROPS: &[&str] = &["Hidden", "AccessibilityLabel"];
 
-/// The accessible name of a kind whose builder takes it as a text: the
-/// client's widget prop, else the `a11yLabel` prop.
-fn accessible_name(c: &Composite) -> Option<String> {
-    c.client_text(Prop::AccessibilityLabel(String::new()))
-        .or_else(|| c.opt_text("a11yLabel"))
-}
-
-/// Apply the props every control kind shares, then the client's own.
+/// Apply the props every control kind shares, and mark it as the kind's.
 macro_rules! common {
     ($c:expr, $b:expr) => {{
         let c: &Composite = $c;
@@ -67,7 +60,7 @@ macro_rules! common {
         if let Some(style) = tier(c) {
             b = b.control_style(style);
         }
-        c.client_props_on(b)
+        c.control(b)
     }};
 }
 
@@ -178,17 +171,15 @@ pub(crate) static SECURE_INPUT: CompositeSpec =
 pub(crate) static SEARCH_FIELD: CompositeSpec =
     CompositeSpec::new("SearchField", "controls::SearchField", |c| {
         let mut b = SearchField::new()
+            .client(c.id())
             .bind(c.bound("text"))
             .placeholder(c.text("placeholder"))
             .on_input(c.emitter_with(text_changed))
             .on_submit(c.emitter(NodeEventKind::Submitted))
             .enabled(c.flag("enabled"))
             .focus_handle(c.focus());
-        if let Some(label) = accessible_name(c) {
+        if let Some(label) = c.opt_text("a11yLabel") {
             b = b.a11y_label(label);
-        }
-        if let Some(id) = c.client_text(Prop::AccessibilityIdentifier(String::new())) {
-            b = b.test_id(id);
         }
         b.into()
     })
@@ -298,17 +289,15 @@ pub(crate) static RADIO_GROUP: CompositeSpec =
 pub(crate) static SEGMENTED: CompositeSpec =
     CompositeSpec::new("Segmented", "controls::Segmented", |c| {
         let mut b = Segmented::new(c.texts("items"))
+            .client(c.id())
             .bind(c.bound("selected"))
             .on_select(c.emitter_with(NodeEventKind::SelectionChanged))
             .enabled(c.flag("enabled"));
         if let Some(size) = control_size(c) {
             b = b.control_size(size);
         }
-        if let Some(label) = accessible_name(c) {
+        if let Some(label) = c.opt_text("a11yLabel") {
             b = b.a11y_label(label);
-        }
-        if let Some(id) = c.client_text(Prop::AccessibilityIdentifier(String::new())) {
-            b = b.test_id(id);
         }
         b.into()
     })
@@ -404,7 +393,7 @@ pub(crate) static PROGRESS_BAR: CompositeSpec =
         if let Some(style) = tier(c) {
             b = b.control_style(style);
         }
-        c.client_props_on(b).into()
+        c.control(b).into()
     })
     .doc("A progress bar.")
     .client_props(WIDGET_PROPS)
@@ -425,7 +414,7 @@ pub(crate) static DIVIDER: CompositeSpec = CompositeSpec::new("Divider", "view::
     if let Some(style) = tier(c) {
         b = b.control_style(style);
     }
-    View::from(c.client_props_on(b))
+    View::from(c.control(b))
 })
 .doc("A separator line.")
 .client_props(WIDGET_PROPS)
@@ -530,7 +519,7 @@ fn picker(c: &Composite, parts: DateParts) -> View {
     p.control_style = tier(c);
     let changed = c.emitter_with(NodeEventKind::DateChanged);
     let cleared = c.emitter_with(text_changed);
-    date::from_props(p, accessible_name(c), c.focus(), move |at| {
+    date::from_props(p, c.id(), c.opt_text("a11yLabel"), c.focus(), move |at| {
         value.set(at.map(|at| write_date(parts, at)));
         match at {
             Some(at) => changed(at),

@@ -2,8 +2,8 @@
 
 use super::interaction;
 use super::mount::{
-    host_role, in_view_scope, mount_view, mount_view_at, remove_node, spawn_dyn_effect,
-    spawn_keyed_effect, surface_props, unmount_tail,
+    host_role, in_view_scope, mount_view, mount_view_at, note_inline, remove_node,
+    spawn_dyn_effect, spawn_keyed_effect, surface_props, unmount_tail,
 };
 use super::props::set_prop;
 use super::tree::store::is_editable;
@@ -88,12 +88,33 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
 
 /// Attempt to reuse the existing node `key` for `view`. Returns the view
 /// back on a structural mismatch so the caller can mount it fresh.
+///
+/// A view that stands for one of an ops client's nodes takes over only what
+/// stood for the same one. The lists match those by identity; a scope may
+/// tell only here, once it has built its content.
 fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(), Box<View>> {
     let stands_for = view.stands_for();
+    if let Some(found) = stands_for {
+        // Of composites one in the other, each with this view as its root,
+        // a scope between them may show an inner one here.
+        let same = match found {
+            StandsFor::Adopted(id) => id == key,
+            StandsFor::Inline(id) => {
+                let inner = rc.borrow();
+                inner.shown_identity(key) == Some(id) || inner.composite.is_root_of(key, id)
+            }
+        };
+        if !same {
+            return Err(Box::new(view));
+        }
+    }
+    let scope = matches!(view.node, ViewNode::Scoped(_));
+    let roots = view.roots();
     patch(rc, key, view)?;
     // As a mount does (`mount_view_at`).
-    if let Some(StandsFor::Inline(id)) = stands_for {
-        rc.borrow_mut().composite.note_inline(key, id);
+    note_inline(rc, key, stands_for);
+    if !scope {
+        rc.borrow_mut().note_roots(key, roots.ids());
     }
     Ok(())
 }
@@ -494,20 +515,27 @@ fn patch_element(
             .map(std::mem::discriminant)
             .chain(el.dyn_props.iter().map(|d| d.kind()))
             .collect();
-        // What the ops client set on a composite and cleared again goes
-        // back to its default instead of replacing the widget.
-        let unset: Vec<Prop> = {
+        // A prop the kind of an ops client's composite can set, and this
+        // build of its control leaves unset, is set to its default.
+        let defaults: Vec<Prop> = {
             let inner = rc.borrow();
-            let applied = inner.tree.applied_props(key).iter();
-            let missing = applied.filter(|p| !seen.contains(&std::mem::discriminant(*p)));
-            missing.filter_map(|p| inner.cleared(key, p)).collect()
+            let missing = inner
+                .tree
+                .own_props(key)
+                .filter(|p| !seen.contains(&std::mem::discriminant(*p)));
+            let client = el.interaction.client;
+            client.map_or_else(Vec::new, |id| inner.kind_defaults(id, missing))
         };
+        let seen: Vec<_> = seen
+            .into_iter()
+            .chain(defaults.iter().map(std::mem::discriminant))
+            .collect();
         let stale = {
             let inner = rc.borrow();
-            let missing = inner.tree.applied_props(key).iter().any(|p| {
-                let kind = std::mem::discriminant(p);
-                !seen.contains(&kind) && !unset.iter().any(|u| std::mem::discriminant(u) == kind)
-            });
+            let missing = inner
+                .tree
+                .own_props(key)
+                .any(|p| !seen.contains(&std::mem::discriminant(p)));
             // A split view's pane count is fixed for its widget (each child
             // is a native pane), so a different count mounts a new one.
             let panes_changed = el.kind == ElementKind::SplitView
@@ -553,7 +581,7 @@ fn patch_element(
             inner.presentation.park(replaced);
         }
         super::context::release_parked(rc);
-        for prop in unset {
+        for prop in defaults {
             set_prop(rc, key, prop);
         }
         for prop in &props {
@@ -589,6 +617,7 @@ fn patch_element(
                 effect(move || set_prop(&rc, key, dyn_prop.eval()));
             }
         }
+        rc.borrow_mut().note_client(key, interaction.client);
         interaction::attach_style_tokens(rc, key, kind, &style, interaction.restyle.take());
         interaction::attach(rc, key, widget, interaction, false);
         reconcile_children(rc, key, children);

@@ -27,6 +27,7 @@ impl Dyn {
                 style: Box::new(Style::default()),
                 transparent: false,
                 inline: None,
+                roots: Default::default(),
             },
         }
     }

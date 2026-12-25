@@ -47,6 +47,56 @@ impl View {
         }
         self
     }
+
+    /// Mark this view as the root of the composite `id`, whose `Hidden`
+    /// then hides it, over its own (`Tree::veil`). A view can be the root
+    /// of several, one inside the other.
+    pub(crate) fn root_of(mut self, id: crate::runtime::tree::NodeId) -> View {
+        match &mut self.node {
+            ViewNode::Element(el) => el.roots.push(id),
+            ViewNode::Dyn(dv) => dv.roots.push(id),
+            ViewNode::Adopt(adopt) => adopt.roots.push(id),
+            ViewNode::Scoped(sv) => {
+                let build = std::mem::replace(&mut sv.build, Box::new(|| unreachable!()));
+                sv.build = Box::new(move || build().root_of(id));
+            }
+            // No kind's root is a list.
+            ViewNode::Keyed(_) => debug_assert!(false, "a list as the root of {id:?}"),
+        }
+        self
+    }
+
+    /// Mark this view as the control of the composite `id`, unless it holds
+    /// one that is marked (`Interaction::client`): for a kind whose builder
+    /// is not an element's.
+    pub(crate) fn control_of(mut self, id: crate::runtime::tree::NodeId) -> View {
+        match &mut self.node {
+            ViewNode::Element(el) => {
+                el.interaction.client.get_or_insert(id);
+            }
+            ViewNode::Scoped(sv) => {
+                let build = std::mem::replace(&mut sv.build, Box::new(|| unreachable!()));
+                sv.build = Box::new(move || build().control_of(id));
+            }
+            ViewNode::Dyn(dv) => {
+                let build = dv.builder.clone();
+                dv.builder = std::rc::Rc::new(move || build().control_of(id));
+            }
+            ViewNode::Keyed(_) | ViewNode::Adopt(_) => {}
+        }
+        self
+    }
+
+    /// The composites [`View::root_of`] marked this view with; a scope's are
+    /// those of what it builds.
+    pub(crate) fn roots(&self) -> element::Roots {
+        match &self.node {
+            ViewNode::Element(el) => el.roots.clone(),
+            ViewNode::Dyn(dv) => dv.roots.clone(),
+            ViewNode::Adopt(adopt) => adopt.roots.clone(),
+            ViewNode::Scoped(_) | ViewNode::Keyed(_) => element::Roots::default(),
+        }
+    }
 }
 
 pub(crate) enum ViewNode {
@@ -71,6 +121,8 @@ pub(crate) enum ViewNode {
 pub(crate) struct AdoptView {
     pub id: crate::runtime::tree::NodeId,
     pub defaults: Vec<AdoptDefault>,
+    /// See [`View::root_of`].
+    pub roots: element::Roots,
 }
 
 impl AdoptView {
@@ -78,6 +130,7 @@ impl AdoptView {
         Self {
             id,
             defaults: Vec::new(),
+            roots: element::Roots::default(),
         }
     }
 }
@@ -94,9 +147,6 @@ pub(crate) enum AdoptDefault {
     /// The colour of every text outside a control while it is some (a
     /// disabled section's), reactively, over the client's own colour.
     Dim(DimColor),
-    /// Hidden, over the client's own `Hidden`: the root itself of a
-    /// composite the client hid.
-    Hidden,
 }
 
 /// Whether an element of `kind` is a native control.

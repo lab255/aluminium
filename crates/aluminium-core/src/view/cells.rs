@@ -417,6 +417,7 @@ fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
             style: Box::new(Style::default()),
             transparent: true,
             inline: None,
+            roots: Default::default(),
         }),
     }
 }

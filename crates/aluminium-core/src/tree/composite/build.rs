@@ -35,15 +35,12 @@ pub(crate) struct CompositeState {
     /// (size, flex, margins, alignment) is applied to the expansion's root.
     pub style: RefCell<Option<Style>>,
     /// The widget props the client set on the node (`Op::SetProp`), at most
-    /// one of a kind: applied over the expansion's own on every render.
+    /// one of a kind: laid over what the expansion mounts, if it is mounted.
     pub client_props: RefCell<Vec<Prop>>,
     /// Bound to the control the kind renders, across renders: the client's
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
     pub focus: crate::view::FocusHandle,
-    /// The widget props the client had set at the last render, by either
-    /// way of setting them.
-    pub sent: RefCell<Vec<Prop>>,
     /// Its owner reads it as data ([`SlotChild::as_kind`]) rather than
     /// rendering it: its own theme reaches what the owner builds from it
     /// through [`Composite::in_own_theme`].
@@ -383,38 +380,19 @@ impl Composite {
         self.slot(name).into_iter().next()
     }
 
-    /// Apply the client's widget props (`Op::SetProp` on the node) to the
-    /// builder of the kind's widget, as if the client had called its
-    /// methods last. A kind with [`super::WIDGET_PROPS`] calls it.
+    /// Mark `builder`'s element as this composite's control: the widget the
+    /// client's own props go to (`Op::SetProp` on the node), and which goes
+    /// back to the default of a prop the kind stops setting. Every kind with
+    /// client props other than `Hidden` marks one.
     ///
-    /// The client's value wins, except that an empty text or `false` means
-    /// "not set": the kind's own value stays, so a client cannot show what
-    /// the kind hides from assistive technology. Without one the prop goes
-    /// back to its default on the same widget (`reconcile::patch_element`).
-    pub(crate) fn client_props_on<B: crate::view::ElementBuilder>(&self, mut builder: B) -> B {
-        let el = builder.el_mut();
-        for prop in self.state.client_props.borrow().iter() {
-            // `host::render` hides the whole view.
-            if !matches!(prop, Prop::Hidden(_)) && client_prop_default(prop).as_ref() != Some(prop)
-            {
-                el.push_static_prop(prop.clone());
-            }
-        }
+    /// Only the mark: the client's values are laid over what is built
+    /// (`Tree::set_client_props`), so no builder sees them and none runs when
+    /// one changes. An empty text or `false` means "not set", and the kind's
+    /// own value shows: a client cannot show what the kind hides from
+    /// assistive technology.
+    pub(crate) fn control<B: crate::view::ElementBuilder>(&self, mut builder: B) -> B {
+        builder.el_mut().interaction.client = Some(self.state.id);
         builder
-    }
-
-    /// The text of the client prop `kind` (only its variant is used), if
-    /// set: for a kind whose builder takes it as an argument.
-    pub(crate) fn client_text(&self, kind: Prop) -> Option<String> {
-        let kind = std::mem::discriminant(&kind);
-        let props = self.state.client_props.borrow();
-        let prop = props.iter().find(|p| std::mem::discriminant(*p) == kind)?;
-        match prop {
-            Prop::AccessibilityLabel(t) | Prop::AccessibilityIdentifier(t) if !t.is_empty() => {
-                Some(t.clone())
-            }
-            _ => None,
-        }
     }
 
     /// Report `kind` for this composite now (if the client listens for it).
@@ -459,29 +437,56 @@ pub(crate) fn client_prop_name(prop: &Prop) -> Option<&'static str> {
     })
 }
 
-/// What a prop a client may set on some composite is when nothing sets it:
-/// an empty text, `false`. `None` for any other prop.
-pub(crate) fn client_prop_default(prop: &Prop) -> Option<Prop> {
-    Some(match prop {
-        Prop::Tooltip(_) => Prop::Tooltip(String::new()),
-        Prop::AccessibilityLabel(_) => Prop::AccessibilityLabel(String::new()),
-        Prop::AccessibilityHelp(_) => Prop::AccessibilityHelp(String::new()),
-        Prop::AccessibilityIdentifier(_) => Prop::AccessibilityIdentifier(String::new()),
-        Prop::AccessibilityHidden(_) => Prop::AccessibilityHidden(false),
-        Prop::AccessibilitySelected(_) => Prop::AccessibilitySelected(false),
-        Prop::AccessibilityRequired(_) => Prop::AccessibilityRequired(false),
+/// The widget prop a kind's own prop `name` sets on its control.
+pub(crate) fn widget_prop(name: &str) -> Option<Prop> {
+    Some(match name {
+        "a11yLabel" => Prop::AccessibilityLabel(String::new()),
+        "a11yHidden" => Prop::AccessibilityHidden(false),
+        "controlSize" => Prop::ControlSize(Default::default()),
         _ => return None,
     })
 }
 
-/// What a prop goes back to on the widget it was applied to, when a build no
-/// longer sets it: what an ops client may unset on a composite, by itself or
-/// with a prop of the kind's (`controlSize`). `None` for a prop whose
-/// absence needs a new widget.
-pub(crate) fn unset_prop(prop: &Prop) -> Option<Prop> {
-    match prop {
-        Prop::ControlSize(_) => Some(Prop::ControlSize(Default::default())),
-        prop => client_prop_default(prop),
+/// Whether `spec` is a container (a list, a table, a sidebar) whose optional
+/// `label` is the accessible name of the widget at its root, which is then
+/// its control as [`Composite::control`] has it. The kinds of one widget
+/// mark theirs themselves.
+pub(crate) fn names_its_root(spec: &super::CompositeSpec) -> bool {
+    let label = spec.props.iter().find(|p| p.name == "label");
+    spec.client_props == super::CONTAINER_PROPS
+        && label.is_some_and(|p| p.ty == super::PropType::OptText)
+}
+
+/// Whether a build of `spec`'s control may set `prop`, and the next one not:
+/// from a prop of the kind, or handed down by what is around it (a `Field`
+/// names, describes and marks its control; a stack or a scope sizes it).
+pub(crate) fn kind_sets(spec: &super::CompositeSpec, prop: &Prop) -> bool {
+    let kind = std::mem::discriminant(prop);
+    matches!(
+        prop,
+        Prop::AccessibilityLabel(_)
+            | Prop::AccessibilityHelp(_)
+            | Prop::AccessibilityRequired(_)
+            | Prop::ControlSize(_)
+    ) || spec
+        .props
+        .iter()
+        .filter_map(|p| widget_prop(p.name))
+        .any(|p| std::mem::discriminant(&p) == kind)
+}
+
+impl CompositeState {
+    /// The client's widget props that are set, but for `Hidden`.
+    pub(crate) fn widget_props(&self) -> Vec<Prop> {
+        let props = self.client_props.borrow();
+        let set =
+            |p: &&Prop| crate::runtime::tree::store::prop_default(p).is_some_and(|d| d != **p);
+        props.iter().filter(set).cloned().collect()
+    }
+
+    /// Whether the client hid it.
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.client_props.borrow().contains(&Prop::Hidden(true))
     }
 }
 
@@ -493,7 +498,7 @@ pub struct SlotChild {
 }
 
 impl SlotChild {
-    fn new(id: NodeId, core: &Weak<RefCell<CoreInner>>) -> Self {
+    pub(super) fn new(id: NodeId, core: &Weak<RefCell<CoreInner>>) -> Self {
         let composite = core
             .upgrade()
             .and_then(|rc| rc.borrow().composite.composites.get(&id).cloned());

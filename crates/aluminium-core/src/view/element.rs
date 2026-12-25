@@ -130,8 +130,26 @@ pub(crate) struct Element {
     /// Visibility and focus behaviour the runtime manages itself rather
     /// than as plain props.
     pub interaction: Interaction,
-    /// See [`View::inline`].
+    /// See [`View::stands_for`].
     pub inline: Option<crate::runtime::tree::NodeId>,
+    /// See [`View::root_of`].
+    pub roots: Roots,
+}
+
+/// The ops client's composites a view is the root of (see
+/// [`View::root_of`]), innermost first. One word, empty for an app's own.
+#[derive(Clone, Default)]
+#[allow(clippy::box_collection)] // a `View` travels by value
+pub(crate) struct Roots(Option<Box<Vec<crate::runtime::tree::NodeId>>>);
+
+impl Roots {
+    pub fn push(&mut self, id: crate::runtime::tree::NodeId) {
+        self.0.get_or_insert_default().push(id);
+    }
+
+    pub fn ids(&self) -> &[crate::runtime::tree::NodeId] {
+        self.0.as_ref().map_or(&[], |ids| ids.as_slice())
+    }
 }
 
 /// Element state handled by the runtime rather than sent as props.
@@ -153,6 +171,14 @@ pub(crate) struct Interaction {
     /// changed it is sent (`UiCore::settle_widths`); 0 while it is hidden.
     /// Used by `NavigationSplit`'s panes.
     pub shown_width: Option<crate::reactive::Signal<f32>>,
+    /// The ops client's composite whose control this is, `None` for an
+    /// app's own. The widget props the client sets on the composite go to
+    /// the widget mounted from this element, over the element's own
+    /// (`Tree::set_client_props`), and a prop its kind can set goes back to
+    /// its default when a build no longer sets it. Here because it goes
+    /// where the control goes: a themed composition hands it to the part
+    /// assistive technology reads as the control.
+    pub client: Option<crate::runtime::tree::NodeId>,
 }
 
 /// A web view's navigation policy: `true` allows.
@@ -174,6 +200,7 @@ impl Element {
             min_lines: 0,
             interaction: Interaction::default(),
             inline: None,
+            roots: Roots::default(),
         }
     }
 
@@ -255,8 +282,10 @@ pub(crate) struct DynView {
     /// rebuild boundary around one view, such as a control that swaps its
     /// tier on a theme change (`controls::dispatch`).
     pub transparent: bool,
-    /// See [`View::inline`].
+    /// See [`View::stands_for`].
     pub inline: Option<crate::runtime::tree::NodeId>,
+    /// See [`View::root_of`].
+    pub roots: Roots,
 }
 
 /// A view built at mount inside a reactive scope of its own: `build` runs
