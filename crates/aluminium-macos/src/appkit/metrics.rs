@@ -36,6 +36,9 @@ use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
 use crate::measure::MacTextMeasurer;
 
+/// Date pickers' sizes, as measured.
+type DateSizes = Vec<((DateParts, DateStyle, ControlSize), Size)>;
+
 /// The text the text-measured controls are probed with.
 const SAMPLE: &str = "Sample";
 
@@ -44,7 +47,7 @@ const SAMPLE: &str = "Sample";
 #[derive(Clone, Default)]
 pub(super) struct MetricsCache(
     Rc<RefCell<Vec<(WidgetKind, ControlSize, ControlMetrics)>>>,
-    Rc<RefCell<Vec<((DateParts, DateStyle, ControlSize), Size)>>>,
+    Rc<RefCell<DateSizes>>,
 );
 
 impl MetricsCache {

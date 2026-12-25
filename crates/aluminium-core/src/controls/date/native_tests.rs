@@ -403,10 +403,8 @@ fn a_picker_follows_the_theme_between_the_tiers() {
 #[test]
 fn a_native_picker_has_the_name_and_value_of_the_drawn_one() {
     let value = signal(at("2026-12-15T09:30:20"));
-    let views: [(
-        &str,
-        fn(crate::reactive::Signal<DateTime>) -> DateTimePicker,
-    ); 3] = [
+    type Build = fn(crate::reactive::Signal<DateTime>) -> DateTimePicker;
+    let views: [(&str, Build); 3] = [
         ("plain", |v| DateTimePicker::new(v).a11y_label("Starts")),
         ("calendar", |v| {
             DateTimePicker::new(v)
