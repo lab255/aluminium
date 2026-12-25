@@ -1414,10 +1414,10 @@ impl PickersState {
             reminder: signal(None),
             delivery: signal(october(18)),
             month: signal(october(23)),
-            accent: signal(Rgba::rgb(0x33, 0x66, 0x99)),
-            highlight: signal(Rgba::new(0xFF, 0xCC, 0x00, 0x80)),
+            accent: signal(Rgba::rgb(0x33, 0x66, 0x99)), // the value picked, not a style
+            highlight: signal(Rgba::new(0xFF, 0xCC, 0x00, 0x80)), // the value picked, not a style
             tag: signal(TAGS[2].0),
-            canvas: signal(Rgba::rgb(0xCC, 0x5C, 0x33)),
+            canvas: signal(Rgba::rgb(0xCC, 0x5C, 0x33)), // the value picked, not a style
         }
     }
 }
@@ -1523,14 +1523,14 @@ fn picker_samples(state: PickersState) -> View {
     )
 }
 
-/// The colours a tag may have, by name.
+/// The colours a tag may have, by name: data, so no token says them.
 const TAGS: [(Rgba, &str); 6] = [
-    (Rgba::rgb(0xD9, 0x3A, 0x3A), "Urgent"),
-    (Rgba::rgb(0xE0, 0x8A, 0x1E), "Waiting"),
-    (Rgba::rgb(0x2E, 0x9E, 0x5B), "Done"),
-    (Rgba::rgb(0x2F, 0x6F, 0xDE), "Planned"),
-    (Rgba::rgb(0x8A, 0x4F, 0xD0), "Idea"),
-    (Rgba::rgb(0x8E, 0x8E, 0x93), "Archived"),
+    (Rgba::rgb(0xD9, 0x3A, 0x3A), "Urgent"),   // the user's data
+    (Rgba::rgb(0xE0, 0x8A, 0x1E), "Waiting"),  // the user's data
+    (Rgba::rgb(0x2E, 0x9E, 0x5B), "Done"),     // the user's data
+    (Rgba::rgb(0x2F, 0x6F, 0xDE), "Planned"),  // the user's data
+    (Rgba::rgb(0x8A, 0x4F, 0xD0), "Idea"),     // the user's data
+    (Rgba::rgb(0x8E, 0x8E, 0x93), "Archived"), // the user's data
 ];
 
 /// Every form of colour picker: wells that open the panel, swatches alone,
