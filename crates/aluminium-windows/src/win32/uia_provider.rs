@@ -17,7 +17,9 @@
 //! and a range) answers the same request with a range provider, which
 //! adds the `RangeValue` pattern: its value, minimum and maximum, read
 //! from the surface's current state, so an assistive client can query the
-//! actual range (the MSAA annotations carry only a value string).
+//! actual range (the MSAA annotations carry only a value string). With an
+//! `AccessibilityRange` the client can also set it, and where that gives
+//! the value in words ("March") the `Value` pattern reads them.
 //!
 //! A themed radio group or segmented control has its own provider, with its
 //! options as elements (`uia_choice.rs`).
@@ -28,22 +30,23 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{AccessibilityRole, WidgetId};
-use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BSTR};
+use aluminium_core::protocol::{AccessibilityRange, AccessibilityRole, Event, WidgetId};
+use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     HeadingLevel1, IInvokeProvider, IInvokeProvider_Impl, IRangeValueProvider,
     IRangeValueProvider_Impl, IRawElementProviderSimple, IRawElementProviderSimple_Impl,
-    ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
-    UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
-    UIA_HeadingLevelPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-    UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsRequiredForFormPropertyId, UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId,
-    UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_TextControlTypeId, UiaHostProviderFromHwnd,
-    UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
-    UIA_PROPERTY_ID,
+    IValueProvider, IValueProvider_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
+    ProviderOptions_UseComThreading, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
+    UIA_DocumentControlTypeId, UIA_HeadingLevelPropertyId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsRequiredForFormPropertyId, UIA_LocalizedControlTypePropertyId,
+    UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId,
+    UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_TextControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId, UiaClientsAreListening,
+    UiaHostProviderFromHwnd, UiaRaiseAutomationPropertyChangedEvent, UiaReturnRawElementProvider,
+    UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -208,7 +211,12 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
 }
 
 /// A themed range control's provider (see the module docs).
-#[implement(IRawElementProviderSimple, IRangeValueProvider, Agile = false)]
+#[implement(
+    IRawElementProviderSimple,
+    IRangeValueProvider,
+    IValueProvider,
+    Agile = false
+)]
 struct RangeProvider {
     hwnd: isize,
     session: SessionRef,
@@ -220,6 +228,10 @@ struct RangeState {
     value: f64,
     min: f64,
     max: f64,
+    /// `AccessibilityRange`'s step.
+    step: Option<f64>,
+    /// Its words, where it has any.
+    words: Option<String>,
     enabled: bool,
     indeterminate: bool,
     label: String,
@@ -250,12 +262,15 @@ fn range_state(shared: &Shared, hwnd: HWND) -> Option<RangeState> {
     let st = shared.state.try_borrow().ok()?;
     let id = *st.widget_ids.get(&key(hwnd))?;
     let w = st.widgets.get(&id.0)?;
-    let (min, max) = w.a11y.themed.range?;
+    let themed = &w.a11y.themed;
+    let (min, max) = themed.limits()?;
     Some(RangeState {
         role: range_role(w.a11y.role)?,
-        value: w.a11y.themed.value.unwrap_or(min),
+        value: themed.current().unwrap_or(min),
         min,
         max,
+        step: themed.adjustable.as_ref().map(|r| r.step),
+        words: themed.words().map(str::to_owned),
         enabled: w.a11y.themed.enabled,
         indeterminate: w.indeterminate,
         label: w.a11y.label.clone(),
@@ -285,6 +300,66 @@ pub(super) fn set_value_message() -> u32 {
     })
 }
 
+/// Set the value of range surface `hwnd` as an assistive client asks: an
+/// `AccessibilityRange`'s goes to the core as it is; a themed slider's,
+/// which has none, as a press on its track.
+pub(super) fn set_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
+    let adjustable = {
+        let st = shared.state.borrow();
+        let id = st.widget_ids.get(&key(hwnd)).copied();
+        id.filter(|id| {
+            st.widgets.get(&id.0).is_some_and(|w| {
+                let themed = &w.a11y.themed;
+                themed.adjustable.is_some() && themed.enabled && range_role(w.a11y.role).is_some()
+            })
+        })
+    };
+    match adjustable {
+        Some(id) => {
+            super::dispatch::dispatch_event(shared, Event::AccessibilityAdjusted { id, value })
+        }
+        None => press_value(shared, hwnd, value),
+    }
+}
+
+/// Widget `id`'s `AccessibilityRange` was `was`: tell whoever listens what
+/// its value is now.
+pub(super) fn range_changed(shared: &Rc<Shared>, id: WidgetId, was: Option<&AccessibilityRange>) {
+    // SAFETY: plain query.
+    if !unsafe { UiaClientsAreListening() }.as_bool() {
+        return;
+    }
+    let (hwnd, now) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (w.hwnd, w.a11y.themed.adjustable.clone())
+    };
+    let (Some(was), Some(now)) = (was, now) else {
+        return;
+    };
+    if !is_range(shared, hwnd) {
+        return;
+    }
+    let provider = provider(shared, hwnd, Role::Heading);
+    let raise = |property, old: VARIANT, new: VARIANT| {
+        // SAFETY: a provider of this thread; UIA takes its own reference.
+        let _ = unsafe { UiaRaiseAutomationPropertyChangedEvent(&provider, property, &old, &new) };
+    };
+    if was.value != now.value {
+        raise(
+            UIA_RangeValueValuePropertyId,
+            was.value.into(),
+            now.value.into(),
+        );
+    }
+    if was.words() != now.words() {
+        let words = |range: &AccessibilityRange| text(range.words().unwrap_or_default());
+        raise(UIA_ValueValuePropertyId, words(was), words(&now));
+    }
+}
+
 /// Set themed slider `id` to `value` as a press at that value's position
 /// on its track: the thumb's centre travels from half the thumb's width
 /// to the width minus that (the core's slider), so the press lands where
@@ -301,7 +376,7 @@ pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
         let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
-        let Some((min, max)) = w.a11y.themed.range else {
+        let Some((min, max)) = w.a11y.themed.limits() else {
             return;
         };
         if !w.a11y.themed.enabled || max <= min {
@@ -350,7 +425,7 @@ pub(super) fn is_range(shared: &Shared, hwnd: HWND) -> bool {
         .and_then(|id| st.widgets.get(&id.0))
         .is_some_and(|w| {
             w.kind == aluminium_core::protocol::WidgetKind::Surface
-                && w.a11y.themed.range.is_some()
+                && w.a11y.themed.limits().is_some()
                 && range_role(w.a11y.role).is_some()
         })
 }
@@ -365,6 +440,11 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
         if pattern == UIA_RangeValuePatternId && self.state()?.is_some_and(|r| !r.indeterminate) {
             let range: IRangeValueProvider = self.to_interface();
             return range.cast();
+        }
+        // Its words only: a client that finds both patterns reads this one.
+        if pattern == UIA_ValuePatternId && self.state()?.is_some_and(|r| r.words.is_some()) {
+            let value: IValueProvider = self.to_interface();
+            return value.cast();
         }
         Err(windows::core::Error::empty())
     }
@@ -403,26 +483,24 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
 }
 
 impl RangeProvider {
-    /// Whether automation may set the value: an enabled themed slider.
+    /// Whether automation may set the value: an enabled themed slider, or
+    /// any enabled surface with an `AccessibilityRange`.
     fn writable(r: &RangeState) -> bool {
-        r.role == AccessibilityRole::Slider && r.enabled
+        r.enabled && (r.role == AccessibilityRole::Slider || r.step.is_some())
     }
-}
 
-impl IRangeValueProvider_Impl for RangeProvider_Impl {
-    fn SetValue(&self, value: f64) -> Result<()> {
+    /// Set the value to `value`, from the surface's own message handling.
+    fn ask(&self, value: f64) -> Result<()> {
         let Some(r) = self.state()? else {
             return Err(windows::Win32::Foundation::E_FAIL.into());
         };
-        if !RangeProvider::writable(&r) {
+        if !Self::writable(&r) {
             return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
         }
         if !value.is_finite() || value < r.min || value > r.max {
             return Err(windows::Win32::Foundation::E_INVALIDARG.into());
         }
-        // Set through the core, as a press at the value's position on the
-        // track would (`procs.rs`), from the surface's own message handling.
-        // SAFETY: posting to the slider's window.
+        // SAFETY: posting to the surface's window.
         unsafe {
             PostMessageW(
                 Some(self.hwnd()),
@@ -431,6 +509,31 @@ impl IRangeValueProvider_Impl for RangeProvider_Impl {
                 LPARAM(0),
             )
         }
+    }
+}
+
+/// The value in words. Setting it takes the number, as text.
+impl IValueProvider_Impl for RangeProvider_Impl {
+    fn SetValue(&self, value: &PCWSTR) -> Result<()> {
+        // SAFETY: UIA passes a NUL-terminated string that outlives the call.
+        let text = unsafe { value.to_string() }.unwrap_or_default();
+        match text.trim().parse() {
+            Ok(value) => self.ask(value),
+            Err(_) => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+        }
+    }
+    fn Value(&self) -> Result<BSTR> {
+        let words = self.state()?.and_then(|r| r.words);
+        Ok(BSTR::from(words.unwrap_or_default()))
+    }
+    fn IsReadOnly(&self) -> Result<windows::core::BOOL> {
+        IRangeValueProvider_Impl::IsReadOnly(self)
+    }
+}
+
+impl IRangeValueProvider_Impl for RangeProvider_Impl {
+    fn SetValue(&self, value: f64) -> Result<()> {
+        self.ask(value)
     }
     fn Value(&self) -> Result<f64> {
         Ok(self.state()?.map_or(0.0, |r| r.value))
@@ -448,7 +551,9 @@ impl IRangeValueProvider_Impl for RangeProvider_Impl {
         Ok(self.state()?.map_or(0.0, |r| (r.max - r.min) / 10.0))
     }
     fn SmallChange(&self) -> Result<f64> {
-        Ok(self.state()?.map_or(0.0, |r| (r.max - r.min) / 100.0))
+        Ok(self
+            .state()?
+            .map_or(0.0, |r| r.step.unwrap_or((r.max - r.min) / 100.0)))
     }
 }
 
@@ -510,6 +615,16 @@ pub(super) fn provider(shared: &Rc<Shared>, hwnd: HWND, role: Role) -> IRawEleme
         }
         .into()
     }
+}
+
+/// `SetValue` on range surface `hwnd`'s provider, for the test driver.
+pub(super) fn set_range_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) -> Result<()> {
+    if !is_range(shared, hwnd) {
+        return Err(gone());
+    }
+    let range: IRangeValueProvider = provider(shared, hwnd, Role::Heading).cast()?;
+    // SAFETY: a call on a provider of this thread.
+    unsafe { range.SetValue(value) }
 }
 
 /// Release what UIA holds for `hwnd`'s provider; call as the window is

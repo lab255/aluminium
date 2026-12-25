@@ -1424,3 +1424,24 @@ fn a_switch_draws_as_a_fluent_toggle_switch() {
     assert!(near(toggled, on_fill), "toggled on: {toggled:06x}");
     ACCENT_OVERRIDE.with(|a| a.set(None));
 }
+
+// ---- Gradients ---------------------------------------------------------------
+
+#[path = "../../../../tests/native/gradients.rs"]
+mod gradients;
+
+/// Interpolation, straight alpha, hard edges, the colours that run on, the
+/// outline over the gradient, stacked gradients, and the changes: none (the
+/// fill again), other colours, another size.
+#[test]
+fn gradients_have_the_contracts_pixels() {
+    let _serial = serial();
+    let mut driver = start(gradients::app());
+    let shot = driver.capture(W).expect("a capture");
+    gradients::check(&shot, false).unwrap_or_else(|e| panic!("before:\n{e}"));
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    let shot = driver.capture(W).expect("a capture");
+    gradients::check(&shot, true).unwrap_or_else(|e| panic!("after:\n{e}"));
+}

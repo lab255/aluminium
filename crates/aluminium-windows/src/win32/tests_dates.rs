@@ -359,3 +359,114 @@ fn an_unavailable_day_is_disabled_and_reachable() {
         assert_eq!(driver.focused(), Some(want), "the arrow reaches the {to}th");
     }
 }
+
+// ---- Ranges an assistive client adjusts ----------------------------------------
+
+#[path = "../../../../tests/native/adjustable.rs"]
+mod adjustable;
+
+/// A UI Automation client.
+struct Client {
+    driver: Win32TestDriver,
+    automation: windows::Win32::UI::Accessibility::IUIAutomation,
+}
+
+impl Client {
+    fn pattern<T: windows::core::Interface>(
+        &self,
+        id: WidgetId,
+        pattern: windows::Win32::UI::Accessibility::UIA_PATTERN_ID,
+    ) -> Option<T> {
+        let hwnd = self.driver.hwnd(id)?;
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            let element = self.automation.ElementFromHandle(hwnd).ok()?;
+            element.GetCurrentPatternAs(pattern).ok()
+        }
+    }
+
+    fn range(
+        &self,
+        id: WidgetId,
+    ) -> Option<windows::Win32::UI::Accessibility::IUIAutomationRangeValuePattern> {
+        self.pattern(
+            id,
+            windows::Win32::UI::Accessibility::UIA_RangeValuePatternId,
+        )
+    }
+}
+
+impl adjustable::Assistive for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        let st = self.driver.session().shared.state.borrow();
+        let mut widgets = st.widgets.iter();
+        let found = widgets.find(|(_, w)| w.a11y.identifier == test_id)?;
+        Some(WidgetId(*found.0))
+    }
+
+    fn read(&self, id: WidgetId) -> adjustable::Reading {
+        use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
+        let range = self.range(id).expect("RangeValue");
+        let value: Option<IUIAutomationValuePattern> = self.pattern(id, UIA_ValuePatternId);
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            adjustable::Reading {
+                value: range.CurrentValue().expect("Value"),
+                min: range.CurrentMinimum().expect("Minimum"),
+                max: range.CurrentMaximum().expect("Maximum"),
+                words: value.map(|v| v.CurrentValue().expect("the words").to_string()),
+            }
+        }
+    }
+
+    fn set(&mut self, id: WidgetId, value: f64) -> bool {
+        // SAFETY: as above.
+        let set = self
+            .range(id)
+            .is_some_and(|range| unsafe { range.SetValue(value) }.is_ok());
+        self.driver.pump(SETTLE);
+        set
+    }
+
+    /// A client steps by `SmallChange`, within the limits it reads: UIA
+    /// refuses a value outside them.
+    fn step(&mut self, id: WidgetId, up: bool, by: f64) -> bool {
+        let Some(range) = self.range(id) else {
+            return false;
+        };
+        // SAFETY: as above.
+        let small = unsafe { range.CurrentSmallChange() }.expect("SmallChange");
+        assert_eq!(small, by, "the step");
+        let now = adjustable::Assistive::read(self, id);
+        let to = now.value + if up { small } else { -small };
+        self.set(id, to.clamp(now.min, now.max))
+    }
+
+    fn settable(&self, id: WidgetId) -> Option<bool> {
+        let range = self.range(id);
+        // SAFETY: as above.
+        Some(range.is_some_and(|r| !unsafe { r.CurrentIsReadOnly() }.expect("it says").as_bool()))
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.driver.pump(SETTLE);
+        let ids = self.driver.widgets();
+        ids.into_iter()
+            .any(|id| self.driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+    }
+}
+
+/// `AccessibilityRange` through UI Automation: `RangeValue` reads, limits,
+/// steps and sets the value, and `Value` reads its words.
+#[test]
+fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::CUIAutomation;
+    let _serial = serial();
+    let driver = start(adjustable::app());
+    let _com = super::util::ComGuard::init();
+    // SAFETY: standard in-process activation.
+    let automation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
+    adjustable::run(&mut Client { driver, automation });
+}
