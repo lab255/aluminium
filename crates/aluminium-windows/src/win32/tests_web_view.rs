@@ -274,6 +274,8 @@ impl Page {
 
 #[test]
 fn the_capability_follows_the_runtime() {
+    // As every entry point does first: the capabilities ask comctl32.
+    let _styles = super::comctl::VisualStyles::activate().expect("comctl32");
     assert_eq!(
         super::capabilities().web_view,
         super::web_view::runtime_available()

@@ -84,6 +84,8 @@ Control or Command (Super, the Windows key) held, whatever else is held too,
 Return now goes to the window's shortcuts first: a button's or a menu item's
 shortcut on exactly that combination fires, and nothing is typed. When no
 enabled, visible one matches, the text area inserts its newline as before.
+A native text area then does what its platform does with the combination:
+Ctrl-Shift-Return types nothing on Windows, as before.
 
 This holds on every platform. An app is affected if it has a shortcut on
 such a combination (Ctrl-Return, Cmd-Return, Ctrl-Shift-Return, …) that must

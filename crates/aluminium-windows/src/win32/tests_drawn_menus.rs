@@ -2163,7 +2163,7 @@ fn a_job_stays_for_its_own_delivery() {
 fn a_helpers_question_is_answered_only_to_the_helper() {
     use super::drawn_menu::BEFORE_FIRST_QUERY;
     use super::ui_thread::TURNED_AWAY;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     let _serial = serial();
     let (mut driver, log) = launch();
@@ -2171,6 +2171,8 @@ fn a_helpers_question_is_answered_only_to_the_helper() {
     let base = TURNED_AWAY.load(Ordering::SeqCst);
     let sent = Arc::new(Mutex::new(Vec::new()));
     let answers = sent.clone();
+    let turned = Arc::new(AtomicUsize::new(0));
+    let counted = turned.clone();
     *BEFORE_FIRST_QUERY.lock().unwrap() = Some(Box::new(move |n: u64, popup: HWND| {
         let (popup, me) = (popup.0 as isize, this_thread());
         // SAFETY: a post of plain numbers.
@@ -2186,6 +2188,7 @@ fn a_helpers_question_is_answered_only_to_the_helper() {
         turned_away_reaches(base + 1);
         let other = std::thread::spawn(move || send_private(popup, query, n, this_thread()));
         answers.lock().unwrap().push(other.join().unwrap());
+        counted.store(TURNED_AWAY.load(Ordering::SeqCst), Ordering::SeqCst);
     }));
     driver.respond_to_next_context_menu(Some(&["Open"]));
     let at = area_of(row(&driver));
@@ -2195,7 +2198,12 @@ fn a_helpers_question_is_answered_only_to_the_helper() {
     });
     driver.run_for(SETTLE);
     assert_eq!(*sent.lock().unwrap(), [0], "turned away");
-    assert_eq!(TURNED_AWAY.load(Ordering::SeqCst), base + 2);
+    // Counted before the helper asks. It asks up to twice more after its
+    // choice, of a popup whose menu has closed: those are turned away too,
+    // when the popup is still there to be asked.
+    assert_eq!(turned.load(Ordering::SeqCst), base + 2);
+    let after = TURNED_AWAY.load(Ordering::SeqCst) - (base + 2);
+    assert!(after <= 2, "{after} of the helper's own were turned away");
     assert_eq!(*log.borrow(), ["open"], "chosen once");
     assert!(shown(&driver).is_empty());
     assert!(BEFORE_FIRST_QUERY.lock().unwrap().is_none());
