@@ -70,7 +70,7 @@ impl Contact {
 /// The app's state: plain signals, created once so the window and the
 /// menu bar share them.
 #[derive(Clone, Copy)]
-struct Contacts {
+pub struct Contacts {
     all: Signal<Vec<Contact>>,
     next_id: Signal<u64>,
     filter: Signal<String>,
@@ -240,7 +240,7 @@ fn main() -> Result<(), aluminium::AluError> {
 }
 
 /// The app, and the state it owns (returned for the tests).
-fn app() -> (App, Contacts) {
+pub fn app() -> (App, Contacts) {
     // The state lives in a scope of its own, which goes when the app and
     // its windows do.
     let (scope, contacts) = aluminium::reactive::create_scope(Contacts::new);
