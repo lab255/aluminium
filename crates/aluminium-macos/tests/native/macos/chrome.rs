@@ -30,6 +30,14 @@ use super::common::{driver, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "chrome::a_toolbar_search_keeps_its_item_while_the_sidebar_collapses",
+        a_toolbar_search_keeps_its_item_while_the_sidebar_collapses,
+    ),
+    (
+        "chrome::a_toolbar_item_that_stays_takes_its_new_place_and_properties",
+        a_toolbar_item_that_stays_takes_its_new_place_and_properties,
+    ),
+    (
         "chrome::two_searches_in_the_overflow_menu_take_the_focus_in_turn",
         two_searches_in_the_overflow_menu_take_the_focus_in_turn,
     ),
@@ -2464,4 +2472,234 @@ fn a_toolbar_keeps_the_content_size_and_the_core_agrees() {
     );
     let snapshot = driver.window_snapshot(window).unwrap();
     assert_eq!((snapshot.width, snapshot.height), (700.0, 300.0));
+}
+
+type Native = Retained<objc2_app_kit::NSToolbarItem>;
+
+/// The app's items by title or prompt, in display order.
+fn shown_items(driver: &MacosTestDriver) -> Vec<String> {
+    let model = driver.toolbar_model(WindowId(1));
+    let name = |identifier: &String| {
+        let item = model
+            .iter()
+            .find(|i| *identifier == format!("aluminium.item.{}", i.id.0))?;
+        Some(match &item.kind {
+            aluminium_core::protocol::ToolbarItemKind::Search { placeholder } => {
+                placeholder.clone()
+            }
+            _ => item.title.clone(),
+        })
+    };
+    let order = native_order(&driver.window(WindowId(1)).expect("the window"));
+    assert_eq!(order, driver.toolbar_order(WindowId(1)));
+    order.iter().filter_map(name).collect()
+}
+
+fn native(driver: &MacosTestDriver, title: &str) -> Native {
+    let id = item_id(driver, title);
+    driver.toolbar_item(WindowId(1), id).expect("a native item")
+}
+
+fn field_of(item: &Native) -> Retained<objc2_app_kit::NSSearchField> {
+    let item = item.clone().downcast::<NSSearchToolbarItem>();
+    item.expect("a search item").searchField()
+}
+
+/// Typed text, the selection, the focus and an unfinished composition stay
+/// while Show Sidebar comes and goes, in a window built in Rust and in an
+/// ops client's; a field in the overflow menu at the time keeps its text.
+fn a_toolbar_search_keeps_its_item_while_the_sidebar_collapses() {
+    use super::split_toolbar::{app, client_ops, FIELDS, HEIGHT, NARROW, SHOW_SIDEBAR, TINY, WIDE};
+    let window = WindowId(1);
+    for client in [false, true] {
+        let mut driver = driver(app(client));
+        if client {
+            driver.core().apply_ops(&client_ops()).expect("the ops");
+            flush(&mut driver);
+        }
+        make_key(&mut driver, window);
+        assert_eq!(shown_items(&driver), FIELDS, "client: {client}");
+        let toolbar = driver.native_toolbar(window).expect("an NSToolbar");
+        let items = FIELDS.map(|name| native(&driver, name));
+        let field = field_of(&items[1]);
+        let find = item_id(&driver, FIELDS[1]);
+        driver
+            .type_in_toolbar_search(window, find, "unsent draft")
+            .unwrap();
+        driver.run_for(QUIET);
+        let selection = objc2_foundation::NSRange::new(2, 4);
+        let editor = field.currentEditor().expect("the focus");
+        editor.setSelectedRange(selection);
+
+        let resize = |driver: &mut MacosTestDriver, width: f32| {
+            driver.resize_window(window, width, HEIGHT).unwrap();
+            driver.run_for(QUIET);
+            let what = format!("client: {client}, {width}");
+            let mut expected = FIELDS.to_vec();
+            if width < WIDE {
+                expected.insert(0, SHOW_SIDEBAR);
+            }
+            let mut shown = shown_items(driver);
+            if width == TINY {
+                // A revealed search comes before the others.
+                shown.sort_by_key(|name| expected.iter().position(|e| e == name));
+            }
+            assert_eq!(shown, expected, "{what}");
+            let now = driver.native_toolbar(window).expect("an NSToolbar");
+            assert!(std::ptr::eq(&*now, &*toolbar), "{what}: the same toolbar");
+            for (item, name) in items.iter().zip(FIELDS) {
+                let now = native(driver, name);
+                assert!(std::ptr::eq(&*now, &**item), "{what}: {name} stays");
+            }
+            what
+        };
+        for width in [NARROW, WIDE, NARROW] {
+            let what = resize(&mut driver, width);
+            assert_eq!(field.stringValue().to_string(), "unsent draft", "{what}");
+            let editor = field.currentEditor().expect("the focus stays");
+            assert_eq!(editor.selectedRange(), selection, "{what}");
+        }
+
+        // An input method composes in it meanwhile.
+        let editor = field
+            .currentEditor()
+            .unwrap()
+            .downcast::<objc2_app_kit::NSTextView>()
+            .unwrap();
+        let mark = |text: &str| {
+            let length = text.encode_utf16().count();
+            // SAFETY: the editor implements NSTextInputClient; the location
+            // NSNotFound means "the marked text or selection".
+            let _: () = unsafe {
+                msg_send![&*editor, setMarkedText: &*NSString::from_str(text),
+                    selectedRange: objc2_foundation::NSRange::new(length, 0),
+                    replacementRange: objc2_foundation::NSRange::new(isize::MAX as usize, 0)]
+            };
+        };
+        editor.setSelectedRange(objc2_foundation::NSRange::new(12, 0));
+        mark("に");
+        for width in [WIDE, NARROW] {
+            let what = resize(&mut driver, width);
+            // SAFETY: as above.
+            let marked: bool = unsafe { msg_send![&*editor, hasMarkedText] };
+            assert!(marked, "{what}: the composition goes on");
+            assert_eq!(editor.string().to_string(), "unsent draftに", "{what}");
+        }
+        mark("");
+        driver.run_for(QUIET);
+
+        // Without the room for the fields, and back.
+        resize(&mut driver, WIDE);
+        resize(&mut driver, TINY);
+        println!("  in the overflow menu: {}", field.window().is_none());
+        resize(&mut driver, WIDE);
+        assert_eq!(field.stringValue().to_string(), "unsent draft");
+        assert!(
+            field.window().is_some(),
+            "client: {client}: on screen again"
+        );
+    }
+}
+
+/// The contract beyond what the core does today: an item in front of one
+/// that stays and one behind it change places while it has the focus, it
+/// takes a new prompt, a button becomes a toggle, and what is left out
+/// goes. The same items again make nothing new.
+fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
+    use aluminium_core::protocol::{
+        NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind,
+    };
+    let window = WindowId(1);
+    let body = Window::new("Items", || Text::new("x").into()).size(900.0, 240.0);
+    let mut driver = driver(App::new().window(body));
+    let button = |id, title: &str| NativeToolbarItem::new(ToolbarItemId(id), title);
+    let search = |prompt: &str| {
+        let mut item = button(902, "");
+        item.kind = ToolbarItemKind::Search {
+            placeholder: prompt.into(),
+        };
+        item
+    };
+    let set = |driver: &mut MacosTestDriver, items: Vec<NativeToolbarItem>| {
+        driver.apply(vec![Mutation::SetToolbar {
+            window,
+            toolbar: Some(NativeToolbar::new(items)),
+        }]);
+        driver.run_for(QUIET);
+    };
+    let first = [button(901, "Back"), search("Find"), button(903, "Send")];
+    set(&mut driver, first.to_vec());
+    make_key(&mut driver, window);
+    assert_eq!(shown_items(&driver), ["Back", "Find", "Send"]);
+    let before = ["Back", "Find", "Send"].map(|name| native(&driver, name));
+    let field = field_of(&before[1]);
+    driver
+        .type_in_toolbar_search(window, ToolbarItemId(902), "unsent draft")
+        .unwrap();
+    let selection = objc2_foundation::NSRange::new(2, 4);
+    field
+        .currentEditor()
+        .expect("the focus")
+        .setSelectedRange(selection);
+    let editing = |what: &str| {
+        let editor = field.currentEditor().expect("the focus stays");
+        assert_eq!(editor.selectedRange(), selection, "{what}");
+        assert_eq!(field.stringValue().to_string(), "unsent draft", "{what}");
+    };
+
+    let toolbar = driver.native_toolbar(window).unwrap();
+    let native_items = |driver: &MacosTestDriver| -> Vec<Native> {
+        driver.native_toolbar(window).unwrap().items().to_vec()
+    };
+    let shown = native_items(&driver);
+    set(&mut driver, first.to_vec());
+    let again = native_items(&driver);
+    assert_eq!(again.len(), shown.len());
+    let same = |a: &Native, b: &Native| std::ptr::eq(&**a, &**b);
+    assert!(
+        again.iter().zip(&shown).all(|(a, b)| same(a, b)),
+        "nothing changed, nothing is new"
+    );
+    editing("the same items");
+
+    // Send and Back change places around the field.
+    let mut send = button(903, "Send now");
+    send.tooltip = "Sends it".into();
+    send.enabled = false;
+    let changed = vec![
+        send.clone(),
+        button(905, "New"),
+        search("Search"),
+        button(901, "Back"),
+    ];
+    set(&mut driver, changed);
+    let order = ["Send now", "New", "Search", "Back"];
+    assert_eq!(shown_items(&driver), order);
+    assert!(std::ptr::eq(
+        &*driver.native_toolbar(window).unwrap(),
+        &*toolbar
+    ));
+    for (item, name) in before.iter().zip(["Back", "Search", "Send now"]) {
+        assert!(same(&native(&driver, name), item), "{name} stays");
+    }
+    let shown = native(&driver, "Send now");
+    assert_eq!(shown.label().to_string(), "Send now");
+    assert_eq!(shown.toolTip().unwrap().to_string(), "Sends it");
+    assert!(!shown.isEnabled());
+    let prompt = field.placeholderString().expect("a prompt");
+    assert_eq!(prompt.to_string(), "Search");
+    editing("another order");
+
+    // A toggle is another native item, in the same place.
+    send.checked = Some(true);
+    let toggled = vec![send, search("Search"), button(901, "Back")];
+    set(&mut driver, toggled);
+    assert_eq!(shown_items(&driver), ["Send now", "Search", "Back"]);
+    assert!(!same(&native(&driver, "Send now"), &before[2]));
+    assert!(native(&driver, "Send now").view().is_some());
+    editing("a toggle");
+
+    set(&mut driver, vec![search("Search")]);
+    assert_eq!(shown_items(&driver), ["Search"]);
+    editing("alone");
 }
