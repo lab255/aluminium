@@ -27,8 +27,9 @@
 //!   with a separator between the two groups.
 //! * **The focused search field goes last.** While the user types in a
 //!   search field, the other fields collapse and the commands move first,
-//!   and the field then gives way below its minimum to the buttons that are
-//!   left. It collapses only in a bar with no room for the field alone.
+//!   and the field then shrinks below its minimum, to `SEARCH_KEPT_WIDTH`,
+//!   beside the buttons that are left. If they do not fit even so, the bar
+//!   is laid out as without a focused field: it collapses too.
 
 // Off Windows only the unit tests use it.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -59,6 +60,9 @@ pub(crate) const SEPARATOR_HEIGHT: f32 = 24.0;
 pub(crate) const SEARCH_WIDTH: f32 = 240.0;
 pub(crate) const SEARCH_MIN_WIDTH: f32 = 160.0;
 pub(crate) const SEARCH_HEIGHT: f32 = 32.0;
+/// The least width of the field with the focus, which is the last to
+/// collapse: room for its insets, its icon and a few letters.
+pub(crate) const SEARCH_KEPT_WIDTH: f32 = 96.0;
 /// The corner radius of a button's fill and of the search field
 /// (`ControlCornerRadius`).
 pub(crate) const CORNER_RADIUS: f32 = 4.0;
@@ -318,10 +322,8 @@ pub(crate) fn layout(
         .collect();
     let avail = (width - 2.0 * BAR_PADDING).max(0.0);
 
-    // The search field that stays open when the others collapse: the focused
-    // one, unless it does not fit even alone.
-    let kept = focused_search
-        .filter(|i| avail >= SEARCH_MIN_WIDTH && *i < items.len() && is_search(*i) && shown[*i]);
+    // The search field that stays open when the others collapse.
+    let kept = focused_search.filter(|i| *i < items.len() && is_search(*i) && shown[*i]);
 
     let widths = |shown: &[bool], search_width: f32, collapsed: bool| -> Vec<f32> {
         (0..items.len())
@@ -383,10 +385,11 @@ pub(crate) fn layout(
                 moved.push(i);
             }
             // Only search buttons and "…" are left beside the kept field: it
-            // makes room for them, so that each stays in reach.
-            None if kept.is_some() && search_width > ICON_BUTTON_WIDTH => {
-                search_width = (search_width - (need - avail)).max(ICON_BUTTON_WIDTH);
+            // makes room for them, and collapses where that is not enough.
+            None if kept.is_some() && search_width > SEARCH_KEPT_WIDTH => {
+                search_width = (search_width - (need - avail)).max(SEARCH_KEPT_WIDTH);
             }
+            None if kept.is_some() => return layout(items, width, label_width, None, None),
             None => break, // nothing left to move: the bar clips
         }
     }
@@ -509,6 +512,30 @@ pub(crate) fn layout(
         });
     }
     BarLayout { placed, overflow }
+}
+
+/// The search that covers the bar once search item `index` is given the
+/// focus, so that its field shows. `shown` is the bar now, with the search
+/// `covering` over it, and `uncovered` the bar without one. A field that is
+/// open stays as it is; any other search stops covering the bar, and `index`
+/// covers it only if it is a button there, as when the user opens it.
+pub(crate) fn covering_to_focus(
+    index: usize,
+    shown: &BarLayout,
+    covering: Option<usize>,
+    uncovered: &BarLayout,
+) -> Option<usize> {
+    let field = Slot::Search {
+        index,
+        collapsed: false,
+    };
+    if shown.find(field).is_some() {
+        covering
+    } else if uncovered.find(field).is_some() {
+        None
+    } else {
+        Some(index)
+    }
 }
 
 /// `shown` with the separators that would lead, trail or follow another
@@ -972,57 +999,113 @@ mod tests {
         }));
     }
 
-    /// Plain narrowing: the focused field stays open while the commands go,
-    /// then gives way to the buttons that are left, and collapses, as an
-    /// unfocused one, only when it does not fit even alone.
+    /// Every toolbar of one to four search fields, with and without commands
+    /// beside them, at every width: the focused field is the last to
+    /// collapse. While open it has room for its text and is inside the bar,
+    /// over nothing; where it cannot be, the layout is the unfocused one.
     #[test]
     fn the_focused_search_field_is_the_last_to_collapse() {
-        let items = vec![
-            button(1, "Back", Navigation, true),
-            button(2, "Add", Primary, true),
-            search(3),
-            search(4),
-            button(5, "Print", Secondary, false),
-        ];
-        let least = SEARCH_MIN_WIDTH + 2.0 * BAR_PADDING;
-        for focused in [2, 3] {
-            for width in 40..=900 {
-                let width = width as f32;
-                let what = format!("{focused} at {width}");
-                let plain = layout(&items, width, &ten, None, None);
-                let l = layout(&items, width, &ten, None, Some(focused));
-                if width < least {
-                    assert_eq!(l, plain, "{what}");
-                    continue;
-                }
-                let open: Vec<_> = l.search_fields().map(|p| p.slot.item()).collect();
-                assert!(open.contains(&Some(focused)), "{what}");
-                assert!(fits(&l, width), "{what}: {l:?}");
-                if plain.search_fields().count() == 2 {
-                    assert_eq!(l, plain, "{what}: nothing has to give way");
-                } else {
-                    assert_eq!(open.len(), 1, "{what}: the other one first");
-                }
-                // Every item is in the bar or in the menu.
-                for i in 0..items.len() {
-                    assert!(l.slot_of(i).is_some() != l.in_overflow(i), "{what}: {i}");
-                }
-                // It is under its least width only with no command left.
-                let field = l.search_fields().find(|p| p.slot.item() == Some(focused));
-                if field.is_some_and(|p| p.width < SEARCH_MIN_WIDTH) {
-                    assert!(l.in_overflow(0) && l.in_overflow(1), "{what}");
+        let commands = || {
+            [
+                button(1, "Back", Navigation, true),
+                button(2, "Add", Primary, true),
+            ]
+        };
+        let print = || button(9, "Print", Secondary, false);
+        for n in 1..=4u64 {
+            for (primary, secondary) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut items: Vec<_> = commands().into_iter().filter(|_| primary).collect();
+                let first = items.len();
+                items.extend((3..3 + n).map(search));
+                items.extend(secondary.then(print));
+                for focused in first..first + n as usize {
+                    // Open from some width on: no flipping as it grows.
+                    let mut was_open = false;
+                    for width in 40..=900 {
+                        let width = width as f32;
+                        let what = format!("{n}, {primary}, {secondary}: {focused} at {width}");
+                        let plain = layout(&items, width, &ten, None, None);
+                        let l = layout(&items, width, &ten, None, Some(focused));
+                        assert!(fits(&l, width) || !fits(&plain, width), "{what}: {l:?}");
+                        let open: Vec<_> = l.search_fields().collect();
+                        let field = open.iter().find(|p| p.slot.item() == Some(focused));
+                        assert!(field.is_some() || !was_open, "{what}");
+                        was_open = field.is_some();
+                        let Some(field) = field else {
+                            assert_eq!(l, plain, "{what}");
+                            continue;
+                        };
+                        assert!(field.width >= SEARCH_KEPT_WIDTH, "{what}: {field:?}");
+                        assert!(fits(&l, width), "{what}: {l:?}");
+                        if plain.search_fields().count() == n as usize {
+                            assert_eq!(l, plain, "{what}: nothing has to give way");
+                        } else {
+                            assert_eq!(open.len(), 1, "{what}: the others first");
+                        }
+                        // Every item is in the bar or in the menu, and the
+                        // commands are in the menu before the field is
+                        // under its usual least width.
+                        for i in 0..items.len() {
+                            assert!(l.slot_of(i).is_some() != l.in_overflow(i), "{what}: {i}");
+                        }
+                        if field.width < SEARCH_MIN_WIDTH {
+                            assert!((0..first).all(|i| l.in_overflow(i)), "{what}");
+                        }
+                    }
+                    assert!(was_open);
                 }
             }
         }
+    }
+
+    /// Where the focused field collapses: beside two search buttons and "…"
+    /// it needs 96 + 3 * 44 points, and the bar's padding.
+    #[test]
+    fn the_focused_search_field_collapses_where_96_points_are_too_many() {
+        let items = [
+            search(1),
+            search(2),
+            search(3),
+            button(4, "Print", Secondary, false),
+        ];
+        let at = |width| searches(&layout(&items, width, &ten, None, Some(0)));
+        assert_eq!(at(244.0), [(0, Some(96.0)), (1, None), (2, None)]);
+        assert_eq!(at(243.0), [(0, None), (1, None), (2, None)]);
         // 361 to 360 with the same items: nothing changes but the room.
-        let at = |width| searches(&layout(&items, width, &ten, None, Some(3)));
         assert_eq!(at(361.0), at(360.0));
-        // Alone, down to its least width.
-        let alone = [search(1)];
-        let l = layout(&alone, least, &ten, None, Some(0));
-        assert_eq!(searches(&l), [(0, Some(SEARCH_MIN_WIDTH))]);
-        let l = layout(&alone, least - 1.0, &ten, None, Some(0));
-        assert_eq!(searches(&l), [(0, None)]);
+        // Alone.
+        let at = |width| searches(&layout(&items[..1], width, &ten, None, Some(0)));
+        assert_eq!(at(112.0), [(0, Some(96.0))]);
+        assert_eq!(at(111.0), [(0, None)]);
+    }
+
+    /// The app focuses a search item: its field shows then, whatever
+    /// covered the bar, and the bar is covered only by a field that is a
+    /// button in it.
+    #[test]
+    fn a_search_to_focus_ends_what_covers_the_bar() {
+        let items = vec![button(1, "Add", Primary, true), search(2), search(3)];
+        for width in [150.0, 200.0, 300.0, 420.0, 700.0] {
+            let bar = |covering| layout(&items, width, &ten, covering, None);
+            let uncovered = bar(None);
+            let collapsed = uncovered.search_fields().next().is_none();
+            for covering in [None, Some(1), Some(2)] {
+                for index in [1, 2] {
+                    let what = format!("{index} at {width}, covered by {covering:?}");
+                    let shown = bar(covering);
+                    let next = covering_to_focus(index, &shown, covering, &uncovered);
+                    let open = bar(next);
+                    let fields: Vec<_> = open.search_fields().map(|p| p.slot.item()).collect();
+                    assert!(fields.contains(&Some(index)), "{what}");
+                    if covering == Some(index) {
+                        assert_eq!(next, covering, "{what}: it stays open");
+                    } else {
+                        assert_eq!(next, collapsed.then_some(index), "{what}");
+                    }
+                }
+            }
+        }
     }
 
     /// Only a search field counts as one with the focus.

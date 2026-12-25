@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Key, Modifiers, WidgetKind};
+use aluminium_core::protocol::{Icon, Key, Modifiers, Mutation, WidgetKind, WindowId};
 use aluminium_core::runtime::FocusHandle;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 
@@ -22,9 +22,10 @@ use super::tests_command_bar::{actions, bar_app, item, items, search_id, Log, W}
 use crate::command_bar_logic::Slot;
 
 use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, WindowFromPoint, GWL_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WS_TABSTOP,
+    GetWindowLongW, IsWindowVisible, ShowWindow, WindowFromPoint, GWL_STYLE, SW_HIDE,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_TABSTOP,
 };
 
 /// Search item `item`'s `EDIT`.
@@ -313,8 +314,8 @@ fn enabling_the_only_command_makes_the_bar_a_tab_stop() {
 }
 
 /// Review round 1, major 6: a focused search field is the last to collapse
-/// as the window narrows, the commands go first; in a window with no room for
-/// the field alone it does, and the focus goes to its search button.
+/// as the window narrows, the commands go first; where 96 points beside "…"
+/// are too many it does, and the focus goes to its search button.
 #[test]
 fn a_focused_search_field_that_collapses_hands_the_focus_to_its_button() {
     let _serial = serial();
@@ -334,7 +335,7 @@ fn a_focused_search_field_that_collapses_hands_the_focus_to_its_button() {
     assert!(open, "{slot:?}");
     let focus = driver.toolbar_focus(W);
     assert_eq!(focus, Some(ToolbarFocus::SearchField(search)));
-    driver.resize_window(W, 160.0, 260.0).unwrap();
+    driver.resize_window(W, 150.0, 260.0).unwrap();
     driver.pump(SETTLE);
     assert!(
         matches!(
@@ -374,6 +375,129 @@ fn a_replaced_search_item_gets_a_new_empty_field() {
     assert_ne!(new, old, "a new item");
     assert_eq!(driver.toolbar_search_text(W, new).as_deref(), Some(""));
     assert_eq!(driver.toolbar_search_text(W, old), None);
+}
+
+/// The app focuses a search item while another one the user opened covers
+/// the bar: that one closes, with its text, and the field asked for shows
+/// and has the keyboard, in the bar where it has room and over the bar where
+/// it is a button. The same in an inactive window, once it is active again.
+/// The id of a plain button behind the opened search changes nothing.
+#[test]
+fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
+    let _serial = serial();
+    const NARROW: f32 = 250.0;
+    const ROOMY: f32 = 700.0;
+    let mut driver = start(
+        App::new()
+            .window(
+                Window::new("Two", || Text::new("x").into())
+                    .size(ROOMY, 200.0)
+                    .toolbar(|| {
+                        Toolbar::new()
+                            .item(ToolbarItem::button("Add").icon(Icon::Add))
+                            .item(ToolbarItem::search("Names"))
+                            .item(ToolbarItem::search("Places"))
+                    }),
+            )
+            .window(Window::new("Other", || Text::new("x").into()).size(300.0, 200.0)),
+    );
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    let (add, a, b) = (ids[0], ids[1], ids[2]);
+    let focus = |driver: &mut Win32TestDriver, item| {
+        let batch = vec![Mutation::FocusToolbarItem { window: W, item }];
+        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        driver.pump(SETTLE);
+    };
+    let activate = |driver: &mut Win32TestDriver, window| {
+        let hwnd = driver.window_hwnd(window).expect("a window");
+        // SAFETY: a live window of this thread.
+        unsafe { SetActiveWindow(hwnd) }.unwrap();
+        driver.pump(SETTLE);
+    };
+    let covering = |driver: &Win32TestDriver| {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&W.0].bar.as_ref().unwrap().expanded
+    };
+    // SAFETY: a plain query.
+    let shows = |hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool();
+    for (inactive, width) in [
+        (false, NARROW),
+        (false, ROOMY),
+        (true, NARROW),
+        (true, ROOMY),
+    ] {
+        let what = format!("inactive: {inactive}, {width}");
+        // The user opens Names from its button and types.
+        let input = driver.window_hwnd(W).expect("a window");
+        // SAFETY: a live window of this thread.
+        unsafe { SetFocus(Some(input)) }.unwrap();
+        driver.resize_window(W, NARROW, 200.0).unwrap();
+        driver.type_in_toolbar_search(W, a, "ada").unwrap();
+        assert_eq!(covering(&driver), Some(a), "{what}");
+        driver.resize_window(W, width, 200.0).unwrap();
+        assert_eq!(covering(&driver), Some(a), "{what}: it still covers");
+        // Behind it.
+        focus(&mut driver, add);
+        assert_eq!(covering(&driver), Some(a), "{what}");
+        let has = driver.toolbar_focus(W);
+        assert_eq!(has, Some(ToolbarFocus::SearchField(a)), "{what}");
+
+        if inactive {
+            activate(&mut driver, WindowId(2));
+        }
+        focus(&mut driver, b);
+        if inactive {
+            assert_eq!(driver.toolbar_focus(W), None, "{what}: not activated");
+            activate(&mut driver, W);
+        }
+        let has = driver.toolbar_focus(W);
+        assert_eq!(has, Some(ToolbarFocus::SearchField(b)), "{what}");
+        let roomy = width == ROOMY;
+        assert_eq!(covering(&driver), (!roomy).then_some(b), "{what}");
+        assert!(shows(field_hwnd(&driver, b)), "{what}");
+        assert_eq!(shows(field_hwnd(&driver, a)), roomy, "{what}");
+        let text = driver.toolbar_search_text(W, a);
+        assert_eq!(text.as_deref(), Some("ada"), "{what}");
+        // Close it, for the next round.
+        driver.key_press(W, Key::Escape, Modifiers::NONE).unwrap();
+        assert_eq!(covering(&driver), None, "{what}");
+        assert!(driver.take_error().is_none(), "{what}");
+    }
+}
+
+/// A control hidden while its window is inactive does not get the keyboard
+/// back with the window: the user would type where nobody sees it.
+#[test]
+fn a_hidden_control_gets_no_focus_back_with_the_window() {
+    let _serial = serial();
+    let one = Window::new("One", || TextInput::new().a11y_label("Name").into());
+    let two = Window::new("Two", || Text::new("x").into());
+    let mut driver = start(
+        App::new()
+            .window(one.size(300.0, 200.0))
+            .window(two.size(300.0, 200.0)),
+    );
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    let edit = driver.hwnd(input).expect("an EDIT");
+    // SAFETY: a plain query.
+    let focused = || unsafe { GetFocus() } == edit;
+    for hide in [false, true] {
+        driver.perform(input, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert!(focused());
+        for window in [WindowId(2), W] {
+            let hwnd = driver.window_hwnd(window).expect("a window");
+            // SAFETY: live windows of this thread.
+            unsafe {
+                SetActiveWindow(hwnd).unwrap();
+                if hide {
+                    let _ = ShowWindow(edit, SW_HIDE);
+                }
+            }
+            driver.pump(SETTLE);
+        }
+        assert_eq!(focused(), !hide, "hidden: {hide}");
+    }
 }
 
 /// Review round 1, major 7: two search items each have their own field:
