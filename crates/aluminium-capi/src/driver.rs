@@ -58,16 +58,19 @@
 //! | `toolbarSearch` | `window`, `prompt`, `text` | types in a toolbar's search field | `null` |
 //! | `files` | | | the file dialogs not answered: `[{ kind, window, options }]` |
 //! | `file` | `paths` | answers the oldest one | `null` |
-//! | `table` | `id` (or the only table) | | `{ columns, count, built, rows: [{ index, cells, height, enabled }], selected }`: the rows it has, and how many are built |
-//! | `row` | `id`, `index`, `do` (`click`, `doubleClick`, `menu`, `return`), `modifiers` (as for `key`, or `"primary"`) | the user acts on a row | for `menu` the menu, else `null` |
-//! | `header` | `id`, `column` (an index) | clicks a column's header | `null` |
-//! | `scrollRows` | `id`, `top` | scrolls a table to a row | `null` |
-//! | `cells` | `id` (or the only cell grid) | | its `size`, the `rows` on screen as text (without the blanks at the end), `cursor` (`[row, column]` or `null`), and whether it takes `input` |
-//! | `typeCells` | `id`, `text` | focuses a cell grid and types in it | `null` |
+//! | `table` | `id`, or `of` (its label), or the only table | | `{ columns, count, built, rows: [{ index, cells, height, enabled }], selected }`: the rows it has, and how many are built |
+//! | `row` | as for `table`, `index`, `do` (`click`, `doubleClick`, `menu`, `return`), `modifiers` (as for `key`, or `"primary"`) | the user acts on a row | for `menu` the menu, else `null` |
+//! | `header` | as for `table`, `column` (an index) | clicks a column's header | `null` |
+//! | `scrollRows` | as for `table`, `top` | scrolls a table to a row | `null` |
+//! | `cells` | `id`, or `of` (its label), or the only cell grid | | its `size`, the `rows` on screen as text (without the blanks at the end), `cursor` (`[row, column]` or `null`), and whether it takes `input` |
+//! | `typeCells` | as for `cells`, `text` | focuses a cell grid and types in it | `null` |
 //! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
 //! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |
 //! | `focused` | | | the focused widget, or `null` |
 //! | `adjust` | `label` or `id`, `value` | an assistive technology sets a range | `null` |
+//!
+//! A `label` or `of` names a widget among those the command can act on; one
+//! that names several is an error, which lists them (`click` takes the first).
 //!
 //! A command the headless backend refuses (no button with that text, an
 //! action on the wrong kind of widget) is an error, not a panic, and so is
@@ -136,11 +139,12 @@ pub fn command(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
 /// The alert the command names by its `title`.
 fn alert(ui: &HeadlessUi, command: &Value) -> Result<u64, String> {
     let title = text(command, "title")?;
-    ui.alerts
-        .iter()
-        .find(|(_, a)| a.title == title)
-        .map(|(id, _)| *id)
-        .ok_or_else(|| format!("no alert titled {title:?}"))
+    let mut called = ui.alerts.iter().filter(|(_, a)| a.title == title);
+    match (called.next(), called.next()) {
+        (Some((id, _)), None) => Ok(*id),
+        (None, _) => Err(format!("no alert titled {title:?}")),
+        _ => Err(format!("several alerts titled {title:?}")),
+    }
 }
 
 /// The alerts not answered yet, in the order they were asked for.
@@ -269,11 +273,11 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             ui.click_id(id);
         }
         "type" => {
-            let id = parts::named(ui, command)?;
+            let id = parts::named(ui, command, parts::EDITOR)?;
             ui.type_text(id, text(command, "text")?);
         }
         "submit" => {
-            let id = parts::named(ui, command)?;
+            let id = parts::named(ui, command, parts::EDITOR)?;
             ui.submit(id);
         }
         "key" => {
@@ -285,11 +289,8 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             ui.press_key(window, key, modifiers);
         }
         "toggle" => {
-            let id = parts::named(ui, command)?;
+            let id = parts::named(ui, command, parts::CHECKBOX)?;
             let w = ui.widgets.get_mut(&id).expect("just found");
-            if w.kind != WidgetKind::Checkbox {
-                return Err(format!("widget {id} is not a checkbox"));
-            }
             w.checked = !w.checked;
             let value = w.checked;
             ui.deliver(Event::Toggled { id, value });

@@ -1,46 +1,105 @@
 //! The commands for what is not a plain widget: menus, toolbars, file
 //! dialogs, tables, cell grids and pickers.
 
-use super::{field, labelled, number, reachable, text, unblocked, widget, window};
-use aluminium_core::headless::HeadlessUi;
+use super::{field, number, reachable, text, unblocked, widget, window};
+use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, ToolbarItemKind};
 use aluminium_core::{Modifiers, PointerButton, WidgetId, WidgetKind};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-/// The widget the command names by its `id`, or the only one of `kind`.
-fn only(ui: &HeadlessUi, command: &Value, kind: WidgetKind) -> Result<WidgetId, String> {
-    if command.get("id").is_some() {
-        return widget(ui, command);
+/// What a command can act on: `what` says it in an error.
+pub(super) struct Takes {
+    what: &'static str,
+    test: fn(&FakeWidget) -> bool,
+}
+
+pub(super) const ANY: Takes = Takes {
+    what: "widget",
+    test: |_| true,
+};
+pub(super) const CHECKBOX: Takes = Takes {
+    what: "checkbox",
+    test: |w| w.kind == WidgetKind::Checkbox,
+};
+pub(super) const EDITOR: Takes = Takes {
+    what: "text input",
+    test: |w| {
+        use WidgetKind::{SecureInput, TextArea, TextInput};
+        matches!(w.kind, TextInput | SecureInput | TextArea)
+    },
+};
+const CONTROL: Takes = Takes {
+    what: "control",
+    test: FakeWidget::is_interactive,
+};
+const RANGE: Takes = Takes {
+    what: "range",
+    test: |w| w.wave6.range.is_some(),
+};
+const TABLE: Takes = Takes {
+    what: "table",
+    test: |w| w.kind == WidgetKind::Table,
+};
+const CELL_GRID: Takes = Takes {
+    what: "cell grid",
+    test: |w| w.kind == WidgetKind::CellGrid,
+};
+
+/// The one widget among `found`, which are all that `called` names.
+fn one(ui: &HeadlessUi, mut found: Vec<WidgetId>, called: &str) -> Result<WidgetId, String> {
+    found.sort_by_key(|id| ui.widgets[id].order);
+    match found[..] {
+        [] => Err(format!("no {called}")),
+        [id] => reachable(ui, id),
+        _ => {
+            let all = found
+                .iter()
+                .map(|id| format!("{:?} {id}", ui.widgets[id].kind));
+            let all = all.collect::<Vec<_>>().join(", ");
+            Err(format!("more than one {called}: {all}; name one by `id`"))
+        }
     }
-    if let Some(name) = command.get("of").and_then(Value::as_str) {
-        return named(ui, &json!({ "label": name }));
+}
+
+/// The widget the command names by its `id`, or by its label in `of`, or the
+/// only one it can act on.
+fn only(ui: &HeadlessUi, command: &Value, takes: Takes) -> Result<WidgetId, String> {
+    if command.get("id").is_none() && command.get("of").is_none() {
+        let all = ui.widgets.iter().filter(|(_, w)| (takes.test)(w));
+        return one(ui, all.map(|(id, _)| *id).collect(), takes.what);
     }
-    let mut all = ui.widgets.iter().filter(|(_, w)| w.kind == kind);
-    match (all.next(), all.next()) {
-        (Some((id, _)), None) => reachable(ui, *id),
-        (None, _) => Err(format!("no {kind:?}")),
-        _ => Err(format!(
-            "several {kind:?} widgets: name one by `id`, or its label by `of`"
-        )),
-    }
+    called(ui, command, "of", takes)
 }
 
 /// The widget the command names by its `id` or its `label`: the text in it,
 /// its placeholder, or what assistive technology calls it.
-pub(super) fn named(ui: &HeadlessUi, command: &Value) -> Result<WidgetId, String> {
+pub(super) fn named(ui: &HeadlessUi, command: &Value, takes: Takes) -> Result<WidgetId, String> {
+    called(ui, command, "label", takes)
+}
+
+fn called(ui: &HeadlessUi, command: &Value, by: &str, takes: Takes) -> Result<WidgetId, String> {
+    let what = takes.what;
     if command.get("id").is_some() {
-        return widget(ui, command);
+        let id = widget(ui, command)?;
+        let taken = (takes.test)(&ui.widgets[&id]);
+        return taken
+            .then_some(id)
+            .ok_or_else(|| format!("widget {id} is no {what}"));
     }
-    let label = text(command, "label")?;
-    let called = ui
-        .widgets
-        .iter()
-        .find(|(_, w)| w.a11y_label.as_deref() == Some(label) || w.placeholder == label);
-    match called {
-        Some((id, _)) => reachable(ui, *id),
-        None => labelled(ui, command),
+    let label = text(command, by)?;
+    let all = |test: fn(&FakeWidget, &str) -> bool| -> Vec<WidgetId> {
+        let all = ui.widgets.iter();
+        all.filter(|(_, w)| (takes.test)(w) && test(w, label))
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let mut found =
+        all(|w, label| w.a11y_label.as_deref() == Some(label) || w.placeholder == label);
+    if found.is_empty() {
+        found = all(|w, label| w.text == label);
     }
+    one(ui, found, &format!("{what} called {label:?}"))
 }
 
 fn wire<T: DeserializeOwned>(command: &Value, name: &str) -> Result<T, String> {
@@ -137,7 +196,7 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             ui.choose_menu_item(&path.iter().map(String::as_str).collect::<Vec<_>>())?;
         }
         "contextMenu" => {
-            let id = named(ui, command)?;
+            let id = named(ui, command, ANY)?;
             ui.request_context_menu(id, 1.0, 1.0);
             return Ok(context_menu(ui));
         }
@@ -188,9 +247,9 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             let paths = paths.into_iter().map(Into::into).collect();
             ui.finish_file_dialog(id.ok_or("no file dialog")?, paths);
         }
-        "table" => return Ok(table(ui, only(ui, command, WidgetKind::Table)?)),
+        "table" => return Ok(table(ui, only(ui, command, TABLE)?)),
         "row" => {
-            let id = only(ui, command, WidgetKind::Table)?;
+            let id = only(ui, command, TABLE)?;
             let row = index(command, "index")?;
             match text(command, "do")? {
                 "click" => {
@@ -213,7 +272,7 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             }
         }
         "header" => {
-            let id = only(ui, command, WidgetKind::Table)?;
+            let id = only(ui, command, TABLE)?;
             let column = index(command, "column")? as usize;
             let model = ui.table(id).model.as_ref();
             let column = model.and_then(|m| m.columns.get(column));
@@ -221,11 +280,11 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             ui.click_table_header(id, column);
         }
         "scrollRows" => {
-            let id = only(ui, command, WidgetKind::Table)?;
+            let id = only(ui, command, TABLE)?;
             ui.scroll_table_to(id, index(command, "top")?);
         }
         "cells" => {
-            let id = only(ui, command, WidgetKind::CellGrid)?;
+            let id = only(ui, command, CELL_GRID)?;
             let grid = ui.grid(id);
             let cells = grid.snapshot();
             return Ok(json!({
@@ -236,12 +295,12 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             }));
         }
         "typeCells" => {
-            let id = only(ui, command, WidgetKind::CellGrid)?;
+            let id = only(ui, command, CELL_GRID)?;
             ui.focus(id);
             ui.type_cells(id, text(command, "text")?);
         }
         "pointer" => {
-            let id = named(ui, command)?;
+            let id = named(ui, command, ANY)?;
             let window = ui.window_of(id);
             let frame = ui.absolute_frame(id);
             let by = |name: &str| command.get(name).and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -257,12 +316,12 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             }
         }
         "focus" => {
-            let id = named(ui, command)?;
+            let id = named(ui, command, CONTROL)?;
             ui.focus(id);
         }
         "focused" => return Ok(json!(ui.focused().map(|id| id.0))),
         "adjust" => {
-            let id = named(ui, command)?;
+            let id = named(ui, command, RANGE)?;
             ui.adjust_accessibility(id, number(command, "value")?);
         }
         other => return Err(format!("unknown driver command `{other}`")),

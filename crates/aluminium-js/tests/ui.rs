@@ -1132,6 +1132,8 @@ fn a_date_that_does_not_exist_is_refused() {
         ("DatePicker", "value", "'2026-02-29'"),
         ("DatePicker", "value", "'2026-3-4'"),
         ("DatePicker", "min", "'2026-13-01'"),
+        ("DatePicker", "min", "'-2147483649-01-01'"),
+        ("DatePicker", "max", "'+2147483648-01-01'"),
         ("DatePicker", "max", "'2026-01-01T10:00'"),
         ("DatePicker", "disabledDates", "['2026-04-31']"),
         ("TimePicker", "value", "'24:00'"),
@@ -1159,6 +1161,7 @@ fn a_date_that_does_not_exist_is_refused() {
     let (mut ui, errors, _) = start(
         "const day = signal('2024-02-29');\n\
          run({ title: 'T' }, () => ui.Page({}, ui.DatePicker({ value: day, min: '-0044-03-15', max: '+12026-01-15', disabledDates: ['2024-02-01'] }),\n\
+           ui.DatePicker({ min: '-2147483648-01-01', max: '+2147483647-12-31' }),\n\
            ui.TimePicker({ value: '23:59:59' }), ui.DateTimePicker({ value: '2026-01-15T09:30', max: '2026-01-31' }), ui.DatePicker({ value: '' }),\n\
            ui.Button({ label: 'bad', onInvoke: () => day.set('2023-02-29') })));",
     );
@@ -1316,6 +1319,118 @@ fn a_cell_grid_shows_what_was_written_before_it() {
     let cells = cells.expect("a grid");
     assert_eq!(cells["rows"][0], "early", "{cells}");
     no_errors(&errors);
+}
+
+/// A size the program gave its screen holds through Clear, for a frame of
+/// JavaScript as for one of Rust: what is written then is cut off by it.
+#[test]
+fn a_resize_before_clear_cuts_the_frame_as_in_rust() {
+    use aluminium_core::prelude::*;
+    let clear = |ui: &mut aluminium_core::headless::HeadlessUi| {
+        for command in [
+            json!({ "cmd": "contextMenu", "label": "G" }),
+            json!({ "cmd": "choose", "path": ["Clear"] }),
+        ] {
+            aluminium_capi::driver::command(ui, &command).expect("Clear");
+        }
+    };
+    let cells = |ui: &mut aluminium_core::headless::HeadlessUi| {
+        aluminium_capi::driver::command(ui, &json!({ "cmd": "cells" })).expect("a grid")
+    };
+    let grid = CellGridHandle::new();
+    let redraw = grid.clone();
+    let shown = grid.clone();
+    let rust = App::new().window(Window::new("T", move || {
+        let redraw = redraw.clone();
+        CellGrid::new(&shown)
+            .label("G")
+            .height(100.0)
+            .on_clear(move || {
+                redraw.update(|frame| {
+                    frame.put(0, 0, "fresh", CellStyle::default());
+                    frame.put(1, 0, "two", CellStyle::default());
+                })
+            })
+            .into()
+    }));
+    let mut driver = aluminium_capi::driver::Driver::new(aluminium_core::UiCore::new(rust));
+    let rust = driver.ui_mut();
+    grid.update(|frame| {
+        frame.put(0, 0, "old", CellStyle::default());
+    });
+    grid.update(|frame| {
+        frame.resize(2, 1);
+    });
+    rust.flush();
+    clear(rust);
+    rust.flush();
+    rust.advance_timers(100);
+    let rust = cells(rust);
+    assert_eq!(rust["rows"], json!(["fr"]), "{rust}");
+
+    let (mut ui, errors, _) = start(
+        "const grid = ui.CellGrid.handle();\n\
+         run({ title: 'T' }, () => ui.Page({}, ui.CellGrid({ label: 'G', height: 100, handle: grid,\n\
+             onClear: () => grid.update((frame) => frame.put(0, 0, 'fresh').put(1, 0, 'two')) }),\n\
+           ui.Button({ label: 'write', onInvoke: () => grid.update((frame) => frame.put(0, 0, 'old')) }),\n\
+           ui.Button({ label: 'resize', onInvoke: () => grid.update((frame) => frame.resize(2, 1)) })));",
+    );
+    press(&mut ui, "write");
+    // It waits for the frame before it, and Clear comes first.
+    press(&mut ui, "resize");
+    clear(ui.driver());
+    for _ in 0..3 {
+        ui.settle();
+        let step = json!({ "cmd": "timers", "ms": 16 });
+        aluminium_capi::driver::command(ui.driver(), &step).expect("time passes");
+    }
+    ui.settle();
+    let script = cells(ui.driver());
+    assert_eq!(script["rows"], rust["rows"], "{script}");
+    no_errors(&errors);
+}
+
+/// A command of the driver looks for its label among the widgets it can act
+/// on, whatever else has the same one, and never chooses between two.
+#[test]
+fn a_driver_command_finds_its_widget_by_kind() {
+    let run = |ui: &mut ScriptUi, step: Value| aluminium_capi::driver::command(ui.driver(), &step);
+    let table = "ui.Table({ label: 'Rows', height: 90, items: ['a'], key: (r: string) => r, columns: [{ id: 'n', title: 'N', cell: (r: string) => r }] })";
+    // The widgets are in a map whose order differs from one app to the next.
+    for _ in 0..16 {
+        let (mut ui, errors, _) = start(&format!(
+            "const text = signal('');\n\
+             run({{ title: 'T' }}, () => ui.Page({{}}, ui.Button({{ label: 'Go', a11yLabel: 'Rows' }}), {table},\n\
+               ui.TextInput({{ text, a11yLabel: 'Rows' }}), ui.Text({{ text }})));"
+        ));
+        let found = run(&mut ui, json!({ "cmd": "table", "of": "Rows" })).expect("the table");
+        assert_eq!(found["count"], 1);
+        run(
+            &mut ui,
+            json!({ "cmd": "type", "label": "Rows", "text": "typed" }),
+        )
+        .expect("the input");
+        ui.settle();
+        assert!(ui.texts().iter().any(|t| t == "typed"));
+        let several = run(&mut ui, json!({ "cmd": "contextMenu", "label": "Rows" })).unwrap_err();
+        for kind in ["Button", "Table", "TextInput"] {
+            assert!(several.contains(kind), "{several}");
+        }
+        let button = ui.find_by_text("Go").expect("the button").0;
+        let wrong = run(&mut ui, json!({ "cmd": "table", "id": button })).unwrap_err();
+        assert!(wrong.ends_with("is no table"), "{wrong}");
+        no_errors(&errors);
+    }
+    let (mut ui, _, _) = start(&format!(
+        "run({{ title: 'T' }}, () => ui.Page({{}}, {table}, {table}));"
+    ));
+    for step in [
+        json!({ "cmd": "table", "of": "Rows" }),
+        json!({ "cmd": "table" }),
+    ] {
+        let two = run(&mut ui, step).unwrap_err();
+        assert!(two.starts_with("more than one table"), "{two}");
+    }
 }
 
 /// One changed row of 100,000 is one op, by a store and by an array with one
