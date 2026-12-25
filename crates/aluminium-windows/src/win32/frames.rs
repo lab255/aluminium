@@ -410,6 +410,7 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
         }
     }
     super::behind::changed(&mut shared.state.borrow_mut(), Some(id));
+    super::list_focus::update(shared);
     if let Some(hwnd) = classic_bar(shared, id) {
         let si = SCROLLINFO {
             cbSize: std::mem::size_of::<SCROLLINFO>() as u32,

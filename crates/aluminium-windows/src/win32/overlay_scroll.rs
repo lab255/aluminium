@@ -115,6 +115,13 @@ pub(super) fn track_ends(kind: WidgetKind, s: f32) -> i32 {
         }
 }
 
+/// How much of a scroll view's trailing edge its resting indicator takes,
+/// with a point clear beside it, in pixels.
+pub(super) fn room(dpi: u32) -> i32 {
+    let px = |pt: f32| (pt * dpi as f32 / 96.0).round() as i32;
+    px(INSET) + px(THIN).max(2) + px(1.0)
+}
+
 /// The length of the track the thumb runs along in a target `height`
 /// pixels tall.
 fn track_length(kind: WidgetKind, s: f32, height: i32) -> i32 {

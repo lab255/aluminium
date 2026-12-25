@@ -5,33 +5,22 @@
 //! `BS_AUTOCHECKBOX`: the button keeps its behaviour (click and Space
 //! toggle it, `BN_CLICKED` reports it, the dialog manager tabs to it, and
 //! its accessible object is a check box that `a11y.rs` names a toggle
-//! switch). This subclass only replaces how it looks: `WM_PAINT` (and
-//! `WM_PRINTCLIENT`) draws the track and thumb with Direct2D
-//! (`draw::paint_toggle`) from the button's state (`BM_GETSTATE`: checked,
-//! hot, pushed, focused), and the messages after which the button would
-//! draw its check box itself (it does so directly, not through
-//! `WM_PAINT`) repaint it at once. The focus visual follows the window's
+//! switch). The subclass (`button::drawn_proc`) only replaces how it looks:
+//! the track and thumb are drawn with Direct2D (`draw::paint_toggle`) from
+//! the button's state (`BM_GETSTATE`: checked, hot, pushed, focused). The focus visual follows the window's
 //! keyboard-cue state (`WM_QUERYUISTATE`), as Fluent shows it for
 //! keyboard focus only.
 
-use std::rc::Rc;
-
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, RedrawWindow, HDC, PAINTSTRUCT, RDW_INVALIDATE, RDW_UPDATENOW,
-};
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, SendMessageW, BM_CLICK, BM_GETSTATE, BM_SETCHECK, BM_SETSTATE,
-    WM_CAPTURECHANGED, WM_ENABLE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-    WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SETTEXT, WM_THEMECHANGED, WM_UPDATEUISTATE,
+    GetClientRect, SendMessageW, BM_GETSTATE, WM_QUERYUISTATE,
 };
 
-use super::comctl::comctl32;
+use super::button::drawn_proc;
 use super::draw::{paint_toggle, ToggleLook};
-use super::procs::{color_behind, guarded, palette_at};
+use super::procs::{color_behind, palette_at};
 use super::state::Shared;
 
 const BST_CHECKED: usize = 0x1;
@@ -80,32 +69,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
     paint_toggle(shared, hdc, &rect, &look)
 }
 
-/// After these the button may have drawn its check box itself.
-fn redraws_after(msg: u32) -> bool {
-    matches!(
-        msg,
-        BM_SETSTATE
-            | BM_SETCHECK
-            | BM_CLICK
-            | WM_LBUTTONDOWN
-            | WM_LBUTTONDBLCLK
-            | WM_LBUTTONUP
-            | WM_MOUSEMOVE
-            | WM_MOUSELEAVE
-            | WM_CAPTURECHANGED
-            | WM_SETFOCUS
-            | WM_KILLFOCUS
-            | WM_ENABLE
-            | WM_KEYDOWN
-            | WM_KEYUP
-            | WM_UPDATEUISTATE
-            | WM_SETTEXT
-            | WM_THEMECHANGED
-    )
-}
-
-/// The subclass procedure (`dwrefdata`: a raw `Rc<Shared>`, released on
-/// `WM_NCDESTROY`).
+/// The switch's subclass procedure.
 pub(super) unsafe extern "system" fn switch_proc(
     hwnd: HWND,
     msg: u32,
@@ -114,72 +78,7 @@ pub(super) unsafe extern "system" fn switch_proc(
     uidsubclass: usize,
     dwrefdata: usize,
 ) -> LRESULT {
-    let comctl = comctl32();
-    if msg == WM_NCDESTROY {
-        return guarded(None, || {
-            // SAFETY: uninstall ourselves and release the Rc taken at
-            // install time, then let the chain see WM_NCDESTROY.
-            unsafe {
-                comctl.remove_window_subclass(hwnd, Some(switch_proc), uidsubclass);
-                if dwrefdata != 0 {
-                    drop(Rc::from_raw(dwrefdata as *const Shared));
-                }
-                comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
-            }
-        });
-    }
-    if dwrefdata == 0 {
-        // SAFETY: standard forwarding along the subclass chain.
-        return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
-    }
-    let ptr = dwrefdata as *const Shared;
-    // SAFETY: dwrefdata came from Rc::into_raw at install time and is
-    // released only on WM_NCDESTROY; the count is bumped so the Rc
-    // survives anything this message does.
-    let shared = unsafe {
-        Rc::increment_strong_count(ptr);
-        Rc::from_raw(ptr)
-    };
-    guarded(Some(&shared), || match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            // SAFETY: this is the button's WM_PAINT.
-            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            let painted = paint(&shared, hwnd, hdc);
-            // SAFETY: pairs the BeginPaint above.
-            unsafe {
-                let _ = EndPaint(hwnd, &ps);
-            }
-            if !painted {
-                // Direct2D failed: the button draws itself next time.
-                // SAFETY: standard forwarding along the subclass chain.
-                return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
-            }
-            LRESULT(0)
-        }
-        WM_PRINTCLIENT => {
-            let mut rect = RECT::default();
-            // SAFETY: plain query on a live window.
-            let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-            let hdc = HDC(wparam.0 as *mut _);
-            if super::behind::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc)) {
-                LRESULT(0)
-            } else {
-                // SAFETY: standard forwarding along the subclass chain.
-                unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
-            }
-        }
-        _ => {
-            // SAFETY: standard forwarding along the subclass chain.
-            let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
-            if redraws_after(msg) {
-                // SAFETY: a live window of this thread.
-                unsafe {
-                    let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
-                }
-            }
-            result
-        }
-    })
+    let args = (hwnd, msg, wparam, lparam);
+    // SAFETY: this procedure's own arguments.
+    unsafe { drawn_proc(args, uidsubclass, dwrefdata, Some(switch_proc), paint) }
 }

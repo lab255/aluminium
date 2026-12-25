@@ -345,13 +345,13 @@ window 1 "Kit Playground" 1028x661
     Label #343 "Sync" [16,222 0x0] hidden
     Label #344 "Sync" [16,242 30x19]
     Switch #345 [276,238 48x26] checked
-    Surface #346 [0,315 240x32]
+    Surface #346 [0,315 208x32]
       Shape #347 [8,9 14x14]
-      TextInput #348 "" [30,1 202x29]
+      TextInput #348 "" [30,1 170x29]
       Surface #349 [8,0 0x0] hidden
         Shape #350 [0,0 0x0] hidden
-    Button #351 "Cancel" [248,315 48x32]
-    Button #352 "Save" [304,315 36x32]
+    Button #351 "Cancel" [216,315 64x32]
+    Button #352 "Save" [288,315 52x32]
     Checkbox #353 "Check" [0,392 56x21] checked
     RadioGroup #354 [64,377 55x50] selected=0
     Slider #355 [127,386 213x32] value=0.6

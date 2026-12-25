@@ -43,6 +43,8 @@ ok "no bench planned, bench skipped"      0 "$(needs success "$ALL" true false s
 ok "linux draft, native+bench skipped"    0 "$(needs success "$LINUX" false false success skipped skipped)"
 ok "linux draft, check failed"            1 "$(needs success "$LINUX" false false failure skipped skipped)"
 ok "linux draft, check skipped"           1 "$(needs success "$LINUX" false false skipped skipped skipped)"
+ok "captures only, all succeed"          1 "$(needs success "$ALL" true false success success skipped | jq '.plan.outputs.captures = "true"')"
+ok "captures output empty"                0 "$(needs success "$ALL" true false success success skipped | jq '.plan.outputs.captures = ""')"
 ok "docs only, all three skipped"         0 "$(needs success '[]' false false skipped skipped skipped)"
 ok "docs only, msrv failed"               1 "$(needs success '[]' false false skipped skipped skipped failure)"
 ok "plan failed, all skipped"             1 "$(needs failure '' '' '' skipped skipped skipped)"
@@ -62,9 +64,10 @@ ok "not the needs object"                 1 "[]"
 ok "empty"                                1 ""
 
 # plan <name> <expected "oses native bench selftest"> EVENT DRAFT LABELS CHANGED [PLATFORMS]
+#      [CAPTURES_ONLY]; a captures-only plan has a fifth value, true
 plan() {
   local name=$1 want=$2 have
-  have=$(EVENT=$3 DRAFT=$4 LABELS=$5 CHANGED=$6 PLATFORMS=${7:-} "$here/ci-plan.sh" 2>/dev/null \
+  have=$(EVENT=$3 DRAFT=$4 LABELS=$5 CHANGED=$6 PLATFORMS=${7:-} CAPTURES_ONLY=${8:-} "$here/ci-plan.sh" 2>/dev/null \
     | sed 's/^[a-z]*=//' | paste -sd' ' -)
   [[ $have == "$want" ]] || fail "plan $name: '$have', expected '$want'"
 }
@@ -80,6 +83,9 @@ plan "dispatch, all"                 "$ALL true false false"          workflow_d
 plan "dispatch, windows"             '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows
 plan "dispatch, macos"               '["macos-26"] true false false'  workflow_dispatch ""    ""              ""   macos
 plan "dispatch, linux"               "$LINUX true false false"        workflow_dispatch ""    ""              ""   linux
+plan "dispatch, windows, all of it"  '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows false
+plan "dispatch, windows, captures"   '["windows-2025"] true false false true' workflow_dispatch "" ""       ""   windows true
+plan "captures only on a dispatch"   "$ALL true true false"           pull_request      false ""              "$core" "" true
 plan "ready, docs only"              "[] false false false"           pull_request      false ""              "$docs"
 plan "draft, docs only"              "[] false false false"           pull_request      true  ""              "$docs"
 plan "ready, nested md is not docs"  "$ALL true true false"           pull_request      false ""              "crates/aluminium-core/README.md"

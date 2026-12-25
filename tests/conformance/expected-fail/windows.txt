@@ -14,7 +14,6 @@
 #
 # From CI run 48940409824 on #10 (WS-5B), which passes the rest.
 
-button-styles: step 1 mismatch #2.button_style — Win32 has one push button look, so a Plain button stays Bordered (Capabilities report it) (owner WS-5)
 control-sizes: step 0 mismatch #1.control_size — Win32 common controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
 selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it) (owner WS-5)
 
