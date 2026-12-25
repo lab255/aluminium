@@ -112,7 +112,7 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
 .doc("A push button. Reports `Invoked` when pressed.")
 .client_props(WIDGET_PROPS)
 .props(&[
-    PropSpec::text("label", "The button's title."),
+    PropSpec::text("label", "The button's title.").required(),
     PropSpec::choice(
         "role",
         &["Normal", "Default", "Cancel", "Destructive"],
@@ -213,7 +213,7 @@ pub(crate) static CHECKBOX: CompositeSpec = CompositeSpec::new("Checkbox", "view
 .doc("A checkbox with a label. Reports `Toggled`.")
 .client_props(WIDGET_PROPS)
 .props(&[
-    PropSpec::text("label", "The checkbox's label."),
+    PropSpec::text("label", "The checkbox's label.").required(),
     PropSpec::flag(
         "checked",
         false,
@@ -257,7 +257,8 @@ const CHOICE_PROPS: &[PropSpec] = &[
         PropType::TextList,
         PropDefault::Null,
         "The choices' titles.",
-    ),
+    )
+    .required(),
     PropSpec::new(
         "selected",
         PropType::Int,
@@ -319,7 +320,8 @@ pub(crate) static SEGMENTED: CompositeSpec =
             PropType::TextList,
             PropDefault::Null,
             "The segments' titles.",
-        ),
+        )
+        .required(),
         PropSpec::new(
             "selected",
             PropType::Int,

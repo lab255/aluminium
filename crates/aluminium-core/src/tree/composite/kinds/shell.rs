@@ -126,10 +126,10 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
     .bound(),
 ])
 .slots(&[
-    SlotSpec::new("sidebar", "The sidebar (a `Sidebar`, usually)."),
-    SlotSpec::new("content", "The content pane."),
-    SlotSpec::new("detail", "A third pane after the content, if any."),
-    SlotSpec::new("inspector", "The trailing inspector pane, if any."),
+    SlotSpec::one("sidebar", "The sidebar (a `Sidebar`, usually)."),
+    SlotSpec::one("content", "The content pane."),
+    SlotSpec::one("detail", "A third pane after the content, if any."),
+    SlotSpec::one("inspector", "The trailing inspector pane, if any."),
 ])
 .events(&["Toggled"]);
 
@@ -137,7 +137,7 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
 
 const ITEM_FIELDS: &[FieldSpec] = &[
     FieldSpec::text("key"),
-    FieldSpec::text("title"),
+    FieldSpec::text("title").required(),
     FieldSpec::text("icon"),
     FieldSpec::text("badge"),
     FieldSpec::text("section"),
@@ -210,7 +210,8 @@ pub(crate) static SIDEBAR: CompositeSpec =
          `icon` (a symbol name), `badge`, `testId` (`nav.<key>` when unset) and \
          `section` (consecutive items with the \
          same section title share a section; none: untitled).",
-        ),
+        )
+        .required(),
         PropSpec::new(
             "footer",
             PropType::Records(ITEM_FIELDS),
@@ -230,7 +231,7 @@ pub(crate) static SIDEBAR: CompositeSpec =
 
 const TAB_FIELDS: &[FieldSpec] = &[
     FieldSpec::text("key"),
-    FieldSpec::text("title"),
+    FieldSpec::text("title").required(),
     FieldSpec::text("icon"),
 ];
 
@@ -283,7 +284,8 @@ pub(crate) static TABS: CompositeSpec =
             PropDefault::Null,
             "The tabs: records with a `key` (its index when unset), `title` and `icon`; \
          the `content` slot child at the same index is the tab's content.",
-        ),
+        )
+        .required(),
         PropSpec::text(
             "selected",
             "The current tab's key; the user's choice writes it back. Set it to a tab's key.",

@@ -83,7 +83,7 @@ pub(crate) static PANE: CompositeSpec = CompositeSpec::new("Pane", "view::Pane",
     PropSpec::flag("collapsible", false, "Let the user collapse it."),
     PropSpec::flag("collapsed", false, "Start collapsed (implies collapsible)."),
 ])
-.slots(&[SlotSpec::new("content", "The pane's content.")]);
+.slots(&[SlotSpec::one("content", "The pane's content.")]);
 
 fn pane(c: &Composite) -> Pane {
     // Read as data: its own theme reaches its content this way.
@@ -145,7 +145,7 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
      again (both dropped while the page is not shown, as `WebViewHandle` does).",
 )
 .props(&[
-    PropSpec::text("url", "The page's address."),
+    PropSpec::text("url", "The page's address.").required(),
     PropSpec::text(
         "postMessage",
         "Each write sends its text to the page, in order.",
@@ -247,7 +247,7 @@ pub(crate) static ICON: CompositeSpec = CompositeSpec::new("Icon", "view::IconVi
 )
 .client_props(&["Hidden", "AccessibilityLabel", "AccessibilityIdentifier"])
 .props(&[
-    PropSpec::text("icon", "The icon's kebab-case name (`chevron-left`)."),
+    PropSpec::text("icon", "The icon's kebab-case name (`chevron-left`).").required(),
     PropSpec::number(
         "size",
         0.0,
@@ -389,7 +389,9 @@ pub(crate) static TEXT: CompositeSpec = CompositeSpec::new("Text", "view::Text",
 .doc("Text, in a role of the theme's type scale and a colour of its palette.")
 .client_props(WIDGET_PROPS)
 .props(&[
-    PropSpec::text("text", "The text; a new one is patched in place.").bound(),
+    PropSpec::text("text", "The text; a new one is patched in place.")
+        .bound()
+        .required(),
     PropSpec::choice(
         "role",
         &[

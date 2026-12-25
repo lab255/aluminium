@@ -70,7 +70,7 @@ pub(crate) mod values;
 mod tests;
 
 pub use build::{Bindable, Composite, Record, SlotChild};
-pub use values::{color_token_named, metric_token_named, space_named};
+pub use values::{color_token_named, metric_token_named, metric_tokens, space_named};
 
 use super::{NodeId, NodeKind};
 use crate::protocol::{Rgba, SystemColor, WindowId};
@@ -245,12 +245,24 @@ const PROP_ALIASES: &[(&str, &str)] = &[
 pub struct FieldSpec {
     pub name: &'static str,
     pub ty: PropType,
+    /// A binding should ask for it (see [`PropSpec::required`]).
+    pub required: bool,
 }
 
 impl FieldSpec {
     /// A field of type `ty`.
     pub const fn new(name: &'static str, ty: PropType) -> Self {
-        Self { name, ty }
+        Self {
+            name,
+            ty,
+            required: false,
+        }
+    }
+
+    /// This field, one a binding should ask for.
+    pub const fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
 
     /// A text field.
@@ -422,6 +434,10 @@ pub struct PropSpec {
     /// state: writes queue in order, none replaces another, and the kind
     /// takes them with [`Composite::stream`].
     pub stream: bool,
+    /// The Rust builder takes it as an argument, so a binding should ask
+    /// for it (a field's `label`). The core still builds the kind without
+    /// it, with `default`.
+    pub required: bool,
     pub doc: &'static str,
 }
 
@@ -439,6 +455,7 @@ impl PropSpec {
             default,
             bound: false,
             stream: false,
+            required: false,
             doc,
         }
     }
@@ -494,18 +511,40 @@ impl PropSpec {
         self.stream = true;
         self
     }
+
+    /// This prop, one a binding should ask for (see
+    /// [`PropSpec::required`]).
+    pub const fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
 }
 
 /// One slot a composite kind declares.
 #[derive(Clone, Copy, Debug)]
 pub struct SlotSpec {
     pub name: &'static str,
+    /// It shows one child: the first.
+    pub single: bool,
     pub doc: &'static str,
 }
 
 impl SlotSpec {
     pub const fn new(name: &'static str, doc: &'static str) -> Self {
-        Self { name, doc }
+        Self {
+            name,
+            single: false,
+            doc,
+        }
+    }
+
+    /// A slot that shows one child.
+    pub const fn one(name: &'static str, doc: &'static str) -> Self {
+        Self {
+            name,
+            single: true,
+            doc,
+        }
     }
 }
 

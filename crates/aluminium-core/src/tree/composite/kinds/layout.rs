@@ -97,7 +97,7 @@ pub(crate) static INSET: CompositeSpec =
         "insets",
         "The margin (the theme's default when unset).",
     )])
-    .slots(&[SlotSpec::new("content", "The inset content.")]);
+    .slots(&[SlotSpec::one("content", "The inset content.")]);
 
 pub(crate) static PAGE: CompositeSpec =
     CompositeSpec::new("Page", "components::layout::Page", |c| {
@@ -228,4 +228,4 @@ pub(crate) static CONTROL_SIZE_SCOPE: CompositeSpec = CompositeSpec::new(
     "Regular",
     "The size class the content's controls inherit.",
 )])
-.slots(&[SlotSpec::new("content", "The scoped content.")]);
+.slots(&[SlotSpec::one("content", "The scoped content.")]);
