@@ -32,8 +32,8 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_G
 use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetParent, GetWindowRect,
-    PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetParent,
+    GetWindowRect, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW, HWND_MESSAGE, MSG,
     PM_REMOVE, WA_ACTIVE, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP,
     WM_CLOSE, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_QUIT,
 };
@@ -1186,12 +1186,6 @@ impl Drop for HostWindow {
     }
 }
 
-fn quit_pending() -> bool {
-    let mut msg = MSG::default();
-    // SAFETY: msg is valid for writes; PM_NOREMOVE leaves the queue as is.
-    unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_NOREMOVE) }.as_bool()
-}
-
 #[test]
 fn dropping_a_driver_leaves_the_hosts_queued_messages_alone() {
     let _serial = serial();
@@ -1224,8 +1218,8 @@ fn an_app_quitting_under_the_driver_posts_no_quit_into_the_host_queue() {
     assert!(driver.is_stopped());
     host.post(2);
     drop(driver);
-    assert!(!quit_pending(), "a stale WM_QUIT was left behind");
     assert_eq!(host.take_posted(), vec![2]);
+    assert_eq!(take_quit(), None, "a stale WM_QUIT was left behind");
 }
 
 #[test]
@@ -1263,8 +1257,9 @@ fn run_removes_only_its_own_quit_message() {
         .size(200.0, 100.0),
     );
     super::run(aluminium_core::UiCore::new(app)).expect("run");
-    assert!(!quit_pending(), "run() left its WM_QUIT behind");
+    // The host's message first: looking for a WM_QUIT takes what is before it.
     let posted = host.take_posted();
+    assert_eq!(take_quit(), None, "run() left its WM_QUIT behind");
     assert!(
         posted.contains(&3),
         "the host's message was drained: {posted:?}"
@@ -1336,7 +1331,7 @@ fn another_session_closing_its_last_window_does_not_end_run() {
         "A quitting ended B's run() after {} of {TICKS} ticks",
         ticks.get()
     );
-    assert!(!quit_pending(), "a stale WM_QUIT was left behind");
+    assert_eq!(take_quit(), None, "a stale WM_QUIT was left behind");
     assert!(a.take_error().is_none());
 }
 
@@ -1439,20 +1434,26 @@ fn run_ends_on_a_hosts_quit_and_hands_it_back_with_its_exit_code() {
         .size(200.0, 100.0),
     );
     super::run(aluminium_core::UiCore::new(app)).expect("run");
-    let mut msg = MSG::default();
-    // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
-    let found = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
-    assert!(found, "run() swallowed the host's WM_QUIT");
-    assert_eq!(msg.wParam.0, 42, "the host's exit code changed");
+    assert_eq!(take_quit(), Some(42), "the host's WM_QUIT was lost");
 }
 
-/// Remove the thread's pending `WM_QUIT` and return its exit code.
+/// The exit code of the thread's pending `WM_QUIT`, reached as a host's own
+/// loop reaches it: by taking what is before it. `WM_QUIT` is not in the
+/// queue; Windows makes it once the thread has no posted message left, even
+/// for a peek that asks for nothing else. A window that was in front leaves
+/// some.
 fn take_quit() -> Option<usize> {
     let mut msg = MSG::default();
-    // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
-    unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }
-        .as_bool()
-        .then_some(msg.wParam.0)
+    // SAFETY: msg is valid for writes, and dispatched as received.
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                return Some(msg.wParam.0);
+            }
+            DispatchMessageW(&msg);
+        }
+    }
+    None
 }
 
 /// Abort the test binary if the returned sender is not dropped within

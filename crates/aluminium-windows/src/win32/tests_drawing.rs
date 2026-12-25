@@ -159,6 +159,12 @@ fn marked(driver: &Win32TestDriver) -> Vec<HWND> {
 
 /// Every corner of `rect` shows what is beside it, not the fill: at most
 /// part of the corner's pixel is the fill's (a small radius).
+///
+/// How large a part is up to the device that draws. A checked box at 100%
+/// shows 46 to 51% on a Windows 11 PC's Intel Iris Xe and less than half on
+/// the software rasteriser; its corners at 150 and 200%, and a circle's, at
+/// most 1%. A square painted over the corner is 100% on every device, so
+/// the limit is between: 75%.
 fn assert_rounded(shot: &Shot, rect: RECT, what: &str) {
     let middle = (rect.top + rect.bottom) / 2;
     let beside = shot.at(rect.left - 3, middle);
@@ -173,7 +179,7 @@ fn assert_rounded(shot: &Shot, rect: RECT, what: &str) {
     ] {
         let corner = shot.at(x, y);
         assert!(
-            apart(corner, beside) * 2 < fill,
+            apart(corner, beside) * 4 < fill * 3,
             "{what}: corner ({x}, {y}) of {rect:?} is {corner:?}, beside it {beside:?}"
         );
     }

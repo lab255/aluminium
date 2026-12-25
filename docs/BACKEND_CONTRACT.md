@@ -573,8 +573,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
      newline. Return with Control or Command (Super, the Windows key), with
      or without Shift and Alt, goes on to the key equivalents and menu
      shortcuts of step 3 (Ctrl+Enter sends a comment), and is the text
-     area's when none of them takes it. (It used to be the text area's
-     always; see [MIGRATING.md](MIGRATING.md#return-with-control-or-command-in-a-text-area).)
+     area's when none of them takes it. A native text area then does what
+     its platform does with the combination: Control-Shift-Return types
+     nothing on Windows. (Return used to be the text area's always; see
+     [MIGRATING.md](MIGRATING.md#return-with-control-or-command-in-a-text-area).)
    * A text input or secure input reports plain Return as `Submitted`. The
      key then **continues** to step 3, so Return in a form field submits it
      and activates the default button, in that order.
@@ -1701,7 +1703,10 @@ pointer that takes pointer input. Native controls take it. A `Surface` or
 `Shape` takes it when it has a non-empty mask or `Clickable(true)`.
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
-what is beneath. `HeadlessUi::hit_test` is the reference.
+what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
+takes its press like any other, and nothing comes of it. (Known exception:
+on Windows a press that a surface lets through reaches the surfaces and
+shapes beneath, but not a native control or a table there: it does nothing.)
 
 **Capture.** A `Down` on a widget with `PRESS` captures the pointer for
 that widget until the `Up` of the same button:

@@ -14,7 +14,8 @@ use super::widgets::composite;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetDC, GetObjectW, GetTextColor, ReleaseDC, HBRUSH, HDC, LOGBRUSH,
+    GetDC, GetObjectW, GetSysColor, GetTextColor, ReleaseDC, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    HBRUSH, HDC, LOGBRUSH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, SendMessageW, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
@@ -481,8 +482,10 @@ fn a_progress_bar_keeps_the_contrast_themes_colours() {
     assert_eq!(colors(), (CLR_DEFAULT as u32, CLR_DEFAULT as u32));
 }
 
-/// WS-1D2's text colours resolve natively and read
-/// on the fills they pair with, at 4.5:1, in every palette.
+/// WS-1D2's text colours resolve natively. A pair Windows gives both colours
+/// of is the user's own: it is handed on as it is, both together, whatever
+/// its contrast (Windows' own default is 4.499:1). A pair with a colour of
+/// our choosing reads at 4.5:1.
 #[test]
 fn text_on_accent_and_selected_content_text_read_on_their_fills() {
     use crate::logic::contrast_ratio;
@@ -500,6 +503,30 @@ fn text_on_accent_and_selected_content_text_read_on_their_fills() {
             ),
         ] {
             let (t, f) = (system_rgba(text, palette), system_rgba(fill, palette));
+            // Named here, not found by comparing colours: a colour of ours
+            // that happens to be the system's is still held to 4.5:1.
+            let systems = match palette {
+                Palette::HighContrast => true,
+                Palette::Light => text == SystemColor::SelectedContentText,
+                Palette::Dark => false,
+            };
+            if systems {
+                // SAFETY: plain queries.
+                let (st, sf) = unsafe {
+                    (
+                        GetSysColor(COLOR_HIGHLIGHTTEXT),
+                        GetSysColor(COLOR_HIGHLIGHT),
+                    )
+                };
+                assert_eq!(
+                    (cref(t), cref(f)),
+                    (COLORREF(st), COLORREF(sf)),
+                    "{palette:?} {text:?} on {fill:?} is not the system's pair"
+                );
+                // Not blended into another colour either.
+                assert_eq!((t.a, f.a), (255, 255), "{palette:?} {text:?} on {fill:?}");
+                continue;
+            }
             let ratio = contrast_ratio(t, f);
             assert!(
                 ratio >= 4.5,
