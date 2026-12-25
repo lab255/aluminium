@@ -6,7 +6,7 @@ import type { MenuEntry } from './shell.js';
 import type { CellGridBaseProps } from './ui.js';
 import type { Key } from './wire.js';
 
-/** How many cells the grid gives a character (0, 1 or 2): of a text its first, or by its code point. */
+/** How many cells the grid gives one grapheme (0, 1 or 2): a text such as `'❤️'`, or a character by its code point. */
 export function cellWidth(character: string | number): 0 | 1 | 2;
 
 export type AnsiColorName =
@@ -108,7 +108,9 @@ export interface CellGridHandle extends Handle {
   /**
    * Have `write` called when the UI is ready for the next frame: once, the
    * last one asked for. For a program that prints faster than the screen
-   * shows, and keeps its own screen.
+   * shows, and keeps its own screen. Asked for again while it is called, it
+   * is called for the next frame, at the display's pace, also when it had
+   * nothing to write.
    */
   requestFrame(write: (frame: CellFrame) => void): void;
 }
@@ -145,12 +147,18 @@ export interface CellGridProps extends CellGridBaseProps {
   onResize?: (size: CellSize) => void;
   /**
    * The user chose Clear, and the grid is empty. Empty the program's own
-   * screen too, and write a whole frame: frames that were on their way are
-   * for the screen before it.
+   * screen too, and write a whole frame: what was written or asked for
+   * before it, and is not drawn yet, is dropped (but for `resize` and
+   * `title`, which are not of that screen).
    */
   onClear?: () => void;
-  /** Replaces the standard menu (Copy, Paste, Select All, Clear). */
-  contextMenu?: readonly MenuEntry[] | (() => readonly MenuEntry[]);
+  /**
+   * Whether the grid takes text and keys. `'auto'`, the default: when it has
+   * an `onInput`.
+   */
+  mode?: CellGridBaseProps['mode'];
+  /** Replaces the standard menu (Copy, Paste, Select All, Clear); `false`: no menu. An empty list replaces nothing. */
+  contextMenu?: false | readonly MenuEntry[] | (() => readonly MenuEntry[]);
   handle?: CellGridHandle;
 }
 

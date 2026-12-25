@@ -15,6 +15,7 @@
 //! and `wire.d.ts`); a test regenerates them and fails when they are stale
 //! (`ALUMINIUM_BLESS=1` rewrites them).
 
+use aluminium_core::cells::screen::grapheme_width;
 use aluminium_core::tree::{
     AppEvent, CallbackId, CommandSpec, DialogSpec, EventMask, Op, ToastSpec, WindowOptions,
     PROTOCOL_VERSION,
@@ -280,6 +281,15 @@ pub fn schema() -> Value {
         "cellWidths": {
             "zero": cell_widths(0),
             "wide": cell_widths(2),
+            // The characters that a variation selector after them gives
+            // `cells` they do not have alone.
+            "selected": [
+                { "selector": 0xfe0f, "cells": 2, "of": selected_cells('\u{fe0f}', 2) },
+                { "selector": 0xfe0e, "cells": 1, "of": selected_cells('\u{fe0e}', 1) },
+                { "selector": 0xfe01, "cells": 2, "of": selected_cells('\u{fe01}', 2) },
+            ],
+            // The Khmer letters that take no cell under another one.
+            "khmerSubscript": khmer_subscripts(),
         },
         // How many rows a list builds before it is told that it is long.
         "longList": aluminium_core::components::content::LONG_LIST,
@@ -327,15 +337,35 @@ fn spec(value: impl serde::Serialize) -> Value {
 
 /// The characters a cell grid gives `width` cells, as `first-last` code
 /// points in decimal, joined with commas: the core's own rule
-/// ([`grapheme_width`](aluminium_core::cells::screen::grapheme_width)), so
+/// ([`grapheme_width`]), so
 /// a client's columns are the grid's. From U+00A0: what is below is one
 /// cell, or a control.
 fn cell_widths(width: usize) -> String {
+    ranges_of('\u{a0}', char::MAX, |c| {
+        grapheme_width(&c.to_string()) == width
+    })
+}
+
+/// The characters that take `cells` before `selector`, and not alone.
+fn selected_cells(selector: char, cells: usize) -> String {
+    ranges_of('\u{20}', char::MAX, |c| {
+        let alone = grapheme_width(&c.to_string());
+        alone != cells && grapheme_width(&format!("{c}{selector}")) == cells
+    })
+}
+
+/// The Khmer letters that share their cell with the one they go under.
+fn khmer_subscripts() -> String {
+    ranges_of('\u{1780}', '\u{17af}', |c| {
+        grapheme_width(&format!("\u{1780}\u{17d2}{c}")) == 1
+    })
+}
+
+/// The characters from `first` to `last` that `f` picks, as
+/// [`cell_widths`] writes them.
+fn ranges_of(first: char, last: char, f: impl Fn(char) -> bool) -> String {
     let mut ranges: Vec<(u32, u32)> = Vec::new();
-    for c in '\u{a0}'..=char::MAX {
-        if aluminium_core::cells::screen::grapheme_width(c.encode_utf8(&mut [0; 4])) != width {
-            continue;
-        }
+    for c in (first..=last).filter(|c| f(*c)) {
         match ranges.last_mut() {
             Some((_, last)) if *last + 1 == c as u32 => *last = c as u32,
             _ => ranges.push((c as u32, c as u32)),

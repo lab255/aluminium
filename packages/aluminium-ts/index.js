@@ -42,6 +42,7 @@ import {
   untrack,
   onCleanup,
   createScope,
+  __liveScopes,
 } from './reactive.js';
 import { schema } from './schema.js';
 import * as shell from './shell.js';
@@ -353,6 +354,15 @@ function emitSelection(id, op) {
   schedule();
 }
 
+/** Ops for a batch of their own, after the one that is queued. */
+let apart = [];
+
+/** Queue `op` where no other op the core refuses can take it along. */
+function emitApart(op) {
+  apart.push(op);
+  schedule();
+}
+
 /** Send what is queued at the end of the turn. */
 function schedule() {
   if (flushQueued) return;
@@ -384,11 +394,17 @@ function flushOps() {
   const ops = pending;
   pending = [];
   shell.settle(ops);
-  if (ops.length > 0) {
-    const batch = batchJson(ops);
-    watchSent?.(batch);
-    host().send(batch);
-  }
+  sendBatch(ops);
+  const alone = apart;
+  apart = [];
+  sendBatch(alone);
+}
+
+function sendBatch(ops) {
+  if (ops.length === 0) return;
+  const batch = batchJson(ops);
+  watchSent?.(batch);
+  host().send(batch);
 }
 
 /** Sees each batch before it is sent (tests; `__coverage.watchSent`). */
@@ -1422,6 +1438,44 @@ function specOf(name) {
 /** The kinds whose `icon` is a symbol of the platform's own, by its name there. */
 const PLATFORM_ICONS = ['EmptyState', 'Banner'];
 
+const DATED = new Set(['value', 'min', 'max']);
+const DAY = /^([+-]\d{4,10}|\d{4})-(\d\d)-(\d\d)$/;
+const CLOCK = /^(\d\d):(\d\d)(?::(\d\d))?$/;
+/** What the pickers of dates take, by their name: the core reads a text it
+ *  does not know as none, which would show today. */
+const PICKERS = {
+  disabledDates: ["'YYYY-MM-DD'", isDay],
+  DatePicker: ["'YYYY-MM-DD'", isDay],
+  TimePicker: ["'HH:MM' or 'HH:MM:SS'", isClock],
+  DateTimePicker: ["'YYYY-MM-DDTHH:MM' or 'YYYY-MM-DDTHH:MM:SS'", isMoment],
+};
+
+function isDay(text) {
+  const [, year, month, day] = (DAY.exec(text) ?? []).map(Number);
+  if (year === undefined || Math.abs(year) > 0x7fffffff || month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+
+function isClock(text) {
+  const [, hour, minute, second] = CLOCK.exec(text) ?? [];
+  return hour !== undefined && +hour < 24 && +minute < 60 && (second === undefined || +second < 60);
+}
+
+/** A day alone is one too: its start, or for `max` its end. */
+function isMoment(text) {
+  const at = text.indexOf('T');
+  return at < 0 ? isDay(text) : isDay(text.slice(0, at)) && isClock(text.slice(at + 1));
+}
+
+/** Refuse a picker's date that is none. The empty text is no date. */
+function checkDate(v, what) {
+  const [, kind, prop] = /^ui\.(\w+) (\w+)/.exec(what) ?? [];
+  const [form, valid] = PICKERS[prop] ?? PICKERS[kind] ?? [];
+  if (form === undefined || v === '' || valid(String(v))) return;
+  throw new ViewError(`${what} must be a date or time that exists, as ${form} with no time zone, got ${JSON.stringify(v)}`);
+}
+
 /** The wire `Value` of `v` for a prop or field `p` of a kind. */
 function wireValue(p, v, what) {
   if (v === null || v === undefined) return 'Null'; // the default
@@ -1438,6 +1492,7 @@ function wireValue(p, v, what) {
       if (p.name === 'icon' && !PLATFORM_ICONS.some((kind) => what.startsWith(`ui.${kind} `)) && !schema.icons.includes(v)) {
         throw new ViewError(`${what}: unknown icon ${JSON.stringify(v)} (the names are ui.IconName)`);
       }
+      if (DATED.has(p.name)) checkDate(v, what);
       return { Text: String(v) };
     case 'Enum': {
       const name = p.names.find((n) => apiName(n) === v);
@@ -1453,6 +1508,7 @@ function wireValue(p, v, what) {
     case 'Length':
       return { Length: themeLength(v) };
     case 'TextList':
+      if (p.name === 'disabledDates') for (const day of list(v, what)) checkDate(day, what);
       return { List: list(v, what).map((t) => ({ Text: String(t) })) };
     case 'IntList':
       return { List: list(v, what).map((n) => wireValue({ type: 'Int' }, n, what)) };
@@ -1826,8 +1882,9 @@ function dateText(view, { date, time }) {
   const { name } = view.spec;
   const seconds = view.values.get('seconds');
   const two = (n) => String(n).padStart(2, '0');
-  const day = `${String(date.year).padStart(4, '0')}-${two(date.month)}-${two(date.day)}`;
-  const shown = time.second !== 0 || (typeof seconds === 'function' ? untrack(seconds) : seconds);
+  const sign = date.year < 0 ? '-' : date.year > 9999 ? '+' : '';
+  const day = `${sign}${String(Math.abs(date.year)).padStart(4, '0')}-${two(date.month)}-${two(date.day)}`;
+  const shown = time.second !== 0 || (isReactive(seconds) ? untrack(() => read(seconds)) : seconds);
   const clock = `${two(time.hour)}:${two(time.minute)}${shown ? `:${two(time.second)}` : ''}`;
   return name === 'DatePicker' ? day : name === 'TimePicker' ? clock : `${day}T${clock}`;
 }
@@ -2546,6 +2603,7 @@ export const __internals = {
   component,
   dispose,
   emit,
+  emitApart,
   emitRaw,
   emitSelection,
   flushOps,
@@ -2699,10 +2757,10 @@ export const __coverage = {
   watchSent(watch) {
     watchSent = watch;
   },
-  /** How many nodes, requests, callbacks and views of cells the runtime keeps. */
+  /** How many nodes, requests, callbacks, views of cells and scopes the runtime keeps. */
   held() {
     const { callbacks, requests } = shell.held();
-    return { nodes: nodes.size, alerts: requests, windows: windows.size, callbacks, cells: heldCells() };
+    return { nodes: nodes.size, alerts: requests, windows: windows.size, callbacks, cells: heldCells(), scopes: __liveScopes() };
   },
   /**
    * The op batch that mounting `view` would send, captured instead of

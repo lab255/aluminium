@@ -149,6 +149,7 @@ function cleanNode(node) {
       // A cleanup that ran earlier may have disposed it already.
       if (child._disposed) continue;
       child._disposed = true;
+      if (child instanceof Scope) liveScopes--;
       stack.push({ node: child, owned: takeOwned(child), next: 0 });
       continue;
     }
@@ -197,6 +198,7 @@ function unlinkDisposed(node) {
 function dispose(node) {
   if (node._disposed) return;
   node._disposed = true;
+  if (node instanceof Scope) liveScopes--;
   const parent = node._parent;
   node._parent = null;
   if (parent && parent._owned) {
@@ -210,8 +212,22 @@ function dispose(node) {
   }
 }
 
+/** How many scopes there are that are not disposed. */
+let liveScopes = 0;
+
+/**
+ * Test-only: the scopes that are still live. Not part of the public API.
+ * @internal
+ */
+export const __liveScopes = () => liveScopes;
+
 /** An explicit ownership scope. See {@link createScope}. */
 class Scope extends Owner {
+  constructor(parent) {
+    super(parent);
+    liveScopes++;
+  }
+
   /**
    * Run `fn` with this scope as the owner of anything it creates, without
    * tracking its reads.

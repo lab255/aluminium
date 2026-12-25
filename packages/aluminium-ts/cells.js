@@ -16,29 +16,94 @@ import { __internals as I } from './index.js';
 let widths = null;
 /** `[first, last, cells]` above that, in order. */
 const astral = [];
+/** By variation selector: the characters it gives other `cells` than theirs. */
+const selectors = new Map();
+/** The Khmer letters that {@link COENG} takes no cell with. */
+let subscripts = null;
+
+const ranges = (text) => text.split(',').map((range) => range.split('-').map(Number));
+
+/** The code points in `text`, as a set. */
+function codesIn(text) {
+  const out = new Set();
+  for (const [first, last] of ranges(text)) for (let c = first; c <= last; c++) out.add(c);
+  return out;
+}
 
 function loadWidths() {
   widths = new Uint8Array(0x10000).fill(1);
   widths.fill(0, 0, 0x20);
   widths.fill(0, 0x7f, 0xa0);
   for (const [text, cells] of [[schema.cellWidths.zero, 0], [schema.cellWidths.wide, 2]]) {
-    for (const range of text.split(',')) {
-      const [first, last] = range.split('-').map(Number);
+    for (const [first, last] of ranges(text)) {
       if (first < 0x10000) widths.fill(cells, first, last + 1);
       if (last >= 0x10000) astral.push([first, last, cells]);
     }
   }
   astral.sort((a, b) => a[0] - b[0]);
+  for (const { selector, cells, of } of schema.cellWidths.selected) selectors.set(selector, { cells, of: codesIn(of) });
+  subscripts = codesIn(schema.cellWidths.khmerSubscript);
 }
 
 /**
- * How many cells the grid gives a character: 0 (a mark that joins the one
- * before it, or a control), 1 or 2.
+ * How many cells the grid gives `character`: 0 (a mark that joins the one
+ * before it, or a control), 1 or 2. A text is one grapheme, a number one
+ * code point.
  */
 export function cellWidth(character) {
   if (!widths) loadWidths();
-  const code = typeof character === 'number' ? character : character.codePointAt(0);
-  if (code === undefined) return 0;
+  if (typeof character === 'number') return codeWidth(character);
+  return character.length === 1 ? widths[character.charCodeAt(0)] : graphemeWidth(character);
+}
+
+/**
+ * The cells of a grapheme, as the core counts them (`grapheme_width`): the
+ * sum of its characters', at most 2, but for the few that another character
+ * after them makes wider or narrower.
+ */
+function graphemeWidth(text) {
+  const codes = Array.from(text, (c) => c.codePointAt(0));
+  if (codes.some((code) => code < 0x20 || (code >= 0x7f && code < 0xa0))) return 0;
+  let sum = 0;
+  let vowel = 0; // the Kirat Rai vowel sign this and what comes after make
+  for (let i = codes.length - 1; i >= 0; i--) {
+    const code = codes[i];
+    const selected = selectors.get(codes[i + 1]);
+    if (selected?.of.has(code)) sum += selected.cells;
+    else if (code === COENG && joinsKhmer(codes, i + 1)) sum -= 1;
+    else if (vowel === VOWEL_E && KIRAT_RAI.has(code)) {
+      // Signs that make up one vowel share a cell.
+      if (code === VOWEL_AI) sum += 1;
+      vowel = code === VOWEL_E ? VOWEL_AI : code === VOWEL_AI ? VOWEL_E : 0;
+      continue;
+    } else if (vowel === VOWEL_AI && code === VOWEL_AA) {
+      // As above.
+    } else sum += codeWidth(code);
+    vowel = code === VOWEL_E || code === VOWEL_AI ? code : 0;
+  }
+  return Math.min(sum, 2);
+}
+
+const VOWEL_AA = 0x16d63;
+const VOWEL_E = 0x16d67;
+const VOWEL_AI = 0x16d68;
+const KIRAT_RAI = new Set([VOWEL_AA, VOWEL_E, VOWEL_AI, 0x16d69]);
+/** The Khmer sign that puts the next letter under the one before. */
+const COENG = 0x17d2;
+
+/** Whether the letter from `at` on goes under the one before it. */
+function joinsKhmer(codes, at) {
+  for (let i = at; i < codes.length; i++) {
+    const code = codes[i];
+    if (subscripts.has(code)) return true;
+    const joiner = code === 0x34f || code === 0x200d || (code >= 0x180b && code <= 0x180f && code !== 0x180e);
+    const selector = (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xe0100 && code <= 0xe01ef);
+    if (!joiner && !selector) return false;
+  }
+  return false;
+}
+
+function codeWidth(code) {
   if (code < 0x10000) return widths[code];
   let low = 0;
   let high = astral.length;
@@ -129,7 +194,9 @@ class CellFrame {
   /** Move the rows from `top` up to `bottom` by `by`: up, if positive. The
    *  ones that leave the top of the screen go to the history. */
   scroll(top, bottom, by) {
-    if (!Number.isInteger(by)) throw new I.ViewError(`by must be a whole number, got ${JSON.stringify(by)}`);
+    if (!Number.isInteger(by) || by < -0x8000 || by > 0x7fff) {
+      throw new I.ViewError(`by must be a whole number from -32768 to 32767, got ${JSON.stringify(by)}`);
+    }
     return this._edit('Scroll', { top: whole(top, 'top'), bottom: whole(bottom, 'bottom'), by });
   }
   /** Whether the text of `row` goes on in the next: copied as one line. */
@@ -196,6 +263,9 @@ export function framesDue(id) {
   I.nodes.get(id - FRAME_TIMERS)?.handle?._drawn?.();
 }
 
+/** What an edit has to do with the program and not with what is on its screen. */
+const OUTLIVES_CLEAR = ['{"Resize":', '{"Title":'];
+
 /** A handle for a `ui.CellGrid`: it writes to the grid. */
 function gridHandle() {
   const handle = I.handle('CellGrid');
@@ -204,20 +274,30 @@ function gridHandle() {
   let busy = false;
   const send = () => {
     const node = handle._node;
-    if (!node || busy) return;
+    if (!node || busy || (!draw && edits.length === 0)) return;
+    // From here on: what is asked for while this frame is drawn is for a
+    // later one, even when this one turns out to write nothing.
+    busy = true;
     if (draw) {
       const f = draw;
       draw = null;
-      I.guard('error while drawing a cell grid', () => f(new CellFrame(edits)));
+      const mine = [];
+      I.guard('error while drawing a cell grid', () => {
+        f(new CellFrame(mine));
+        // It may have taken the grid away.
+        if (handle._node === node) for (const edit of mine) edits.push(edit);
+      });
+      if (handle._node !== node) return;
     }
-    if (edits.length === 0) return;
-    const json = `{"UpdateCells":{"id":${node.id},"frame":{"edits":[${edits.join(',')}]}}}`;
-    edits = [];
-    busy = true;
-    I.emitRaw(json);
+    if (edits.length > 0) {
+      const json = `{"UpdateCells":{"id":${node.id},"frame":{"edits":[${edits.join(',')}]}}}`;
+      edits = [];
+      I.emitRaw(json);
+    }
     // It starts when the core has taken the frame: a UI that is behind is
-    // sent nothing more until it has caught up.
-    I.emit({ StartTimer: { id: FRAME_TIMERS + node.id, ms: FRAME_MS, repeat: false } });
+    // sent nothing more until it has caught up. Apart from the frame, so
+    // that a batch the core refuses cannot take it along.
+    I.emitApart({ StartTimer: { id: FRAME_TIMERS + node.id, ms: FRAME_MS, repeat: false } });
   };
   const due = () => {
     if (handle._node && !busy) I.beforeFlush(handle, send);
@@ -238,6 +318,14 @@ function gridHandle() {
     busy = false;
     if (draw || edits.length > 0) due();
   };
+  // The user emptied the grid: what was written for the screen before that
+  // is not shown any more.
+  handle._cleared = () => {
+    draw = null;
+    edits = edits.filter((edit) => OUTLIVES_CLEAR.some((name) => edit.startsWith(name)));
+    // The last frame may have reached the grid after that.
+    if (busy) edits.push('"ClearAll"', '"ClearHistory"');
+  };
   const { _attach, _detach } = handle;
   handle._attach = (m) => {
     const same = handle._node === m;
@@ -247,7 +335,7 @@ function gridHandle() {
   handle._detach = (m) => {
     if (handle._node !== m) return;
     _detach.call(handle, m);
-    if (busy) I.emit({ StopTimer: { id: FRAME_TIMERS + m.id } });
+    if (busy) I.emitApart({ StopTimer: { id: FRAME_TIMERS + m.id } });
     busy = false;
     edits = [];
     draw = null;
@@ -280,9 +368,26 @@ export function cellInput(input) {
 export function CellGrid(props = {}, ...children) {
   const given = { ...I.propsOf('CellGrid', props) };
   // Without `onInput` nobody can type in it.
-  if (given.mode === undefined && given.onInput === undefined) given.mode = 'readOnly';
-  return grid(given, ...children);
+  if (given.onInput === undefined) {
+    const { mode } = given;
+    const settled = (v) => (v === undefined || v === null || v === 'auto' ? 'readOnly' : v);
+    given.mode = I.isReactive(mode) ? () => settled(I.read(mode)) : settled(mode);
+  }
+  const view = grid(given, ...children);
+  if (given.handle) view.adapter = clears;
+  return view;
 }
+
+/** Tells a grid's handle that the user chose Clear, before the app hears of it. */
+const clears = {
+  mask: () => schema.eventMask.CELLS,
+  configure() {},
+  event(m, event) {
+    if (event === 'CellsCleared') m.handle?._cleared?.();
+    return false;
+  },
+  forget() {},
+};
 CellGrid.handle = gridHandle;
 
 /** The generated component, made when it is first used. */
