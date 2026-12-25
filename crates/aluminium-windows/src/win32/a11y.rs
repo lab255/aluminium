@@ -405,7 +405,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         Some(a.label.as_str())
     } else if let Some(text) = label_text.as_deref() {
         Some(text)
-    } else if names_itself(kind) {
+    } else if names_itself(kind) || content_names(kind, &a, clickable) {
         None
     } else {
         Some("")
@@ -548,6 +548,30 @@ fn names_itself(kind: WidgetKind) -> bool {
         kind,
         WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox
     )
+}
+
+/// Whether a widget is called by the text inside it: a clickable surface
+/// the app has not named (`surface_acc.rs` answers with that text), as a
+/// button or another control that is one thing to press. Not a group or a
+/// composite control that takes a click for its parts (a date picker): its
+/// text is theirs.
+pub(super) fn content_names(kind: WidgetKind, a: &A11yData, clickable: bool) -> bool {
+    use AccessibilityRole as R;
+    kind == WidgetKind::Surface
+        && clickable
+        && a.label.is_empty()
+        && matches!(
+            a.role,
+            None | Some(
+                R::Button
+                    | R::Link
+                    | R::Checkbox
+                    | R::Switch
+                    | R::RadioButton
+                    | R::Cell
+                    | R::ListItem
+            )
+        )
 }
 
 /// Give a window that is not a widget (the command bar's search field) an
