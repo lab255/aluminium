@@ -180,14 +180,25 @@ fn a_press_goes_through_a_focusable_surface_that_takes_none() {
     }
 }
 
-/// A focus-only surface over a clickable sibling, in a surface that takes
+/// A surface that takes no press (only the focus, or no input at all with a
+/// tooltip or a cursor) over a clickable sibling, in a surface that takes
 /// presses: the press is the sibling's, which lies between them, and where
 /// the sibling does not reach, the outer surface's. Checked against the
 /// reference.
 #[test]
 fn a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in() {
-    fn app() -> App {
-        window(|| {
+    goes_to_the_sibling_beneath("focus", |s| s.focusable(true).a11y_label("Over"), true);
+}
+
+#[test]
+fn a_press_on_a_tooltip_or_cursor_reaches_the_sibling_beneath_first() {
+    goes_to_the_sibling_beneath("tooltip", |s| s.tooltip("hint"), false);
+    goes_to_the_sibling_beneath("cursor", |s| s.cursor(CursorKind::PointingHand), false);
+}
+
+fn goes_to_the_sibling_beneath(what: &str, top: fn(Surface) -> Surface, focuses: bool) {
+    let app = move || {
+        window(move || {
             let part = |width: f32| Surface::new().width(width).height(60.0);
             let up = Edges {
                 top: -60.0,
@@ -196,16 +207,20 @@ fn a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in() {
             Surface::new()
                 .on_pointer_events(PointerMask::PRESS, |_| {})
                 .child(part(60.0).on_click(|| {}))
-                .child(part(120.0).margin(up).focusable(true).a11y_label("Over"))
+                .child(top(part(120.0).margin(up)))
                 .into()
         })
-    }
+    };
     let _serial = serial();
     let mut driver = start(app());
     let [pad, sibling, over] = [0, 1, 2].map(|n| nth(&driver, WidgetKind::Surface, n));
     let reference = aluminium_core::headless::HeadlessUi::new(app());
     for (x, target) in [(30.0, sibling), (90.0, pad)] {
-        assert_eq!(reference.hit_test(W, x, 30.0), Some(target), "at {x}");
+        assert_eq!(
+            reference.hit_test(W, x, 30.0),
+            Some(target),
+            "{what} at {x}"
+        );
         driver.take_events();
         let (left, none) = (PointerButton::Primary, Modifiers::NONE);
         driver.pointer_down(W, (x, 30.0), left, none).unwrap();
@@ -214,10 +229,143 @@ fn a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in() {
         let clicked = events
             .iter()
             .any(|e| matches!(e, Event::Clicked { id } if *id == sibling));
-        assert_eq!(clicked, target == sibling, "at {x}: {events:?}");
+        assert_eq!(clicked, target == sibling, "{what} at {x}: {events:?}");
         let pressed = !pointer_events(&events).is_empty();
-        assert_eq!(pressed, target == pad, "at {x}: {events:?}");
-        assert_eq!(driver.focused(), Some(over), "at {x}");
+        assert_eq!(pressed, target == pad, "{what} at {x}: {events:?}");
+        if focuses {
+            assert_eq!(driver.focused(), Some(over), "{what} at {x}");
+        }
+    }
+}
+
+/// A disabled widget beneath takes the press that goes through to it, as
+/// the reference's hit test names it, and nothing comes of it: no `Down`,
+/// no capture, and nothing further down hears it. So does one inside a
+/// disabled surface. Enabled again, it has its presses.
+#[test]
+fn a_press_that_goes_through_ends_at_a_disabled_widget() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    type Top = (&'static str, fn(Surface) -> Surface);
+    let tops: [Top; 2] = [
+        ("focus", |s| s.focusable(true)),
+        ("tooltip", |s| s.tooltip("hint")),
+    ];
+    let _serial = serial();
+    for (what, top) in tops {
+        let app = move || {
+            window(move || {
+                let part = || Surface::new().width(60.0).height(60.0);
+                let up = Edges {
+                    top: -60.0,
+                    ..Edges::default()
+                };
+                let target = part()
+                    .on_pointer_events(PointerMask::PRESS, |_| {})
+                    .on_click(|| {});
+                Surface::new()
+                    .on_pointer_events(PointerMask::PRESS, |_| {})
+                    .child(part().child(target))
+                    .child(top(part().margin(up)))
+                    .into()
+            })
+        };
+        let mut driver = start(app());
+        let [holder, target] = [1, 2].map(|n| nth(&driver, WidgetKind::Surface, n));
+        let reference = aluminium_core::headless::HeadlessUi::new(app());
+        assert_eq!(reference.hit_test(W, 30.0, 30.0), Some(target), "{what}");
+        for (disabled, on) in [(target, false), (target, true), (holder, false)] {
+            driver
+                .apply_mutations(vec![Mutation::SetProp {
+                    id: disabled,
+                    prop: Prop::Enabled(on),
+                }])
+                .unwrap();
+            driver.pump(SETTLE);
+            driver.take_events();
+            let (left, none) = (PointerButton::Primary, Modifiers::NONE);
+            driver.pointer_down(W, (30.0, 30.0), left, none).unwrap();
+            // SAFETY: plain query.
+            let captured = !unsafe { GetCapture() }.0.is_null();
+            driver.pointer_up(W, (30.0, 30.0), left, none).unwrap();
+            let events = driver.take_events();
+            let heard: Vec<WidgetId> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Pointer(p) => Some(p.id),
+                    Event::Clicked { id } => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            let expected = if on { vec![target; 3] } else { vec![] };
+            let case = format!("{what}, {disabled:?} enabled: {on}: {events:?}");
+            assert_eq!(heard, expected, "{case}");
+            assert_eq!(captured, on, "{case}");
+        }
+    }
+}
+
+/// What the `Up`'s handler does to the surface it was on decides whether
+/// there is a click, as in the reference: only on a surface that is still
+/// under the pointer.
+#[test]
+fn a_surface_that_goes_away_on_the_up_is_not_clicked() {
+    use std::{cell::Cell, rc::Rc};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Stays,
+        Moves,
+        Hides,
+        Ends,
+    }
+    let _serial = serial();
+    for then in [Then::Stays, Then::Moves, Then::Hides, Then::Ends] {
+        let app = |clicks: Rc<Cell<u32>>| {
+            window(move || {
+                let up = signal(false);
+                let now = move |what: Then| up.get() && then == what;
+                let clicks = clicks.clone();
+                let pad = move || {
+                    let clicks = clicks.clone();
+                    Surface::new()
+                        .width(60.0)
+                        .height(60.0)
+                        .on_pointer_events(PointerMask::PRESS, move |e| {
+                            if e.phase == PointerPhase::Up {
+                                up.set(true);
+                            }
+                        })
+                        .on_click(move || clicks.set(clicks.get() + 1))
+                        .hidden(move || now(Then::Hides))
+                        .into()
+                };
+                Column::new()
+                    .child(
+                        Surface::new()
+                            .width(20.0)
+                            .height(100.0)
+                            .hidden(move || !now(Then::Moves)),
+                    )
+                    .child(show(move || !now(Then::Ends), pad))
+                    .into()
+            })
+        };
+        let expected = u32::from(then == Then::Stays);
+        let clicks = Rc::new(Cell::new(0));
+        let mut reference = aluminium_core::headless::HeadlessUi::new(app(clicks.clone()));
+        let left = PointerButton::Primary;
+        assert!(reference.pointer_down(W, 30.0, 30.0, left).is_some());
+        reference.pointer_up(W, 30.0, 30.0, left);
+        assert_eq!(clicks.get(), expected, "{then:?} in the reference");
+
+        let clicks = Rc::new(Cell::new(0));
+        let mut driver = start(app(clicks.clone()));
+        let none = Modifiers::NONE;
+        driver.pointer_down(W, (30.0, 30.0), left, none).unwrap();
+        driver.pointer_up(W, (30.0, 30.0), left, none).unwrap();
+        let events = driver.take_events();
+        let phases: Vec<_> = pointer_events(&events).iter().map(|e| e.phase).collect();
+        assert_eq!(phases, [PointerPhase::Down, PointerPhase::Up], "{then:?}");
+        assert_eq!(clicks.get(), expected, "{then:?}: {events:?}");
     }
 }
 
