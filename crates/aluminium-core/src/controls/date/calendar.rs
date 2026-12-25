@@ -3,6 +3,7 @@
 //! another month patches their text.
 
 use super::super::dispatch::Common;
+use super::super::flyout;
 use super::super::shell::Keys;
 use super::super::state::{Machine, Painter};
 use super::field;
@@ -20,9 +21,7 @@ use crate::theme::{
     ColorToken, ComponentStyle, FocusRingStyle, Length, MetricToken, Space, TextRole, Theme,
 };
 use crate::view::overlay::{key_surface, popover_room};
-use crate::view::{
-    Column, Dyn, ElementBuilder, FocusHandle, Row, ScopedView, Surface, Text, View, ViewNode,
-};
+use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, Row, Surface, Text, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -71,20 +70,10 @@ fn time_field(p: &Rc<Picker>) -> View {
     surface.into()
 }
 
-/// The calendar popped up from a field. The overlay layer it is mounted in
-/// is outside the picker's own theme scope, so it brings its theme.
+/// The calendar popped up from a field.
 pub(super) fn popped_up(p: &Rc<Picker>) -> View {
-    let p = p.clone();
-    View {
-        node: ViewNode::Scoped(ScopedView {
-            build: Box::new(move || {
-                p.theme.provide();
-                build(&p, true)
-            }),
-            scope: None,
-            control: None,
-        }),
-    }
+    let q = p.clone();
+    flyout::content(&p.theme, move || build(&q, true))
 }
 
 /// What a mounted calendar shares between its days.
@@ -225,7 +214,7 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         .child(grid(&month, side))
         .child(chevron(&month, side, -1))
         .child(chevron(&month, side, 1));
-    if popup && current_roles() {
+    if popup && flyout::takes_return() {
         // Return chooses from anywhere in the calendar, and does not reach
         // the default button of the window beneath.
         let m = month.clone();
@@ -266,11 +255,6 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         crate::reactive::on_cleanup(move || handle.set_action(None));
     }
     surface.into()
-}
-
-/// Whether the backend gives Return to a surface with the default role.
-fn current_roles() -> bool {
-    super::super::dispatch::current_capabilities().surface_button_roles
 }
 
 /// A colour of the calendar's own text, dimmed with the picker.

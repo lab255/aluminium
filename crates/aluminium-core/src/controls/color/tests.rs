@@ -1,0 +1,1453 @@
+//! The drawn colour picker, driven headless by real keys, pointer presses
+//! and assistive clients (`WAVE6.md` §5.6).
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::time::Duration;
+
+use super::model::Hsva;
+use super::*;
+use crate::app::{App, Window};
+use crate::components::content::{Field, Form, Section};
+use crate::headless::{headless_capabilities, HeadlessUi};
+use crate::metrics::{DefaultMetrics, PlatformMetrics};
+use crate::protocol::{
+    AccessibilityRole, Capabilities, ColorValue, Event, Key, Modifiers, Mutation, NativeParent,
+    PointerButton, PointerEvent, PointerPhase, SystemColor, TextStyle, WidgetId, WidgetKind,
+    WindowId,
+};
+use crate::reactive::{signal, Signal};
+use crate::theme::{ColorToken, FormStyle, Platform, Theme, ThemeScope};
+use crate::view::{Button, Column};
+
+const BLUE: Rgba = Rgba::rgb(0x33, 0x66, 0x99);
+const RED: Rgba = Rgba::rgb(255, 0, 0);
+const GREEN: Rgba = Rgba::rgb(0, 128, 0);
+
+/// The headless metrics with a platform and a body font.
+#[derive(Clone, Copy)]
+struct System {
+    platform: Platform,
+    body: f32,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        System {
+            platform: Platform::MacOS,
+            body: DefaultMetrics.body_font().size,
+        }
+    }
+}
+
+impl PlatformMetrics for System {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> TextStyle {
+        TextStyle {
+            size: self.body,
+            ..DefaultMetrics.body_font()
+        }
+    }
+    fn system_color(&self, color: SystemColor, appearance: crate::protocol::Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> Platform {
+        self.platform
+    }
+}
+
+struct T {
+    ui: HeadlessUi,
+    window: WindowId,
+}
+
+impl T {
+    fn new(view: impl Fn() -> View + 'static) -> T {
+        T::with(System::default(), headless_capabilities(), view)
+    }
+
+    fn with(system: System, caps: Capabilities, view: impl Fn() -> View + 'static) -> T {
+        let core = crate::UiCore::new(App::new().window(Window::new("t", view).size(500.0, 600.0)));
+        core.set_metrics(system);
+        core.set_capabilities(caps);
+        let mut ui = HeadlessUi::from_core(core, caps);
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        let window = *ui.windows.keys().next().expect("a window");
+        T { ui, window }
+    }
+
+    fn id(&self, id: &str) -> WidgetId {
+        self.ui
+            .find_by_test_id(id)
+            .unwrap_or_else(|| panic!("no {id:?} in\n{}", self.ui.a11y_tree()))
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.ui.find_by_test_id(id).is_some()
+    }
+
+    fn is_open(&self) -> bool {
+        self.has("c.panel")
+    }
+
+    fn settle(&mut self) {
+        self.ui.run_until_idle(Duration::from_secs(1)).unwrap();
+    }
+
+    fn press(&mut self, key: Key) {
+        self.press_with(key, Modifiers::NONE);
+    }
+
+    fn press_with(&mut self, key: Key, modifiers: Modifiers) {
+        let before = self.ui.focused();
+        self.ui.press_key(self.window, key, modifiers);
+        if key == Key::Tab && self.ui.focused() == before && !self.ui.core().key_consumed() {
+            self.ui
+                .tab(self.window, !modifiers.contains(Modifiers::SHIFT));
+        }
+        self.settle();
+    }
+
+    /// The point `(x, y)` of the way across and down the widget `id`.
+    fn at(&self, id: &str, x: f32, y: f32) -> (f32, f32) {
+        let f = self.ui.absolute_frame(self.id(id));
+        (f.x + f.width * x, f.y + f.height * y)
+    }
+
+    fn down(&mut self, id: &str, x: f32, y: f32) {
+        let (x, y) = self.at(id, x, y);
+        self.ui
+            .pointer_down(self.window, x, y, PointerButton::Primary);
+        self.settle();
+    }
+
+    fn drag(&mut self, id: &str, x: f32, y: f32) {
+        let (x, y) = self.at(id, x, y);
+        self.ui.pointer_move(self.window, x, y);
+        self.settle();
+    }
+
+    fn up(&mut self, id: &str, x: f32, y: f32) {
+        let (x, y) = self.at(id, x, y);
+        self.ui
+            .pointer_up(self.window, x, y, PointerButton::Primary);
+        self.settle();
+    }
+
+    fn click(&mut self, id: &str) {
+        self.down(id, 0.5, 0.5);
+        self.up(id, 0.5, 0.5);
+    }
+
+    /// A click in the corner of the window, outside any flyout.
+    fn click_outside(&mut self) {
+        for up in [false, true] {
+            let (x, y) = (499.0, 599.0);
+            match up {
+                false => {
+                    self.ui
+                        .pointer_down(self.window, x, y, PointerButton::Primary);
+                }
+                true => self
+                    .ui
+                    .pointer_up(self.window, x, y, PointerButton::Primary),
+            }
+            self.settle();
+        }
+    }
+
+    /// Type `text` in the hex field in place of what it has.
+    fn type_hex(&mut self, text: &str) {
+        let id = self.id("c.hex");
+        self.ui.focus(id);
+        self.ui.type_text(id, text);
+        self.settle();
+    }
+
+    fn adjust(&mut self, id: &str, value: f64) {
+        let id = self.id(id);
+        self.ui.adjust_accessibility(id, value);
+        self.settle();
+    }
+
+    fn focused(&self) -> String {
+        self.ui
+            .focused()
+            .and_then(|id| self.ui.widget(id).a11y_identifier.clone())
+            .unwrap_or_default()
+    }
+
+    fn text(&self, id: &str) -> String {
+        self.ui.widget(self.id(id)).text.clone()
+    }
+
+    fn name(&self, id: &str) -> String {
+        let w = self.ui.widget(self.id(id));
+        w.accessible_name().unwrap_or_default().to_owned()
+    }
+
+    /// The accessible value of a slider, in words.
+    fn says(&self, id: &str) -> String {
+        let range = &self.ui.widget(self.id(id)).wave6.range;
+        range.as_ref().unwrap().words().unwrap().to_owned()
+    }
+
+    fn selected(&self, id: &str) -> bool {
+        self.ui.widget(self.id(id)).chrome.a11y_selected
+    }
+
+    fn fill(&self, id: &str) -> Option<Rgba> {
+        self.ui.widget(self.id(id)).background
+    }
+}
+
+/// What a picker told the app: each colour, in order.
+type Told = Rc<RefCell<Vec<Rgba>>>;
+
+/// A picker of `start` with test id `c`, its signal and what it told.
+fn picker(
+    start: Rgba,
+    build: impl Fn(ColorPicker) -> ColorPicker + 'static,
+) -> (T, Signal<Rgba>, Told) {
+    picker_on(System::default(), headless_capabilities(), start, build)
+}
+
+fn picker_on(
+    system: System,
+    caps: Capabilities,
+    start: Rgba,
+    build: impl Fn(ColorPicker) -> ColorPicker + 'static,
+) -> (T, Signal<Rgba>, Told) {
+    let slot = Rc::new(Cell::new(None));
+    let told = Told::default();
+    let (s, log) = (slot.clone(), told.clone());
+    let t = T::with(system, caps, move || {
+        let color = signal(start);
+        s.set(Some(color));
+        let log = log.clone();
+        let picker = ColorPicker::new(color)
+            .test_id("c")
+            .on_change(move |c| log.borrow_mut().push(c));
+        Column::new()
+            .padding(20.0)
+            .align(crate::style::Align::Start)
+            .child(build(picker))
+            .child(Button::new("After").test_id("after"))
+            .into()
+    });
+    (t, slot.get().unwrap(), told)
+}
+
+fn inline(p: ColorPicker) -> ColorPicker {
+    p.style(ColorPickerStyle::Inline)
+}
+
+/// Saturation, brightness and hue as the user sees them.
+fn hsv(color: Rgba) -> (i32, i32, i32) {
+    let c = Hsva::of(color, None);
+    let round = |v: f64| v.round() as i32;
+    (round(c.s * 100.0), round(c.v * 100.0), round(c.h))
+}
+
+// ---- the well and its flyout -----------------------------------------------------
+
+#[test]
+fn a_well_opens_the_panel_by_pointer_and_by_keyboard() {
+    for style in [None, Some(ColorPickerStyle::Well)] {
+        let (mut t, color, _) = picker(BLUE, move |p| match style {
+            Some(style) => p.style(style),
+            None => p,
+        });
+        assert!(!t.is_open());
+        t.click("c");
+        assert!(t.is_open());
+        assert_eq!(t.focused(), "c.saturation");
+        t.press(Key::Escape);
+        assert!(!t.is_open());
+        assert_eq!(t.focused(), "c", "the focus goes back to the well");
+        t.press(Key::Space);
+        assert!(t.is_open());
+        assert_eq!(color.get(), BLUE);
+    }
+}
+
+#[test]
+fn a_press_let_go_of_elsewhere_opens_nothing() {
+    let (mut t, ..) = picker(BLUE, |p| p);
+    t.down("c", 0.5, 0.5);
+    t.up("after", 0.5, 0.5);
+    assert!(!t.is_open());
+}
+
+#[test]
+fn return_opens_it_only_where_a_focused_control_takes_return() {
+    for (platform, opens) in [
+        (Platform::MacOS, false),
+        (Platform::Windows, true),
+        (Platform::Linux, true),
+    ] {
+        let system = System {
+            platform,
+            ..System::default()
+        };
+        let (mut t, ..) = picker_on(system, headless_capabilities(), BLUE, |p| p.autofocus());
+        assert_eq!(t.focused(), "c");
+        t.press(Key::Enter);
+        assert_eq!(t.is_open(), opens, "{platform:?}");
+    }
+}
+
+#[test]
+fn escape_restores_the_colour_from_before_and_keep_does_not() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        for escape in [None, Some(FlyoutEscape::Revert), Some(FlyoutEscape::Keep)] {
+            let (mut t, color, told) = picker(BLUE, move |p| {
+                let p = p.update(update);
+                match escape {
+                    Some(escape) => p.escape(escape),
+                    None => p,
+                }
+            });
+            t.click("c");
+            t.press(Key::ArrowRight);
+            t.down("c.hue", 0.9, 0.5);
+            t.up("c.hue", 0.9, 0.5);
+            let chosen = color.get();
+            assert_ne!(chosen, BLUE);
+            t.press(Key::Escape);
+            assert!(!t.is_open());
+            let keeps = escape == Some(FlyoutEscape::Keep);
+            assert_eq!(
+                color.get(),
+                if keeps { chosen } else { BLUE },
+                "{update:?} {escape:?}"
+            );
+            assert_eq!(told.borrow().last(), Some(&color.get()));
+        }
+    }
+}
+
+#[test]
+fn escape_reaches_the_flyout_from_every_part_of_it() {
+    for from in ["c.saturation", "c.hue", "c.opacity", "c.hex", "c.swatch.1"] {
+        let (mut t, color, _) = picker(BLUE, |p| p.alpha(true).palette(vec![RED, GREEN]));
+        t.click("c");
+        t.press(Key::ArrowRight);
+        assert_ne!(color.get(), BLUE);
+        let id = t.id(from);
+        // A swatch that is no Tab stop is reached by the arrow keys.
+        if from == "c.swatch.1" {
+            let first = t.id("c.swatch.0");
+            t.ui.focus(first);
+            t.press(Key::ArrowRight);
+        } else {
+            t.ui.focus(id);
+        }
+        assert_eq!(t.focused(), from);
+        t.press(Key::Escape);
+        assert!(!t.is_open(), "{from}");
+        assert_eq!(color.get(), BLUE, "{from}");
+    }
+}
+
+/// Without the capability the flyout's parts take Escape themselves.
+#[test]
+fn escape_works_where_surfaces_have_no_key_roles() {
+    let mut caps = headless_capabilities();
+    caps.surface_button_roles = false;
+    for from in ["c.saturation", "c.hue"] {
+        let (mut t, color, _) = picker_on(System::default(), caps, BLUE, |p| p);
+        t.click("c");
+        t.press(Key::ArrowUp);
+        assert_ne!(color.get(), BLUE);
+        let id = t.id(from);
+        t.ui.focus(id);
+        t.press(Key::Escape);
+        assert!(!t.is_open(), "{from}");
+        assert_eq!(color.get(), BLUE, "{from}");
+    }
+}
+
+#[test]
+fn a_click_outside_closes_it_and_keeps_the_colour() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        for escape in [FlyoutEscape::Revert, FlyoutEscape::Keep] {
+            let (mut t, color, _) = picker(BLUE, move |p| p.update(update).escape(escape));
+            t.click("c");
+            t.press(Key::ArrowRight);
+            t.click_outside();
+            assert!(!t.is_open());
+            assert_eq!(hsv(color.get()).0, 68, "{update:?} {escape:?}");
+        }
+    }
+}
+
+/// The keyboard's own way to close it and keep the colour. The window's
+/// default button beneath does not hear of the key.
+#[test]
+fn return_closes_it_and_keeps_the_colour() {
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let system = System {
+            platform,
+            ..System::default()
+        };
+        let clicks = Rc::new(Cell::new(0));
+        let n = clicks.clone();
+        let mut t = T::with(system, headless_capabilities(), move || {
+            let n = n.clone();
+            let color = signal(BLUE);
+            Column::new()
+                .child(ColorPicker::new(color).test_id("c"))
+                .child(
+                    Button::new("OK")
+                        .role(crate::protocol::ButtonRole::Default)
+                        .on_click(move || n.set(n.get() + 1)),
+                )
+                .into()
+        });
+        t.click("c");
+        t.press(Key::ArrowRight);
+        t.press(Key::Enter);
+        assert!(!t.is_open(), "{platform:?}");
+        assert_eq!(clicks.get(), 0, "{platform:?}");
+        assert!(t.text("c").ends_with("#316599"), "{}", t.text("c"));
+    }
+}
+
+#[test]
+fn a_colour_from_the_app_is_shown_and_is_what_escape_restores() {
+    let (mut t, color, told) = picker(BLUE, |p| p);
+    t.click("c");
+    t.press(Key::ArrowRight);
+    color.set(GREEN);
+    t.settle();
+    assert!(t.is_open());
+    assert_eq!(t.text("c.hex"), "#008000");
+    assert_eq!(t.says("c.hue"), "120°");
+    t.press(Key::ArrowDown);
+    assert_ne!(color.get(), GREEN);
+    t.press(Key::Escape);
+    assert_eq!(color.get(), GREEN);
+    // The app's own change was not told back to it.
+    let told = told.borrow();
+    assert_eq!(told.iter().filter(|c| **c == GREEN).count(), 1);
+}
+
+/// An app that answers a colour with one of its own keeps the last word.
+#[test]
+fn a_colour_the_app_corrects_is_shown_corrected() {
+    let mut t = T::new(|| {
+        let color = signal(BLUE);
+        ColorPicker::new(color)
+            .on_change(move |c| {
+                color.set(Rgba {
+                    b: c.b / 16 * 16,
+                    ..c
+                })
+            })
+            .style(ColorPickerStyle::Inline)
+            .test_id("c")
+            .into()
+    });
+    t.type_hex("#010203");
+    t.press(Key::Enter);
+    assert_eq!(t.text("c.hex"), "#010200");
+}
+
+#[test]
+fn the_flyout_goes_with_a_picker_that_is_disabled_hidden_or_removed() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum How {
+        Disabled,
+        Hidden,
+        Removed,
+    }
+    for how in [How::Disabled, How::Hidden, How::Removed] {
+        for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+            let slot = Rc::new(Cell::new(None));
+            let s = slot.clone();
+            let mut t = T::new(move || {
+                let (color, off) = (signal(BLUE), signal(false));
+                s.set(Some((color, off)));
+                let is = move |this| how == this && off.get();
+                Column::new()
+                    .align(crate::style::Align::Start)
+                    .child(crate::view::Dyn::new(move || match is(How::Removed) {
+                        true => Column::new().into(),
+                        false => ColorPicker::new(color)
+                            .update(update)
+                            .enabled(move || !is(How::Disabled))
+                            .hidden(move || is(How::Hidden))
+                            .test_id("c")
+                            .into(),
+                    }))
+                    .into()
+            });
+            let (color, off) = slot.get().unwrap();
+            t.click("c");
+            t.down("c.square", 0.5, 0.5);
+            t.drag("c.square", 0.9, 0.1);
+            let dragged = color.get();
+            assert_eq!(dragged == BLUE, update == ColorUpdate::OnCommit);
+            off.set(true);
+            t.settle();
+            assert!(!t.is_open(), "{how:?}");
+            t.ui.pointer_move(t.window, 10.0, 10.0);
+            t.ui.pointer_up(t.window, 10.0, 10.0, PointerButton::Primary);
+            t.settle();
+            assert_eq!(color.get(), dragged, "{how:?} {update:?}");
+        }
+    }
+}
+
+// ---- the square ------------------------------------------------------------------
+
+#[test]
+fn every_key_of_the_square() {
+    let (mut t, color, _) = picker(Rgba::rgb(128, 64, 64), |p| inline(p).autofocus());
+    assert_eq!(hsv(color.get()), (50, 50, 0));
+    assert_eq!(t.focused(), "c.saturation");
+    let shift = Modifiers::SHIFT;
+    for (key, modifiers, s, v, on) in [
+        (Key::ArrowRight, Modifiers::NONE, 51, 50, "c.saturation"),
+        (Key::ArrowLeft, Modifiers::NONE, 50, 50, "c.saturation"),
+        (Key::ArrowUp, Modifiers::NONE, 50, 51, "c.brightness"),
+        (Key::ArrowDown, Modifiers::NONE, 50, 50, "c.brightness"),
+        (Key::ArrowRight, shift, 60, 50, "c.saturation"),
+        (Key::ArrowLeft, shift, 50, 50, "c.saturation"),
+        (Key::ArrowUp, shift, 50, 60, "c.brightness"),
+        (Key::ArrowDown, shift, 50, 50, "c.brightness"),
+    ] {
+        t.press_with(key, modifiers);
+        assert_eq!(t.says("c.saturation"), format!("{s}%"), "{key:?}");
+        assert_eq!(t.says("c.brightness"), format!("{v}%"), "{key:?}");
+        assert_eq!(t.focused(), on, "{key:?}");
+    }
+    // To the ends, and no further.
+    for _ in 0..12 {
+        t.press_with(Key::ArrowRight, shift);
+        t.press_with(Key::ArrowUp, shift);
+    }
+    assert_eq!(color.get(), RED);
+    // Not its keys.
+    for (key, modifiers) in [
+        (Key::ArrowRight, Modifiers::PRIMARY),
+        (Key::Character('a'), Modifiers::NONE),
+        (Key::Home, Modifiers::NONE),
+    ] {
+        t.ui.press_key(t.window, key, modifiers);
+        assert!(!t.ui.core().key_consumed(), "{key:?}");
+    }
+}
+
+#[test]
+fn the_square_is_one_tab_stop() {
+    let (mut t, ..) = picker(BLUE, |p| inline(p).alpha(true).palette(vec![RED, GREEN]));
+    let first = t.id("c.saturation");
+    t.ui.focus(first);
+    t.press(Key::ArrowUp);
+    let mut stops = vec![t.focused()];
+    for _ in 0..5 {
+        t.press(Key::Tab);
+        stops.push(t.focused());
+    }
+    assert_eq!(
+        stops,
+        [
+            "c.brightness",
+            "c.hue",
+            "c.opacity",
+            "c.hex",
+            "c.swatch.0",
+            "after"
+        ]
+    );
+}
+
+#[test]
+fn a_drag_sets_both_to_where_the_pointer_is_and_stops_at_the_edges() {
+    let (mut t, color, _) = picker(RED, inline);
+    t.down("c.square", 0.5, 0.5);
+    assert_eq!(t.focused(), "c.saturation");
+    assert_eq!(hsv(color.get()), (50, 50, 0));
+    t.drag("c.square", -2.0, -2.0);
+    assert_eq!(color.get(), Rgba::rgb(255, 255, 255));
+    t.drag("c.square", 3.0, -2.0);
+    assert_eq!(color.get(), RED);
+    t.drag("c.square", 3.0, 3.0);
+    assert_eq!(color.get(), Rgba::rgb(0, 0, 0));
+    t.up("c.square", 3.0, 3.0);
+    // Let go of: it no longer follows.
+    t.drag("c.square", 0.5, 0.5);
+    assert_eq!(color.get(), Rgba::rgb(0, 0, 0));
+}
+
+#[test]
+fn a_secondary_press_drags_nothing() {
+    let (mut t, color, _) = picker(BLUE, inline);
+    for part in ["c.square", "c.hue"] {
+        let (x, y) = t.at(part, 0.9, 0.5);
+        t.ui.pointer_down(t.window, x, y, PointerButton::Secondary);
+        t.ui.pointer_up(t.window, x, y, PointerButton::Secondary);
+        t.settle();
+        assert_eq!(color.get(), BLUE, "{part}");
+    }
+}
+
+/// The knob is on the colour: its middle is where a press gives the same
+/// colour again, to the half point its place is rounded to.
+#[test]
+fn the_knob_is_where_a_press_gives_its_colour() {
+    for body in [13.0, 26.0] {
+        let system = System {
+            body,
+            ..System::default()
+        };
+        for start in [BLUE, RED, GREEN, Rgba::rgb(250, 240, 230)] {
+            let (mut t, color, _) = picker_on(system, headless_capabilities(), start, inline);
+            let knob = knob_of(&t, "c.saturation");
+            let (x, y) = (knob.x + knob.width / 2.0, knob.y + knob.height / 2.0);
+            t.ui.pointer_down(t.window, x, y, PointerButton::Primary);
+            t.ui.pointer_up(t.window, x, y, PointerButton::Primary);
+            t.settle();
+            let now = color.get();
+            for (a, b) in [(now.r, start.r), (now.g, start.g), (now.b, start.b)] {
+                assert!(a.abs_diff(b) <= 1, "{now:?} {start:?}");
+            }
+        }
+    }
+}
+
+/// The frame of the one surface in `part` that is as large as a thumb.
+fn knob_of(t: &T, part: &str) -> crate::protocol::Rect {
+    let part = t.id(part);
+    let children = t.ui.native_children(NativeParent::SurfaceContent(part));
+    let last = children
+        .iter()
+        .rfind(|id| t.ui.widget(**id).kind == WidgetKind::Surface);
+    t.ui.absolute_frame(*last.expect("a knob"))
+}
+
+#[test]
+fn the_hue_and_saturation_come_back_through_black_and_grey() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        let (mut t, color, _) = picker(BLUE, move |p| inline(p).update(update));
+        let hue = t.says("c.hue");
+        t.adjust("c.brightness", 0.0);
+        assert_eq!(color.get(), Rgba::rgb(0, 0, 0));
+        assert_eq!(
+            (t.says("c.hue"), t.says("c.saturation")),
+            (hue.clone(), "67%".into())
+        );
+        t.adjust("c.saturation", 0.0);
+        t.adjust("c.brightness", 60.0);
+        assert_eq!(color.get(), Rgba::rgb(153, 153, 153));
+        assert_eq!(t.says("c.hue"), hue);
+        t.adjust("c.saturation", 200.0 / 3.0);
+        assert_eq!(color.get(), BLUE);
+    }
+}
+
+// ---- the sliders -------------------------------------------------------------------
+
+#[test]
+fn every_key_of_the_sliders() {
+    let (mut t, color, _) = picker(GREEN, |p| inline(p).alpha(true));
+    for (id, unit, start, steps) in [
+        (
+            "c.hue",
+            "°",
+            120,
+            [121, 122, 121, 120, 130, 120, 0, 0, 360, 360],
+        ),
+        (
+            "c.opacity",
+            "%",
+            100,
+            [100, 100, 99, 98, 100, 90, 0, 0, 100, 100],
+        ),
+    ] {
+        let slider = t.id(id);
+        t.ui.focus(slider);
+        assert_eq!(t.says(id), format!("{start}{unit}"));
+        let keys = [
+            Key::ArrowRight,
+            Key::ArrowUp,
+            Key::ArrowLeft,
+            Key::ArrowDown,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Home,
+            Key::ArrowLeft,
+            Key::End,
+            Key::PageUp,
+        ];
+        for (key, value) in keys.into_iter().zip(steps) {
+            t.press(key);
+            assert_eq!(t.says(id), format!("{value}{unit}"), "{id} {key:?}");
+        }
+        t.ui.press_key(t.window, Key::ArrowLeft, Modifiers::SHIFT);
+        assert!(!t.ui.core().key_consumed());
+    }
+    // Both ends of the hue are red.
+    assert_eq!(color.get(), Rgba::rgb(128, 0, 0));
+}
+
+#[test]
+fn a_drag_along_a_slider_sets_it() {
+    let (mut t, color, _) = picker(RED, |p| inline(p).alpha(true));
+    t.down("c.hue", 0.5, 0.5);
+    assert_eq!(color.get(), Rgba::rgb(0, 255, 255));
+    assert_eq!(t.focused(), "c.hue");
+    t.up("c.hue", 0.5, 0.5);
+    t.down("c.opacity", 0.5, 0.5);
+    t.drag("c.opacity", -1.0, 9.0);
+    assert_eq!(color.get(), Rgba::new(0, 255, 255, 0));
+    t.drag("c.opacity", 0.5, 9.0);
+    t.up("c.opacity", 0.5, 9.0);
+    assert_eq!(color.get(), Rgba::new(0, 255, 255, 128));
+}
+
+// ---- alpha -------------------------------------------------------------------------
+
+#[test]
+fn alpha_is_offered_only_when_asked_for() {
+    let half = Rgba { a: 128, ..BLUE };
+    let (mut t, color, _) = picker(half, inline);
+    assert!(!t.has("c.opacity"));
+    assert_eq!(t.text("c.hex"), "#336699");
+    assert_eq!(t.fill("c.preview"), Some(half), "the app's colour as it is");
+    // What the user then chooses is opaque.
+    t.adjust("c.brightness", 100.0);
+    assert_eq!(color.get(), Rgba::rgb(85, 170, 255));
+
+    let (mut t, color, _) = picker(half, |p| inline(p).alpha(true));
+    assert_eq!(t.text("c.hex"), "#33669980");
+    t.adjust("c.brightness", 100.0);
+    assert_eq!(color.get(), Rgba::new(85, 170, 255, 128));
+}
+
+#[test]
+fn turning_alpha_off_while_open_makes_the_next_change_opaque() {
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let half = Rgba { a: 128, ..BLUE };
+    let mut t = T::new(move || {
+        let (color, alpha) = (signal(half), signal(true));
+        s.set(Some((color, alpha)));
+        ColorPicker::new(color).alpha(alpha).test_id("c").into()
+    });
+    let (color, alpha) = slot.get().unwrap();
+    t.click("c");
+    // In the middle of a drag on the slider that goes.
+    t.down("c.opacity", 0.25, 0.5);
+    let dragged = color.get();
+    alpha.set(false);
+    t.settle();
+    assert!(t.is_open());
+    assert!(!t.has("c.opacity"));
+    assert_eq!(color.get(), dragged, "nothing yet");
+    let id = t.id("c.saturation");
+    t.ui.focus(id);
+    t.press(Key::ArrowRight);
+    assert_eq!(color.get().a, 255);
+    t.press(Key::Escape);
+    assert_eq!(color.get(), half, "Escape still restores what there was");
+}
+
+// ---- when the app hears of it --------------------------------------------------------
+
+#[test]
+fn live_tells_each_step_of_a_drag_and_on_commit_the_last() {
+    let (mut t, color, told) = picker(BLUE, inline);
+    t.down("c.square", 0.2, 0.5);
+    t.drag("c.square", 0.5, 0.5);
+    t.up("c.square", 0.5, 0.5);
+    assert_eq!(told.borrow().len(), 2, "Live is the default");
+    assert_eq!(told.borrow().last(), Some(&color.get()));
+
+    let (mut t, color, told) = picker(BLUE, |p| inline(p).update(ColorUpdate::OnCommit));
+    t.down("c.square", 0.2, 0.5);
+    t.drag("c.square", 0.5, 0.5);
+    assert_eq!(color.get(), BLUE);
+    assert_eq!(t.says("c.saturation"), "50%", "the panel shows it at once");
+    t.up("c.square", 0.5, 0.5);
+    assert_eq!(told.borrow().len(), 1);
+    assert_eq!(hsv(color.get()).0, 50);
+}
+
+/// The pointer taken away in the middle (the window lost the keyboard): the
+/// colour it got to is the one chosen, under both policies.
+#[test]
+fn a_drag_cut_short_keeps_the_colour_it_got_to() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        let (mut t, color, _) = picker(BLUE, move |p| inline(p).update(update));
+        t.down("c.square", 0.5, 0.5);
+        t.drag("c.square", 1.0, 0.0);
+        t.ui.pointer_cancel();
+        t.settle();
+        assert_eq!(hsv(color.get()), (100, 100, 210), "{update:?}");
+        let now = color.get();
+        t.drag("c.square", 0.0, 0.0);
+        assert_eq!(color.get(), now);
+    }
+}
+
+#[test]
+fn on_commit_waits_for_the_keys_to_be_done() {
+    let (mut t, color, told) = picker(BLUE, |p| {
+        inline(p).update(ColorUpdate::OnCommit).autofocus()
+    });
+    t.press(Key::ArrowRight);
+    t.press(Key::ArrowUp);
+    t.press(Key::ArrowRight);
+    assert_eq!(color.get(), BLUE, "still on the square");
+    t.press(Key::Tab);
+    assert_eq!(hsv(color.get()), (69, 61, 210));
+    assert_eq!(told.borrow().len(), 1);
+
+    let (mut t, color, told) = picker(BLUE, |p| p.update(ColorUpdate::OnCommit));
+    t.click("c");
+    t.press(Key::ArrowRight);
+    assert_eq!(color.get(), BLUE);
+    t.press(Key::Enter);
+    assert_eq!(hsv(color.get()).0, 68);
+    assert_eq!(told.borrow().len(), 1);
+}
+
+// ---- the hex field -------------------------------------------------------------------
+
+#[test]
+fn a_hex_code_is_applied_on_return_and_on_leaving() {
+    for (text, becomes) in [
+        ("f00", RED),
+        ("#008000", GREEN),
+        ("00800080", BLUE),
+        ("nonsense", BLUE),
+        ("", BLUE),
+    ] {
+        for leave in [false, true] {
+            let (mut t, color, _) = picker(BLUE, inline);
+            t.type_hex(text);
+            assert_eq!(color.get(), BLUE, "not while typing");
+            assert_eq!(t.text("c.hex"), text);
+            t.press(if leave { Key::Tab } else { Key::Enter });
+            assert_eq!(color.get(), becomes, "{text:?}");
+            assert_eq!(t.text("c.hex"), model::hex(becomes, false), "{text:?}");
+        }
+    }
+    let (mut t, color, _) = picker(BLUE, |p| inline(p).alpha(true));
+    t.type_hex("00800080");
+    t.press(Key::Enter);
+    assert_eq!(color.get(), Rgba { a: 128, ..GREEN });
+}
+
+/// In a flyout Return first applies what was typed, and only the next
+/// press closes it; a click outside applies it too, and Escape does not.
+#[test]
+fn a_hex_code_typed_in_the_flyout() {
+    let (mut t, color, _) = picker(BLUE, |p| p);
+    t.click("c");
+    t.type_hex("#f00");
+    t.press(Key::Enter);
+    assert!(t.is_open());
+    assert_eq!(color.get(), RED);
+    t.type_hex("no colour");
+    t.press(Key::Enter);
+    assert!(t.is_open(), "the old text is back to look at");
+    assert_eq!(t.text("c.hex"), "#FF0000");
+    t.press(Key::Enter);
+    assert!(!t.is_open());
+
+    t.click("c");
+    t.type_hex("#008000");
+    t.click_outside();
+    assert!(!t.is_open());
+    assert_eq!(color.get(), GREEN);
+
+    t.click("c");
+    t.type_hex("#fff");
+    t.press(Key::Escape);
+    assert_eq!(color.get(), GREEN);
+}
+
+/// Pasting is the platform's own, in a native text field: it arrives as an
+/// edit of the text, whatever was selected.
+#[test]
+fn a_pasted_hex_code_is_applied_as_a_typed_one() {
+    let (mut t, color, _) = picker(BLUE, inline);
+    let id = t.id("c.hex");
+    assert_eq!(t.ui.widget(id).kind, WidgetKind::TextInput);
+    t.type_hex("  #11AAFF\n");
+    t.press(Key::Enter);
+    assert_eq!(color.get(), Rgba::rgb(0x11, 0xAA, 0xFF));
+}
+
+#[test]
+fn the_hex_field_can_be_left_out() {
+    let (t, ..) = picker(BLUE, inline);
+    assert!(t.has("c.hex"));
+    let (t, ..) = picker(BLUE, |p| inline(p).hex_field(false));
+    assert!(!t.has("c.hex"));
+    assert!(t.has("c.preview"));
+}
+
+// ---- swatches ------------------------------------------------------------------------
+
+#[test]
+fn swatches_are_there_when_asked_for() {
+    for style in [ColorPickerStyle::Well, ColorPickerStyle::Inline] {
+        let (mut t, ..) = picker(BLUE, move |p| p.style(style));
+        t.click("c");
+        assert!(!t.has("c.swatch.0"), "{style:?} has none of its own");
+        let (mut t, color, _) = picker(BLUE, move |p| p.style(style).palette(vec![RED, GREEN]));
+        t.click("c");
+        assert!(t.has("c.swatch.1") && !t.has("c.swatch.2"));
+        t.click("c.swatch.1");
+        assert_eq!(color.get(), GREEN);
+        assert!(t.selected("c.swatch.1") && !t.selected("c.swatch.0"));
+    }
+    let (t, ..) = picker(BLUE, |p| p.style(ColorPickerStyle::Swatches));
+    assert!(t.has("c.swatch.15") && !t.has("c.swatch.16"));
+    assert_eq!(t.name("c.swatch.0"), "red, #FF0000");
+    assert_eq!(t.name("c.swatch.12"), "black, #000000");
+    let (t, ..) = picker(BLUE, |p| {
+        p.style(ColorPickerStyle::Swatches)
+            .palette_named([(RED, "Urgent"), (GREEN, "Done")])
+    });
+    assert_eq!(
+        (t.name("c.swatch.0"), t.name("c.swatch.1")),
+        ("Urgent".into(), "Done".into())
+    );
+    assert!(!t.has("c.swatch.2"));
+}
+
+#[test]
+fn every_key_of_the_swatches() {
+    for platform in [Platform::MacOS, Platform::Linux] {
+        let system = System {
+            platform,
+            ..System::default()
+        };
+        let (mut t, color, told) = picker_on(system, headless_capabilities(), RED, |p| {
+            p.style(ColorPickerStyle::Swatches).autofocus()
+        });
+        let first = t.ui.absolute_frame(t.id("c.swatch.0"));
+        let across = (0..16)
+            .filter(|i| t.ui.absolute_frame(t.id(&format!("c.swatch.{i}"))).y == first.y)
+            .count();
+        assert_eq!(across, if platform == Platform::MacOS { 12 } else { 7 });
+        assert_eq!(t.focused(), "c.swatch.0", "the chosen one");
+        for (key, to) in [
+            (Key::ArrowLeft, 0),
+            (Key::ArrowRight, 1),
+            (Key::ArrowDown, 1 + across),
+            (Key::ArrowUp, 1),
+            (Key::ArrowUp, 1),
+            (Key::End, 15),
+            (Key::ArrowRight, 15),
+            (Key::ArrowDown, 15),
+            (Key::ArrowLeft, 14),
+            (Key::Home, 0),
+            (Key::ArrowRight, 1),
+        ] {
+            t.press(key);
+            assert_eq!(t.focused(), format!("c.swatch.{to}"), "{key:?}");
+        }
+        assert_eq!(color.get(), RED, "moving chooses nothing");
+        t.press(Key::Space);
+        assert_eq!(color.get(), Rgba::rgb(255, 128, 0));
+        t.press(Key::ArrowRight);
+        t.press(Key::Enter);
+        assert_eq!(color.get(), Rgba::rgb(255, 255, 0));
+        assert_eq!(told.borrow().len(), 2);
+        // One Tab stop.
+        t.press(Key::Tab);
+        assert_eq!(t.focused(), "after");
+        t.press_with(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(t.focused(), "c.swatch.2");
+    }
+}
+
+#[test]
+fn a_swatch_replaced_under_the_pointer_is_not_chosen() {
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let mut t = T::new(move || {
+        let (color, palette) = (signal(BLUE), signal(vec![RED]));
+        s.set(Some((color, palette)));
+        ColorPicker::new(color)
+            .style(ColorPickerStyle::Swatches)
+            .palette(palette)
+            .test_id("c")
+            .into()
+    });
+    let (color, palette) = slot.get().unwrap();
+    t.down("c.swatch.0", 0.5, 0.5);
+    palette.set(vec![GREEN]);
+    t.settle();
+    t.up("c.swatch.0", 0.5, 0.5);
+    assert_eq!(color.get(), BLUE);
+    t.click("c.swatch.0");
+    assert_eq!(color.get(), GREEN);
+}
+
+// ---- assistive technology --------------------------------------------------------------
+
+#[test]
+fn an_assistive_client_reads_and_sets_every_part() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        let (mut t, color, _) = picker(BLUE, move |p| inline(p).alpha(true).update(update));
+        for (id, value, says, becomes) in [
+            ("c.saturation", 100.0, "100%", Rgba::rgb(0, 77, 153)),
+            ("c.brightness", 50.0, "50%", Rgba::rgb(0, 64, 128)),
+            ("c.hue", 0.0, "0°", Rgba::rgb(128, 0, 0)),
+            ("c.opacity", 50.0, "50%", Rgba::new(128, 0, 0, 128)),
+            ("c.brightness", 900.0, "100%", Rgba::new(255, 0, 0, 128)),
+        ] {
+            let role = t.ui.widget(t.id(id)).a11y_role;
+            assert_eq!(role, Some(AccessibilityRole::Slider));
+            t.adjust(id, value);
+            assert_eq!(t.says(id), says);
+            assert_eq!(color.get(), becomes, "{id}");
+        }
+    }
+}
+
+/// Without ranges the numbers are read, and the hex field sets the colour.
+#[test]
+fn without_ranges_the_sliders_are_read_only() {
+    let mut caps = headless_capabilities();
+    caps.accessibility_range = false;
+    let (mut t, color, _) = picker_on(System::default(), caps, BLUE, inline);
+    let w = t.ui.widget(t.id("c.saturation"));
+    assert!(w.wave6.range.is_none());
+    assert_eq!((w.value, w.a11y_help.as_deref()), (67.0, Some("67%")));
+    t.type_hex("#f00");
+    t.press(Key::Enter);
+    assert_eq!(color.get(), RED);
+}
+
+#[test]
+fn the_picker_is_named_and_says_its_colour() {
+    let (t, ..) = picker(BLUE, |p| p.a11y_label("Accent"));
+    let well = t.ui.widget(t.id("c"));
+    assert_eq!(well.a11y_role, Some(AccessibilityRole::ColorWell));
+    assert_eq!(t.name("c"), "Accent");
+    assert_eq!(t.text("c"), "blue, #336699");
+    // A field names it, whichever style it has.
+    for style in [
+        ColorPickerStyle::Well,
+        ColorPickerStyle::Inline,
+        ColorPickerStyle::Swatches,
+    ] {
+        let t = T::new(move || {
+            let color = signal(BLUE);
+            Field::new("Accent", move || {
+                ColorPicker::new(color).style(style).test_id("c")
+            })
+            .into()
+        });
+        assert_eq!(t.name("c"), "Accent", "{style:?}");
+    }
+    let mut strings = ColorStrings {
+        hue: "Farbton".into(),
+        ..ColorStrings::default()
+    };
+    strings.names.hues[5] = ["dunkelblau", "blau", "hellblau"].map(String::from);
+    let (t, ..) = picker(BLUE, move |p| inline(p).strings(strings.clone()));
+    assert_eq!(t.name("c.hue"), "Farbton");
+    assert_eq!(t.text("c"), "blau, #336699");
+}
+
+/// While the pointer drags there is no end to what could be said.
+#[test]
+fn the_colour_in_words_waits_for_the_end_of_a_drag() {
+    let (mut t, ..) = picker(BLUE, inline);
+    t.down("c.square", 0.5, 0.5);
+    t.drag("c.square", 1.0, 0.0);
+    assert_eq!(t.text("c"), "blue, #336699");
+    t.up("c.square", 1.0, 0.0);
+    assert_eq!(t.text("c"), "blue, #0080FF");
+}
+
+// ---- disabled ----------------------------------------------------------------------------
+
+#[test]
+fn a_disabled_picker_takes_nothing() {
+    for style in [
+        ColorPickerStyle::Well,
+        ColorPickerStyle::Inline,
+        ColorPickerStyle::Swatches,
+    ] {
+        let (mut t, color, _) = picker(BLUE, move |p| {
+            p.style(style).palette(vec![RED]).enabled(false)
+        });
+        for part in ["c", "c.square", "c.hue", "c.swatch.0"] {
+            if t.has(part) {
+                t.click(part);
+            }
+        }
+        assert!(!t.is_open());
+        for part in ["c.saturation", "c.brightness", "c.hue"] {
+            if t.has(part) {
+                // Even from a backend that let it through.
+                let id = t.id(part);
+                let batch =
+                    t.ui.core()
+                        .handle_event(Event::AccessibilityAdjusted { id, value: 1.0 });
+                t.ui.apply_mutations(batch);
+                assert!(!t.ui.widget(id).enabled && !t.ui.widget(id).focusable);
+            }
+        }
+        assert_eq!(color.get(), BLUE, "{style:?}");
+    }
+}
+
+// ---- without gradients ---------------------------------------------------------------------
+
+#[test]
+fn without_gradients_the_square_is_flat_swatches() {
+    let gradients = |t: &T| {
+        let shapes = t.ui.widgets.values();
+        shapes.filter(|w| w.wave6.gradient.is_some()).count()
+    };
+    let shapes = |t: &T| {
+        let shapes = t.ui.widgets.values();
+        shapes.filter(|w| w.kind == WidgetKind::Shape).count()
+    };
+    let build = |p| inline(p).alpha(true);
+    let (t, ..) = picker(BLUE, build);
+    assert_eq!((gradients(&t), shapes(&t)), (4, 5));
+
+    let mut caps = headless_capabilities();
+    caps.shape_gradients = false;
+    let (mut t, color, _) = picker_on(System::default(), caps, BLUE, build);
+    assert_eq!((gradients(&t), shapes(&t)), (0, 12 * 8));
+    let square = t.ui.absolute_frame(t.id("c.square"));
+    let mut area = 0.0;
+    for (id, w) in &t.ui.widgets {
+        if w.kind == WidgetKind::Shape {
+            let f = t.ui.absolute_frame(*id);
+            assert!(f.x >= square.x && f.x + f.width <= square.x + square.width + 0.1);
+            area += f.width * f.height;
+        }
+    }
+    assert!((area / (square.width * square.height) - 1.0).abs() < 0.01);
+    // It works as the other does.
+    t.down("c.square", 0.99, 0.01);
+    t.up("c.square", 0.99, 0.01);
+    assert_eq!(color.get(), Rgba::rgb(0, 128, 255));
+}
+
+// ---- cost ------------------------------------------------------------------------------------
+
+/// The batch of one step of a drag on `part`, to `at` of the way.
+fn drag_step(t: &mut T, part: &str, at: (f32, f32)) -> Vec<Mutation> {
+    let id = t.id(part);
+    let f = t.ui.absolute_frame(id);
+    let event = PointerEvent::new(id, PointerPhase::Move, f.width * at.0, f.height * at.1)
+        .button(Some(PointerButton::Primary));
+    let batch = t.ui.core().handle_event(Event::Pointer(event));
+    t.ui.apply_mutations(batch.clone());
+    batch
+}
+
+#[test]
+fn a_step_of_a_drag_is_six_props_and_one_knob() {
+    for (style, alpha) in [
+        (ColorPickerStyle::Well, false),
+        (ColorPickerStyle::Well, true),
+        (ColorPickerStyle::Inline, true),
+    ] {
+        for (part, at) in [
+            ("c.square", (0.7, 0.3)),
+            ("c.hue", (0.7, 0.5)),
+            ("c.opacity", (0.7, 0.5)),
+        ] {
+            let (mut t, color, _) = picker(BLUE, move |p| {
+                p.style(style).alpha(alpha).palette(vec![RED, GREEN])
+            });
+            if style == ColorPickerStyle::Well {
+                t.click("c");
+            }
+            if !t.has(part) {
+                continue;
+            }
+            t.down(part, 0.3, 0.6);
+            let before = color.get();
+            let batch = drag_step(&mut t, part, at);
+            assert_ne!(color.get(), before);
+            let mut counts = BTreeMap::<&str, usize>::new();
+            for m in &batch {
+                let kind = match m {
+                    Mutation::SetProp { .. } => "prop",
+                    Mutation::SetFrame { .. } => "frame",
+                    other => panic!("{part}: {other:?}"),
+                };
+                *counts.entry(kind).or_default() += 1;
+            }
+            let props = counts.get("prop").copied().unwrap_or(0);
+            assert!((3..=6).contains(&props), "{part} {alpha}: {batch:#?}");
+            assert_eq!(counts.get("frame"), Some(&1), "{part}: the knob");
+        }
+    }
+}
+
+// ---- layout -----------------------------------------------------------------------------------
+
+fn frames(t: &T) -> Vec<(String, crate::protocol::Rect)> {
+    let mut out: Vec<_> =
+        t.ui.widgets
+            .iter()
+            .filter_map(|(id, w)| Some((w.a11y_identifier.clone()?, t.ui.absolute_frame(*id))))
+            .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn the_panel_is_240_points_and_follows_the_text() {
+    for (platform, body, width) in [
+        (Platform::MacOS, 13.0, 240.0),
+        (Platform::MacOS, 26.0, 480.0),
+        (Platform::Windows, 14.0, 256.0),
+        (Platform::Linux, 14.67, 272.0),
+    ] {
+        let (mut t, ..) = picker_on(
+            System { platform, body },
+            headless_capabilities(),
+            BLUE,
+            |p| inline(p).alpha(true).palette(vec![RED; 20]),
+        );
+        let window = t.window;
+        t.ui.resize(window, 700.0, 900.0);
+        t.settle();
+        assert_eq!(t.ui.absolute_frame(t.id("c")).width, width, "{platform:?}");
+        let panel = t.ui.absolute_frame(t.id("c"));
+        for (id, f) in frames(&t) {
+            if id.starts_with("c.") {
+                let inside = f.x >= panel.x - 0.1
+                    && f.x + f.width <= panel.x + panel.width + 0.1
+                    && f.y + f.height <= panel.y + panel.height + 0.1;
+                assert!(inside, "{platform:?} {id}: {f:?} in {panel:?}");
+            }
+        }
+    }
+}
+
+/// In a narrow place the panel and the swatches are as wide as there is
+/// room for, with everything in them.
+#[test]
+fn it_fits_a_narrow_place() {
+    for style in [ColorPickerStyle::Inline, ColorPickerStyle::Swatches] {
+        let t = T::new(move || {
+            Column::new()
+                .width(150.0)
+                .child(
+                    ColorPicker::new(signal(BLUE))
+                        .style(style)
+                        .alpha(true)
+                        .palette(vec![RED; 9])
+                        .test_id("c"),
+                )
+                .into()
+        });
+        for (id, f) in frames(&t) {
+            assert!(
+                f.x >= 0.0 && f.x + f.width <= 150.1 && f.width > 0.0,
+                "{style:?} {id}: {f:?}"
+            );
+        }
+    }
+}
+
+/// The layout is the same however the window came to be as wide as it is.
+#[test]
+fn the_layout_does_not_depend_on_how_the_width_was_reached() {
+    fn view() -> View {
+        let color = signal(BLUE);
+        let field = move |name: &'static str, id: &'static str, style| {
+            Field::new(name, move || {
+                ColorPicker::new(color)
+                    .style(style)
+                    .palette(vec![RED; 9])
+                    .test_id(id)
+            })
+        };
+        Form::new()
+            .style(FormStyle::Columns)
+            .section(
+                Section::untitled()
+                    .field(field("Well", "well", ColorPickerStyle::Well))
+                    .field(field("Swatches", "swatches", ColorPickerStyle::Swatches))
+                    .field(field("Panel", "panel", ColorPickerStyle::Inline)),
+            )
+            .into()
+    }
+    let resize = |t: &mut T, width: f32| {
+        let window = t.window;
+        t.ui.resize(window, width, 700.0);
+        t.settle();
+    };
+    let mut swept = T::new(view);
+    let widths: Vec<f32> = (0..=20).map(|i| 140.0 + 23.0 * i as f32).collect();
+    let mut at = BTreeMap::new();
+    for down in [false, true] {
+        let order: Vec<f32> = match down {
+            false => widths.clone(),
+            true => widths.iter().rev().copied().collect(),
+        };
+        for width in order {
+            resize(&mut swept, width);
+            let now = frames(&swept);
+            let fresh = at.entry(width as u32).or_insert_with(|| {
+                let mut t = T::new(view);
+                resize(&mut t, width);
+                frames(&t)
+            });
+            assert_eq!(&now, fresh, "{width}, going down: {down}");
+            for (id, f) in &now {
+                // A form's column is no narrower than its widest control.
+                assert!(
+                    f.x >= 0.0 && f.x + f.width <= width.max(240.0) + 0.1,
+                    "{width} {id}: {f:?}"
+                );
+            }
+        }
+    }
+}
+
+// ---- themes --------------------------------------------------------------------------------------
+
+/// Under every kit, light and dark, with more contrast and without: the
+/// rings and a knob's outline read against what they lie on.
+#[test]
+fn the_rings_read_against_the_window_in_every_theme() {
+    use crate::protocol::Appearance;
+    use crate::theme::kit::color_space::{composite, contrast_ratio};
+    for theme in themes() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for high in [false, true] {
+                let of = |c: crate::theme::Color| match theme.resolve_with(c, appearance, high) {
+                    ColorValue::Rgba(c) => c,
+                    ColorValue::System(c) => live(c, appearance),
+                };
+                let white = Rgba::rgb(255, 255, 255);
+                let window = composite(of(ColorToken::WindowBackground.into()), white);
+                let swatch = theme.components.swatch;
+                for (what, state) in [("selected", swatch.selected), ("focused", swatch.focused)] {
+                    let ring = composite(of(state.border.unwrap()), window);
+                    let ratio = contrast_ratio(ring, window);
+                    assert!(
+                        ratio >= 3.0,
+                        "{} {appearance:?} high {high}: {what} {ring:?} on {window:?} {ratio:.2}",
+                        theme.name
+                    );
+                }
+                // A knob, over a colour of any kind.
+                let thumb = theme.components.slider_thumb.rest.background.unwrap();
+                let (fill, line) = (composite(of(thumb), window), of(ColorToken::Label.into()));
+                for i in 0..=16u32 {
+                    let grey = (i * 255 / 16) as u8;
+                    let under = Rgba::rgb(grey, grey, grey);
+                    let ink = composite(line, under);
+                    let best = contrast_ratio(fill, under).max(contrast_ratio(ink, under));
+                    assert!(
+                        best >= 3.0,
+                        "{} {appearance:?} high {high}: a knob on {under:?} {best:.2}",
+                        theme.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What a desktop's own colours are, near enough: the core cannot know.
+fn live(color: SystemColor, appearance: crate::protocol::Appearance) -> Rgba {
+    use SystemColor as S;
+    let dark = appearance == crate::protocol::Appearance::Dark;
+    let (window, ink, accent) = match dark {
+        true => (
+            Rgba::rgb(0x20, 0x20, 0x20),
+            Rgba::rgb(255, 255, 255),
+            Rgba::rgb(0x0A, 0x84, 0xFF),
+        ),
+        false => (
+            Rgba::rgb(0xF3, 0xF3, 0xF3),
+            Rgba::rgb(0x1B, 0x1B, 0x1B),
+            Rgba::rgb(0, 0x7A, 0xFF),
+        ),
+    };
+    match color {
+        S::Label => ink,
+        S::WindowBackground => window,
+        S::ControlBackground if dark => Rgba::rgb(0x2D, 0x2D, 0x2D),
+        S::ControlBackground => Rgba::rgb(255, 255, 255),
+        S::Accent => accent,
+        other => panic!("{other:?} is not one of the picker's"),
+    }
+}
+
+fn themes() -> Vec<Theme> {
+    use crate::theme::kit::DesignKit;
+    let mut all = vec![
+        Theme::aluminium(),
+        Theme::macos(),
+        Theme::fluent(),
+        Theme::adwaita(),
+    ];
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::fluent(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+    ] {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            all.push(kit.build_for(platform));
+        }
+    }
+    all
+}
+
+/// The flyout is in the overlay layer, outside the picker's theme scope: it
+/// has the picker's theme all the same.
+#[test]
+fn the_flyout_has_the_pickers_theme() {
+    let mut t = T::new(|| {
+        let color = signal(BLUE);
+        let mut theme = Theme::fluent();
+        theme.layout.min_hit_target = 40.0;
+        ThemeScope::new(
+            theme,
+            ColorPicker::new(color).palette(vec![RED]).test_id("c"),
+        )
+        .into()
+    });
+    t.click("c");
+    assert_eq!(t.ui.absolute_frame(t.id("c.swatch.0")).height, 40.0);
+}
+
+/// The picker leaves nothing behind: opening and closing it again and again
+/// keeps the number of widgets.
+#[test]
+fn a_flyout_leaves_nothing_behind() {
+    let (mut t, ..) = picker(BLUE, |p| p.alpha(true).palette(vec![RED]));
+    let ids = |t: &T| t.ui.widgets.keys().copied().collect::<BTreeSet<_>>();
+    let before = ids(&t);
+    for _ in 0..5 {
+        t.click("c");
+        t.press(Key::Escape);
+        assert_eq!(ids(&t), before);
+    }
+}

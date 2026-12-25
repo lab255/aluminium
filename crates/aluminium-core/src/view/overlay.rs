@@ -523,6 +523,7 @@ pub struct Popover {
     edge: Edge,
     dismissal: Dismissal,
     on_dismiss: Option<Rc<dyn Fn()>>,
+    on_escape: Option<Rc<dyn Fn()>>,
     focus_on_close: FocusOnClose,
     size: (f32, f32),
 }
@@ -538,6 +539,7 @@ impl Popover {
             edge: Edge::Bottom,
             dismissal: Dismissal::default(),
             on_dismiss: None,
+            on_escape: None,
             focus_on_close: FocusOnClose::default(),
             size: STATUS_POPOVER_SIZE,
         }
@@ -585,6 +587,15 @@ impl Popover {
         self
     }
 
+    /// Run `f` when Escape is what dismisses it, before
+    /// [`on_dismiss`](Self::on_dismiss): a colour picker's flyout takes the
+    /// user's change back then, and keeps it on a click outside. Not for a
+    /// status item's popover.
+    pub(crate) fn on_escape(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_escape = Some(Rc::new(f));
+        self
+    }
+
     /// Show it on the current window's overlay layer.
     ///
     /// From a status item's click handler, which has no window, it is the
@@ -615,6 +626,7 @@ impl Popover {
             edge,
             dismissal,
             on_dismiss,
+            on_escape,
             focus_on_close,
             size: window_size,
         } = self;
@@ -682,7 +694,16 @@ impl Popover {
                     }
                 }
             };
-            let (outside, escape) = (when(dismissal.outside()), when(dismissal.escape()));
+            let outside = when(dismissal.outside());
+            let escape = {
+                let (dismiss, on_escape) = (when(dismissal.escape()), on_escape.clone());
+                move || {
+                    if let Some(f) = on_escape.as_ref().filter(|_| dismissal.escape()) {
+                        crate::reactive::batch(|| f());
+                    }
+                    dismiss();
+                }
+            };
             // A transparent scrim under the popover catches clicks outside
             // (and, with the role, Escape).
             let mut scrim = Surface::new()
@@ -692,7 +713,7 @@ impl Popover {
             scrim.el_mut().style = fill();
             // One surface has one action: where the click and the key
             // differ, Escape has a surface of its own.
-            let shared = dismissal.outside() == dismissal.escape();
+            let shared = dismissal.outside() == dismissal.escape() && on_escape.is_none();
             let escape_surface =
                 (roles && !shared).then(|| key_surface(ButtonRole::Cancel, escape.clone()));
             if roles && shared {

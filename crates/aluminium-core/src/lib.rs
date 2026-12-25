@@ -48,8 +48,12 @@ pub use app::{App, StartContext, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use components::{HStack, Inset, Page, VStack};
 pub use controls::{
-    CalendarNames, CalendarWords, DateCommit, DatePicker, DatePickerProps, DatePickerStyle,
-    DateTimePicker, DisabledDays, TimePicker,
+    CalendarNames, CalendarWords, ColorNames, ColorPicker, ColorPickerProps, ColorPickerStyle,
+    ColorStrings, FlyoutEscape,
+};
+pub use controls::{
+    DateCommit, DatePicker, DatePickerProps, DatePickerStyle, DateTimePicker, DisabledDays,
+    TimePicker,
 };
 pub use error::AluError;
 pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
@@ -280,13 +284,14 @@ pub mod prelude {
         Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView,
         Section, Selection, Severity, SubtitleAccessibility,
     };
+    pub use crate::controls::{ColorPicker, ColorPickerStyle, FlyoutEscape};
     pub use crate::controls::{
         DateCommit, DatePicker, DatePickerStyle, DateTimePicker, DisabledDays, TimePicker,
     };
     pub use crate::metrics::{CalendarLocale, Weekday};
     pub use crate::protocol::{
-        AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Date, DateError, DateTime,
-        ImageFit, Key, Modifiers, Rgba, Shortcut, TextAlign, Time, Truncation,
+        AccessibilityRole, ButtonRole, ButtonStyle, ColorUpdate, ControlSize, Date, DateError,
+        DateTime, ImageFit, Key, Modifiers, Rgba, Shortcut, TextAlign, Time, Truncation,
     };
     pub use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
     pub use crate::responsive::{use_breakpoint, use_window_size, Breakpoint};
