@@ -54,8 +54,6 @@ pub(crate) struct CompositeState {
     pub edits: Cell<EditCount>,
     /// Writes to stream props not taken yet, in order.
     pub queue: RefCell<Vec<(&'static str, Value)>>,
-    /// How often each prop that a stream edits was written.
-    pub written: RefCell<HashMap<&'static str, u64>>,
     /// Bumped by each stream write.
     pub streamed: Signal<u64>,
     /// Objects the kind keeps across renders ([`Composite::keep`]).
@@ -384,32 +382,34 @@ impl Composite {
         t
     }
 
-    /// The rows of a kind whose `rows` stream edits its `items`: made from
-    /// `items` with `make(index, record)`, and then edited in place. They
-    /// are kept across renders, so an edit outlives a change of any other
-    /// prop; only a write to `items` replaces them.
-    pub(crate) fn row_store<T: Clone + 'static>(
+    /// The rows of a kind whose `rows` prop edits its `items`
+    /// ([`super::CompositeSpec::rows`]). They are made as the client writes
+    /// them ([`Composite::write_rows`]), shown or not, and kept across
+    /// renders: an edit outlives a change of any other prop, and what a row
+    /// names (a cell factory) is held from the write until the row goes.
+    pub(crate) fn row_store<T: Clone + 'static>(&self) -> RowStore<T> {
+        self.keep(|| RowStore::new(Vec::new()))
+    }
+
+    /// Carry a write to `items` or `rows` out on the kind's row store,
+    /// making each new row with `make(composite, index, record)`.
+    pub(crate) fn write_rows<T: Clone + 'static>(
         &self,
-        make: impl Fn(usize, &Record) -> T + 'static,
-    ) -> RowStore<T> {
-        let written = || self.state.written.borrow().get("items").copied();
-        let read = || {
-            let records = self.records("items");
-            let rows = records.iter().enumerate().map(|(i, r)| make(i, r));
-            rows.collect::<Vec<T>>()
-        };
-        let kept = self.keep(|| KeptRows {
-            store: RowStore::new(read()),
-            made_from: Rc::new(Cell::new(written())),
-        });
-        if kept.made_from.replace(written()) != written() {
-            kept.store.set_all(read());
+        write: RowsWrite,
+        make: fn(&Composite, usize, &Record) -> T,
+    ) {
+        let store = self.row_store::<T>();
+        let make = |i: usize, record: &Record| make(self, i, record);
+        match write {
+            RowsWrite::Items(items) => {
+                let records = Record::list(items).unwrap_or_default();
+                let rows = records.iter().enumerate().map(|(i, r)| make(i, r));
+                store.set_all(rows.collect());
+            }
+            RowsWrite::Edits(edits) => {
+                crate::components::content::table::apply_row_edits(&store, edits, &make)
+            }
         }
-        let store = kept.store.clone();
-        self.stream("rows", move |write| {
-            crate::components::content::table::apply_row_stream(&store, write, &make)
-        });
-        kept.store
     }
 
     /// The menu the client gave this node (`Op::SetContextMenu`), built
@@ -681,12 +681,12 @@ impl CellFactory {
     }
 }
 
-/// See [`Composite::row_store`].
-#[derive(Clone)]
-struct KeptRows<T: 'static> {
-    store: RowStore<T>,
-    /// The write to `items` the rows were made from.
-    made_from: Rc<Cell<Option<u64>>>,
+/// A client's write to the rows of a kind that has them.
+pub enum RowsWrite {
+    /// To `items`: every row.
+    Items(Value),
+    /// To the prop that edits them: a list of edits.
+    Edits(Value),
 }
 
 /// One node in a composite's slot.

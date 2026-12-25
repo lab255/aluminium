@@ -70,7 +70,7 @@ pub(crate) mod values;
 mod tests;
 
 pub(crate) use build::kind_sets;
-pub use build::{Bindable, Composite, Record, SlotChild};
+pub use build::{Bindable, Composite, Record, RowsWrite, SlotChild};
 pub use values::{color_token_named, metric_token_named, metric_tokens, space_named};
 
 use super::{NodeId, NodeKind};
@@ -615,6 +615,9 @@ pub struct CompositeSpec {
     /// Whether [`Op::SetContextMenu`](super::Op::SetContextMenu) may give
     /// its node a menu (see [`CompositeSpec::takes_context_menu`]).
     pub context_menu: bool,
+    /// Carries out the client's writes to its rows, for a kind that has
+    /// them (see [`CompositeSpec::rows`]).
+    pub rows: Option<fn(&Composite, build::RowsWrite)>,
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -639,6 +642,7 @@ impl CompositeSpec {
             client_props: CONTAINER_PROPS,
             outer_layout: true,
             context_menu: false,
+            rows: None,
             build,
         }
     }
@@ -689,6 +693,14 @@ impl CompositeSpec {
     /// a menu is an error, never ignored.
     pub const fn takes_context_menu(mut self) -> Self {
         self.context_menu = true;
+        self
+    }
+
+    /// A kind with rows, which the client writes with one prop and edits
+    /// with another ([`PropSpec::stream_editing`]): `write` carries both
+    /// out, also before the node is shown.
+    pub const fn rows(mut self, write: fn(&Composite, build::RowsWrite)) -> Self {
+        self.rows = Some(write);
         self
     }
 

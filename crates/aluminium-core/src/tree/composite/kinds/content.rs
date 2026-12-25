@@ -398,8 +398,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     "components::content::List",
     |c| {
         let (title_lines, subtitle_lines) = (lines(c, "titleLines"), lines(c, "subtitleLines"));
-        let this = c.clone();
-        let store = c.row_store(move |i, record| list_item(&this, i, record));
+        let store = c.row_store::<RecordItem>();
         let rows = rows_props(c);
         // Each accessory slot child is the trailing view of the row whose
         // key is at its index in `accessoryKeys`.
@@ -567,6 +566,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     ),
 ])
 .events(&["Selected", "Activated"])
+.rows(|c, write| c.write_rows(write, list_item))
 .takes_context_menu();
 
 // --- Feedback -----------------------------------------------------------------

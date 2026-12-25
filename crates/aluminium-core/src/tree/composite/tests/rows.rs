@@ -161,6 +161,14 @@ fn name_column() -> Op {
     prop(1, "columns", Value::List(vec![column]))
 }
 
+/// [`name_column`], where a `kind` has columns.
+fn name_column_of(kind: &str) -> Op {
+    match kind {
+        "Table" => name_column(),
+        _ => prop(1, "label", text("People")),
+    }
+}
+
 /// A row whose one view the callback `factory` builds.
 fn view_row(kind: &str, key: &str, factory: i64) -> Value {
     let view = Value::Int(factory);
@@ -378,6 +386,103 @@ fn a_row_is_as_tall_as_the_view_that_came_for_it() {
         assert_eq!(ui.widget(editor).frame.height, 90.0, "{way:?}");
         assert!(y(&ui, "next") > was + 45.0, "{way:?}: {was}");
         assert!(y(&ui, "next") >= y(&ui, "editor") + 90.0, "{way:?}");
+    }
+}
+
+fn new_node(id: u64, kind: NodeKind) -> Op {
+    Op::CreateNode {
+        id: NodeId(id),
+        kind,
+    }
+}
+
+/// A factory is the core's to retire from the write that names it, whether
+/// the list was ever shown or not: once, when its row is overwritten,
+/// spliced out or destroyed with the list.
+#[test]
+fn a_factory_of_a_list_never_shown_is_retired() {
+    let retired = |ui: &mut HeadlessUi| cells(&heard(ui)).2;
+    for kind in ["List", "Table"] {
+        let rows = |factories: &[i64]| {
+            let key = |f: &i64| view_row(kind, &format!("row {f}"), *f);
+            Value::List(factories.iter().map(key).collect())
+        };
+        let mut ui = client(&[create(1, kind), name_column_of(kind)]);
+        apply(&mut ui, &[prop(1, "items", rows(&[71, 72]))]);
+        assert_eq!(retired(&mut ui), [], "{kind}");
+        apply(&mut ui, &[prop(1, "items", rows(&[73, 74, 75]))]);
+        assert_eq!(retired(&mut ui), [71, 72], "{kind}: overwritten");
+        let at = |n: i64| ("at", Value::Int(n));
+        apply(&mut ui, &[edit(&[at(0), ("remove", Value::Int(1))])]);
+        assert_eq!(retired(&mut ui), [73], "{kind}: spliced out");
+        apply(&mut ui, &[edit(&[at(0), ("set", rows(&[76]))])]);
+        assert_eq!(retired(&mut ui), [74], "{kind}: replaced");
+        // An edit that is skipped names it for nothing.
+        apply(&mut ui, &[edit(&[at(9), ("insert", rows(&[77]))])]);
+        // Written and overwritten in one batch.
+        let twice = [
+            edit(&[at(2), ("insert", rows(&[78]))]),
+            prop(1, "items", rows(&[79, 80])),
+        ];
+        apply(&mut ui, &twice);
+        let mut gone = retired(&mut ui);
+        gone.sort();
+        assert_eq!(gone, [75, 76, 78], "{kind}");
+        // Shown now, it asks for what is left.
+        apply(&mut ui, &[open(1)]);
+        let (wanted, _, gone) = cells(&heard(&mut ui));
+        let factories: Vec<u64> = wanted.iter().map(|(_, f)| *f).collect();
+        assert_eq!((factories, gone), (vec![79, 80], vec![]), "{kind}");
+        // One destroyed without ever being shown.
+        apply(
+            &mut ui,
+            &[
+                create(2, kind),
+                prop(2, "items", rows(&[90, 91])),
+                Op::RemoveNode { id: NodeId(2) },
+            ],
+        );
+        assert_eq!(retired(&mut ui), [90, 91], "{kind}: destroyed");
+    }
+}
+
+/// The same for a list that was shown and is not now, and for a batch that
+/// writes the rows of a shown one twice.
+#[test]
+fn a_factory_is_retired_while_its_list_is_off_screen() {
+    for way in WAYS {
+        let mut ops = vec![
+            create(5, "Inset"),
+            create(1, way.0),
+            prop(1, "buildRows", text(way.1)),
+        ];
+        if way.0 == "Table" {
+            ops.push(name_column());
+        }
+        let rows = |f: i64| listed(vec![view_row(way.0, "a", f)]);
+        ops.extend([rows(71), slot(5, "content", 1), open(5)]);
+        let mut ui = client_on(way.2, &ops);
+        heard(&mut ui);
+        apply(&mut ui, &[rows(72), rows(73)]);
+        let mut gone = cells(&heard(&mut ui)).2;
+        gone.sort();
+        assert_eq!(gone, [71, 72], "{way:?}: shown");
+        apply(
+            &mut ui,
+            &[
+                new_node(6, NodeKind::Label),
+                // An inset shows its first child.
+                Op::InsertSlotChild {
+                    parent: NodeId(5),
+                    slot: "content".into(),
+                    child: NodeId(6),
+                    before: Some(NodeId(1)),
+                },
+            ],
+        );
+        heard(&mut ui);
+        apply(&mut ui, &[rows(74)]);
+        assert_eq!(cells(&heard(&mut ui)).2, [73], "{way:?}: off screen");
     }
 }
 

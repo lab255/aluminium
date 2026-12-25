@@ -3360,10 +3360,10 @@ fn records_in(edit: &Record, name: &str) -> Vec<Record> {
     }
 }
 
-/// Apply one `rows` stream write to `store`, making each new row with
+/// Apply one write to `rows` to `store`, making each new row with
 /// `make(index, record)`. An edit out of range is skipped whole; the
 /// writes before and after it still apply.
-pub(crate) fn apply_row_stream<T: Clone + 'static>(
+pub(crate) fn apply_row_edits<T: Clone + 'static>(
     store: &RowStore<T>,
     write: Value,
     make: &dyn Fn(usize, &Record) -> T,
@@ -3853,8 +3853,7 @@ fn record_column(i: usize, column: &Record, mode: SortMode) -> TableColumn<Recor
 }
 
 fn record_table(c: &Composite) -> View {
-    let this = c.clone();
-    let store = c.row_store(move |i, record| record_row(&this, i, record));
+    let store = c.row_store::<RecordRow>();
     let rows = rows_props(c);
     let mode = match c.choice("sortMode").as_str() {
         "App" => SortMode::App,
@@ -4039,4 +4038,5 @@ pub(crate) static TABLE: CompositeSpec =
         "Shown instead of the rows while there are none.",
     )])
     .events(&["Selected", "Activated", "SortRequested", "ColumnsChanged"])
+    .rows(|c, write| c.write_rows(write, record_row))
     .takes_context_menu();

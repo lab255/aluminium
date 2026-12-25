@@ -776,7 +776,6 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         data: Cell::new(false),
         edits: Cell::new(Default::default()),
         queue: RefCell::new(Vec::new()),
-        written: RefCell::new(HashMap::new()),
         streamed,
         kept: RefCell::new(HashMap::new()),
     });
@@ -803,6 +802,24 @@ fn set_prop(
             name: name.to_string(),
         });
     }
+    // Rows are made as they are written, not when the node is shown: what
+    // they name is the core's to retire from now on.
+    if let Some(rows) = state.spec.rows {
+        let edits = spec.edits.is_some();
+        let edited = |p: &super::PropSpec| p.edits == Some(spec.name);
+        if edits || state.spec.props.iter().any(edited) {
+            let write = match edits {
+                true => super::build::RowsWrite::Edits(value),
+                false => super::build::RowsWrite::Items(value),
+            };
+            let composite = Composite {
+                state,
+                core: Rc::downgrade(rc),
+            };
+            rows(&composite, write);
+            return Ok(());
+        }
+    }
     if spec.stream {
         state.queue.borrow_mut().push((spec.name, value));
         batch(|| state.streamed.update(|n| *n += 1));
@@ -825,16 +842,8 @@ fn set_prop(
             }
         }
         None => {
-            // One that a stream edits is afresh with every write: what it
-            // holds is not what is shown once edits came.
-            let edited_by = |p: &&super::PropSpec| p.edits == Some(spec.name);
-            let edits = state.spec.props.iter().find(edited_by);
-            if let Some(edits) = edits {
-                state.queue.borrow_mut().retain(|(n, _)| *n != edits.name);
-                *state.written.borrow_mut().entry(spec.name).or_default() += 1;
-            }
             let changed = state.props.borrow().get(spec.name) != Some(&value);
-            if changed || edits.is_some() {
+            if changed {
                 state.props.borrow_mut().insert(spec.name, value);
                 bump(rc, id);
             }
