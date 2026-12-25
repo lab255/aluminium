@@ -200,8 +200,9 @@ pub(crate) struct Chrome {
     app_menus: RefCell<Option<gio::MenuModel>>,
     /// The toolbar's items, in order, with their widgets.
     items: RefCell<Vec<(NativeToolbarItem, ItemWidget)>>,
-    /// The title area while principal or search items replace the title.
-    principal: RefCell<Option<gtk4::Box>>,
+    /// The boxes of the toolbar's items, by [`Part`]; the title's part
+    /// replaces the title while it has any.
+    parts: RefCell<[Option<gtk4::Box>; 3]>,
     actions: gio::SimpleActionGroup,
     /// The last insets reported (full-size windows).
     insets: Cell<Option<WindowInsets>>,
@@ -245,7 +246,7 @@ pub(crate) fn build(
             primary: RefCell::new(None),
             app_menus: RefCell::new(None),
             items: RefCell::new(Vec::new()),
-            principal: RefCell::new(None),
+            parts: RefCell::default(),
             actions,
             insets: Cell::new(None),
             quiet: Rc::default(),
@@ -279,7 +280,7 @@ pub(crate) fn build(
         primary: RefCell::new(None),
         app_menus: RefCell::new(None),
         items: RefCell::new(Vec::new()),
-        principal: RefCell::new(None),
+        parts: RefCell::default(),
         actions,
         insets: Cell::new(None),
         quiet: Rc::default(),
@@ -451,7 +452,10 @@ fn action_name(id: ToolbarItemId) -> String {
     format!("item-{}", id.0)
 }
 
-/// Install `toolbar` in `window` (replacing the current one), or remove it.
+/// Install `toolbar` in `window` in the place of the current one, or remove
+/// it. An item the window has already (the same id) keeps its widget, so a
+/// search field keeps its text, selection, focus and composition; a widget
+/// that stays in its part of the header bar is never taken out of it.
 pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option<NativeToolbar>) {
     let state = shared.state.borrow();
     let Some(entry) = state.windows.get(&window) else {
@@ -459,80 +463,203 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
         return;
     };
     let chrome = &entry.chrome;
-    // Take the old items down.
-    for (_, widget) in chrome.items.borrow_mut().drain(..) {
+    let items = toolbar.map(|t| t.items).unwrap_or_default();
+    let menu_before = chrome.menu_entries();
+    let focused = gtk4::prelude::GtkWindowExt::focus(&entry.window);
+    let mut old = chrome.items.take();
+    let mut kept = Vec::new();
+    for item in &items {
+        let at = old.iter().position(|(o, w)| stays(o, w, item));
+        kept.push(at.map(|at| old.remove(at)));
+    }
+    // Take down what goes.
+    for (_, widget) in old {
         match widget {
             ItemWidget::MenuEntry(action) => chrome.actions.remove_action(&action.name()),
             other => {
                 if let Some(w) = other.widget() {
-                    if let Some(parent) = w.parent() {
-                        if let Some(b) = parent.downcast_ref::<gtk4::Box>() {
-                            b.remove(&w);
-                        } else {
-                            remove_from_header(&chrome.header, &w);
-                        }
-                    }
+                    take_out(&w);
                 }
             }
         }
     }
-    if chrome.principal.borrow_mut().take().is_some() {
-        chrome.header.set_title_widget(Some(&chrome.title.widget()));
-    }
-    let items = toolbar.map(|t| t.items).unwrap_or_default();
     // Start items in order after the earlier ones; end items in order
-    // before the primary menu: a box per edge keeps the order.
-    let start = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    let end = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    // before the primary menu: a box per part keeps the order.
+    let mut last: [Option<gtk4::Widget>; 3] = Default::default();
     let mut built = Vec::new();
-    for item in items {
-        let widget = build_item(shared, window, chrome, &item);
-        match (&widget, item.placement) {
-            (ItemWidget::MenuEntry(_), _) => {}
-            (_, ToolbarPlacement::Navigation) => {
-                if let Some(w) = widget.widget() {
-                    start.append(&w);
+    let mut moved: Option<(gtk4::Widget, Option<(i32, i32)>)> = None;
+    for (item, kept) in items.into_iter().zip(kept) {
+        let widget = match kept {
+            Some((old, widget)) => {
+                if old != item {
+                    update_item(chrome, &item, &widget);
                 }
+                widget
             }
-            (_, ToolbarPlacement::Principal | ToolbarPlacement::Search) => {
-                let mut principal = chrome.principal.borrow_mut();
-                let area = principal.get_or_insert_with(|| {
-                    let area = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-                    chrome.header.set_title_widget(Some(area.upcast_ref()));
-                    area
-                });
-                if let Some(w) = widget.widget() {
-                    area.append(&w);
+            None => build_item(shared, window, chrome, &item),
+        };
+        if let Some(w) = widget.widget() {
+            let part = Part::of(item.placement);
+            let area = chrome.part(part);
+            let last = &mut last[part as usize];
+            if w.parent().as_ref() == Some(area.upcast_ref()) {
+                area.reorder_child_after(&w, last.as_ref());
+            } else {
+                if w.parent().is_some() {
+                    // Another part of the header bar: out and in again.
+                    if focused
+                        .as_ref()
+                        .is_some_and(|f| *f == w || f.is_ancestor(&w))
+                    {
+                        // Read now: out of the window it has neither.
+                        let selection = w.downcast_ref::<gtk4::SearchEntry>().map(|entry| {
+                            let caret = entry.position();
+                            entry.selection_bounds().unwrap_or((caret, caret))
+                        });
+                        moved = Some((w.clone(), selection));
+                    }
+                    take_out(&w);
                 }
+                area.insert_child_after(&w, last.as_ref());
             }
-            _ => {
-                if let Some(w) = widget.widget() {
-                    end.append(&w);
-                }
-            }
+            *last = Some(w);
         }
         built.push((item, widget));
     }
-    if start.first_child().is_some() {
-        chrome.header.pack_start(&start);
-        built.push((spacer_item(), ItemWidget::Decoration(start.upcast())));
-    }
-    if end.first_child().is_some() {
-        chrome.header.pack_end(&end);
-        built.push((spacer_item(), ItemWidget::Decoration(end.upcast())));
-    }
+    chrome.drop_empty_parts();
     chrome.items.replace(built);
-    chrome.sync_primary_menu();
+    let menu_changed = chrome.menu_entries() != menu_before;
+    if menu_changed {
+        chrome.sync_primary_menu();
+    }
     drop(state);
-    super::menu::watch_bar(shared, window);
+    if let Some((widget, selection)) = moved {
+        let restore = move || {
+            widget.grab_focus();
+            // Focus alone selects all the text.
+            if let (Some(entry), Some((from, to))) =
+                (widget.downcast_ref::<gtk4::SearchEntry>(), selection)
+            {
+                entry.select_region(from, to);
+            }
+        };
+        restore();
+        // GTK moves the focus on from a widget that was taken out, late.
+        glib_idle(restore);
+    }
+    if menu_changed {
+        super::menu::watch_bar(shared, window);
+    }
     after_layout(shared, window);
 }
 
-/// A bookkeeping entry for an edge box (never an app item).
-fn spacer_item() -> NativeToolbarItem {
-    let mut item = NativeToolbarItem::new(ToolbarItemId(u64::MAX), "");
-    item.kind = ToolbarItemKind::FlexibleSpace;
-    item
+/// A part of the header bar that holds toolbar items.
+#[derive(Clone, Copy)]
+enum Part {
+    Start,
+    Title,
+    End,
+}
+
+impl Part {
+    fn of(placement: ToolbarPlacement) -> Self {
+        match placement {
+            ToolbarPlacement::Navigation => Part::Start,
+            ToolbarPlacement::Principal | ToolbarPlacement::Search => Part::Title,
+            _ => Part::End,
+        }
+    }
+}
+
+impl Chrome {
+    /// The box of `part`, in the header bar.
+    fn part(&self, part: Part) -> gtk4::Box {
+        let mut parts = self.parts.borrow_mut();
+        let area = parts[part as usize].get_or_insert_with(|| {
+            let area = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            match part {
+                Part::Start => self.header.pack_start(&area),
+                Part::Title => self.header.set_title_widget(Some(area.upcast_ref())),
+                Part::End => self.header.pack_end(&area),
+            }
+            area
+        });
+        area.clone()
+    }
+
+    /// Remove the boxes without an item; the title comes back.
+    fn drop_empty_parts(&self) {
+        let mut parts = self.parts.borrow_mut();
+        for part in [Part::Start, Part::Title, Part::End] {
+            let place = &mut parts[part as usize];
+            let Some(area) = place.take_if(|area| area.first_child().is_none()) else {
+                continue;
+            };
+            match part {
+                Part::Title => self.header.set_title_widget(Some(&self.title.widget())),
+                _ => remove_from_header(&self.header, area.upcast_ref()),
+            }
+        }
+    }
+
+    /// The toolbar's entries of the primary menu, as it shows them.
+    fn menu_entries(&self) -> Vec<(ToolbarItemId, String)> {
+        let items = self.items.borrow();
+        let entries = items
+            .iter()
+            .filter(|(_, widget)| matches!(widget, ItemWidget::MenuEntry(_)));
+        entries.map(|(i, _)| (i.id, i.title.clone())).collect()
+    }
+}
+
+fn take_out(widget: &gtk4::Widget) {
+    let parent = widget.parent().and_downcast::<gtk4::Box>();
+    if let Some(parent) = parent {
+        parent.remove(widget);
+    }
+}
+
+/// Whether `item` shows as `widget`, which `old` has: the same item, still
+/// a button, a toggle or a menu entry as it was.
+fn stays(old: &NativeToolbarItem, widget: &ItemWidget, item: &NativeToolbarItem) -> bool {
+    let in_menu = item.placement == ToolbarPlacement::Secondary
+        && matches!(item.kind, ToolbarItemKind::Button);
+    old.id == item.id
+        && matches!(widget, ItemWidget::MenuEntry(_)) == in_menu
+        && old.checked.is_some() == item.checked.is_some()
+}
+
+/// Give a kept item's widget the item's new properties.
+fn update_item(chrome: &Chrome, item: &NativeToolbarItem, widget: &ItemWidget) {
+    match (widget, &item.kind) {
+        (ItemWidget::Search(entry), ToolbarItemKind::Search { placeholder }) => {
+            entry.set_placeholder_text(Some(placeholder));
+            entry.update_property(&[gtk4::accessible::Property::Label(&item.title)]);
+        }
+        (ItemWidget::Button(button), _) => dress(button, item),
+        (ItemWidget::Toggle(toggle), _) => dress(toggle.upcast_ref(), item),
+        _ => {}
+    }
+    show_state(chrome, widget, item.enabled, item.checked);
+}
+
+/// A button's icon or title, and its tooltip.
+fn dress(button: &gtk4::Button, item: &NativeToolbarItem) {
+    match item.icon.and_then(super::icons::name) {
+        Some(name) => {
+            button.set_icon_name(name);
+            button.update_property(&[gtk4::accessible::Property::Label(&item.title)]);
+        }
+        None => {
+            button.reset_property(gtk4::AccessibleProperty::Label);
+            button.set_label(&item.title);
+        }
+    }
+    let tooltip = match item.tooltip.is_empty() {
+        true => &item.title,
+        false => &item.tooltip,
+    };
+    button.set_tooltip_text(Some(tooltip));
 }
 
 fn build_item(
@@ -609,44 +736,28 @@ fn build_item(
             space.set_hexpand(true);
             ItemWidget::Decoration(space.upcast())
         }
-        _ => {
-            let content = |button: &gtk4::Button| {
-                match item.icon.and_then(super::icons::name) {
-                    Some(name) => {
-                        button.set_icon_name(name);
-                        button.update_property(&[gtk4::accessible::Property::Label(&item.title)]);
+        _ => match item.checked {
+            Some(checked) => {
+                let toggle = gtk4::ToggleButton::new();
+                dress(toggle.upcast_ref(), item);
+                toggle.set_sensitive(item.enabled);
+                toggle.set_active(checked);
+                let quiet = chrome.quiet.clone();
+                toggle.connect_toggled(move |_| {
+                    if !quiet.get() {
+                        report();
                     }
-                    None => button.set_label(&item.title),
-                }
-                let tooltip = if item.tooltip.is_empty() {
-                    &item.title
-                } else {
-                    &item.tooltip
-                };
-                button.set_tooltip_text(Some(tooltip));
-                button.set_sensitive(item.enabled);
-            };
-            match item.checked {
-                Some(checked) => {
-                    let toggle = gtk4::ToggleButton::new();
-                    content(toggle.upcast_ref());
-                    toggle.set_active(checked);
-                    let quiet = chrome.quiet.clone();
-                    toggle.connect_toggled(move |_| {
-                        if !quiet.get() {
-                            report();
-                        }
-                    });
-                    ItemWidget::Toggle(toggle)
-                }
-                None => {
-                    let button = gtk4::Button::new();
-                    content(&button);
-                    button.connect_clicked(move |_| report());
-                    ItemWidget::Button(button)
-                }
+                });
+                ItemWidget::Toggle(toggle)
             }
-        }
+            None => {
+                let button = gtk4::Button::new();
+                dress(&button, item);
+                button.set_sensitive(item.enabled);
+                button.connect_clicked(move |_| report());
+                ItemWidget::Button(button)
+            }
+        },
     }
 }
 
@@ -683,6 +794,10 @@ pub(crate) fn set_item_state(
     };
     data.enabled = enabled;
     data.checked = checked;
+    show_state(chrome, widget, enabled, checked);
+}
+
+fn show_state(chrome: &Chrome, widget: &ItemWidget, enabled: bool, checked: Option<bool>) {
     match widget {
         ItemWidget::Button(b) => b.set_sensitive(enabled),
         ItemWidget::Toggle(t) => {
