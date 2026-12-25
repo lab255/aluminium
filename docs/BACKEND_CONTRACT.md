@@ -533,7 +533,8 @@ so the two can be compared.
   (`UiCore::set_keyboard_platform`), so their goldens are the same on every
   host and their test input (`press_key`, `pointer_down_with`) reads
   `PRIMARY` as macOS'. A backend's dispatch comparison against headless
-  sets its own platform there. Backends draw the default button
+  sets its own platform there, and the hosts' headless test driver
+  (`aluminium_capi::driver`) the host's. Backends draw the default button
   with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists

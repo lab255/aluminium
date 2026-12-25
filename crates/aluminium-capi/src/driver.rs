@@ -31,6 +31,7 @@
 //! | `clickId` | `id` | clicks the widget | `null` |
 //! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
 //! | `submit` | `id` | presses Enter in an input | `null` |
+//! | `key` | `window`, `key`, `modifiers` (as on the wire: `"Enter"` or `{"Character":"s"}`, shift 1, control 2, alt 4, meta 8) | presses a key in a window | `null` |
 //! | `toggle` | `label` | flips the checkbox with this text | `null` |
 //! | `flip` | `id` | flips a checkbox or switch | `null` |
 //! | `slide` | `id`, `value` | moves a slider | `null` |
@@ -46,7 +47,7 @@
 //! action on the wrong kind of widget) is an error, not a panic.
 
 use aluminium_core::headless::{headless_capabilities, FakeWidget, HeadlessUi};
-use aluminium_core::{NativeParent, Rgba, UiCore, WidgetId, WindowId};
+use aluminium_core::{NativeParent, Platform, Rgba, UiCore, WidgetId, WindowId};
 use serde_json::{json, Value};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -58,8 +59,11 @@ pub struct Driver {
 
 impl Driver {
     /// Start `core` on the headless backend: its first batch (the windows
-    /// the host already applied) is built, validated and applied.
+    /// the host already applied) is built, validated and applied. The
+    /// keyboard is this host's, not the reference backend's macOS one: the
+    /// app and its tests write shortcuts for the host they run on.
     pub fn new(core: UiCore) -> Self {
+        core.set_keyboard_platform(Platform::current());
         let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core().init();
         ui.apply_mutations(batch);
@@ -169,6 +173,14 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             let id = widget(ui, command)?;
             ui.submit(id);
         }
+        "key" => {
+            let window = window(command)?;
+            let key = serde_json::from_value(field(command, "key")?.clone())
+                .map_err(|e| format!("`key` is not a key: {e}"))?;
+            let modifiers = serde_json::from_value(field(command, "modifiers")?.clone())
+                .map_err(|e| format!("`modifiers` are not modifiers: {e}"))?;
+            ui.press_key(window, key, modifiers);
+        }
         "toggle" => ui.toggle(text(command, "label")?),
         "flip" => {
             let id = widget(ui, command)?;
@@ -277,4 +289,62 @@ pub fn dump(ui: &HeadlessUi) -> Value {
         .map(|(id, w)| widget_json(*id, w))
         .collect();
     json!({ "windows": windows, "widgets": widgets })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aluminium_core::tree::{AppEvent, EventMask, NodeId, NodeKind, Op, WindowOptions};
+    use aluminium_core::{App, Key, Modifiers, Prop, Shortcut};
+
+    /// An app's Command-Return (Control-Return off macOS), written for the
+    /// host as a TypeScript app writes it, is pressed by the same keys in
+    /// the test window, on every host and from a focused text area.
+    #[test]
+    fn the_hosts_primary_return_presses_a_surface_from_a_text_area() {
+        let (root, note, send) = (NodeId(1), NodeId(2), NodeId(3));
+        let create = |id, kind| Op::CreateNode { id, kind };
+        let child = |child| Op::InsertChild {
+            parent: root,
+            child,
+            before: None,
+        };
+        let core = UiCore::new(App::new());
+        core.apply_ops(&[
+            create(root, NodeKind::Column),
+            create(note, NodeKind::TextArea),
+            create(send, NodeKind::Surface),
+            Op::SetProp {
+                id: send,
+                prop: Prop::KeyEquivalent(Shortcut::new(Key::Enter, Modifiers::PRIMARY)),
+            },
+            Op::Listen {
+                id: send,
+                events: EventMask::CLICKED,
+            },
+            child(note),
+            child(send),
+            Op::OpenWindow {
+                window: WindowId(1),
+                options: WindowOptions::new("Note"),
+                root,
+            },
+            Op::Focus { id: note },
+        ])
+        .unwrap();
+        let mut driver = Driver::new(core);
+        let mut press = |modifiers: Modifiers| {
+            let command = json!({
+                "cmd": "key", "window": 1, "key": "Enter", "modifiers": modifiers.bits(),
+            });
+            driver.command(&command.to_string()).unwrap();
+            let events = driver.ui().core().take_app_events();
+            events
+                .iter()
+                .filter(|e| matches!(e, AppEvent::Node { id, .. } if *id == send))
+                .count()
+        };
+        assert_eq!(press(Modifiers::NONE), 0, "the text area's");
+        assert_eq!(press(Modifiers::PRIMARY), 1);
+    }
 }
