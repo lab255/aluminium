@@ -1995,7 +1995,9 @@ place.
 
 **An item may stay (since version 20).** A `SetToolbar` may repeat the id of
 an item that is on that window's current toolbar, for an item of the same
-kind in the same placement. The backend then keeps the native item it has:
+kind in the same placement. A plain button and a toggle are different kinds
+here: `checked` is `None` in both items or `Some` in both. The backend then
+keeps the native item it has:
 
 * It takes the new title, icon, state and tooltip, and its new order among the
   items of its placement.
@@ -2003,6 +2005,10 @@ kind in the same placement. The backend then keeps the native item it has:
   method composition in it goes on, whatever comes and goes before or after
   it. The core does not send its text again (`SetToolbarSearchText`), and text
   that the user typed and the core has not heard of yet stays.
+* A backend that lays the bar out itself (Win32's command bar) collapses the
+  search field with the focus last, on every layout: the other fields collapse
+  and the buttons go to the overflow first. It may collapse only when it does
+  not fit even alone.
 * An id that is left out is gone, as before; `None` removes every item.
 * A toolbar whose items are all repeated makes no new native item.
 

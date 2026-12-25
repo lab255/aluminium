@@ -247,7 +247,10 @@ fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
     type Case = (&'static str, u32, Vec<NativeToolbarItem>);
     let mut moved = button(103);
     moved.placement = ToolbarPlacement::Navigation;
-    let refused: [Case; 6] = [
+    let mut toggle = button(103);
+    toggle.checked = Some(false);
+    let refused: [Case; 7] = [
+        ("a button that is a toggle now", 1, vec![toggle]),
         ("twice in one toolbar", 1, vec![button(110), button(110)]),
         ("from another window", 2, vec![button(103)]),
         ("from an older toolbar", 1, vec![button(103), button(101)]),

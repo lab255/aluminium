@@ -306,6 +306,59 @@ fn no_crossing_changes_an_items_placement() {
     }
 }
 
+/// A command that becomes a toggle, or stops being one, gives its item a new
+/// id: a plain button and a toggle are different kinds. Switching it on and
+/// off, and Show Sidebar, leave the id alone.
+#[test]
+fn a_button_that_becomes_a_toggle_is_a_new_item() {
+    let mut ui = client(&window(1));
+    let commands = Op::SetCommands {
+        commands: vec![CommandSpec::new("bold", "Bold", CallbackId(1))],
+        groups: vec![],
+        standard: StandardCommandsSpec::default(),
+    };
+    let bold = ToolbarItemSpec::new(ToolbarItemRoleSpec::Command("bold".into()));
+    let set = Op::SetToolbar {
+        window: WindowId(1),
+        items: vec![bold],
+    };
+    ui.resize(WindowId(1), WIDE, 400.0);
+    apply(&mut ui, &[commands, set]);
+    let shown = |ui: &HeadlessUi| {
+        let item = ui.toolbar_item(WindowId(1), "Bold").expect("the item");
+        (item.id, item.checked)
+    };
+    let (mut id, checked) = shown(&ui);
+    assert_eq!(checked, None);
+    let mut seen = vec![id];
+    for (width, checked) in [
+        (WIDE, Some(false)),
+        (WIDE, Some(true)),
+        (NARROW, Some(false)),
+        (NARROW, None),
+        (WIDE, None),
+        (NARROW, Some(true)),
+        (WIDE, None),
+    ] {
+        let toggled = checked.is_some() != shown(&ui).1.is_some();
+        let state = Op::SetCommandState {
+            command: "bold".into(),
+            enabled: true,
+            checked,
+        };
+        ui.resize(WindowId(1), width, 400.0);
+        apply(&mut ui, &[state]);
+        let now = shown(&ui);
+        assert_eq!(now.1, checked, "{width}");
+        assert_eq!(now.0 != id, toggled, "{checked:?} at {width}");
+        if toggled {
+            assert!(!seen.contains(&now.0), "{checked:?} at {width}");
+            seen.push(now.0);
+        }
+        id = now.0;
+    }
+}
+
 /// A client that sets its toolbar gets new items, the same prompts or not.
 #[test]
 fn a_toolbar_the_client_sets_has_new_items() {
