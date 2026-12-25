@@ -435,6 +435,10 @@ pub struct PropSpec {
     /// state: writes queue in order, none replaces another, and the kind
     /// takes them with [`Composite::stream`].
     pub stream: bool,
+    /// Setting it updates the control in place (no re-render), as a bound
+    /// prop does; the control never writes it. The kind reads it with
+    /// [`Composite::live`].
+    pub live: bool,
     /// The Rust builder takes it as an argument, so a binding should ask
     /// for it (a field's `label`). The core still builds the kind without
     /// it, with `default`.
@@ -456,6 +460,7 @@ impl PropSpec {
             default,
             bound: false,
             stream: false,
+            live: false,
             required: false,
             doc,
         }
@@ -504,6 +509,13 @@ impl PropSpec {
     /// This prop, bound to a control (see [`PropSpec::bound`]).
     pub const fn bound(mut self) -> Self {
         self.bound = true;
+        self
+    }
+
+    /// This prop, followed by the control as it is (see
+    /// [`PropSpec::live`]).
+    pub const fn live(mut self) -> Self {
+        self.live = true;
         self
     }
 
@@ -571,6 +583,9 @@ pub struct CompositeSpec {
     /// node with [`Op::SetProp`](super::Op::SetProp), by name (see
     /// [`CompositeSpec::client_props`]).
     pub client_props: &'static [&'static str],
+    /// Whether [`Op::SetStyle`](super::Op::SetStyle) may give its node an
+    /// outer layout (see [`CompositeSpec::no_outer_layout`]).
+    pub outer_layout: bool,
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -593,6 +608,7 @@ impl CompositeSpec {
             slots: &[],
             events: &[],
             client_props: CONTAINER_PROPS,
+            outer_layout: true,
             build,
         }
     }
@@ -626,6 +642,14 @@ impl CompositeSpec {
     /// Setting any other prop is an error, never ignored.
     pub const fn client_props(mut self, names: &'static [&'static str]) -> Self {
         self.client_props = names;
+        self
+    }
+
+    /// The kind has no layout of its own to change: its owner lays out what
+    /// it reads of it, or it stands for its content. A style that sets an
+    /// outer layout on it is an error, never ignored.
+    pub const fn no_outer_layout(mut self) -> Self {
+        self.outer_layout = false;
         self
     }
 

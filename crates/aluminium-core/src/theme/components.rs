@@ -320,8 +320,8 @@ pub struct Components {
     /// keyboard's, `disabled` a day that cannot be chosen.
     pub calendar_day: ComponentStyle,
     /// A colour swatch of the drawn colour well and panel (wave 6, W6-K2):
-    /// its border and corners, `selected` the chosen swatch. Empty for
-    /// now; W6-K2 fills it in `theme/swatch.rs`.
+    /// its border and corners; `selected` and `focused` are drawn around
+    /// the chosen one and the keyboard's. From `theme/swatch.rs`.
     pub swatch: ComponentStyle,
     /// A menu Aluminium draws (wave 6, W6-M1; see
     /// [`MenuPresentation::Drawn`](crate::protocol::MenuPresentation::Drawn)):
@@ -418,7 +418,7 @@ impl Components {
             table_header: super::table::table_header(),
             terminal: super::terminal::terminal(),
             calendar_day: super::date::calendar_day(),
-            swatch: ComponentStyle::default(),
+            swatch: super::swatch::swatch(),
             menu: super::menu::menu(),
             menu_item: super::menu::menu_item(),
         }

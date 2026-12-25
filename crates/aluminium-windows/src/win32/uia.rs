@@ -288,8 +288,11 @@ impl Dumper<'_> {
                     .unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
-            // A group's value: a date picker's date in words.
-            Some(AccessibilityRole::Group) => {
+            // The value in words of a date picker's group or a colour well,
+            // which UIA has as a button. Another button's is not the app's.
+            Some(AccessibilityRole::Group | AccessibilityRole::Button)
+                if role == Some(AccessibilityRole::Group) || self.is_color_well(id) =>
+            {
                 if let Some(value) = legacy_value(element).filter(|v| !v.is_empty()) {
                     let _ = write!(out, " value={value:?}");
                 }
@@ -415,6 +418,12 @@ impl Dumper<'_> {
             child = unsafe { self.walker.GetNextSiblingElement(&element) }.ok();
         }
         rows
+    }
+
+    fn is_color_well(&self, id: WidgetId) -> bool {
+        let st = self.shared.state.borrow();
+        let w = st.widgets.get(&id.0);
+        w.is_some_and(|w| w.a11y.role == Some(AccessibilityRole::ColorWell))
     }
 
     /// Whether widget `id` was given its options (`Prop::Items`).

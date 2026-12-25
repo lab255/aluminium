@@ -297,7 +297,7 @@ fn numeric(pattern: &str, part: fn(char, usize) -> Option<Part>) -> Option<Vec<W
 }
 
 /// The parts among `pieces`, in order.
-fn parts(pieces: &[Written]) -> Vec<Part> {
+pub(super) fn parts(pieces: &[Written]) -> Vec<Part> {
     let part = |piece: &Written| match piece {
         Written::Part(part) => Some(*part),
         Written::Text(_) => None,

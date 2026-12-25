@@ -33,6 +33,7 @@ export const schema = {
         "Invoked"
       ],
       "name": "Button",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -160,6 +161,7 @@ export const schema = {
         "Submitted"
       ],
       "name": "TextInput",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -264,6 +266,7 @@ export const schema = {
         "Submitted"
       ],
       "name": "SecureInput",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -363,6 +366,7 @@ export const schema = {
         "Submitted"
       ],
       "name": "SearchField",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -433,6 +437,7 @@ export const schema = {
         "Toggled"
       ],
       "name": "Checkbox",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -536,6 +541,7 @@ export const schema = {
         "Toggled"
       ],
       "name": "Switch",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -627,6 +633,7 @@ export const schema = {
         "SelectionChanged"
       ],
       "name": "Select",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -730,6 +737,7 @@ export const schema = {
         "SelectionChanged"
       ],
       "name": "RadioGroup",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -828,6 +836,7 @@ export const schema = {
         "SelectionChanged"
       ],
       "name": "Segmented",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -915,6 +924,7 @@ export const schema = {
         "ValueChanged"
       ],
       "name": "Slider",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -1042,6 +1052,7 @@ export const schema = {
         "ValueChanged"
       ],
       "name": "NumberInput",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -1167,6 +1178,7 @@ export const schema = {
       "doc": "A progress bar.",
       "events": [],
       "name": "ProgressBar",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -1251,6 +1263,7 @@ export const schema = {
       "doc": "A separator line.",
       "events": [],
       "name": "Divider",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -1284,6 +1297,7 @@ export const schema = {
         "TextChanged"
       ],
       "name": "DatePicker",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -1521,6 +1535,7 @@ export const schema = {
         "DateChanged"
       ],
       "name": "TimePicker",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -1657,6 +1672,7 @@ export const schema = {
         "DateChanged"
       ],
       "name": "DateTimePicker",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -1872,6 +1888,184 @@ export const schema = {
       "tag": 1595554146
     },
     {
+      "builder": "controls::color::ColorPicker",
+      "clientProps": [
+        "Hidden",
+        "AccessibilityLabel"
+      ],
+      "doc": "A colour picker. Reports `ColorChanged`, and whether the colour is final.",
+      "events": [
+        "ColorChanged"
+      ],
+      "name": "ColorPicker",
+      "outerLayout": true,
+      "props": [
+        {
+          "bound": true,
+          "default": "",
+          "doc": "The colour, as `#RRGGBB` or `#RRGGBBAA` (black when unset); the user's changes write it back.",
+          "fields": [],
+          "name": "value",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "A well that opens the panel, the panel in the page, or swatches alone.",
+          "fields": [],
+          "name": "pickerStyle",
+          "names": [
+            "Automatic",
+            "Well",
+            "Inline",
+            "Swatches"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Whether the user can choose an alpha; a chosen colour is opaque otherwise.",
+          "fields": [],
+          "name": "alpha",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Colours to choose from: records with a `color`, written as `value` is, and a `name` for assistive technology.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "color",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "name",
+              "required": false,
+              "type": "Text"
+            }
+          ],
+          "name": "palette",
+          "names": [
+            "color",
+            "name"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": "Live",
+          "doc": "Report each step while the user drags, or only the colour they end on.",
+          "fields": [],
+          "name": "update",
+          "names": [
+            "Live",
+            "OnCommit"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "What Escape does in the pop-up panel: takes the change back, or keeps it. Automatic leaves it to the platform's panel; the drawn one takes it back.",
+          "fields": [],
+          "name": "escape",
+          "names": [
+            "Automatic",
+            "Revert",
+            "Keep"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "Whether the panel has a field for the hex code. Automatic leaves it to the platform's panel; the drawn one has it.",
+          "fields": [],
+          "name": "hexField",
+          "names": [
+            "Automatic",
+            "Yes",
+            "No"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "fields": [],
+          "name": "enabled",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 341895786
+    },
+    {
       "builder": "components::layout::VStack",
       "clientProps": [
         "Hidden"
@@ -1879,6 +2073,7 @@ export const schema = {
       "doc": "A vertical stack.",
       "events": [],
       "name": "VStack",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -1989,6 +2184,7 @@ export const schema = {
       "doc": "A horizontal stack.",
       "events": [],
       "name": "HStack",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -2099,6 +2295,7 @@ export const schema = {
       "doc": "A grid: children fill its columns row by row.",
       "events": [],
       "name": "Grid",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -2238,6 +2435,7 @@ export const schema = {
       "doc": "Content inset by a margin on every edge.",
       "events": [],
       "name": "Inset",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -2269,6 +2467,7 @@ export const schema = {
       "doc": "A window's or pane's content: margins, spacing and scrolling.",
       "events": [],
       "name": "Page",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -2356,6 +2555,7 @@ export const schema = {
       "doc": "Gives the controls in its content a size class.",
       "events": [],
       "name": "ControlSizeScope",
+      "outerLayout": false,
       "props": [
         {
           "bound": false,
@@ -2392,6 +2592,7 @@ export const schema = {
       "doc": "A form of sections of labelled fields, in the idiom's form style. Its `sections` slot takes `Section`s; a `Field`, `LabeledContent` or `NavigableRow` there joins the last section.",
       "events": [],
       "name": "Form",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -2441,6 +2642,7 @@ export const schema = {
       "doc": "A form section: an optional title and footer around rows. Its `rows` slot takes `Field`s, `LabeledContent`s and `NavigableRow`s (any other node is a row without a label). Outside a `Form` it renders as a form of one section.",
       "events": [],
       "name": "Section",
+      "outerLayout": false,
       "props": [
         {
           "bound": false,
@@ -2509,6 +2711,7 @@ export const schema = {
       "doc": "A labelled control: label, control, help, error and a required mark. The first control in its `control` slot is labelled by the field for assistive technology.",
       "events": [],
       "name": "Field",
+      "outerLayout": false,
       "props": [
         {
           "bound": false,
@@ -2622,6 +2825,7 @@ export const schema = {
       "doc": "A label beside or above read-only content: a form row that is not a field.",
       "events": [],
       "name": "LabeledContent",
+      "outerLayout": false,
       "props": [
         {
           "bound": false,
@@ -2701,6 +2905,7 @@ export const schema = {
         "Invoked"
       ],
       "name": "NavigableRow",
+      "outerLayout": false,
       "props": [
         {
           "bound": false,
@@ -2786,6 +2991,7 @@ export const schema = {
       "doc": "A titled group box around content.",
       "events": [],
       "name": "Group",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -2856,6 +3062,7 @@ export const schema = {
         "Activated"
       ],
       "name": "List",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -3236,6 +3443,7 @@ export const schema = {
         "Activated"
       ],
       "name": "Table",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -3516,6 +3724,7 @@ export const schema = {
         "Invoked"
       ],
       "name": "EmptyState",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -3580,6 +3789,7 @@ export const schema = {
         "Dismissed"
       ],
       "name": "Banner",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -3682,6 +3892,7 @@ export const schema = {
       "doc": "A labelled progress bar.",
       "events": [],
       "name": "ProgressView",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -3769,6 +3980,7 @@ export const schema = {
         "SplitChanged"
       ],
       "name": "SplitView",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -3810,6 +4022,7 @@ export const schema = {
       "doc": "One pane of a `SplitView`, read as data by its split view (outside one, just its content).",
       "events": [],
       "name": "Pane",
+      "outerLayout": false,
       "props": [
         {
           "bound": false,
@@ -3894,6 +4107,7 @@ export const schema = {
         "LoadFailed"
       ],
       "name": "WebView",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -3955,6 +4169,7 @@ export const schema = {
       "doc": "A scrolling, append-only log. Each write to `append` adds its text at the end, and each `true` written to `clear` empties it, in the order of the writes and including those made before the log is shown.",
       "events": [],
       "name": "LogView",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -4031,6 +4246,7 @@ export const schema = {
         "CellsResized"
       ],
       "name": "CellGrid",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -4222,6 +4438,7 @@ export const schema = {
       "doc": "A standard icon: the platform's symbol where it has one, else the drawn fallback. Unknown names render nothing.",
       "events": [],
       "name": "Icon",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -4290,6 +4507,7 @@ export const schema = {
       "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is.",
       "events": [],
       "name": "Surface",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -4396,6 +4614,7 @@ export const schema = {
       "doc": "Text, in a role of the theme's type scale and a colour of its palette.",
       "events": [],
       "name": "Text",
+      "outerLayout": true,
       "props": [
         {
           "bound": true,
@@ -4562,6 +4781,7 @@ export const schema = {
         "Toggled"
       ],
       "name": "NavigationSplit",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -4751,6 +4971,7 @@ export const schema = {
         "Selected"
       ],
       "name": "Sidebar",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -4902,6 +5123,7 @@ export const schema = {
         "Selected"
       ],
       "name": "Tabs",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,
@@ -4996,6 +5218,7 @@ export const schema = {
       "doc": "Leading and trailing status items along the bottom of a window. Not shown on GNOME, which has no status bars.",
       "events": [],
       "name": "StatusBar",
+      "outerLayout": true,
       "props": [
         {
           "bound": false,

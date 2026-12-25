@@ -721,7 +721,7 @@ export function Page(props: PageProps, ...children: SlotChild[]): View;
 export function Page(props: PageProps, children: () => readonly SlotChild[]): View;
 
 /** Props of {@link ControlSizeScope}. */
-export interface ControlSizeScopeProps extends CommonProps, LayoutProps {
+export interface ControlSizeScopeProps extends CommonProps {
   /** The size class the content's controls inherit. Default: `'regular'`. */
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** Hide the view; it keeps no space. */

@@ -1556,6 +1556,106 @@ fn popover_app(
     )
 }
 
+/// An open popover keeps its side while its content fits there, whatever
+/// share of the window that is. It goes to the other side when only that has
+/// the room, stays in the window when neither has, and comes back.
+#[test]
+fn an_open_popover_goes_where_its_content_fits() {
+    use aluminium_core::{Edge, Popover, Rect};
+    let window = WindowId(1);
+    // The button at `x` and `y`, a popover with a box of `size` in it.
+    let open = |edge: Edge, (x, y): (f32, f32), size: (f32, f32), at: (f32, f32)| {
+        let mut ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("Popover", move || {
+                    let anchor = FocusHandle::new();
+                    let a = anchor.clone();
+                    let info = Surface::new()
+                        .width(72.0)
+                        .height(24.0)
+                        .focus_handle(&anchor)
+                        .test_id("anchor")
+                        .on_click(move || {
+                            Popover::new(move || {
+                                Surface::new()
+                                    .width(size.0)
+                                    .height(size.1)
+                                    .test_id("box")
+                                    .into()
+                            })
+                            .anchor(&a)
+                            .edge(edge)
+                            .show();
+                        });
+                    let row = Row::new().child(Column::new().width(x)).child(info);
+                    Column::new()
+                        .child(Column::new().height(y))
+                        .child(row)
+                        .into()
+                })
+                .size(at.0, at.1),
+            ),
+        );
+        let anchor = ui.find_by_test_id("anchor").unwrap();
+        ui.click_id(anchor);
+        ui
+    };
+    let of = |ui: &HeadlessUi, id: &str| -> Rect {
+        ui.absolute_frame(ui.find_by_test_id(id).expect("shown"))
+    };
+    let (g, p) = (aluminium_core::view::POPOVER_GAP, 12.0);
+
+    // Beside the button, and the window made narrower than both.
+    let mut ui = open(Edge::Trailing, (265.0, 40.0), (222.0, 30.0), (680.0, 300.0));
+    let (anchor, start) = (of(&ui, "anchor"), of(&ui, "box"));
+    assert_eq!(start.x, anchor.x + anchor.width + g + p);
+    // It fits to the pixel, in a third of the window and less.
+    ui.resize(
+        window,
+        anchor.x + anchor.width + g + p + 222.0 + p + 8.0,
+        300.0,
+    );
+    assert_eq!(of(&ui, "box"), start, "it fits: it stays");
+    ui.resize(window, 500.0, 300.0);
+    let left = of(&ui, "box");
+    assert_eq!(left.x + left.width + p + g, anchor.x, "{left:?}");
+    assert_eq!(left.width, 222.0);
+    // Room on neither side: whole, and in the window.
+    ui.resize(window, 300.0, 300.0);
+    let over = of(&ui, "box");
+    assert!(
+        over.x >= 8.0 + p && over.x + 222.0 + p + 8.0 <= 300.0,
+        "{over:?}"
+    );
+    ui.resize(window, 680.0, 300.0);
+    assert_eq!(of(&ui, "box"), start, "and back");
+
+    // Above and below.
+    let mut ui = open(Edge::Bottom, (40.0, 200.0), (100.0, 150.0), (300.0, 500.0));
+    let (anchor, start) = (of(&ui, "anchor"), of(&ui, "box"));
+    assert_eq!(start.y, anchor.y + anchor.height + g + p);
+    ui.resize(window, 300.0, 412.0);
+    assert_eq!(of(&ui, "box"), start, "it fits: it stays");
+    ui.resize(window, 300.0, 300.0);
+    let above = of(&ui, "box");
+    assert_eq!(above.y + above.height + p + g, anchor.y, "{above:?}");
+    // The button itself is below the window's edge.
+    ui.resize(window, 300.0, 195.0);
+    let over = of(&ui, "box");
+    assert!(
+        over.y >= 8.0 + p && over.y + 150.0 + p + 8.0 <= 195.0,
+        "{over:?}"
+    );
+    ui.resize(window, 300.0, 500.0);
+    assert_eq!(of(&ui, "box"), start, "and back");
+
+    // Opened where its side has a third of the window and the content wants
+    // more: on the other side from the start.
+    let ui = open(Edge::Trailing, (300.0, 40.0), (240.0, 30.0), (640.0, 300.0));
+    let (anchor, at) = (of(&ui, "anchor"), of(&ui, "box"));
+    assert_eq!(at.x + at.width + p + g, anchor.x, "{at:?}");
+}
+
 #[test]
 fn a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     let dismissed = Rc::new(Cell::new(0));

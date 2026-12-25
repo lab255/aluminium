@@ -79,9 +79,11 @@
 //! cursor and selection, say) can be drawn the same way by app code.
 
 mod button;
+pub(crate) mod color;
 pub(crate) mod date;
 mod dispatch;
 mod field;
+mod flyout;
 pub mod glyphs;
 mod indicator;
 mod progress;
@@ -99,6 +101,9 @@ mod tests_c;
 mod tests_text;
 
 pub use button::ButtonProps;
+pub use color::{
+    ColorNames, ColorPicker, ColorPickerProps, ColorPickerStyle, ColorStrings, FlyoutEscape,
+};
 pub(crate) use date::Patterns;
 pub use date::{
     CalendarNames, CalendarWords, DateCommit, DatePicker, DatePickerProps, DatePickerStyle,
@@ -145,6 +150,10 @@ pub enum ControlKind {
     /// calendar, or a month in the page. Always themed until backends
     /// have native ones (W6-K3).
     DatePicker,
+    /// A colour picker: a well that opens a panel, the panel in the page,
+    /// or swatches. Always themed until backends have native wells
+    /// (W6-K3).
+    ColorPicker,
 }
 
 impl ControlKind {
@@ -152,7 +161,10 @@ impl ControlKind {
     pub const fn has_native(self) -> bool {
         !matches!(
             self,
-            ControlKind::Segmented | ControlKind::SearchField | ControlKind::DatePicker
+            ControlKind::Segmented
+                | ControlKind::SearchField
+                | ControlKind::DatePicker
+                | ControlKind::ColorPicker
         )
     }
 

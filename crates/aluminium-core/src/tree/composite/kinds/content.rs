@@ -77,6 +77,7 @@ pub(crate) static SECTION: CompositeSpec =
     )
     // Read as data by its form, so it has no view of its own.
     .client_props(&[])
+    .no_outer_layout()
     .props(&[
         PropSpec::opt_text("title", "The section's title."),
         PropSpec::opt_text("footer", "Text under the section."),
@@ -198,6 +199,7 @@ pub(crate) static FIELD: CompositeSpec =
         )
         // Read as data by its form, so it has no view of its own.
         .client_props(&[])
+        .no_outer_layout()
         .props(&[
             PropSpec::text("label", "The label, and the control's accessible name.").required(),
             PropSpec::opt_text(
@@ -244,6 +246,7 @@ pub(crate) static LABELED_CONTENT: CompositeSpec = CompositeSpec::new(
 .doc("A label beside or above read-only content: a form row that is not a field.")
 // Read as data by its form, so it has no view of its own.
 .client_props(&[])
+.no_outer_layout()
 .props(&[
     PropSpec::text("label", "The label.").required(),
     ROW_ICON,
@@ -277,6 +280,7 @@ pub(crate) static NAVIGABLE_ROW: CompositeSpec =
     )
     // Read as data by its form, so it has no view of its own.
     .client_props(&[])
+    .no_outer_layout()
     .props(&[
         PropSpec::text("label", "The label, and the row's accessible name.").required(),
         PropSpec::opt_text("value", "A value shown before the chevron."),

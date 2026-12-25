@@ -1143,6 +1143,7 @@ function specOf(name) {
     handlers,
     slots: kind.slots,
     hasView: kind.clientProps.length > 0,
+    hasLayout: kind.outerLayout,
     streams: kind.props.filter((p) => p.stream).map((p) => p.name),
     // The two-way prop each event reports.
     reported: new Map(reported.map((p) => [p.reportedBy, p])),
@@ -1264,7 +1265,7 @@ class Component {
     } else if (spec.slots.length > 1 && spec.slots.some((s) => s.name === name)) {
       const slot = spec.slots.find((s) => s.name === name);
       this._slot(slot, Array.isArray(value) ? value : [value]);
-    } else if (spec.hasView && name in LAYOUT_PROPS) {
+    } else if (spec.hasLayout && name in LAYOUT_PROPS) {
       const [field, convert] = LAYOUT_PROPS[name];
       if (isReactive(value)) this.layout.set(name, value);
       else this.style[field] = convert(value);

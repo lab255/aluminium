@@ -19,7 +19,8 @@ pub(crate) struct CompositeState {
     pub spec: &'static CompositeSpec,
     /// Unbound props the client set (absent: the default).
     pub props: RefCell<HashMap<&'static str, Value>>,
-    /// Bound props, one signal each (see [`super::PropSpec::bound`]).
+    /// Bound and live props, one signal each (see
+    /// [`super::PropSpec::bound`] and [`super::PropSpec::live`]).
     pub bound: HashMap<&'static str, Signal<Value>>,
     /// Bumped when an unbound prop or a slot changes, here or in a
     /// composite rendered as part of this one: the expansion re-renders.
@@ -31,9 +32,12 @@ pub(crate) struct CompositeState {
     /// Owns the node's signals and its expansion; disposed when the node
     /// is removed.
     pub scope: Scope,
-    /// The layout style the client set (`Op::SetStyle`): its outer layout
-    /// (size, flex, margins, alignment) is applied to the expansion's root.
-    pub style: RefCell<Option<Style>>,
+    /// The style the client set (`Op::SetStyle`).
+    pub style: Signal<Style>,
+    /// That style with its tokens resolved in the theme where the
+    /// expansion's root is mounted: its outer layout (size, flex, margins,
+    /// alignment) lies over that root.
+    pub outer: RefCell<Option<Style>>,
     /// The widget props the client set on the node (`Op::SetProp`), at most
     /// one of a kind: laid over what the expansion mounts, if it is mounted.
     pub client_props: RefCell<Vec<Prop>>,
@@ -249,16 +253,7 @@ impl Composite {
 
     /// A list of records.
     pub fn records(&self, name: &str) -> Vec<Record> {
-        match self.value(name) {
-            Value::List(items) => items
-                .into_iter()
-                .filter_map(|v| match v {
-                    Value::Record(fields) => Some(Record(fields)),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
+        Record::list(self.value(name)).unwrap_or_default()
     }
 
     /// The bound prop `name` as a typed signal for a control's `.bind(..)`:
@@ -312,6 +307,25 @@ impl Composite {
             }
         });
         typed
+    }
+
+    /// The live prop `name` (see [`super::PropSpec::live`]), as `read` makes
+    /// of it, now and whenever the client sets it: the closure is tracked.
+    pub fn live<T: 'static>(
+        &self,
+        name: &str,
+        read: impl Fn(Value) -> T + 'static,
+    ) -> Rc<dyn Fn() -> T> {
+        let spec = self.state.spec.prop(name).filter(|p| p.live);
+        let spec =
+            spec.unwrap_or_else(|| panic!("{} has no live prop {name:?}", self.state.spec.name));
+        let source = self.state.bound[spec.name];
+        Rc::new(move || {
+            read(match source.get() {
+                Value::Null => spec.default.value(),
+                value => value,
+            })
+        })
     }
 
     /// Pass each write to the stream prop `name` (see
@@ -549,6 +563,18 @@ impl SlotChild {
 pub struct Record(pub Vec<(String, Value)>);
 
 impl Record {
+    /// The records of a list; `None` for anything else.
+    pub fn list(value: Value) -> Option<Vec<Record>> {
+        let Value::List(items) = value else {
+            return None;
+        };
+        let records = items.into_iter().filter_map(|v| match v {
+            Value::Record(fields) => Some(Record(fields)),
+            _ => None,
+        });
+        Some(records.collect())
+    }
+
     /// The text field `name`, if set.
     pub fn text(&self, name: &str) -> Option<String> {
         self.0.iter().find_map(|(n, v)| match v {

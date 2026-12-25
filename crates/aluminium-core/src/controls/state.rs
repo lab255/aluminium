@@ -2,7 +2,8 @@
 //! component style in that state becomes surface props.
 
 use crate::protocol::{PointerEvent, PointerPhase, Prop, Rgba};
-use crate::reactive::{signal, Signal};
+use crate::reactive::{signal, Signal, SignalKey};
+use crate::runtime::tree::NodeId;
 use crate::theme::{
     self, Color, ColorToken, ComponentStyle, MetricToken, StateStyle, Theme, ThemeHandle,
 };
@@ -11,6 +12,18 @@ use std::rc::Rc;
 
 /// Nothing painted: a part with no fill or stroke in its style.
 pub(super) const CLEAR: Color = Color::Rgba(Rgba::new(0, 0, 0, 0));
+
+/// What a control edits. A rebuild can put a control of something else in
+/// the place, and so the widget, of another: what the user had not finished
+/// there goes on only where this is the same.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Model {
+    /// The signal the app gave it.
+    Signal(SignalKey),
+    /// The value of a client's node, whose own signal is a new one each
+    /// time the kind is built.
+    Client(NodeId),
+}
 
 /// A themed control's interaction state: hovered, pressed (a pointer press
 /// that started on it and has not ended), focused, and enabled. The

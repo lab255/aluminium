@@ -125,6 +125,7 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
     // As a mount does (`mount_view_at`).
     note_inline(rc, key, stands_for);
     if !scope {
+        super::tree::composite::host::lay_client_style(rc, roots.ids());
         rc.borrow_mut().note_roots(key, roots.ids());
     }
     Ok(())

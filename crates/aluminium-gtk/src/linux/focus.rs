@@ -149,9 +149,40 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
             window.present();
         }
     }
+    // GTK scrolls to what gets the focus. Not to what a press is on: that
+    // would move under the pointer (a colour picker's square, taller than
+    // the flyout it scrolls in).
+    let still = match pressed(shared, &target) {
+        true => followed_by(&target),
+        false => Vec::new(),
+    };
+    for viewport in &still {
+        viewport.set_scroll_to_focus(false);
+    }
     if !target.grab_focus() {
         target.child_focus(gtk4::DirectionType::TabForward);
     }
+    for viewport in &still {
+        viewport.set_scroll_to_focus(true);
+    }
+}
+
+/// Whether the pointer is held on `target` or on something it is in.
+fn pressed(shared: &Shared, target: &gtk4::Widget) -> bool {
+    let state = shared.state.borrow();
+    let mut widgets = state.widgets.values();
+    widgets.any(|entry| {
+        let held = entry.pointer.as_ref().is_some_and(|p| p.captured());
+        let root = held.then(|| entry.native.root());
+        root.is_some_and(|root| *target == root || target.is_ancestor(&root))
+    })
+}
+
+/// The viewports `target` is in that scroll to the focus.
+fn followed_by(target: &gtk4::Widget) -> Vec<gtk4::Viewport> {
+    let parents = std::iter::successors(target.parent(), |w| w.parent());
+    let viewports = parents.filter_map(|w| w.downcast::<gtk4::Viewport>().ok());
+    viewports.filter(|v| v.is_scroll_to_focus()).collect()
 }
 
 /// Raise and focus a window the app asked for, restored if it is minimised.

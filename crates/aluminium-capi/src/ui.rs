@@ -17,13 +17,14 @@ use std::fmt::Write as _;
 /// Kinds without a generated component, with why: their items are JS
 /// objects and their cells closures, which only an adapter written by hand
 /// can turn into records (WAVE6.md §8.2, ruling 3).
-pub const ADAPTERS: [(&str, &str); 6] = [
+pub const ADAPTERS: [(&str, &str); 7] = [
     ("List", "a closure adapter over items (W6-L2)"),
     ("Table", "a closure adapter over items and cells (W6-L2)"),
     ("CellGrid", "takes frames through UpdateCells (W6-L2)"),
     ("DatePicker", "takes JS dates (W6-L2)"),
     ("TimePicker", "takes JS times (W6-L2)"),
     ("DateTimePicker", "takes JS dates (W6-L2)"),
+    ("ColorPicker", "reports colours, final or not (W6-L2)"),
 ];
 
 /// How each composite event reaches an app: the event, the handler prop's
@@ -300,7 +301,7 @@ fn component(out: &mut String, spec: &CompositeSpec) {
         .filter(|n| spec.prop(n).is_some())
         .map(|n| format!("'{n}'"))
         .collect();
-    let layout = match (has_view, own.is_empty()) {
+    let layout = match (spec.outer_layout, own.is_empty()) {
         (false, _) => String::new(),
         (true, true) => ", LayoutProps".into(),
         (true, false) => format!(", Omit<LayoutProps, {}>", own.join(" | ")),

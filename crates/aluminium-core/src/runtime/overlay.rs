@@ -122,6 +122,18 @@ impl OverlayMount {
         self.is_open() && !elsewhere && tree.focused.is_none_or(|id| inner.widget_within(id, host))
     }
 
+    /// Whether the focus is on a widget in the overlay.
+    pub(crate) fn has_focus(&self) -> bool {
+        let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
+            return false;
+        };
+        let Ok(inner) = core.try_borrow() else {
+            return false;
+        };
+        let focused = inner.tree.focused;
+        self.is_open() && focused.is_some_and(|id| inner.widget_within(id, host))
+    }
+
     /// Ask for focus on the widget that had it when the overlay was
     /// shown, if it is still there.
     pub(crate) fn refocus_opener(&self) {
