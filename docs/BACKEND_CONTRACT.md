@@ -573,8 +573,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
      newline. Return with Control or Command (Super, the Windows key), with
      or without Shift and Alt, goes on to the key equivalents and menu
      shortcuts of step 3 (Ctrl+Enter sends a comment), and is the text
-     area's when none of them takes it. (It used to be the text area's
-     always; see [MIGRATING.md](MIGRATING.md#return-with-control-or-command-in-a-text-area).)
+     area's when none of them takes it. A native text area then does what
+     its platform does with the combination: Control-Shift-Return types
+     nothing on Windows. (Return used to be the text area's always; see [MIGRATING.md](MIGRATING.md#return-with-control-or-command-in-a-text-area).)
    * A text input or secure input reports plain Return as `Submitted`. The
      key then **continues** to step 3, so Return in a form field submits it
      and activates the default button, in that order.
