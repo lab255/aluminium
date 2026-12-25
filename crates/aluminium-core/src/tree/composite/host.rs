@@ -509,7 +509,7 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             drop(inner);
             // W6-A2: an overlay layer after the client's content, so dialogs
             // and toasts the client shows have somewhere to go.
-            crate::runtime::overlay::create_layer(rc, window, root);
+            crate::runtime::overlay::create_client_layer(rc, window, root);
             expand_attached(rc);
             bump_placed(rc);
             Ok(())

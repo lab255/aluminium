@@ -6827,3 +6827,42 @@ fn a_token_margin_is_the_theme_where_the_control_is_mounted() {
         assert_eq!(x(&ui), group(large), "{at}: the window's changed");
     }
 }
+
+/// A window whose root is a component is laid out as a Rust window with it,
+/// layer or not, and so it is after its children were put in a new order.
+#[test]
+fn a_root_component_fills_its_window_and_can_be_reordered() {
+    let mut ops = vec![create(1, "VStack")];
+    for (id, title) in [(2, "a"), (3, "b"), (4, "c")] {
+        ops.extend([create(id, "Text"), prop(id, "text", text(title))]);
+        ops.push(slot(1, "children", id));
+    }
+    ops.extend([prop(1, "justify", text("End")), open(1)]);
+    let mut ui = client(&ops);
+    let rust = |titles: [&'static str; 3]| {
+        let mut ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("Settings", move || {
+                    VStack::new()
+                        .justify(Justify::End)
+                        .children(titles.map(Text::new))
+                        .into()
+                })
+                .size(480.0, 360.0),
+            ),
+        );
+        ui.flush();
+        dump(&ui)
+    };
+    assert_eq!(dump(&ui), rust(["a", "b", "c"]));
+    ui.core()
+        .apply_ops(&[Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(4),
+            before: Some(NodeId(2)),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), rust(["c", "a", "b"]));
+}

@@ -82,6 +82,9 @@ pub(crate) struct Node {
     pub explicit_pointer: Option<crate::protocol::PointerMask>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
+    /// The core's overlay layer in an ops client's window: the last child
+    /// of its root, and none of the content's (see [`Tree::content_len`]).
+    pub overlay_layer: bool,
     /// The node is a composite (WS-3 Phase B): the runtime expands it
     /// when it is attached.
     pub composite: bool,
@@ -881,17 +884,36 @@ impl Tree {
         self.ids.get(&id).and_then(|k| self.nodes[*k].window)
     }
 
+    /// The nodes in `id`: its content.
     pub(crate) fn children(&self, id: NodeId) -> Vec<NodeId> {
         self.ids
             .get(&id)
             .map(|k| {
-                self.nodes[*k]
-                    .children
-                    .iter()
-                    .map(|c| self.nodes[*c].id)
-                    .collect()
+                let content = &self.nodes[*k].children[..self.content_len(*k)];
+                content.iter().map(|c| self.nodes[*c].id).collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Mark `key` as the overlay layer of the root it is in, which was laid
+    /// out around it as around its content.
+    pub(crate) fn set_overlay_layer(&mut self, key: LKey) {
+        self.nodes[key].overlay_layer = true;
+        self.refresh_layout_style(key);
+        if let Some(root) = self.nodes[key].parent {
+            self.refresh_transparent_host(root);
+        }
+    }
+
+    /// How many of `key`'s children are its content: all, but for the
+    /// overlay layer that stays last in the root of a client's window,
+    /// whoever builds or edits the content.
+    pub(crate) fn content_len(&self, key: LKey) -> usize {
+        let children = &self.nodes[key].children;
+        let layer = children
+            .last()
+            .is_some_and(|c| self.nodes[*c].overlay_layer);
+        children.len() - usize::from(layer)
     }
 
     /// The props the builds gave a node: what it has applied, without those
@@ -995,6 +1017,7 @@ impl Tree {
             explicit_focusable: None,
             explicit_pointer: None,
             layout_transparent: false,
+            overlay_layer: false,
             composite: false,
             slot_owner: None,
         });
@@ -1092,7 +1115,7 @@ impl Tree {
                 .set_style(child_node.taffy, taffy_style)
                 .expect("taffy set_style");
         }
-        let index = at.unwrap_or(self.nodes[parent].children.len());
+        let index = at.unwrap_or(self.content_len(parent));
         let (parent_taffy, child_taffy) = (self.nodes[parent].taffy, self.nodes[child].taffy);
         self.taffy
             .insert_child_at_index(parent_taffy, index, child_taffy)
@@ -1156,11 +1179,11 @@ impl Tree {
     /// Remove the children of `key` from index `start` on.
     pub(crate) fn remove_children_from(&mut self, key: LKey, start: usize) -> Removed {
         let mut removed = Removed::default();
-        let node = &mut self.nodes[key];
-        if start >= node.children.len() {
+        let end = self.content_len(key);
+        if start >= end {
             return removed;
         }
-        let gone = node.children.split_off(start);
+        let gone: Vec<LKey> = self.nodes[key].children.drain(start..end).collect();
         for child in gone {
             self.remove_or_rescue(child, &mut removed);
         }
@@ -1801,7 +1824,7 @@ impl Tree {
     fn with_transparency(&self, key: LKey, own: taffy::Style) -> taffy::Style {
         let mut style = self.as_transparent_host(key, own);
         let node = &self.nodes[key];
-        if node.parent.is_some_and(|p| self.hosts_transparently(p)) {
+        if !node.overlay_layer && node.parent.is_some_and(|p| self.hosts_transparently(p)) {
             fill_host(&mut style);
         }
         style
@@ -1810,7 +1833,7 @@ impl Tree {
     /// Whether `key` is a transparent host with its one child.
     fn hosts_transparently(&self, key: LKey) -> bool {
         let node = &self.nodes[key];
-        node.layout_transparent && node.children.len() == 1
+        node.layout_transparent && self.content_len(key) == 1
     }
 
     /// `style` with `key`'s child's outer layout, if `key` hosts it
@@ -2028,7 +2051,17 @@ impl Tree {
     /// permutation of its current children) and emit the `Reorder`s that
     /// move their widgets to match. `old_index[i]` is the position
     /// `order[i]` had before.
-    pub(crate) fn reorder_children(&mut self, host: LKey, order: Vec<LKey>, old_index: &[usize]) {
+    pub(crate) fn reorder_children(
+        &mut self,
+        host: LKey,
+        mut order: Vec<LKey>,
+        old_index: &[usize],
+    ) {
+        // An overlay layer is none of them, and stays where it is.
+        let mut old_index = old_index.to_vec();
+        let content = self.content_len(host);
+        order.extend_from_slice(&self.nodes[host].children[content..]);
+        old_index.extend(content..self.nodes[host].children.len());
         if self.nodes[host].children != order {
             let taffy_children: Vec<taffy::NodeId> =
                 order.iter().map(|k| self.nodes[*k].taffy).collect();
@@ -2039,7 +2072,7 @@ impl Tree {
             self.nodes[host].children = order;
             self.layout_dirty = true;
         }
-        super::order::emit_reorders(self, host, old_index);
+        super::order::emit_reorders(self, host, &old_index);
     }
 
     /// Move the attached child at index `from` of `parent` to index `to`
