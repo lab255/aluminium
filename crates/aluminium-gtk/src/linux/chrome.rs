@@ -454,8 +454,9 @@ fn action_name(id: ToolbarItemId) -> String {
 
 /// Install `toolbar` in `window` in the place of the current one, or remove
 /// it. An item the window has already (the same id) keeps its widget, so a
-/// search field keeps its text, selection, focus and composition; a widget
-/// that stays in its part of the header bar is never taken out of it.
+/// search field keeps its text, selection and focus; a widget that stays in
+/// its part of the header bar is never taken out of it, which would end a
+/// composition.
 pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option<NativeToolbar>) {
     let state = shared.state.borrow();
     let Some(entry) = state.windows.get(&window) else {
@@ -517,6 +518,9 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                             entry.selection_bounds().unwrap_or((caret, caret))
                         });
                         moved = Some((w.clone(), selection));
+                        // GTK moves the focus on from a widget that is taken
+                        // out, some time later, if it has it then.
+                        gtk4::prelude::GtkWindowExt::set_focus(&entry.window, gtk4::Widget::NONE);
                     }
                     take_out(&w);
                 }
@@ -534,18 +538,14 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
     }
     drop(state);
     if let Some((widget, selection)) = moved {
-        let restore = move || {
-            widget.grab_focus();
-            // Focus alone selects all the text.
-            if let (Some(entry), Some((from, to))) =
-                (widget.downcast_ref::<gtk4::SearchEntry>(), selection)
-            {
-                entry.select_region(from, to);
-            }
-        };
-        restore();
-        // GTK moves the focus on from a widget that was taken out, late.
-        glib_idle(restore);
+        // Now and not later, when something else may have the focus.
+        widget.grab_focus();
+        // Focus alone selects all the text.
+        if let (Some(entry), Some((from, to))) =
+            (widget.downcast_ref::<gtk4::SearchEntry>(), selection)
+        {
+            select_after_move(entry, from, to);
+        }
     }
     if menu_changed {
         super::menu::watch_bar(shared, window);
@@ -610,6 +610,36 @@ impl Chrome {
             .filter(|(_, widget)| matches!(widget, ItemWidget::MenuEntry(_)));
         entries.map(|(i, _)| (i.id, i.title.clone())).collect()
     }
+}
+
+/// Select `from..to` in `entry`, and once more if X11 clears it: the primary
+/// selection that the field had before it was taken out of the window is
+/// released late, and GTK takes that for another program's claim. A user who
+/// deselects leaves the primary selection with this program.
+fn select_after_move(entry: &gtk4::SearchEntry, from: i32, to: i32) {
+    entry.select_region(from, to);
+    if from == to {
+        return;
+    }
+    let (weak, text) = (entry.downgrade(), entry.text());
+    let clipboard = entry.primary_clipboard();
+    let watch = clipboard.connect_local_notify(move |clipboard| {
+        let Some(entry) = weak.upgrade().filter(|_| !clipboard.is_local()) else {
+            return;
+        };
+        let window = entry.root().and_downcast::<gtk4::Window>();
+        let focus = window.and_then(|w| gtk4::prelude::GtkWindowExt::focus(&w));
+        if focus.is_some_and(|f| f.is_ancestor(&entry))
+            && entry.selection_bounds().is_none()
+            && [from, to].contains(&entry.position())
+            && entry.text() == text
+        {
+            entry.select_region(from, to);
+        }
+    });
+    gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+        clipboard.disconnect(watch);
+    });
 }
 
 fn take_out(widget: &gtk4::Widget) {

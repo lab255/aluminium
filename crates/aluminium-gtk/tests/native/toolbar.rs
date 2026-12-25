@@ -223,6 +223,30 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     assert_eq!(field.selection_bounds(), Some((2, 6)));
     assert!(has_focus(&driver, &field));
 
+    // A composition goes on while items come and go around the field.
+    let around = |driver: &mut GtkTestDriver, before: bool, after: bool| {
+        let mut items = vec![search("Search", Search)];
+        if before {
+            items.insert(0, button(901, "Back", Search));
+            items.insert(0, button(906, "Up", Navigation));
+        }
+        if after {
+            items.push(button(907, "Next", Search));
+            items.push(button(908, "Share", Primary));
+        }
+        set(driver, items);
+    };
+    field.set_position(-1); // it would replace the selection
+    driver.compose_in_toolbar_search(MAIN, find, "か").unwrap();
+    for (before, after) in [(false, false), (true, false), (true, true), (false, true)] {
+        around(&mut driver, before, after);
+        let marked = driver.toolbar_marked_text(MAIN, find);
+        assert_eq!(marked.as_deref(), Some("か"), "{before}, {after}");
+        assert!(has_focus(&driver, &field));
+    }
+    driver.compose_in_toolbar_search(MAIN, find, "").unwrap();
+    field.select_region(2, 6);
+
     // In every other part of the header bar.
     for part in [Navigation, Primary, Search] {
         set(&mut driver, vec![search("Search", part)]);
@@ -231,6 +255,40 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
         assert_eq!(field.selection_bounds(), Some((2, 6)), "{part:?}");
         assert!(has_focus(&driver, &field), "{part:?}");
     }
+
+    // What gets the focus right after a move keeps it: another field, or
+    // nothing, and a field that is gone by then does not come back.
+    let other = |placement| {
+        let mut item = button(909, "", placement);
+        item.kind = ToolbarItemKind::Search {
+            placeholder: "Other".into(),
+        };
+        item
+    };
+    set(&mut driver, vec![search("Search", Search), other(Primary)]);
+    let (_, second) = entry(&items(&driver), "Other");
+    assert!(has_focus(&driver, &field));
+    let move_to = |driver: &mut GtkTestDriver, items: Option<Vec<NativeToolbarItem>>| {
+        driver.apply_mutations(vec![Mutation::SetToolbar {
+            window: MAIN,
+            toolbar: items.map(NativeToolbar::new),
+        }]);
+    };
+    let moved = vec![search("Search", Navigation), other(Primary)];
+    move_to(&mut driver, Some(moved));
+    assert!(has_focus(&driver, &field), "at once");
+    second.grab_focus();
+    driver.pump(SETTLE);
+    assert!(has_focus(&driver, &second), "the later focus stays");
+    field.grab_focus();
+    let moved = vec![search("Search", Search), other(Primary)];
+    move_to(&mut driver, Some(moved));
+    move_to(&mut driver, Some(vec![other(Primary)]));
+    second.grab_focus();
+    driver.pump(SETTLE);
+    assert!(field.parent().is_none());
+    assert!(has_focus(&driver, &second), "the field is gone");
+
     driver.apply_mutations(vec![Mutation::SetToolbar {
         window: MAIN,
         toolbar: None,
