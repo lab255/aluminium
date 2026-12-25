@@ -799,13 +799,17 @@ Within `ui`:
 * The layout props a component takes from outside (`width`, `margin`,
   `grow` and the others) have no effect yet on `ui.Button`,
   `ui.TextInput`, `ui.SecureInput`, `ui.Checkbox`, `ui.Switch`, `ui.Select`,
-  `ui.RadioGroup`, `ui.Slider`, `ui.NumberInput` and `ui.ProgressBar`. Put
-  the control in a stack that has them.
+  `ui.RadioGroup`, `ui.Slider`, `ui.NumberInput` and `ui.ProgressBar`
+  while their `controlStyle` is `'Auto'`, the default; with `'Native'` or
+  `'Themed'` they work. Put the control in a stack that has them.
 * A prop that changes what a component is made of mounts its content again:
   `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
   becomes empty or stops being; `scroll` of `ui.Page`; `role` of
   `ui.Surface` to or from `'None'` (`'Group'` is the default, unlike
-  Rust's `Surface::new()`); `autosave` of a split.
+  Rust's `Surface::new()`); `autosave` of a split; `label` of `ui.Sidebar`,
+  and of a `ui.Table` the platform does not draw, when it comes or goes;
+  `controlSize` of a stack, grid or page that is itself in a cell of a
+  `ui.Grid`.
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
   the widget props.
 * The parts of `ui.Select`'s and the pickers' popups have no `testId`.
