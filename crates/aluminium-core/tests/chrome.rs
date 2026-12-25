@@ -314,6 +314,12 @@ fn a_disabled_toolbar_search_takes_no_focus_and_reports_what_it_had_taken() {
     };
     commit(&mut ui, "taken");
     assert_eq!(*log.borrow(), ["taken"]);
+    ui.deliver(Event::ToolbarSearchChanged {
+        window: WindowId(2),
+        item,
+        text: "elsewhere".into(),
+    });
+    assert_eq!(*log.borrow(), ["taken"], "another window's id");
     enabled.set(true);
     ui.flush();
     assert_eq!(focus(&mut ui), (None, Some(item)), "enabled");

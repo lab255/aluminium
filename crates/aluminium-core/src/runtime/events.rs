@@ -403,8 +403,9 @@ impl UiCore {
                 let _ = self.route_to_owner(id, event);
                 self.context_menu_requested(id, x, y)
             }
-            Event::ToolbarSearchChanged { item, text, .. } => {
-                chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
+            Event::ToolbarSearchChanged { window, item, text } => {
+                let handle = super::context::host_handle(&self.inner);
+                chrome::toolbar_search(&handle, window, item, text);
                 Flow::Finish
             }
             Event::SplitChanged(change) => self.call_bound(

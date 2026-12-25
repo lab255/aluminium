@@ -180,6 +180,11 @@ pub(super) struct CommandBar {
     /// Counts the search fields that were asked to take the focus, by the app
     /// or the user: the latest one gets it.
     asked: u32,
+    /// Where the keyboard is as far as the bar knows: where it was when an
+    /// operation that calls out began, or where the bar has put it since. If
+    /// it is elsewhere after, the app or the user moved it, and it stays
+    /// there (`logic::may_take_focus`).
+    expects: HWND,
     /// The label font, for painting and the `EDIT`, at `font_dpi`.
     font: HFONT,
     font_dpi: u32,
@@ -605,6 +610,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             back_to: HWND::default(),
             generation: 0,
             asked: 0,
+            expects: HWND::default(),
             font: HFONT::default(),
             font_dpi: 0,
             edit_brushes: Vec::new(),
@@ -922,27 +928,47 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
         }
         (reveal, bar.asked)
     };
+    expect_focus(shared, window, root);
     match reveal {
         Reveal::Refused => return,
         Reveal::Open => {}
         // The field that has the focus now is about to lose it.
         Reveal::Covered(_) => lay_out(shared, window, false),
     }
-    if let Some(edit) = field_to_focus(shared, window, item, asked) {
+    if let Some(edit) = field_to_focus(shared, window, root, item, asked) {
         give_focus(shared, window, root, edit);
     }
 }
 
+/// An operation that may call out, and then give the keyboard to the bar,
+/// begins: whoever moves the keyboard from here on, keeps it.
+fn expect_focus(shared: &Shared, window: WindowId, root: HWND) {
+    let focus = focus_in(shared, window, root);
+    if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
+        bar.expects = focus;
+    }
+}
+
+/// Whether the keyboard is where the bar knows it to be, since
+/// [`expect_focus`].
+fn focus_as_expected(shared: &Shared, window: WindowId, root: HWND) -> bool {
+    let focus = focus_in(shared, window, root);
+    bar_of(&shared.state.borrow(), window).is_some_and(|bar| bar.expects == focus)
+}
+
 /// Search item `item`'s field, to give it the focus after a layout, as the
 /// bar is now: none if an event that reached the app during the layout took
-/// the field out of the bar's place for it, or asked for another one (`asked`
-/// is then not the latest, `CommandBar::asked`).
+/// the field out of the bar's place for it, asked for another one (`asked`
+/// is then not the latest, `CommandBar::asked`), or moved the keyboard, in the
+/// bar or out of it ([`expect_focus`]).
 fn field_to_focus(
     shared: &Shared,
     window: WindowId,
+    root: HWND,
     item: ToolbarItemId,
     asked: u32,
 ) -> Option<HWND> {
+    let focus = focus_in(shared, window, root);
     let st = shared.state.borrow();
     let bar = bar_of(&st, window)?;
     let index = bar.index_of(item)?;
@@ -952,7 +978,8 @@ fn field_to_focus(
     };
     let shows =
         logic::open_field_usable(field, &bar.items) && !logic::field_hides(&bar.layout, index);
-    (bar.asked == asked && shows).then(|| bar.field(item).map(|f| f.edit))?
+    let takes = logic::may_take_focus(bar.asked == asked, bar.expects, focus);
+    (takes && shows).then(|| bar.field(item).map(|f| f.edit))?
 }
 
 /// Give the keyboard focus to `target`, a control of window `root` that
@@ -963,6 +990,10 @@ fn give_focus(shared: &Shared, window: WindowId, root: HWND, target: HWND) {
         super::procs::is_shown_in(root, target),
         "the keyboard would go to a hidden control"
     );
+    // Before the call: what the app does inside it is not the bar's doing.
+    if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
+        bar.expects = target;
+    }
     // SAFETY: a plain query.
     if unsafe { GetActiveWindow() } == root {
         // SAFETY: a focus change on a live window of this thread.
@@ -1168,10 +1199,9 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
     // hands it on before it is hidden: hiding it would leave the keyboard
     // nowhere.
     let hidden = place_fields(shared, window, font, dpi, top);
-    for _ in 0..SETTLE_ROUNDS {
-        if !settle_focus(shared, window, None) {
-            break;
-        }
+    let settled = (0..SETTLE_ROUNDS).any(|_| !settle_focus(shared, window, None));
+    if !settled {
+        leave_hidden_field(shared, window);
     }
     for edit in hidden {
         let hides = bar_of(&shared.state.borrow(), window).is_some_and(|bar| {
@@ -1192,6 +1222,37 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
     if changed {
         super::command_bar_uia::structure_changed(shared, window);
     }
+}
+
+/// The app put the keyboard back into fields that cannot have it, as often as
+/// the bar took it out: from one that is about to be hidden it goes to the bar
+/// itself, else to the window, where no field can lose it again.
+fn leave_hidden_field(shared: &Rc<Shared>, window: WindowId) {
+    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+        return;
+    };
+    let focus = focus_in(shared, window, root);
+    let target = {
+        let mut st = shared.state.borrow_mut();
+        let Some(bar) = bar_mut(&mut st, window) else {
+            return;
+        };
+        let field = bar.field_of_edit(focus);
+        let Some(index) = field.and_then(|f| bar.index_of(f.item)) else {
+            return;
+        };
+        if !logic::field_hides(&bar.layout, index) {
+            return;
+        }
+        match logic::refuge(&bar.layout, &bar.items, bar.focus) {
+            Some(slot) => {
+                bar.focus = Some(slot);
+                bar.hwnd
+            }
+            None => root,
+        }
+    };
+    give_focus(shared, window, root, target);
 }
 
 /// The bar font at `dpi`, made when the DPI changes.
@@ -2554,6 +2615,9 @@ fn search_left(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
 
 /// Close an opened search; `refocus` gives the focus to its button.
 fn close_search(shared: &Rc<Shared>, window: WindowId, refocus: bool) {
+    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+        return;
+    };
     let index = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
@@ -2575,8 +2639,11 @@ fn close_search(shared: &Rc<Shared>, window: WindowId, refocus: bool) {
             });
         }
     }
-    lay_out(shared, window, false);
     if refocus {
+        expect_focus(shared, window, root);
+    }
+    lay_out(shared, window, false);
+    if refocus && focus_as_expected(shared, window, root) {
         let bar_hwnd = bar_of(&shared.state.borrow(), window).map(|b| b.hwnd);
         if let Some(bar_hwnd) = bar_hwnd {
             // SAFETY: a live child window of this thread.
@@ -2706,6 +2773,9 @@ pub(super) fn activate(shared: &Rc<Shared>, window: WindowId, slot: Slot, keyboa
 
 /// Open collapsed search item `item` over the bar and focus its field.
 fn open_search(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
+    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+        return;
+    };
     let asked = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
@@ -2718,11 +2788,19 @@ fn open_search(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
         bar.asked = bar.asked.wrapping_add(1);
         bar.asked
     };
+    expect_focus(shared, window, root);
+    // SAFETY: a plain query.
+    let active = unsafe { GetActiveWindow() } == root;
     relayout(shared, window);
-    if let Some(edit) = field_to_focus(shared, window, item, asked) {
-        // SAFETY: a live EDIT of this thread.
-        unsafe {
-            let _ = SetFocus(Some(edit));
+    if let Some(edit) = field_to_focus(shared, window, root, item, asked) {
+        if active {
+            // Not over another window that the app has activated since.
+            give_focus(shared, window, root, edit);
+        } else {
+            // SAFETY: a live EDIT of this thread.
+            unsafe {
+                let _ = SetFocus(Some(edit));
+            }
         }
     }
 }

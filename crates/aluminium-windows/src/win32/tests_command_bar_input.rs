@@ -910,6 +910,65 @@ fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
     }
 }
 
+/// The user composes in A and clicks the button of B. A commits as it loses
+/// the keyboard, and the app answers by focusing a text input of the content:
+/// there it stays, and with every other field however the bar was asked to
+/// take it.
+#[test]
+fn the_keyboard_stays_where_the_app_put_it_while_a_search_opens() {
+    let _serial = serial();
+    for by_app in [false, true] {
+        let content = FocusHandle::new();
+        let log = Log::default();
+        let (l, h, c) = (log.clone(), content.clone(), content.clone());
+        let mut driver = start(
+            App::new().window(
+                Window::new("Two", move || TextInput::new().focus_handle(&c).into())
+                    .size(700.0, 200.0)
+                    .toolbar(move || {
+                        let (l, h) = (l.clone(), h.clone());
+                        let a = ToolbarItem::search("A").on_change(move |t| {
+                            l.borrow_mut().push(t);
+                            h.focus();
+                        });
+                        Toolbar::new().item(a).item(ToolbarItem::search("B"))
+                    }),
+            ),
+        );
+        let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+        driver.compose_in_toolbar_search(W, ids[0], "ka").unwrap();
+        commits_on_leaving(&driver, ids[0], Some("か"));
+        // A stays open, with the keyboard in it.
+        driver.resize_window(W, 260.0, 200.0).unwrap();
+        let b = slot_of(&driver, ids[1]);
+        let collapsed = matches!(
+            b,
+            Slot::Search {
+                collapsed: true,
+                ..
+            }
+        );
+        assert!(collapsed, "B is a button: {b:?}");
+        let shared = driver.session().shared.clone();
+        if by_app {
+            let batch = vec![Mutation::FocusToolbarItem {
+                window: W,
+                item: ids[1],
+            }];
+            super::dispatch::apply_batch(&shared, batch).expect("apply");
+        } else {
+            driver.click_slot(W, b).unwrap();
+        }
+        driver.pump(SETTLE);
+        assert_eq!(*log.borrow(), ["か"], "by_app: {by_app}");
+        assert_eq!(driver.toolbar_focus(W), None, "by_app: {by_app}");
+        let input = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+        // SAFETY: a plain query.
+        assert_eq!(unsafe { GetFocus() }, input, "by_app: {by_app}");
+        assert!(driver.take_error().is_none(), "by_app: {by_app}");
+    }
+}
+
 /// What the input method committed is reported once, though the app disabled
 /// the item before the composition ended. An item that is gone reports
 /// nothing.
