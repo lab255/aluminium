@@ -279,7 +279,8 @@ impl HeadlessUi {
                             Some(old) => {
                                 assert!(
                                     std::mem::discriminant(&old.kind)
-                                        == std::mem::discriminant(&item.kind),
+                                        == std::mem::discriminant(&item.kind)
+                                        && old.checked.is_some() == item.checked.is_some(),
                                     "toolbar item id {:?} reused for another kind",
                                     item.id
                                 );

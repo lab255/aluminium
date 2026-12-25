@@ -38,8 +38,8 @@ pub const TESTS: &[(&str, fn())] = &[
         a_toolbar_item_that_stays_takes_its_new_place_and_properties,
     ),
     (
-        "chrome::a_toolbar_item_that_is_no_toggle_now_lets_a_new_one_in",
-        a_toolbar_item_that_is_no_toggle_now_lets_a_new_one_in,
+        "chrome::a_misbehaving_peer_that_makes_a_toggle_a_button_gets_its_new_item_too",
+        a_misbehaving_peer_that_makes_a_toggle_a_button_gets_its_new_item_too,
     ),
     (
         "chrome::two_searches_in_the_overflow_menu_take_the_focus_in_turn",
@@ -2607,8 +2607,8 @@ fn a_toolbar_search_keeps_its_item_while_the_sidebar_collapses() {
 
 /// The contract beyond what the core does today: an item in front of one
 /// that stays and one behind it change places while it has the focus, it
-/// takes a new prompt, a button becomes a toggle, and what is left out
-/// goes. The same items again make nothing new.
+/// takes a new prompt, a toggle comes in place of a button, and what is left
+/// out goes. The same items again make nothing new.
 fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     use aluminium_core::protocol::{
         NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind,
@@ -2694,7 +2694,8 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     assert_eq!(prompt.to_string(), "Search");
     editing("another order");
 
-    // A toggle is another native item, in the same place.
+    // A toggle is another item, in the same place.
+    send.id = ToolbarItemId(907);
     send.checked = Some(true);
     let toggled = vec![send, search("Search"), button(901, "Back")];
     set(&mut driver, toggled);
@@ -2708,10 +2709,11 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     editing("alone");
 }
 
-/// An item that stays but needs another native item (a toggle that is a
-/// button now, and the other way) goes out before anything goes in: an item
+/// A misbehaving peer repeats an id for a toggle that is a button now, and
+/// the other way, which the contract does not allow (the headless reference
+/// refuses it). The item, which needs another native one, goes out before anything goes in: an item
 /// that is new in the same change is there too, wherever it goes.
-fn a_toolbar_item_that_is_no_toggle_now_lets_a_new_one_in() {
+fn a_misbehaving_peer_that_makes_a_toggle_a_button_gets_its_new_item_too() {
     use aluminium_core::protocol::{NativeToolbar, NativeToolbarItem, ToolbarItemId};
     let window = WindowId(1);
     let body = Window::new("Items", || Text::new("x").into()).size(900.0, 240.0);

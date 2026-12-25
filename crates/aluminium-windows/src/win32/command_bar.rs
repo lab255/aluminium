@@ -106,8 +106,8 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus,
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    EnableWindow, GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture,
+    SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetAncestor,
@@ -849,7 +849,7 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
     // SAFETY: plain queries and a focus change on live windows of this
     // thread.
     unsafe {
-        if windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() == root {
+        if GetActiveWindow() == root {
             let _ = SetFocus(Some(edit));
         } else if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
             w.last_focus = edit;
@@ -861,8 +861,29 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
 // Layout
 
 /// Lay window `window`'s bar out again at its current width and DPI, and
-/// place the bar, its search field and its tooltips.
+/// place the bar, its search field and its tooltips. The search field with
+/// the keyboard focus is the last to collapse.
 pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
+    lay_out(shared, window, true);
+}
+
+/// The control of window `root` that has the keyboard focus or, while the
+/// window is inactive, gets it back (`procs.rs`, `on_activate`).
+fn focus_in(shared: &Shared, window: WindowId, root: HWND) -> HWND {
+    // SAFETY: plain queries.
+    let (focus, active) = unsafe { (GetFocus(), GetActiveWindow()) };
+    if active == root {
+        return focus;
+    }
+    let st = shared.state.borrow();
+    st.windows
+        .get(&window.0)
+        .map_or(HWND::default(), |w| w.last_focus)
+}
+
+/// [`relayout`]; without `keep_focused` the field with the focus collapses
+/// as any other (a search the user closes).
+fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
     let Some((root, dpi, top)) = ({
         let st = shared.state.borrow();
         st.windows
@@ -878,12 +899,18 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
     let width_px = client.right - client.left;
     let height_px = bar_px(dpi);
     ensure_font(shared, window, dpi);
-    let (bar_hwnd, items, expanded, font) = {
+    let focus = focus_in(shared, window, root);
+    let (bar_hwnd, items, expanded, focused, font) = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
             return;
         };
-        (bar.hwnd, bar.items.clone(), bar.expanded_index(), bar.font)
+        let focused = bar
+            .field_of_edit(focus)
+            .filter(|_| keep_focused)
+            .and_then(|f| bar.index_of(f.item));
+        let expanded = bar.expanded_index();
+        (bar.hwnd, bar.items.clone(), expanded, focused, bar.font)
     };
     let measure = label_measurer(font, dpi);
     let layout = logic::layout(
@@ -891,6 +918,7 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
         to_pt(width_px, dpi),
         &|label: &str| measure(label),
         expanded,
+        focused,
     );
     let changed = {
         let mut st = shared.state.borrow_mut();
@@ -932,8 +960,7 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
     }
     // A field about to be hidden that has the focus hands it to its
     // search button, so the keyboard is not left nowhere.
-    // SAFETY: plain query.
-    let focus = unsafe { GetFocus() };
+    let focus = focus_in(shared, window, root);
     let hidden_focus = {
         let mut st = shared.state.borrow_mut();
         bar_mut(&mut st, window).and_then(|bar| {
@@ -957,9 +984,15 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
         })
     };
     if let Some(bar_hwnd) = hidden_focus {
-        // SAFETY: a live child window of this thread.
+        // SAFETY: a plain query, and a live child window of this thread.
         unsafe {
-            let _ = SetFocus(Some(bar_hwnd));
+            if GetFocus() == focus {
+                let _ = SetFocus(Some(bar_hwnd));
+            } else if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
+                // An inactive window: the button has the focus when it is
+                // active again.
+                w.last_focus = bar_hwnd;
+            }
         }
     }
     place_fields(shared, window, font, dpi, top);
@@ -2341,7 +2374,7 @@ fn close_search(shared: &Rc<Shared>, window: WindowId, refocus: bool) {
             });
         }
     }
-    relayout(shared, window);
+    lay_out(shared, window, false);
     if refocus {
         let bar_hwnd = bar_of(&shared.state.borrow(), window).map(|b| b.hwnd);
         if let Some(bar_hwnd) = bar_hwnd {

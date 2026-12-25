@@ -25,6 +25,10 @@
 //!   then principal, then navigation (WinUI's dynamic overflow). The menu
 //!   lists the moved commands first, in bar order, then the secondary ones,
 //!   with a separator between the two groups.
+//! * **The focused search field goes last.** While the user types in a
+//!   search field, the other fields collapse and the commands move first,
+//!   and the field then gives way below its minimum to the buttons that are
+//!   left. It collapses only in a bar with no room for the field alone.
 
 // Off Windows only the unit tests use it.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -262,12 +266,14 @@ fn overflow_rank(item: &NativeToolbarItem) -> u8 {
 
 /// Lay `items` out in a bar `width` points wide. `label_width` measures a
 /// label in points. With `expanded_search` set, that search field covers
-/// the bar (a collapsed search the user opened).
+/// the bar (a collapsed search the user opened). The search field
+/// `focused_search` has the keyboard focus: it is the last to collapse.
 pub(crate) fn layout(
     items: &[NativeToolbarItem],
     width: f32,
     label_width: &dyn Fn(&str) -> f32,
     expanded_search: Option<usize>,
+    focused_search: Option<usize>,
 ) -> BarLayout {
     if let Some(index) = expanded_search.filter(|i| {
         items
@@ -312,13 +318,18 @@ pub(crate) fn layout(
         .collect();
     let avail = (width - 2.0 * BAR_PADDING).max(0.0);
 
+    // The search field that stays open when the others collapse: the focused
+    // one, unless it does not fit even alone.
+    let kept = focused_search
+        .filter(|i| avail >= SEARCH_MIN_WIDTH && *i < items.len() && is_search(*i) && shown[*i]);
+
     let widths = |shown: &[bool], search_width: f32, collapsed: bool| -> Vec<f32> {
         (0..items.len())
             .map(|i| {
                 if !shown[i] {
                     0.0
                 } else if is_search(i) {
-                    if collapsed {
+                    if collapsed && kept != Some(i) {
                         ICON_BUTTON_WIDTH
                     } else {
                         search_width
@@ -371,6 +382,11 @@ pub(crate) fn layout(
                 shown[i] = false;
                 moved.push(i);
             }
+            // Only search buttons and "…" are left beside the kept field: it
+            // makes room for them, so that each stays in reach.
+            None if kept.is_some() && search_width > ICON_BUTTON_WIDTH => {
+                search_width = (search_width - (need - avail)).max(ICON_BUTTON_WIDTH);
+            }
             None => break, // nothing left to move: the bar clips
         }
     }
@@ -404,7 +420,7 @@ pub(crate) fn layout(
         if is_search(i) {
             Slot::Search {
                 index: i,
-                collapsed,
+                collapsed: collapsed && kept != Some(i),
             }
         } else {
             Slot::Item(i)
@@ -631,7 +647,7 @@ mod tests {
             search(4),
             button(5, "Print", Secondary, true),
         ];
-        let l = layout(&items, 1000.0, &ten, None);
+        let l = layout(&items, 1000.0, &ten, None, None);
         let slots: Vec<Slot> = l.placed.iter().map(|p| p.slot).collect();
         assert_eq!(
             slots,
@@ -665,7 +681,7 @@ mod tests {
     #[test]
     fn no_overflow_button_when_everything_fits() {
         let items = vec![button(1, "Add", Primary, true), search(2)];
-        let l = layout(&items, 800.0, &ten, None);
+        let l = layout(&items, 800.0, &ten, None, None);
         assert!(l.find(Slot::Overflow).is_none());
         assert!(l.overflow.is_empty());
         let field = l.search_fields().next().unwrap();
@@ -682,7 +698,7 @@ mod tests {
             kind(3, ToolbarItemKind::FlexibleSpace, Primary),
             button(4, "Share", Primary, false),
         ];
-        let l = layout(&items, 600.0, &ten, None);
+        let l = layout(&items, 600.0, &ten, None, None);
         let share = l.find(Slot::Item(3)).unwrap();
         assert_eq!(share.x + share.width, 600.0 - BAR_PADDING);
         let delete = l.find(Slot::Item(1)).unwrap();
@@ -700,17 +716,17 @@ mod tests {
             search(4),
         ];
         // 40 + 4 + 78 + 4 + 108 + 4 + 240 = 478, plus padding.
-        let full = layout(&items, 494.0, &ten, None);
+        let full = layout(&items, 494.0, &ten, None, None);
         assert_eq!(full.search_fields().next().unwrap().width, SEARCH_WIDTH);
         assert!(full.overflow.is_empty());
 
-        let shrunk = layout(&items, 454.0, &ten, None);
+        let shrunk = layout(&items, 454.0, &ten, None, None);
         assert_eq!(
             shrunk.search_fields().next().unwrap().width,
             SEARCH_WIDTH - 40.0
         );
 
-        let collapsed = layout(&items, 300.0, &ten, None);
+        let collapsed = layout(&items, 300.0, &ten, None, None);
         assert!(collapsed.search_fields().next().is_none());
         assert!(collapsed
             .find(Slot::Search {
@@ -722,16 +738,16 @@ mod tests {
 
         // 40 + 4 + 78 + 4 + 108 + 4 + 40 = 278: Delete goes, and "…"
         // comes (40 + 4 + 78 + 4 + 40 + 4 + 40 = 210).
-        let narrow = layout(&items, 230.0, &ten, None);
+        let narrow = layout(&items, 230.0, &ten, None, None);
         assert_eq!(narrow.overflow, [MenuEntry::Item(2)]);
         assert!(narrow.find(Slot::Overflow).is_some());
         assert!(narrow.slot_of(2).is_none());
         assert!(narrow.slot_of(1).is_some());
 
         // Narrower still: Add goes too, then Back, last.
-        let narrower = layout(&items, 160.0, &ten, None);
+        let narrower = layout(&items, 160.0, &ten, None, None);
         assert_eq!(narrower.overflow, [MenuEntry::Item(1), MenuEntry::Item(2)]);
-        let narrowest = layout(&items, 100.0, &ten, None);
+        let narrowest = layout(&items, 100.0, &ten, None, None);
         assert_eq!(
             narrowest.overflow,
             [MenuEntry::Item(0), MenuEntry::Item(1), MenuEntry::Item(2)]
@@ -753,7 +769,7 @@ mod tests {
             button(8, "Export", Secondary, false),
             kind(9, ToolbarItemKind::Separator, Secondary),
         ];
-        let l = layout(&items, 200.0, &ten, None);
+        let l = layout(&items, 200.0, &ten, None, None);
         assert_eq!(
             l.overflow,
             [
@@ -777,7 +793,7 @@ mod tests {
             button(4, "Delete", Primary, true),
             kind(5, ToolbarItemKind::Separator, Primary),
         ];
-        let l = layout(&items, 800.0, &ten, None);
+        let l = layout(&items, 800.0, &ten, None, None);
         let slots: Vec<Slot> = l.placed.iter().map(|p| p.slot).collect();
         assert_eq!(slots, [Slot::Item(1), Slot::Item(2), Slot::Item(3)]);
     }
@@ -795,12 +811,12 @@ mod tests {
             button(6, "Print", Secondary, false),
         ];
         items[2].enabled = false;
-        let wide = layout(&items, 1000.0, &ten, None);
+        let wide = layout(&items, 1000.0, &ten, None, None);
         assert_eq!(
             wide.focus_order(&items),
             [Slot::Item(0), Slot::Item(3), Slot::Overflow]
         );
-        let narrow = layout(&items, 420.0, &ten, None);
+        let narrow = layout(&items, 420.0, &ten, None, None);
         assert_eq!(
             narrow.focus_order(&items),
             [
@@ -850,7 +866,7 @@ mod tests {
             kind(2, ToolbarItemKind::Separator, Primary),
             button(3, "Delete", Primary, true),
         ];
-        let l = layout(&items, 800.0, &ten, None);
+        let l = layout(&items, 800.0, &ten, None, None);
         assert_eq!(l.slot_at(BAR_PADDING + 1.0, &items), Some(Slot::Item(0)));
         let sep = l.find(Slot::Item(1)).unwrap();
         assert_eq!(l.slot_at(sep.x + 4.0, &items), None);
@@ -864,7 +880,7 @@ mod tests {
         let mut second = search(3);
         second.title = "Places".into();
         let items = vec![button(1, "Add", Primary, true), search(2), second];
-        let l = layout(&items, 640.0, &ten, None);
+        let l = layout(&items, 640.0, &ten, None, None);
         let fields: Vec<Slot> = l.search_fields().map(|p| p.slot).collect();
         assert_eq!(
             fields,
@@ -879,7 +895,7 @@ mod tests {
                 }
             ]
         );
-        let narrow = layout(&items, 200.0, &ten, None);
+        let narrow = layout(&items, 200.0, &ten, None, None);
         assert_eq!(narrow.search_fields().count(), 0);
         assert!(narrow.focus_order(&items).contains(&Slot::Search {
             index: 2,
@@ -891,7 +907,7 @@ mod tests {
     #[test]
     fn an_expanded_search_covers_the_bar() {
         let items = vec![button(1, "Add", Primary, true), search(2)];
-        let l = layout(&items, 200.0, &ten, Some(1));
+        let l = layout(&items, 200.0, &ten, Some(1), None);
         assert_eq!(
             l.placed,
             [Placed {
@@ -903,5 +919,121 @@ mod tests {
                 width: 200.0 - 2.0 * BAR_PADDING,
             }]
         );
+    }
+    /// Items by what they show: a search field's width, `None` as a button.
+    fn searches(l: &BarLayout) -> Vec<(usize, Option<f32>)> {
+        let of = |p: &Placed| match p.slot {
+            Slot::Search { index, collapsed } => Some((index, (!collapsed).then_some(p.width))),
+            _ => None,
+        };
+        l.placed.iter().filter_map(of).collect()
+    }
+
+    /// Nothing is cut off at an edge or lies over its neighbour.
+    fn fits(l: &BarLayout, width: f32) -> bool {
+        let mut x = BAR_PADDING;
+        l.placed.iter().all(|p| {
+            let clear = p.x >= x - 0.01;
+            x = p.x + p.width;
+            clear
+        }) && x <= width - BAR_PADDING + 0.01
+    }
+
+    /// Filter and Find; with `sidebar`, Show Sidebar in front of them.
+    fn filter_and_find(sidebar: bool) -> Vec<NativeToolbarItem> {
+        let show = sidebar.then(|| button(1, "Show Sidebar", Navigation, true));
+        show.into_iter().chain([search(2), search(3)]).collect()
+    }
+
+    /// Show Sidebar comes in a window 360 wide, by itself or as the window
+    /// goes from 361 to 360: the field with the focus stays open, whichever
+    /// it is, and the other one collapses.
+    #[test]
+    fn show_sidebar_leaves_the_focused_search_field_open() {
+        for width in [360.0, 361.0] {
+            for focused in [None, Some(0), Some(1)] {
+                let l = layout(&filter_and_find(false), width, &ten, None, focused);
+                assert_eq!(l.search_fields().count(), 2, "{width}, {focused:?}");
+            }
+        }
+        let with = filter_and_find(true);
+        let l = layout(&with, 360.0, &ten, None, None);
+        assert_eq!(searches(&l), [(1, None), (2, None)]);
+        let l = layout(&with, 360.0, &ten, None, Some(1));
+        assert_eq!(searches(&l), [(1, Some(SEARCH_MIN_WIDTH)), (2, None)]);
+        assert!(fits(&l, 360.0));
+        let l = layout(&with, 360.0, &ten, None, Some(2));
+        assert_eq!(searches(&l), [(1, None), (2, Some(SEARCH_MIN_WIDTH))]);
+        assert!(fits(&l, 360.0));
+        // The other field is a button that the arrow keys reach.
+        assert!(l.focus_order(&with).contains(&Slot::Search {
+            index: 1,
+            collapsed: true
+        }));
+    }
+
+    /// Plain narrowing: the focused field stays open while the commands go,
+    /// then gives way to the buttons that are left, and collapses, as an
+    /// unfocused one, only when it does not fit even alone.
+    #[test]
+    fn the_focused_search_field_is_the_last_to_collapse() {
+        let items = vec![
+            button(1, "Back", Navigation, true),
+            button(2, "Add", Primary, true),
+            search(3),
+            search(4),
+            button(5, "Print", Secondary, false),
+        ];
+        let least = SEARCH_MIN_WIDTH + 2.0 * BAR_PADDING;
+        for focused in [2, 3] {
+            for width in 40..=900 {
+                let width = width as f32;
+                let what = format!("{focused} at {width}");
+                let plain = layout(&items, width, &ten, None, None);
+                let l = layout(&items, width, &ten, None, Some(focused));
+                if width < least {
+                    assert_eq!(l, plain, "{what}");
+                    continue;
+                }
+                let open: Vec<_> = l.search_fields().map(|p| p.slot.item()).collect();
+                assert!(open.contains(&Some(focused)), "{what}");
+                assert!(fits(&l, width), "{what}: {l:?}");
+                if plain.search_fields().count() == 2 {
+                    assert_eq!(l, plain, "{what}: nothing has to give way");
+                } else {
+                    assert_eq!(open.len(), 1, "{what}: the other one first");
+                }
+                // Every item is in the bar or in the menu.
+                for i in 0..items.len() {
+                    assert!(l.slot_of(i).is_some() != l.in_overflow(i), "{what}: {i}");
+                }
+                // It is under its least width only with no command left.
+                let field = l.search_fields().find(|p| p.slot.item() == Some(focused));
+                if field.is_some_and(|p| p.width < SEARCH_MIN_WIDTH) {
+                    assert!(l.in_overflow(0) && l.in_overflow(1), "{what}");
+                }
+            }
+        }
+        // 361 to 360 with the same items: nothing changes but the room.
+        let at = |width| searches(&layout(&items, width, &ten, None, Some(3)));
+        assert_eq!(at(361.0), at(360.0));
+        // Alone, down to its least width.
+        let alone = [search(1)];
+        let l = layout(&alone, least, &ten, None, Some(0));
+        assert_eq!(searches(&l), [(0, Some(SEARCH_MIN_WIDTH))]);
+        let l = layout(&alone, least - 1.0, &ten, None, Some(0));
+        assert_eq!(searches(&l), [(0, None)]);
+    }
+
+    /// Only a search field counts as one with the focus.
+    #[test]
+    fn a_focused_button_changes_no_layout() {
+        let items = vec![button(1, "Add", Primary, true), search(2)];
+        for width in [100.0, 200.0, 400.0] {
+            let plain = layout(&items, width, &ten, None, None);
+            for other in [0, 9] {
+                assert_eq!(layout(&items, width, &ten, None, Some(other)), plain);
+            }
+        }
     }
 }

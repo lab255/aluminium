@@ -5,8 +5,10 @@
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Mutation, NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind,
+    Mutation, NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind, WindowId,
 };
+use aluminium_core::tree::composite::Value;
+use aluminium_core::tree::{NodeId, Op};
 use aluminium_core::MenuPresentation;
 
 use super::driver::Win32TestDriver;
@@ -17,7 +19,8 @@ use crate::command_bar_logic::Slot;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{EM_GETSEL, EM_SETSEL};
-use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageW, WM_CHAR};
 
 #[path = "../../../aluminium-core/tests/common/split_toolbar.rs"]
 mod split_toolbar;
@@ -29,6 +32,32 @@ fn field(driver: &Win32TestDriver, item: ToolbarItemId) -> (HWND, bool) {
     let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
     let field = bar.field(item).expect("a search field");
     (field.edit, field.composing)
+}
+
+/// Narrower than one search field alone.
+const TINIEST: f32 = 160.0;
+
+/// Whether search item `item`'s field shows, not its button.
+fn is_open(driver: &Win32TestDriver, item: ToolbarItemId) -> bool {
+    let st = driver.session().shared.state.borrow();
+    let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
+    let index = bar.index_of(item).expect("an item");
+    bar.layout.slot_of(index)
+        == Some(Slot::Search {
+            index,
+            collapsed: false,
+        })
+}
+
+/// The next character the user types, to whatever has the focus.
+fn type_next(driver: &mut Win32TestDriver, letter: char) {
+    // SAFETY: a query, and a post to a live window of this thread.
+    unsafe {
+        let focus = GetFocus();
+        let key = WPARAM(letter as usize);
+        PostMessageW(Some(focus), WM_CHAR, key, LPARAM(1)).unwrap();
+    }
+    driver.pump(SETTLE);
 }
 
 /// The bar's items by title or prompt.
@@ -124,11 +153,17 @@ fn a_toolbar_search_keeps_its_field_while_the_sidebar_collapses() {
             .end_toolbar_composition(W, find, None, "unsent draft")
             .unwrap();
 
-        // No room for the fields: the keyboard goes to the button of the
-        // same item, though Show Sidebar comes in front of it.
+        // No room for both fields: the one with the keyboard stays open.
         resize(&mut driver, WIDE);
         driver.focus_search(W, find).unwrap();
-        resize(&mut driver, TINY);
+        let what = resize(&mut driver, TINY);
+        let focus = driver.toolbar_focus(W);
+        assert_eq!(focus, Some(ToolbarFocus::SearchField(find)), "{what}");
+        assert!(is_open(&driver, find) && !is_open(&driver, ids[0]));
+        // Nor for that one alone: the keyboard goes to the button of the
+        // same item, though Show Sidebar comes in front of it.
+        resize(&mut driver, WIDE);
+        resize(&mut driver, TINIEST);
         let focus = driver.toolbar_focus(W);
         assert_eq!(focus, Some(ToolbarFocus::Item(find)), "client: {client}");
         resize(&mut driver, WIDE);
@@ -136,6 +171,87 @@ fn a_toolbar_search_keeps_its_field_while_the_sidebar_collapses() {
         assert_eq!(text.as_deref(), Some("unsent draft"));
         assert!(driver.take_error().is_none());
     }
+}
+
+/// Show Sidebar comes in a window with room for two search fields but not
+/// for the button as well, because the client changes the limit or because
+/// the window narrows by a point: the field with the focus stays open,
+/// whichever it is, and takes the next character.
+#[test]
+fn the_next_character_after_show_sidebar_comes_goes_to_the_focused_field() {
+    let _serial = serial();
+    let limit = |width: f64| Op::SetCompositeProp {
+        id: NodeId(1),
+        name: "collapseBelow".into(),
+        value: Value::Number(width),
+    };
+    for resized in [false, true] {
+        for focused in [0, 1] {
+            let what = format!("resized: {resized}, field {focused}");
+            let mut driver = start(app(true));
+            let apply = |driver: &mut Win32TestDriver, ops: &[Op]| {
+                driver.core().apply_ops(ops).expect("the ops");
+                let batch = driver.core().flush();
+                super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+                driver.pump(SETTLE);
+            };
+            let mut ops = client_ops();
+            ops.push(limit(if resized { 361.0 } else { 300.0 }));
+            apply(&mut driver, &ops);
+            let width = if resized { 361.0 } else { 360.0 };
+            driver.resize_window(W, width, HEIGHT).unwrap();
+            assert_eq!(names(&driver), FIELDS, "{what}");
+            let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+            assert!(ids.iter().all(|id| is_open(&driver, *id)), "{what}");
+            let (item, other) = (ids[focused], ids[1 - focused]);
+            driver.type_in_toolbar_search(W, item, "draf").unwrap();
+            if resized {
+                driver.resize_window(W, 360.0, HEIGHT).unwrap();
+            } else {
+                apply(&mut driver, &[limit(480.0)]);
+            }
+            type_next(&mut driver, 't');
+            assert_eq!(names(&driver)[0], SHOW_SIDEBAR, "{what}");
+            assert!(is_open(&driver, item), "{what}");
+            assert!(!is_open(&driver, other), "{what}");
+            let focus = driver.toolbar_focus(W);
+            assert_eq!(focus, Some(ToolbarFocus::SearchField(item)), "{what}");
+            let text = driver.toolbar_search_text(W, item);
+            assert_eq!(text.as_deref(), Some("draft"), "{what}");
+            assert!(driver.take_error().is_none(), "{what}");
+        }
+    }
+}
+
+/// An inactive window's field gets the keyboard back with the window: it is
+/// the last to collapse too, and where it has to, its button gets it.
+#[test]
+fn an_inactive_windows_field_is_the_last_to_collapse_too() {
+    let _serial = serial();
+    let other = Window::new("Other", || Text::new("x").into()).size(300.0, 200.0);
+    let mut driver = start(app(false).window(other));
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    let find = ids[1];
+    let activate = |driver: &mut Win32TestDriver, window| {
+        let hwnd = driver.window_hwnd(window).expect("a window");
+        // SAFETY: a live window of this thread.
+        unsafe { SetActiveWindow(hwnd) }.unwrap();
+        driver.pump(SETTLE);
+    };
+    for (width, expected) in [
+        (TINY, ToolbarFocus::SearchField(find)),
+        (TINIEST, ToolbarFocus::Item(find)),
+    ] {
+        driver.resize_window(W, WIDE, HEIGHT).unwrap();
+        driver.focus_search(W, find).unwrap();
+        activate(&mut driver, WindowId(2));
+        assert_eq!(driver.toolbar_focus(W), None, "{width}");
+        driver.resize_window(W, width, HEIGHT).unwrap();
+        assert_eq!(driver.toolbar_focus(W), None, "{width}: still inactive");
+        activate(&mut driver, W);
+        assert_eq!(driver.toolbar_focus(W), Some(expected), "{width}");
+    }
+    assert!(driver.take_error().is_none());
 }
 
 /// The contract beyond what the core does today: an item in front of one
