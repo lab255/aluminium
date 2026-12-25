@@ -3648,6 +3648,36 @@ fn slot_changes_keep_the_other_inputs(node: impl Fn(u64) -> Vec<Op>) {
     assert_eq!(ui.focused(), Some(last));
 }
 
+/// Every kind that lists its children in one container keeps those that
+/// stay. (A `Grid` builds rows around them, and a `Form` around its fields:
+/// those are matched by position.)
+#[test]
+fn every_container_keeps_the_children_that_stay() {
+    for container in ["VStack", "HStack", "Page", "Group", "Surface"] {
+        for node in [own_input, composite_input] {
+            let mut ops = vec![create(1, container)];
+            ops.extend([2, 3].into_iter().flat_map(node));
+            ops.extend(arrange(&[2, 3]));
+            ops.push(open(1));
+            let mut ui = client(&ops);
+            let inputs = |ui: &HeadlessUi| {
+                let inputs = ui.widgets.iter().filter_map(|(id, w)| {
+                    let input = w.kind == WidgetKind::TextInput;
+                    input.then(|| (w.a11y_label.clone().unwrap(), *id))
+                });
+                inputs.collect::<std::collections::BTreeMap<_, _>>()
+            };
+            let before = inputs(&ui);
+            let mut ops = node(4);
+            ops.extend(arrange(&[4, 3, 2]));
+            apply_and_take(&mut ui, &ops);
+            let mut after = inputs(&ui);
+            assert!(after.remove("4").is_some());
+            assert_eq!(after, before, "{container}");
+        }
+    }
+}
+
 /// A client's own text input, named `id`, which a composite adopts.
 fn own_input(id: u64) -> Vec<Op> {
     use crate::Prop;

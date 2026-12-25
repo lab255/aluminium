@@ -204,8 +204,10 @@ equivalent Rust code.
 
 The schema export (`aluminium_capi::schema`, and `schema.js` in the JS
 package) lists every kind under `composites`: its `name`, `tag`, the Rust
-`builder` it exposes, and its `props`, `slots` and `events`. Generate
-bindings from it.
+`builder` it exposes, and its `props`, `slots`, `events` and `clientProps`.
+A prop says whether the binding must give it (`required`; a record's field
+too), and a slot whether it holds one node (`single`). Generate bindings
+from it.
 
 * **Props** are set by name with `SetCompositeProp`. A value is a `Value`:
   `Null` (the default), `Bool`, `Int`, `Number`, `Text`, `Color`, `Length`,
@@ -246,7 +248,12 @@ bindings from it.
   inserts later under the slotted node gets them too. A `List`'s `accessory` slot pairs each child
   with a row by `accessoryKeys`. `InsertChild` into a
   composite fills its first slot. `RemoveNode` on a slotted node takes it
-  out of the slot.
+  out of the slot. Putting a child into a slot, moving one or removing one
+  leaves the other children mounted: each is matched by its node id, a
+  composite as well as a primitive. Two cases are matched by position
+  instead, and may mount again what comes after the change: children a
+  component builds something around (the rows of a `Form`, the cells of a
+  `Grid`), and the panes of a `SplitView`.
 * **Events** come back as `AppEvent::Node` for the composite's id, when the
   binding listens for them: `INVOKED`, `SELECTION` (for `Selected`),
   `ACTIVATED`, `DISMISSED`, and `CONTENT` (split, navigation, title and
