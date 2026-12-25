@@ -1568,7 +1568,8 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
   content's layout. They sit above the content and get pointer events
   first.
 * A `Popover` shows its content in a popover surface next to its anchor,
-  flipping to the other side when there is no room. A click outside it,
+  flipping to the other side when there is no room, also where the window
+  gets smaller while it is open. A click outside it,
   Escape or `close()` dismisses it, and `on_dismiss` runs once. Its anchor
   is placed where it is on screen, inside any scroll view. An anchor
   scrolled out of view gets no popover: `show()` returns a closed handle,
