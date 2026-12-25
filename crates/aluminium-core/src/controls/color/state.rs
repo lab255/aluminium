@@ -62,6 +62,8 @@ pub(super) struct Picker {
     pub rgba: Memo<Rgba>,
     /// What the user typed in the hex field and has not applied.
     pub typed: Signal<Option<String>>,
+    /// The hex field has the keyboard focus.
+    pub typing: Cell<bool>,
     /// The part the pointer is dragging.
     pub dragging: Signal<Option<Part>>,
     /// The part the keyboard focus is on.
@@ -136,6 +138,7 @@ pub(super) fn build(
         color,
         rgba: memo(move || color.get().rgba()),
         typed: signal(None),
+        typing: Cell::new(false),
         dragging: signal(None),
         focus: signal(None),
         handle,
@@ -336,10 +339,16 @@ impl Picker {
             .unwrap_or_else(|| hex(self.rgba.get(), self.alpha.get()))
     }
 
-    /// The user changed the text of the hex field.
+    /// The user changed the text of the hex field. An assistive client that
+    /// sets it without going there gives it whole, and never leaves it.
     pub fn typed(&self, text: String) {
-        if self.is_enabled() {
-            self.typed.set(Some(text));
+        if !self.is_enabled() {
+            return;
+        }
+        let whole = parse_hex(&text, self.alpha.get_untracked()).is_some();
+        self.typed.set(Some(text));
+        if whole && !self.typing.get() {
+            self.apply_typed();
         }
     }
 

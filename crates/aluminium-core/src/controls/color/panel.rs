@@ -127,7 +127,7 @@ fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     }));
     let mut row = Row::new()
         .gap(Space::Related)
-        .align(Align::Center)
+        .align(Align::Stretch)
         .child(preview(p));
     if p.hex_field {
         row = row.child(hex_field(p));
@@ -752,7 +752,8 @@ fn preview(p: &Rc<Picker>) -> View {
     chip.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
         let height = q.theme.with(|t| t.metrics.control_height(q.size));
         style.width = Dim::Px(2.0 * q.unit());
-        style.height = Dim::Px(height);
+        // As high as the field beside it, which a theme may make higher.
+        style.min_height = Dim::Px(height);
     }));
     if let Some(id) = p.id("preview") {
         chip = chip.test_id(id);
@@ -768,6 +769,7 @@ fn hex_field(p: &Rc<Picker>) -> View {
         .on_input(move |text| input.typed(text))
         .on_submit(move || submit.submit_typed())
         .on_focus(move |focused| {
+            leave.typing.set(focused);
             if !focused {
                 leave.apply_typed();
             }

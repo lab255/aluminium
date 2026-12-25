@@ -881,6 +881,24 @@ fn a_hex_code_typed_in_the_flyout() {
 
 /// Pasting is the platform's own, in a native text field: it arrives as an
 /// edit of the text, whatever was selected.
+/// An assistive client sets the field's text without the focus: a code is
+/// applied at once, as nothing will leave the field.
+#[test]
+fn a_hex_code_set_without_the_focus_is_applied() {
+    let (mut t, color, told) = picker(BLUE, inline);
+    let id = t.id("c.hex");
+    t.ui.type_text(id, "#ff");
+    t.settle();
+    assert_eq!((color.get(), t.text("c.hex").as_str()), (BLUE, "#ff"));
+    t.ui.type_text(id, "#ff0000");
+    t.settle();
+    assert_eq!(color.get(), RED);
+    assert_eq!(*told.borrow(), [RED]);
+    // One that is typed waits.
+    t.type_hex("#0f0");
+    assert_eq!(color.get(), RED);
+}
+
 #[test]
 fn a_pasted_hex_code_is_applied_as_a_typed_one() {
     let (mut t, color, _) = picker(BLUE, inline);
@@ -1110,6 +1128,29 @@ fn a_disabled_picker_takes_nothing() {
         }
         assert_eq!(color.get(), BLUE, "{style:?}");
     }
+}
+
+/// The ring of the chosen swatch fades with the colours.
+#[test]
+fn a_disabled_pickers_colours_are_faint() {
+    let look = |enabled| {
+        let (t, ..) = picker(RED, move |p| {
+            p.style(ColorPickerStyle::Swatches)
+                .palette(vec![RED, GREEN])
+                .enabled(enabled)
+        });
+        let id = t.id("c.swatch.0");
+        let fills: Vec<_> = (t.ui.widgets.values())
+            .filter_map(|w| w.background)
+            .filter(|c| c.r == 255 && c.g == 0)
+            .map(|c| c.a)
+            .collect();
+        (t.ui.widget(id).border_color, fills)
+    };
+    let (on, off) = (look(true), look(false));
+    let color = |token: SystemColor| Some(token.placeholder_rgba());
+    assert_eq!(on, (color(SystemColor::Accent), vec![255]));
+    assert_eq!(off, (color(SystemColor::TertiaryLabel), vec![102]));
 }
 
 // ---- without gradients ---------------------------------------------------------------------

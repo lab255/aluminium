@@ -11,7 +11,7 @@ use crate::protocol::{AccessibilityRole, Key, PointerPhase, Prop, Rgba, Stroke};
 use crate::reactive::{memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::theme::kit::color_space::contrast_ratio;
-use crate::theme::{push_dynamic_color_prop, MetricToken, StateStyle, Theme};
+use crate::theme::{push_dynamic_color_prop, ColorToken, MetricToken, StateStyle, Theme};
 use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, Row, Shape, Surface, View};
 use std::rc::Rc;
 
@@ -252,6 +252,16 @@ impl Group {
         };
         let mut surface = shell.build(vec![chip.into()], Some(&ring), false);
         let el = surface.el_mut();
+        // The ring of the chosen one fades with the colours.
+        let q = p.clone();
+        push_dynamic_color_prop(
+            el,
+            move || match q.machine.is_enabled() {
+                true => ring.style().border.unwrap_or(ColorToken::Separator.into()),
+                false => ColorToken::TertiaryLabel.into(),
+            },
+            Prop::BorderColor,
+        );
         el.style.align_items = Some(Align::Stretch);
         el.style.flex_shrink = 0.0;
         el.push_dynamic(Prop::AccessibilitySelected, selected);

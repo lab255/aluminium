@@ -115,15 +115,23 @@ impl ColorNames {
         &self.hues[band][shade]
     }
 
-    /// `color` in words and as hex: "dark blue, #1A2B6C".
+    /// `color` in words and as hex: "dark blue, #1A2B6C", with the alpha
+    /// after it unless it is opaque.
     pub(super) fn spoken(&self, color: Rgba) -> String {
-        format!("{}, {}", self.name(color), hex(color, false))
+        format!("{}, {}", self.name(color), hex(color, color.a != u8::MAX))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alpha_is_said_where_there_is_one() {
+        let names = ColorNames::default();
+        assert_eq!(names.spoken(Rgba::rgb(255, 0, 0)), "red, #FF0000");
+        assert_eq!(names.spoken(Rgba::new(255, 0, 0, 128)), "red, #FF000080");
+    }
 
     #[test]
     fn colours_have_the_names_people_give_them() {
