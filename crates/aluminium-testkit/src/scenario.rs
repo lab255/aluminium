@@ -1014,6 +1014,21 @@ impl Scenario {
         self.act(target, NativeAction::SetText(text.into()))
     }
 
+    /// Choose `date` in a date picker, native or drawn: a drawn one is asked
+    /// for a day of the month it shows, and is named by its test id.
+    pub fn choose_date(self, target: impl Into<Locator>, date: aluminium_core::protocol::Date) -> Self {
+        let midnight = aluminium_core::protocol::DateTime::UNIX_EPOCH.time;
+        let at = aluminium_core::protocol::DateTime::new(date, midnight);
+        self.act(target, NativeAction::SetDate(at))
+    }
+
+    /// Choose `color` in a colour picker's panel, native or drawn, and have
+    /// done with it. A drawn one is named by its test id.
+    pub fn choose_color(self, target: impl Into<Locator>, color: aluminium_core::Rgba) -> Self {
+        let committed = true;
+        self.act(target, NativeAction::SetColor { color, committed })
+    }
+
     pub fn submit(self, target: impl Into<Locator>) -> Self {
         self.act(target, NativeAction::Submit)
     }
@@ -2267,6 +2282,80 @@ fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, S
     })
 }
 
+/// `SetDate` or `SetColor` on the picker at `locator`: on the platform's own
+/// control where the backend has one, else as the user does it in the drawn
+/// picker, whose parts have the test ids `<picker>.<part>`. So one scenario
+/// asks both for the same choice, and the app must hear the same.
+///
+/// A drawn date picker is asked for a day of the month it shows, and a drawn
+/// colour picker for a committed colour.
+fn choose_in_picker<T: ScenarioTarget + ?Sized>(
+    target: &mut T,
+    locator: &Locator,
+    action: &NativeAction,
+) -> Result<(), String> {
+    let kind = match action {
+        NativeAction::SetDate(_) => WidgetKind::DatePicker,
+        _ => WidgetKind::ColorWell,
+    };
+    let id = locator.resolve(&target.tree())?;
+    let is_native = |tree: &Tree, id: WidgetId| {
+        let state = tree.node(id).and_then(|n| n.state.as_ref());
+        state.is_some_and(|s| s.kind == kind)
+    };
+    if is_native(&target.tree(), id) {
+        return target.perform(id, action);
+    }
+    let Locator::TestId(name) = locator else {
+        return Err(format!(
+            "{locator} is a drawn picker: name it by its test id"
+        ));
+    };
+    let part = |tree: &Tree, part: &str| Locator::test_id(format!("{name}.{part}")).resolve(tree);
+    // A picker of more than one widget.
+    for of in ["field", "calendar"] {
+        let tree = target.tree();
+        if let Some(id) = part(&tree, of).ok().filter(|id| is_native(&tree, *id)) {
+            return target.perform(id, action);
+        }
+    }
+    match action {
+        NativeAction::SetDate(at) => {
+            let day = at.date.to_string();
+            if part(&target.tree(), &day).is_err() {
+                let open = part(&target.tree(), "open")?;
+                target.perform(open, &NativeAction::Click)?;
+            }
+            let day = part(&target.tree(), &day)?;
+            target.perform(day, &NativeAction::Click)
+        }
+        NativeAction::SetColor {
+            color,
+            committed: true,
+        } => {
+            let window = target
+                .tree()
+                .windows
+                .first()
+                .map(|w| w.id)
+                .ok_or("no window")?;
+            target.perform(id, &NativeAction::Click)?;
+            let hex = part(&target.tree(), "hex")?;
+            target.perform(hex, &NativeAction::Focus)?;
+            let aluminium_core::Rgba { r, g, b, a } = *color;
+            let code = format!("#{r:02X}{g:02X}{b:02X}{a:02X}");
+            let code = if a == 255 { &code[..7] } else { &code[..] };
+            target.perform(hex, &NativeAction::SetText(code.to_owned()))?;
+            target.input(&Input::Key {
+                window,
+                key: Key::Enter,
+                modifiers: Modifiers::NONE,
+            })
+        }
+        _ => Err(format!("{action:?} needs the platform's own picker")),
+    }
+}
+
 /// The composed toolbar's search field with placeholder `placeholder` in
 /// `window`: a `TextInput` widget, which a backend that does not declare
 /// `toolbars` shows in place of a native search item.
@@ -2318,12 +2407,17 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::Act {
                 target: locator,
                 action,
-            } => {
-                let tree = target.tree();
-                locator
-                    .resolve_action(&tree, action)
-                    .and_then(|(id, action)| target.perform(id, &action))
-            }
+            } => match action {
+                NativeAction::SetDate(_) | NativeAction::SetColor { .. } => {
+                    choose_in_picker(target, locator, action)
+                }
+                _ => {
+                    let tree = target.tree();
+                    locator
+                        .resolve_action(&tree, action)
+                        .and_then(|(id, action)| target.perform(id, &action))
+                }
+            },
             Step::ClickAwaitingWebFailures {
                 target: locator,
                 web,

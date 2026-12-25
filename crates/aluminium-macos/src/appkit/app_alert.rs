@@ -770,12 +770,17 @@ impl Shared {
             .map(EventMonitor)
     }
 
-    /// Whether `window` is one of the app's or a notice, or a sheet or
+    /// Whether `window` is one of the app's (the colour panel is) or a
+    /// notice, or a sheet or
     /// child window of one.
     fn is_of_our_window(&self, mut window: Option<Retained<NSWindow>>) -> bool {
         while let Some(w) = window {
             let ptr = Retained::as_ptr(&w) as usize;
-            if self.state.borrow().window_by_ptr.contains_key(&ptr) || self.is_notice(&w) {
+            let mtm = self.state.borrow().mtm;
+            if self.state.borrow().window_by_ptr.contains_key(&ptr)
+                || self.is_notice(&w)
+                || super::pickers::is_color_panel(&w, mtm)
+            {
                 return true;
             }
             window = w.sheetParent().or_else(|| w.parentWindow());

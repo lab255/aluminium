@@ -39,7 +39,7 @@ pub(super) fn read() -> Environment {
     environment
 }
 
-fn rgba(color: &NSColor) -> Option<Rgba> {
+pub(super) fn rgba(color: &NSColor) -> Option<Rgba> {
     let srgb = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Some(Rgba::new(
@@ -83,6 +83,7 @@ impl Shared {
         let weak: Weak<Self> = Rc::downgrade(self);
         let locale_block = RcBlock::new(move |_: NonNull<NSNotification>| {
             if let Some(shared) = weak.upgrade() {
+                shared.follow_locale();
                 let environment = shared.state.borrow().environment;
                 shared.dispatch(Event::EnvironmentChanged(environment));
             }

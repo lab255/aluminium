@@ -420,7 +420,7 @@ fn a_native_picker_has_the_name_and_value_of_the_drawn_one() {
     for (what, make) in views {
         let read = |caps| {
             let ui = ui(caps, move || make(value).test_id("starts").into());
-            let w = ui.widget(ui.find_by_test_id("starts").unwrap()).clone();
+            let w = ui.widget(ui.find_by_test_id("starts").unwrap());
             (
                 w.accessible_name().map(str::to_owned),
                 w.text.clone(),
@@ -439,7 +439,7 @@ fn a_native_picker_has_the_name_and_value_of_the_drawn_one() {
                 .required(true)
                 .into()
         });
-        let w = ui.widget(ui.find_by_test_id("due").unwrap()).clone();
+        let w = ui.widget(ui.find_by_test_id("due").unwrap());
         (w.accessible_name().map(str::to_owned), w.text.clone())
     };
     assert_eq!(read(appkit()), read(headless_capabilities()));
@@ -457,7 +457,7 @@ fn the_parts_of_a_composed_picker_are_named() {
             .into()
     });
     assert_eq!(ui.unlabeled_interactive(), []);
-    let of = |id: &str| ui.widget(ui.find_by_test_id(id).unwrap()).clone();
+    let of = |id: &str| ui.widget(ui.find_by_test_id(id).unwrap());
     assert_eq!(of("starts.calendar").a11y_label.as_deref(), Some("Date"));
     assert_eq!(of("starts.time").a11y_label.as_deref(), Some("Time"));
     assert!(!of("starts.time").text.contains("2026"));

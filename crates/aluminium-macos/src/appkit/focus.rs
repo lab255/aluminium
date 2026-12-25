@@ -74,6 +74,12 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
             field.retain().into_super().into_super(),
             stepper.retain().into_super().into_super(),
         ],
+        NativeWidget::DatePicker(picker) => vec![Retained::into_super(Retained::into_super(
+            Retained::into_super(picker.clone()),
+        ))],
+        NativeWidget::ColorWell(well) => vec![Retained::into_super(Retained::into_super(
+            Retained::into_super(well.clone()),
+        ))],
         NativeWidget::Surface(surface) => vec![surface.retain().into_super()],
         NativeWidget::CellGrid(grid) => vec![grid.view.retain().into_super()],
         // A table is one tab stop; its hosted cells are their own

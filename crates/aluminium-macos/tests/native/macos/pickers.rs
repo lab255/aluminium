@@ -1,0 +1,1019 @@
+//! `NSDatePicker` and `NSColorWell` with the system's colour panel (W6-K3):
+//! what the user does in them, with real events, and what must not reach
+//! the app.
+
+use std::cell::RefCell;
+use std::time::Duration;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{ColorUpdate, Date};
+use aluminium_core::{
+    show_alert, AlertBehavior, AlertOptions, ButtonRole, DatePicker, DatePickerStyle, Rgba,
+    WidgetId, WidgetKind, WindowId,
+};
+use aluminium_macos::MacosTestDriver;
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, Message};
+use objc2_app_kit::{
+    NSAppearanceCustomization, NSApplication, NSColor, NSColorPanel, NSColorPanelMode,
+    NSColorSpace, NSColorWell, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
+    NSEventModifierFlags, NSEventType, NSView, NSWindow,
+};
+use objc2_foundation::{NSDateFormatter, NSPoint, NSProcessInfo, NSString};
+
+use super::common::{
+    click_native, driver, find_text, force_appearance, make_key, only, visible_windows, QUIET,
+    SETTLE,
+};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "pickers::the_native_controls_are_appkits",
+        the_native_controls_are_appkits,
+    ),
+    (
+        "pickers::a_calendar_reports_clicks_and_arrow_keys",
+        a_calendar_reports_clicks_and_arrow_keys,
+    ),
+    (
+        "pickers::a_field_reports_what_is_typed",
+        a_field_reports_what_is_typed,
+    ),
+    (
+        "pickers::a_fields_calendar_opens_and_closes",
+        a_fields_calendar_opens_and_closes,
+    ),
+    (
+        "pickers::a_fields_calendar_goes_with_the_field",
+        a_fields_calendar_goes_with_the_field,
+    ),
+    (
+        "pickers::a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them",
+        a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them,
+    ),
+    (
+        "pickers::any_date_goes_through_appkit_unchanged",
+        any_date_goes_through_appkit_unchanged,
+    ),
+    (
+        "pickers::a_field_follows_the_systems_locale",
+        a_field_follows_the_systems_locale,
+    ),
+    (
+        "pickers::names_and_values_are_the_drawn_ones",
+        names_and_values_are_the_drawn_ones,
+    ),
+    (
+        "pickers::an_optional_date_empties_and_comes_back",
+        an_optional_date_empties_and_comes_back,
+    ),
+    (
+        "pickers::the_colour_panel_sets_the_active_well",
+        the_colour_panel_sets_the_active_well,
+    ),
+    (
+        "pickers::a_drag_in_the_colour_panel_ends_with_a_commit",
+        a_drag_in_the_colour_panel_ends_with_a_commit,
+    ),
+    (
+        "pickers::another_well_commits_the_first",
+        another_well_commits_the_first,
+    ),
+    (
+        "pickers::the_panel_never_writes_to_a_well_that_has_gone",
+        the_panel_never_writes_to_a_well_that_has_gone,
+    ),
+    (
+        "pickers::a_well_without_alpha_stays_opaque",
+        a_well_without_alpha_stays_opaque,
+    ),
+    (
+        "pickers::an_alert_blocks_the_pickers_and_the_panel",
+        an_alert_blocks_the_pickers_and_the_panel,
+    ),
+    (
+        "pickers::the_pickers_follow_the_appearance",
+        the_pickers_follow_the_appearance,
+    ),
+];
+
+const WINDOW: WindowId = WindowId(1);
+const RED: Rgba = Rgba::rgb(255, 0, 0);
+const GREEN: Rgba = Rgba::rgb(0, 255, 0);
+const BLUE: Rgba = Rgba::rgb(0, 0, 255);
+
+thread_local! {
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn log(line: impl Into<String>) {
+    LOG.with(|l| l.borrow_mut().push(line.into()));
+}
+
+fn take_log() -> Vec<String> {
+    LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+}
+
+fn mtm() -> MainThreadMarker {
+    MainThreadMarker::new().expect("the main thread")
+}
+
+fn day(text: &str) -> Date {
+    text.parse().unwrap()
+}
+
+fn app(view: impl Fn() -> View + 'static) -> MacosTestDriver {
+    take_log();
+    let mut driver = driver(App::new().window(Window::new("Pickers", view).size(460.0, 420.0)));
+    make_key(&mut driver, WINDOW);
+    driver
+}
+
+fn has_text(driver: &MacosTestDriver, text: &str) -> bool {
+    driver
+        .widget_ids()
+        .into_iter()
+        .any(|id| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+}
+
+fn of_kind(driver: &MacosTestDriver, kind: WidgetKind) -> Vec<WidgetId> {
+    let mut ids = driver.widget_ids();
+    ids.sort();
+    ids.retain(|&id| driver.snapshot(id).is_some_and(|s| s.kind == kind));
+    ids
+}
+
+fn date_picker(driver: &MacosTestDriver) -> Retained<NSDatePicker> {
+    let view = driver.view(only(driver, WidgetKind::DatePicker)).unwrap();
+    view.downcast::<NSDatePicker>().expect("an NSDatePicker")
+}
+
+fn well(driver: &MacosTestDriver, index: usize) -> Retained<NSColorWell> {
+    let view = driver.view(of_kind(driver, WidgetKind::ColorWell)[index]);
+    view.unwrap()
+        .downcast::<NSColorWell>()
+        .expect("an NSColorWell")
+}
+
+fn panel() -> Retained<NSColorPanel> {
+    NSColorPanel::sharedColorPanel(mtm())
+}
+
+fn ns(color: Rgba) -> Retained<NSColor> {
+    let part = |v: u8| f64::from(v) / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        part(color.r),
+        part(color.g),
+        part(color.b),
+        part(color.a),
+    )
+}
+
+fn shows(well: &NSColorWell, color: Rgba) -> bool {
+    let srgb = well
+        .color()
+        .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .expect("a plain colour");
+    let near = |a: f64, b: u8| (a * 255.0).round() as u8 == b;
+    near(srgb.redComponent(), color.r)
+        && near(srgb.greenComponent(), color.g)
+        && near(srgb.blueComponent(), color.b)
+}
+
+/// Post pointer events at points of `window`, in its base coordinates, and
+/// run the loop.
+fn pointer(driver: &mut MacosTestDriver, window: &NSWindow, events: &[(NSEventType, NSPoint)]) {
+    for &(kind, at) in events {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            at,
+            NSEventModifierFlags::empty(),
+            NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .expect("a mouse event");
+        NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+    }
+    driver.run_for(Duration::from_millis(300));
+}
+
+/// Click `view` at `x`, `y` from its top left.
+fn click(driver: &mut MacosTestDriver, view: &NSView, x: f64, y: f64) {
+    let y = match view.isFlipped() {
+        true => y,
+        false => view.bounds().size.height - y,
+    };
+    let at = view.convertPoint_toView(NSPoint::new(x, y), None);
+    let window = view.window().expect("a window");
+    pointer(
+        driver,
+        &window,
+        &[
+            (NSEventType::LeftMouseDown, at),
+            (NSEventType::LeftMouseUp, at),
+        ],
+    );
+}
+
+fn click_well(driver: &mut MacosTestDriver, well: &NSColorWell) {
+    make_key(driver, WINDOW);
+    click(driver, well, 24.0, 12.0);
+    assert!(well.isActive(), "a click opens the panel for the well");
+    assert!(panel().isVisible());
+}
+
+/// The calendar AppKit opened over a field.
+fn overlay() -> Option<String> {
+    visible_windows()
+        .into_iter()
+        .find(|w| w.contains("DatePicker"))
+}
+
+fn open_calendar(driver: &mut MacosTestDriver, field: &NSDatePicker) {
+    make_key(driver, WINDOW);
+    assert_eq!(overlay(), None);
+    click(driver, field, 12.0, 12.0);
+    assert!(
+        overlay().is_some(),
+        "no calendar in {:?}",
+        visible_windows()
+    );
+}
+
+/// The text a field shows.
+fn text_of(field: &NSDatePicker) -> String {
+    let formatter = NSDateFormatter::new();
+    formatter.setCalendar(field.calendar().as_deref());
+    formatter.setTimeZone(field.timeZone().as_deref());
+    formatter.setDateFormat(Some(&NSString::from_str("G y-MM-dd HH:mm:ss")));
+    formatter.stringFromDate(&field.dateValue()).to_string()
+}
+
+fn the_native_controls_are_appkits() {
+    let driver = app(|| {
+        let date = signal(day("2026-03-05"));
+        let at = signal("2026-03-05T21:05:07".parse::<DateTime>().unwrap());
+        let time = signal(at.get_untracked().time);
+        Column::new()
+            .padding(20.0)
+            .gap(8.0)
+            .child(DatePicker::new(date))
+            .child(DatePicker::new(date).style(DatePickerStyle::Calendar))
+            .child(TimePicker::new(time))
+            .child(TimePicker::new(time).seconds(true))
+            .child(DateTimePicker::new(at))
+            .child(ColorPicker::new(signal(RED)))
+            .child(DatePicker::new(date).control_style(ControlStyle::Themed))
+            .child(ColorPicker::new(signal(RED)).control_style(ControlStyle::Themed))
+            .into()
+    });
+    use NSDatePickerElementFlags as Flags;
+    let dates: Vec<_> = of_kind(&driver, WidgetKind::DatePicker)
+        .into_iter()
+        .map(|id| {
+            let view = driver.view(id).unwrap();
+            let picker = view.downcast::<NSDatePicker>().expect("an NSDatePicker");
+            (picker.datePickerStyle(), picker.datePickerElements())
+        })
+        .collect();
+    let field = NSDatePickerStyle::TextFieldAndStepper;
+    assert_eq!(
+        dates,
+        [
+            (field, Flags::YearMonthDay),
+            (NSDatePickerStyle::ClockAndCalendar, Flags::YearMonthDay),
+            (field, Flags::HourMinute),
+            (field, Flags::HourMinuteSecond),
+            (field, Flags::YearMonthDay | Flags::HourMinute),
+        ],
+        "and none for the drawn one"
+    );
+    assert_eq!(of_kind(&driver, WidgetKind::ColorWell).len(), 1);
+    assert!(shows(&well(&driver, 0), RED));
+    // As big as AppKit needs, for any date.
+    for kind in [WidgetKind::DatePicker, WidgetKind::ColorWell] {
+        for id in of_kind(&driver, kind) {
+            let view = driver.view(id).unwrap();
+            let (fit, frame) = (view.fittingSize(), view.frame().size);
+            assert!(
+                frame.width >= fit.width && frame.height >= fit.height,
+                "{kind:?}: {frame:?} for {fit:?}"
+            );
+        }
+    }
+}
+
+fn a_date(driver: &MacosTestDriver, text: &str) -> bool {
+    has_text(driver, &format!("due {text}"))
+}
+
+fn shown_date(date: Signal<Date>) -> Text {
+    Text::dynamic(move || format!("due {}", date.get()))
+}
+
+fn a_calendar_reports_clicks_and_arrow_keys() {
+    let mut driver = app(|| {
+        let date = signal(day("2024-10-16"));
+        Column::new()
+            .padding(20.0)
+            .child(shown_date(date))
+            .child(
+                DatePicker::new(date)
+                    .style(DatePickerStyle::Calendar)
+                    .on_change(|d| log(d.unwrap().to_string())),
+            )
+            .into()
+    });
+    let calendar = date_picker(&driver);
+    click(&mut driver, &calendar, 70.0, 80.0);
+    let clicked = take_log();
+    assert_eq!(clicked.len(), 1, "one change for one click: {clicked:?}");
+    let chosen = day(&clicked[0]);
+    assert!(a_date(&driver, &clicked[0]));
+    let id = only(&driver, WidgetKind::DatePicker);
+    assert!(driver.snapshot(id).unwrap().focused);
+    // On the day that is chosen already.
+    click(&mut driver, &calendar, 70.0, 80.0);
+    assert_eq!(take_log(), [""; 0]);
+    // AppKit sends no action for these.
+    driver
+        .send_key(WINDOW, Key::ArrowRight, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    driver
+        .send_key(WINDOW, Key::ArrowDown, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    let (next, week) = (chosen.add_days(1).unwrap(), chosen.add_days(8).unwrap());
+    assert_eq!(take_log(), [next.to_string(), week.to_string()]);
+}
+
+fn a_field_reports_what_is_typed() {
+    let mut driver = app(|| {
+        let time = signal("21:05:30".parse::<Time>().unwrap());
+        Column::new()
+            .padding(20.0)
+            .child(TimePicker::new(time).on_change(|t| log(t.to_string())))
+            .child(
+                Button::new("Done")
+                    .role(ButtonRole::Default)
+                    .on_click(|| log("done")),
+            )
+            .into()
+    });
+    driver.simulate_locale(Some("de_DE"));
+    driver.pump(SETTLE);
+    let id = only(&driver, WidgetKind::DatePicker);
+    driver.perform(id, NativeAction::Focus);
+    assert!(driver.snapshot(id).unwrap().focused);
+    for key in ['0', '8'] {
+        driver
+            .send_key(WINDOW, Key::Character(key), Modifiers::NONE)
+            .unwrap();
+        driver.run_for(Duration::from_millis(50));
+    }
+    // Tab goes from the hour to the minute, still in the field.
+    driver.send_key(WINDOW, Key::Tab, Modifiers::NONE).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.snapshot(id).unwrap().focused, "in the field");
+    driver
+        .send_key(WINDOW, Key::ArrowUp, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    let log = take_log();
+    // The seconds, which it does not show, are kept.
+    assert_eq!(log.last().map(String::as_str), Some("08:06:30"), "{log:?}");
+    assert!(log.iter().all(|t| t.ends_with(":30")), "{log:?}");
+    // Return is the default button's.
+    driver
+        .send_key(WINDOW, Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(take_log(), ["done"]);
+    driver.simulate_locale(None);
+}
+
+fn a_fields_calendar_opens_and_closes() {
+    let mut driver = app(|| {
+        let date = signal(day("2024-10-16"));
+        Column::new()
+            .padding(20.0)
+            .child(shown_date(date))
+            .child(DatePicker::new(date))
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(|| log("cancel")),
+            )
+            .child(
+                Button::new("OK")
+                    .role(ButtonRole::Default)
+                    .on_click(|| log("ok")),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    // The key that closes it is no button's.
+    for (key, button) in [(Key::Escape, "cancel"), (Key::Enter, "ok")] {
+        open_calendar(&mut driver, &field);
+        driver.send_key(WINDOW, key, Modifiers::NONE).unwrap();
+        driver.run_for(SETTLE);
+        assert_eq!(overlay(), None, "{key:?} closes it");
+        assert_eq!(take_log(), [""; 0], "{key:?}");
+        driver.send_key(WINDOW, key, Modifiers::NONE).unwrap();
+        driver.run_for(SETTLE);
+        assert_eq!(take_log(), [button]);
+    }
+    assert!(a_date(&driver, "2024-10-16"));
+}
+
+fn a_fields_calendar_goes_with_the_field() {
+    let mut driver = app(|| {
+        let (date, enabled, hidden, around, there) = (
+            signal(day("2024-10-16")),
+            signal(true),
+            signal(false),
+            signal(false),
+            signal(true),
+        );
+        Column::new()
+            .padding(20.0)
+            .gap(8.0)
+            .child(shown_date(date))
+            .child(Button::new("disable").on_click(move || enabled.set(false)))
+            .child(Button::new("hide").on_click(move || hidden.set(true)))
+            .child(Button::new("hide around").on_click(move || around.set(true)))
+            .child(Button::new("remove").on_click(move || there.set(false)))
+            .child(Button::new("back").on_click(move || {
+                enabled.set(true);
+                hidden.set(false);
+                around.set(false);
+                there.set(true);
+            }))
+            .child(Button::new("other date").on_click(move || date.set(day("2025-02-03"))))
+            .child(
+                Column::new()
+                    .hidden(around)
+                    .child(Dyn::new(move || match there.get() {
+                        true => DatePicker::new(date).enabled(enabled).hidden(hidden).into(),
+                        false => Text::new("gone").into(),
+                    })),
+            )
+            .child(TextInput::new())
+            .into()
+    });
+    let press = |driver: &mut MacosTestDriver, name: &str| {
+        let id = find_text(driver, name);
+        driver.perform(id, NativeAction::Click);
+        driver.run_for(SETTLE);
+    };
+    for name in ["disable", "hide", "hide around", "remove"] {
+        let field = date_picker(&driver);
+        open_calendar(&mut driver, &field);
+        press(&mut driver, name);
+        assert_eq!(overlay(), None, "{name}");
+        assert!(a_date(&driver, "2024-10-16"), "{name}: no choice");
+        let focused = driver
+            .widget_ids()
+            .into_iter()
+            .find(|&id| driver.snapshot(id).is_some_and(|s| s.focused));
+        assert_eq!(focused, None, "{name}: the focus goes nowhere else");
+        if name == "disable" {
+            assert!(!field.isEnabled() && !field.isHidden());
+        }
+        press(&mut driver, "back");
+    }
+    // The app's date moves the open calendar, which stays.
+    let field = date_picker(&driver);
+    open_calendar(&mut driver, &field);
+    press(&mut driver, "other date");
+    assert!(overlay().is_some());
+    assert_eq!(text_of(&field), "AD 2025-02-03 00:00:00");
+    press(&mut driver, "disable");
+}
+
+fn a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them() {
+    let mut driver = app(|| {
+        let date = signal(day("2024-12-24"));
+        Column::new()
+            .padding(20.0)
+            .child(shown_date(date))
+            .child(
+                DatePicker::new(date)
+                    .range(day("2024-10-07")..=day("2024-10-25"))
+                    .on_change(|d| log(d.unwrap().to_string())),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    assert_eq!(text_of(&field), "AD 2024-12-24 00:00:00");
+    assert_eq!(take_log(), [""; 0], "showing it is no choice");
+    let id = only(&driver, WidgetKind::DatePicker);
+    let choose = |driver: &mut MacosTestDriver, date: &str| {
+        let at = format!("{date}T00:00:00").parse().unwrap();
+        driver.perform(id, NativeAction::SetDate(at));
+        driver.pump(SETTLE);
+    };
+    // Between the last day and the one shown: AppKit lets it, the core not.
+    choose(&mut driver, "2024-11-15");
+    assert_eq!(take_log(), ["2024-10-25"]);
+    assert_eq!(text_of(&field), "AD 2024-10-25 00:00:00");
+    choose(&mut driver, "2024-10-10");
+    assert_eq!(take_log(), ["2024-10-10"]);
+    choose(&mut driver, "2023-01-01");
+    assert_eq!(take_log(), ["2024-10-07"]);
+    assert_eq!(text_of(&field), "AD 2024-10-07 00:00:00");
+}
+
+/// Any year, and an hour that the clocks of some zone skip.
+fn any_date_goes_through_appkit_unchanged() {
+    let mut driver = app(|| {
+        let at = signal("2026-03-05T21:05:00".parse::<DateTime>().unwrap());
+        let texts = [
+            "0001-01-01T00:00:00",
+            "1500-02-28T23:59:00",
+            "1582-10-15T12:00:00",
+            "1901-12-13T00:00:00",
+            "2026-03-29T02:30:00",
+            "2028-02-29T23:59:00",
+            "9999-12-31T23:59:00",
+        ];
+        let mut column = Column::new()
+            .padding(20.0)
+            .child(DateTimePicker::new(at).on_change(|d| log(d.to_string())));
+        for text in texts {
+            column = column.child(
+                Button::new(text).on_click(move || at.set(text.parse::<DateTime>().unwrap())),
+            );
+        }
+        column.into()
+    });
+    let field = date_picker(&driver);
+    let id = only(&driver, WidgetKind::DatePicker);
+    for button in of_kind(&driver, WidgetKind::Button) {
+        let text = driver.snapshot(button).unwrap().text.unwrap();
+        driver.perform(button, NativeAction::Click);
+        driver.pump(SETTLE);
+        let year = text[..4].parse::<u32>().unwrap();
+        let shown = format!("AD {year}{}", text[4..].replace('T', " "));
+        assert_eq!(text_of(&field), shown);
+        assert_eq!(take_log(), [""; 0], "{text}: showing it is no choice");
+        // And back: a minute less.
+        let at = text.parse::<DateTime>().unwrap();
+        let minute = at.time.minute ^ 1;
+        let other = DateTime::new(at.date, Time::new(at.time.hour, minute, 0).unwrap());
+        driver.perform(id, NativeAction::SetDate(other));
+        driver.pump(SETTLE);
+        assert_eq!(take_log(), [other.to_string()]);
+    }
+}
+
+fn a_field_follows_the_systems_locale() {
+    let mut driver = app(|| {
+        let at = signal("2026-03-05T21:05:00".parse::<DateTime>().unwrap());
+        Column::new()
+            .padding(20.0)
+            .align(Align::Start)
+            .child(DateTimePicker::new(at).on_change(|d| log(d.to_string())))
+            .into()
+    });
+    let field = date_picker(&driver);
+    let width = |driver: &mut MacosTestDriver, locale: &str| {
+        driver.simulate_locale(Some(locale));
+        driver.run_for(QUIET);
+        let field = date_picker(driver);
+        let identifier = field.locale().unwrap().localeIdentifier().to_string();
+        assert_eq!(identifier, locale);
+        let (frame, fit) = (field.frame().size, field.fittingSize());
+        assert!(
+            frame.width >= fit.width && frame.width <= fit.width + 1.0,
+            "{locale}: {frame:?} for {fit:?}"
+        );
+        frame.width
+    };
+    let german = width(&mut driver, "de_DE");
+    let korean = width(&mut driver, "ko_KR");
+    assert_ne!(german, korean, "오후 takes room");
+    assert_eq!(text_of(&field), "AD 2026-03-05 21:05:00");
+    assert!(std::ptr::eq(&*date_picker(&driver), &*field), "in place");
+    assert_eq!(take_log(), [""; 0], "a new language is no choice");
+    driver.simulate_locale(None);
+}
+
+/// `label` and `value` of the tree's line with `id`.
+fn spoken(tree: &str, id: &str) -> (String, String) {
+    let line = tree
+        .lines()
+        .find(|l| l.contains(&format!("id={id:?}")))
+        .unwrap_or_else(|| panic!("no {id} in\n{tree}"));
+    let label = line.split('"').nth(1).unwrap_or_default().to_owned();
+    let value = line.split(" value=").nth(1).unwrap_or_default();
+    (
+        label,
+        value.split('"').nth(1).unwrap_or_default().to_owned(),
+    )
+}
+
+/// Assistive technology hears the same name and value from both looks.
+fn names_and_values_are_the_drawn_ones() {
+    let mut driver = app(|| {
+        let date = signal(day("2026-03-05"));
+        let time = signal("21:05:30".parse::<Time>().unwrap());
+        let color = signal(RED);
+        let mut column = Column::new().padding(20.0).gap(8.0);
+        for (look, style) in [
+            ("native", ControlStyle::Native),
+            ("drawn", ControlStyle::Themed),
+        ] {
+            column = column
+                .child(
+                    DatePicker::new(date)
+                        .control_style(style)
+                        .a11y_label("Due")
+                        .test_id(format!("{look}.date")),
+                )
+                .child(
+                    TimePicker::new(time)
+                        .control_style(style)
+                        .a11y_label("At")
+                        .test_id(format!("{look}.time")),
+                )
+                .child(
+                    ColorPicker::new(color)
+                        .control_style(style)
+                        .a11y_label("Accent")
+                        .test_id(format!("{look}.color")),
+                );
+        }
+        column
+            .child(Button::new("change").on_click(move || {
+                date.set(day("2027-04-06"));
+                color.set(BLUE);
+            }))
+            .into()
+    });
+    for step in ["at first", "changed"] {
+        let tree = driver.accessibility_tree().expect("a tree");
+        for (part, label) in [("date", "Due"), ("time", "At"), ("color", "Accent")] {
+            let native = spoken(&tree, &format!("native.{part}"));
+            assert_eq!(native, spoken(&tree, &format!("drawn.{part}")), "{step}");
+            assert_eq!(native.0, label, "{tree}");
+            assert!(!native.1.is_empty(), "{tree}");
+        }
+        assert!(tree.contains("calendar \"Due\""), "{tree}");
+        assert!(tree.contains("color-well \"Accent\""), "{tree}");
+        let button = find_text(&driver, "change");
+        driver.perform(button, NativeAction::Click);
+        driver.pump(SETTLE);
+    }
+}
+
+fn an_optional_date_empties_and_comes_back() {
+    let mut driver = app(|| {
+        let date = signal(None::<Date>);
+        Column::new()
+            .padding(20.0)
+            .child(Text::dynamic(move || {
+                format!("due {:?}", date.get().map(|d| d.to_string()))
+            }))
+            .child(
+                DatePicker::optional(date)
+                    .empty_label("Add date")
+                    .test_id("due"),
+            )
+            .child(Button::new("empty").on_click(move || date.set(None)))
+            .into()
+    });
+    for _ in 0..2 {
+        assert_eq!(of_kind(&driver, WidgetKind::DatePicker).len(), 0);
+        let add = find_text(&driver, "Add date");
+        driver.perform(add, NativeAction::Click);
+        driver.run_for(SETTLE);
+        let id = only(&driver, WidgetKind::DatePicker);
+        assert!(driver.snapshot(id).unwrap().focused, "it takes the focus");
+        assert!(!has_text(&driver, "due None"));
+        // With its calendar open.
+        let field = date_picker(&driver);
+        open_calendar(&mut driver, &field);
+        let empty = find_text(&driver, "empty");
+        driver.perform(empty, NativeAction::Click);
+        driver.run_for(SETTLE);
+        assert_eq!(overlay(), None);
+        assert!(has_text(&driver, "due None"));
+    }
+}
+
+fn hex(Rgba { r, g, b, a }: Rgba) -> String {
+    format!("{r:02X}{g:02X}{b:02X}{a:02X}")
+}
+
+/// Two wells, `A` and `B`, which log what they hear.
+fn two_wells(update: ColorUpdate) -> MacosTestDriver {
+    app(move || {
+        let (a, b) = (signal(RED), signal(BLUE));
+        let (enabled, hidden, there) = (signal(true), signal(false), signal(true));
+        Column::new()
+            .padding(20.0)
+            .gap(8.0)
+            .align(Align::Start)
+            .child(Text::dynamic(move || {
+                format!("{} {}", hex(a.get()), hex(b.get()))
+            }))
+            .child(Column::new().hidden(hidden).child(Dyn::new(move || {
+                match there.get() {
+                    true => ColorPicker::new(a)
+                        .update(update)
+                        .enabled(enabled)
+                        .on_change(|c| log(format!("A {}", hex(c))))
+                        .into(),
+                    false => Text::new("gone").into(),
+                }
+            })))
+            .child(
+                ColorPicker::new(b)
+                    .update(update)
+                    .alpha(true)
+                    .on_change(|c| log(format!("B {}", hex(c)))),
+            )
+            .child(Button::new("disable").on_click(move || enabled.set(false)))
+            .child(Button::new("hide around").on_click(move || hidden.set(true)))
+            .child(Button::new("remove").on_click(move || there.set(false)))
+            .child(Button::new("back").on_click(move || {
+                enabled.set(true);
+                hidden.set(false);
+                there.set(true);
+            }))
+            .child(Button::new("green").on_click(move || a.set(GREEN)))
+            .into()
+    })
+}
+
+fn the_colour_panel_sets_the_active_well() {
+    let mut driver = two_wells(ColorUpdate::Live);
+    let (a, b) = (well(&driver, 0), well(&driver, 1));
+    click_well(&mut driver, &a);
+    assert!(!b.isActive());
+    panel().setColor(&ns(GREEN));
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["A 00FF00FF"], "once");
+    assert!(shows(&a, GREEN) && shows(&b, BLUE));
+    // The app's colour goes to the panel and is not heard back.
+    panel().setColor(&ns(BLUE));
+    driver.run_for(SETTLE);
+    take_log();
+    let green = find_text(&driver, "green");
+    driver.perform(green, NativeAction::Click);
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), [""; 0]);
+    assert!(shows(&a, GREEN));
+    let shown = panel().color();
+    let shown = shown.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace());
+    assert_eq!(shown.map(|c| c.greenComponent().round()), Some(1.0));
+    // A colour outside sRGB is brought into it.
+    let wide = NSColor::colorWithDisplayP3Red_green_blue_alpha(0.0, 1.0, 0.0, 1.0);
+    panel().setColor(&NSColor::redColor());
+    driver.run_for(SETTLE);
+    take_log();
+    panel().setColor(&wide);
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["A 00FF00FF"]);
+    // By key, too.
+    let id = of_kind(&driver, WidgetKind::ColorWell)[1];
+    make_key(&mut driver, WINDOW);
+    driver.perform(id, NativeAction::Focus);
+    driver
+        .send_key(WINDOW, Key::Space, Modifiers::NONE)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert!(b.isActive() && !a.isActive(), "Space opens it");
+    assert!(shows(&b, BLUE), "with its own colour");
+    // The user closes the panel; the next click opens it again.
+    panel().close();
+    driver.run_for(SETTLE);
+    assert!(!b.isActive());
+    assert_eq!(take_log(), [""; 0]);
+    click_well(&mut driver, &a);
+}
+
+fn views(view: &NSView) -> Vec<Retained<NSView>> {
+    let mut all = vec![view.retain()];
+    for child in view.subviews().iter() {
+        all.extend(views(&child));
+    }
+    all
+}
+
+/// Drag across the panel's colour wheel.
+fn drag_in_panel(driver: &mut MacosTestDriver) {
+    let panel = panel();
+    let content = panel.contentView().expect("content");
+    let wheel = views(&content)
+        .into_iter()
+        .filter(|v| v.frame().size.width > 80.0 && v.frame().size.height > 80.0)
+        .next_back()
+        .expect("a colour wheel");
+    let area = wheel.convertRect_toView(wheel.bounds(), None);
+    let at = |dx: f64| {
+        NSPoint::new(
+            area.origin.x + area.size.width / 2.0 + 10.0 + dx,
+            area.origin.y + area.size.height / 2.0,
+        )
+    };
+    let mut events = vec![(NSEventType::LeftMouseDown, at(0.0))];
+    events.extend((1..=4).map(|i| (NSEventType::LeftMouseDragged, at(8.0 * f64::from(i)))));
+    events.push((NSEventType::LeftMouseUp, at(32.0)));
+    pointer(driver, &panel, &events);
+}
+
+/// The pointer moves over the wheel, and is let go of.
+fn a_drag_in_the_colour_panel_ends_with_a_commit() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        let mut driver = two_wells(update);
+        let a = well(&driver, 0);
+        click_well(&mut driver, &a);
+        panel().setMode(NSColorPanelMode::Wheel);
+        driver.run_for(Duration::from_millis(500));
+        take_log();
+        drag_in_panel(&mut driver);
+        let heard = take_log();
+        let last = heard.last().expect("the drag is heard");
+        assert!(has_text(&driver, &format!("{} 0000FFFF", &last[2..])));
+        match update {
+            ColorUpdate::Live => assert!(heard.len() > 1, "each step: {heard:?}"),
+            _ => assert_eq!(heard.len(), 1, "the last one only"),
+        }
+    }
+}
+
+/// A colour still on its way when another well takes the panel is the first
+/// one's, before the second has any.
+fn another_well_commits_the_first() {
+    let mut driver = two_wells(ColorUpdate::OnCommit);
+    let ids = of_kind(&driver, WidgetKind::ColorWell);
+    let (a, b) = (well(&driver, 0), well(&driver, 1));
+    click_well(&mut driver, &a);
+    let going = NativeAction::SetColor {
+        color: GREEN,
+        committed: false,
+    };
+    driver.perform(ids[0], going);
+    driver.run_for(QUIET);
+    assert_eq!(take_log(), [""; 0], "it is not over");
+    click_well(&mut driver, &b);
+    assert!(!a.isActive());
+    assert_eq!(take_log(), ["A 00FF00FF"]);
+    assert!(shows(&b, BLUE), "B starts with its own");
+    panel().setColor(&ns(RED));
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["B FF0000FF"]);
+    assert!(shows(&a, GREEN), "and A has its own");
+    // The panel closing ends a choice, too.
+    let going = NativeAction::SetColor {
+        color: BLUE,
+        committed: false,
+    };
+    driver.perform(ids[1], going);
+    panel().close();
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["B 0000FFFF"]);
+}
+
+fn the_panel_never_writes_to_a_well_that_has_gone() {
+    let mut driver = two_wells(ColorUpdate::OnCommit);
+    for name in ["disable", "hide around", "remove"] {
+        let a = well(&driver, 0);
+        click_well(&mut driver, &a);
+        let id = of_kind(&driver, WidgetKind::ColorWell)[0];
+        let going = NativeAction::SetColor {
+            color: GREEN,
+            committed: false,
+        };
+        driver.perform(id, going);
+        let button = find_text(&driver, name);
+        driver.perform(button, NativeAction::Click);
+        driver.run_for(QUIET);
+        assert!(!a.isActive(), "{name}");
+        assert!(!panel().isVisible(), "{name}: nothing to choose for");
+        panel().setColor(&ns(BLUE));
+        driver.run_for(QUIET);
+        assert_eq!(take_log(), [""; 0], "{name}");
+        assert!(has_text(&driver, "FF0000FF 0000FFFF"), "{name}");
+        if name == "disable" {
+            assert!(shows(&a, RED), "it shows the app's colour again");
+            // An assistive app presses it all the same.
+            // SAFETY: `performClick:` takes a nullable sender.
+            unsafe { a.performClick(None) };
+            a.activate(true);
+            assert!(!a.isActive());
+        }
+        let back = find_text(&driver, "back");
+        driver.perform(back, NativeAction::Click);
+        driver.run_for(SETTLE);
+    }
+    // Its window closes.
+    let a = well(&driver, 0);
+    click_well(&mut driver, &a);
+    drop(driver);
+    assert!(!a.isActive());
+    assert!(!panel().isVisible());
+}
+
+fn a_well_without_alpha_stays_opaque() {
+    let mut driver = two_wells(ColorUpdate::Live);
+    let (a, b) = (well(&driver, 0), well(&driver, 1));
+    let faint = ns(Rgba {
+        a: 128,
+        ..Rgba::rgb(0, 255, 0)
+    });
+    click_well(&mut driver, &a);
+    assert!(!panel().showsAlpha());
+    panel().setColor(&faint);
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["A 00FF00FF"]);
+    click_well(&mut driver, &b);
+    assert!(panel().showsAlpha());
+    panel().setColor(&faint);
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["B 00FF0080"]);
+}
+
+fn an_alert_blocks_the_pickers_and_the_panel() {
+    let mut driver = app(|| {
+        let (date, color) = (signal(day("2024-10-16")), signal(RED));
+        let mut column = Column::new()
+            .padding(20.0)
+            .gap(8.0)
+            .child(DatePicker::new(date).on_change(|d| log(d.unwrap().to_string())))
+            .child(ColorPicker::new(color).on_change(|c| log(hex(c))));
+        for (name, behavior) in [
+            ("sheet", AlertBehavior::Block),
+            ("app", AlertBehavior::BlockApp),
+        ] {
+            column = column.child(Button::new(name).on_click(move || {
+                show_alert(AlertOptions::new(name).behavior(behavior), |_| {});
+            }));
+        }
+        column.into()
+    });
+    let date = only(&driver, WidgetKind::DatePicker);
+    let (field, well) = (date_picker(&driver), well(&driver, 0));
+    for name in ["sheet", "app"] {
+        click_well(&mut driver, &well);
+        driver.hold_next_alert();
+        let button = find_text(&driver, name);
+        driver.perform(button, NativeAction::Click);
+        driver.run_for(Duration::from_millis(600));
+        let alert = driver.last_alert().expect("an alert");
+        assert!(alert.window().isVisible(), "{name}");
+        panel().setColor(&ns(GREEN));
+        driver.run_for(QUIET);
+        driver.perform(
+            date,
+            NativeAction::SetDate("2025-01-01T00:00:00".parse().unwrap()),
+        );
+        driver.run_for(QUIET);
+        assert_eq!(take_log(), [""; 0], "{name}");
+        assert!(shows(&well, RED), "{name}: put back");
+        assert_eq!(text_of(&field), "AD 2024-10-16 00:00:00", "{name}");
+        let ok = alert.buttons().firstObject().expect("a button");
+        click_native(&mut driver, &ok);
+        driver.run_for(Duration::from_millis(600));
+        assert!(!alert.window().isVisible(), "{name}");
+    }
+}
+
+/// The text of a field and the edge of a well in light and dark, by what
+/// AppKit resolves its colours with.
+fn the_pickers_follow_the_appearance() {
+    let mut driver = app(|| {
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(signal(day("2024-10-16"))))
+            .child(ColorPicker::new(signal(RED)))
+            .into()
+    });
+    let window = driver.window(WINDOW).unwrap();
+    let mut names = Vec::new();
+    for name in [
+        "NSAppearanceNameAqua",
+        "NSAppearanceNameDarkAqua",
+        "NSAppearanceNameAccessibilityAqua",
+        "NSAppearanceNameAccessibilityDarkAqua",
+    ] {
+        force_appearance(&window, name);
+        driver.run_for(QUIET);
+        let of = |view: &NSView| view.effectiveAppearance().name().to_string();
+        let (date, well) = (date_picker(&driver), well(&driver, 0));
+        assert_eq!(of(&date), of(&well));
+        names.push(of(&date));
+        let label = window.contentView().unwrap();
+        assert_eq!(of(&date), of(&label));
+    }
+    names.dedup();
+    assert_eq!(names.len(), 4, "{names:?}");
+}

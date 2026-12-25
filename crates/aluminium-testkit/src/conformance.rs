@@ -27,7 +27,7 @@ use crate::scenario::{
     AlertResponse, Expect, FailureKind, Field, Locator, PointerPress, Scenario, ScenarioError,
 };
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{AccessibilityRange, GradientStop, LinearGradient};
+use aluminium_core::protocol::{AccessibilityRange, ColorUpdate, GradientStop, LinearGradient};
 use aluminium_core::{
     interval, open_file_dialog, set_window_appearance, use_appearance, Appearance,
     FileDialogOptions, FontFamily, ImageFit, Material, Rgba, WidgetKind, WindowAppearance,
@@ -626,6 +626,11 @@ pub fn scenarios() -> Vec<Scenario> {
         date_limits(),
         date_calendar_choose(),
         date_optional(),
+        // W6-K3: the platform's pickers.
+        date_native_choose(),
+        date_native_optional(),
+        color_well_set(),
+        color_well_alpha(),
         // W6-K2: gradients and adjustable surfaces (WAVE6.md §2.3).
         shape_gradient(),
         adjustable_surface(),
@@ -3451,7 +3456,7 @@ fn date_calendar_choose() -> Scenario {
 /// The colour scenarios' window: a picker labelled "Tint" (test id
 /// `tint`), and its colour in quarters of a channel ("400" is red): where a
 /// click on the middle of a part lands is the same to a pixel, not to a
-/// 255th.
+/// 255th. It is drawn on every platform.
 fn color_window(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> App {
     window("Colours", color_page(picker))
 }
@@ -3466,7 +3471,10 @@ fn color_page(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> 
             .gap(8.0)
             .align(Align::Start)
             .child(picker(
-                ColorPicker::new(value).a11y_label("Tint").test_id("tint"),
+                ColorPicker::new(value)
+                    .control_style(ControlStyle::Themed)
+                    .a11y_label("Tint")
+                    .test_id("tint"),
             ))
             .child(Text::dynamic(move || {
                 let Rgba { r, g, b, .. } = value.get();
@@ -3609,6 +3617,182 @@ fn date_optional() -> Scenario {
     .expect_shown("due 2024-10-16")
     .pointer_click(Locator::test_id("due.clear"))
     .expect_shown("never")
+}
+
+// W6-K3: the pickers the platform has, by its own control, and the drawn ones
+// elsewhere. The reference declares the capabilities AppKit has; the app must
+// hear the same from both (`Scenario::choose_date`, `Scenario::choose_color`).
+
+fn native_pickers(scenario: Scenario) -> Scenario {
+    scenario.with_capabilities(|c| {
+        c.date_picker = true;
+        c.calendar = true;
+        c.calendar_limits = true;
+        c.color_well = true;
+        c.color_live = true;
+    })
+}
+
+/// Every change an app hears, in order, as one line of text.
+#[derive(Clone, Copy)]
+struct Heard(Signal<String>);
+
+impl Heard {
+    fn new() -> Self {
+        Self(signal("heard".to_owned()))
+    }
+
+    fn add(self, what: impl std::fmt::Display) {
+        self.0.update(|all| {
+            all.push(' ');
+            all.push_str(&what.to_string());
+        });
+    }
+
+    fn view(self) -> Text {
+        Text::dynamic(move || self.0.get())
+    }
+}
+
+/// A date field and a calendar in the page, both with limits. Each choice is
+/// heard once, the one that is shown already not at all, and what the app
+/// sets itself neither.
+fn date_native_choose() -> Scenario {
+    native_pickers(Scenario::new("date-native-choose", || {
+        window("Dates", || {
+            let (due, start) = (signal(october(16)), signal(october(16)));
+            let heard = Heard::new();
+            let log = move |name: &'static str| {
+                move |date: Option<Date>| {
+                    heard.add(format!("{name}{}", date.map_or(0, |date| date.day)));
+                }
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .align(Align::Start)
+                .child(
+                    DatePicker::new(due)
+                        .range(october(7)..=october(25))
+                        .on_change(log("due"))
+                        .a11y_label("Due")
+                        .test_id("due"),
+                )
+                .child(
+                    DatePicker::new(start)
+                        .range(october(7)..=october(25))
+                        .style(DatePickerStyle::Calendar)
+                        .on_change(log("start"))
+                        .a11y_label("Start")
+                        .test_id("start"),
+                )
+                .child(Button::new("Ninth").on_click(move || {
+                    due.set(october(9));
+                    start.set(october(9));
+                }))
+                .child(heard.view())
+                .into()
+        })
+    }))
+    .choose_date(Locator::test_id("due"), october(17))
+    .expect_shown("heard due17")
+    .choose_date(Locator::test_id("due"), october(17))
+    .expect_shown("heard due17")
+    .choose_date(Locator::test_id("start"), october(25))
+    .expect_shown("heard due17 start25")
+    .click("Ninth")
+    .expect_shown("heard due17 start25")
+    .choose_date(Locator::test_id("due"), october(7))
+    .choose_date(Locator::test_id("start"), october(9))
+    .expect_shown("heard due17 start25 due7")
+}
+
+/// An optional date by the platform's picker: empty, today, chosen, empty.
+fn date_native_optional() -> Scenario {
+    native_pickers(Scenario::new("date-native-optional", || {
+        window("Optional date", || {
+            let (value, heard) = (signal(None::<Date>), Heard::new());
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .align(Align::Start)
+                .child(
+                    DatePicker::optional(value)
+                        .empty_label("No reminder")
+                        // Today, put within the limits: a fixed day.
+                        .range(october(16)..=october(18))
+                        .on_change(move |date| match date {
+                            Some(date) => heard.add(date.day),
+                            None => heard.add("none"),
+                        })
+                        .a11y_label("Reminder")
+                        .test_id("due"),
+                )
+                .child(heard.view())
+                .into()
+        })
+    }))
+    .click(Locator::test_id("due.empty"))
+    .expect_shown("heard 18")
+    .choose_date(Locator::test_id("due"), october(17))
+    .expect_shown("heard 18 17")
+    .click(Locator::test_id("due.clear"))
+    .expect_shown("heard 18 17 none")
+    .expect_absent(Locator::test_id("due.clear"))
+    .click(Locator::test_id("due.empty"))
+    .expect_shown("heard 18 17 none 18")
+}
+
+/// The app of the native colour scenarios.
+fn native_colors(alpha: bool) -> App {
+    window("Colours", move || {
+        let (value, heard) = (signal(Rgba::rgb(255, 0, 0)), Heard::new());
+        let hex = |Rgba { r, g, b, a }: Rgba| format!("{r:02X}{g:02X}{b:02X}{a:02X}");
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .align(Align::Start)
+            .child(
+                ColorPicker::new(value)
+                    .alpha(alpha)
+                    // The typed code of a drawn one is heard once.
+                    .update(ColorUpdate::OnCommit)
+                    .on_change(move |color| heard.add(hex(color)))
+                    .a11y_label("Tint")
+                    .test_id("tint"),
+            )
+            .child(Button::new("White").on_click(move || value.set(Rgba::rgb(255, 255, 255))))
+            .child(Text::dynamic(move || format!("tint {}", hex(value.get()))))
+            .child(heard.view())
+            .into()
+    })
+}
+
+/// The platform's colour well: a colour chosen in its panel is heard once,
+/// the app's own not at all, and a well without an opacity stays opaque.
+fn color_well_set() -> Scenario {
+    native_pickers(Scenario::new("color-well-set", || native_colors(false)))
+        .choose_color(Locator::test_id("tint"), Rgba::rgb(0x33, 0x66, 0x99))
+        .expect_shown("tint 336699FF")
+        .expect_shown("heard 336699FF")
+        .click("White")
+        .expect_shown("tint FFFFFFFF")
+        .choose_color(Locator::test_id("tint"), Rgba::rgb(0, 0x80, 0))
+        .expect_shown("tint 008000FF")
+        .expect_shown("heard 336699FF 008000FF")
+}
+
+/// The same with an opacity.
+fn color_well_alpha() -> Scenario {
+    let faint = |r, g, b| Rgba {
+        a: 0x80,
+        ..Rgba::rgb(r, g, b)
+    };
+    native_pickers(Scenario::new("color-well-alpha", || native_colors(true)))
+        .choose_color(Locator::test_id("tint"), faint(0, 0, 255))
+        .expect_shown("tint 0000FF80")
+        .choose_color(Locator::test_id("tint"), Rgba::rgb(0, 0, 255))
+        .expect_shown("heard 0000FF80 0000FFFF")
 }
 
 // ---------------------------------------------------------------------------

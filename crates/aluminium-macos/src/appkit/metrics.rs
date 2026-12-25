@@ -21,15 +21,16 @@ use std::rc::Rc;
 
 use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, Rgba, SystemColor, TextMeasurer, TextStyle, WidgetKind,
+    Appearance, ControlSize, DateParts, DateStyle, Rgba, Size, SystemColor, TextMeasurer,
+    TextStyle, WidgetKind,
 };
 
 use aluminium_core::theme::LayoutMetrics;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSButton, NSColorSpace,
-    NSControl, NSControlSize, NSFont, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle,
-    NSSlider, NSStepper, NSSwitch, NSTextField, NSView,
+    NSColorWell, NSControl, NSControlSize, NSFont, NSPopUpButton, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSSlider, NSStepper, NSSwitch, NSTextField, NSView,
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
@@ -41,11 +42,20 @@ const SAMPLE: &str = "Sample";
 /// The probed metrics, shared by the core's [`MacMetrics`] and the backend,
 /// which clears them when the system fonts change.
 #[derive(Clone, Default)]
-pub(super) struct MetricsCache(Rc<RefCell<Vec<(WidgetKind, ControlSize, ControlMetrics)>>>);
+pub(super) struct MetricsCache(
+    Rc<RefCell<Vec<(WidgetKind, ControlSize, ControlMetrics)>>>,
+    Rc<RefCell<Vec<((DateParts, DateStyle, ControlSize), Size)>>>,
+);
 
 impl MetricsCache {
     pub(super) fn clear(&self) {
         self.0.borrow_mut().clear();
+        self.clear_dates();
+    }
+
+    /// The date pickers' sizes, which depend on the system's language too.
+    pub(super) fn clear_dates(&self) {
+        self.1.borrow_mut().clear();
     }
 
     /// How many (kind, control size) pairs are measured and cached.
@@ -206,6 +216,18 @@ impl MacMetrics {
                     default
                 }
             }
+            WidgetKind::ColorWell => {
+                let well = NSColorWell::new(mtm);
+                well.setControlSize(control_size);
+                let fit = well.fittingSize();
+                match fit.width > 0.0 && fit.height > 0.0 {
+                    true => default.with_default_size(
+                        Some((fit.width as f32).ceil()),
+                        Some((fit.height as f32).ceil()),
+                    ),
+                    false => default,
+                }
+            }
             _ => default,
         }
     }
@@ -270,6 +292,18 @@ impl PlatformMetrics for MacMetrics {
 
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
         super::locale::current()
+    }
+
+    fn date_picker_size(&self, parts: DateParts, style: DateStyle, size: ControlSize) -> Size {
+        let key = (parts, style, size);
+        let sizes = &self.cache.1;
+        let cached = sizes.borrow().iter().find(|(k, _)| *k == key).map(|e| e.1);
+        cached.unwrap_or_else(|| {
+            let (width, height) =
+                super::pickers::date_picker_size(self.mtm, parts, style, ns_control_size(size));
+            sizes.borrow_mut().push((key, Size::new(width, height)));
+            Size::new(width, height)
+        })
     }
 
     fn local_now(&self) -> aluminium_core::protocol::DateTime {

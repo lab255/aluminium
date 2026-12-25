@@ -177,7 +177,7 @@ fn a_native_well_takes_the_pickers_options() {
             .into()
     });
     let id = wells(&ui)[0];
-    let w = ui.widget(id).clone();
+    let w = ui.widget(id);
     assert_eq!(w.wave6.color, Some(BLUE));
     assert_eq!(w.wave6.color_update, Some(ColorUpdate::OnCommit));
     assert_eq!(w.control_size, ControlSize::Small);
@@ -307,7 +307,7 @@ fn a_native_well_has_the_name_and_value_of_the_drawn_one() {
         let ui = ui(caps, || {
             Field::new("Accent", || well().palette(vec![RED]).test_id("accent")).into()
         });
-        let w = ui.widget(ui.find_by_test_id("accent").unwrap()).clone();
+        let w = ui.widget(ui.find_by_test_id("accent").unwrap());
         assert_eq!(w.role(), AccessibilityRole::ColorWell);
         (w.accessible_name().map(str::to_owned), w.text.clone())
     };

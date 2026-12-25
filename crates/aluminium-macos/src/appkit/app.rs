@@ -206,6 +206,12 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.cell_grid = true;
     // W6-G: `NSTableView` (`table/`).
     capabilities.tables = true;
+    // W6-K3: `NSDatePicker` and `NSColorWell` (`pickers.rs`).
+    capabilities.date_picker = true;
+    capabilities.calendar = true;
+    capabilities.calendar_limits = true;
+    capabilities.color_well = true;
+    capabilities.color_live = true;
     capabilities.status_items = true;
     capabilities.status_item_popover = true;
     capabilities.activation_policy = true;
