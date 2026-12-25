@@ -1487,7 +1487,11 @@ fn the_capabilities_known_before_the_start_are_those_declared() {
     let app = App::new().window(Window::new("Caps", || Text::new("x").into()));
     let driver = GtkTestDriver::new(app).expect("GTK starts");
     let declared = driver.core().capabilities();
-    let mut known = aluminium_gtk::GtkBackend::capabilities();
-    known.status_items = declared.status_items;
-    assert_eq!(declared, known);
+    let known = aluminium_gtk::GtkBackend::capabilities();
+    assert!(!known.status_items, "not known before the start");
+    assert_eq!(declared.status_items, driver.status_items_supported());
+    // Everything else was right all along.
+    let mut rest = declared;
+    rest.status_items = false;
+    assert_eq!(rest, known);
 }

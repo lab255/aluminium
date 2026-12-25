@@ -158,9 +158,13 @@ impl GtkBackend {
     }
 
     /// The capabilities the backend declares when it starts, for a host
-    /// that needs them before. Two it finds out only then are off until it
-    /// has: `window_activation`, which depends on the display, and
-    /// `status_items`, on the desktop.
+    /// that needs them before.
+    ///
+    /// `status_items` is only known once the app runs: it depends on what
+    /// the desktop answers then, and is always off here.
+    /// `window_activation` depends on the display, and is off until GTK has
+    /// one. A host that hands the set on sends it again when the backend
+    /// has started (`UiCore::capabilities`).
     pub fn capabilities() -> aluminium_core::Capabilities {
         #[cfg(target_os = "linux")]
         return linux::capabilities();
