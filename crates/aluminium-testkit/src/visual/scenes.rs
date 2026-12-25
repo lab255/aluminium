@@ -45,6 +45,7 @@
 //! | `scale N` | move the window to a display of backing scale N (`2`, `1.5`); where the platform cannot render at N (a 1x display on macOS) only the layout follows. A window the platform makes smaller to keep it on screen is followed by the reference |
 //! | `high-contrast` | hold the environment at increased contrast (the capture's other settings kept: reduced motion, no accent); what Aluminium draws turns high contrast, native controls follow only where the platform reads the simulated setting |
 //! | `continuous-motion` | not a step: the scene shows something that never stops (a spinner), so it is captured in motion; without it, a window that does not come to rest is `NOT CAPTURED`. Before the first `scene` line it declares this of the example's initial window |
+//! | `without-gradients` | not a step: the backend has no `shape_gradients`, so what draws one falls back. Headless only: a native backend has what it has, so name every platform in `headless-only` too |
 //! | `headless-only "why" macos windows linux` | not a step: on the platforms named (one or more), the scene is captured headless only. A native run there reports it `skipped`, with the reason, and neither captures nor compares it. For a scene a native backend cannot take yet (a 10,000-row table where the platform composes every row, which hangs rather than failing at a step, so no expected-failure entry can hold it); the work that lifts it removes its platform from the line |
 //! | `capture-newest-window` | not a step: the capture is of the window opened last and still open, not of the main window (a Settings window, which GNOME shows as a dialog in the main window instead) |
 //! | `wait MS` | let MS milliseconds pass |
@@ -119,6 +120,8 @@ pub enum SceneStep {
     /// ([`crate::conformance::PLATFORMS`]), for this reason
     /// ([`Scene::headless_only`]).
     HeadlessOnly(String, Vec<String>),
+    /// Without `Capabilities::shape_gradients`, headless.
+    WithoutGradients,
     ExpectShown(String),
     ExpectHidden(String),
     ExpectCaptured(String),
@@ -410,6 +413,7 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             SceneStep::CaptureNewestWindow => s.capture_newest_window(),
             // The runner's to read (`Scene::headless_only`).
             SceneStep::HeadlessOnly(..) => s,
+            SceneStep::WithoutGradients => s.with_capabilities(|c| c.shape_gradients = false),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
             SceneStep::ExpectHidden(text) => s.expect_hidden_text(&text),
             SceneStep::ExpectCaptured(text) => s.expect_captured(&text),
@@ -719,6 +723,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             none(args)?;
             SceneStep::CaptureNewestWindow
         }
+        "without-gradients" => {
+            none(args)?;
+            SceneStep::WithoutGradients
+        }
         "headless-only" => match args {
             [why, platforms @ ..]
                 if why.quoted && !why.text.trim().is_empty() && !platforms.is_empty() =>
@@ -1006,6 +1014,22 @@ mod tests {
         ] {
             assert!(parse(&format!("scene x\n  {bad}\n")).is_err(), "{bad}");
         }
+    }
+
+    /// `without-gradients` takes the capability away from the headless
+    /// backend, and no words.
+    #[test]
+    fn a_scene_without_gradients_has_no_gradients() {
+        use aluminium_core::prelude::*;
+        let gradients = |line: &str| {
+            let steps = parse(&format!("scene s\n  {line}\n  wait 1\n")).unwrap();
+            apply(Scenario::new("s", App::new), &steps[0].1)
+                .reference_capabilities()
+                .shape_gradients
+        };
+        assert!(gradients("wait 1"));
+        assert!(!gradients("without-gradients"));
+        assert!(parse("scene x\n  without-gradients now\n").is_err());
     }
 
     /// `context-menu L hold` leaves L's menu open, so the capture lists

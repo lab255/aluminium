@@ -202,6 +202,8 @@ pub struct Gallery {
     pub form_rows: Signal<bool>,
     /// Whether the date pickers are shown instead of the Controls page.
     pub show_pickers: Signal<bool>,
+    /// Whether the colour pickers are shown instead of the Controls page.
+    pub show_colors: Signal<bool>,
     /// Whether the terminal is shown instead of the Text page.
     pub show_terminal: Signal<bool>,
     /// Whether the Lists page builds only its visible rows (a native table
@@ -237,6 +239,7 @@ impl Gallery {
             overlay: signal(false),
             form_rows: signal(false),
             show_pickers: signal(false),
+            show_colors: signal(false),
             show_terminal: signal(false),
             visible_rows: signal(false),
             show_tables: signal(false),
@@ -342,7 +345,21 @@ pub fn commands(gallery: Gallery) -> Commands {
                 .checked_with(move || gallery.show_pickers.get())
                 .on_invoke(move || {
                     gallery.show_pickers.update(|on| *on = !*on);
+                    gallery.show_colors.set(false);
                     if gallery.show_pickers.get() {
+                        gallery.selection.set(Some(Destination::Controls));
+                    }
+                }),
+        )
+        .command(
+            CommandGroup::View,
+            Command::new("view.colors", "Show Color Pickers")
+                .help("Show the color pickers on the Controls page")
+                .checked_with(move || gallery.show_colors.get())
+                .on_invoke(move || {
+                    gallery.show_colors.update(|on| *on = !*on);
+                    gallery.show_pickers.set(false);
+                    if gallery.show_colors.get() {
                         gallery.selection.set(Some(Destination::Controls));
                     }
                 }),
@@ -522,10 +539,12 @@ fn fill() -> Style {
 /// The page for `destination`, with its heading and `nav.<id>` test id.
 pub fn page(gallery: Gallery, destination: Destination) -> View {
     let pickers = destination == Destination::Controls && gallery.show_pickers.get();
+    let colors = destination == Destination::Controls && gallery.show_colors.get();
     let terminal = destination == Destination::Text && gallery.show_terminal.get();
     let tables = destination == Destination::Lists && gallery.show_tables.get();
     let body: Vec<View> = match destination {
-        Destination::Controls if pickers => pickers_page(gallery.pickers),
+        Destination::Controls if pickers => pickers_page(gallery.pickers, picker_samples),
+        Destination::Controls if colors => pickers_page(gallery.pickers, color_samples),
         Destination::Controls => controls_page(gallery.controls, Destination::Controls.id()),
         Destination::Text if terminal => terminal_page(gallery.terminal),
         Destination::Text => text_page(),
@@ -554,6 +573,7 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     // Sections a group gap apart, as a settings page's (R5-W16).
     let (title, id) = match (pickers, terminal, tables) {
         (true, _, _) => ("Pickers", "pickers"),
+        _ if colors => ("Color pickers", "colors"),
         (_, true, _) => ("Terminal", "terminal"),
         (_, _, true) => ("Tables", "tables"),
         _ => (destination.title(), destination.id()),
@@ -1371,6 +1391,10 @@ struct PickersState {
     reminder: Signal<Option<Date>>,
     delivery: Signal<Date>,
     month: Signal<Date>,
+    accent: Signal<Rgba>,
+    highlight: Signal<Rgba>,
+    tag: Signal<Rgba>,
+    canvas: Signal<Rgba>,
 }
 
 /// A date of the samples' own month.
@@ -1390,6 +1414,10 @@ impl PickersState {
             reminder: signal(None),
             delivery: signal(october(18)),
             month: signal(october(23)),
+            accent: signal(Rgba::rgb(0x33, 0x66, 0x99)),
+            highlight: signal(Rgba::new(0xFF, 0xCC, 0x00, 0x80)),
+            tag: signal(TAGS[2].0),
+            canvas: signal(Rgba::rgb(0xCC, 0x5C, 0x33)),
         }
     }
 }
@@ -1406,10 +1434,11 @@ fn delivery_error(date: Date) -> Option<String> {
         .then(|| "We deliver from Monday to Friday.".to_string())
 }
 
-/// The date and time pickers, in the design chosen at the top: the
-/// platform's, or one of the kits'. Choosing Show Pickers from the View
-/// menu shows it in place of the Controls page.
-fn pickers_page(state: PickersState) -> Vec<View> {
+/// The date and time pickers, or the colour pickers (`samples`), in the
+/// design chosen at the top: the platform's, or one of the kits'. Choosing
+/// Show Pickers or Show Color Pickers from the View menu shows it in place
+/// of the Controls page.
+fn pickers_page(state: PickersState, samples: fn(PickersState) -> View) -> Vec<View> {
     let designs: Vec<String> = std::iter::once("Platform")
         .chain(kits().into_iter().map(|(name, _)| name))
         .map(str::to_string)
@@ -1429,8 +1458,8 @@ fn pickers_page(state: PickersState) -> Vec<View> {
         let kit = state.design.get().checked_sub(1);
         let theme = kit.and_then(|i| kits().into_iter().nth(i));
         match theme {
-            Some((_, theme)) => ThemeScope::new_with(theme, move || picker_samples(state)).into(),
-            None => picker_samples(state),
+            Some((_, theme)) => ThemeScope::new_with(theme, move || samples(state)).into(),
+            None => samples(state),
         }
     });
     vec![choices.into(), samples.into()]
@@ -1491,6 +1520,72 @@ fn picker_samples(state: PickersState) -> View {
     halves(
         move || Group::new("Fields").child(fields()).into(),
         move || Group::new("Calendar").child(month()).into(),
+    )
+}
+
+/// The colours a tag may have, by name.
+const TAGS: [(Rgba, &str); 6] = [
+    (Rgba::rgb(0xD9, 0x3A, 0x3A), "Urgent"),
+    (Rgba::rgb(0xE0, 0x8A, 0x1E), "Waiting"),
+    (Rgba::rgb(0x2E, 0x9E, 0x5B), "Done"),
+    (Rgba::rgb(0x2F, 0x6F, 0xDE), "Planned"),
+    (Rgba::rgb(0x8A, 0x4F, 0xD0), "Idea"),
+    (Rgba::rgb(0x8E, 0x8E, 0x93), "Archived"),
+];
+
+/// Every form of colour picker: wells that open the panel, swatches alone,
+/// and the panel in the page with a slider for the opacity and a palette.
+fn color_samples(state: PickersState) -> View {
+    let enabled = move || state.enabled.get();
+    let fields = move || -> View {
+        Form::new()
+            .style(FormStyle::Stacked)
+            .section(
+                Section::untitled()
+                    .field(Field::new("Accent", move || {
+                        ColorPicker::new(state.accent)
+                            .enabled(enabled)
+                            .test_id("colors.accent")
+                    }))
+                    .field(Field::new("Highlight", move || {
+                        ColorPicker::new(state.highlight)
+                            .alpha(true)
+                            .enabled(enabled)
+                            .test_id("colors.highlight")
+                    }))
+                    .field(Field::new("Tag", move || {
+                        ColorPicker::new(state.tag)
+                            .style(ColorPickerStyle::Swatches)
+                            .palette_named(TAGS)
+                            .enabled(enabled)
+                            .test_id("colors.tag")
+                    }))
+                    .field(Field::new("Folder", move || {
+                        ColorPicker::new(state.accent)
+                            .style(ColorPickerStyle::Swatches)
+                            .enabled(enabled)
+                            .test_id("colors.folder")
+                    })),
+            )
+            .into()
+    };
+    let panel = move || -> View {
+        VStack::new()
+            .align(Align::Start)
+            .child(
+                ColorPicker::new(state.canvas)
+                    .style(ColorPickerStyle::Inline)
+                    .alpha(true)
+                    .palette_named(TAGS)
+                    .enabled(enabled)
+                    .a11y_label("Canvas")
+                    .test_id("colors.canvas"),
+            )
+            .into()
+    };
+    halves(
+        move || Group::new("Wells and swatches").child(fields()).into(),
+        move || Group::new("Panel").child(panel()).into(),
     )
 }
 
