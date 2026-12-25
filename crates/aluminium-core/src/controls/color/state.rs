@@ -10,6 +10,7 @@ use super::{panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEsc
 use crate::protocol::{ColorUpdate, ControlSize, Rgba};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::theme::{use_theme, TextRole, ThemeHandle};
+use crate::view::overlay::fitting_edge;
 use crate::view::{FocusHandle, OverlayHandle, Popover, View};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -428,11 +429,13 @@ impl Picker {
         self.before.set(self.color.get_untracked());
         let p = self.clone();
         let (escaped, dismissed) = (Rc::downgrade(self), Rc::downgrade(self));
+        let edge = fitting_edge(&self.handle, panel::popup_size(self));
         let popup = Popover::new(move || {
             let q = p.clone();
             flyout::content(&p.theme, move || panel::popped_up(&q))
         })
         .anchor(&self.handle)
+        .edge(edge)
         .on_escape(move || {
             if let Some(p) = escaped.upgrade() {
                 p.escape();

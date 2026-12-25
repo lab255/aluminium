@@ -236,6 +236,32 @@ pub(crate) fn anchored(anchor: Rect, size: Size, edge: Edge) -> Anchored {
     anchored_on(anchor, size, edge)
 }
 
+/// The edge of `anchor` where a popover whose content is `(width, height)`
+/// fits in the current window: below, above, or beside it (where it can
+/// move along the anchor's side); below when it fits nowhere.
+pub(crate) fn fitting_edge(anchor: &FocusHandle, (width, height): (f32, f32)) -> Edge {
+    let placed = current_window().and_then(|window| anchor_rect(anchor, window));
+    let Some((at, size)) = placed else {
+        return Edge::Bottom;
+    };
+    let around = 2.0 * POPOVER_PADDING + EDGE_MARGIN;
+    let (wide, high) = (width + around, height + around);
+    let (below, after) = (at.y + at.height, at.x + at.width);
+    if size.height - below >= high + POPOVER_GAP {
+        Edge::Bottom
+    } else if at.y >= high + POPOVER_GAP {
+        Edge::Top
+    } else if size.height < high + EDGE_MARGIN {
+        Edge::Bottom
+    } else if size.width - after >= wide + POPOVER_GAP {
+        Edge::Trailing
+    } else if at.x >= wide + POPOVER_GAP {
+        Edge::Leading
+    } else {
+        Edge::Bottom
+    }
+}
+
 /// The region for a popover on `edge` of `anchor`, without flipping.
 fn anchored_on(anchor: Rect, size: Size, edge: Edge) -> Anchored {
     let m = Some(EDGE_MARGIN);

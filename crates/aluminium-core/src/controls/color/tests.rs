@@ -1285,6 +1285,89 @@ fn the_panel_is_240_points_and_follows_the_text() {
     }
 }
 
+/// What is seen lies at even distances, whatever room the pointer has
+/// around it, and a part that is not there leaves no gap.
+#[test]
+fn the_parts_are_evenly_spaced() {
+    for (platform, body) in [
+        (Platform::MacOS, 13.0),
+        (Platform::Windows, 14.0),
+        (Platform::Linux, 14.67),
+    ] {
+        for (alpha, swatches) in [(false, 0), (true, 0), (false, 4), (true, 4)] {
+            let (t, ..) = picker_on(
+                System { platform, body },
+                headless_capabilities(),
+                BLUE,
+                move |p| inline(p).alpha(alpha).palette(vec![RED; swatches]),
+            );
+            let bar = |id: &str| {
+                let f = t.ui.absolute_frame(t.id(id));
+                let bars = t.ui.native_children(NativeParent::SurfaceContent(t.id(id)));
+                let bar = t.ui.absolute_frame(bars[0]);
+                assert!(bar.height <= f.height);
+                (bar.y, bar.y + bar.height)
+            };
+            let whole = |id: &str| {
+                let f = t.ui.absolute_frame(t.id(id));
+                (f.y, f.y + f.height)
+            };
+            let mut seen = vec![whole("c.square"), bar("c.hue")];
+            if alpha {
+                seen.push(bar("c.opacity"));
+            }
+            seen.push(whole("c.preview"));
+            if swatches > 0 {
+                seen.push(bar("c.swatch.0"));
+            }
+            let gaps: Vec<f32> = seen.windows(2).map(|w| w[1].0 - w[0].1).collect();
+            let even = gaps.iter().all(|g| (g - gaps[0]).abs() < 1.01);
+            assert!(even && gaps[0] > 0.0, "{platform:?} {alpha} {gaps:?}");
+            let ring = Theme::for_platform(platform);
+            let ring = ring.metrics.get(crate::theme::MetricToken::FocusRingWidth);
+            let (panel, hex) = (t.ui.absolute_frame(t.id("c")), t.id("c.hex"));
+            let hex = t.ui.absolute_frame(hex);
+            let right = panel.x + panel.width - hex.x - hex.width;
+            assert!((right - ring).abs() < 0.1, "{platform:?}: {right}");
+            let left = |id: &str| t.ui.absolute_frame(t.id(id)).x;
+            assert_eq!(left("c.square"), left("c.hue"));
+            if swatches > 0 {
+                assert_eq!(left("c.square"), left("c.swatch.0") + ring);
+            }
+            let panel = whole("c").1;
+            let last = match swatches {
+                // Room for the field's ring.
+                0 => whole("c.preview").1 + ring,
+                _ => whole("c.swatches").1,
+            };
+            assert!(
+                (panel - last).abs() < 0.1,
+                "{platform:?}: ends at {last}, {panel}"
+            );
+        }
+    }
+}
+
+/// A flyout that fits neither below its well nor above it opens beside it,
+/// all of it in the window.
+#[test]
+fn the_flyout_stays_in_a_low_window() {
+    for (height, beside) in [(340.0, true), (900.0, false)] {
+        let (mut t, ..) = picker(BLUE, |p| p.alpha(true).palette(vec![RED; 4]));
+        let window = t.window;
+        t.ui.resize(window, 700.0, height);
+        t.settle();
+        t.click("c");
+        let well = t.ui.absolute_frame(t.id("c"));
+        let panel = t.ui.absolute_frame(t.id("c.panel"));
+        assert_eq!(panel.x >= well.x + well.width, beside, "{panel:?} {well:?}");
+        assert!(
+            panel.y >= 0.0 && panel.y + panel.height <= height,
+            "{panel:?}"
+        );
+    }
+}
+
 /// In a narrow place the panel and the swatches are as wide as there is
 /// room for, with everything in them.
 #[test]

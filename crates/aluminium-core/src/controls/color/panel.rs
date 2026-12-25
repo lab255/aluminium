@@ -15,8 +15,8 @@ use crate::protocol::{
     Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rgba,
 };
 use crate::reactive::{memo, on_cleanup, signal, untrack, Memo, Signal};
-use crate::style::{Align, Dim, Justify, Style};
-use crate::theme::{push_dynamic_color_prop, ColorToken, MetricToken, Space, Theme};
+use crate::style::{Align, Dim, Edges, Justify, Style};
+use crate::theme::{push_dynamic_color_prop, ColorToken, Length, MetricToken, Space, Theme};
 use crate::view::overlay::{key_surface, popover_room};
 use crate::view::{
     push_a11y_range, Column, Dyn, Element, ElementBuilder, ElementKind, FocusHandle, PathBuilder,
@@ -114,15 +114,90 @@ pub(super) fn popped_up(p: &Rc<Picker>) -> View {
     surface.into()
 }
 
+/// The space above the panel's parts. A slider is higher than its bar, and
+/// a swatch than its colour, for the pointer; what is seen lies at even
+/// distances all the same. The panel's surface clips what is in it, so the
+/// parts keep a ring's width from its edges: a native field's border and
+/// focus ring lie a little outside its frame.
+struct Spacing {
+    /// Between two parts, as they are seen.
+    gap: f32,
+    /// What a slider has above its bar, and below it.
+    slider: f32,
+    /// What a ring takes: a swatch has it around its colour, and the other
+    /// parts keep it from the panel's edges.
+    ring: f32,
+}
+
+fn spacing(p: &Picker) -> Spacing {
+    let bar = knob_side(p);
+    let slider = (p.unit().max(bar) - bar) / 2.0;
+    let (related, ring) = p.theme.with(|t| {
+        (
+            Length::Space(Space::Related, 1.0).resolve(t),
+            t.metrics.get(MetricToken::FocusRingWidth),
+        )
+    });
+    Spacing {
+        // Two sliders are never nearer than their boxes allow.
+        gap: (related + slider).max(2.0 * slider),
+        slider,
+        ring,
+    }
+}
+
+/// `part` with the room above it that `room` says, and the ring's at its
+/// sides: its own, so that a part that is not there leaves none.
+fn inset(p: &Rc<Picker>, part: View, room: fn(&Spacing) -> Edges) -> View {
+    let mut column = Column::new().align(Align::Stretch).child(part);
+    let q = p.clone();
+    column.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+        style.padding = room(&spacing(&q));
+    }));
+    column.into()
+}
+
+impl Spacing {
+    fn under(&self, above: f32) -> Edges {
+        Edges {
+            top: above.max(0.0),
+            left: self.ring,
+            right: self.ring,
+            bottom: 0.0,
+        }
+    }
+}
+
+/// The width and height of the panel in a flyout, near enough to choose
+/// where it opens.
+pub(super) fn popup_size(p: &Picker) -> (f32, f32) {
+    let s = spacing(p);
+    let (unit, across) = (p.unit(), p.units());
+    let width = across as f32 * unit;
+    let slider = knob_side(p) + s.gap;
+    let sliders = if p.alpha.get_untracked() { 2.0 } else { 1.0 };
+    let field = p.theme.with(|t| t.metrics.control_height(p.size));
+    let swatches = match p.palette.get_untracked().len().div_ceil(across) {
+        0 => 0.0,
+        rows => rows as f32 * unit + s.gap - 2.0 * s.ring,
+    };
+    let square = square_height(width - 2.0 * s.ring);
+    let height = square + sliders * slider + s.gap + field + 2.0 * s.ring + swatches;
+    (width, height)
+}
+
 fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     let mut column = Column::new()
-        .gap(Space::Related)
         .align(Align::Stretch)
-        .child(square(p, first, popup))
-        .child(track(p, hue(), popup));
+        .child(inset(p, square(p, first, popup), |s| s.under(s.ring)))
+        .child(inset(p, track(p, hue(), popup), |s| {
+            s.under(s.gap - s.slider)
+        }));
     let q = p.clone();
     column = column.child(Dyn::new(move || match q.alpha.get() {
-        true => track(&q, alpha(), popup),
+        true => inset(&q, track(&q, alpha(), popup), |s| {
+            s.under(s.gap - 2.0 * s.slider)
+        }),
         false => Column::new().into(),
     }));
     let mut row = Row::new()
@@ -132,12 +207,18 @@ fn contents(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     if p.hex_field {
         row = row.child(hex_field(p));
     }
-    column = column.child(row);
+    column = column.child(inset(p, row.into(), |s| Edges {
+        bottom: s.ring,
+        ..s.under(s.gap - s.slider)
+    }));
     let q = p.clone();
     column
         .child(Dyn::new(move || match q.palette.with(Vec::is_empty) {
             true => Column::new().into(),
-            false => swatches::palette(&q, popup),
+            false => inset(&q, swatches::palette(&q, popup), |s| Edges {
+                top: (s.gap - 2.0 * s.ring).max(0.0),
+                ..Edges::all(0.0)
+            }),
         }))
         .into()
 }
@@ -365,10 +446,15 @@ fn square(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
     }
     el.interaction.shown_width = Some(width);
     el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-        let (across, down) = CELLS;
-        style.height = Dim::Px((width.get() * down as f32 / across as f32).round());
+        style.height = Dim::Px(square_height(width.get()));
     }));
     surface.into()
+}
+
+/// How high a square of `width` is.
+fn square_height(width: f32) -> f32 {
+    let (across, down) = CELLS;
+    (width * down as f32 / across as f32).round()
 }
 
 /// An edge for a colour like the window's, and corners its content is
