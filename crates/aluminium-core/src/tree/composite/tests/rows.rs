@@ -1308,3 +1308,97 @@ fn an_edit_out_of_range_refuses_its_write() {
         assert_eq!(on_screen(&ui, &ROWS), "bea cyd dan", "{kind}");
     });
 }
+
+/// A field that is given counts as given: a value that is no index refuses
+/// the write, in every kind of edit, before an earlier edit of it is made.
+/// Nothing changes and nothing is retired.
+#[test]
+fn a_field_that_is_no_index_refuses_its_write() {
+    let retired = |ui: &mut HeadlessUi| cells(&heard(ui)).2;
+    let not_an_index = [
+        Value::Int(-1),
+        Value::Int(i64::MIN),
+        Value::Int(1 << 32),
+        Value::Int(i64::MAX),
+        Value::Number(0.0),
+        Value::Number(0.5),
+        Value::Number(f64::NAN),
+        Value::Text("0".into()),
+        Value::Bool(false),
+    ];
+    for way in WAYS {
+        let kind = way.0;
+        let row_of = |title: &str, factory| Value::List(vec![view_row(kind, title, factory)]);
+        let int = Value::Int;
+        // An edit of each kind that is right, and its fields that are
+        // indexes.
+        let splice = vec![
+            ("at", int(0)),
+            ("remove", int(1)),
+            ("insert", row_of("new", 81)),
+        ];
+        let set = vec![("at", int(0)), ("set", row_of("new", 82))];
+        let shift = vec![("from", int(0)), ("count", int(1)), ("to", int(1))];
+        let order = vec![("order", Value::List(vec![int(1), int(0)]))];
+        type Fields = Vec<(&'static str, Value)>;
+        let edits: [(Fields, &[&str]); 4] = [
+            (splice, &["at", "remove"]),
+            (set, &["at"]),
+            (shift, &["from", "count", "to"]),
+            (order, &["order"]),
+        ];
+        for (right, indexes) in &edits {
+            let mut ui = views_of(way);
+            let (wanted, ..) = cells(&heard(&mut ui));
+            assert_eq!(wanted.len(), 2, "{way:?}");
+            let first = record(&[("at", int(0)), ("remove", int(1))]);
+            for index in *indexes {
+                for bad in &not_an_index {
+                    let mut fields = right.clone();
+                    let field = fields.iter_mut().find(|(n, _)| n == index).unwrap();
+                    field.1 = match *index {
+                        "order" => Value::List(vec![int(1), bad.clone()]),
+                        _ => bad.clone(),
+                    };
+                    let at = format!("{way:?}: {fields:?}");
+                    for write in [vec![record(&fields)], vec![first.clone(), record(&fields)]] {
+                        let write = prop(1, "rows", Value::List(write));
+                        let refused = ui.core().apply_ops(&[write]);
+                        assert!(
+                            matches!(&refused, Err(Error::BadPropValue { name, .. }) if name == "rows"),
+                            "{at}: {refused:?}"
+                        );
+                        assert_eq!(ui.core().flush(), [], "{at}");
+                        let heard = cells(&heard(&mut ui));
+                        assert_eq!(heard, (vec![], vec![], vec![]), "{at}");
+                    }
+                }
+            }
+            // As it was, it is carried out.
+            apply(&mut ui, &[edit(right)]);
+            let gone: &[u64] = if indexes.contains(&"at") { &[71] } else { &[] };
+            assert_eq!(retired(&mut ui), gone, "{way:?}: {right:?}");
+        }
+        // One left out, or null, has its default: the end, none, the start.
+        let mut ui = views_of(way);
+        apply(&mut ui, &[edit(&[("insert", row_of("c", 73))])]);
+        assert_eq!(retired(&mut ui), [], "{way:?}");
+        let nulls = [("at", Value::Null), ("remove", Value::Null)];
+        let more = [("insert", row_of("d", 74)), ("order", Value::Null)];
+        apply(&mut ui, &[edit(&[nulls.to_vec(), more.to_vec()].concat())]);
+        assert_eq!(retired(&mut ui), [], "{way:?}");
+        apply(&mut ui, &[edit(&[("set", row_of("a", 75))])]);
+        assert_eq!(retired(&mut ui), [71], "{way:?}");
+        // A move says all of where it goes.
+        for part in [
+            &["from", "count"][..],
+            &["count", "to"],
+            &["from", "to"],
+            &["to"],
+        ] {
+            let fields: Vec<_> = part.iter().map(|n| (*n, int(0))).collect();
+            let refused = ui.core().apply_ops(&[edit(&fields)]);
+            assert!(refused.is_err(), "{way:?}: {part:?}");
+        }
+    }
+}

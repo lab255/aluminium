@@ -3432,17 +3432,31 @@ enum Edit {
 
 impl Edit {
     /// `edit` for `len` rows, or `None` where it names rows that are not
-    /// there. `len` is then the number of rows after it.
+    /// there, or gives a field a value that is no index. A field left out
+    /// (or null) has its default. `len` is then the number of rows after it.
     fn read(edit: &Record, len: &mut usize) -> Option<Edit> {
-        let n = |name: &str| edit.count(name).map(|v| v as usize);
+        let given = |name: &str| edit.get(name).filter(|v| **v != Value::Null);
+        let index = |v: &Value| match v {
+            Value::Int(i) => Some(u32::try_from(*i).ok()? as usize),
+            _ => None,
+        };
+        // `None` where it does not convert, `Some(None)` where left out.
+        let n = |name: &str| match given(name) {
+            Some(v) => index(v).map(Some),
+            None => Some(None),
+        };
+        let (at, remove) = (n("at")?, n("remove")?);
+        let (from, count, to) = (n("from")?, n("count")?, n("to")?);
         let fits = |at: usize, count: usize| at.checked_add(count).is_some_and(|end| end <= *len);
-        if let Some(Value::List(order)) = edit.get("order") {
+        if let Some(order) = given("order") {
+            let Value::List(order) = order else {
+                return None;
+            };
             // Every row, once.
             let mut seen = vec![false; *len];
             let mut old = Vec::with_capacity(*len);
             for i in order {
-                let Value::Int(i) = i else { return None };
-                let i = usize::try_from(*i).ok()?;
+                let i = index(i)?;
                 if std::mem::replace(seen.get_mut(i)?, true) {
                     return None;
                 }
@@ -3450,17 +3464,18 @@ impl Edit {
             }
             return (old.len() == *len).then_some(Edit::Order(old));
         }
-        if let (Some(from), Some(count), Some(to)) = (n("from"), n("count"), n("to")) {
+        if from.is_some() || count.is_some() || to.is_some() {
+            // Where rows move from and to has no default.
+            let (from, count, to) = (from?, count?, to?);
             let there = fits(from, count) && fits(to, count);
             return there.then_some(Edit::Move { from, count, to });
         }
-        if edit.get("set").is_some() {
-            let at = n("at").unwrap_or(0);
+        if given("set").is_some() {
+            let at = at.unwrap_or(0);
             let rows = records_in(edit, "set");
             return fits(at, rows.len()).then_some(Edit::Set { at, rows });
         }
-        let at = n("at").unwrap_or(*len);
-        let remove = n("remove").unwrap_or(0);
+        let (at, remove) = (at.unwrap_or(*len), remove.unwrap_or(0));
         if !fits(at, remove) {
             return None;
         }
@@ -3471,8 +3486,8 @@ impl Edit {
 }
 
 /// Apply one write to `rows` to `store`, making each new row with
-/// `make(index, record)`. A write with an edit out of range is refused
-/// whole (`false`): no row of it is made, so what its rows name stays the
+/// `make(index, record)`. A write with an edit [`Edit::read`] refuses is
+/// refused whole (`false`): no row of it is made, so what its rows name stays the
 /// client's.
 pub(crate) fn apply_row_edits<T: Clone + 'static>(
     store: &RowStore<T>,

@@ -495,7 +495,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "rows",
         PropType::Records(LIST_EDIT_FIELDS),
         PropDefault::Null,
-        "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives. A write with an edit that names a row that is not there is refused whole.",
+        "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives. A write with an edit that names a row that is not there, or gives a number that is no index, is refused whole.",
     )
     .stream_editing("items"),
     PropSpec::choice(
