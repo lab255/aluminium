@@ -46,7 +46,7 @@ any failing op (below).
 |---|---|
 | `CreateNode { id, kind }` | A detached node of a `NodeKind`. |
 | `SetProp { id, prop }` | Set one `Prop`. An unchanged value costs nothing. `Hidden(true)` hides the subtree: no layout space, widgets kept. On a composite, only the props its kind lists (see [Composites](#composites)). |
-| `SetStyle { id, style }` | Replace the node's layout `Style`. |
+| `SetStyle { id, style }` | Replace the node's layout `Style`. On a composite, only its outer layout (size, flex, margins, `align_self`), laid out as the same style on the Rust component; a `ControlSizeScope` gives it to the composite in it. |
 | `InsertChild { parent, child, before }` | Insert `child` before `before` (last when `None`). A child already under `parent` moves (its widgets get a `Reorder`). |
 | `RemoveNode { id }` | Remove the node and its subtree; their widgets are destroyed, leaves first. |
 | `Listen { id, events }` | Which events the node reports (`EventMask::CLICKED \| EventMask::TEXT`, ...). Replaces the previous mask. On a `Surface`, also turns on its clickability, hover and focus. |

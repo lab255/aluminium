@@ -4417,6 +4417,12 @@ fn what_comes_and_goes_keeps_every_input_and_the_focus() {
                 ),
                 ("another theme", themed(other), themed(ThemeSpec::Inherit)),
                 ("a style", with_margin(1, 3.0), with_margin(1, 0.0)),
+                (
+                    "another",
+                    styled(&outer_styles()[0].1),
+                    styled(&outer_styles()[8].1),
+                ),
+                ("no style", with_margin(1, 1.0), styled(&Default::default())),
             ];
             for &name in spec.client_props {
                 let value = client_value(name);
@@ -4713,5 +4719,350 @@ fn a_shown_scope_leaves_what_the_client_hid_hidden() {
         apply_and_take(&mut ui, std::slice::from_ref(&op));
         assert_eq!(hidden(&ui), wanted, "after {op:?}");
         assert_eq!(ui.only(WidgetKind::TextInput), input);
+    }
+}
+
+/// Builds a control in Rust with an outer layout.
+type RustBuilder = fn(&crate::style::Style) -> View;
+
+/// The kinds whose tier follows the theme, with Rust's builder of each.
+fn swapping_controls() -> Vec<(Vec<Op>, RustBuilder)> {
+    macro_rules! control {
+        ($name:literal, $builder:expr $(, $prop:literal: $value:expr)*) => {
+            (
+                vec![create(1, $name), $(prop(1, $prop, $value)),*],
+                |style: &crate::style::Style| {
+                    use crate::style::Dim;
+                    let mut builder = $builder.margin(style.margin);
+                    if let Dim::Px(width) = style.width {
+                        builder = builder.width(width);
+                    }
+                    if let Dim::Px(height) = style.height {
+                        builder = builder.height(height);
+                    }
+                    if let Dim::Px(width) = style.min_width {
+                        builder = builder.min_width(width);
+                    }
+                    if let Dim::Px(height) = style.min_height {
+                        builder = builder.min_height(height);
+                    }
+                    if let Dim::Px(width) = style.max_width {
+                        builder = builder.max_width(width);
+                    }
+                    if style.flex_grow > 0.0 {
+                        builder = builder.grow();
+                    }
+                    if let Some(align) = style.align_self {
+                        builder = builder.align_self(align);
+                    }
+                    builder.into()
+                },
+            )
+        };
+    }
+    let two = || Value::List(vec![text("A"), text("B")]);
+    vec![
+        control!("Button", Button::new("Go"), "label": text("Go")),
+        control!("TextInput", TextInput::new()),
+        control!("SecureInput", SecureInput::new()),
+        control!("Checkbox", Checkbox::new("Agree"), "label": text("Agree")),
+        control!("Switch", Switch::new()),
+        control!("Select", Select::new(["A", "B"]), "items": two()),
+        control!("RadioGroup", RadioGroup::new(["A", "B"]), "items": two()),
+        control!("Slider", Slider::new(0.0, 1.0)),
+        control!("NumberInput", NumberInput::new(0.0, 100.0)),
+        control!("ProgressBar", ProgressBar::new()),
+    ]
+}
+
+/// The outer layouts a client may give a control, each by name.
+fn outer_styles() -> Vec<(&'static str, crate::style::Style)> {
+    use crate::style::{Dim, Style};
+    let style = Style::default;
+    vec![
+        (
+            "width",
+            Style {
+                width: Dim::Px(210.0),
+                ..style()
+            },
+        ),
+        (
+            "margin",
+            Style {
+                margin: Edges::all(7.0),
+                ..style()
+            },
+        ),
+        (
+            "height",
+            Style {
+                height: Dim::Px(70.0),
+                ..style()
+            },
+        ),
+        (
+            "a low minimum",
+            Style {
+                min_height: Dim::Px(5.0),
+                min_width: Dim::Px(5.0),
+                ..style()
+            },
+        ),
+        (
+            "a high minimum",
+            Style {
+                min_width: Dim::Px(300.0),
+                ..style()
+            },
+        ),
+        (
+            "a maximum",
+            Style {
+                max_width: Dim::Px(30.0),
+                ..style()
+            },
+        ),
+        (
+            "grow",
+            Style {
+                flex_grow: 1.0,
+                ..style()
+            },
+        ),
+        (
+            "alignment",
+            Style {
+                align_self: Some(Align::End),
+                ..style()
+            },
+        ),
+        (
+            "all of them",
+            Style {
+                width: Dim::Px(210.0),
+                margin: Edges {
+                    left: 3.0,
+                    top: 5.0,
+                    right: 7.0,
+                    bottom: 11.0,
+                },
+                align_self: Some(Align::Center),
+                ..style()
+            },
+        ),
+    ]
+}
+
+fn styled(style: &crate::style::Style) -> Op {
+    Op::SetStyle {
+        id: NodeId(1),
+        style: style.clone(),
+    }
+}
+
+/// A client's style on a control is laid out as the same style on Rust's
+/// builder is, in both tiers: sent before the control is shown, or after,
+/// or in place of another. Cleared, the control is as it was without one.
+#[test]
+fn a_styled_control_is_laid_out_as_rusts_builder_with_that_style() {
+    for (ops, rust) in swapping_controls() {
+        for theme in [ThemeSpec::System, kit_spec()] {
+            for stack in ["VStack", "HStack"] {
+                let platform = {
+                    use crate::metrics::PlatformMetrics;
+                    crate::metrics::DefaultMetrics.platform()
+                };
+                let app = |before: &[Op]| {
+                    let mut all = vec![app_theme(theme.clone()), create(100, stack)];
+                    all.extend(ops.iter().cloned());
+                    all.extend(before.iter().cloned());
+                    all.extend([slot(100, "children", 1)]);
+                    all.extend([create(101, "VStack"), slot(101, "children", 100), open(101)]);
+                    client(&all)
+                };
+                let bare = dump(&app(&[]));
+                let mut live = app(&[]);
+                let mut moved = 0;
+                for (name, style) in outer_styles() {
+                    let at = format!("{:?} {name} in {stack} under {}", ops[0], tier(&theme));
+                    let wanted = {
+                        let (style, drawn) = (style.clone(), !matches!(theme, ThemeSpec::System));
+                        let vertical = stack == "VStack";
+                        let mut app = App::new();
+                        if drawn {
+                            app = app.theme(kit().build_for(platform));
+                        }
+                        let mut ui = HeadlessUi::new(
+                            app.window(
+                                Window::new("Settings", move || {
+                                    let stack: View = match vertical {
+                                        true => VStack::new().child(rust(&style)).into(),
+                                        false => crate::components::layout::HStack::new()
+                                            .child(rust(&style))
+                                            .into(),
+                                    };
+                                    VStack::new().child(stack).into()
+                                })
+                                .size(480.0, 360.0),
+                            ),
+                        );
+                        ui.flush();
+                        dump(&ui)
+                    };
+                    moved += usize::from(wanted != bare);
+                    assert_eq!(
+                        dump(&app(&[styled(&style)])),
+                        wanted,
+                        "{at}: from the start"
+                    );
+                    apply_and_take(&mut live, &[styled(&style)]);
+                    assert_eq!(dump(&live), wanted, "{at}: in place of the last");
+                }
+                assert!(moved >= 5, "{:?}: {moved} styles show", ops[0]);
+                apply_and_take(&mut live, &[styled(&Default::default())]);
+                assert_eq!(dump(&live), bare, "{:?}: cleared", ops[0]);
+            }
+        }
+    }
+}
+
+/// The outer style of a focused control comes, changes and goes: the widget
+/// stays, with the focus and what the user did. A new tier has the style
+/// too, and clearing it there leaves the tier's own size.
+#[test]
+fn a_style_that_comes_and_goes_keeps_the_control() {
+    for (ops, _) in swapping_controls() {
+        for (theme, other) in [
+            (ThemeSpec::System, kit_spec()),
+            (kit_spec(), ThemeSpec::System),
+        ] {
+            let shown = |theme: &ThemeSpec| {
+                let mut all = vec![app_theme(theme.clone()), create(100, "VStack")];
+                all.extend(ops.iter().cloned());
+                all.extend([slot(100, "children", 1), open(100)]);
+                client(&all)
+            };
+            let ids = |ui: &HeadlessUi| {
+                let mut ids: Vec<_> = ui.widgets.keys().copied().collect();
+                ids.sort_unstable();
+                ids
+            };
+            let at = format!("{:?} under {}", ops[0], tier(&theme));
+            let mut ui = shown(&theme);
+            let editor = inputs(&ui).first().copied();
+            if let Some(editor) = editor {
+                ui.type_text(editor, "7");
+            }
+            ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+            ui.flush();
+            let (before, focused, bare) = (ids(&ui), ui.focused(), dump(&ui));
+            for (name, style) in outer_styles() {
+                apply_and_take(&mut ui, &[styled(&style)]);
+                assert_eq!(
+                    (ids(&ui), ui.focused()),
+                    (before.clone(), focused),
+                    "{at}: {name}"
+                );
+            }
+            let (_, last) = outer_styles().pop().unwrap();
+            // Hidden before the style changes, and after.
+            for hidden_first in [true, false] {
+                let hide = |on| set(1, Prop::Hidden(on));
+                let ops = match hidden_first {
+                    true => [
+                        hide(true),
+                        styled(&outer_styles()[0].1),
+                        hide(false),
+                        styled(&last),
+                    ],
+                    false => [
+                        styled(&outer_styles()[0].1),
+                        hide(true),
+                        styled(&last),
+                        hide(false),
+                    ],
+                };
+                let styled_so = dump_without_focus(&mut ui);
+                for op in &ops {
+                    apply_and_take(&mut ui, std::slice::from_ref(op));
+                    assert_eq!(ids(&ui), before, "{at}: {op:?}");
+                }
+                assert_eq!(dump_without_focus(&mut ui), styled_so, "{at}: shown again");
+            }
+            apply_and_take(&mut ui, &[styled(&Default::default())]);
+            ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+            ui.flush();
+            assert_eq!(dump(&ui), bare, "{at}: cleared");
+
+            // Across a change of tier, with nothing typed.
+            let mut ui = shown(&theme);
+            apply_and_take(&mut ui, &[styled(&last)]);
+            apply_and_take(&mut ui, &[app_theme(other.clone())]);
+            let mut wanted = shown(&other);
+            let plain = dump(&wanted);
+            apply_and_take(&mut wanted, &[styled(&last)]);
+            assert_eq!(dump(&ui), dump(&wanted), "{at}: in the other tier");
+            apply_and_take(&mut ui, &[styled(&Default::default())]);
+            assert_eq!(dump(&ui), plain, "{at}: cleared in the other tier");
+        }
+    }
+}
+
+fn dump_without_focus(ui: &mut HeadlessUi) -> String {
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(200) }]).ok();
+    ui.blur();
+    ui.flush();
+    dump(ui)
+}
+
+/// A style applies once, whatever is around the control: a theme on the
+/// control, a scope with the style, or both with the same style.
+#[test]
+fn a_style_applies_once_through_scopes() {
+    let (_, style) = outer_styles().pop().unwrap();
+    let on = |id: u64| Op::SetStyle {
+        id: NodeId(id),
+        style: style.clone(),
+    };
+    for (ops, _) in swapping_controls() {
+        for theme in [ThemeSpec::System, kit_spec()] {
+            let shown = |more: Vec<Op>, root: u64| {
+                let mut all = vec![app_theme(theme.clone()), create(100, "VStack")];
+                all.extend(ops.iter().cloned());
+                all.extend(more);
+                all.extend([slot(100, "children", root), open(100)]);
+                dump(&client(&all))
+            };
+            let wanted = shown(vec![on(1)], 1);
+            assert_ne!(wanted, shown(vec![], 1));
+            let themed = Op::SetTheme {
+                target: ThemeTarget::Node(NodeId(1)),
+                theme: theme.clone(),
+            };
+            let scope = || {
+                vec![
+                    create(2, "ControlSizeScope"),
+                    prop(2, "controlSize", text("Regular")),
+                    slot(2, "content", 1),
+                ]
+            };
+            let at = format!("{:?} under {}", ops[0], tier(&theme));
+            assert_eq!(
+                shown(vec![on(1), themed.clone()], 1),
+                wanted,
+                "{at}: a theme"
+            );
+            for (what, extra) in [
+                ("the style in the scope", vec![on(1)]),
+                ("the style on the scope", vec![on(2)]),
+                ("on both", vec![on(1), on(2)]),
+                ("on both, themed", vec![on(1), on(2), themed]),
+            ] {
+                let mut more = scope();
+                more.extend(extra);
+                assert_eq!(shown(more, 2), wanted, "{at}: {what}");
+            }
+        }
     }
 }
