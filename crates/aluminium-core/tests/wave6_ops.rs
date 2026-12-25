@@ -742,6 +742,76 @@ fn a_context_menu_choice_runs_the_old_callback_then_retires_it() {
     );
 }
 
+/// A row's menu comes and goes with commands of its own, often while the
+/// user types in the toolbar's search field: what shows none of them stays.
+#[test]
+fn commands_only_a_context_menu_shows_do_not_rebuild_the_toolbar() {
+    let with_menu = |own: Option<u64>, save_enabled: bool| {
+        let Op::SetCommands {
+            mut commands,
+            groups,
+            standard,
+        } = commands(1)
+        else {
+            unreachable!()
+        };
+        commands[0].enabled = save_enabled;
+        if let Some(callback) = own {
+            commands.push(CommandSpec::new("own", "Own", CallbackId(callback)));
+        }
+        Op::SetCommands {
+            commands,
+            groups,
+            standard,
+        }
+    };
+    let mut ui = client();
+    let toolbar = Op::SetToolbar {
+        window: W,
+        items: vec![ToolbarItemSpec::new(ToolbarItemRoleSpec::Command(
+            "file.save".into(),
+        ))],
+    };
+    ops(&mut ui, vec![with_menu(Some(7), true), toolbar]);
+    let item = ui.toolbar_item(W, "Save").expect("Save").id;
+    let menu = ui.menu_item(&["File", "Save"]).expect("Save").id;
+    events(&mut ui);
+
+    // Its callback changes, then it goes: each id retires, nothing else.
+    ops(&mut ui, vec![with_menu(Some(8), true)]);
+    assert_eq!(retired(&events(&mut ui)), [CallbackId(7)]);
+    ops(&mut ui, vec![with_menu(None, false)]);
+    assert_eq!(retired(&events(&mut ui)), [CallbackId(8)]);
+    assert_eq!(ui.toolbar_item(W, "Save").expect("Save").id, item);
+    assert_eq!(ui.menu_item(&["File", "Save"]).expect("Save").id, menu);
+    // What was sent with it is what they show, and state still reaches them.
+    assert!(!ui.toolbar_item(W, "Save").expect("Save").enabled);
+    assert!(!ui.menu_item(&["File", "Save"]).expect("Save").enabled);
+    ops(
+        &mut ui,
+        vec![Op::SetCommandState {
+            command: "file.save".into(),
+            enabled: true,
+            checked: None,
+        }],
+    );
+    ui.click_toolbar(W, item).expect("clicked");
+    assert_eq!(
+        invoked(&events(&mut ui)),
+        [("file.save".to_string(), CallbackId(1))]
+    );
+
+    // A command they show, replaced: both follow.
+    ops(&mut ui, vec![commands(2)]);
+    assert_eq!(retired(&events(&mut ui)), [CallbackId(1)]);
+    let item = ui.toolbar_item(W, "Save").expect("Save").id;
+    ui.click_toolbar(W, item).expect("clicked");
+    assert_eq!(
+        invoked(&events(&mut ui)),
+        [("file.save".to_string(), CallbackId(2))]
+    );
+}
+
 #[test]
 fn a_toolbar_search_and_choice_report_to_the_client() {
     let mut ui = client();

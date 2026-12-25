@@ -28,8 +28,8 @@
 //! ([`want_cell`]) and shows what `Op::AttachCell` brings.
 
 use super::tree::{
-    AppEvent, CallbackId, CellRequest, CommandSpec, MenuEntrySpec, NodeEventKind, NodeId, Op,
-    OpError, ToolbarItemRoleSpec, ToolbarItemSpec,
+    AppEvent, CallbackId, CellRequest, CommandGroupSpec, CommandSpec, MenuEntrySpec, NodeEventKind,
+    NodeId, Op, OpError, StandardCommandsSpec, ToolbarItemRoleSpec, ToolbarItemSpec,
 };
 use super::CoreInner;
 use crate::components::shell::{
@@ -278,8 +278,29 @@ impl Drop for Revision {
     }
 }
 
-/// A command as registered: the shell command and its state.
-type Registered = (Command, Rc<CommandState>);
+/// A command as registered: the shell command, its state and what the
+/// client declared.
+#[derive(Clone)]
+struct Registered {
+    command: Command,
+    state: Rc<CommandState>,
+    spec: Rc<CommandSpec>,
+}
+
+impl Registered {
+    /// Whether `spec` declares this very command again: the same callback
+    /// and the same look. What [`Op::SetCommandState`] sets may differ, but
+    /// not whether it is a toggle: its items are built as one or the other.
+    fn is(&self, spec: &CommandSpec) -> bool {
+        let state = CommandSpec {
+            enabled: self.spec.enabled,
+            checked: self.spec.checked,
+            ..spec.clone()
+        };
+        *self.spec == state
+            && self.state.checked.get_untracked().is_some() == spec.checked.is_some()
+    }
+}
 
 /// The ops client's commands: the shell they are lowered into, and the
 /// current registration of each.
@@ -290,6 +311,31 @@ struct OpsCommands {
     installed: bool,
     /// The current command of each id, with its state signals.
     by_id: HashMap<String, Registered>,
+    /// What the menu bar was built from, beside the commands.
+    groups: Vec<(CommandGroupSpec, Vec<MenuEntrySpec>)>,
+    standard: StandardCommandsSpec,
+}
+
+impl OpsCommands {
+    /// Every command the menu bar shows.
+    fn in_menu_bar(&self) -> HashSet<&str> {
+        fn add<'a>(entries: &'a [MenuEntrySpec], out: &mut HashSet<&'a str>) {
+            for entry in entries {
+                match entry {
+                    MenuEntrySpec::Command(id) => {
+                        out.insert(id);
+                    }
+                    MenuEntrySpec::Submenu { entries, .. } => add(entries, out),
+                    MenuEntrySpec::Separator => {}
+                }
+            }
+        }
+        let mut out = HashSet::new();
+        for (_, entries) in &self.groups {
+            add(entries, &mut out);
+        }
+        out
+    }
 }
 
 /// The ops client's shell state, kept in the core.
@@ -573,7 +619,7 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> 
                 .commands
                 .as_ref()
                 .and_then(|c| c.by_id.get(&command))
-                .map(|(_, state)| state.clone());
+                .map(|c| c.state.clone());
             let revision = inner.shell_ops.revision.as_ref().map(|r| r.signal);
             drop(inner);
             let Some(state) = state else {
@@ -924,7 +970,11 @@ fn command(spec: &CommandSpec, ledger: &Rc<Ledger>, outbox: &Outbox) -> Register
             window,
         });
     });
-    (c, state)
+    Registered {
+        command: c,
+        state,
+        spec: Rc::new(spec.clone()),
+    }
 }
 
 /// A command's confirmation, from the alert the client described.
@@ -979,8 +1029,8 @@ fn group_commands(
     for entry in entries {
         match entry {
             MenuEntrySpec::Command(id) => {
-                if let Some((c, ..)) = by_id.get(id) {
-                    out.push(c.clone());
+                if let Some(c) = by_id.get(id) {
+                    out.push(c.command.clone());
                 }
             }
             MenuEntrySpec::Separator => {}
@@ -999,8 +1049,8 @@ fn group_commands(
 fn set_commands(
     rc: &Rc<RefCell<CoreInner>>,
     specs: Vec<CommandSpec>,
-    groups: Vec<(super::tree::CommandGroupSpec, Vec<MenuEntrySpec>)>,
-    standard: super::tree::StandardCommandsSpec,
+    groups: Vec<(CommandGroupSpec, Vec<MenuEntrySpec>)>,
+    standard: StandardCommandsSpec,
 ) -> Result<(), OpError> {
     let mut ids = HashSet::new();
     for spec in &specs {
@@ -1018,9 +1068,26 @@ fn set_commands(
         let inner = rc.borrow();
         (inner.shell_ops.ledger.clone(), inner.shell_ops.outbox())
     };
+    // A command declared again as it was stays registered, so what shows
+    // it need not be built again.
+    let kept: HashMap<String, Registered> = {
+        let inner = rc.borrow();
+        let old = inner.shell_ops.commands.as_ref();
+        specs
+            .iter()
+            .filter_map(|spec| {
+                let known = old?.by_id.get(&spec.id)?;
+                known.is(spec).then(|| (spec.id.clone(), known.clone()))
+            })
+            .collect()
+    };
     let by_id: HashMap<String, Registered> = specs
         .iter()
-        .map(|spec| (spec.id.clone(), command(spec, &ledger, &outbox)))
+        .map(|spec| {
+            let registered = kept.get(&spec.id).cloned();
+            let new = || command(spec, &ledger, &outbox);
+            (spec.id.clone(), registered.unwrap_or_else(new))
+        })
         .collect();
     let mut commands = Commands::new();
     commands.standard = StandardCommands {
@@ -1047,21 +1114,61 @@ fn set_commands(
             shell,
             installed: false,
             by_id,
+            groups,
+            standard,
         });
         install_commands(rc);
     } else {
+        // Commands that only context menus show come and go with the views
+        // that have them, often while the user types: the menu bar and the
+        // toolbars, with the search field in one, are left alone then.
+        let shown_changed = {
+            let inner = rc.borrow();
+            let old = inner.shell_ops.commands.as_ref().expect("just checked");
+            let mut shown: HashSet<String> =
+                old.in_menu_bar().into_iter().map(String::from).collect();
+            for items in inner.shell_ops.toolbars.values() {
+                shown.extend(items.with_untracked(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| match &item.role {
+                            ToolbarItemRoleSpec::Command(id) => Some(id.clone()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+            old.groups != groups
+                || old.standard != standard
+                || shown.iter().any(|id| !kept.contains_key(id))
+        };
         let (shell, old) = {
             let mut inner = rc.borrow_mut();
             let ops = inner.shell_ops.commands.as_mut().expect("just checked");
             let old = std::mem::replace(&mut ops.by_id, by_id);
+            ops.groups = groups;
+            ops.standard = standard;
             (ops.shell.clone(), old)
         };
-        shell.replace_commands(commands);
-        // The menu bar and the toolbars rebuild from the new commands; an
-        // open menu keeps the old ones until it goes.
         let revision = commands_revision(rc);
         let _core = super::context::CurrentCoreGuard::enter(rc);
-        revision.update(|r| *r += 1);
+        if shown_changed {
+            // The menu bar and the toolbars rebuild from the new commands;
+            // an open menu keeps the old ones until it goes.
+            shell.replace_commands(commands);
+            revision.update(|r| *r += 1);
+        }
+        crate::reactive::batch(|| {
+            for spec in specs.iter().filter(|s| kept.contains_key(&s.id)) {
+                let state = &kept[&spec.id].state;
+                if state.enabled.get_untracked() != spec.enabled {
+                    state.enabled.set(spec.enabled);
+                }
+                if state.checked.get_untracked() != spec.checked {
+                    state.checked.set(spec.checked);
+                }
+            }
+        });
         drop(old);
     }
     super::context::release_parked(rc);
@@ -1112,7 +1219,7 @@ fn current_command(rc: &Rc<RefCell<CoreInner>>, id: &str) -> Option<Command> {
         .as_ref()?
         .by_id
         .get(id)
-        .map(|(c, ..)| c.clone())
+        .map(|c| c.command.clone())
 }
 
 fn is_known(inner: &CoreInner, id: &str) -> bool {
