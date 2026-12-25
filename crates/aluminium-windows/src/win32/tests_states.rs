@@ -402,7 +402,9 @@ fn focus_during_a_drag_does_not_scroll_until_the_pointer_is_let_go() {
                         .focusable(true)
                         .focus_handle(&handle),
                 );
-            Scroll::new(tall).height(200.0).into()
+            // In a column: the window's own root would fill the window, and
+            // show the inner surface from the start.
+            Column::new().child(Scroll::new(tall).height(200.0)).into()
         });
         let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
         driver.pump(SETTLE);
