@@ -17,6 +17,10 @@
       "default": "./reactive.js"
     },
     "./schema.js": "./schema.js",
+    "./ui.js": {
+      "types": "./ui.d.ts",
+      "default": "./ui.js"
+    },
     "./host/*.js": {
       "types": "./host/*.d.ts",
       "default": "./host/*.js"
@@ -30,6 +34,9 @@
     "reactive.js",
     "reactive.d.ts",
     "schema.js",
+    "ui.js",
+    "ui.d.ts",
+    "kit.d.ts",
     "wire.d.ts",
     "host/runner.js",
     "host/runner.d.ts",

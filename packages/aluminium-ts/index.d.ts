@@ -16,10 +16,27 @@
 // Node declarations of the same names; add that file to your tsconfig's
 // `include` when targeting `alu run` alone.
 
-import type { Key, ShapePath, SystemColor } from './wire.js';
+import type { Key, ShapePath, SystemColor, WebViewFailureReason } from './wire.js';
 import type { Cleanup, Scope, SignalOptions } from './reactive.js';
+import type { ColorTokenName, DesignKitOptions, LengthTokenName } from './kit.js';
 
 export type { Cleanup, Scope, SignalOptions };
+export type * from './kit.js';
+
+/**
+ * The design-system components: buttons, fields, forms, pages, tabs and
+ * the rest, each as `ui.<Name>(props, ...children)`.
+ *
+ * ```ts
+ * run({ title: 'Hello' }, () => {
+ *   const name = signal('');
+ *   return ui.Page({},
+ *     ui.Form({}, ui.Field({ label: 'Name' }, ui.TextInput({ text: name }))),
+ *     ui.Text({ text: () => `Hello, ${name.get()}` }));
+ * });
+ * ```
+ */
+export * as ui from './ui.js';
 
 /**
  * A reactive value. Reading it inside `effect`, `computed`, a `Dyn` builder,
@@ -296,6 +313,147 @@ export interface PointerEvents {
 
 /** A static value, or a reactive closure re-run when what it reads changes. */
 export type Reactive<T> = T | (() => T);
+
+// ---------------------------------------------------------------------------
+// What the components (`ui`) take.
+
+/** A component's prop: a value, or a signal or closure that it follows. */
+export type Dynamic<T> = T | ReadonlySignal<T> | (() => T);
+
+/**
+ * A prop the user changes too. A `Signal` is followed and written back; a
+ * value, a closure or a `computed` only sets it, and the component's
+ * handler (`onInput`, `onToggle`, …) hears of the user's change.
+ */
+export type Bound<T> = Dynamic<T>;
+
+/** A child of a component; what is `null`, `undefined` or `false` is left out. */
+export type SlotChild = Child | null | undefined | false;
+
+/** A slot given as a prop: one view, several, or a closure giving them. */
+export type Slot = SlotChild | readonly SlotChild[] | (() => SlotChild | readonly SlotChild[]);
+
+/** A width or height: points, a percentage of what holds it, or its own size. */
+export type Size = number | `${number}%` | 'auto';
+
+/**
+ * A component's colour: a theme token (`'accent'`), which follows the theme
+ * and dark mode, a fixed `Color`, or a fixed one for each appearance.
+ */
+export type ThemeColor = ColorTokenName | Color | { light: HexColor; dark: HexColor };
+
+/** A component's length: points, a theme token, or a token times a factor. */
+export type LengthValue = number | LengthTokenName | readonly [token: LengthTokenName, factor: number];
+
+/** Acts on the component it is given to, as its `handle` prop. */
+export interface Handle {
+  /** Give the component's control the keyboard. */
+  focus(): void;
+}
+
+/** A {@link Handle} for any component. */
+export function createHandle(): Handle;
+
+/** The panes of a `ui.SplitView` after the user changed them. */
+export interface SplitChange {
+  sizes: number[];
+  collapsed: boolean[];
+}
+
+/** Why a `ui.WebView`'s page did not load. */
+export interface LoadFailure {
+  url: string;
+  reason: Uncapitalize<WebViewFailureReason>;
+  /** The platform's own words, for a log. */
+  detail: string;
+}
+
+// ---------------------------------------------------------------------------
+// Themes.
+
+/** A design kit made by {@link designKit}. */
+export interface DesignKit {
+  /** @internal Type-level brand; not a runtime property. */
+  readonly [kitBrand]: true;
+}
+
+declare const kitBrand: unique symbol;
+
+/**
+ * A theme from a few choices: accent, radius, density, type. What is left
+ * out has the core's default; `neutral`, `typeScale` and the rest are the
+ * finer ones. See docs/THEMING.md.
+ */
+export function designKit(options?: DesignKitOptions): DesignKit;
+
+/**
+ * What components are drawn in: `'system'` (the platform's own look), a
+ * preset, or a design kit.
+ */
+export type Theme = 'system' | 'macos' | 'fluent' | 'adwaita' | 'aluminium' | DesignKit;
+
+/**
+ * Give one view, and all it holds, a theme of its own. It adds no view.
+ * Changing the theme changes the look in place: nothing is mounted again.
+ */
+export function ThemeScope(props: { theme: Dynamic<Theme> }, child: Child): View;
+
+// ---------------------------------------------------------------------------
+// Alerts.
+
+/** A button of an alert. */
+export interface AlertButton {
+  title: string;
+  /**
+   * `default` answers Return, `cancel` answers Escape; `destructive` is
+   * marked as such where the platform does. Default: `'normal'`.
+   */
+  role?: ButtonRole;
+}
+
+/** Options for {@link showAlert}. */
+export interface AlertOptions {
+  /** The question or the news, in a line. */
+  title: string;
+  /** The rest of it, under the title. */
+  message?: string;
+  /** Default: `'informational'`. */
+  style?: 'informational' | 'warning' | 'critical';
+  /** The answers, in order. Without any there is one that dismisses it. */
+  buttons?: readonly AlertButton[];
+  /**
+   * What the user cannot use until the alert is answered: its window
+   * (`'block'`, the default; every window for an alert without one), every
+   * window (`'blockApp'`), or nothing (`'nonBlocking'`).
+   */
+  behavior?: 'block' | 'blockApp' | 'nonBlocking';
+  /** Drawn by the platform, or in the window in the app's theme. Default: `'auto'`. */
+  presentation?: 'auto' | 'native' | 'inWindow';
+  /** A "Don't ask again" checkbox. A signal given as `checked` gets the answer. */
+  suppression?: { title: string; checked?: boolean | Signal<boolean> };
+  /**
+   * The window it is about, from {@link useWindow}. By default the one
+   * whose handler or root is running; from anywhere else (a timer, or after
+   * an `await`) it is the app's.
+   */
+  window?: WindowHandle;
+}
+
+/**
+ * Show an alert. The promise resolves once: to the index in `buttons` of
+ * the button chosen, or to `null` when it went away without one (Escape
+ * with no `cancel` button, its window closed, the app quit). Escape with a
+ * `cancel` button chooses that button.
+ *
+ * ```ts
+ * const answer = await showAlert({
+ *   title: 'Delete the list?',
+ *   buttons: [{ title: 'Delete', role: 'destructive' }, { title: 'Cancel', role: 'cancel' }],
+ * });
+ * if (answer === 0) items.set([]);
+ * ```
+ */
+export function showAlert(options: AlertOptions): Promise<number | null>;
 
 // ---------------------------------------------------------------------------
 // Builder method groups. Each widget's builder type composes exactly the
@@ -772,6 +930,20 @@ export function useBreakpoint(): ReadonlySignal<'compact' | 'medium' | 'expanded
 /** The window's effective appearance as a reactive value. Call while building UI. */
 export function useAppearance(): ReadonlySignal<'light' | 'dark'>;
 
+/** Acts on a window; from {@link useWindow}. It does nothing once the window is closed. */
+export interface WindowHandle {
+  /** Whether the window is still open. */
+  readonly isOpen: boolean;
+  setTitle(title: string): void;
+  /** Force light or dark, or follow the system. */
+  setAppearance(appearance: 'system' | 'light' | 'dark'): void;
+  /** Bring the window to the front and give it the keyboard. */
+  focus(): void;
+}
+
+/** The window being built. Call while building UI and keep the handle. */
+export function useWindow(): WindowHandle;
+
 /** Options for {@link run}. Sizes are content-area logical points. */
 export interface RunOptions {
   /** Window title (required). */
@@ -792,6 +964,26 @@ export interface RunOptions {
   appearance?: 'system' | 'light' | 'dark';
   /** The window's backdrop: the default, a glass material, or a solid colour. */
   background?: 'default' | 'glass' | { solid: Color };
+  /** The theme of its components, or one to follow. Default: the platform's look. */
+  theme?: Dynamic<Theme>;
+  /**
+   * A name to save the window's place and size under: the next run opens
+   * it there. Two windows need two names.
+   */
+  autosave?: string;
+  /**
+   * Whether opening the window brings the app to the front: the windows of
+   * the app's launch do (`'auto'`, the default), it always does, or never.
+   */
+  activation?: 'auto' | 'always' | 'never';
+  /** Where it opens, when nothing was saved. `x`, `y` is its top-left corner. */
+  placement?: 'auto' | 'centered' | { x: number; y: number };
+  /** How the title bar and the content relate. Default: `'plain'`. */
+  style?: 'plain' | 'unified' | 'fullSizeContent';
+  /** A second title line, where the platform has one. */
+  subtitle?: string;
+  /** What the user may do to the window. All are on by default. */
+  controls?: { resizable?: boolean; minimizable?: boolean; zoomable?: boolean; closable?: boolean };
   /**
    * The window's close button was pressed. Return `false` to keep the
    * window open; anything else closes it.

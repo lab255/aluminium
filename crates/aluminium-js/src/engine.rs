@@ -63,8 +63,8 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 /// The built-in modules: the `aluminium` package, served from the embedded
-/// sources. `index.js` imports the others relatively.
-const BUILTINS: [(&str, &str); 3] = [
+/// sources. They import each other relatively.
+const BUILTINS: [(&str, &str); 4] = [
     (
         "aluminium",
         include_str!("../../../packages/aluminium-ts/index.js"),
@@ -76,6 +76,10 @@ const BUILTINS: [(&str, &str); 3] = [
     (
         "aluminium/schema.js",
         include_str!("../../../packages/aluminium-ts/schema.js"),
+    ),
+    (
+        "aluminium/ui.js",
+        include_str!("../../../packages/aluminium-ts/ui.js"),
     ),
 ];
 
@@ -1156,6 +1160,9 @@ impl Resolver for AluResolver {
         }
         // A built-in module's relative imports name other built-ins.
         if builtin(base).is_some() {
+            if name == "./index.js" {
+                return Ok("aluminium".to_string());
+            }
             if let Some(file) = name.strip_prefix("./") {
                 let resolved = format!("aluminium/{file}");
                 if builtin(&resolved).is_some() {
