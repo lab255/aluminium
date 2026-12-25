@@ -12,7 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::sel;
 use objc2_app_kit::{NSAccessibility, NSView};
-use objc2_foundation::NSNumber;
+use objc2_foundation::{NSNumber, NSString};
 
 use super::common::{driver, SETTLE};
 
@@ -22,11 +22,17 @@ mod gallery;
 
 #[path = "../../../../../tests/native/adjustable.rs"]
 mod adjustable;
+#[path = "../../../../../tests/native/own_name.rs"]
+mod own_name;
 
 pub const TESTS: &[(&str, fn())] = &[
     (
         "a11y::an_assistive_client_adjusts_a_surface_and_a_dates_segments",
         an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
+    (
+        "a11y::a_control_has_its_own_name_back_when_the_app_stops_naming_it",
+        a_control_has_its_own_name_back_when_the_app_stops_naming_it,
     ),
     (
         "a11y::the_gallerys_accessibility_tree_is_the_headless_one",
@@ -67,6 +73,52 @@ impl Client {
         // SAFETY: any selector may be asked about.
         unsafe { self.element(id).isAccessibilitySelectorAllowed(selector) }
     }
+}
+
+impl Client {
+    /// The element of a control with this identifier: the widget's view,
+    /// or (a text area's) the text view inside.
+    fn control(&self, id: WidgetId, test_id: &str) -> Option<Retained<NSView>> {
+        let views = [self.0.view(id), self.0.input_view(id)];
+        views.into_iter().flatten().find(|view| {
+            let at = view.accessibilityIdentifier();
+            at.is_some_and(|at| at.to_string() == test_id)
+        })
+    }
+}
+
+impl own_name::Named for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        let mut ids = self.0.widget_ids().into_iter();
+        ids.find(|&id| self.control(id, test_id).is_some())
+    }
+
+    /// The label, the title or a value in words: AppKit's controls say
+    /// their own words in any of them, some in two.
+    fn name(&self, id: WidgetId, test_id: &str) -> String {
+        let element = self.control(id, test_id).expect("a control");
+        let value = element.accessibilityValue();
+        let words = [
+            element.accessibilityLabel(),
+            element.accessibilityTitle(),
+            value.and_then(|value| value.downcast::<NSString>().ok()),
+        ];
+        let mut words: Vec<String> = words.into_iter().flatten().map(|s| s.to_string()).collect();
+        words.retain(|word| !word.is_empty());
+        words.dedup();
+        words.join("|")
+    }
+
+    fn apply(&mut self, mutations: Vec<aluminium_core::protocol::Mutation>) {
+        self.0.apply(mutations);
+        self.0.pump(SETTLE);
+    }
+}
+
+/// An `AccessibilityLabel` cleared in place leaves the name AppKit gives
+/// the control.
+fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
+    own_name::run(&mut Client(driver(own_name::app())));
 }
 
 impl adjustable::Assistive for Client {

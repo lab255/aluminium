@@ -6,7 +6,7 @@
 //! the machine needs its sources (Ubuntu's `locales` package) and not the
 //! locales.
 
-use crate::harness::Case;
+use crate::harness::{self, Case};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::metrics::{CalendarLocale, DateOrder, HourCycle, Weekday};
 use aluminium_core::prelude::*;
@@ -20,11 +20,17 @@ use std::time::Duration;
 
 #[path = "../../../../tests/native/adjustable.rs"]
 mod adjustable;
+#[path = "../../../../tests/native/own_name.rs"]
+mod own_name;
 
 pub const CASES: &[Case] = &[
     (
         "an_assistive_client_adjusts_a_surface_and_a_dates_segments",
         an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
+    (
+        "a_control_has_its_own_name_back_when_the_app_stops_naming_it",
+        a_control_has_its_own_name_back_when_the_app_stops_naming_it,
     ),
     ("a_locale_is_what_glibc_says", a_locale_is_what_glibc_says),
     ("the_time_is_the_users", the_time_is_the_users),
@@ -415,6 +421,47 @@ fn only_a_day_keeps_the_keyboard_while_disabled() {
 
 /// A client on the accessibility bus.
 struct Client(GtkTestDriver);
+
+impl own_name::Named for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        use gtk4::prelude::WidgetExt as _;
+        // The control may be inside the widget: a switch's, a text area's.
+        fn named(widget: &gtk4::Widget, name: &str) -> bool {
+            let mut inside =
+                std::iter::successors(widget.first_child(), gtk4::Widget::next_sibling);
+            widget.widget_name() == name || inside.any(|child| named(&child, name))
+        }
+        let ids = self.0.widgets().into_iter().map(|(id, _)| id);
+        // A container comes before its content: the last is the control.
+        let holds = |id: &WidgetId| {
+            let widget = self.0.native_widget(*id);
+            widget.is_some_and(|widget| named(&widget, test_id))
+        };
+        ids.rev().find(holds)
+    }
+
+    fn name(&self, id: WidgetId, _: &str) -> String {
+        let read = self.0.table_atspi(id, 0, &|_| true).expect("AT-SPI");
+        read[0].name.clone()
+    }
+
+    fn apply(&mut self, mutations: Vec<aluminium_core::protocol::Mutation>) {
+        self.0.apply_mutations(mutations);
+        self.0.pump(SETTLE);
+    }
+}
+
+/// An `AccessibilityLabel` cleared in place leaves the name GTK gives the
+/// control: a drop-down's is its displayed item, by a relation the label
+/// takes away.
+fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let mut driver = GtkTestDriver::new(own_name::app()).expect("a driver");
+    driver.pump(SETTLE);
+    own_name::run(&mut Client(driver));
+}
 
 impl adjustable::Assistive for Client {
     fn find(&self, test_id: &str) -> Option<WidgetId> {

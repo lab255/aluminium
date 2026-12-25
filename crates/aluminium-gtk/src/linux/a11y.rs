@@ -95,13 +95,41 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
     }
 }
 
+/// Label a drop-down by its displayed item, as GTK's own template does
+/// (`labelled-by`, to the item shown in its button).
+fn label_by_item(drop_down: &gtk4::DropDown) {
+    fn find(widget: &gtk4::Widget) -> Option<gtk4::Widget> {
+        if widget.type_().name() == "GtkListItemWidget" {
+            return Some(widget.clone());
+        }
+        let mut children = std::iter::successors(widget.first_child(), gtk4::Widget::next_sibling);
+        children.find_map(|child| find(&child))
+    }
+    // The first child is the button; the popup has items of its own.
+    let item = drop_down.first_child().and_then(|button| find(&button));
+    if let Some(item) = item {
+        let by = gtk4::accessible::Relation::LabelledBy(&[item.upcast_ref()]);
+        drop_down.update_relation(&[by]);
+    }
+}
+
 /// Apply the accessibility props. Returns `false` for any other prop.
 pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     let node = node(&entry.native);
     match prop {
         Prop::AccessibilityLabel(label) => {
             if label.is_empty() {
-                node.reset_property(gtk4::AccessibleProperty::Label);
+                match &entry.native {
+                    // A label keeps its text in the same property.
+                    Native::Label(text) => {
+                        let text = text.text();
+                        node.update_property(&[gtk4::accessible::Property::Label(&text)]);
+                    }
+                    _ => node.reset_property(gtk4::AccessibleProperty::Label),
+                }
+                if let Native::Select { drop_down, .. } = &entry.native {
+                    label_by_item(drop_down);
+                }
                 entry.state.a11y_label = None;
             } else {
                 node.update_property(&[gtk4::accessible::Property::Label(label)]);
