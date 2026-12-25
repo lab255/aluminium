@@ -87,6 +87,40 @@ impl View {
         self
     }
 
+    /// Tell the container around this view that the client gave it `width`,
+    /// which the layout lays over it later.
+    pub(crate) fn with_width_hint(mut self, width: crate::style::Dim) -> View {
+        if width == crate::style::Dim::Auto {
+            return self;
+        }
+        match &mut self.node {
+            ViewNode::Scoped(sv) => {
+                if let Some((_, given)) = &mut sv.control {
+                    *given = width;
+                }
+                self
+            }
+            // A control with a tier of its own says what it is as one whose
+            // tier is resolved at mount does.
+            ViewNode::Element(el)
+                if matches!(
+                    el.kind,
+                    ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+                ) =>
+            {
+                View {
+                    node: ViewNode::Scoped(ScopedView {
+                        control: Some((ScopedControl::Kind(el.kind), width)),
+                        inline: self.stands_for(),
+                        scope: None,
+                        build: Box::new(move || self),
+                    }),
+                }
+            }
+            _ => self,
+        }
+    }
+
     /// The composites [`View::root_of`] marked this view with; a scope's are
     /// those of what it builds.
     pub(crate) fn roots(&self) -> element::Roots {

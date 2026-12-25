@@ -286,6 +286,9 @@ props throw, and are type errors. What the types require (`Field`'s
 `min` and `max`, `grow`, `margin`, `alignSelf`), `hidden`, `tooltip`,
 `testId` and the `a11y…` props where the component has a view for them;
 its props type lists exactly those.
+In a form with its labels above the controls, a text field you give no
+`width` is as wide as the form. A field that had a `width` when it was
+created does not widen when you take it away.
 
 **Slots.** The main slot is the children after the props. Any other slot is
 a prop holding a view: `ui.Banner({ …, action: ui.Button(…) })`. `null`,
@@ -798,12 +801,10 @@ Within `ui`:
   put typing into the wrong field. A
   `Field`'s `error`, `help` and `subtitle` can come and go freely if they
   are given from the start (as a closure that returns `''`).
-* The layout props a component takes from outside (`width`, `margin`,
-  `grow` and the others) have no effect yet on `ui.Button`,
-  `ui.TextInput`, `ui.SecureInput`, `ui.Checkbox`, `ui.Switch`, `ui.Select`,
-  `ui.RadioGroup`, `ui.Slider`, `ui.NumberInput` and `ui.ProgressBar`
-  while their `controlStyle` is `'Auto'`, the default; with `'Native'` or
-  `'Themed'` they work. Put the control in a stack that has them.
+* Some layout props do nothing yet: all of them on `ui.ControlSizeScope`
+  (put them on the stack around it or in it), and a `minHeight` above the
+  control's own height on `ui.SearchField` and `ui.Segmented`, where
+  `height` works.
 * A prop that changes what a component is made of mounts its content again:
   `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
   becomes empty or stops being; `scroll` of `ui.Page`; `role` of
