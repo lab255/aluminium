@@ -610,9 +610,20 @@ impl Mirror {
                             self.toolbars.remove(window);
                         }
                     }
-                    // A new toolbar has new fields.
-                    self.toolbar_search_text.retain(|(w, _), _| w != window);
-                    self.focused_toolbar_item.remove(window);
+                    // A field stays if its item does.
+                    let kept = |id: &ToolbarItemId| {
+                        let items = toolbar.iter().flat_map(|t| &t.items);
+                        items.map(|i| i.id).any(|i| i == *id)
+                    };
+                    self.toolbar_search_text
+                        .retain(|(w, id), _| w != window || kept(id));
+                    if self
+                        .focused_toolbar_item
+                        .get(window)
+                        .is_some_and(|id| !kept(id))
+                    {
+                        self.focused_toolbar_item.remove(window);
+                    }
                 }
                 Mutation::SetToolbarSearchText { window, item, text } => {
                     if self.is_toolbar_search(*window, *item) {

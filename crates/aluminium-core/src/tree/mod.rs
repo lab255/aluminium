@@ -180,7 +180,10 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 ///
 /// Version 20 (wave 6, W6-L2): `NodeEventKind::CellsCleared`,
 /// `NodeEventKind::AccessibilityAdjusted` and `NodeEventKind::RowMenuShown`
-/// are new. The backend protocol is unchanged.
+/// are new. In the backend protocol a `Mutation::SetToolbar` may repeat the
+/// ids of items that stay, and a backend keeps those items with their text
+/// and focus. Its encoding is unchanged, so a backend outside this
+/// repository has to be changed by hand.
 pub const PROTOCOL_VERSION: u32 = 20;
 
 /// A node, named by the client. Ids are allocated by the client and never

@@ -2122,8 +2122,11 @@ pub enum Mutation {
         window: WindowId,
         subtitle: String,
     },
-    /// Replace the window's toolbar, or remove it with `None`. Every item
-    /// id in it is new. Destructure with `..`: fields may be added.
+    /// Replace the window's toolbar, or remove it with `None`. An item whose
+    /// id is on the window's current toolbar stays: keep its native item,
+    /// with a search field's text, selection, focus and composition, and
+    /// give it its new place and properties. It is of the same kind. Every
+    /// other id is new. Destructure with `..`: fields may be added.
     SetToolbar {
         window: WindowId,
         toolbar: Option<NativeToolbar>,
@@ -4259,9 +4262,9 @@ impl WindowInsets {
 }
 
 /// Identifies one item of a toolbar the core sent with
-/// [`Mutation::SetToolbar`]. Allocated by the core and never reused: a
-/// replaced toolbar gets new ids, so a report for an old id is stale and
-/// ignored.
+/// [`Mutation::SetToolbar`]. Allocated by the core and never reused for
+/// another item: a toolbar repeats the ids of the items that stay, and a
+/// report for an id it does not have is stale and ignored.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct ToolbarItemId(pub u64);

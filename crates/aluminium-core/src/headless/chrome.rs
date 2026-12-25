@@ -267,20 +267,33 @@ impl HeadlessUi {
                     self.windows.get(&window).is_some_and(|w| w.open),
                     "SetToolbar for a window that is not open: {window:?}"
                 );
+                let old = self.windows.get_mut(&window).and_then(|w| w.toolbar.take());
+                let old = old.map(|t| t.items).unwrap_or_default();
+                let mut ids = HashSet::new();
                 if let Some(toolbar) = &toolbar {
                     self.check_menu_presentation(toolbar.overflow, "toolbar overflow");
                     for item in &toolbar.items {
-                        assert!(
-                            self.chrome.toolbar_ids_seen.insert(item.id),
-                            "toolbar item id {:?} reused",
-                            item.id
-                        );
+                        assert!(ids.insert(item.id), "toolbar item id {:?} twice", item.id);
+                        // An item that stays is on the window's toolbar now.
+                        match old.iter().find(|o| o.id == item.id) {
+                            Some(old) => assert!(
+                                std::mem::discriminant(&old.kind)
+                                    == std::mem::discriminant(&item.kind),
+                                "toolbar item id {:?} reused for another kind",
+                                item.id
+                            ),
+                            None => assert!(
+                                self.chrome.toolbar_ids_seen.insert(item.id),
+                                "toolbar item id {:?} reused",
+                                item.id
+                            ),
+                        }
                     }
                 }
                 let w = self.windows.get_mut(&window).expect("open window");
                 w.toolbar = toolbar;
-                w.toolbar_search_text.clear();
-                w.focused_toolbar_item = None;
+                w.toolbar_search_text.retain(|id, _| ids.contains(id));
+                w.focused_toolbar_item = w.focused_toolbar_item.filter(|id| ids.contains(id));
             }
             Mutation::SetToolbarSearchText { window, item, text } => {
                 assert!(

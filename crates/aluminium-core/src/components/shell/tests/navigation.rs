@@ -1918,6 +1918,152 @@ fn a_stale_show_sidebar_item_does_nothing() {
     }
 }
 
+/// Show Sidebar comes and goes alone: the window's own items are the same
+/// ones throughout, with what the user typed in them.
+#[test]
+fn a_toolbar_search_stays_while_the_sidebar_collapses() {
+    let mut ui = mount(searching(signal(true)), Platform::MacOS, Caps::Full);
+    let find = |ui: &HeadlessUi| {
+        let items = &ui.windows[&W].toolbar.as_ref().expect("a toolbar").items;
+        items.last().expect("the search").id
+    };
+    let id = find(&ui);
+    ui.search_toolbar(W, id, "unsent draft");
+    for width in [500.0, 1200.0, 500.0] {
+        ui.resize(W, width, 500.0);
+        ui.flush();
+        assert_eq!(ui.toolbar_item(W, "Show Sidebar").is_some(), width == 500.0);
+        assert_eq!(find(&ui), id, "at {width}");
+        assert_eq!(ui.toolbar_search_text(W, "Find"), Some("unsent draft"));
+    }
+}
+
+/// What the toolbar shows, by title or prompt, with each item's state.
+fn toolbar_items(ui: &HeadlessUi) -> Vec<(crate::protocol::ToolbarItemId, String, bool)> {
+    use crate::protocol::ToolbarItemKind;
+    let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+    let shown = toolbar.items.iter().map(|i| {
+        let name = match &i.kind {
+            ToolbarItemKind::Search { placeholder } => placeholder.clone(),
+            _ => i.title.clone(),
+        };
+        (i.id, name, i.enabled)
+    });
+    shown.collect()
+}
+
+/// Items of every kind and place, one of them disabled by `ready`.
+fn busy(
+    ready: Signal<bool>,
+    find: crate::runtime::FocusHandle,
+    titles: Signal<&'static str>,
+) -> App {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    App::new()
+        .commands(move || {
+            Commands::new()
+                .command(CommandGroup::File, Command::new("back", "Back"))
+                .command(
+                    CommandGroup::File,
+                    Command::new("send", "Send").enabled(ready),
+                )
+        })
+        .window(
+            Window::new("Mail", || {
+                NavigationSplit::new(|| Text::new("The sidebar"), || Text::new("Content")).into()
+            })
+            .size(1200.0, 500.0)
+            .toolbar(move || {
+                Toolbar::new()
+                    .item(ToolbarItem::command("back").placement(ToolbarPlacement::Navigation))
+                    .item(ToolbarItem::command("send"))
+                    .item(ToolbarItem::search(titles.get()).focus_handle(&find))
+                    .into()
+            }),
+        )
+}
+
+/// The items around Show Sidebar keep their places, their state as it is by
+/// then, and the focus; a toolbar the app builds again has new items.
+#[test]
+fn show_sidebar_leaves_the_items_beside_it_as_they_are() {
+    let (ready, titles) = (signal(true), signal("Find"));
+    let find = crate::runtime::FocusHandle::new();
+    let app = busy(ready, find.clone(), titles);
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let wide = toolbar_items(&ui);
+    let names = |of: &[(crate::protocol::ToolbarItemId, String, bool)]| {
+        of.iter().map(|i| i.1.clone()).collect::<Vec<_>>().join(" ")
+    };
+    let first = names(&wide);
+    find.focus();
+    ui.flush();
+    let field = wide.iter().find(|i| i.1 == "Find").expect("the search").0;
+    assert_eq!(ui.windows[&W].focused_toolbar_item, Some(field));
+    ready.set(false);
+    ui.flush();
+
+    ui.resize(W, 500.0, 500.0);
+    let narrow = toolbar_items(&ui);
+    assert_eq!(names(&narrow), format!("Show Sidebar {first}"));
+    let is_send = |i: &&(_, String, bool)| i.1 == "Send";
+    assert!(
+        !narrow.iter().find(is_send).expect("Send").2,
+        "still disabled"
+    );
+    let ids = |of: &[(crate::protocol::ToolbarItemId, String, bool)]| {
+        of.iter().map(|i| i.0).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&narrow)[1..], ids(&wide)[..]);
+    assert_eq!(ui.windows[&W].focused_toolbar_item, Some(field));
+    ready.set(true);
+    ui.flush();
+    assert!(toolbar_items(&ui).iter().find(is_send).expect("Send").2);
+
+    // Built again: all new, once.
+    titles.set("Search");
+    ui.flush();
+    let again = toolbar_items(&ui);
+    assert_eq!(again.len(), narrow.len());
+    assert!(ids(&again).iter().all(|id| !ids(&narrow).contains(id)));
+    ui.resize(W, 1200.0, 500.0);
+    assert_eq!(ids(&toolbar_items(&ui)), ids(&again)[1..]);
+}
+
+/// An open overflow menu keeps what it showed: the item it has works while
+/// its sidebar is collapsed, whichever item the toolbar has by then, and a
+/// toolbar that was replaced says nothing more.
+#[test]
+fn an_open_overflow_menu_keeps_the_show_sidebar_item_it_has() {
+    let titles = signal("Find");
+    let app = busy(signal(true), crate::runtime::FocusHandle::new(), titles);
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+    overflow(&mut ui, true);
+    titles.set("Search");
+    ui.flush();
+    ui.resize(W, 1200.0, 500.0);
+    ui.resize(W, 500.0, 500.0);
+    let now = toolbar_items(&ui);
+    assert_eq!(now.iter().filter(|i| i.1 == "Show Sidebar").count(), 1);
+    assert!(now.iter().any(|i| i.1 == "Search") && now[0].0 != item);
+    report(
+        &mut ui,
+        crate::protocol::Event::ToolbarAction { window: W, item },
+    );
+    assert_eq!(visible(&ui, "The sidebar"), 1);
+    overflow(&mut ui, false);
+    // Closed: the old item is gone.
+    ui.resize(W, 1200.0, 500.0);
+    ui.resize(W, 500.0, 500.0);
+    report(
+        &mut ui,
+        crate::protocol::Event::ToolbarAction { window: W, item },
+    );
+    assert_eq!(visible(&ui, "The sidebar"), 0);
+}
+
 /// A composed toolbar's search field keeps its widget and its text while
 /// Show Sidebar comes and goes beside it.
 #[test]

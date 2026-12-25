@@ -1348,9 +1348,8 @@ fn install_toolbar(rc: &Rc<RefCell<CoreInner>>, window: WindowId, items: Vec<Too
             };
             let items = items.get();
             if !items.is_empty() {
-                if let Some(toggle) = sidebar_toggle_item(&shell) {
-                    toolbar = toolbar.item(toggle);
-                }
+                let shell = shell.clone();
+                toolbar = toolbar.leading(move || sidebar_toggle_item(&shell));
             }
             for spec in items {
                 for item in toolbar_items(&rc, window, spec, &outbox) {

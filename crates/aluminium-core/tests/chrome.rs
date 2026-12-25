@@ -171,6 +171,104 @@ fn the_toolbar_reaches_the_backend_as_plain_data() {
 }
 
 #[cfg(feature = "wire")]
+#[path = "common/split_toolbar.rs"]
+mod split_toolbar;
+
+/// The window the backends' native tests of the items that stay are of.
+#[test]
+fn the_toolbar_of_the_native_tests_keeps_its_items() {
+    use split_toolbar::{app, client_ops, FIELDS, HEIGHT, NARROW, SHOW_SIDEBAR, TINY, WIDE};
+    const W: WindowId = WindowId(1);
+    for client in [false, true] {
+        let mut ui = HeadlessUi::new(app(client));
+        if client {
+            ui.core().apply_ops(&client_ops()).expect("the ops");
+            ui.flush();
+        }
+        let ids = |ui: &HeadlessUi| {
+            let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+            toolbar.items.iter().map(|i| i.id).collect::<Vec<_>>()
+        };
+        let wide = ids(&ui);
+        assert_eq!(wide.len(), 2);
+        ui.search_toolbar(W, wide[1], "unsent draft");
+        for width in [NARROW, TINY] {
+            ui.resize(W, width, HEIGHT);
+            assert_eq!(ids(&ui)[1..], wide[..]);
+            assert_eq!(ids(&ui)[0], ui.toolbar_item(W, SHOW_SIDEBAR).unwrap().id);
+        }
+        ui.resize(W, WIDE, HEIGHT);
+        assert_eq!(ids(&ui), wide);
+        assert_eq!(ui.toolbar_search_text(W, FIELDS[1]), Some("unsent draft"));
+    }
+}
+
+/// Which ids a `SetToolbar` may have (docs/BACKEND_CONTRACT.md, "Toolbars").
+/// An item that stays has its text and focus.
+#[test]
+fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
+    use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind};
+    let window = |title| Window::new(title, || Text::new("x").into());
+    let two = || HeadlessUi::new(App::new().window(window("One")).window(window("Two")));
+    let button = |id| NativeToolbarItem::new(ToolbarItemId(id), format!("Button {id}"));
+    let search = |id, prompt: &str| {
+        let mut item = NativeToolbarItem::new(ToolbarItemId(id), "");
+        item.kind = ToolbarItemKind::Search {
+            placeholder: prompt.into(),
+        };
+        item
+    };
+    let set = |ui: &mut HeadlessUi, window, items: Option<Vec<NativeToolbarItem>>| {
+        let toolbar = items.map(|items| {
+            let mut toolbar = NativeToolbar::new(items);
+            toolbar.overflow = aluminium_core::MenuPresentation::Native;
+            toolbar
+        });
+        let window = WindowId(window);
+        ui.apply_mutations(vec![Mutation::SetToolbar { window, toolbar }]);
+    };
+
+    let mut ui = two();
+    set(&mut ui, 1, Some(vec![button(101), search(102, "Find")]));
+    ui.search_toolbar(WindowId(1), ToolbarItemId(102), "typed");
+    let focus = Mutation::FocusToolbarItem {
+        window: WindowId(1),
+        item: ToolbarItemId(102),
+    };
+    ui.apply_mutations(vec![focus]);
+    // Another place, other properties, a new item before it.
+    set(&mut ui, 1, Some(vec![button(103), search(102, "Search")]));
+    assert_eq!(ui.toolbar_search_text(WindowId(1), "Search"), Some("typed"));
+    let focused = |ui: &HeadlessUi| ui.windows[&WindowId(1)].focused_toolbar_item;
+    assert_eq!(focused(&ui), Some(ToolbarItemId(102)));
+    // Left out: gone, with what it had.
+    set(&mut ui, 1, Some(vec![button(103)]));
+    assert_eq!(focused(&ui), None);
+
+    type Case = (&'static str, u32, Vec<NativeToolbarItem>);
+    let refused: [Case; 5] = [
+        ("twice in one toolbar", 1, vec![button(110), button(110)]),
+        ("from another window", 2, vec![button(103)]),
+        ("from an older toolbar", 1, vec![button(103), button(101)]),
+        ("of another kind", 1, vec![search(103, "Find")]),
+        ("since the toolbar went", 1, vec![button(103)]),
+    ];
+    for (what, window, items) in refused {
+        let refused = std::panic::catch_unwind(|| {
+            let mut ui = two();
+            set(&mut ui, 1, Some(vec![button(101), button(103)]));
+            set(&mut ui, 1, Some(vec![button(103)]));
+            if what == "since the toolbar went" {
+                set(&mut ui, 1, None);
+            }
+            set(&mut ui, window, Some(items));
+        });
+        let message = refused.expect_err(what);
+        let message = message.downcast_ref::<String>().expect("a message");
+        assert!(message.contains("toolbar item id"), "{what}: {message}");
+    }
+}
+
 #[test]
 fn the_toolbar_model_round_trips_through_the_wire() {
     let mut toolbar = NativeToolbar::new(vec![aluminium_core::protocol::NativeToolbarItem::new(

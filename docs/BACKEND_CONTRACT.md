@@ -1990,9 +1990,28 @@ with `None`. A `NativeToolbar` is plain data, shaped like the menu model.
 Each `NativeToolbarItem` has an id, a title, an optional `Icon`, a
 `ToolbarPlacement`, a kind (`Button`, `Search { placeholder }`,
 `FlexibleSpace`, `Separator`), an enabled flag and an optional checked
-state. Item ids are new for every `SetToolbar`, as for `SetMenuBar`.
-`SetToolbarItemState` updates one item's enabled and checked state in
+state. `SetToolbarItemState` updates one item's enabled and checked state in
 place.
+
+**An item may stay (since version 20).** A `SetToolbar` may repeat the id of
+an item that is on that window's current toolbar, for an item of the same
+kind. The backend then keeps the native item it has:
+
+* It takes the new title, icon, placement, state and tooltip, and its new
+  place among the others.
+* A search field keeps its text, selection, focus and an unfinished input
+  method composition. The core does not send its text again
+  (`SetToolbarSearchText`), and text that the user typed and the core has not
+  heard of yet stays.
+* An id that is left out is gone, as before; `None` removes every item.
+* A toolbar whose items are all repeated makes no new native item.
+
+Every other id is new. The core never sends an id twice in one `SetToolbar`,
+one of another window or of an earlier toolbar, or one for an item of another
+kind, and the headless reference refuses each. Today only the Show Sidebar
+button, which comes and goes with a collapsed sidebar, makes the core repeat
+ids; a toolbar that the app builds again has new ones throughout. A backend
+that makes every item again on each `SetToolbar` loses what the user typed.
 
 * Clicking an enabled button item reports `ToolbarAction { window, item }`.
   A disabled item reports nothing, and a test driver's action on it does
@@ -2636,6 +2655,10 @@ the typed overrides of fixed behaviours: `CreateWindow`'s and
 capability, and version 15 (wave 5, phase 5d-1) added `Prop::ScrollBars`. Version 18
 (W6-M1) added `NativeMenuItem`'s `icon` and `style`; versions 16 and 17 are
 described with [tables](#tables-pickers-and-cell-grids-wave-6) and fonts.
+Version 20 (W6-L2) lets a `SetToolbar` repeat the ids of items that stay, which
+the backend must then keep ([Toolbars](#toolbars)): the encoding of
+`SetToolbar` is as it was, so **a backend outside this repository has to be
+changed by hand**.
 A message with any other version is refused
 with a version error.
 

@@ -214,6 +214,45 @@ fn a_stale_item_does_nothing() {
     }
 }
 
+/// The item comes and goes alone: the client's own are the same ones
+/// throughout, with what the user typed in them.
+#[test]
+fn the_clients_items_stay_while_the_sidebar_collapses() {
+    let id = |ui: &HeadlessUi, prompt: &str| {
+        let items = &ui.windows[&WindowId(1)].toolbar.as_ref().unwrap().items;
+        let is = |i: &&crate::protocol::NativeToolbarItem| matches!(&i.kind, ToolbarItemKind::Search { placeholder } if placeholder == prompt);
+        items.iter().find(is).expect("the field").id
+    };
+    let mut ui = client(&window(1));
+    apply(&mut ui, &[toolbar(1, &["Filter", "Find"])]);
+    ui.resize(WindowId(1), WIDE, 400.0);
+    let ids = [id(&ui, "Filter"), id(&ui, "Find")];
+    ui.search_toolbar(WindowId(1), ids[1], "unsent draft");
+    for width in [NARROW, WIDE, NARROW] {
+        ui.resize(WindowId(1), width, 400.0);
+        assert_eq!(items(&ui, 1).len(), if width == NARROW { 3 } else { 2 });
+        assert_eq!([id(&ui, "Filter"), id(&ui, "Find")], ids, "at {width}");
+        let typed = ui.toolbar_search_text(WindowId(1), "Find");
+        assert_eq!(typed, Some("unsent draft"));
+    }
+}
+
+/// A client that sets its toolbar gets new items, the same prompts or not.
+#[test]
+fn a_toolbar_the_client_sets_has_new_items() {
+    let mut ui = client(&window(1));
+    ui.resize(WindowId(1), WIDE, 400.0);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        apply(&mut ui, &[toolbar(1, &["Find"])]);
+        let item = ui.windows[&WindowId(1)].toolbar.as_ref().unwrap().items[0].id;
+        assert!(!seen.contains(&item));
+        assert_eq!(ui.toolbar_search_text(WindowId(1), "Find"), Some(""));
+        ui.search_toolbar(WindowId(1), item, "typed");
+        seen.push(item);
+    }
+}
+
 /// A backend without toolbars shows none for a client: the button above the
 /// content stays the way to the sidebar.
 #[test]

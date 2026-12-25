@@ -246,9 +246,8 @@ impl From<Toolbar> for view::Toolbar {
             if !window.shell_toolbar.get_untracked() {
                 window.shell_toolbar.set(true);
             }
-            if let Some(item) = sidebar_toggle_item(window) {
-                out = out.item(item);
-            }
+            let window = window.clone();
+            out = out.leading(move || sidebar_toggle_item(&window));
         }
         let mut shown: Vec<String> = Vec::new();
         for item in toolbar.items {
