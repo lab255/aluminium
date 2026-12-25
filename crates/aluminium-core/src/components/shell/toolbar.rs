@@ -213,13 +213,20 @@ impl Toolbar {
 // TODO(WS-4D2): `toggleSidebar:` on AppKit once #55 maps a Navigation item
 // with the sidebar icon to it.
 pub(crate) fn sidebar_toggle_item(window: &super::app::WindowShell) -> Option<view::ToolbarItem> {
-    let toggle = window.sidebar_toggle.get()?;
-    let show = toggle.show.clone();
+    let slot = window.sidebar_toggle;
+    let toggle = slot.get()?;
+    let (owner, show) = (toggle.owner, toggle.show.clone());
     Some(
         view::ToolbarItem::button(toggle.title)
             .icon(Icon::Sidebar)
             .placement(ToolbarPlacement::Navigation)
-            .on_action(move || show()),
+            // An open overflow menu keeps the item it showed: by now its
+            // split may be gone, or its sidebar back in its pane.
+            .on_action(move || {
+                if slot.try_with(|t| t.as_ref().is_some_and(|t| t.owner == owner)) == Ok(true) {
+                    show()
+                }
+            }),
     )
 }
 

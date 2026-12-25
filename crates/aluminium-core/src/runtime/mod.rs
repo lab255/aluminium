@@ -347,6 +347,8 @@ mod props;
 mod reconcile;
 pub(crate) mod shell_ops;
 pub(crate) use shell_ops::client_window_shell;
+#[cfg(test)]
+pub(crate) use shell_ops::window_shell;
 mod theme_at;
 mod windows;
 

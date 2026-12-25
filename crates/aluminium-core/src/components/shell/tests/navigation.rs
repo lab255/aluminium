@@ -1851,3 +1851,86 @@ fn arrow_keys_move_along_a_tab_bar() {
         assert_eq!(ui.focused(), Some(tabs[2]));
     }
 }
+
+/// A window with a toolbar search and a split that `with_split` shows.
+fn searching(with_split: Signal<bool>) -> App {
+    use crate::components::shell::{Toolbar, ToolbarItem};
+    App::new().window(
+        Window::new("Mail", move || {
+            Dyn::new(move || match with_split.get() {
+                true => NavigationSplit::new(|| Text::new("The sidebar"), || Text::new("Content"))
+                    .into(),
+                false => Text::new("No split").into(),
+            })
+            .into()
+        })
+        .size(1200.0, 500.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::search("Find")).into()),
+    )
+}
+
+fn overflow(ui: &mut HeadlessUi, open: bool) {
+    report(
+        ui,
+        crate::protocol::Event::ToolbarOverflowShown { window: W, open },
+    );
+}
+
+/// As a backend does, whatever the toolbar shows by now.
+fn report(ui: &mut HeadlessUi, event: crate::protocol::Event) {
+    let batch = ui.core().handle_event(event);
+    ui.apply_mutations(batch);
+    ui.flush();
+}
+
+/// An overflow menu that is open keeps the items it was opened with: by the
+/// time Show Sidebar is chosen, its split may have gone or have its sidebar
+/// back.
+#[test]
+fn a_stale_show_sidebar_item_does_nothing() {
+    for gone in [true, false] {
+        let with_split = signal(true);
+        let mut ui = mount(searching(with_split), Platform::Windows, Caps::Full);
+        ui.resize(W, 500.0, 500.0);
+        let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+        overflow(&mut ui, true);
+        match gone {
+            true => with_split.set(false),
+            false => ui.resize(W, 1200.0, 500.0),
+        }
+        ui.flush();
+        let before = visible(&ui, "The sidebar");
+        assert_eq!(before, usize::from(!gone));
+        report(
+            &mut ui,
+            crate::protocol::Event::ToolbarAction { window: W, item },
+        );
+        assert_eq!(visible(&ui, "The sidebar"), before, "gone: {gone}");
+        overflow(&mut ui, false);
+        // It works again once it is real.
+        with_split.set(true);
+        ui.flush();
+        ui.resize(W, 500.0, 500.0);
+        let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+        ui.click_toolbar(W, item).unwrap();
+        ui.flush();
+        assert_eq!(visible(&ui, "The sidebar"), 1);
+    }
+}
+
+/// A composed toolbar's search field keeps its widget and its text while
+/// Show Sidebar comes and goes beside it.
+#[test]
+fn a_composed_toolbars_search_stays_while_the_sidebar_collapses() {
+    for (name, platform) in PLATFORMS {
+        let mut ui = mount(searching(signal(true)), platform, Caps::NoToolbars);
+        let id = ui.only(WidgetKind::TextInput);
+        ui.type_text(id, "unsent draft");
+        for width in [500.0, 1200.0, 500.0] {
+            ui.resize(W, width, 500.0);
+            ui.flush();
+            assert_eq!(ui.only(WidgetKind::TextInput), id, "{name} at {width}");
+            assert_eq!(ui.widgets[&id].text, "unsent draft", "{name}");
+        }
+    }
+}

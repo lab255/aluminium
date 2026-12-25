@@ -1295,7 +1295,10 @@ pub(crate) fn client_window_shell() -> Option<Rc<WindowShell>> {
 }
 
 /// `window`'s, if the client opened it and it is still open.
-fn window_shell(rc: &Rc<RefCell<CoreInner>>, window: WindowId) -> Option<Rc<WindowShell>> {
+pub(crate) fn window_shell(
+    rc: &Rc<RefCell<CoreInner>>,
+    window: WindowId,
+) -> Option<Rc<WindowShell>> {
     let scope = {
         let inner = rc.try_borrow().ok()?;
         if let Some(shell) = inner.shell_ops.window_shells.get(&window) {
@@ -1317,8 +1320,9 @@ fn install_toolbar(rc: &Rc<RefCell<CoreInner>>, window: WindowId, items: Vec<Too
     let Some(shell) = window_shell(rc, window) else {
         return;
     };
-    // Without items there is no toolbar for the sidebar's toggle to be in.
-    let shown = !items.is_empty();
+    // Without items, or on a backend without toolbars, there is none for the
+    // sidebar's toggle to be in.
+    let shown = !items.is_empty() && rc.borrow().capabilities.toolbars;
     let existing = rc.borrow().shell_ops.toolbars.get(&window).copied();
     if let Some(signal) = existing {
         let _core = super::context::CurrentCoreGuard::enter(rc);

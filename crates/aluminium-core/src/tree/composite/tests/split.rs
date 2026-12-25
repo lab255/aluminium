@@ -2,7 +2,7 @@
 //! an ops client sets that.
 
 use super::*;
-use crate::protocol::ToolbarItemKind;
+use crate::protocol::{Event, ToolbarItemKind};
 use crate::tree::{ToolbarItemRoleSpec, ToolbarItemSpec};
 
 const SHOW: &str = "Show Sidebar";
@@ -175,6 +175,60 @@ fn a_split_that_goes_takes_its_item_along() {
     assert_eq!(items(&ui, 1), ["Find"]);
 }
 
+/// An overflow menu that is open keeps the items it was opened with: by the
+/// time Show Sidebar is chosen, its split may have gone or have its sidebar
+/// back.
+#[test]
+fn a_stale_item_does_nothing() {
+    let report = |ui: &mut HeadlessUi, event| {
+        let batch = ui.core().handle_event(event);
+        ui.apply_mutations(batch);
+        ui.flush();
+    };
+    let window_id = WindowId(1);
+    for gone in [true, false] {
+        let mut ui = client(&window(1));
+        apply(&mut ui, &[toolbar(1, &["Find"])]);
+        ui.resize(window_id, NARROW, 400.0);
+        let item = ui.toolbar_item(window_id, SHOW).expect(SHOW).id;
+        let overflow = |open| Event::ToolbarOverflowShown {
+            window: window_id,
+            open,
+        };
+        report(&mut ui, overflow(true));
+        match gone {
+            true => apply(&mut ui, &[Op::RemoveNode { id: NodeId(10) }]),
+            false => ui.resize(window_id, WIDE, 400.0),
+        }
+        let before = ui.a11y_tree();
+        assert_eq!(sidebar_shown(&ui, 1), !gone);
+        report(
+            &mut ui,
+            Event::ToolbarAction {
+                window: window_id,
+                item,
+            },
+        );
+        assert_eq!(ui.a11y_tree(), before, "gone: {gone}");
+        report(&mut ui, overflow(false));
+    }
+}
+
+/// A backend without toolbars shows none for a client: the button above the
+/// content stays the way to the sidebar.
+#[test]
+fn a_toolbar_that_cannot_be_shown_leaves_the_button() {
+    let mut capabilities = headless_capabilities();
+    capabilities.toolbars = false;
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), capabilities);
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    apply(&mut ui, &window(1));
+    apply(&mut ui, &[toolbar(1, &["Find"])]);
+    ui.resize(WindowId(1), NARROW, 400.0);
+    assert!(items(&ui, 1).is_empty() && has_button(&ui));
+}
+
 /// The item is none of the client's: it hears of its own ones as before.
 #[test]
 fn the_clients_own_items_report_as_before() {
@@ -223,12 +277,15 @@ fn a_closed_window_leaves_no_reactive_state() {
         if round % 2 == 0 {
             click(&mut ui, n);
         }
+        let shell = crate::runtime::window_shell(&ui.core().inner, WindowId(n));
+        let shell = Rc::downgrade(&shell.expect("an open window's"));
         apply(
             &mut ui,
             &[Op::CloseWindow {
                 window: WindowId(n),
             }],
         );
+        assert!(shell.upgrade().is_none(), "round {round}: its shell stays");
         let now = crate::reactive::live_counts();
         assert_eq!(*before.get_or_insert(now), now, "round {round}");
     }
