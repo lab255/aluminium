@@ -210,7 +210,7 @@ debug; ignore in release).
 
 | Prop            | Applies to                          | Notes |
 |-----------------|-------------------------------------|-------|
-| `Text`          | Label, Button, Checkbox, TextInput, TextArea, Surface | For `TextInput`/`TextArea` see the controlled-input rule below. On a `Surface` with the `Group` role it is the accessible **value** (the drawn date field's whole date in words), not drawn; an empty text removes it. |
+| `Text`          | Label, Button, Checkbox, TextInput, TextArea, Surface | For `TextInput`/`TextArea` see the controlled-input rule below. On a `Surface` with the `Group` role it is the accessible **value** (the drawn date field's whole date in words), and so on one with the `ColorWell` role (its colour in words); not drawn; an empty text removes it. |
 | `Placeholder`   | TextInput                           | |
 | `Checked`       | Checkbox, Switch                    | Must not fire `Toggled`. |
 | `Value`         | Slider, ProgressBar, NumberInput    | Must not fire `ValueChanged`. ProgressBar: see the indeterminate rule below. NumberInput: see the number-input rules below. |
@@ -2853,6 +2853,26 @@ capabilities above. From a backend it takes:
 `WidgetKind::ColorWell` takes `Prop::WellColor(Rgba)`, `Prop::WellAlpha`
 and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
 `Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
+
+**The drawn colour picker** (W6-K2) is surfaces, shapes and labels, and
+sends no `ColorWell` widget. From a backend it takes:
+
+* The `ColorWell` role on a clickable `Surface`, with `Text` as its value:
+  the colour in words and its hex code ("dark blue, #1A2B3C"), exposed as a
+  group's `Text` is. AppKit has the role; UI Automation and GTK have no
+  such element, their own colour buttons are buttons, and so are these (the
+  conformance comparison reads it so, `PLATFORM_ROLES`).
+* `Gradient` for the square and the sliders. While `shape_gradients` is
+  off, the square is 12 by 8 flat shapes and the sliders have the theme's
+  own rail.
+* `AccessibilityRange` on the surfaces with the `Slider` role: saturation,
+  brightness, hue and opacity, each with its unit in the words. The two of
+  the square lie over each other; both are elements. While
+  `accessibility_range` is off they are read only, and the hex field sets
+  the colour.
+* `Event::Pointer` with capture: a drag that leaves the square goes on. When
+  the backend takes the capture away it sends `Cancel`, and the colour stays
+  where the drag got to.
 
 `Prop::Gradient(Option<LinearGradient>)` on a `Shape` replaces its fill
 while set, and the shape's stroke is drawn over it. The rules, which

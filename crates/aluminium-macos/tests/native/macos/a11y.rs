@@ -23,10 +23,17 @@ mod gallery;
 #[path = "../../../../../tests/native/adjustable.rs"]
 mod adjustable;
 
+#[path = "../../../../../tests/native/color_picker.rs"]
+mod color_picker;
+
 pub const TESTS: &[(&str, fn())] = &[
     (
         "a11y::an_assistive_client_adjusts_a_surface_and_a_dates_segments",
         an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
+    (
+        "a11y::an_assistive_client_sets_a_colour",
+        an_assistive_client_sets_a_colour,
     ),
     (
         "a11y::the_gallerys_accessibility_tree_is_the_headless_one",
@@ -141,6 +148,14 @@ fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
     let plain = plain.expect("the field's own surface");
     assert!(!client.allows(plain, sel!(accessibilityPerformIncrement)));
     assert!(client.allows(plain, sel!(accessibilityPerformPress)));
+}
+
+/// The drawn colour picker's numbers through NSAccessibility, and its
+/// well, which is AppKit's own role.
+fn an_assistive_client_sets_a_colour() {
+    let mut client = Client(driver(color_picker::app()));
+    color_picker::run(&mut client, |client| client.0.a11y_tree());
+    assert!(client.0.a11y_tree().contains("color-well \"Tint\""));
 }
 
 /// The gallery as `main` runs it, in the light appearance so the tree

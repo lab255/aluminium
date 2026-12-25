@@ -365,6 +365,9 @@ fn an_unavailable_day_is_disabled_and_reachable() {
 #[path = "../../../../tests/native/adjustable.rs"]
 mod adjustable;
 
+#[path = "../../../../tests/native/color_picker.rs"]
+mod color_picker;
+
 /// A UI Automation client.
 struct Client {
     driver: Win32TestDriver,
@@ -475,6 +478,17 @@ fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
     let _serial = serial();
     let _com = super::util::ComGuard::init();
     adjustable::run(&mut Client::start(adjustable::app()));
+}
+
+/// The drawn colour picker's numbers through `RangeValue`, and its well's
+/// value.
+#[test]
+fn an_assistive_client_sets_a_colour() {
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    color_picker::run(&mut Client::start(color_picker::app()), |client| {
+        client.driver.a11y_tree().expect("the tree")
+    });
 }
 
 /// Behind a blocking alert a surface and a date's segments refuse, say so

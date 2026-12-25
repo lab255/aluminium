@@ -21,10 +21,17 @@ use std::time::Duration;
 #[path = "../../../../tests/native/adjustable.rs"]
 mod adjustable;
 
+#[path = "../../../../tests/native/color_picker.rs"]
+mod color_picker;
+
 pub const CASES: &[Case] = &[
     (
         "an_assistive_client_adjusts_a_surface_and_a_dates_segments",
         an_assistive_client_adjusts_a_surface_and_a_dates_segments,
+    ),
+    (
+        "an_assistive_client_sets_a_colour",
+        an_assistive_client_sets_a_colour,
     ),
     ("a_locale_is_what_glibc_says", a_locale_is_what_glibc_says),
     ("the_time_is_the_users", the_time_is_the_users),
@@ -466,4 +473,13 @@ fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
     let mut driver = GtkTestDriver::new(adjustable::app()).expect("a driver");
     driver.pump(SETTLE);
     adjustable::run(&mut Client(driver));
+}
+
+/// The drawn colour picker's numbers over AT-SPI's Value.
+fn an_assistive_client_sets_a_colour() {
+    let mut driver = GtkTestDriver::new(color_picker::app()).expect("a driver");
+    driver.pump(SETTLE);
+    color_picker::run(&mut Client(driver), |client| {
+        client.0.a11y_tree().expect("the tree")
+    });
 }
