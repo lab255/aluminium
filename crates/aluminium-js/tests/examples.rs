@@ -6,6 +6,7 @@
 use aluminium_core::headless::FakeWidget;
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_js::{load_app, ErrorLog, ScriptApp, ScriptUi};
+use serde_json::{json, Value};
 use std::path::Path;
 
 fn example(name: &str) -> (ScriptUi, ErrorLog) {
@@ -53,9 +54,34 @@ fn labelled(ui: &ScriptUi, label: &str) -> WidgetId {
 
 /// Click the button with this text, native or drawn.
 fn press(ui: &mut ScriptUi, label: &str) {
-    let command = serde_json::json!({ "cmd": "click", "label": label });
-    aluminium_capi::driver::command(ui.driver(), &command).expect("a button");
+    drive(ui, json!({ "cmd": "click", "label": label }));
+}
+
+/// Carry out one of the driver's commands.
+fn drive(ui: &mut ScriptUi, command: Value) {
+    aluminium_capi::driver::command(ui.driver(), &command).unwrap_or_else(|e| panic!("{e}"));
     ui.settle();
+}
+
+/// Press the primary button on what shows `label`, a list's row say.
+fn point_at(ui: &mut ScriptUi, label: &str) {
+    for phase in ["down", "up"] {
+        drive(
+            ui,
+            json!({ "cmd": "pointer", "label": label, "phase": phase, "dx": 0, "dy": 0 }),
+        );
+    }
+}
+
+fn menu(ui: &mut ScriptUi, path: &[&str]) {
+    drive(ui, json!({ "cmd": "menu", "path": path }));
+}
+
+fn answer(ui: &mut ScriptUi, title: &str, button: &str) {
+    drive(
+        ui,
+        json!({ "cmd": "alert", "title": title, "button": button }),
+    );
 }
 
 #[test]
@@ -139,34 +165,32 @@ fn colors() {
 #[test]
 fn crud() {
     let (mut ui, errors) = example("crud.ts");
-    let filter = input(&ui, "Surname prefix");
-    ui.type_text(filter, "must");
-    let rows: Vec<String> = all(&ui, WidgetKind::Button)
-        .iter()
-        .map(|(_, w)| w.text.clone())
-        .filter(|t| t.contains(", "))
-        .collect();
-    assert_eq!(
-        rows,
-        ["   Mustermann, Max", "   Mustermann, Erika"],
-        "{:?}",
-        ui.texts()
-    );
-    ui.click("   Mustermann, Erika");
-    assert!(ui.has_text("▸ Mustermann, Erika"), "{:?}", ui.texts());
-    assert_eq!(ui.widget(input(&ui, "Name")).text, "Erika");
+    let filter = |ui: &ScriptUi| labelled(ui, "Filter by surname");
+    assert!(ui.has_text("No Contact Selected"), "{:?}", ui.texts());
+    ui.type_text(filter(&ui), "must");
+    assert!(ui.has_text("Max Mustermann") && ui.has_text("Erika Mustermann"));
+    assert!(!ui.has_text("John Doe"), "{:?}", ui.texts());
+    point_at(&mut ui, "Erika Mustermann");
+    assert_eq!(ui.widget(labelled(&ui, "First name")).text, "Erika");
     // The layout switches at the compact breakpoint; the state survives.
     ui.resize(WindowId(1), 400.0, 500.0);
-    assert!(ui.has_text("▸ Mustermann, Erika"), "{:?}", ui.texts());
-    assert_eq!(ui.widget(input(&ui, "Name")).text, "Erika");
-    ui.click("Delete");
-    assert!(
-        !ui.texts().iter().any(|t| t.contains("Erika")),
-        "{:?}",
-        ui.texts()
-    );
-    ui.type_text(filter, "zz");
-    assert!(ui.has_text("No contacts match the filter."));
+    assert_eq!(ui.widget(labelled(&ui, "First name")).text, "Erika");
+    // Delete asks first.
+    menu(&mut ui, &["Edit", "Delete Contact…"]);
+    answer(&mut ui, "Delete Erika Mustermann?", "Cancel");
+    assert!(ui.has_text("Erika Mustermann"));
+    press(&mut ui, "Delete…");
+    answer(&mut ui, "Delete Erika Mustermann?", "Delete");
+    assert!(!ui.has_text("Erika Mustermann") && ui.has_text("Max Mustermann"));
+    ui.type_text(filter(&ui), "zz");
+    assert!(ui.has_text("No Results"), "{:?}", ui.texts());
+    // A new contact the filter would hide clears it.
+    menu(&mut ui, &["File", "New Contact"]);
+    ui.type_text(labelled(&ui, "First name"), "Ada");
+    ui.type_text(labelled(&ui, "Surname"), "Lovelace");
+    press(&mut ui, "Create");
+    assert_eq!(ui.widget(filter(&ui)).text, "");
+    assert!(ui.has_text("Ada Lovelace"), "{:?}", ui.texts());
     no_errors(&errors);
 }
 
@@ -174,57 +198,162 @@ fn crud() {
 fn tictactoe() {
     let (mut ui, errors) = example("tictactoe.ts");
     assert!(ui.has_text("X to move"));
-    let cells: Vec<WidgetId> = all(&ui, WidgetKind::Button)
-        .iter()
-        .filter(|(_, w)| w.text.is_empty())
-        .map(|(id, _)| *id)
-        .collect();
-    assert_eq!(cells.len(), 9);
-    for i in [0, 3, 1, 4, 2] {
-        ui.driver().click_id(cells[i]);
+    let name = |i: usize| format!("Row {}, column {}: empty", i / 3 + 1, i % 3 + 1);
+    for i in [0, 3, 1, 4] {
+        let id = labelled(&ui, &name(i));
+        ui.driver().click_id(id);
         ui.settle();
     }
-    assert!(
-        ui.texts().iter().any(|t| t.starts_with("X wins")),
-        "{:?}",
-        ui.texts()
+    // The winning move, from the keyboard.
+    drive(&mut ui, json!({ "cmd": "focus", "label": name(2) }));
+    drive(
+        &mut ui,
+        json!({ "cmd": "key", "window": 1, "key": "Space", "modifiers": 0 }),
     );
-    assert!(ui.has_text("X 1 · O 0 · draws 0"));
-    assert!(!ui.widget(cells[8]).enabled, "the round is over");
-    ui.click("New round");
+    assert!(ui.has_text("X wins") && ui.has_text("Three in the top row."));
+    assert!(ui.has_text("X 1 · O 0 · Draws 0"), "{:?}", ui.texts());
+    let last = labelled(&ui, &name(8));
+    assert!(!ui.widget(last).clickable, "the round is over");
+    press(&mut ui, "Play Again");
     assert!(ui.has_text("O to move"), "the loser opens the next round");
-    assert!(ui.widget(cells[8]).enabled);
+    let last = labelled(&ui, &name(8));
+    ui.driver().click_id(last);
+    ui.settle();
+    assert!(ui.has_text("X to move"));
+    menu(&mut ui, &["Game", "New Round"]);
+    labelled(&ui, &name(8));
     no_errors(&errors);
 }
 
 #[test]
 fn todo() {
     let (mut ui, errors) = example("todo.ts");
+    assert!(ui.has_text("Nothing to Do"), "{:?}", ui.texts());
     let draft = input(&ui, "What needs doing?");
     for title in ["milk", "eggs", "bread"] {
         ui.type_text(draft, title);
         ui.submit(draft);
     }
+    let listed = |ui: &ScriptUi| {
+        let all = ["milk", "eggs", "bread"].into_iter();
+        all.filter(|t| ui.has_text(t)).collect::<Vec<_>>()
+    };
     assert_eq!(ui.widget(draft).text, "", "the binding clears the draft");
-    assert!(ui.has_text("3 left · 0 done"), "{:?}", ui.texts());
-    let eggs = ui.find_by_text("eggs").expect("eggs");
-    ui.toggle("eggs");
-    assert!(ui.has_text("2 left · 1 done"));
-    ui.click("Clear completed");
-    assert!(ui.find_by_text("eggs").is_none());
-    assert!(!ui.widgets.contains_key(&eggs), "its row was removed");
-    let titles: Vec<String> = all(&ui, WidgetKind::Checkbox)
-        .iter()
-        .map(|(_, w)| w.text.clone())
-        .collect();
-    assert_eq!(titles, ["milk", "bread"]);
-    assert!(ui.has_text("2 left · 0 done"));
+    assert!(ui.has_text("3 todos left"), "{:?}", ui.texts());
+    drive(&mut ui, json!({ "cmd": "toggle", "label": "eggs done" }));
+    assert!(ui.has_text("2 todos left"), "{:?}", ui.texts());
+    press(&mut ui, "Clear Completed");
+    assert_eq!(listed(&ui), ["milk", "bread"]);
+    assert!(ui.has_text("Cleared 1 completed todo"), "{:?}", ui.texts());
+    press(&mut ui, "Undo");
+    assert_eq!(listed(&ui), ["milk", "eggs", "bread"]);
+    point_at(&mut ui, "bread");
+    menu(&mut ui, &["Edit", "Delete Todo"]);
+    assert_eq!(listed(&ui), ["milk", "eggs"]);
+    no_errors(&errors);
+}
+
+#[test]
+fn notes() {
+    let (mut ui, errors) = example("showcase-notes.ts");
+    let title = |ui: &ScriptUi| ui.windows[&WindowId(1)].title.clone();
+    let selected = |ui: &ScriptUi| ui.widget(labelled(ui, "Title")).text.clone();
+    // Set while the window is built.
+    assert_eq!(title(&ui), "Notes — Work");
+    assert_eq!(selected(&ui), "Design review");
+    // An edit reaches the list.
+    let field = labelled(&ui, "Title");
+    ui.type_text(field, "Design notes");
+    assert!(ui.has_text("Design notes") && ui.has_text("Edited just now"));
+    // Delete asks; Cancel leaves the note. The next one is selected after.
+    menu(&mut ui, &["Note", "Delete"]);
+    answer(&mut ui, "Delete “Design notes”?", "Cancel");
+    assert!(ui.has_text("Design notes"));
+    menu(&mut ui, &["Note", "Delete"]);
+    drive(
+        &mut ui,
+        json!({ "cmd": "alertSuppress", "title": "Delete “Design notes”?" }),
+    );
+    answer(&mut ui, "Delete “Design notes”?", "Delete");
+    assert!(!ui.has_text("Design notes") && ui.has_text("Note moved to Trash"));
+    assert_eq!(selected(&ui), "Release notes");
+    press(&mut ui, "Undo");
+    assert_eq!(selected(&ui), "Design notes");
+    // Not again: the user said so.
+    menu(&mut ui, &["Note", "Delete"]);
+    assert!(!ui.has_text("Design notes"), "{:?}", ui.texts());
+    // The dialogs.
+    menu(&mut ui, &["Note", "Move to Folder…"]);
+    press(&mut ui, "Move");
+    assert!(!ui.has_text("Release notes") && ui.has_text("3 notes"));
+    menu(&mut ui, &["File", "New Folder"]);
+    let name = labelled(&ui, "Folder name");
+    ui.type_text(name, "Ideas");
+    press(&mut ui, "Create");
+    assert_eq!(title(&ui), "Notes — Ideas");
+    assert!(ui.has_text("No Notes"), "{:?}", ui.texts());
+    // The search looks in every folder.
+    drive(
+        &mut ui,
+        json!({ "cmd": "toolbarSearch", "window": 1, "prompt": "Search", "text": "dal" }),
+    );
+    assert!(ui.has_text("Weeknight dal") && ui.has_text("1 note"));
+    // The compact stack: a note opens, Back returns to the list.
+    ui.resize(WindowId(1), 420.0, 600.0);
+    point_at(&mut ui, "Weeknight dal");
+    assert_eq!(selected(&ui), "Weeknight dal");
+    press(&mut ui, "Back");
+    assert!(ui.find_by_text("Back").is_none() && ui.has_text("Weeknight dal"));
     no_errors(&errors);
 }
 
 #[test]
 fn gallery() {
     let (mut ui, errors) = example("gallery.ts");
+    // Every page, and what the View menu shows in place of one.
+    for (page, shows) in [
+        ("Text", "Type ramp"),
+        ("Forms", "The address is checked as you type."),
+        ("Lists", "Release notes"),
+        ("Dialogs", "Dialog with a form"),
+        ("Navigation", "The General tab’s content."),
+        ("Feedback", "Storage is almost full."),
+        ("Layout", "HStack, baseline alignment"),
+        ("Design kit", "Sorbet"),
+        ("Controls", "Selection and range"),
+    ] {
+        point_at(&mut ui, page);
+        assert!(ui.has_text(shows), "{page}: {:?}", ui.texts());
+    }
+    for (command, shows) in [
+        ("Show Pickers", "Calendar"),
+        ("Show Color Pickers", "Wells and swatches"),
+        ("Show Terminal", "Terminal"),
+        ("Show Form Rows", "Icons and subtitles"),
+        ("Show Tables", "Go to Row 5,000"),
+    ] {
+        drive(&mut ui, json!({ "cmd": "menu", "path": ["View", command] }));
+        assert!(ui.has_text(shows), "{command}: {:?}", ui.texts());
+    }
+    point_at(&mut ui, "Dialogs");
+    press(&mut ui, "Show Destructive Alert");
+    drive(
+        &mut ui,
+        json!({ "cmd": "alert", "title": "Delete “Report”?", "button": "Archive" }),
+    );
+    assert!(ui.has_text("Chose Archive"));
+    // The search filters the sidebar; the page stays.
+    drive(
+        &mut ui,
+        json!({ "cmd": "toolbarSearch", "window": 1, "prompt": "Search", "text": "zzz" }),
+    );
+    assert!(ui.has_text("No Results") && ui.has_text("Chose Archive"));
+    no_errors(&errors);
+}
+
+#[test]
+fn primitives() {
+    let (mut ui, errors) = example("primitives.ts");
     for kind in [
         WidgetKind::Label,
         WidgetKind::Button,
@@ -243,7 +372,7 @@ fn gallery() {
         WidgetKind::Surface,
         WidgetKind::Scroll,
     ] {
-        assert!(!all(&ui, kind).is_empty(), "the gallery shows a {kind:?}");
+        assert!(!all(&ui, kind).is_empty(), "it shows a {kind:?}");
     }
     assert!(ui.has_text("760 × 560 pt · Medium"), "{:?}", ui.texts());
     ui.click("Click me");
