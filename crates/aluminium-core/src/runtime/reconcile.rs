@@ -14,6 +14,7 @@ use crate::reactive::effect;
 use crate::style::Style;
 use crate::view::{Element, ElementKind, ScopedView, View, ViewNode};
 use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 thread_local! {
@@ -57,9 +58,12 @@ impl Drop for ReusedText {
 /// in place — same taffy node, same native widget, style/props/handlers
 /// updated, children reconciled recursively. At the first mismatch the
 /// remaining old children are unmounted and the remaining views mounted
-/// fresh (positional prefix semantics).
+/// fresh (positional prefix semantics). Client nodes a composite adopted
+/// are matched by identity instead: see [`move_adopted_into_place`].
 pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>) {
-    move_adopted_into_place(rc, host, &views);
+    let Some(views) = move_adopted_into_place(rc, host, views) else {
+        return;
+    };
     let old: Vec<NodeId> = rc.borrow().tree.children(host);
     let new_len = views.len();
     let mut fell_back = false;
@@ -141,21 +145,36 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
     }
 }
 
-/// Move each client node a composite adopted, already a child of `host`,
-/// to the index its view now has, before the positional pass: a slot
-/// reorder then moves its widgets natively (keeping their state and
-/// focus) instead of remounting them. Earlier indices are settled first,
-/// so each move leaves them alone.
-fn move_adopted_into_place(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: &[View]) {
+/// Keep the client nodes a composite adopted that are already children of
+/// `host`, wherever their views are now: a slot change then moves widgets
+/// natively (keeping their state and focus) instead of remounting them.
+/// Returns the views the positional pass still has to reconcile: all of
+/// them when none is such a node, `None` when the list is done.
+///
+/// The panes of a split view are fixed for its widget, so there the nodes
+/// only trade places and the positional pass does the rest.
+fn move_adopted_into_place(
+    rc: &Rc<RefCell<CoreInner>>,
+    host: NodeId,
+    views: Vec<View>,
+) -> Option<Vec<View>> {
+    let adopted = |view: &View| match &view.node {
+        ViewNode::Adopt(adopt) => Some(adopt.id),
+        _ => None,
+    };
+    if !views.iter().any(|view| adopted(view).is_some()) {
+        return Some(views);
+    }
     let mut inner = rc.borrow_mut();
     let Ok(host_key) = inner.tree.key(host) else {
-        return;
+        return Some(views);
     };
+    if inner.tree.nodes[host_key].kind != ElementKind::SplitView {
+        drop(inner);
+        return reconcile_around_adopted(rc, host, views);
+    }
     for (to, view) in views.iter().enumerate() {
-        let ViewNode::Adopt(adopt) = &view.node else {
-            continue;
-        };
-        let Ok(key) = inner.tree.key(adopt.id) else {
+        let Some(Ok(key)) = adopted(view).map(|id| inner.tree.key(id)) else {
             continue;
         };
         let children = &inner.tree.nodes[host_key].children;
@@ -166,6 +185,136 @@ fn move_adopted_into_place(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: &[V
             inner.tree.move_child(host_key, from, to);
         }
     }
+    Some(views)
+}
+
+/// Reconcile a list in which some views are adopted nodes that `host`
+/// already has. Those stay mounted. The other views (a composite's own
+/// header or divider, a node new to the slot) are matched with the other
+/// children in order, up to the first mismatch, as the positional pass
+/// would; from there on they are mounted fresh, each at its own index.
+/// Hands the views back when `host` has none of the adopted nodes.
+///
+/// Linear in the list, but for the `Vec` shifts of the children that come
+/// and go.
+fn reconcile_around_adopted(
+    rc: &Rc<RefCell<CoreInner>>,
+    host: NodeId,
+    views: Vec<View>,
+) -> Option<Vec<View>> {
+    let old: Vec<NodeId> = rc.borrow().tree.children(host);
+    let index_of: HashMap<NodeId, usize> = old.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    // The old index each view keeps by identity.
+    let mut kept = vec![false; old.len()];
+    let survivors: Vec<Option<usize>> = views
+        .iter()
+        .map(|view| match &view.node {
+            ViewNode::Adopt(adopt) => {
+                let index = *index_of.get(&adopt.id)?;
+                (!std::mem::replace(&mut kept[index], true)).then_some(index)
+            }
+            _ => None,
+        })
+        .collect();
+    if survivors.iter().all(Option::is_none) {
+        return Some(views);
+    }
+
+    // Patch in document order; what cannot be reused waits for its place.
+    let mut others = (0..old.len())
+        .filter(|i| !kept[*i])
+        .collect::<VecDeque<_>>();
+    let mut reused: Vec<usize> = Vec::with_capacity(views.len());
+    let mut fresh: Vec<(usize, View)> = Vec::new();
+    let mut fell_back = false;
+    for (index, (view, survivor)) in views.into_iter().zip(survivors).enumerate() {
+        if let Some(from) = survivor {
+            if try_patch(rc, old[from], view).is_ok() {
+                reused.push(from);
+            }
+            continue;
+        }
+        if matches!(view.node, ViewNode::Adopt(_)) {
+            fresh.push((index, view));
+            continue;
+        }
+        let mut view = Some(view);
+        while let (false, Some(from)) = (fell_back, others.pop_front()) {
+            let client = old[from].0 < NodeId::RESERVED;
+            let candidate = view.take().expect("handed back below");
+            // A client's node that left is no match for a composite's own
+            // element, though it may be the content of a scope.
+            if client && !matches!(candidate.node, ViewNode::Scoped(_)) {
+                view = Some(candidate);
+                continue;
+            }
+            match try_patch(rc, old[from], candidate) {
+                Ok(()) => {
+                    reused.push(from);
+                    break;
+                }
+                Err(back) => {
+                    view = Some(*back);
+                    fell_back = !client;
+                }
+            }
+        }
+        if let Some(view) = view {
+            fresh.push((index, view));
+        }
+    }
+
+    // Drop the children no view reuses, then put the others in order.
+    let mut keeps = vec![false; old.len()];
+    for from in &reused {
+        keeps[*from] = true;
+    }
+    {
+        let mut inner = rc.borrow_mut();
+        let host_key = inner.tree.key(host).ok()?;
+        for (id, _) in old.iter().zip(&keeps).filter(|(_, keep)| !**keep) {
+            let Ok(key) = inner.tree.key(*id) else {
+                continue;
+            };
+            let node = &inner.tree.nodes[key];
+            if node.parent != Some(host_key) {
+                continue; // a patched element took it meanwhile
+            }
+            // As in `unmount_tail`: a slotted node outlives its place, for
+            // as long as its owner does.
+            let removed = if node.slot_owner.is_some() {
+                let mut detached = inner.tree.detach(key);
+                detached.orphans.push(*id);
+                detached
+            } else {
+                inner.tree.remove(key)
+            };
+            inner.forget(removed);
+        }
+        let tree = &mut inner.tree;
+        let (order, from): (Vec<_>, Vec<_>) = reused
+            .iter()
+            .filter_map(|&from| Some((tree.key(old[from]).ok()?, from)))
+            .filter(|(key, _)| tree.nodes[*key].parent == Some(host_key))
+            .unzip();
+        tree.reorder_children(host_key, order, &from);
+    }
+    super::context::release_parked(rc);
+
+    // Everything before a fresh view is in place by the time it is mounted.
+    // A client node removed meanwhile mounts nothing, and leaves no gap.
+    let count = || {
+        let tree = &rc.borrow().tree;
+        tree.key(host).map_or(0, |k| tree.nodes[k].children.len())
+    };
+    let mut missing = 0;
+    for (index, view) in fresh {
+        let before = count();
+        let at = (index - missing).min(before);
+        mount_view_at(rc, view, host, Some(at));
+        missing += usize::from(count() == before);
+    }
+    None
 }
 
 /// Patch an existing same-kind node from a freshly built element: style,

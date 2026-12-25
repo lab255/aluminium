@@ -3580,3 +3580,379 @@ fn a_field_keeps_its_control_while_a_note_comes_and_goes() {
         }
     }
 }
+
+/// A child that comes into a slot before others, or goes from before them,
+/// leaves their widgets alone.
+#[test]
+fn a_slot_child_that_comes_or_goes_leaves_the_others_mounted() {
+    // A client's own nodes, which the composite adopts.
+    slot_changes_keep_the_other_inputs(own_input);
+}
+
+fn slot_changes_keep_the_other_inputs(node: impl Fn(u64) -> Vec<Op>) {
+    let mut ops = vec![create(1, "VStack")];
+    for id in [2, 3, 4] {
+        ops.extend(node(id));
+        if id != 3 {
+            ops.push(slot(1, "children", id));
+        }
+    }
+    ops.push(open(1));
+    let mut ui = client(&ops);
+    let input = |ui: &HeadlessUi, name: &str| {
+        let hit = ui.widgets.iter().find(|(_, w)| {
+            w.kind == WidgetKind::TextInput && w.a11y_label.as_deref() == Some(name)
+        });
+        hit.map(|(id, w)| (*id, w.frame.y))
+    };
+    let (first, last) = (input(&ui, "2").unwrap().0, input(&ui, "4").unwrap().0);
+    ui.focus(last);
+    apply_and_take(
+        &mut ui,
+        &[Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(3),
+            before: Some(NodeId(4)),
+        }],
+    );
+    assert_eq!(input(&ui, "2").unwrap().0, first);
+    assert_eq!(input(&ui, "4").unwrap().0, last, "after an insertion");
+    assert_eq!(ui.focused(), Some(last));
+    let y = |name: &str| input(&ui, name).unwrap().1;
+    assert!(y("2") < y("3") && y("3") < y("4"));
+    apply_and_take(&mut ui, &[Op::RemoveNode { id: NodeId(2) }]);
+    assert_eq!(input(&ui, "4").unwrap().0, last, "after a removal");
+    assert_eq!(ui.focused(), Some(last));
+}
+
+/// A client's own text input, named `id`, which a composite adopts.
+fn own_input(id: u64) -> Vec<Op> {
+    use crate::Prop;
+    vec![
+        Op::CreateNode {
+            id: NodeId(id),
+            kind: NodeKind::TextInput,
+        },
+        Op::SetProp {
+            id: NodeId(id),
+            prop: Prop::AccessibilityLabel(id.to_string()),
+        },
+    ]
+}
+
+/// A text the composite around it renders as an element of its own.
+fn inline_text(id: u64) -> Vec<Op> {
+    vec![create(id, "Text"), prop(id, "text", text(&id.to_string()))]
+}
+
+/// Put `children` in the slot of node 1, in this order.
+fn arrange(children: &[u64]) -> impl Iterator<Item = Op> + '_ {
+    children.iter().map(|id| slot(1, "children", *id))
+}
+
+/// The slot's widgets in native order, each with the id that names it.
+fn named_widgets(ui: &HeadlessUi) -> Vec<(u64, crate::protocol::WidgetId)> {
+    let window = *ui.windows.keys().next().unwrap();
+    ui.native_children(NativeParent::Window(window))
+        .into_iter()
+        .map(|w| {
+            let widget = ui.widget(w);
+            let name = widget.a11y_label.as_deref().unwrap_or(&widget.text);
+            (name.parse().expect("a named widget"), w)
+        })
+        .collect()
+}
+
+/// A mounted VStack (node 1) of `children`; ids from 100 are inline texts.
+fn stack_of(children: &[u64]) -> HeadlessUi {
+    let mut ops = vec![create(1, "VStack")];
+    ops.extend(children.iter().flat_map(|id| any_child(*id)));
+    ops.extend(arrange(children));
+    ops.push(open(1));
+    client(&ops)
+}
+
+fn any_child(id: u64) -> Vec<Op> {
+    if id < 100 {
+        own_input(id)
+    } else {
+        inline_text(id)
+    }
+}
+
+fn widgets_made(batch: &[Mutation]) -> usize {
+    let made = |m: &&Mutation| matches!(m, Mutation::Create { .. });
+    batch.iter().filter(made).count()
+}
+
+/// Replacing one of a slot's nodes leaves those after it mounted, with
+/// their text, caret focus, composition and scroll position.
+#[test]
+fn replacing_a_slot_child_leaves_the_state_of_the_others() {
+    let mut ops = vec![create(1, "VStack")];
+    ops.extend([2, 3, 4].into_iter().flat_map(own_input));
+    ops.push(Op::CreateNode {
+        id: NodeId(5),
+        kind: NodeKind::Scroll,
+    });
+    ops.extend(style_height(5, 40.0));
+    for id in [6, 7, 8] {
+        ops.extend(label(id, "line"));
+        ops.extend(style_height(id, 40.0));
+    }
+    ops.push(Op::CreateNode {
+        id: NodeId(9),
+        kind: NodeKind::Column,
+    });
+    ops.extend([6, 7, 8].map(|child| insert(9, child)));
+    ops.push(insert(5, 9));
+    ops.extend(arrange(&[2, 3, 4, 5]));
+    ops.push(open(1));
+    let mut ui = client(&ops);
+    let input = |ui: &HeadlessUi, id: u64| {
+        let name = id.to_string();
+        let hit = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y_label.as_deref() == Some(&*name));
+        *hit.expect("an input").0
+    };
+    let (two, three, four) = (input(&ui, 2), input(&ui, 3), input(&ui, 4));
+    let scroll = ui.only(WidgetKind::Scroll);
+    ui.type_text(two, "typed");
+    ui.focus(four);
+    ui.compose_text(four, "にほ");
+    ui.scroll_to(scroll, 0.0, 30.0);
+    let composing = format!("{:?}", ui.widget(four));
+
+    let mut ops = vec![Op::RemoveNode { id: NodeId(3) }];
+    ops.extend(own_input(10));
+    ops.push(Op::InsertSlotChild {
+        parent: NodeId(1),
+        slot: "children".into(),
+        child: NodeId(10),
+        before: Some(NodeId(4)),
+    });
+    let batch = apply_and_take(&mut ui, &ops);
+    assert_eq!(widgets_made(&batch), 1, "{batch:?}");
+    assert!(!ui.widgets.contains_key(&three));
+    assert_eq!((input(&ui, 2), input(&ui, 4)), (two, four));
+    assert_eq!(ui.widget(two).text, "typed");
+    assert_eq!(ui.focused(), Some(four));
+    let after = format!("{:?}", ui.widget(four));
+    let without_frame = |s: &str| s.split("frame").next().unwrap().to_owned();
+    assert_eq!(without_frame(&after), without_frame(&composing));
+    ui.commit_text(four, "日本");
+    assert_eq!(ui.widget(four).text, "日本");
+    assert_eq!(ui.only(WidgetKind::Scroll), scroll);
+    assert_eq!(ui.scroll_offset(scroll), (0.0, 30.0));
+}
+
+fn style_height(id: u64, height: f32) -> Vec<Op> {
+    let mut style = crate::style::Style::default();
+    style.height = crate::style::Dim::Px(height);
+    style.flex_shrink = 0.0;
+    vec![Op::SetStyle {
+        id: NodeId(id),
+        style,
+    }]
+}
+
+/// A composite's own elements between the client's nodes keep their
+/// widgets when a node comes in before them, and so do the nodes after an
+/// element that is new.
+#[test]
+fn a_slot_change_leaves_the_elements_between_the_nodes_mounted() {
+    let mut ui = stack_of(&[100, 2, 101, 3]);
+    let widget = |ui: &HeadlessUi, id: u64| {
+        let widgets = named_widgets(ui);
+        widgets.iter().find(|(name, _)| *name == id).unwrap().1
+    };
+    let before: Vec<_> = [100, 2, 101, 3].map(|id| widget(&ui, id)).into();
+    let mut ops = own_input(4);
+    ops.extend(arrange(&[100, 2, 4, 101, 3]));
+    let batch = apply_and_take(&mut ui, &ops);
+    assert_eq!(widgets_made(&batch), 1, "{batch:?}");
+    let after: Vec<_> = [100, 2, 101, 3].map(|id| widget(&ui, id)).into();
+    assert_eq!(after, before);
+
+    let mut ops = inline_text(102);
+    ops.extend(arrange(&[100, 2, 4, 101, 102, 3]));
+    let batch = apply_and_take(&mut ui, &ops);
+    assert_eq!(widgets_made(&batch), 1, "{batch:?}");
+    let order: Vec<u64> = named_widgets(&ui).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(order, [100, 2, 4, 101, 102, 3]);
+    assert_eq!(widget(&ui, 3), before[3]);
+}
+
+/// Random changes of a slot of the client's nodes and inline composites:
+/// the widgets end up in the order of the slot, every node of the client
+/// that stays keeps its widget, and one that goes is destroyed once.
+#[test]
+fn random_slot_changes_keep_the_nodes_that_stay() {
+    for seed in 1..=150u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let (mut next_own, mut next_text) = (2, 100);
+        let mut some = |rng: &mut Rng, up_to: u64| -> Vec<u64> {
+            (0..rng.below(up_to))
+                .map(|_| {
+                    let next = match rng.below(3) {
+                        0 => &mut next_text,
+                        _ => &mut next_own,
+                    };
+                    *next += 1;
+                    *next - 1
+                })
+                .collect()
+        };
+        let mut children = some(&mut rng, 8);
+        let mut ui = stack_of(&children);
+        for step in 0..6 {
+            let at = format!("seed {seed}, step {step}");
+            let before = named_widgets(&ui);
+            let mut ops = Vec::new();
+            let mut gone = Vec::new();
+            children.retain(|id| {
+                let stays = rng.below(4) != 0;
+                if !stays {
+                    ops.push(Op::RemoveNode { id: NodeId(*id) });
+                    gone.push(*id);
+                }
+                stays
+            });
+            for id in some(&mut rng, 4) {
+                ops.extend(any_child(id));
+                children.insert(rng.below(children.len() as u64 + 1) as usize, id);
+            }
+            for _ in 0..rng.below(3) {
+                if !children.is_empty() {
+                    let child = children.remove(rng.below(children.len() as u64) as usize);
+                    children.insert(rng.below(children.len() as u64 + 1) as usize, child);
+                }
+            }
+            // One insertion at a time, last first, each before the next: a
+            // node that is already in place is told so again.
+            for (i, id) in children.iter().enumerate().rev() {
+                ops.push(Op::InsertSlotChild {
+                    parent: NodeId(1),
+                    slot: "children".into(),
+                    child: NodeId(*id),
+                    before: children.get(i + 1).map(|next| NodeId(*next)),
+                });
+            }
+            let batch = apply_and_take(&mut ui, &ops);
+            let after = named_widgets(&ui);
+            let order: Vec<u64> = after.iter().map(|(id, _)| *id).collect();
+            assert_eq!(order, children, "{at}");
+            let destroyed = |widget| {
+                let hit = |m: &&Mutation| matches!(m, Mutation::Destroy { id } if *id == widget);
+                batch.iter().filter(hit).count()
+            };
+            for (id, widget) in before.into_iter().filter(|(id, _)| *id < 100) {
+                if gone.contains(&id) {
+                    assert_eq!(destroyed(widget), 1, "{at}: {id} goes");
+                } else {
+                    assert_eq!(destroyed(widget), 0, "{at}: {id} stays");
+                    assert!(after.contains(&(id, widget)), "{at}: {id} stays");
+                }
+            }
+        }
+    }
+}
+
+/// A node that joins a slot gets what the components around it give their
+/// controls, like those that were there.
+#[test]
+fn a_node_that_joins_a_slot_inherits_like_the_others() {
+    use crate::protocol::ControlSize;
+    let button = |id: u64| {
+        vec![
+            Op::CreateNode {
+                id: NodeId(id),
+                kind: NodeKind::Button,
+            },
+            Op::SetProp {
+                id: NodeId(id),
+                prop: crate::Prop::Text(id.to_string()),
+            },
+        ]
+    };
+    let mut ops = vec![create(1, "VStack"), prop(1, "controlSize", text("Small"))];
+    ops.extend(button(2));
+    ops.extend([slot(1, "children", 2), open(1)]);
+    let mut ui = client(&ops);
+    let mut ops = button(3);
+    ops.extend(arrange(&[3, 2]));
+    apply_and_take(&mut ui, &ops);
+    for (id, widget) in named_widgets(&ui) {
+        assert_eq!(
+            ui.widget(widget).control_size,
+            ControlSize::Small,
+            "button {id}"
+        );
+    }
+}
+
+/// The panes of a split view are fixed for its widget: another number of
+/// panes makes a new split view, the same number keeps it.
+#[test]
+fn a_split_view_keeps_its_panes_as_before() {
+    let mut ops = vec![create(1, "SplitView")];
+    ops.extend([2, 3, 4].into_iter().flat_map(own_input));
+    ops.extend([slot(1, "panes", 2), slot(1, "panes", 3), open(1)]);
+    let mut ui = client(&ops);
+    let split = ui.only(WidgetKind::SplitView);
+    let batch = apply_and_take(&mut ui, &[slot(1, "panes", 2)]);
+    assert_eq!(ui.only(WidgetKind::SplitView), split, "{batch:?}");
+    apply_and_take(&mut ui, &[slot(1, "panes", 4)]);
+    assert_ne!(ui.only(WidgetKind::SplitView), split);
+    assert_eq!(
+        ui.widgets
+            .values()
+            .filter(|w| w.kind == WidgetKind::TextInput)
+            .count(),
+        3
+    );
+}
+
+/// Adding one node to a slot of a thousand makes one widget, moves none,
+/// and does not take quadratic time.
+#[test]
+fn one_node_joins_a_long_slot() {
+    let ids: Vec<u64> = (200..1200).collect();
+    let mut ops = vec![create(1, "VStack")];
+    ops.extend(ids.iter().flat_map(|id| own_input(*id)));
+    ops.extend(arrange(&ids));
+    ops.push(open(1));
+    let mut ui = client(&ops);
+    for (what, id, before) in [("append", 2, None), ("insert at the front", 3, Some(200))] {
+        let mut ops = own_input(id);
+        ops.push(Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(id),
+            before: before.map(NodeId),
+        });
+        let start = std::time::Instant::now();
+        ui.core().apply_ops(&ops).unwrap();
+        let applied = start.elapsed();
+        let batch = ui.core().flush();
+        let all = start.elapsed();
+        let count = |f: fn(&Mutation) -> bool| batch.iter().filter(|m| f(m)).count();
+        println!(
+            "{what}: apply {applied:?}, with layout {all:?}, {} mutations ({} Create, {} Destroy, {} Reorder, {} SetFrame)",
+            batch.len(),
+            count(|m| matches!(m, Mutation::Create { .. })),
+            count(|m| matches!(m, Mutation::Destroy { .. })),
+            count(|m| matches!(m, Mutation::Reorder { .. })),
+            count(|m| matches!(m, Mutation::SetFrame { .. })),
+        );
+        assert_eq!(widgets_made(&batch), 1, "{what}");
+        assert_eq!(
+            count(|m| matches!(m, Mutation::Destroy { .. } | Mutation::Reorder { .. })),
+            0
+        );
+        ui.apply_mutations(batch);
+    }
+}
