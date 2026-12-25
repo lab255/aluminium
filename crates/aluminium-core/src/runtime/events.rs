@@ -362,17 +362,23 @@ impl UiCore {
             // A drawn control's surface takes its own; any other is its
             // owner's, as below.
             Event::AccessibilityAdjusted { id, value } => {
-                let adjusts = self
-                    .inner
-                    .borrow()
-                    .handlers
-                    .get(&id)
-                    .is_some_and(|h| h.on_adjust.is_some());
-                if adjusts {
+                if self.handles(id, |h| h.on_adjust.is_some()) {
                     self.call(id, |h| h.on_adjust.clone(), |f| f(value))
                 } else {
                     self.route_to_owner(id, event)
                 }
+            }
+            // A picker the core built has a handler, as a drawn control has;
+            // any other is its owner's.
+            Event::DateChanged { id, value } if self.handles(id, |h| h.on_date.is_some()) => {
+                self.call(id, |h| h.on_date.clone(), |f| f(value))
+            }
+            Event::ColorChanged {
+                id,
+                color,
+                committed,
+            } if self.handles(id, |h| h.on_color.is_some()) => {
+                self.call(id, |h| h.on_color.clone(), |f| f(color, committed))
             }
             // Wave 6's widget events (protocol version 16) go to the
             // component that owns the widget ([`WidgetOwner`]); with none,
@@ -462,6 +468,11 @@ impl UiCore {
     /// The window that owns a live widget, of the tree or of a component.
     fn window_of_widget(&self, id: WidgetId) -> Option<WindowId> {
         self.inner.borrow().window_of_widget(id)
+    }
+
+    /// Whether widget `id` has handlers `has` holds for.
+    fn handles(&self, id: WidgetId, has: impl FnOnce(&Handlers) -> bool) -> bool {
+        self.inner.borrow().handlers.get(&id).is_some_and(has)
     }
 
     /// Call one of a widget's handlers, picked by `pick`, inside a batch.

@@ -73,6 +73,8 @@ pub(crate) struct Node {
     /// reused node keeps typed text; text a build set and no longer sets
     /// remounts it (see the reconciler's `patch_element`).
     pub text_from_build: bool,
+    /// What a native picker edits (see `Interaction::model`).
+    pub model: Option<crate::controls::Model>,
     /// The node is a window's root.
     pub is_root: bool,
     /// `Focusable` as the ops client set it; `None` lets its listeners
@@ -417,6 +419,8 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::LogView => Some(WidgetKind::LogView),
         ElementKind::CellGrid => Some(WidgetKind::CellGrid),
         ElementKind::Table => Some(WidgetKind::Table),
+        ElementKind::DatePicker => Some(WidgetKind::DatePicker),
+        ElementKind::ColorWell => Some(WidgetKind::ColorWell),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }
@@ -991,6 +995,7 @@ impl Tree {
             listen: EventMask::NONE,
             text_seq: 0,
             text_from_build: is_editable(kind) && props.iter().any(|p| matches!(p, Prop::Text(_))),
+            model: None,
             is_root: false,
             explicit_focusable: None,
             explicit_pointer: None,

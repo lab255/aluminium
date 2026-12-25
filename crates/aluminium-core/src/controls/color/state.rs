@@ -6,11 +6,11 @@ use super::super::flyout;
 use super::super::state::{Machine, Model};
 use super::model::{default_palette, hex, parse_hex, Hsva};
 use super::names::ColorStrings;
-use super::{panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
+use super::{native, panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::protocol::{ColorUpdate, ControlSize, Rgba, WidgetId};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::theme::{use_theme, ColorToken, TextRole, ThemeHandle};
-use crate::view::{FocusHandle, OverlayHandle, View};
+use crate::view::{FocusHandle, OverlayHandle, Reactive, View};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -90,6 +90,9 @@ pub(super) struct Picker {
     /// The width of the picker, 0 while it or anything around it is hidden.
     pub width: Signal<f32>,
     pub test_id: Option<String>,
+    /// Bumped as a native well reports a colour: it shows that colour, and
+    /// has to hear the picker's again where that is another.
+    heard: Signal<()>,
     model: Model,
     source: Rc<dyn Fn() -> Rgba>,
     /// Sets the app's signal; [`Picker::write`] is what calls it.
@@ -118,9 +121,11 @@ pub(super) struct Picker {
     gone: Cell<bool>,
 }
 
-/// Build the picker in the scope being mounted.
+/// Build the picker in the scope being mounted: the platform's own well
+/// where `native`, or drawn.
 pub(super) fn build(
     props: ColorPickerProps,
+    native: bool,
     model: Model,
     mut common: Common,
     test_id: Option<String>,
@@ -139,6 +144,7 @@ pub(super) fn build(
         let alpha = reader(props.alpha);
         memo(move || alpha())
     };
+    let has_palette = !matches!(props.palette, Reactive::Static(None));
     let palette = {
         let (given, style) = (reader(props.palette), props.style);
         memo(move || match given() {
@@ -175,6 +181,7 @@ pub(super) fn build(
         handle,
         width: signal(f32::INFINITY),
         test_id,
+        heard: signal(()),
         model,
         source,
         store,
@@ -191,6 +198,9 @@ pub(super) fn build(
         gone: Cell::new(false),
     });
     picker.follow_app();
+    if native {
+        return native::build(&picker, has_palette, common);
+    }
     match props.style {
         ColorPickerStyle::Automatic | ColorPickerStyle::Well => well::build(&picker, common),
         ColorPickerStyle::Inline => panel::in_page(&picker, common),
@@ -312,6 +322,41 @@ impl Picker {
                 ..color
             },
         }
+    }
+
+    // ---- a native well -------------------------------------------------------
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    /// When the app hears of a colour (tracked).
+    pub fn update_now(&self) -> ColorUpdate {
+        (self.update)()
+    }
+
+    /// What a native well shows (tracked).
+    pub fn native_color(&self) -> Rgba {
+        self.heard.get();
+        self.rgba.get()
+    }
+
+    /// The user chose `color` in a native well's panel, or is choosing it
+    /// where it is not `committed`. The same as if they had done it in the
+    /// drawn one: a well that is disabled or hidden by now changes nothing.
+    pub fn native_changed(&self, color: Rgba, committed: bool) {
+        if self.gone.get() {
+            return;
+        }
+        self.heard.set(());
+        if self.width.get_untracked() <= 0.0 {
+            return;
+        }
+        let change = match committed {
+            true => Change::Chosen,
+            false => Change::Going,
+        };
+        self.edit(change, |now| *now = Hsva::of(color, Some(*now)));
     }
 
     // ---- editing -------------------------------------------------------------

@@ -63,7 +63,7 @@ pub(super) fn in_page(p: &Rc<Picker>, common: Common) -> View {
 }
 
 /// The time's segments in a chrome of their own, under the calendar.
-fn time_field(p: &Rc<Picker>) -> View {
+pub(super) fn time_field(p: &Rc<Picker>) -> View {
     let q = p.clone();
     let mut surface = Surface::new().child(field::body(p, move || field::time_parts(&q), Vec::new));
     field::chrome(p, &mut surface);

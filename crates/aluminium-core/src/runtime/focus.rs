@@ -309,6 +309,8 @@ impl FocusHandle {
                     | K::RadioGroup
                     | K::NumberInput
                     | K::CellGrid
+                    | K::DatePicker
+                    | K::ColorWell
             );
             let focusable = node.explicit_focusable.unwrap_or(kind_focusable)
                 || node

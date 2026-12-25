@@ -1,7 +1,9 @@
 //! The untyped element model the builders fill in and the runtime mounts.
 
 use super::{FocusHandle, IntoReactive, Reactive, View};
-use crate::protocol::{Key, Modifiers, NavigationRequest, PointerEvent, Prop, SplitChange};
+use crate::protocol::{
+    DateTime, Key, Modifiers, NavigationRequest, PointerEvent, Prop, Rgba, SplitChange,
+};
 use crate::style::Style;
 use std::mem::{discriminant, Discriminant};
 use std::rc::Rc;
@@ -38,6 +40,10 @@ pub(crate) enum ElementKind {
     CellGrid,
     /// W6-C: a list or table the rows core drives (`components::content::table`).
     Table,
+    /// W6-K3: a native date picker (`controls::date`).
+    DatePicker,
+    /// W6-K3: a native colour well (`controls::color`).
+    ColorWell,
 }
 
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its
@@ -108,6 +114,11 @@ pub(crate) struct Handlers {
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
+    /// The user changed a native date picker's value.
+    pub on_date: Option<Rc<dyn Fn(DateTime)>>,
+    /// The user chose a colour in a native well's panel; `true` once it is
+    /// final.
+    pub on_color: Option<Rc<dyn Fn(Rgba, bool)>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
     pub polish_tag: Option<&'static str>,
@@ -179,6 +190,11 @@ pub(crate) struct Interaction {
     /// where the control goes: a themed composition hands it to the part
     /// assistive technology reads as the control.
     pub client: Option<crate::runtime::tree::NodeId>,
+    /// What a native picker edits. Its calendar or panel can be open, and a
+    /// drag going on in it, when a rebuild puts a picker of something else in
+    /// its place: that one gets a widget of its own, and what the user goes
+    /// on with in the old one's panel is not written to it.
+    pub model: Option<crate::controls::Model>,
 }
 
 /// A web view's navigation policy: `true` allows.

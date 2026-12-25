@@ -117,7 +117,7 @@ pub use progress::ProgressProps;
 pub use segmented::{Segmented, SegmentedProps};
 pub use select::SelectProps;
 pub use slider::SliderProps;
-pub(crate) use state::EnabledGate;
+pub(crate) use state::{EnabledGate, Model};
 
 use crate::protocol::Capabilities;
 use crate::theme::ControlStyle;
@@ -147,25 +147,22 @@ pub enum ControlKind {
     /// native editor.
     SearchField,
     /// A date, time or date and time picker: a field with a pop-up
-    /// calendar, or a month in the page. Always themed until backends
-    /// have native ones (W6-K3).
+    /// calendar, or a month in the page. Themed too where the backend has
+    /// no native one (`Capabilities::date_picker` and `calendar`) or an
+    /// option asks for what the native one cannot do.
     DatePicker,
     /// A colour picker: a well that opens a panel, the panel in the page,
-    /// or swatches. Always themed until backends have native wells
-    /// (W6-K3).
+    /// or swatches. Themed too where the backend has no native well
+    /// (`Capabilities::color_well`), for the panel in the page and the
+    /// swatches, and where an option asks for what the platform's panel
+    /// cannot do.
     ColorPicker,
 }
 
 impl ControlKind {
     /// Whether the protocol has a native widget for this kind.
     pub const fn has_native(self) -> bool {
-        !matches!(
-            self,
-            ControlKind::Segmented
-                | ControlKind::SearchField
-                | ControlKind::DatePicker
-                | ControlKind::ColorPicker
-        )
+        !matches!(self, ControlKind::Segmented | ControlKind::SearchField)
     }
 
     /// Whether `Auto` draws this kind themed on a backend whose native

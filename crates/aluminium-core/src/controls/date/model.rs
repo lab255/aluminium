@@ -34,7 +34,8 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    fn bounds(&self, at: DateTime) -> (Option<DateTime>, Option<DateTime>) {
+    /// The limits of `at`.
+    pub fn bounds(&self, at: DateTime) -> (Option<DateTime>, Option<DateTime>) {
         let on = |limit: Option<DateTime>| {
             limit.map(|limit| match self.time_only {
                 true => DateTime::new(at.date, limit.time),

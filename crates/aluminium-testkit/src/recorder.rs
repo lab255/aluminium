@@ -133,6 +133,8 @@ impl MirrorWidget {
             | WidgetKind::Switch
             | WidgetKind::RadioGroup
             | WidgetKind::NumberInput
+            | WidgetKind::DatePicker
+            | WidgetKind::ColorWell
             | WidgetKind::CellGrid => self.enabled,
             _ => false,
         }
@@ -2414,6 +2416,18 @@ impl ScenarioTarget for RecordingTarget {
                         w.items.len()
                     ))
                 }
+                _ => return wrong_kind(w),
+            },
+            NativeAction::SetDate(value) => match w.kind {
+                K::DatePicker => Some(Event::DateChanged { id, value: *value }),
+                _ => return wrong_kind(w),
+            },
+            NativeAction::SetColor { color, committed } => match w.kind {
+                K::ColorWell => Some(Event::ColorChanged {
+                    id,
+                    color: *color,
+                    committed: *committed,
+                }),
                 _ => return wrong_kind(w),
             },
             NativeAction::Hover(hovered) => Some(Event::HoverChanged {

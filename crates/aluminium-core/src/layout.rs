@@ -131,6 +131,8 @@ pub(crate) fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::LogView => WidgetKind::LogView,
         ElementKind::CellGrid => WidgetKind::CellGrid,
         ElementKind::Table => WidgetKind::Table,
+        ElementKind::DatePicker => WidgetKind::DatePicker,
+        ElementKind::ColorWell => WidgetKind::ColorWell,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
 }

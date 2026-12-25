@@ -574,8 +574,13 @@ fn patch_element(
                 .tree
                 .key(key)
                 .is_ok_and(|k| inner.tree.nodes[k].text_from_build);
+            let model_changed = inner
+                .tree
+                .key(key)
+                .is_ok_and(|k| inner.tree.nodes[k].model != el.interaction.model);
             missing
                 || panes_changed
+                || model_changed
                 || (is_editable(el.kind)
                     && text_set_by_build
                     && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))

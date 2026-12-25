@@ -17,7 +17,7 @@ pub(super) const CLEAR: Color = Color::Rgba(Rgba::new(0, 0, 0, 0));
 /// the place, and so the widget, of another: what the user had not finished
 /// there goes on only where this is the same.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Model {
+pub(crate) enum Model {
     /// The signal the app gave it.
     Signal(SignalKey),
     /// The value of a client's node, whose own signal is a new one each

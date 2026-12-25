@@ -309,6 +309,9 @@ fn mount_element(
             .create(node, kind, &style, props, reserve_bold, min_lines)
             .expect("fresh builder node id");
         inner.note_client(node, interaction.client);
+        if let (Some(model), Ok(key)) = (interaction.model, inner.tree.key(node)) {
+            inner.tree.nodes[key].model = Some(model);
+        }
         node
     };
     insert_existing(rc, node, parent, at);

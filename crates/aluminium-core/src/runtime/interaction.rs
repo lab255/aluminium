@@ -32,6 +32,7 @@ pub(super) fn attach(
         shown_width,
         // The mount's and the reconciler's.
         client: _,
+        model: _,
     } = interaction;
     {
         // A reused node may have published to its previous element's.

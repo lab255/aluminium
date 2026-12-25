@@ -198,6 +198,8 @@ pub(crate) fn is_native_control(kind: ElementKind) -> bool {
             | K::Select
             | K::RadioGroup
             | K::NumberInput
+            | K::DatePicker
+            | K::ColorWell
     )
 }
 
