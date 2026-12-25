@@ -2,12 +2,15 @@
 //! themed composition, as the theme in scope picks (`crate::controls`).
 
 use super::{control_size, pick, CONTROL_SIZE};
+use crate::controls::color::{self, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::controls::date::{self, DateCommit, DatePickerProps, DatePickerStyle, DisabledDays};
 use crate::controls::{SearchField, Segmented};
 use crate::metrics::Weekday;
-use crate::protocol::{ButtonRole, ButtonStyle, DateParts, DateTime};
+use crate::protocol::{ButtonRole, ButtonStyle, ColorUpdate, DateParts, DateTime, Rgba};
 use crate::theme::ControlStyle;
-use crate::tree::composite::{Composite, CompositeSpec, PropDefault, PropSpec, PropType};
+use crate::tree::composite::{
+    Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Value,
+};
 use crate::tree::NodeEventKind;
 use crate::view::{
     Button, Checkbox, Divider, NumberInput, ProgressBar, RadioGroup, Reactive, SecureInput, Select,
@@ -629,3 +632,108 @@ pub(crate) static DATE_TIME_PICKER: CompositeSpec =
         TIER,
     ])
     .events(&["DateChanged"]);
+
+const SWATCH_FIELDS: &[FieldSpec] = &[FieldSpec::text("color"), FieldSpec::text("name")];
+
+pub(crate) static COLOR_PICKER: CompositeSpec =
+    CompositeSpec::new("ColorPicker", "controls::color::ColorPicker", |c| {
+        let value = c.bound::<String>("value");
+        let mut p = ColorPickerProps::new(move || {
+            // What names no colour is shown as black.
+            value.with(|v| color::parse(v)).unwrap_or(Rgba::rgb(0, 0, 0))
+        });
+        p.style = pick(
+            c,
+            "pickerStyle",
+            &[
+                ("Automatic", ColorPickerStyle::Automatic),
+                ("Well", ColorPickerStyle::Well),
+                ("Inline", ColorPickerStyle::Inline),
+                ("Swatches", ColorPickerStyle::Swatches),
+            ],
+        );
+        p.alpha = Reactive::Static(c.flag("alpha"));
+        p.update = pick(
+            c,
+            "update",
+            &[
+                ("Live", ColorUpdate::Live),
+                ("OnCommit", ColorUpdate::OnCommit),
+            ],
+        );
+        p.escape = match c.choice("escape").as_str() {
+            "Revert" => Some(FlyoutEscape::Revert),
+            "Keep" => Some(FlyoutEscape::Keep),
+            _ => None,
+        };
+        p.hex_field = match c.choice("hexField").as_str() {
+            "Yes" => Some(true),
+            "No" => Some(false),
+            _ => None,
+        };
+        p.enabled = Reactive::Static(c.flag("enabled"));
+        p.size = control_size(c).unwrap_or_default();
+        p.control_style = tier(c);
+        let palette = matches!(c.value("palette"), Value::List(_)).then(|| {
+            let swatches = c.records("palette").into_iter();
+            swatches
+                .filter_map(|s| Some((color::parse(&s.text("color")?)?, s.text("name"))))
+                .collect()
+        });
+        let changed = c.emitter_with(|(color, committed)| NodeEventKind::ColorChanged {
+            color,
+            committed,
+        });
+        color::from_props(
+            p,
+            palette,
+            c.opt_text("a11yLabel"),
+            c.focus(),
+            move |to| value.set(color::write(to)),
+            move |color, committed| changed((color, committed)),
+        )
+    })
+    .doc("A colour picker. Reports `ColorChanged`, and whether the colour is final.")
+    .props(&[
+        PropSpec::text(
+            "value",
+            "The colour, as `#RRGGBB` or `#RRGGBBAA` (black when unset); the user's changes write it back.",
+        )
+        .bound(),
+        PropSpec::choice(
+            "pickerStyle",
+            &["Automatic", "Well", "Inline", "Swatches"],
+            "Automatic",
+            "A well that opens the panel, the panel in the page, or swatches alone.",
+        ),
+        PropSpec::flag("alpha", false, "Whether the user can choose an alpha; a chosen colour is opaque otherwise."),
+        PropSpec::new(
+            "palette",
+            PropType::Records(SWATCH_FIELDS),
+            PropDefault::Null,
+            "Colours to choose from: records with a `color`, written as `value` is, and a `name` for assistive technology.",
+        ),
+        PropSpec::choice(
+            "update",
+            &["Live", "OnCommit"],
+            "Live",
+            "Report each step while the user drags, or only the colour they end on.",
+        ),
+        PropSpec::choice(
+            "escape",
+            &["Automatic", "Revert", "Keep"],
+            "Automatic",
+            "What Escape does in the pop-up panel: takes the change back, or keeps it. Automatic leaves it to the platform's panel; the drawn one takes it back.",
+        ),
+        PropSpec::choice(
+            "hexField",
+            &["Automatic", "Yes", "No"],
+            "Automatic",
+            "Whether the panel has a field for the hex code. Automatic leaves it to the platform's panel; the drawn one has it.",
+        ),
+        ENABLED,
+        CONTROL_SIZE,
+        A11Y_LABEL,
+        TIER,
+    ])
+    .events(&["ColorChanged"]);

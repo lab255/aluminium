@@ -764,6 +764,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "Toggled",
     "ValueChanged",
     "DateChanged",
+    "ColorChanged",
     "SelectionChanged",
     "Invoked",
     "Selected",
@@ -1653,6 +1654,28 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
                     .into()
             },
         ),
+        ("ColorPicker", vec![create(1, "ColorPicker")], || {
+            ColorPicker::new(signal(Rgba::rgb(0, 0, 0))).into()
+        }),
+        (
+            "ColorPicker, in the page",
+            vec![
+                create(1, "ColorPicker"),
+                prop(1, "value", text("#33669980")),
+                prop(1, "pickerStyle", text("Inline")),
+                prop(1, "alpha", Value::Bool(true)),
+                prop(1, "palette", swatches(&[("#c33", Some("Urgent"))])),
+                prop(1, "hexField", text("No")),
+            ],
+            || {
+                ColorPicker::new(signal(Rgba::new(0x33, 0x66, 0x99, 0x80)))
+                    .style(ColorPickerStyle::Inline)
+                    .alpha(true)
+                    .palette_named([(Rgba::rgb(0xCC, 0x33, 0x33), "Urgent")])
+                    .hex_field(false)
+                    .into()
+            },
+        ),
         ("ProgressView", vec![create(1, "ProgressView")], || {
             ProgressView::new(0.0).into()
         }),
@@ -1899,6 +1922,94 @@ fn a_date_picker_takes_and_reports_dates() {
     ui.flush();
     // Today is before the first day it may be.
     assert_eq!(ui.core().take_app_events(), [node(at("2026-03-02"))]);
+}
+
+fn swatches(colors: &[(&str, Option<&str>)]) -> Value {
+    let record = |(color, name): &(&str, Option<&str>)| {
+        let mut fields = vec![("color".into(), text(color))];
+        fields.extend(name.map(|name| ("name".into(), text(name))));
+        Value::Record(fields)
+    };
+    Value::List(colors.iter().map(record).collect())
+}
+
+/// A colour goes in and comes back as a hex code; the user's changes are
+/// `ColorChanged`, the last one `committed`.
+#[test]
+fn a_color_picker_takes_and_reports_colours() {
+    let color = |hex| crate::controls::color::parse(hex).unwrap();
+    let node = |hex, committed| AppEvent::Node {
+        id: NodeId(1),
+        seq: 0,
+        kind: NodeEventKind::ColorChanged {
+            color: color(hex),
+            committed,
+        },
+    };
+    let window = WindowId(1);
+    let key = |ui: &mut HeadlessUi, key| {
+        ui.press_key(window, key, crate::protocol::Modifiers::NONE);
+        ui.flush();
+    };
+    let well = |ui: &HeadlessUi| {
+        let mut wells = ui.widgets.iter();
+        let well = wells
+            .find(|(_, w)| w.a11y_role == Some(crate::protocol::AccessibilityRole::ColorWell))
+            .expect("a well");
+        (*well.0, well.1.text.clone())
+    };
+    for update in ["Live", "OnCommit"] {
+        let mut ui = client(&[
+            create(1, "ColorPicker"),
+            prop(1, "value", text("#000000")),
+            prop(1, "update", text(update)),
+            prop(1, "palette", swatches(&[("#CC3333", Some("Urgent"))])),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::VALUE,
+            },
+            create(100, "VStack"),
+            slot(100, "children", 1),
+            open(100),
+        ]);
+        ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+        ui.flush();
+        key(&mut ui, Key::Space);
+        ui.core().take_app_events();
+        // The square: one step brighter, then away from it by Return.
+        key(&mut ui, Key::ArrowUp);
+        let live = update == "Live";
+        let steps = ui.core().take_app_events();
+        assert_eq!(
+            steps,
+            Vec::from_iter(live.then(|| node("#030303", false))),
+            "{update}"
+        );
+        key(&mut ui, Key::Enter);
+        assert_eq!(ui.core().take_app_events(), [node("#030303", true)]);
+        assert!(well(&ui).1.ends_with("#030303"), "{}", well(&ui).1);
+
+        // The client's own change is shown and not reported.
+        ui.core()
+            .apply_ops(&[prop(1, "value", text("#336699"))])
+            .unwrap();
+        ui.flush();
+        assert!(ui.core().take_app_events().is_empty());
+        assert_eq!(well(&ui).1, "blue, #336699");
+
+        // A colour of the palette, once.
+        ui.click_id(well(&ui).0);
+        ui.flush();
+        let swatch = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y_label.as_deref() == Some("Urgent"))
+            .map(|(id, _)| *id)
+            .expect("the swatch, by its name");
+        ui.click_id(swatch);
+        ui.flush();
+        assert_eq!(ui.core().take_app_events(), [node("#CC3333", true)]);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1494,6 +1494,167 @@ export const schema = {
       "tag": 1595554146
     },
     {
+      "builder": "controls::color::ColorPicker",
+      "doc": "A colour picker. Reports `ColorChanged`, and whether the colour is final.",
+      "events": [
+        "ColorChanged"
+      ],
+      "name": "ColorPicker",
+      "props": [
+        {
+          "bound": true,
+          "default": "",
+          "doc": "The colour, as `#RRGGBB` or `#RRGGBBAA` (black when unset); the user's changes write it back.",
+          "fields": [],
+          "name": "value",
+          "names": [],
+          "stream": false,
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "A well that opens the panel, the panel in the page, or swatches alone.",
+          "fields": [],
+          "name": "pickerStyle",
+          "names": [
+            "Automatic",
+            "Well",
+            "Inline",
+            "Swatches"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Whether the user can choose an alpha; a chosen colour is opaque otherwise.",
+          "fields": [],
+          "name": "alpha",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Colours to choose from: records with a `color`, written as `value` is, and a `name` for assistive technology.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "color",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "name",
+              "type": "Text"
+            }
+          ],
+          "name": "palette",
+          "names": [
+            "color",
+            "name"
+          ],
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": "Live",
+          "doc": "Report each step while the user drags, or only the colour they end on.",
+          "fields": [],
+          "name": "update",
+          "names": [
+            "Live",
+            "OnCommit"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "What Escape does in the pop-up panel: takes the change back, or keeps it. Automatic leaves it to the platform's panel; the drawn one takes it back.",
+          "fields": [],
+          "name": "escape",
+          "names": [
+            "Automatic",
+            "Revert",
+            "Keep"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "Whether the panel has a field for the hex code. Automatic leaves it to the platform's panel; the drawn one has it.",
+          "fields": [],
+          "name": "hexField",
+          "names": [
+            "Automatic",
+            "Yes",
+            "No"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "fields": [],
+          "name": "enabled",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
+          "name": "a11yLabel",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "stream": false,
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 341895786
+    },
+    {
       "builder": "components::layout::VStack",
       "doc": "A vertical stack.",
       "events": [],
