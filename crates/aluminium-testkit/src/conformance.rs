@@ -3438,6 +3438,10 @@ fn color_picker_drag() -> Scenario {
     .pointer_cancel()
     .pointer_move(4.0, 220.0)
     .expect_shown("tint 400")
+    // The user lets go in the end. (Left down, an X server keeps the button
+    // pressed for the scenario after this one.)
+    .pointer_up(4.0, 220.0, primary)
+    .expect_shown("tint 400")
 }
 
 /// A window too low for the colour picker's flyout, which scrolls: to what

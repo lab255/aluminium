@@ -2065,7 +2065,7 @@ impl Colours {
     /// The part assistive technology calls `name`.
     fn part(&self, name: &str) -> Option<crate::protocol::WidgetId> {
         let mut all = self.ui.widgets.iter();
-        let part = all.find(|(_, w)| w.accessible_name().as_deref() == Some(name));
+        let part = all.find(|(_, w)| w.accessible_name() == Some(name));
         part.map(|(id, _)| *id)
     }
 
