@@ -2225,21 +2225,16 @@ fn entry_line(
     sized: Option<Gate>,
     p: Presentation,
 ) -> View {
-    let is_sized: Gate = match sized {
-        None => Rc::new(|| false),
-        Some(sized) => {
-            // The gap a row of other controls has after its label.
-            let zero = Length::Points(0.0);
-            lead = lead.margin(edge(zero, zero, Space::Control.into(), zero));
-            let on = sized.clone();
-            lead.el_mut().interaction.restyle = Some(Rc::new(move |style| {
-                if !on() {
-                    style.margin = crate::style::Edges::default();
-                }
-            }));
-            sized
-        }
-    };
+    if let Some(on) = sized.clone() {
+        // The gap a row of other controls has after its label.
+        let zero = Length::Points(0.0);
+        lead = lead.margin(edge(zero, zero, Space::Control.into(), zero));
+        lead.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+            if !on() {
+                style.margin = crate::style::Edges::default();
+            }
+        }));
+    }
     let grouped = p.grouped;
     let picker = is_picker_field(&control);
     // In grouped rows the floor is the entry's width to grow from, and to
@@ -2250,9 +2245,9 @@ fn entry_line(
     // Elsewhere the entry has the line to itself and grows from nothing,
     // but its own width is still what the form asks its container for.
     let mut control = from_zero(Column::new()).child(stretch(control)).grow();
-    let on = is_sized.clone();
+    let on = sized.clone();
     control.el_mut().interaction.restyle = Some(Rc::new(move |style| {
-        if on() {
+        if on.as_ref().is_some_and(|on| on()) {
             return its_own_width(style);
         }
         if grouped.get() {
@@ -2295,7 +2290,7 @@ fn entry_line(
     el.style.grid_mut().collapse = GridCollapse::Stack;
     el.style.set_row_gap(Space::Related.into());
     el.interaction.restyle = Some(Rc::new(move |style| {
-        if is_sized() {
+        if sized.as_ref().is_some_and(|on| on()) {
             style.semantics_mut().grid = None;
             return;
         }

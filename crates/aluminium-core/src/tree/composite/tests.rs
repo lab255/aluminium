@@ -5900,6 +5900,9 @@ fn outer_styles() -> Vec<(&'static str, Style)> {
     vec![
         ("width", style(|s| s.width = Dim::Px(210.0))),
         ("a narrow width", style(|s| s.width = Dim::Px(20.0))),
+        // More than the half of a form's line that a text entry has
+        // without a width.
+        ("a wide width", style(|s| s.width = Dim::Px(330.0))),
         ("width %", style(|s| s.width = Dim::Percent(50.0))),
         ("height", style(|s| s.height = Dim::Px(70.0))),
         ("height %", style(|s| s.height = Dim::Percent(40.0))),
@@ -6616,7 +6619,7 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
     for ((name, node, control), width_only) in all.chain(width_only) {
         let styles: Vec<_> = outer_styles()
             .into_iter()
-            .filter(|(what, _)| !width_only || matches!(*what, "width" | "a narrow width"))
+            .filter(|(what, _)| !width_only || what.ends_with("width") && !what.starts_with("m"))
             .collect();
         for theme in [ThemeSpec::System, kit_spec()] {
             for (form, form_style) in [
@@ -6625,7 +6628,7 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                 ("Columns", FormStyle::Columns),
             ] {
                 for (label_text, width) in [("Name", 480.0), ("Name", 230.0), ("", 480.0)] {
-                    let rust = |style: &Style| {
+                    let app = |style: &Style| {
                         let style = style.clone();
                         let root = move || {
                             let style = style.clone();
@@ -6635,8 +6638,9 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                                 .section(Section::untitled().field(field))
                                 .into()
                         };
-                        shown(&app_of(&theme, width, Rc::new(root)))
+                        app_of(&theme, width, Rc::new(root))
                     };
+                    let rust = |style: &Style| shown(&app(style));
                     let start = |style: Option<&Style>| {
                         let mut ops = vec![app_theme(theme.clone())];
                         ops.extend(node.clone());
@@ -6665,13 +6669,12 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                         "SecureInput" => Some(WidgetKind::SecureInput),
                         _ => None,
                     };
-                    let typed = entry.is_some();
                     if let Some(entry) = entry {
                         let input = live.only(entry);
                         live.focus(input);
                     }
                     let (focused, before) = (live.focused(), shown(&live));
-                    if !typed && before != plain {
+                    if entry.is_none() && before != plain {
                         wrong.push(format!("{name} {form}: without a style"));
                     }
                     for (what, style) in styles.clone() {
@@ -6684,8 +6687,17 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                             wrong.push(format!("{at}: at the start"));
                         }
                         apply_and_take(&mut live, &[restyle(1, &style)]);
-                        // The focused one draws its ring.
-                        if !typed && shown(&live) != expected {
+                        // The focused one draws its ring, in Rust too.
+                        let expected = match entry {
+                            None => expected,
+                            Some(entry) => {
+                                let mut twin = app(&style);
+                                let input = twin.only(entry);
+                                twin.focus(input);
+                                shown(&twin)
+                            }
+                        };
+                        if shown(&live) != expected {
                             wrong.push(format!("{at}: later"));
                         }
                         if live.focused() != focused {
