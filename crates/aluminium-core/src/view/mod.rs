@@ -16,6 +16,32 @@ pub struct View {
     pub(crate) node: ViewNode,
 }
 
+impl View {
+    /// The ops client's composite this view renders, as part of the
+    /// composite whose slot holds it. Reconciliation matches such a view by
+    /// this identity rather than by position; an app's own views have none.
+    pub(crate) fn inline(&self) -> Option<crate::runtime::tree::NodeId> {
+        match &self.node {
+            ViewNode::Element(el) => el.inline,
+            ViewNode::Dyn(dv) => dv.inline,
+            ViewNode::Scoped(sv) => sv.inline,
+            ViewNode::Keyed(_) | ViewNode::Adopt(_) => None,
+        }
+    }
+
+    /// Set [`View::inline`]. An adopted node has an identity already, and a
+    /// keyed list keeps its place.
+    pub(crate) fn inlined(mut self, id: crate::runtime::tree::NodeId) -> View {
+        match &mut self.node {
+            ViewNode::Element(el) => el.inline = Some(id),
+            ViewNode::Dyn(dv) => dv.inline = Some(id),
+            ViewNode::Scoped(sv) => sv.inline = Some(id),
+            ViewNode::Keyed(_) | ViewNode::Adopt(_) => {}
+        }
+        self
+    }
+}
+
 pub(crate) enum ViewNode {
     // Boxed: an Element is ~360 bytes of style + prop vectors, and Views
     // travel by value through `children` vectors while being assembled.

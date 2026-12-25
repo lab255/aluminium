@@ -83,6 +83,7 @@ pub(super) fn popped_up(p: &Rc<Picker>) -> View {
             }),
             scope: None,
             control: None,
+            inline: None,
         }),
     }
 }

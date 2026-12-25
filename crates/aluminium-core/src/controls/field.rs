@@ -454,6 +454,7 @@ pub(super) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
             build: Box::new(build),
             scope: None,
             control: None,
+            inline: None,
         }),
     }
 }

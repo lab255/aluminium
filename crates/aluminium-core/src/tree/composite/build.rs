@@ -528,7 +528,7 @@ impl SlotChild {
     /// other node is placed as it is, keeping its widgets.
     pub fn view(&self) -> View {
         match &self.composite {
-            Some(state) => super::host::inline_view(&self.core, state.clone()),
+            Some(state) => super::host::inline_view(&self.core, state.clone()).inlined(self.id),
             None => View {
                 node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(self.id)),
             },

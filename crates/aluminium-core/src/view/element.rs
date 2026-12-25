@@ -130,6 +130,8 @@ pub(crate) struct Element {
     /// Visibility and focus behaviour the runtime manages itself rather
     /// than as plain props.
     pub interaction: Interaction,
+    /// See [`View::inline`].
+    pub inline: Option<crate::runtime::tree::NodeId>,
 }
 
 /// Element state handled by the runtime rather than sent as props.
@@ -171,6 +173,7 @@ impl Element {
             reserve_bold: false,
             min_lines: 0,
             interaction: Interaction::default(),
+            inline: None,
         }
     }
 
@@ -251,6 +254,8 @@ pub(crate) struct DynView {
     /// rebuild boundary around one view, such as a control that swaps its
     /// tier on a theme change (`controls::dispatch`).
     pub transparent: bool,
+    /// See [`View::inline`].
+    pub inline: Option<crate::runtime::tree::NodeId>,
 }
 
 /// A view built at mount inside a reactive scope of its own: `build` runs
@@ -271,6 +276,8 @@ pub(crate) struct ScopedView {
     /// and the width the app gave it, so a container can lay it out by kind
     /// before it is built (a stacked form stretches a text entry).
     pub control: Option<(ScopedControl, crate::style::Dim)>,
+    /// See [`View::inline`].
+    pub inline: Option<crate::runtime::tree::NodeId>,
 }
 
 /// What a [`ScopedView`] says it builds.

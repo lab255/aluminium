@@ -49,6 +49,7 @@ pub(crate) fn dispatch(
                 swapping(kind, *el)
             }),
             scope: None,
+            inline: None,
         }),
     }
 }
@@ -127,6 +128,7 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
             }),
             style: Style::default(),
             transparent: true,
+            inline: None,
         }),
     }
 }

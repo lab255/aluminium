@@ -53,6 +53,10 @@ pub(crate) struct HostState {
     /// The client's texts drawn in a disabled section's colour now, each
     /// with the client's own `TextColor` to go back to (see [`redim`]).
     dimmed: HashMap<NodeId, Prop>,
+    /// The composite each mounted node is the root of, for composites
+    /// rendered as part of the one whose slot holds them (see
+    /// [`View::inline`]).
+    pub inlined: HashMap<NodeId, NodeId>,
     /// Scopes to dispose once the core is not borrowed.
     dispose: Vec<Scope>,
     /// Scopes owning signals that live composites may still read (a
@@ -161,6 +165,7 @@ impl HostState {
         self.defaulted.remove(&node);
         self.adopted.remove(&node);
         self.dimmed.remove(&node);
+        self.inlined.remove(&node);
         self.themes.system_targets.remove(&ThemeTarget::Node(node));
         if let Some(scope) = self.style_scopes.remove(&node) {
             self.dispose.push(scope);

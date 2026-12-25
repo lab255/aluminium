@@ -913,6 +913,7 @@ impl From<ThemeScope> for View {
                 }),
                 scope: None,
                 control: None,
+                inline: None,
             }),
         }
     }

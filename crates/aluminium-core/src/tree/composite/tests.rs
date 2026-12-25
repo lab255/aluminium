@@ -3587,6 +3587,24 @@ fn a_field_keeps_its_control_while_a_note_comes_and_goes() {
 fn a_slot_child_that_comes_or_goes_leaves_the_others_mounted() {
     // A client's own nodes, which the composite adopts.
     slot_changes_keep_the_other_inputs(own_input);
+    // Composites, which it renders as part of itself.
+    slot_changes_keep_the_other_inputs(composite_input);
+    // The same in a theme of their own, which mounts a scope.
+    slot_changes_keep_the_other_inputs(|id| {
+        let mut ops = composite_input(id);
+        ops.push(Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(id)),
+            theme: ThemeSpec::Kit(Box::new(kit())),
+        });
+        ops
+    });
+}
+
+fn composite_input(id: u64) -> Vec<Op> {
+    vec![
+        create(id, "TextInput"),
+        prop(id, "a11yLabel", text(&id.to_string())),
+    ]
 }
 
 fn slot_changes_keep_the_other_inputs(node: impl Fn(u64) -> Vec<Op>) {
@@ -3603,7 +3621,7 @@ fn slot_changes_keep_the_other_inputs(node: impl Fn(u64) -> Vec<Op>) {
         let hit = ui.widgets.iter().find(|(_, w)| {
             w.kind == WidgetKind::TextInput && w.a11y_label.as_deref() == Some(name)
         });
-        hit.map(|(id, w)| (*id, w.frame.y))
+        hit.map(|(id, _)| (*id, ui.absolute_frame(*id).y))
     };
     let (first, last) = (input(&ui, "2").unwrap().0, input(&ui, "4").unwrap().0);
     ui.focus(last);
@@ -3664,7 +3682,8 @@ fn named_widgets(ui: &HeadlessUi) -> Vec<(u64, crate::protocol::WidgetId)> {
         .collect()
 }
 
-/// A mounted VStack (node 1) of `children`; ids from 100 are inline texts.
+/// A mounted VStack (node 1) of `children`; ids from 100 are composites,
+/// which it renders inline.
 fn stack_of(children: &[u64]) -> HeadlessUi {
     let mut ops = vec![create(1, "VStack")];
     ops.extend(children.iter().flat_map(|id| any_child(*id)));
@@ -3787,8 +3806,8 @@ fn a_slot_change_leaves_the_elements_between_the_nodes_mounted() {
 }
 
 /// Random changes of a slot of the client's nodes and inline composites:
-/// the widgets end up in the order of the slot, every node of the client
-/// that stays keeps its widget, and one that goes is destroyed once.
+/// the widgets end up in the order of the slot, each child that stays keeps
+/// its widget, and one that goes is destroyed once and forgotten.
 #[test]
 fn random_slot_changes_keep_the_nodes_that_stay() {
     for seed in 1..=150u64 {
@@ -3849,7 +3868,7 @@ fn random_slot_changes_keep_the_nodes_that_stay() {
                 let hit = |m: &&Mutation| matches!(m, Mutation::Destroy { id } if *id == widget);
                 batch.iter().filter(hit).count()
             };
-            for (id, widget) in before.into_iter().filter(|(id, _)| *id < 100) {
+            for (id, widget) in before {
                 if gone.contains(&id) {
                     assert_eq!(destroyed(widget), 1, "{at}: {id} goes");
                 } else {
@@ -3857,8 +3876,218 @@ fn random_slot_changes_keep_the_nodes_that_stay() {
                     assert!(after.contains(&(id, widget)), "{at}: {id} stays");
                 }
             }
+            let inline = children.iter().filter(|id| **id >= 100).count();
+            assert_eq!(remembered(&ui), inline, "{at}");
         }
     }
+}
+
+/// How many nodes the core remembers as an inlined composite's root.
+fn remembered(ui: &HeadlessUi) -> usize {
+    ui.core().inner.borrow().composite.inlined.len()
+}
+
+/// One child of the synthetic list below.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Listed {
+    /// A client's node, adopted.
+    Own(u64),
+    /// A composite rendered inline.
+    Inline(u64),
+    /// An element with no identity.
+    Plain,
+}
+
+/// A window showing `list` in one column, rebuilt when it changes. `view`
+/// builds an inline child.
+fn listed(list: Signal<Vec<Listed>>, view: fn(u64) -> View) -> HeadlessUi {
+    let app = App::new().window(Window::new("List", move || {
+        Dyn::new(move || {
+            let views = list.get().into_iter().map(|child| match child {
+                Listed::Own(id) => View {
+                    node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(NodeId(id))),
+                },
+                Listed::Inline(id) => view(id).inlined(NodeId(id)),
+                Listed::Plain => Text::new("plain").into(),
+            });
+            Column::new().children(views.collect::<Vec<View>>()).into()
+        })
+        .into()
+    }));
+    HeadlessUi::new(app)
+}
+
+fn text_named(id: u64) -> View {
+    Text::new(id.to_string()).into()
+}
+
+/// The list's widgets in order; `None` names a plain element.
+fn listed_widgets(ui: &HeadlessUi) -> Vec<(Option<u64>, crate::protocol::WidgetId)> {
+    let window = *ui.windows.keys().next().unwrap();
+    ui.native_children(NativeParent::Window(window))
+        .into_iter()
+        .map(|w| (ui.widget(w).text.parse().ok(), w))
+        .collect()
+}
+
+/// Adopted nodes, inline composites and plain elements at random in one
+/// list: what has an identity keeps its widget by that, and the plain
+/// elements keep theirs in order, whatever moves around them.
+#[test]
+fn random_lists_match_by_identity_and_the_rest_in_order() {
+    for seed in 1..=150u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let list = signal(Vec::new());
+        let mut ui = listed(list, text_named);
+        // An ops client with composites, as whoever adopts nodes has.
+        ui.core().apply_ops(&[create(1, "VStack")]).unwrap();
+        let mut next = 2;
+        for step in 0..8 {
+            let at = format!("seed {seed}, step {step}");
+            let before = listed_widgets(&ui);
+            let mut children = list.get();
+            children.retain(|_| step != 7 && rng.below(4) != 0);
+            for _ in 0..rng.below(5) * u64::from(step != 7) {
+                next += 1;
+                let child = match rng.below(3) {
+                    0 => {
+                        ui.core()
+                            .apply_ops(&label(next, &next.to_string()))
+                            .unwrap();
+                        Listed::Own(next)
+                    }
+                    1 => Listed::Inline(next),
+                    _ => Listed::Plain,
+                };
+                children.insert(rng.below(children.len() as u64 + 1) as usize, child);
+            }
+            for _ in 0..rng.below(4) {
+                if !children.is_empty() {
+                    let child = children.remove(rng.below(children.len() as u64) as usize);
+                    children.insert(rng.below(children.len() as u64 + 1) as usize, child);
+                }
+            }
+            list.set(children.clone());
+            let batch = ui.core().flush();
+            ui.apply_mutations(batch.clone());
+            let after = listed_widgets(&ui);
+            let expected: Vec<Option<u64>> = children
+                .iter()
+                .map(|child| match child {
+                    Listed::Own(id) | Listed::Inline(id) => Some(*id),
+                    Listed::Plain => None,
+                })
+                .collect();
+            let order: Vec<Option<u64>> = after.iter().map(|(name, _)| *name).collect();
+            assert_eq!(order, expected, "{at}");
+            for (name, widget) in before.iter().filter(|(name, _)| name.is_some()) {
+                let stays = after.contains(&(*name, *widget));
+                assert_eq!(stays, expected.contains(name), "{at}: {name:?}");
+            }
+            let plain = |widgets: &[(Option<u64>, crate::protocol::WidgetId)]| {
+                let plain = widgets.iter().filter(|(name, _)| name.is_none());
+                plain.map(|(_, w)| *w).collect::<Vec<_>>()
+            };
+            let (was, is) = (plain(&before), plain(&after));
+            let both = was.len().min(is.len());
+            assert_eq!(was[..both], is[..both], "{at}: the plain elements");
+            // Destroyed once each: as many as went.
+            let gone = before.iter().filter(|child| !after.contains(child)).count();
+            let destroyed = |m: &&Mutation| matches!(m, Mutation::Destroy { .. });
+            assert_eq!(batch.iter().filter(destroyed).count(), gone, "{at}");
+            let inline = |child: &&Listed| matches!(child, Listed::Inline(_));
+            assert_eq!(
+                remembered(&ui),
+                children.iter().filter(inline).count(),
+                "{at}"
+            );
+        }
+        assert_eq!(remembered(&ui), 0);
+    }
+}
+
+/// An identity never forces a reuse: a child that comes back as something
+/// else is mounted again, by itself.
+#[test]
+fn a_child_of_another_kind_is_mounted_again_alone() {
+    thread_local! {
+        static AS_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let list = signal(vec![
+        Listed::Inline(2),
+        Listed::Inline(3),
+        Listed::Inline(4),
+    ]);
+    let mut ui = listed(list, |id| match id == 3 && AS_INPUT.get() {
+        true => TextInput::new().placeholder("3").into(),
+        false => text_named(id),
+    });
+    let before = listed_widgets(&ui);
+    AS_INPUT.set(true);
+    list.update(|_| {});
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch.clone());
+    let after = listed_widgets(&ui);
+    assert_eq!((after[0], after[2]), (before[0], before[2]));
+    assert_ne!(after[1].1, before[1].1);
+    assert_eq!(ui.widget(after[1].1).kind, WidgetKind::TextInput);
+    assert_eq!(widgets_made(&batch), 1);
+    assert_eq!(remembered(&ui), 3);
+}
+
+/// A child shown twice in one list matches each of its widgets once.
+#[test]
+fn a_child_shown_twice_keeps_both_widgets() {
+    let list = signal(vec![Listed::Inline(2), Listed::Plain, Listed::Inline(2)]);
+    let mut ui = listed(list, text_named);
+    let before = listed_widgets(&ui);
+    list.set(vec![
+        Listed::Inline(3),
+        Listed::Inline(2),
+        Listed::Plain,
+        Listed::Inline(2),
+    ]);
+    ui.flush();
+    assert_eq!(listed_widgets(&ui)[1..], before[..]);
+    list.set(vec![Listed::Inline(2)]);
+    ui.flush();
+    assert_eq!(listed_widgets(&ui), before[..1]);
+    assert_eq!(remembered(&ui), 1);
+}
+
+/// A composite rendered in another container than last time (rows built
+/// again, another tab) matches nothing there, and its old widget goes.
+#[test]
+fn a_composite_shown_in_another_container_is_mounted_there() {
+    let inner_has = signal(false);
+    let app = App::new().window(Window::new("Two", move || {
+        Dyn::new(move || {
+            let child = || text_named(2).inlined(NodeId(2));
+            let column = |shown: bool, last: u64| {
+                let views = shown.then(child).into_iter();
+                let last = text_named(last).inlined(NodeId(last));
+                Column::new().children(views.chain([last]).collect::<Vec<View>>())
+            };
+            let moved = inner_has.get();
+            Column::new()
+                .child(column(!moved, 3))
+                .child(column(moved, 4))
+                .into()
+        })
+        .into()
+    }));
+    let mut ui = HeadlessUi::new(app);
+    let before = named_widgets(&ui);
+    inner_has.set(true);
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch.clone());
+    let after = named_widgets(&ui);
+    let order: Vec<u64> = after.iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, [3, 2, 4]);
+    assert_eq!((after[0], after[2]), (before[1], before[2]));
+    assert!(before.iter().all(|(_, widget)| *widget != after[1].1));
+    assert_eq!(widgets_made(&batch), 1);
+    assert_eq!(remembered(&ui), 3);
 }
 
 /// A node that joins a slot gets what the components around it give their
@@ -3920,14 +4149,19 @@ fn a_split_view_keeps_its_panes_as_before() {
 /// and does not take quadratic time.
 #[test]
 fn one_node_joins_a_long_slot() {
+    joins_a_long_slot("own nodes", own_input);
+    joins_a_long_slot("composites", composite_input);
+}
+
+fn joins_a_long_slot(kind: &str, node: fn(u64) -> Vec<Op>) {
     let ids: Vec<u64> = (200..1200).collect();
     let mut ops = vec![create(1, "VStack")];
-    ops.extend(ids.iter().flat_map(|id| own_input(*id)));
+    ops.extend(ids.iter().flat_map(|id| node(*id)));
     ops.extend(arrange(&ids));
     ops.push(open(1));
     let mut ui = client(&ops);
     for (what, id, before) in [("append", 2, None), ("insert at the front", 3, Some(200))] {
-        let mut ops = own_input(id);
+        let mut ops = node(id);
         ops.push(Op::InsertSlotChild {
             parent: NodeId(1),
             slot: "children".into(),
@@ -3941,14 +4175,14 @@ fn one_node_joins_a_long_slot() {
         let all = start.elapsed();
         let count = |f: fn(&Mutation) -> bool| batch.iter().filter(|m| f(m)).count();
         println!(
-            "{what}: apply {applied:?}, with layout {all:?}, {} mutations ({} Create, {} Destroy, {} Reorder, {} SetFrame)",
+            "{kind}, {what}: apply {applied:?}, with layout {all:?}, {} mutations ({} Create, {} Destroy, {} Reorder, {} SetFrame)",
             batch.len(),
             count(|m| matches!(m, Mutation::Create { .. })),
             count(|m| matches!(m, Mutation::Destroy { .. })),
             count(|m| matches!(m, Mutation::Reorder { .. })),
             count(|m| matches!(m, Mutation::SetFrame { .. })),
         );
-        assert_eq!(widgets_made(&batch), 1, "{what}");
+        assert_eq!(widgets_made(&batch), 1, "{kind}, {what}");
         assert_eq!(
             count(|m| matches!(m, Mutation::Destroy { .. } | Mutation::Reorder { .. })),
             0

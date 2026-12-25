@@ -233,6 +233,7 @@ impl Builder {
                 }),
                 scope: None,
                 control,
+                inline: None,
             }),
         }
     }

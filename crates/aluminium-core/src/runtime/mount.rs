@@ -24,14 +24,16 @@ pub(super) fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: NodeId
 
 /// [`mount_view`] at child position `at` of `parent` (appended when
 /// `None`). Native widgets are created before their next document-order
-/// sibling, so the position decides their native order too.
+/// sibling, so the position decides their native order too. Returns the
+/// mounted child, `None` for a client node removed meanwhile.
 pub(super) fn mount_view_at(
     rc: &Rc<RefCell<CoreInner>>,
     view: View,
     parent: NodeId,
     at: Option<usize>,
-) {
-    match view.node {
+) -> Option<NodeId> {
+    let inline = view.inline();
+    let node = match view.node {
         ViewNode::Element(el) => mount_element(rc, *el, parent, at),
         ViewNode::Dyn(dv) => {
             // Host container: a virtual column with the Dyn's style.
@@ -39,6 +41,7 @@ pub(super) fn mount_view_at(
             set_host(rc, host, HostRole::Dyn);
             set_transparent(rc, host, dv.transparent);
             spawn_dyn_effect(rc, host, dv.builder);
+            host
         }
         ViewNode::Keyed(kv) => {
             let host = insert_node(
@@ -51,12 +54,29 @@ pub(super) fn mount_view_at(
             );
             set_host(rc, host, HostRole::Keyed);
             spawn_keyed_effect(rc, host, kv.driver);
+            host
         }
-        ViewNode::Scoped(sv) => {
-            in_view_scope(sv, |child| mount_view_at(rc, child, parent, at));
+        ViewNode::Scoped(sv) => in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?,
+        ViewNode::Adopt(adopt) => {
+            let id = adopt.id;
+            super::tree::composite::host::adopt(rc, adopt, parent, at);
+            rc.borrow().tree.key(id).ok()?;
+            id
         }
-        ViewNode::Adopt(adopt) => super::tree::composite::host::adopt(rc, adopt, parent, at),
+    };
+    // For the next reconciliation. The outermost view has the last word:
+    // what a scope around a composite mounts is the scope's.
+    let inlined = &mut rc.borrow_mut().composite.inlined;
+    match inline {
+        Some(id) => {
+            inlined.insert(node, id);
+        }
+        None if !inlined.is_empty() => {
+            inlined.remove(&node);
+        }
+        None => {}
     }
+    Some(node)
 }
 
 /// Make a `Dyn` host lay out as if absent, or stop (`DynView::transparent`).
@@ -252,7 +272,12 @@ pub(super) fn note_menu_scope(handlers: &mut crate::view::Handlers) {
     }
 }
 
-fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, at: Option<usize>) {
+fn mount_element(
+    rc: &Rc<RefCell<CoreInner>>,
+    mut el: Element,
+    parent: NodeId,
+    at: Option<usize>,
+) -> NodeId {
     surface_props(&mut el);
     let Element {
         kind,
@@ -264,6 +289,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
         reserve_bold,
         min_lines,
         mut interaction,
+        inline: _,
     } = el;
 
     let node = {
@@ -299,6 +325,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
     for child in children {
         mount_view(rc, child, node);
     }
+    node
 }
 
 /// Create a node and insert it under `parent` at child position `at`.

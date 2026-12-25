@@ -26,6 +26,7 @@ impl Dyn {
                 builder: Rc::new(builder),
                 style: Style::default(),
                 transparent: false,
+                inline: None,
             },
         }
     }
@@ -215,6 +216,7 @@ where
             }),
             scope: None,
             control: None,
+            inline: None,
         }),
     }
 }
