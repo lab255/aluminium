@@ -4459,10 +4459,10 @@ export const schema = {
       ],
       "slots": [
         {
-          "aside": false,
+          "aside": true,
           "doc": "Shown instead of the rows while there are none.",
           "name": "empty",
-          "single": false
+          "single": true
         }
       ],
       "tag": 3607948159

@@ -4138,10 +4138,7 @@ pub(crate) static TABLE: CompositeSpec =
         TYPE_SELECT,
         SCROLL_TO,
     ])
-    .slots(&[SlotSpec::new(
-        "empty",
-        "Shown instead of the rows while there are none.",
-    )])
+    .slots(&[SlotSpec::one("empty", "Shown instead of the rows while there are none.").aside()])
     .events(&["Selected", "Activated", "SortRequested", "ColumnsChanged"])
     .rows(|c, write| c.write_rows(write, record_row))
     .takes_context_menu();
