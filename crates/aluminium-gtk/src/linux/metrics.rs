@@ -96,7 +96,7 @@ enum Table {
         /// A calendar's size, and the language it was measured in.
         calendar: RefCell<Option<(String, Size)>>,
         /// A colour well's, at each of [`SIZES`].
-        well: OnceCell<[ControlMetrics; SIZES.len()]>,
+        well: OnceCell<Box<[ControlMetrics; SIZES.len()]>>,
     },
 }
 
@@ -144,7 +144,7 @@ impl Metrics {
                 })
                 .collect(),
             Table::Measured { controls, well, .. } => {
-                let wells = SIZES.into_iter().zip(*well.get_or_init(color_well));
+                let wells = SIZES.into_iter().zip(**well.get_or_init(color_well));
                 let wells = wells.map(|(size, m)| (WidgetKind::ColorWell, size, m));
                 controls.iter().copied().chain(wells).collect()
             }
@@ -479,7 +479,7 @@ fn measure_on(
 }
 
 /// A colour well's metrics at each of [`SIZES`].
-fn color_well() -> [ControlMetrics; SIZES.len()] {
+fn color_well() -> Box<[ControlMetrics; SIZES.len()]> {
     let window = gtk4::Window::new();
     let canvas = Canvas::new();
     window.set_child(Some(&canvas));
@@ -491,7 +491,7 @@ fn color_well() -> [ControlMetrics; SIZES.len()] {
             .with_alignment_insets(m.insets)
     });
     window.destroy();
-    metrics
+    Box::new(metrics)
 }
 
 /// The measurement style at `size`.
