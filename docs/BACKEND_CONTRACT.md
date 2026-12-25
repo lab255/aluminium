@@ -490,7 +490,8 @@ so the two can be compared.
   draws none, even where the platform leaves the focus on it (Win32, when a
   focused control inside it is removed). On Win32 the ring shows while the
   keyboard is used: Tab, the arrows and F6 bring it, a press of the pointer
-  hides it (`win32/cues.rs`).
+  hides it (`win32/cues.rs`). A toolbar's items follow the same rule. Input
+  an open menu takes changes nothing behind it.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. AppKit must rebuild the key-view loop from sibling order; Win32

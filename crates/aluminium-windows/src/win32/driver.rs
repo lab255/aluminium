@@ -1944,12 +1944,19 @@ impl Win32TestDriver {
         .then_some(ControlSize::Regular)
     }
 
-    /// The style a Button is drawn in (`button.rs`); `None` for other
-    /// kinds.
+    /// The style a Button is drawn in (`button.rs`): `Bordered`, comctl32's
+    /// only look, when the renderer is not installed on it. `None` for
+    /// other kinds.
     pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
         let st = self.session.shared.state.borrow();
         let w = st.widgets.get(&id.0)?;
-        (w.kind == WidgetKind::Button).then_some(w.button_style)
+        (w.kind == WidgetKind::Button).then(|| {
+            if super::button::installed(w.hwnd, id) {
+                w.button_style
+            } else {
+                ButtonStyle::Bordered
+            }
+        })
     }
 
     fn kind(&self, id: WidgetId) -> Option<WidgetKind> {

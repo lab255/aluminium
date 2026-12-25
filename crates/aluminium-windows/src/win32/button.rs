@@ -23,18 +23,19 @@ use aluminium_core::protocol::{
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, RedrawWindow, COLOR_BTNFACE, COLOR_BTNTEXT,
-    COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOWTEXT,
-    DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, PAINTSTRUCT,
-    RDW_INVALIDATE, RDW_UPDATENOW,
+    COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC,
+    HFONT, PAINTSTRUCT, RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, SendMessageW, BM_CLICK, BM_GETSTATE, BM_SETCHECK, BM_SETSTATE, BM_SETSTYLE,
-    WM_CAPTURECHANGED, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETTEXT, WM_THEMECHANGED, WM_UPDATEUISTATE,
+    GetClientRect, GetWindowLongW, SendMessageW, BM_CLICK, BM_GETSTATE, BM_SETCHECK, BM_SETSTATE,
+    BM_SETSTYLE, GWL_STYLE, PRF_CLIENT, WM_CAPTURECHANGED, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETREDRAW, WM_SETTEXT,
+    WM_THEMECHANGED, WM_UPDATEUISTATE, WS_VISIBLE,
 };
 
 use super::appearance::{sys_color, system_rgba, Palette};
@@ -218,7 +219,9 @@ fn contrast_look(style: ButtonStyle, pointer: Pointer) -> Look {
     let (fill, border, label) = match (style, pointer) {
         (ButtonStyle::Link, _) => {
             return Look {
-                fill: None,
+                // `SystemControlPageBackgroundTransparentBrush`, which is
+                // the window's colour here, not transparent.
+                fill: Some(sys_color(COLOR_WINDOW)),
                 border: None,
                 label: match pointer {
                     Rest => sys_color(COLOR_HOTLIGHT),
@@ -226,7 +229,7 @@ fn contrast_look(style: ButtonStyle, pointer: Pointer) -> Look {
                     Pressed => highlight,
                     Disabled => gray,
                 },
-            }
+            };
         }
         (_, Disabled) => (face, gray, gray),
         (ButtonStyle::Prominent, Rest) => (highlight, highlight, on_highlight),
@@ -350,6 +353,11 @@ pub(super) unsafe extern "system" fn button_proc(
     unsafe { drawn_proc(args, uidsubclass, dwrefdata, Some(button_proc), paint) }
 }
 
+/// Whether [`button_proc`] draws push button `id`, `hwnd`.
+pub(super) fn installed(hwnd: HWND, id: WidgetId) -> bool {
+    comctl32().has_window_subclass(hwnd, Some(button_proc), id.0 as usize)
+}
+
 /// Install `procedure`, a [`drawn_proc`], on the live button `hwnd`. The
 /// button keeps comctl32's look if it cannot be.
 pub(super) fn install(
@@ -381,18 +389,32 @@ fn redraws_after(msg: u32) -> bool {
             | WM_LBUTTONDOWN
             | WM_LBUTTONDBLCLK
             | WM_LBUTTONUP
-            | WM_MOUSEMOVE
-            | WM_MOUSELEAVE
             | WM_CAPTURECHANGED
             | WM_SETFOCUS
             | WM_KILLFOCUS
             | WM_ENABLE
-            | WM_KEYDOWN
-            | WM_KEYUP
             | WM_UPDATEUISTATE
             | WM_SETTEXT
             | WM_THEMECHANGED
     )
+}
+
+/// These come in streams (a moving pointer, a held key) and only sometimes
+/// change what the button shows: it is redrawn when they did.
+fn may_change_state(msg: u32) -> bool {
+    matches!(msg, WM_MOUSEMOVE | WM_MOUSELEAVE | WM_KEYDOWN | WM_KEYUP)
+}
+
+/// On these comctl32 draws its own look straight onto the window, which
+/// would show until the button is redrawn.
+fn draws_at_once(msg: u32) -> bool {
+    matches!(msg, WM_ENABLE | WM_SETTEXT)
+}
+
+/// `BM_GETSTATE`: checked, pushed, focused, hot.
+fn state_of(hwnd: HWND) -> isize {
+    // SAFETY: a plain query; a window that is gone answers 0.
+    unsafe { SendMessageW(hwnd, BM_GETSTATE, None, None).0 }
 }
 
 /// The subclass of a `BUTTON` that `paint` draws: it keeps the button's
@@ -450,17 +472,25 @@ pub(super) unsafe fn drawn_proc(
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: this is the button's WM_PAINT.
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            let painted = buffered(hdc);
+            if !buffered(hdc) {
+                // Direct2D failed: the button's own look, here and now.
+                // Once EndPaint has validated the window, a forwarded
+                // WM_PAINT would have nothing to paint.
+                // SAFETY: standard forwarding; hdc is live until EndPaint.
+                unsafe {
+                    comctl.def_subclass_proc(
+                        hwnd,
+                        WM_PRINTCLIENT,
+                        WPARAM(hdc.0 as usize),
+                        LPARAM(PRF_CLIENT as isize),
+                    );
+                }
+            }
             // SAFETY: pairs the BeginPaint above.
             unsafe {
                 let _ = EndPaint(hwnd, &ps);
             }
-            if painted {
-                LRESULT(0)
-            } else {
-                // Direct2D failed: the button draws itself next time.
-                forward()
-            }
+            LRESULT(0)
         }
         WM_PRINTCLIENT => {
             if buffered(HDC(wparam.0 as *mut _)) {
@@ -470,8 +500,23 @@ pub(super) unsafe fn drawn_proc(
             }
         }
         _ => {
+            let before = may_change_state(msg).then(|| state_of(hwnd));
+            // SAFETY: a plain query, and standard forwarding.
+            let (held, set_redraw) = unsafe {
+                let visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+                let set = |on: usize| {
+                    comctl.def_subclass_proc(hwnd, WM_SETREDRAW, WPARAM(on), LPARAM(0));
+                };
+                (draws_at_once(msg) && visible, set)
+            };
+            if held {
+                set_redraw(0);
+            }
             let result = forward();
-            if redraws_after(msg) {
+            if held {
+                set_redraw(1);
+            }
+            if redraws_after(msg) || before.is_some_and(|before| before != state_of(hwnd)) {
                 // SAFETY: a live window of this thread.
                 unsafe {
                     let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);

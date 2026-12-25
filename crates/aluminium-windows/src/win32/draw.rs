@@ -120,6 +120,12 @@ fn dc_target(factory: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
     unsafe { factory.CreateDCRenderTarget(&props) }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: Direct2D fails, as it does when the device is lost.
+    pub(super) static FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Paint into `hdc` (whose client area is `rect`, pixels) with `draw`,
 /// on the session's render target. Returns false when Direct2D is not
 /// available, so the caller can paint with GDI instead.
@@ -129,6 +135,10 @@ pub(super) fn with_target(
     rect: &RECT,
     draw: impl FnOnce(&ID2D1Factory, &ID2D1RenderTarget) -> Result<()>,
 ) -> bool {
+    #[cfg(test)]
+    if FAIL.with(std::cell::Cell::get) {
+        return false;
+    }
     let mut slot = shared.d2d.borrow_mut();
     if slot.is_none() {
         // SAFETY: creates a single-threaded factory used on this thread.

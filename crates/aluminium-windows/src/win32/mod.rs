@@ -628,8 +628,6 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
     let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
-    // The focus visual follows what was used last, whoever takes it.
-    cues::follow(msg);
     // An open menu that the backend draws has the keyboard and the pointer.
     // Then a drawn menu bar in bar mode has the keyboard.
     if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {
@@ -637,6 +635,9 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         absorb_panic(shared);
         return;
     }
+    // The focus visual follows what was used last. Input a menu took above
+    // was the menu's, and leaves the content's as it was.
+    cues::follow(msg);
     // An alert drawn inside its window is a dialog of its own, with no
     // modal loop: its keys go through the dialog manager here.
     if let Some(popup) = drawn_alert::popup_of(shared, msg) {

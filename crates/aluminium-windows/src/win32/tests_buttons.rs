@@ -3,36 +3,55 @@
 //! expected are WinUI's published ones (`Button_themeresources.xaml`)
 //! composited over the window's face, at 100, 150 and 200 percent.
 
+use std::cell::RefCell;
+
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Appearance, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Appearance, Key, WidgetId, WidgetKind, WindowId};
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::core::w;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateCompatibleDC, DeleteDC, DrawTextW, SelectObject, DT_CALCRECT,
-    DT_NOPREFIX, HGDIOBJ, SYS_COLOR_INDEX,
+    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, FillRect, GetDC, GetPixel, RedrawWindow, ReleaseDC, SelectObject,
+    UpdateWindow, DT_CALCRECT, DT_NOPREFIX, HGDIOBJ, RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY,
+    SYS_COLOR_INDEX,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_SPACE, VK_TAB};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, VK_DOWN, VK_ESCAPE, VK_SPACE, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, BM_SETSTATE, SPI_SETHIGHCONTRAST, WM_GETFONT, WM_MOUSEMOVE, WM_SETTINGCHANGE,
+    GetClientRect, PostMessageW, SendMessageW, SetWindowTextW, BM_SETSTATE, SPI_SETHIGHCONTRAST,
+    WM_CONTEXTMENU, WM_GETFONT, WM_MOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE,
 };
+
+use crate::command_bar_logic::Slot;
 
 use super::appearance::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
+use super::button::button_proc;
+use super::comctl::comctl32;
 use super::driver::Win32TestDriver;
+use super::driver_toolbar::ToolbarFocus;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
+use super::tests_command_bar::{bar_app, item, Log};
+use super::tests_drawn_menus::{shown, to_front, until};
 use super::tests_interaction::button_named;
 use super::tests_primitives::capture;
 
 const W: WindowId = WindowId(1);
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 
-/// Restores the overrides a test sets, however it ends.
+/// Restores the overrides and failures a test sets, however it ends.
 struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
         ACCENT_OVERRIDE.with(|a| a.set(None));
         CONTRAST_THEME.with(|t| t.set(None));
+        super::draw::FAIL.with(|f| f.set(false));
     }
 }
 
@@ -46,8 +65,12 @@ struct Shot {
 
 impl Shot {
     fn of(driver: &Win32TestDriver, id: WidgetId) -> Shot {
+        Shot::at_screen(driver, screen_rect(driver.hwnd(id).unwrap()))
+    }
+
+    /// What window 1 shows in `rect`, in screen pixels.
+    fn at_screen(driver: &Win32TestDriver, rect: RECT) -> Shot {
         let window = driver.window_hwnd(W).unwrap();
-        let rect = screen_rect(driver.hwnd(id).unwrap());
         let mut origin = POINT::default();
         // SAFETY: a plain query on a live window.
         let _ = unsafe { ClientToScreen(window, &mut origin) };
@@ -98,16 +121,43 @@ impl Shot {
         )
     }
 
-    /// The label's pixel nearest `want`, and how far off it is.
-    fn label(&self, want: u32) -> (u32, u32) {
+    /// The label's ink: in each channel (ClearType covers them apart), the
+    /// value furthest from the fill, where a stem covers the most of it.
+    fn label(&self) -> u32 {
         let inset = (10.0 * self.scale) as i32;
-        (inset..self.w - inset)
-            .flat_map(|x| (self.h / 4..self.h * 3 / 4).map(move |y| (x, y)))
-            .map(|(x, y)| self.at(x, y))
-            .map(|p| (off(p, want), p))
-            .min()
-            .map(|(by, p)| (p, by))
-            .expect("a label")
+        let fill = self.fill();
+        [0xFF0000, 0xFF00, 0xFF]
+            .map(|channel| {
+                (inset..self.w - inset)
+                    .flat_map(|x| (self.h / 4..self.h * 3 / 4).map(move |y| (x, y)))
+                    .map(|(x, y)| self.at(x, y) & channel)
+                    .max_by_key(|p| p.abs_diff(fill & channel))
+                    .expect("a label")
+            })
+            .into_iter()
+            .sum()
+    }
+
+    /// Whether it has the focus visual: its outer stroke along the middle
+    /// of the left edge, `0x1A1A1A` or so on a light window.
+    fn ringed(&self) -> bool {
+        (self.h * 3 / 8..self.h * 5 / 8).all(|y| self.at(0, y) & 0xFF < 0x40)
+    }
+}
+
+/// `label` is ink of colour `want` on `fill`: never past it, and at least
+/// two thirds of the way there (a thin stem does not cover a pixel).
+#[track_caller]
+fn assert_ink(what: &str, shot: &Shot, want: u32) {
+    let (fill, label) = (shot.fill(), shot.label());
+    for s in [16, 8, 0] {
+        let channel = |c: u32| ((c >> s) & 0xFF) as i32;
+        let (from, to, got) = (channel(fill), channel(want), channel(label));
+        let (reach, went) = ((to - from).abs(), (got - from) * (to - from).signum());
+        assert!(
+            (reach * 2 / 3 - 4..=reach + 4).contains(&went) || reach == 0,
+            "{what}: label {label:06X} on {fill:06X}, want {want:06X}"
+        );
     }
 }
 
@@ -188,62 +238,114 @@ fn buttons_have_winuis_colours_in_every_style_and_state() {
     let _restore = Restore;
     ACCENT_OVERRIDE.with(|a| a.set(Some(Rgba::rgb(0x00, 0x5F, 0xB8))));
     let mut driver = start(styles());
-    // Rest, pointer over, pressed, disabled.
-    type Fills = [(&'static str, [u32; 4]); 4];
-    let light: Fills = [
-        ("Bordered", [0xFBFBFB, 0xF6F6F6, 0xF5F5F5, 0xF5F5F5]),
-        ("Prominent", [0x005FB8, 0x186EBE, 0x317DC4, 0xBFBFBF]),
-        ("Plain", [0xF3F3F3, 0xEAEAEA, 0xEDEDED, 0xF3F3F3]),
-        ("Link", [0xF3F3F3, 0xEAEAEA, 0xEDEDED, 0xF3F3F3]),
+    /// The fill, the label, and the border's outermost row at the top and
+    /// at the bottom.
+    type Look = (u32, u32, (u32, u32));
+    /// Rest, pointer over, pressed, disabled.
+    type Style = (&'static str, [Look; 4]);
+    // A borderless button's edge is its fill.
+    let flat = |fill, label| (fill, label, (fill, fill));
+    let light: [Style; 4] = [
+        (
+            "Bordered",
+            [
+                (0xFBFBFB, 0x1B1B1B, (0xE5E5E5, 0xCCCCCC)),
+                (0xF6F6F6, 0x1A1A1A, (0xE5E5E5, 0xCCCCCC)),
+                (0xF5F5F5, 0x5D5D5D, (0xE5E5E5, 0xE5E5E5)),
+                (0xF5F5F5, 0x9D9D9D, (0xE5E5E5, 0xE5E5E5)),
+            ],
+        ),
+        (
+            "Prominent",
+            [
+                (0x005FB8, 0xFFFFFF, (0x146CBE, 0x00396E)),
+                (0x186EBE, 0xFFFFFF, (0x2A79C3, 0x0E4272)),
+                flat(0x317DC4, 0xC1D8ED),
+                flat(0xBFBFBF, 0xFFFFFF),
+            ],
+        ),
+        (
+            "Plain",
+            [
+                flat(0xF3F3F3, 0x1A1A1A),
+                flat(0xEAEAEA, 0x191919),
+                flat(0xEDEDED, 0x5A5A5A),
+                flat(0xF3F3F3, 0x9B9B9B),
+            ],
+        ),
+        (
+            "Link",
+            [
+                flat(0xF3F3F3, 0x005FB8),
+                flat(0xEAEAEA, 0x005FB8),
+                flat(0xEDEDED, 0x005FB8),
+                flat(0xF3F3F3, 0x9B9B9B),
+            ],
+        ),
     ];
-    let dark: Fills = [
-        ("Bordered", [0x2D2D2D, 0x323232, 0x272727, 0x2A2A2A]),
-        ("Prominent", [0x669FD4, 0x5F93C2, 0x5886B0, 0x434343]),
-        ("Plain", [0x202020, 0x2D2D2D, 0x292929, 0x202020]),
-        ("Link", [0x202020, 0x2D2D2D, 0x292929, 0x202020]),
+    let dark: [Style; 4] = [
+        (
+            "Bordered",
+            [
+                (0x2D2D2D, 0xFFFFFF, (0x353535, 0x303030)),
+                (0x323232, 0xFFFFFF, (0x353535, 0x303030)),
+                (0x272727, 0xCECECE, (0x303030, 0x303030)),
+                (0x2A2A2A, 0x787878, (0x303030, 0x303030)),
+            ],
+        ),
+        (
+            "Prominent",
+            [
+                (0x669FD4, 0x000000, (0x72A7D7, 0x5889B7)),
+                (0x5F93C2, 0x000000, (0x6C9BC7, 0x527FA7)),
+                flat(0x5886B0, 0x2C4358),
+                flat(0x434343, 0xA6A6A6),
+            ],
+        ),
+        (
+            "Plain",
+            [
+                flat(0x202020, 0xFFFFFF),
+                flat(0x2D2D2D, 0xFFFFFF),
+                flat(0x292929, 0xCECECE),
+                flat(0x202020, 0x717171),
+            ],
+        ),
+        (
+            "Link",
+            [
+                flat(0x202020, 0x99EBFF),
+                flat(0x2D2D2D, 0x99EBFF),
+                flat(0x292929, 0x99EBFF),
+                flat(0x202020, 0x717171),
+            ],
+        ),
     ];
-    // The labels at rest.
-    let light_labels = [0x1B1B1B, 0xFFFFFF, 0x1B1B1B, 0x005FB8];
-    let dark_labels = [0xFFFFFF, 0x000000, 0xFFFFFF, 0x99EBFF];
-    // The outermost row of the border at the top and at the bottom.
-    let light_edges = [(0xE5E5E5, 0xCCCCCC), (0x146CBE, 0x00396E)];
-    let dark_edges = [(0x353535, 0x303030), (0x72A7D7, 0x5889B7)];
-    for (appearance, fills, labels, edges) in [
-        (Appearance::Light, light, light_labels, light_edges),
-        (Appearance::Dark, dark, dark_labels, dark_edges),
-    ] {
+    let check = |case: String, shot: Shot, (fill, label, edges): Look| {
+        assert_near(&format!("{case}: fill"), shot.fill(), fill);
+        assert_ink(&case, &shot, label);
+        let got = shot.edges();
+        assert_near(&format!("{case}: top edge"), got.0, edges.0);
+        assert_near(&format!("{case}: bottom edge"), got.1, edges.1);
+    };
+    for (appearance, styles) in [(Appearance::Light, light), (Appearance::Dark, dark)] {
         driver.set_system_appearance(Some(appearance));
         for scale in SCALES {
             driver.simulate_scale(W, scale).unwrap();
             driver.pump(SETTLE);
-            for (n, (name, want)) in fills.iter().enumerate() {
-                let case = format!("{name}, {appearance:?} at {scale}");
+            for (name, [rest, over, pressed, disabled]) in styles {
+                let case = |state| format!("{name} {state}, {appearance:?} at {scale}");
                 let id = button_named(&driver, name);
                 let hwnd = driver.hwnd(id).unwrap();
-                let rest = Shot::of(&driver, id);
-                assert_near(&format!("{case}: fill"), rest.fill(), want[0]);
-                let (label, by) = rest.label(labels[n]);
-                assert!(
-                    by <= 80,
-                    "{case}: label {label:06X}, want {:06X}",
-                    labels[n]
-                );
-                if let Some((top, bottom)) = edges.get(n) {
-                    let got = rest.edges();
-                    assert_near(&format!("{case}: top edge"), got.0, *top);
-                    assert_near(&format!("{case}: bottom edge"), got.1, *bottom);
-                }
+                check(case("at rest"), Shot::of(&driver, id), rest);
                 point_at(hwnd, false);
-                let over = Shot::of(&driver, id).fill();
-                assert_near(&format!("{case}: pointer over"), over, want[1]);
+                check(case("pointed at"), Shot::of(&driver, id), over);
                 point_at(hwnd, true);
-                let pressed = Shot::of(&driver, id).fill();
-                assert_near(&format!("{case}: pressed"), pressed, want[2]);
+                check(case("pressed"), Shot::of(&driver, id), pressed);
                 point_at(hwnd, false);
                 driver.pump(SETTLE);
-                let disabled = button_named(&driver, &format!("No {name}"));
-                let disabled = Shot::of(&driver, disabled).fill();
-                assert_near(&format!("{case}: disabled"), disabled, want[3]);
+                let id = button_named(&driver, &format!("No {name}"));
+                check(case("disabled"), Shot::of(&driver, id), disabled);
             }
         }
     }
@@ -327,7 +429,7 @@ fn a_contrast_theme_paints_buttons_in_its_own_colours() {
         COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
     };
     static THEME: [(SYS_COLOR_INDEX, Rgba); 8] = [
-        (COLOR_WINDOW, Rgba::rgb(0x00, 0x00, 0x00)),
+        (COLOR_WINDOW, Rgba::rgb(0x10, 0x10, 0x10)),
         (COLOR_WINDOWTEXT, Rgba::rgb(0xFF, 0xFF, 0xFF)),
         (COLOR_HIGHLIGHT, Rgba::rgb(0xD6, 0xB4, 0xFD)),
         (COLOR_HIGHLIGHTTEXT, Rgba::rgb(0x2B, 0x2B, 0x2B)),
@@ -356,47 +458,70 @@ fn a_contrast_theme_paints_buttons_in_its_own_colours() {
         }
     }
     driver.pump(SETTLE);
-    // Fill, border and label: at rest, with the pointer over it, disabled.
-    let cases = [
-        (
-            "Bordered",
-            [
-                (0x000000, 0xFFEE32, 0xFFEE32),
-                (0x2B2B2B, 0xD6B4FD, 0xD6B4FD),
-                (0x000000, 0xA6A6A6, 0xA6A6A6),
-            ],
-        ),
-        (
-            "Prominent",
-            [
-                (0xD6B4FD, 0xD6B4FD, 0x2B2B2B),
-                (0xFFEE32, 0xD6B4FD, 0x000000),
-                (0x000000, 0xA6A6A6, 0xA6A6A6),
-            ],
-        ),
+    // Fill, border and label: at rest, pointed at, pressed, disabled.
+    let standard = [
+        (0x000000, 0xFFEE32, 0xFFEE32),
+        (0x2B2B2B, 0xD6B4FD, 0xD6B4FD),
+        (0x2B2B2B, 0x2B2B2B, 0xD6B4FD),
+        (0x000000, 0xA6A6A6, 0xA6A6A6),
     ];
+    let accent = [
+        (0xD6B4FD, 0xD6B4FD, 0x2B2B2B),
+        (0xFFEE32, 0xD6B4FD, 0x000000),
+        (0x000000, 0xD6B4FD, 0xD6B4FD),
+        (0x000000, 0xA6A6A6, 0xA6A6A6),
+    ];
+    // On the window's colour, which is not the face behind it.
+    let link = [0x8080FF, 0xFFFFFF, 0xD6B4FD, 0xA6A6A6].map(|label| (0x101010, 0x101010, label));
     let check = |what: String, shot: Shot, (fill, border, label): (u32, u32, u32)| {
         assert_near(&format!("{what}: fill"), shot.fill(), fill);
         assert_near(&format!("{what}: border"), shot.edges().0, border);
-        let (got, by) = shot.label(label);
-        assert!(by <= 80, "{what}: label {got:06X}, want {label:06X}");
+        assert_ink(&what, &shot, label);
     };
-    for (name, [rest, over, disabled]) in cases {
+    for (name, [rest, over, pressed, disabled]) in [
+        ("Bordered", standard),
+        ("Prominent", accent),
+        ("Plain", standard),
+        ("Link", link),
+    ] {
         let id = button_named(&driver, name);
+        let hwnd = driver.hwnd(id).unwrap();
         check(format!("{name} at rest"), Shot::of(&driver, id), rest);
-        point_at(driver.hwnd(id).unwrap(), false);
+        point_at(hwnd, false);
         check(format!("{name} pointed at"), Shot::of(&driver, id), over);
+        point_at(hwnd, true);
+        check(format!("{name} pressed"), Shot::of(&driver, id), pressed);
+        point_at(hwnd, false);
         driver.pump(SETTLE);
         let id = button_named(&driver, &format!("No {name}"));
         check(format!("{name} disabled"), Shot::of(&driver, id), disabled);
     }
 }
 
-/// Whether `id` shows the focus visual: its outer stroke along the middle
-/// of the left edge, `0x1A1A1A` or so on a light window.
+/// Whether `id` shows the focus visual.
 fn ringed(driver: &Win32TestDriver, id: WidgetId) -> bool {
-    let shot = Shot::of(driver, id);
-    (shot.h * 3 / 8..shot.h * 5 / 8).all(|y| shot.at(0, y) & 0xFF < 0x40)
+    Shot::of(driver, id).ringed()
+}
+
+/// Press and release the primary button in the middle of `rect`, in screen
+/// pixels.
+fn click(driver: &mut Win32TestDriver, rect: RECT) {
+    let mut origin = POINT::default();
+    // SAFETY: a plain query on a live window.
+    let _ = unsafe { ClientToScreen(driver.window_hwnd(W).unwrap(), &mut origin) };
+    let scale = driver.window_scale(W);
+    let at = (
+        ((rect.left + rect.right) / 2 - origin.x) as f32 / scale,
+        ((rect.top + rect.bottom) / 2 - origin.y) as f32 / scale,
+    );
+    let left = PointerButton::Primary;
+    driver.pointer_down(W, at, left, Modifiers::NONE).unwrap();
+    driver.pointer_up(W, at, left, Modifiers::NONE).unwrap();
+    driver.pump(SETTLE);
+}
+
+fn click_on(driver: &mut Win32TestDriver, id: WidgetId) {
+    click(driver, screen_rect(driver.hwnd(id).unwrap()));
 }
 
 /// The focus visual is on the focused button alone, comes with the
@@ -412,23 +537,7 @@ fn the_focus_visual_follows_the_keyboard_and_leaves_with_the_pointer() {
     driver.pump(SETTLE);
     let first = button_named(&driver, "Bordered");
     let plain = button_named(&driver, "Plain");
-    let click = |driver: &mut Win32TestDriver, id: WidgetId| {
-        let frame = driver.snapshot(id).unwrap().frame;
-        let shot = screen_rect(driver.hwnd(id).unwrap());
-        let mut origin = POINT::default();
-        // SAFETY: a plain query on a live window.
-        let _ = unsafe { ClientToScreen(driver.window_hwnd(W).unwrap(), &mut origin) };
-        let scale = driver.window_scale(W);
-        let at = (
-            (shot.left - origin.x) as f32 / scale + frame.width / 2.0,
-            (shot.top - origin.y) as f32 / scale + frame.height / 2.0,
-        );
-        let left = PointerButton::Primary;
-        driver.pointer_down(W, at, left, Modifiers::NONE).unwrap();
-        driver.pointer_up(W, at, left, Modifiers::NONE).unwrap();
-        driver.pump(SETTLE);
-    };
-    click(&mut driver, first);
+    click_on(&mut driver, first);
     assert!(!ringed(&driver, first), "a click shows no focus visual");
     // To "Prominent", then to "Plain".
     for from in [first, button_named(&driver, "Prominent")] {
@@ -438,8 +547,312 @@ fn the_focus_visual_follows_the_keyboard_and_leaves_with_the_pointer() {
     assert_eq!(driver.focused(), Some(plain));
     assert!(ringed(&driver, plain), "Tab shows it on what it focused");
     assert!(!ringed(&driver, first), "and nowhere else");
-    click(&mut driver, plain);
+    click_on(&mut driver, plain);
     assert!(!ringed(&driver, plain), "the pointer takes it away");
+    driver.press_key(plain, VK_TAB.0);
+    driver.pump(SETTLE);
+    let link = button_named(&driver, "Link");
+    assert_eq!(driver.focused(), Some(link));
+    assert!(ringed(&driver, link), "and the keyboard brings it back");
+}
+
+/// The command bar's focus visual follows the keyboard as the content's
+/// does: F6 and the arrows show it, a press on the bar hides it, though
+/// the bar keeps the focus.
+#[test]
+fn a_press_after_f6_takes_the_focus_visual_off_the_bar() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let mut driver = start(bar_app(Log::default(), signal(false), signal(false), 640.0));
+    driver.set_system_appearance(Some(Appearance::Light));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let slot = |driver: &Win32TestDriver, title: &str| {
+        let items = driver.toolbar_items(W);
+        let index = items.iter().position(|i| i.title == title).unwrap();
+        let st = driver.session().shared.state.borrow();
+        let w = &st.windows[&W.0];
+        let bar = w.bar.as_ref().unwrap();
+        let r = bar.slot_rect(Slot::Item(index), w.dpi).unwrap();
+        let at = screen_rect(bar.hwnd);
+        RECT {
+            left: at.left + r.left,
+            top: at.top + r.top,
+            right: at.left + r.right,
+            bottom: at.top + r.bottom,
+        }
+    };
+    let ringed = |driver: &Win32TestDriver, title: &str| {
+        Shot::at_screen(driver, slot(driver, title)).ringed()
+    };
+    let add = Some(ToolbarFocus::Item(item(&driver, "Add").id));
+    driver.key_press(W, Key::F(6), Modifiers::NONE).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_focus(W), add);
+    assert!(ringed(&driver, "Add"), "F6 shows it");
+    let at = slot(&driver, "Add");
+    click(&mut driver, at);
+    assert_eq!(driver.toolbar_focus(W), add, "the bar keeps the focus");
+    assert!(!ringed(&driver, "Add"), "the pointer takes it away");
+    driver
+        .key_press(W, Key::ArrowRight, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(ringed(&driver, "Share"), "an arrow brings it back");
+    assert!(!ringed(&driver, "Add"));
+}
+
+/// The keys that move in an open menu are the menu's: they show no focus
+/// visual on the button behind it, focused by a click.
+#[test]
+fn a_menus_keys_show_no_focus_visual_behind_it() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let mut driver = start(
+        App::new().window(
+            Window::new("Menu", || {
+                Surface::new()
+                    .padding(16.0)
+                    .child(Button::new("Behind"))
+                    .context_menu(|| {
+                        Menu::new("")
+                            .item(MenuItem::new("One", || {}))
+                            .item(MenuItem::new("Two", || {}))
+                    })
+                    .into()
+            })
+            .size(300.0, 200.0),
+        ),
+    );
+    driver.set_system_appearance(Some(Appearance::Light));
+    to_front(&mut driver);
+    let button = button_named(&driver, "Behind");
+    click_on(&mut driver, button);
+    assert_eq!(driver.focused(), Some(button));
+    assert!(!ringed(&driver, button));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    let hwnd = driver.hwnd(surface).unwrap();
+    let at = screen_rect(hwnd);
+    let point = LPARAM(((at.top as isize + 4) << 16) | (at.left as isize + 4));
+    // SAFETY: a post to a live window of this thread, as the pointer's.
+    unsafe { PostMessageW(Some(hwnd), WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), point) }.unwrap();
+    until(&mut driver, "the menu opens", |d| shown(d).len() == 1);
+    for _ in 0..2 {
+        driver.press_key(button, VK_DOWN.0);
+        driver.run_for(SETTLE);
+    }
+    assert_eq!(
+        shown(&driver)[0].highlighted.as_deref(),
+        Some("Two"),
+        "the menu took them"
+    );
+    assert!(!ringed(&driver, button), "while the menu is open");
+    driver.press_key(button, VK_ESCAPE.0);
+    until(&mut driver, "the menu closes", |d| shown(d).is_empty());
+    driver.run_for(SETTLE);
+    assert_eq!(driver.focused(), Some(button));
+    assert!(!ringed(&driver, button), "and once it has closed");
+}
+
+/// What the screen has of `hwnd`: its own surface, not a print of it.
+fn on_screen(hwnd: HWND) -> Vec<u32> {
+    let mut rect = RECT::default();
+    // SAFETY: plain queries on a live window; the DCs and the bitmap are
+    // released, the bitmap deselected first.
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rect);
+        let (w, h) = (rect.right, rect.bottom);
+        let from = GetDC(Some(hwnd));
+        let dc = CreateCompatibleDC(Some(from));
+        let bitmap = CreateCompatibleBitmap(from, w, h);
+        let old = SelectObject(dc, bitmap.into());
+        BitBlt(dc, 0, 0, w, h, Some(from), 0, 0, SRCCOPY).unwrap();
+        let pixels = (0..w * h).map(|i| GetPixel(dc, i % w, i / w).0).collect();
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(Some(hwnd), from);
+        pixels
+    }
+}
+
+/// When Direct2D fails in a paint, the button is painted all the same, by
+/// comctl32, in that paint: another comes only when something changes.
+#[test]
+fn a_button_whose_drawing_fails_is_not_left_blank() {
+    let _serial = serial();
+    let _restore = Restore;
+    let mut driver = start(styles());
+    driver.pump(SETTLE);
+    let hwnd = driver.hwnd(button_named(&driver, "Bordered")).unwrap();
+    let blank = 0x00FF00FF;
+    super::draw::FAIL.with(|f| f.set(true));
+    // SAFETY: a brush of our own, over a live window of this thread.
+    unsafe {
+        let dc = GetDC(Some(hwnd));
+        let brush = CreateSolidBrush(COLORREF(blank));
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        FillRect(dc, &rect, brush);
+        let _ = DeleteObject(brush.into());
+        ReleaseDC(Some(hwnd), dc);
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    let shown = on_screen(hwnd);
+    let left = shown.iter().filter(|p| **p == blank).count();
+    // comctl32 leaves the corners outside its rounded shape to the parent.
+    assert!(left * 50 < shown.len(), "{left} of {} blank", shown.len());
+    let face = shown[shown.len() / 2 + 4];
+    let ink = |p: &u32| off(*p, face) > 100 && *p != blank;
+    assert!(shown.iter().filter(|p| ink(p)).count() > 20, "a label");
+}
+
+/// The style read back is the one drawn: with the renderer gone, it is
+/// comctl32's only one.
+#[test]
+fn a_button_that_is_not_drawn_here_reads_back_as_bordered() {
+    let _serial = serial();
+    let driver = start(styles());
+    let id = button_named(&driver, "Prominent");
+    assert_eq!(driver.button_style(id), Some(ButtonStyle::Prominent));
+    let raw = driver.session().shared.clone();
+    let raw = std::rc::Rc::as_ptr(&raw);
+    // SAFETY: the subclass is ours; the count it held is released, as its
+    // WM_NCDESTROY would.
+    unsafe {
+        let uid = id.0 as usize;
+        let hwnd = driver.hwnd(id).unwrap();
+        let removed = comctl32().remove_window_subclass(hwnd, Some(button_proc), uid);
+        assert!(removed);
+        std::rc::Rc::decrement_strong_count(raw);
+    }
+    assert_eq!(driver.button_style(id), Some(ButtonStyle::Bordered));
+}
+
+thread_local! {
+    /// What was on the screen at the start of each `WM_PAINT` of a button
+    /// that is [`watch`]ed.
+    static BEFORE_PAINT: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keep what the screen shows of the live button `hwnd` as each of its
+/// paints starts, until the button goes.
+fn watch(hwnd: HWND) {
+    unsafe extern "system" fn spy(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        if msg == WM_PAINT {
+            BEFORE_PAINT.with(|b| b.borrow_mut().push(on_screen(hwnd)));
+        }
+        // SAFETY: standard forwarding along the subclass chain.
+        unsafe { comctl32().def_subclass_proc(hwnd, msg, wparam, lparam) }
+    }
+    // SAFETY: the procedure is 'static and owns nothing. Installed last, it
+    // is called first.
+    assert!(unsafe { comctl32().set_window_subclass(hwnd, Some(spy), usize::MAX, 0) });
+}
+
+fn before_paints() -> Vec<Vec<u32>> {
+    BEFORE_PAINT.with(RefCell::take)
+}
+
+/// comctl32 draws a button of its own when the text or the enabled state
+/// changes. It never reaches the screen: until the new look, the old stays.
+#[test]
+fn comctl32s_own_look_never_flashes() {
+    let _serial = serial();
+    let mut driver = start(styles());
+    driver.pump(SETTLE);
+    let hwnd = driver.hwnd(button_named(&driver, "Prominent")).unwrap();
+    watch(hwnd);
+    type Change = fn(HWND);
+    let changes: [(&str, Change); 3] = [
+        ("text", |hwnd| {
+            // SAFETY: a live window of this thread; a static string.
+            unsafe { SetWindowTextW(hwnd, w!("Changed")) }.unwrap();
+        }),
+        ("disabled", |hwnd| {
+            // SAFETY: as above.
+            let _ = unsafe { EnableWindow(hwnd, false) };
+        }),
+        ("enabled", |hwnd| {
+            // SAFETY: as above.
+            let _ = unsafe { EnableWindow(hwnd, true) };
+        }),
+    ];
+    for (what, change) in changes {
+        let old = on_screen(hwnd);
+        before_paints();
+        change(hwnd);
+        let seen = before_paints();
+        assert!(!seen.is_empty(), "{what}: it was redrawn");
+        assert!(seen[0] == old, "{what}: something else was drawn first");
+        assert!(on_screen(hwnd) != old, "{what}: and shows the change");
+    }
+}
+
+/// A pointer moving over a button repaints it when it comes and when it
+/// goes, not at every step.
+#[test]
+fn a_pointer_moving_over_a_button_repaints_it_once() {
+    let _serial = serial();
+    let driver = start(styles());
+    let hwnd = driver.hwnd(button_named(&driver, "Bordered")).unwrap();
+    watch(hwnd);
+    point_at(hwnd, false);
+    assert!(!before_paints().is_empty(), "the pointer came");
+    for x in 0..50 {
+        // SAFETY: plain messages to a live button of this thread.
+        unsafe {
+            SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(LPARAM(10 << 16 | (10 + x))));
+            let _ = UpdateWindow(hwnd);
+        }
+    }
+    assert_eq!(before_paints().len(), 0, "it only moved");
+}
+
+/// Painting keeps no GDI or USER object, in any state.
+#[test]
+fn a_thousand_repaints_leave_nothing_behind() {
+    let _serial = serial();
+    let mut driver = start(styles());
+    let used = || {
+        // SAFETY: plain queries.
+        [GR_GDIOBJECTS, GR_USEROBJECTS]
+            .map(|kind| unsafe { GetGuiResources(GetCurrentProcess(), kind) } as i64)
+    };
+    let mut round = |times: usize| {
+        for n in 0..times {
+            for name in ["Bordered", "Prominent", "Plain", "Link", "No Bordered"] {
+                let hwnd = driver.hwnd(button_named(&driver, name)).unwrap();
+                if n % 2 == 0 {
+                    point_at(hwnd, n % 4 == 0);
+                }
+                // SAFETY: a live window of this thread.
+                unsafe {
+                    let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+                }
+            }
+        }
+        driver.pump(SETTLE);
+    };
+    round(20);
+    let before = used();
+    round(200);
+    let after = used();
+    for (kind, (before, after)) in before.into_iter().zip(after).enumerate() {
+        assert!(after - before <= 4, "kind {kind}: {before} to {after}");
+    }
 }
 
 /// Windows gives a container the focus of a focused control that is
