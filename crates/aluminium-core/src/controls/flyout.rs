@@ -10,28 +10,28 @@ use std::rc::Rc;
 /// `build` makes in it. The overlay layer it is mounted in is outside the
 /// control's own theme scope, so it brings its theme.
 ///
-/// It opens where content of `size` fits, `width` wide while it is open.
+/// It opens where content of `size` fits, and is as wide while it is open.
 /// What is higher than the window leaves room for scrolls: a flyout never
 /// runs past the window, whose edge would cut it off.
 pub(super) fn popover(
     theme: &ThemeHandle,
     anchor: &FocusHandle,
-    size: (f32, f32),
-    width: impl Fn() -> f32 + 'static,
+    size: impl Fn() -> (f32, f32) + 'static,
     build: impl Fn() -> View + 'static,
 ) -> Popover {
-    let fit = PopoverFit::new(anchor, size);
+    let size: Rc<dyn Fn() -> (f32, f32)> = Rc::new(size);
+    let fit = PopoverFit::new(anchor, size.clone());
     let edge = fit.edge;
     let (theme, height) = (theme.clone(), Rc::new(fit.height()));
-    let (width, build) = (Rc::new(width), Rc::new(build));
+    let (content, build) = (size.clone(), Rc::new(build));
     Popover::new(move || {
         let (theme, height) = (theme.clone(), height.clone());
-        let (width, build) = (width.clone(), build.clone());
+        let (size, build) = (size.clone(), build.clone());
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {
                     theme.provide();
-                    scrolling(build(), move || width(), move || height())
+                    scrolling(build(), move || size().0, move || height())
                 }),
                 scope: None,
                 control: None,
@@ -40,7 +40,7 @@ pub(super) fn popover(
     })
     .anchor(anchor)
     .edge(edge)
-    .content_width(size.0)
+    .content_size(content)
 }
 
 fn scrolling(

@@ -494,8 +494,7 @@ impl Picker {
         let popup = flyout::popover(
             &self.theme,
             &self.handle,
-            panel::popup_size(self),
-            move || q.panel_width(),
+            move || panel::popup_size(&q),
             move || panel::popped_up(&p),
         )
         .on_escape(move || {

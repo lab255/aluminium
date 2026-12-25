@@ -2128,11 +2128,13 @@ the popover when clicked; with `surface_button_roles` it carries
 `ButtonRole::Cancel`, so Escape dismisses the popover wherever focus is in
 it (without the capability, Escape dismisses it only while the panel has
 focus). The second is a focused `SurfaceRole::Popover` surface placed on
-the anchor's preferred edge. It flips to the opposite edge when that side
-has less than a third of the window and the opposite side has more, and it
-is kept inside the window (less an 8-point margin) along the other axis.
-While it is open it follows its anchor when the window resizes, on the
-edge it opened on, without rebuilding its content.
+the anchor's preferred edge. It opens on the opposite edge when that side
+has less than a third of the window and the opposite side has more, or when
+its content fits only there. With room on neither side it takes the larger
+one. It is always inside the window (less an 8-point margin), over its
+anchor if it must. While it is open it follows its anchor when the window
+resizes, without rebuilding its content: it stays on the edge it opened on
+while it fits there, and goes by the same rule while it does not.
 
 ## Surface roles
 

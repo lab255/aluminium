@@ -1724,6 +1724,8 @@ fn an_open_flyout_stays_in_a_window_that_shrinks() {
         ((20.0, 200.0), (640.0, 420.0), (300.0, 420.0)),
         ((400.0, 200.0), (640.0, 420.0), (460.0, 420.0)),
         ((20.0, 270.0), (500.0, 640.0), (280.0, 320.0)),
+        // The well itself is below the window's edge then.
+        ((20.0, 500.0), (500.0, 900.0), (500.0, 240.0)),
     ] {
         let mut t = T::new(move || {
             let place = crate::Row::new().child(Column::new().width(at.0));

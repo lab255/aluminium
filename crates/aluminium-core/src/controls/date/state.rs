@@ -539,8 +539,7 @@ impl Picker {
         let popup = flyout::popover(
             &self.theme,
             &self.anchor,
-            untrack(|| calendar::size(self)),
-            move || calendar::size(&q).0,
+            move || calendar::size(&q),
             move || calendar::build(&p, true),
         )
         .focus_on_close(FocusOnClose::To(self.way_back(from)))
