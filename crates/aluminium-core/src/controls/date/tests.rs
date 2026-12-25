@@ -2744,3 +2744,89 @@ fn only_a_picker_is_a_pickers_field_to_a_form() {
         assert_eq!(width(true, style), own, "{style:?}");
     }
 }
+
+/// What each widget in a surface looks like: its border and its fill.
+fn looks(t: &T) -> Vec<(WidgetId, Option<Rgba>, f32, Option<Rgba>)> {
+    let widgets = t.ui.widgets.iter();
+    let mut looks: Vec<_> = widgets
+        .map(|(id, w)| (*id, w.border_color, w.border_width, w.background))
+        .collect();
+    looks.sort_by_key(|look| look.0);
+    looks
+}
+
+/// A rebuild around a picker that keeps the focused widget keeps the ring
+/// where it was, and the keyboard goes on from there.
+#[test]
+fn a_rebuild_keeps_the_ring_and_the_keyboards_place() {
+    use crate::view::Dyn;
+    use DatePickerStyle::{Calendar, Field};
+    // (the style, what has the focus, a key, the date or the focus then)
+    for (style, part, key, date_then, focus_then) in [
+        (Field, "day", Key::ArrowUp, "2026-12-16", "day"),
+        (Field, "month", Key::ArrowDown, "2026-11-15", "month"),
+        (Field, "year", Key::ArrowUp, "2027-12-15", "year"),
+        (Field, "open", Key::Tab, "2026-12-15", ""),
+        (
+            Calendar,
+            "2026-12-15",
+            Key::ArrowRight,
+            "2026-12-15",
+            "2026-12-16",
+        ),
+        // Not the chosen day: the keyboard had gone on.
+        (
+            Calendar,
+            "2026-12-16",
+            Key::ArrowRight,
+            "2026-12-15",
+            "2026-12-17",
+        ),
+    ] {
+        let what = part;
+        let tick = Rc::new(Cell::new(None));
+        let (to, due) = (tick.clone(), Rc::new(Cell::new(None)));
+        let set = due.clone();
+        let mut t = T::new(move || {
+            let (n, value) = (signal(0), signal(date("2026-12-15")));
+            to.set(Some(n));
+            set.set(Some(value));
+            Dyn::new(move || {
+                let _ = n.get();
+                Column::new()
+                    .child(DatePicker::new(value).style(style).test_id("due"))
+                    .child(Button::new("After"))
+                    .into()
+            })
+            .into()
+        });
+        let rest = looks(&t);
+        if style == Calendar {
+            t.ui.focus(t.id("due.2026-12-15"));
+            t.settle();
+            if part != "2026-12-15" {
+                t.press(Key::ArrowRight);
+            }
+        } else {
+            t.ui.focus(t.id(&format!("due.{part}")));
+            t.settle();
+        }
+        let id = t.id(&format!("due.{part}"));
+        assert_eq!(t.ui.focused(), Some(id), "{what}");
+        let ring = looks(&t);
+        assert_ne!(ring, rest, "{what}: the focus shows");
+        tick.get().unwrap().update(|n| *n += 1);
+        t.settle();
+        assert_eq!(t.ui.focused(), Some(id), "{what}: the widget is kept");
+        assert_eq!(t.id(&format!("due.{part}")), id, "{what}");
+        assert_eq!(looks(&t), ring, "{what}: the ring stays");
+        t.press(key);
+        assert_eq!(due.get().unwrap().get(), date(date_then), "{what}");
+        if focus_then.is_empty() {
+            assert_eq!(looks(&t), rest, "{what}: the ring goes");
+        } else {
+            let to = t.id(&format!("due.{focus_then}"));
+            assert_eq!(t.ui.focused(), Some(to), "{what}");
+        }
+    }
+}

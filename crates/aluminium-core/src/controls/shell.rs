@@ -235,9 +235,19 @@ pub(super) fn restore_focus(interaction: &mut crate::view::Interaction, machine:
         .get_or_insert_with(crate::view::FocusHandle::new)
         .clone();
     let focused = machine.focused;
+    when_focus_kept(&handle, move || {
+        let _ = focused.try_set(true);
+    });
+}
+
+/// Run `f` once the build being made is mounted, where the widget of
+/// `handle` has the keyboard focus by then: a rebuild kept it, and the new
+/// build has not heard of it (see [`restore_focus`]).
+pub(super) fn when_focus_kept(handle: &crate::view::FocusHandle, f: impl FnOnce() + 'static) {
+    let handle = handle.clone();
     crate::runtime::after_batch(move || {
         if handle.is_focused() {
-            let _ = focused.try_set(true);
+            f();
         }
     });
 }

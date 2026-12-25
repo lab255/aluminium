@@ -5,6 +5,7 @@
 use super::super::dispatch::{current_capabilities, Common};
 use super::super::flyout;
 use super::super::frame_of;
+use super::super::shell::when_focus_kept;
 use super::super::state::{Flags, Painter};
 use super::model::{opaque, Hsva, TURN};
 use super::names::ColorStrings;
@@ -542,6 +543,10 @@ fn axis(
     popup: bool,
 ) -> Surface {
     when_gone(p, part);
+    p.follow_kept_focus(handle, part);
+    when_focus_kept(handle, move || {
+        let _ = stop.try_set(part);
+    });
     let (focused, keys, go) = (p.clone(), p.clone(), focus.clone());
     let (show, moved) = (shown.clone(), shown.clone());
     let mut surface = Surface::new()
@@ -828,6 +833,7 @@ fn track(p: &Rc<Picker>, track: Track, popup: bool) -> View {
         .child(room(move || 1.0 - share(color.get())));
     over(knobs.el_mut());
 
+    p.follow_kept_focus(&handle, part);
     let (focused, keys, shown) = (p.clone(), p.clone(), handle.clone());
     let surface = Surface::new()
         .a11y_role(AccessibilityRole::Slider)

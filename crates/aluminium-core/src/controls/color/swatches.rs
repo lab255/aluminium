@@ -2,7 +2,7 @@
 
 use super::super::dispatch::Common;
 use super::super::glyphs;
-use super::super::shell::Shell;
+use super::super::shell::{when_focus_kept, Shell};
 use super::super::state::{Machine, Painter};
 use super::model::opaque;
 use super::panel::{carrier, closes, root};
@@ -195,6 +195,9 @@ impl Group {
         let count = self.handles.len();
         let sized = p.clone();
         let handle = self.handles[index].clone();
+        when_focus_kept(&handle, move || {
+            let _ = at.try_set(Some(index));
+        });
         let mut carrier = carrier(p.id(&format!("swatch.{index}")), handle.clone());
         let q = p.clone();
         carrier.handlers.on_focus = Some(Rc::new(move |focused| {

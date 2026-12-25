@@ -4,7 +4,7 @@
 
 use super::super::dispatch::Common;
 use super::super::flyout;
-use super::super::shell::Keys;
+use super::super::shell::{when_focus_kept, Keys};
 use super::super::state::{Machine, Painter};
 use super::field;
 use super::locale::{week_start, CalendarWords};
@@ -552,6 +552,18 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
     let (on_focus, on_key, on_click) = (month.clone(), month.clone(), month.clone());
     let (down, click, key_down) = (pressed.clone(), pressed.clone(), pressed.clone());
     let (held, shown) = (pressed, handle.clone());
+    let (kept, ring_of) = (month.clone(), machine.focused);
+    when_focus_kept(&handle, move || {
+        if !kept.p.is_gone() {
+            // The keyboard's place is where the user left it.
+            kept.go(date.get_untracked());
+            ring_of.set(true);
+            kept.focused.set(Some(index));
+            if !kept.popup {
+                kept.p.focus_moved(Spot::Calendar, true);
+            }
+        }
+    });
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::Cell)
         .align(Align::Center)

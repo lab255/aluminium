@@ -2,6 +2,7 @@
 
 use super::super::dispatch::{reader, Common};
 use super::super::flyout;
+use super::super::shell::when_focus_kept;
 use super::super::state::Machine;
 use super::model::{Entry, Limits, Part};
 use super::{calendar, field, DateCommit, DatePickerProps, DatePickerStyle};
@@ -437,6 +438,22 @@ impl Picker {
     }
 
     // ---- focus ---------------------------------------------------------------
+
+    /// Unmounted.
+    pub fn is_gone(&self) -> bool {
+        self.gone.get()
+    }
+
+    /// A rebuild may keep the focused widget, now `spot`'s with `handle`:
+    /// then the focus is there.
+    pub fn follow_kept_focus(self: &Rc<Self>, handle: &FocusHandle, spot: Spot) {
+        let p = self.clone();
+        when_focus_kept(handle, move || {
+            if !p.gone.get() {
+                p.focus_moved(spot, true);
+            }
+        });
+    }
 
     /// The focus came to `spot` or left it.
     pub fn focus_moved(self: &Rc<Self>, spot: Spot, focused: bool) {

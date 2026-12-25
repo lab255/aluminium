@@ -2015,3 +2015,84 @@ fn a_flyout_leaves_nothing_behind() {
         assert_eq!(ids(&t), before);
     }
 }
+
+/// What each widget in a surface looks like: its border and its fill.
+fn looks(t: &T) -> Vec<(WidgetId, Option<Rgba>, f32, Option<Rgba>)> {
+    let widgets = t.ui.widgets.iter();
+    let mut looks: Vec<_> = widgets
+        .map(|(id, w)| (*id, w.border_color, w.border_width, w.background))
+        .collect();
+    looks.sort_by_key(|look| look.0);
+    looks
+}
+
+/// A rebuild around a picker that keeps the focused widget keeps the ring
+/// where it was, and the keyboard goes on from there.
+#[test]
+fn a_rebuild_keeps_the_ring_and_the_keyboards_place() {
+    use crate::view::Dyn;
+    use ColorPickerStyle::{Inline, Swatches, Well};
+    // (the style, what has the focus, a key, the focus then)
+    for (style, part, key, then) in [
+        (Well, "", Key::Tab, None),
+        (Inline, "saturation", Key::ArrowLeft, Some("saturation")),
+        (Inline, "brightness", Key::ArrowDown, Some("brightness")),
+        (Inline, "hue", Key::ArrowRight, Some("hue")),
+        (Inline, "opacity", Key::ArrowLeft, Some("opacity")),
+        (Inline, "swatch.1", Key::ArrowRight, Some("swatch.2")),
+        (Swatches, "swatch.1", Key::ArrowRight, Some("swatch.2")),
+    ] {
+        let named = |part: &str| match part {
+            "" => "c".to_owned(),
+            part => format!("c.{part}"),
+        };
+        let tick = Rc::new(Cell::new(None));
+        let to = tick.clone();
+        let mut t = T::new(move || {
+            let (n, color) = (signal(0), signal(BLUE));
+            to.set(Some(n));
+            Dyn::new(move || {
+                let _ = n.get();
+                let picker = ColorPicker::new(color)
+                    .style(style)
+                    .alpha(true)
+                    .palette(vec![RED, GREEN, Rgba::rgb(1, 2, 3)])
+                    .test_id("c");
+                Column::new()
+                    .child(picker)
+                    .child(Button::new("After"))
+                    .into()
+            })
+            .into()
+        });
+        let rest = looks(&t);
+        // Two parts are reached by arrow keys alone.
+        let (from, go) = match part {
+            "brightness" => ("saturation", Some(Key::ArrowDown)),
+            "swatch.1" => ("swatch.0", Some(Key::ArrowRight)),
+            part => (part, None),
+        };
+        t.ui.focus(t.id(&named(from)));
+        t.settle();
+        go.into_iter().for_each(|key| t.press(key));
+        let id = t.id(&named(part));
+        assert_eq!(t.ui.focused(), Some(id), "{part}");
+        let ring = looks(&t);
+        assert_ne!(ring, rest, "{part}: the focus shows");
+        tick.get().unwrap().update(|n| *n += 1);
+        t.settle();
+        assert_eq!(t.ui.focused(), Some(id), "{part}: the widget is kept");
+        assert_eq!(t.id(&named(part)), id, "{part}");
+        assert_eq!(looks(&t), ring, "{part}: the ring stays");
+        let stop = t.ui.widget(id).focusable;
+        assert!(stop, "{part}: is the Tab stop");
+        t.press(key);
+        match then {
+            Some(then) => {
+                assert_eq!(t.focused(), named(then), "{part}");
+                assert_ne!(looks(&t), ring, "{part}: the key does something");
+            }
+            None => assert_eq!(looks(&t), rest, "{part}: the ring goes"),
+        }
+    }
+}

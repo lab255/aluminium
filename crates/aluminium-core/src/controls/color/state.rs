@@ -3,6 +3,7 @@
 
 use super::super::dispatch::{reader, Common};
 use super::super::flyout;
+use super::super::shell::when_focus_kept;
 use super::super::state::Machine;
 use super::model::{default_palette, hex, parse_hex, Hsva};
 use super::names::ColorStrings;
@@ -392,6 +393,17 @@ impl Picker {
     }
 
     // ---- focus ---------------------------------------------------------------
+
+    /// A rebuild may keep the focused widget, now `part`'s with `handle`:
+    /// then the focus is there.
+    pub fn follow_kept_focus(self: &Rc<Self>, handle: &FocusHandle, part: Part) {
+        let p = self.clone();
+        when_focus_kept(handle, move || {
+            if !p.gone.get() {
+                p.focus_moved(part, true);
+            }
+        });
+    }
 
     /// The focus came to `part` or left it.
     pub fn focus_moved(&self, part: Part, focused: bool) {
