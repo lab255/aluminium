@@ -324,7 +324,8 @@ impl Extent {
 /// on `edge` of `anchor` where it fits there, else on the opposite edge
 /// where it fits there, else on the one with more room. Always in the
 /// window: content that does not scroll covers its anchor sooner than run
-/// past the window's edge.
+/// past the window's edge. Larger than the window it would do that anyway,
+/// and stays by its anchor.
 fn fitted(
     anchor: Rect,
     size: Size,
@@ -358,8 +359,11 @@ fn fitted(
             Edge::Leading => (2, size.width),
             Edge::Top => (3, size.height),
         };
-        let most = (whole - EDGE_MARGIN - need).max(EDGE_MARGIN);
-        at.insets[side] = at.insets[side].map(|inset| inset.min(most));
+        let most = whole - EDGE_MARGIN - need;
+        if scrolls || most >= EDGE_MARGIN {
+            let most = most.max(EDGE_MARGIN);
+            at.insets[side] = at.insets[side].map(|inset| inset.min(most));
+        }
     }
     at
 }
@@ -1146,6 +1150,23 @@ mod tests {
         assert_eq!(at(left, Edge::Top, high).edge, Edge::Bottom);
         let middle = Rect::new(10.0, 100.0, 80.0, 30.0);
         assert_eq!(preferred(middle, WINDOW, Edge::Bottom), Edge::Bottom);
+    }
+
+    /// Larger than the window, it is cut off wherever it is: on the side with
+    /// more room, and not over its anchor.
+    #[test]
+    fn a_popover_larger_than_the_window_leaves_its_anchor_clear() {
+        let wanted = Some((700.0, 500.0));
+        let low = Rect::new(250.0, 300.0, 40.0, 20.0);
+        let at = |edge| fitted(low, WINDOW, edge, wanted, false);
+        for edge in [Edge::Top, Edge::Bottom] {
+            assert_eq!(at(edge).edge, Edge::Top);
+            assert_eq!(at(edge).insets[3], Some(100.0 + POPOVER_GAP));
+        }
+        for edge in [Edge::Leading, Edge::Trailing] {
+            assert_eq!(at(edge).edge, Edge::Trailing);
+            assert_eq!(at(edge).insets[0], Some(290.0 + POPOVER_GAP));
+        }
     }
 
     /// Wherever the anchor is, outside the window too, and however little
