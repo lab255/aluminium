@@ -2201,7 +2201,18 @@ impl Tree {
         if self.cells.is_empty() {
             return None;
         }
-        let mut key = *self.widget_lookup.get(&id)?;
+        self.cell_around(*self.widget_lookup.get(&id)?)
+    }
+
+    /// The table cell whose root holds node `id`, if one does.
+    pub(crate) fn cell_of_node(&self, id: NodeId) -> Option<crate::protocol::CellKey> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        self.cell_around(*self.ids.get(&id)?)
+    }
+
+    fn cell_around(&self, mut key: LKey) -> Option<crate::protocol::CellKey> {
         while let Some(parent) = self.nodes[key].parent {
             key = parent;
         }

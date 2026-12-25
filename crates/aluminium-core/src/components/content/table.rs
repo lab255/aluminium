@@ -913,6 +913,20 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
     }
 
+    /// The content of `cell` came after the cell was mounted.
+    fn hosted_placed(self: &Rc<Self>, cell: crate::protocol::CellKey) {
+        let mut out = Vec::new();
+        // Still being mounted, it is sized at the end of that.
+        if let Ok(cells) = self.cells.try_borrow() {
+            if let Some(root) = cells.get(&cell) {
+                self.size_cell(cell, root, &mut out);
+            }
+        }
+        if !out.is_empty() {
+            self.apply(out);
+        }
+    }
+
     /// Lay `cell`'s content out at its cell's box, and put its row again
     /// with that size (`out`).
     fn size_cell(
@@ -1517,6 +1531,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> WidgetOwner for Owner<T, K> {
     fn anchor_held(&self, widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
         if let Some(native) = self.0.upgrade() {
             native.popover_opened(widget, open);
+        }
+    }
+
+    fn hosted_placed(&self, cell: crate::protocol::CellKey) {
+        if let Some(native) = self.0.upgrade() {
+            native.hosted_placed(cell);
         }
     }
 }

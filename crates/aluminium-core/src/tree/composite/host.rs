@@ -1484,6 +1484,16 @@ pub(crate) fn adopt(
     redim(&mut rc.borrow_mut(), id);
     crate::runtime::context::release_parked(rc);
     expand_attached(rc);
+    let table = {
+        let inner = rc.borrow();
+        inner.tree.cell_of_node(id).and_then(|cell| {
+            let owner = inner.owners.owner(cell.table)?;
+            Some((owner, cell))
+        })
+    };
+    if let Some((owner, cell)) = table {
+        owner.hosted_placed(cell);
+    }
 }
 
 /// What an adopted root's latest placement gave its subtree.

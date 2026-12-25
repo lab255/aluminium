@@ -884,6 +884,13 @@ pub trait WidgetOwner {
     fn anchor_held(&self, widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
         let _ = (widget, open);
     }
+
+    /// The content an ops client built for `cell`, one of the owner's, is
+    /// now in it: later than the cell, and of a size the owner did not
+    /// know. Nothing by default.
+    fn hosted_placed(&self, cell: crate::protocol::CellKey) {
+        let _ = cell;
+    }
 }
 
 /// What a [`WidgetOwner`] answers an event with. A plain `Vec<Mutation>`

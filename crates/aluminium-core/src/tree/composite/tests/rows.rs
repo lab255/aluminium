@@ -339,6 +339,48 @@ fn an_editor_in_a_row_keeps_its_widget_and_the_focus_through_a_sort() {
     }
 }
 
+/// A view that comes later than its row, taller than the row was: the row
+/// grows to it, and the next one makes room.
+#[test]
+fn a_row_is_as_tall_as_the_view_that_came_for_it() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[1].0, 11, "next");
+        let y = |ui: &HeadlessUi, text: &str| ui.absolute_frame(ui.find_by_text(text).unwrap()).y;
+        let was = y(&ui, "next");
+        let style = Style {
+            height: Dim::Px(90.0),
+            ..Style::default()
+        };
+        apply(
+            &mut ui,
+            &[
+                Op::CreateNode {
+                    id: NodeId(10),
+                    kind: NodeKind::TextInput,
+                },
+                Op::SetProp {
+                    id: NodeId(10),
+                    prop: Prop::Text("editor".into()),
+                },
+                Op::SetStyle {
+                    id: NodeId(10),
+                    style,
+                },
+                Op::AttachCell {
+                    cell: wanted[0].0,
+                    content: NodeId(10),
+                },
+            ],
+        );
+        let editor = ui.find_by_text("editor").unwrap();
+        assert_eq!(ui.widget(editor).frame.height, 90.0, "{way:?}");
+        assert!(y(&ui, "next") > was + 45.0, "{way:?}: {was}");
+        assert!(y(&ui, "next") >= y(&ui, "editor") + 90.0, "{way:?}");
+    }
+}
+
 /// Without the focus a row's view may be a new widget after a sort, as in
 /// Rust; it shows what the client attached.
 #[test]
