@@ -16,16 +16,16 @@
     { "cmd": "menus", "is": [{}, {}, {}, { "title": "Look", "items": [{ "title": "Wide", "checked": true }] }, {}] }] },
   { "name": "a command replaced while its menu is open runs as it was shown, and the old one is let go after it", "do": [
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "18 nodes, 0 requests, 6 callbacks" },
+    { "check": "text", "is": "18 nodes, 0 requests, 6 callbacks, 1 scopes" },
     { "cmd": "openMenus" },
     { "cmd": "click", "label": "Second save" },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "18 nodes, 0 requests, 10 callbacks" },
+    { "check": "text", "is": "18 nodes, 0 requests, 10 callbacks, 1 scopes" },
     { "cmd": "menu", "path": ["File", "Save"] },
     { "check": "text", "is": "saved" },
     { "cmd": "closeMenus" },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "18 nodes, 0 requests, 6 callbacks" },
+    { "check": "text", "is": "18 nodes, 0 requests, 6 callbacks, 1 scopes" },
     { "cmd": "menu", "path": ["File", "Save"] },
     { "check": "text", "is": "saved by the second" }] },
   { "name": "a command disabled while its menu is open runs as it was shown", "do": [
@@ -84,7 +84,7 @@
     { "cmd": "click", "label": "No items" },
     { "cmd": "contextMenu", "label": "Menu here", "is": null },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "18 nodes, 0 requests, 4 callbacks" }] },
+    { "check": "text", "is": "18 nodes, 0 requests, 4 callbacks, 1 scopes" }] },
   { "name": "file dialogs", "do": [
     { "cmd": "click", "label": "Open" },
     { "cmd": "files", "is": [{ "kind": "Open", "window": 1, "options": { "title": "Pick", "multiple": true, "allowed_extensions": ["txt"] } }] },
@@ -105,7 +105,7 @@
     { "check": "text", "is": "dialog null " },
     { "check": "count", "of": "Another name", "is": 0 },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "18 nodes, 0 requests, 4 callbacks" }] },
+    { "check": "text", "is": "18 nodes, 0 requests, 4 callbacks, 1 scopes" }] },
   { "name": "a toast and its action", "do": [
     { "cmd": "click", "label": "Toast" },
     { "check": "text", "is": "Deleted" },
@@ -113,5 +113,5 @@
     { "check": "text", "is": "undone" },
     { "check": "count", "of": "Deleted", "is": 0 },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "18 nodes, 0 requests, 4 callbacks" }] }
+    { "check": "text", "is": "18 nodes, 0 requests, 4 callbacks, 1 scopes" }] }
 ]

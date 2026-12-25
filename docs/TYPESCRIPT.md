@@ -352,13 +352,23 @@ run({ title: 'Songs' }, () => {
 
 `items` is an array, a signal or closure of one, or a `RowStore`. `key`
 names a row: the selection holds keys, and a row that keeps its key keeps
-its place in the selection when it moves.
+its place in the selection when it moves. A key made from the index names
+the place and not the row: use one of the item's own. `onSelect` gets the
+key or `null`, and with `multiSelection` or `selectionMode: 'multiple'` the
+keys.
 
 **Change a row by replacing its object.** `row` and `cell` are called again
 only for an object that is new, or when a signal they read changes. A
 `RowStore` also knows which rows an edit touched (`update`, `splice`,
 `moveRow`, …), so an edit costs what it changed and not what the store
-holds; an array is compared as a whole, by key and by object.
+holds; an array is compared as a whole, by key and by object. One changed
+row of three text cells is one op: 89 bytes in the compact wire encoding and
+248 as the JSON that the package sends.
+
+**A store may change while it is shown**, by a `cell` closure for example:
+the rows are shown as they were, and the change follows, once, in every view
+of the store. In `store.update(index, f)`, a row that `f` moves is replaced
+where it is then, and one that `f` removes stays gone.
 
 **`buildRows`** is which rows exist as widgets: `'all'`, the default of a
 list, or `'visible'`, the default of a table. A list that builds more than
@@ -459,21 +469,28 @@ run({ title: 'Terminal' }, () =>
 * **Write the screen again in `onResize`.** It says how many cells fit: once
   when the grid has its place, and at each change.
 * **Write the screen again in `onClear`.** The user chose Clear, and the
-  grid is empty. Frames that were on their way are dropped with it, so a
-  program that writes only what changed must send a whole frame.
+  grid is empty. What was written or asked for before that, and is not drawn
+  yet, is dropped (but for `resize` and `title`), so a program that writes
+  only what changed must send a whole frame. What `onClear` writes or asks
+  for is drawn.
 * `update` writes now; while the UI still draws the last frame, what is
   written goes with the next one. A program that prints faster than the
   screen shows keeps its own screen and uses `requestFrame`, which calls it
-  when the UI is ready, for the last request only.
-* `cellWidth(character)` is how many cells the grid gives a character, by
-  the grid's own rule. Lay out with it, and the columns agree.
+  when the UI is ready, for the last request only. A callback that asks
+  again is called for the next frame, at the display's pace, also when it
+  wrote nothing.
+* `cellWidth(text)` is how many cells the grid gives one grapheme (`'é'`,
+  `'❤️'`, a flag), by the grid's own rule. Lay out with it, and the columns
+  agree. A number is a code point.
+* `contextMenu` replaces the standard menu; `false` shows none.
 * What is written before the grid is on screen waits for it. Whether the
   platform has a grid at all is `capabilities.cellGrid`.
 
 ### Pickers, pointers and shapes
 
 `ui.DatePicker`, `ui.TimePicker` and `ui.DateTimePicker` take and report
-text: `'2026-12-24'`, `'18:30'`, `'2026-12-24T18:30'`. `ui.ColorPicker`
+text: `'2026-12-24'`, `'18:30'`, `'2026-12-24T18:30'`. A date that does not
+exist, or has a time zone, is an error that names the prop. `ui.ColorPicker`
 reports the hex code, and whether the change is final: a drag reports each
 step before the user lets go.
 
@@ -554,6 +571,11 @@ run({
   `title`, `enabled`, `checked` and `icon` may follow signals. `confirm`
   asks first, wherever it was chosen.
 * `standard` adds the platform's Edit and Window menus and Quit.
+* **What the user types in a toolbar, or chooses in it, goes to the item that
+  was shown.** An item stays the same while it has the same `id` and writes
+  the same signal, and shows the same prompt or options or has the same
+  handler. Input for an item that has been replaced meanwhile is dropped.
+  Two fields without signals that look alike are told apart by `id`.
 * **A menu that is open is a snapshot.** Choosing an item runs the handler
   it was shown with, even if the app has replaced or disabled it since. The
   package lets go of old handlers when no menu can call them any more.

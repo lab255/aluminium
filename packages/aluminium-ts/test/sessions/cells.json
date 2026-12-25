@@ -40,11 +40,17 @@
     { "cmd": "timers", "ms": 16 },
     { "cmd": "cells", "is": { "rows": ["$ (45)", "line 1"] } }] },
   { "name": "gone and back, it starts empty and is drawn again", "do": [
+    { "cmd": "click", "label": "Held" },
+    { "check": "text", "is": "13 nodes, 0 callbacks, 1 scopes" },
     { "cmd": "click", "label": "Hide" },
+    { "cmd": "click", "label": "Held" },
+    { "check": "text", "is": "13 nodes, 0 callbacks, 1 scopes" },
     { "cmd": "cells", "refused": true },
     { "cmd": "click", "label": "Print" },
     { "cmd": "click", "label": "Hide" },
     { "cmd": "timers", "ms": 200 },
     { "cmd": "timers", "ms": 16 },
-    { "cmd": "cells", "is": { "rows": ["$ (45)", "line 1", "line 2"] } }] }
+    { "cmd": "cells", "is": { "rows": ["$ (45)", "line 1", "line 2"] } },
+    { "cmd": "click", "label": "Held" },
+    { "check": "text", "is": "13 nodes, 0 callbacks, 1 scopes" }] }
 ]

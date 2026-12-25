@@ -68,6 +68,7 @@ fn shown(ui: &mut HeadlessUi) -> String {
         held.entry(holder).or_default().push((id, w.take()));
     }
     nest(&held, None, 0, &mut out);
+    out.push_str(&grids(ui));
     for part in ["menus", "toolbar", "alerts"] {
         let asked = json!({ "cmd": part, "window": WINDOW.0 });
         let mut answer = command(ui, &asked).unwrap_or_else(|e| panic!("{part}: {e}"));
@@ -84,6 +85,36 @@ fn shown(ui: &mut HeadlessUi) -> String {
         }
     }
     out + &ui.a11y_tree()
+}
+
+/// What the cell grids have painted: each row's text, and its runs of cells
+/// that look alike with their look, colours included.
+fn grids(ui: &HeadlessUi) -> String {
+    let grids = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::CellGrid);
+    let mut out = String::new();
+    for (id, _) in grids {
+        let cells = ui.grid(*id).snapshot();
+        out.push_str(&format!(
+            "grid: {:?} from {}, cursor {:?}\n",
+            cells.size, cells.top_line, cells.cursor
+        ));
+        // The ids of the looks tell the order they were made in.
+        let looks: BTreeMap<u32, String> = cells
+            .paint_table
+            .iter()
+            .map(|(id, paint)| (*id, format!("{paint:?}")))
+            .collect();
+        for (text, paints) in cells.rows.iter().zip(&cells.paints) {
+            out.push_str(&format!("  grid: {text:?}\n"));
+            for run in paints.chunk_by(|a, b| a == b) {
+                out.push_str(&format!("    grid: {} of {}\n", run.len(), looks[&run[0]]));
+            }
+        }
+    }
+    out
 }
 
 fn nest(
@@ -112,13 +143,46 @@ fn nest(
     }
 }
 
+/// The legend of the gallery's metrics overlay without the size of each
+/// metric, which TypeScript cannot read (`docs/TYPESCRIPT.md`, "Gaps"), nor
+/// the width that the longer text takes: all else of the overlay is compared.
+fn legend_names(shown: &str) -> String {
+    let mut out = String::new();
+    for line in shown.split_inclusive('\n') {
+        let mut line = line.to_string();
+        for name in ["WindowMargin", "Control", "Group", "RowInsetHorizontal"] {
+            let sized = format!("\"{name}: ");
+            if let Some(at) = line.find(&sized) {
+                let from = at + sized.len() - 2;
+                let to = from + line[from..].find('"').expect("a closing quote");
+                assert!(line[..to].ends_with(" pt"), "{line}");
+                line.replace_range(from..to, "");
+            }
+            if line.contains("\"kind\":\"Label\"") && line.contains(&format!("\"text\":\"{name}\""))
+            {
+                let frame = line.find("\"frame\":[").expect("a frame");
+                let commas: Vec<usize> = line[frame..]
+                    .match_indices(',')
+                    .map(|c| frame + c.0)
+                    .collect();
+                line.replace_range(commas[1] + 1..commas[2], "its own");
+            }
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 fn assert_same(
     what: &str,
     rust: &mut HeadlessUi,
     ts: &mut HeadlessUi,
     differs: fn(String) -> String,
 ) {
-    let (rust, ts) = (differs(shown(rust)), shown(ts));
+    let (rust, ts) = (
+        legend_names(&differs(shown(rust))),
+        legend_names(&shown(ts)),
+    );
     if rust == ts {
         return;
     }
@@ -553,8 +617,7 @@ fn gallery_is_its_twin() {
             Click("Show Undo Toast"),
             Click("Undo"),
             Point("Layout"),
-            // The legend has no sizes here.
-            First(r#"{"cmd":"menu","path":["View","Show Metrics Overlay"]}"#),
+            Do(r#"{"cmd":"menu","path":["View","Show Metrics Overlay"]}"#),
             Do(r#"{"cmd":"menu","path":["View","Show Metrics Overlay"]}"#),
             Point("Design kit"),
             Do(r#"{"cmd":"toolbarSearch","window":1,"prompt":"Search","text":"la"}"#),

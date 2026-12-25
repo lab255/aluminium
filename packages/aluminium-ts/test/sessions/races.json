@@ -1,0 +1,83 @@
+[
+  { "name": "a row pushed while the rows are first shown is in every view, once", "do": [
+    {"cmd": "table", "of": "Store", "is": {"count": 3, "rows": [{"cells": ["A"]}, {"cells": ["B"]}, {"cells": ["C"]}]}},
+    {"cmd": "table", "of": "Closure", "is": {"count": 3, "rows": [{"cells": ["A"]}, {"cells": ["B"]}, {"cells": ["C"]}]}},
+    {"cmd": "table", "of": "By place", "is": {"count": 3, "rows": [{"cells": ["A"]}, {"cells": ["B"]}, {"cells": ["C"]}]}}] },
+  { "name": "a row changed in place is changed in every view", "do": [
+    {"cmd": "click", "label": "Edit in place"},
+    {"cmd": "table", "of": "Store", "is": {"count": 3, "rows": [{"cells": ["after"]}, {"cells": ["B"]}, {"cells": ["C"]}]}},
+    {"cmd": "table", "of": "Closure", "is": {"count": 3, "rows": [{"cells": ["after"]}, {"cells": ["B"]}, {"cells": ["C"]}]}},
+    {"cmd": "table", "of": "By place", "is": {"count": 3, "rows": [{"cells": ["after"]}, {"cells": ["B"]}, {"cells": ["C"]}]}}] },
+  { "name": "a row that its own update removes stays gone", "do": [
+    {"cmd": "click", "label": "Remove inside"},
+    {"cmd": "table", "of": "Store", "is": {"count": 2, "rows": [{"cells": ["after"]}, {"cells": ["C"]}]}},
+    {"cmd": "table", "of": "Closure", "is": {"count": 2, "rows": [{"cells": ["after"]}, {"cells": ["C"]}]}},
+    {"cmd": "table", "of": "By place", "is": {"count": 2, "rows": [{"cells": ["after"]}, {"cells": ["C"]}]}}] },
+  { "name": "a row that its own update moves is replaced where it is then", "do": [
+    {"cmd": "click", "label": "Move inside"},
+    {"cmd": "table", "of": "Store", "is": {"count": 2, "rows": [{"cells": ["C"]}, {"cells": ["moved"]}]}},
+    {"cmd": "table", "of": "Closure", "is": {"count": 2, "rows": [{"cells": ["C"]}, {"cells": ["moved"]}]}},
+    {"cmd": "table", "of": "By place", "is": {"count": 2, "rows": [{"cells": ["C"]}, {"cells": ["moved"]}]}}] },
+  { "name": "a key by place names the rows after one that is inserted", "do": [
+    {"cmd": "click", "label": "Insert first"},
+    {"cmd": "table", "of": "Store", "is": {"count": 3, "rows": [{"cells": ["Z"]}, {"cells": ["C"]}, {"cells": ["moved"]}]}},
+    {"cmd": "table", "of": "Closure", "is": {"count": 3, "rows": [{"cells": ["Z"]}, {"cells": ["C"]}, {"cells": ["moved"]}]}},
+    {"cmd": "table", "of": "By place", "is": {"count": 3, "rows": [{"cells": ["Z"]}, {"cells": ["C"]}, {"cells": ["moved"]}]}}] },
+  { "name": "what was typed in a search field that is replaced reaches nobody", "do": [
+    {"cmd": "click", "label": "Swap", "queued": true},
+    {"cmd": "toolbarSearch", "window": 1, "prompt": "First", "text": "first-only"},
+    {"check": "text", "is": "first \"\", second \"\", size 0"},
+    {"cmd": "toolbarSearch", "window": 1, "prompt": "Second", "text": "mine"},
+    {"check": "text", "is": "first \"\", second \"mine\", size 0"},
+    {"cmd": "click", "label": "Swap"},
+    {"cmd": "toolbarSearch", "window": 1, "prompt": "First", "text": "back"},
+    {"check": "text", "is": "first \"back\", second \"mine\", size 0"}] },
+  { "name": "a choice among options that are replaced chooses nothing", "do": [
+    {"cmd": "click", "label": "Swap", "queued": true},
+    {"cmd": "toolbarClick", "window": 1, "title": "Large"},
+    {"check": "text", "is": "first \"back\", second \"mine\", size 0"},
+    {"cmd": "toolbarClick", "window": 1, "title": "Wide"},
+    {"check": "text", "is": "first \"back\", second \"mine\", size 1"},
+    {"cmd": "click", "label": "Swap"}] },
+  { "name": "a toolbar button runs the command it was shown for", "do": [
+    {"cmd": "click", "label": "Swap", "queued": true},
+    {"cmd": "toolbarClick", "window": 1, "title": "Go"},
+    {"check": "text", "is": "old go"},
+    {"cmd": "toolbarClick", "window": 1, "title": "Go"},
+    {"check": "text", "is": "new go"}] },
+  { "name": "a frame asked for before Clear is never drawn", "do": [
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "click", "label": "Write"},
+    {"cmd": "click", "label": "Ask old"},
+    {"cmd": "contextMenu", "label": "Screen"},
+    {"cmd": "choose", "path": ["Clear"]},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "cells", "is": {"rows": ["fresh"]}}] },
+  { "name": "a frame that asks for the next one is called at the display's pace", "do": [
+    {"cmd": "click", "label": "Spin"},
+    {"cmd": "click", "label": "Frames"},
+    {"check": "text", "is": "1 frames"},
+    {"cmd": "click", "label": "Frames"},
+    {"check": "text", "is": "1 frames"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "click", "label": "Frames"},
+    {"check": "text", "is": "3 frames"},
+    {"cmd": "click", "label": "Stop spinning"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16}] },
+  { "name": "a frame with an edit out of range writes nothing, and the grid goes on", "do": [
+    {"cmd": "click", "label": "Throw and write"},
+    {"check": "text", "is": "by must be a whole number from -32768 to 32767, got 0.5"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "cells", "is": {"rows": ["fresh", "still here"]}}] },
+  { "name": "graphemes take the cells the grid gives them", "do": [
+    {"check": "text", "is": "widths 2 2 2 2 1 1 1"}] },
+  { "name": "a toast that is refused keeps no callback", "do": [
+    {"cmd": "click", "label": "Held"},
+    {"cmd": "click", "label": "Bad toast"},
+    {"check": "text", "is": "showToast(): timeout must be 0 or more milliseconds, got -1"}] }
+]

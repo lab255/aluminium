@@ -117,6 +117,11 @@ fn lists() {
 }
 
 #[test]
+fn races() {
+    play("races");
+}
+
+#[test]
 fn inputs() {
     play("inputs");
 }

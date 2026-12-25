@@ -82,8 +82,8 @@ run({ title: 'Cells', width: 400, height: 500 }, () =>
     ui.Button({
       label: 'Held',
       onInvoke: () => {
-        const { nodes, callbacks } = (aluminium as any).__coverage.held();
-        held.set(`${nodes} nodes, ${callbacks} callbacks`);
+        const { nodes, callbacks, scopes } = (aluminium as any).__coverage.held();
+        held.set(`${nodes} nodes, ${callbacks} callbacks, ${scopes} scopes`);
       },
     }),
   ),

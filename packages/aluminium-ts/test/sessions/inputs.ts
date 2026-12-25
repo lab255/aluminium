@@ -52,8 +52,8 @@ run({ title: 'Inputs', width: 700, height: 700 }, () =>
       ui.Button({
         label: 'Held',
         onInvoke: () => {
-          const { nodes, callbacks } = (aluminium as any).__coverage.held();
-          held.set(`${nodes} nodes, ${callbacks} callbacks`);
+          const { nodes, callbacks, scopes } = (aluminium as any).__coverage.held();
+          held.set(`${nodes} nodes, ${callbacks} callbacks, ${scopes} scopes`);
         },
       }),
     ),

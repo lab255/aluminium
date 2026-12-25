@@ -62,8 +62,8 @@ run(
       ui.Button({ label: 'Two items', onInvoke: () => items.set(2) }),
       ui.Button({ label: 'No items', onInvoke: () => items.set(0) }),
       ui.Button({ label: 'Held', onInvoke: () => {
-        const { nodes, alerts, callbacks } = (aluminium as any).__coverage.held();
-        held.set(`${nodes} nodes, ${alerts} requests, ${callbacks} callbacks`);
+        const { nodes, alerts, callbacks, scopes } = (aluminium as any).__coverage.held();
+        held.set(`${nodes} nodes, ${alerts} requests, ${callbacks} callbacks, ${scopes} scopes`);
       } }),
       Text('Menu here').contextMenu(() =>
           items.get() === 0

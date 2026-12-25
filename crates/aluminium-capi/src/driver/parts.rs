@@ -13,11 +13,16 @@ fn only(ui: &HeadlessUi, command: &Value, kind: WidgetKind) -> Result<WidgetId, 
     if command.get("id").is_some() {
         return widget(ui, command);
     }
+    if let Some(name) = command.get("of").and_then(Value::as_str) {
+        return named(ui, &json!({ "label": name }));
+    }
     let mut all = ui.widgets.iter().filter(|(_, w)| w.kind == kind);
     match (all.next(), all.next()) {
         (Some((id, _)), None) => reachable(ui, *id),
         (None, _) => Err(format!("no {kind:?}")),
-        _ => Err(format!("several {kind:?} widgets: name one by `id`")),
+        _ => Err(format!(
+            "several {kind:?} widgets: name one by `id`, or its label by `of`"
+        )),
     }
 }
 

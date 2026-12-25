@@ -70,7 +70,7 @@ export async function playSession(open, name) {
 
 /** The scripted sessions of a host, and the alert an app quits under. */
 export async function runScriptedSessions(open, host) {
-  for (const name of ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs']) {
+  for (const name of ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races']) {
     await playSession(open, name);
     console.log(`ok   ${host} ${name}`);
   }

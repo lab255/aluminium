@@ -5,7 +5,7 @@
     { "check": "text", "is": "one" },
     { "check": "text", "is": "3 letters" },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "27 nodes, 6 callbacks, 5 cells" },
+    { "check": "text", "is": "27 nodes, 6 callbacks, 5 cells, 11 scopes" },
     { "cmd": "click", "label": "Calls" }] },
   { "name": "a header click sorts by the column's own comparison, and calls no cell", "do": [
     { "cmd": "header", "column": 0 },
@@ -25,7 +25,7 @@
     { "cmd": "click", "label": "Calls" },
     { "check": "text", "is": "2 calls, 1 disposed" },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "27 nodes, 6 callbacks, 5 cells" }] },
+    { "check": "text", "is": "27 nodes, 6 callbacks, 5 cells, 11 scopes" }] },
   { "name": "a selection, a row's menu and its activation speak of keys", "do": [
     { "cmd": "row", "index": 0, "do": "click" },
     { "check": "text", "is": "selected [1]" },
@@ -58,12 +58,12 @@
     { "cmd": "table", "is": { "rows": [{ "cells": ["off!", "30", ""] }, { "cells": ["charlie!", "100", ""] }, { "cells": ["bravo!", "50", ""] }, { "cells": ["alpha!", "9", ""] }] } }] },
   { "name": "a cell's view that comes after its row has gone is disposed", "do": [
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "28 nodes, 7 callbacks, 6 cells" },
+    { "check": "text", "is": "28 nodes, 7 callbacks, 6 cells, 13 scopes" },
     { "cmd": "click", "label": "Push late" },
     { "cmd": "table", "is": { "count": 4 } },
     { "check": "count", "of": "Stop late", "is": 0 },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "28 nodes, 7 callbacks, 6 cells" },
+    { "check": "text", "is": "28 nodes, 7 callbacks, 6 cells, 13 scopes" },
     { "cmd": "click", "label": "Calls" },
     { "check": "text", "is": "6 calls, 7 disposed" }] },
   { "name": "many rows: only those on screen have views, and none is left after them", "do": [
@@ -75,7 +75,7 @@
     { "cmd": "click", "label": "Empty" },
     { "cmd": "table", "is": { "count": 0, "rows": [] } },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "24 nodes, 3 callbacks, 2 cells" }] },
+    { "check": "text", "is": "24 nodes, 3 callbacks, 2 cells, 5 scopes" }] },
   { "name": "a list follows a closure", "do": [
     { "cmd": "click", "label": "Drop one" },
     { "check": "count", "of": "Drop one", "is": 0 },
@@ -83,7 +83,7 @@
     { "check": "text", "is": "4 letters" },
     { "check": "count", "of": "letters", "is": 3 },
     { "cmd": "click", "label": "Held" },
-    { "check": "text", "is": "25 nodes, 4 callbacks, 3 cells" }] },
+    { "check": "text", "is": "25 nodes, 4 callbacks, 3 cells, 6 scopes" }] },
   { "name": "the row that is selected goes, and the app selects the next one", "do": [
     { "cmd": "pointer", "label": "zero", "phase": "down", "dx": 0, "dy": 0 },
     { "cmd": "pointer", "label": "zero", "phase": "up", "dx": 0, "dy": 0 },

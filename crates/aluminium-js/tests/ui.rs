@@ -153,7 +153,8 @@ fn every_composite_kind_has_a_component() {
             "{module}.d.ts does not declare {kind}"
         );
         assert!(
-            dts.contains(&format!("export interface {kind}Props")),
+            dts.contains(&format!("export interface {kind}Props"))
+                || dts.contains(&format!("export type {kind}Props")),
             "{module}.d.ts does not declare {kind}Props"
         );
     }
@@ -177,9 +178,12 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
             .find(|a| a.name == component)
             .map_or(&[][..], |a| a.own);
         let member = |prop: &str| {
+            let named = |line: &str| {
+                let rest = line.trim_start().strip_prefix(prop);
+                rest.is_some_and(|rest| rest.starts_with(": ") || rest.starts_with("?: "))
+            };
             assert!(
-                members.contains(&format!("\n  {prop}: "))
-                    || members.contains(&format!("\n  {prop}?: ")),
+                members.lines().any(named),
                 "ui.d.ts: {component}Props has no {prop}"
             );
         };
@@ -198,6 +202,13 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
             if own.contains(&name(p)) {
                 continue;
             }
+            // Of a date's text, one that is a date.
+            let sample = |p: &Value| match (component, name(p)) {
+                ("DatePicker" | "DateTimePicker", "value" | "min" | "max") => json!("2026-03-04"),
+                ("TimePicker", "value" | "min" | "max") => json!("09:30"),
+                (_, "disabledDates") => json!(["2026-03-04"]),
+                _ => sample(p),
+            };
             if p["stream"] == true {
                 let handle = format!("export interface {component}Handle ");
                 let at = dts.find(&handle).expect("a handle");
@@ -955,6 +966,211 @@ fn a_character_takes_the_cells_the_core_gives_it() {
     assert_eq!(next, None);
 }
 
+/// `cellWidth` of a text gives a grapheme the cells that the core's grid does:
+/// of every character with what may follow it, and of longer sequences.
+#[test]
+fn a_grapheme_takes_the_cells_the_core_gives_it() {
+    use aluminium_core::cells::screen::grapheme_width;
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut texts: Vec<String> = Vec::new();
+    // Each character alone, and before each selector, a keycap, an accent
+    // and a joiner; between them all that stands in `emoji-test.txt`.
+    let after = [
+        "",
+        "\u{fe0e}",
+        "\u{fe0f}",
+        "\u{fe00}",
+        "\u{fe01}",
+        "\u{fe02}",
+        "\u{fe0f}\u{20e3}",
+        "\u{20e3}",
+        "\u{301}",
+        "\u{200d}",
+        "\u{1f3fb}",
+        "\u{1f3ff}",
+        "\u{1f3fd}\u{fe0f}",
+        "\u{fe0f}\u{200d}\u{2764}\u{fe0f}",
+        "\u{200d}\u{2640}\u{fe0f}",
+        "\u{200d}\u{1f9b0}",
+        "\u{1f3fe}\u{200d}\u{2642}\u{fe0f}",
+        "\u{200d}\u{1f469}\u{200d}\u{1f467}",
+    ];
+    for c in (char::MIN..=char::MAX).filter(|c| {
+        let c = u32::from(*c);
+        // Not the ideographs, the syllables or private use: they are alike.
+        !(0x3500..0x4d00).contains(&c)
+            && !(0x4f00..0x9f00).contains(&c)
+            && !(0xad00..0xd600).contains(&c)
+            && !(0xe100..0xf800).contains(&c)
+            && (c < 0x1ff00 || (0xe0000..0xe0200).contains(&c))
+    }) {
+        texts.extend(after.iter().map(|a| format!("{c}{a}")));
+    }
+    let chars = |from: u32, to: u32| (from..=to).filter_map(char::from_u32);
+    // Flags, of regions and of their parts.
+    for a in chars(0x1f1e6, 0x1f1ff) {
+        texts.extend(chars(0x1f1e6, 0x1f1ff).map(|b| format!("{a}{b}")));
+    }
+    for tags in ["gbeng", "gbsct", "gbwls", "ustx"] {
+        let tags = tags.chars().chain(['\u{7f}']);
+        let tags: String = tags
+            .filter_map(|c| char::from_u32(0xe0000 + u32::from(c)))
+            .collect();
+        texts.push(format!("\u{1f3f4}{tags}"));
+    }
+    // Hangul from its letters.
+    for lead in chars(0x1100, 0x115f) {
+        for vowel in chars(0x1160, 0x1163) {
+            texts.push(format!("{lead}{vowel}"));
+            texts.push(format!("{lead}{vowel}\u{11a8}"));
+            texts.push(format!("{lead}{lead}{vowel}"));
+        }
+    }
+    // Scripts whose signs join: up to four of each block's characters.
+    for (first, last) in [
+        (0x1780, 0x17dd),
+        (0x16d63, 0x16d6a),
+        (0x0e30, 0x0e3a),
+        (0x0915, 0x0950),
+    ] {
+        let block: Vec<char> = chars(first, last).collect();
+        for &a in &block {
+            for &b in &block {
+                texts.push(format!("{a}{b}"));
+                for &c in &block {
+                    texts.push(format!("{a}{b}{c}"));
+                    if block.len() < 20 {
+                        texts.extend(block.iter().map(|d| format!("{a}{b}{c}{d}")));
+                    }
+                }
+                for joiner in ["\u{200d}", "\u{34f}", "\u{fe00}"] {
+                    texts.push(format!("\u{1780}{a}{joiner}{b}"));
+                }
+            }
+        }
+    }
+    texts.retain(|t| t.graphemes(true).count() == 1);
+    assert!(texts.len() > 300_000, "{}", texts.len());
+
+    let (ui, errors, _) = start(&format!(
+        "const texts: string[] = JSON.parse({});\n\
+         const widths = texts.map((t) => alu.cellWidth(t)).join('');\n\
+         run({{ title: 'widths' }}, () => alu.Text(widths));",
+        json!(json!(texts).to_string()),
+    ));
+    no_errors(&errors);
+    let widths = ui.texts().into_iter().next().expect("the widths");
+    assert_eq!(widths.len(), texts.len());
+    let wrong: Vec<String> = texts
+        .iter()
+        .zip(widths.bytes())
+        .filter(|(t, w)| grapheme_width(t) != usize::from(w - b'0'))
+        .map(|(t, w)| {
+            let codes: Vec<String> = t.chars().map(|c| format!("{:X}", u32::from(c))).collect();
+            format!(
+                "{}: {} here, {} in the core",
+                codes.join(" "),
+                w - b'0',
+                grapheme_width(t)
+            )
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} of {}: {:#?}",
+        wrong.len(),
+        texts.len(),
+        &wrong[..wrong.len().min(20)]
+    );
+}
+
+/// A batch that the core refuses does not take the grid's next frames along.
+#[test]
+fn a_cell_grid_goes_on_after_a_refused_batch() {
+    let (mut ui, errors, _) = start(
+        "const grid = ui.CellGrid.handle();\n\
+         run({ title: 'T' }, () => ui.Page({}, ui.CellGrid({ label: 'G', height: 100, handle: grid }),\n\
+           ui.Button({ label: 'bad', onInvoke: () => grid.update((f: any) => f._edits.push('{\"Nonsense\":1}')) }),\n\
+           ui.Button({ label: 'good', onInvoke: () => grid.update((f) => f.put(0, 0, 'on')) })));",
+    );
+    press(&mut ui, "bad");
+    assert_eq!(errors.count(), 1, "{:?}", errors.messages());
+    press(&mut ui, "good");
+    for _ in 0..3 {
+        let step = json!({ "cmd": "timers", "ms": 16 });
+        aluminium_capi::driver::command(ui.driver(), &step).expect("time passes");
+        ui.settle();
+    }
+    let cells = aluminium_capi::driver::command(ui.driver(), &json!({ "cmd": "cells" }));
+    assert_eq!(cells.expect("a grid")["rows"][0], "on");
+}
+
+/// Nobody can type in a grid without `onInput`, whether its mode is left out,
+/// `'auto'`, or a closure that gives `'auto'`, and whatever else it reports.
+#[test]
+fn a_cell_grid_takes_input_only_with_a_handler() {
+    for mode in ["", "mode: 'auto',", "mode: () => 'auto' as const,"] {
+        for (handler, input) in [
+            ("onResize: () => {}, handle: ui.CellGrid.handle()", false),
+            ("onInput: () => {}", true),
+        ] {
+            let (mut ui, errors, _) = start(&format!(
+                "run({{ title: 'T' }}, () => ui.Page({{}}, ui.CellGrid({{ label: 'G', height: 100, {mode} {handler} }})));"
+            ));
+            let cells = aluminium_capi::driver::command(ui.driver(), &json!({ "cmd": "cells" }));
+            assert_eq!(cells.expect("a grid")["input"], input, "{mode} {handler}");
+            no_errors(&errors);
+        }
+    }
+}
+
+/// A date that is none, or has a time zone, is refused by the prop's name:
+/// the core would show today.
+#[test]
+fn a_date_that_does_not_exist_is_refused() {
+    let bad = [
+        ("DatePicker", "value", "'2026-02-29'"),
+        ("DatePicker", "value", "'2026-3-4'"),
+        ("DatePicker", "min", "'2026-13-01'"),
+        ("DatePicker", "max", "'2026-01-01T10:00'"),
+        ("DatePicker", "disabledDates", "['2026-04-31']"),
+        ("TimePicker", "value", "'24:00'"),
+        ("TimePicker", "value", "'10:00Z'"),
+        ("DateTimePicker", "value", "'2026-01-01T10:00Z'"),
+        ("DateTimePicker", "value", "'2026-01-01T10:00+08:00'"),
+        ("DateTimePicker", "min", "'2026-01-01 10:00'"),
+    ];
+    let cases: Vec<String> = bad
+        .iter()
+        .map(|(kind, prop, value)| format!("() => ui.{kind}({{ {prop}: {value} }})"))
+        .collect();
+    let said = eval(&format!(
+        "[{}].map((f) => {{ try {{ f(); return ''; }} catch (e: any) {{ return e.message; }} }})",
+        cases.join(", ")
+    ));
+    for ((kind, prop, value), said) in bad.iter().zip(list(&said)) {
+        let said = said.as_str().expect("a message");
+        assert!(
+            said.starts_with(&format!("ui.{kind} {prop} must be a date")),
+            "{value}: {said:?}"
+        );
+    }
+    // A signal's is reported, and those that exist are taken.
+    let (mut ui, errors, _) = start(
+        "const day = signal('2024-02-29');\n\
+         run({ title: 'T' }, () => ui.Page({}, ui.DatePicker({ value: day, min: '-0044-03-15', max: '+12026-01-15', disabledDates: ['2024-02-01'] }),\n\
+           ui.TimePicker({ value: '23:59:59' }), ui.DateTimePicker({ value: '2026-01-15T09:30', max: '2026-01-31' }), ui.DatePicker({ value: '' }),\n\
+           ui.Button({ label: 'bad', onInvoke: () => day.set('2023-02-29') })));",
+    );
+    no_errors(&errors);
+    press(&mut ui, "bad");
+    assert!(
+        errors.messages()[0].contains("ui.DatePicker value must be a date"),
+        "{:?}",
+        errors.messages()
+    );
+}
+
 /// A slot given as a closure follows it: children with keys keep their
 /// widgets through moves, and those that go are removed.
 #[test]
@@ -1045,7 +1261,7 @@ fn a_component_that_goes_away_is_released() {
     ui.request_close(WindowId(1));
     assert_eq!(
         eval("JSON.stringify(__held())"),
-        r#"{"nodes":0,"alerts":0,"windows":0,"callbacks":0,"cells":0}"#
+        r#"{"nodes":0,"alerts":0,"windows":0,"callbacks":0,"cells":0,"scopes":0}"#
     );
     no_errors(&errors);
 }
@@ -1102,8 +1318,9 @@ fn a_cell_grid_shows_what_was_written_before_it() {
     no_errors(&errors);
 }
 
-/// One changed row of 100,000 is one op under 200 bytes, by a store and by
-/// an array with one new object in it (WAVE6 §8.3).
+/// One changed row of 100,000 is one op, by a store and by an array with one
+/// new object in it: under 200 bytes in the compact wire encoding, which is
+/// what WAVE6 §8.3 counts, and under 300 as the JSON that is sent.
 #[test]
 fn one_changed_row_is_one_small_op() {
     let (mut ui, errors, runtime) = start(
@@ -1135,8 +1352,10 @@ fn one_changed_row_is_one_small_op() {
             .collect();
         assert_eq!(ops.len(), 1, "{button}: {ops:?}");
         let bytes = wire::encode(&ops).expect("encodes").len();
-        println!("one changed row by {button}: {bytes} bytes ({batches:?})");
-        assert!(bytes < 200, "{button}: {bytes} bytes: {ops:?}");
+        let json = batches.iter().map(String::len).sum::<usize>();
+        println!("one changed row by {button}: {bytes} bytes compact wire, {json} bytes JSON");
+        assert!(bytes < 200, "{button}: {bytes} bytes compact wire: {ops:?}");
+        assert!(json < 300, "{button}: {json} bytes JSON: {batches:?}");
     }
     no_errors(&errors);
 }
