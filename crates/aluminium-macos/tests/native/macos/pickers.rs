@@ -1323,6 +1323,7 @@ fn a_choice_does_not_outlive_a_disable_or_an_alert() {
         driver.run_for(Duration::from_millis(600));
         let alert = driver.last_alert().expect("an alert");
         assert!(alert.window().isVisible(), "{name}");
+        assert!(shows(&well, RED), "{name}: put back at once");
         // The pointer is let go of, and the panel closed.
         choose(&mut driver, id, GREEN, true);
         panel().close();

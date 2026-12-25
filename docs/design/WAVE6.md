@@ -742,7 +742,7 @@ The three builders share `DatePickerProps { value, parts, style, min, max, disab
 | Calendar | `NSDatePicker`, clock-and-calendar style | `GtkCalendar` in the page, unless an option below rules it out: it cannot show a day as unavailable (confirmed: GTK 4.22 has no such API, and 4.14 is older) or start the week on a given day | drawn calendar, `CalendarView` manner |
 | Pinned | Gregorian calendar, a zone fixed at the user's offset from UTC (so that AppKit's "today" is theirs), the user's locale for text | — | — |
 
-**Native or drawn** is decided once, when the picker mounts, from the options that were set. `.control_style(Themed)` and a kit theme draw it everywhere, like any control (`ControlKind::DatePicker`).
+**Native or drawn** is decided once, when the picker mounts, from the options that were set. `.control_style(Themed)` draws it everywhere, and so does a kit theme unless the app asks for `ControlStyle::Native` on the picker itself: an explicit override wins, as for any control (`ControlKind::DatePicker`).
 
 | Option | AppKit field or calendar | `GtkCalendar` (in the page) | How it works |
 |---|---|---|---|
@@ -750,14 +750,18 @@ The three builders share `DatePickerProps { value, parts, style, min, max, disab
 | `.disabled_days` | drawn | drawn | `NSDatePicker` has only a minimum and a maximum |
 | `.first_weekday`, `.locale` | drawn | drawn | native controls follow the system only |
 | `.week_numbers(true)` | drawn | drawn | |
-| `.closes_on_choice(..)` | drawn (a field; it says nothing about a calendar in the page) | — | the overlay of `NSDatePicker` is AppKit's own |
+| `.closes_on_choice(..)` | drawn field; native calendar in the page, which never closes | native | the overlay of `NSDatePicker` is AppKit's own |
 | `.commit(OnEnd)` with a date | drawn field; native calendar in the page | native | in the drawn field the core sees both the focus and the popup. A native field does not say that its overlay closed. |
 | `.commit(OnEnd)`, time only | drawn field | — | a native field reports values only, and not that Return ended the edit |
 | `.seconds`, `.style` | native: `DateParts`, `DateStyle`; a date and a time with seconds is drawn, as `DateParts` has no such value | native | |
 | `.style(Calendar)` with a time | the calendar above a time field, two widgets | the same, with a drawn time field | core composition |
 | `optional` | native, behind the button below | native | core composition |
 
-A field's popup calendar is always the drawn one, except in AppKit's native field. `GtkCalendar` moves its own date as the month changes, without `day-selected` (GTK 4.22), and says nothing when the day of that number is then clicked: the backend takes a press on a day, or Space, as the choice, and draws no day as chosen while the user browses.
+A field's popup calendar is always the drawn one, except in AppKit's native field. `GtkCalendar` moves its own date as the month changes, without `day-selected` (GTK 4.22), and says nothing when the day of that number is then clicked: the backend takes a press on a day, or Space, as the choice, and draws no day as chosen while the user browses. It also takes a date dropped on it without a word: its drop target is removed.
+
+**Dates a native control does not have** are shown as the nearest it has, and the app keeps its own until the user chooses another. AppKit has them from 15 October 1582: Foundation's calendar is the Julian one before that, with other days under the same names, and has no public way not to be. GTK has the years 1 to 9999. The value in words is the app's in any case.
+
+**Today** follows the clock: at midnight, and on AppKit when the time zone changes or the clock is set (`NSSystemTimeZoneDidChangeNotification`, `NSCalendarDayChangedNotification`, which also report the environment for the drawn calendar). The date shown stays the same. `GtkCalendar` is made to look again at midnight, every ten minutes and as it is shown.
 
 **Changes while it is open.** The app's new value is shown at once and replaces an edit that was not committed yet; the calendar moves to its month and stays open. New limits or unavailable days redraw the days; a focused day that is no longer available keeps the focus and cannot be chosen. Disabling or hiding the picker closes the calendar without a choice. A new system locale changes the texts in place.
 
@@ -840,11 +844,15 @@ Field::new("Accent", move || ColorPicker::new(accent))
 
 **When an override selects the drawn well:** `.hex_field(..)` and `.escape(..)`, when set, on AppKit and GTK, whose panels are the platform's own. Alpha and the update policy are wire props. The palette is drawn by the core beside any well.
 
-**The shared panel on AppKit.** `NSColorPanel` edits one well at a time. A session starts when a well becomes active and ends when another well becomes active, the panel closes, or the well is disabled or hidden. At its end the backend sends `ColorChanged` with `committed: true` and the last colour, if the colour changed and was not committed yet. When A is active and the user clicks B, A commits first, then B starts with its own colour, so A's colour never reaches B. A destroyed well sends nothing.
+**The shared panel on AppKit.** `NSColorPanel` edits one well at a time. A session starts when a well becomes active and ends when another well becomes active, the panel closes, or the well is disabled or hidden. At its end the backend sends `ColorChanged` with `committed: true` and the last colour, if the colour changed and was not committed yet. When A is active and the user clicks B, A commits first, then B starts with its own colour, so A's colour never reaches B. AppKit can have several wells active at once (`activate:` with `NO`, a Shift click); one of ours always is the only one. A destroyed well sends nothing. A colour still on its way as the well is disabled or hidden, or as an alert blocks its window, is dropped, not committed, and the well shows the app's again.
+
+**An app that answers.** The app may refuse a colour of a drag, or put another in its place. It hears of each colour once with `committed: false`, its answer is shown and not reported back, and as the pointer is let go of it hears of one final colour: the one that stands, its own. The drawn picker does the same.
+
+**The dialog on GTK** knows nothing of the app's changes. While the user has not touched it, it takes the app's new colour, so that Select changes nothing. A colour they picked in it stays, and wins on Select. Picking the very colour the dialog opened with counts as not touching it.
 
 **Props that change while it is open.** A new colour from the app is shown and becomes what Escape restores. Turning alpha off removes the slider and makes the colour opaque at the next change.
 
-`NSColorPanel` belongs to the app, not to a window. The backend deactivates a well when it is destroyed, disabled or hidden, or its window closes, so the panel never edits a colour that is gone. `AlertBehavior` blocks it as any window of the app (the event filter from PR #87 did not cover the panel; since W6-K3 it does, and a colour that reaches the well all the same is put back).
+`NSColorPanel` belongs to the app, not to a window. The backend deactivates a well when it is destroyed, disabled or hidden, or its window closes, so the panel never edits a colour that is gone. An app may use the panel itself: it stays open if it was open before our session, and has its `continuous` and `showsAlpha` back when no well of ours is active. `AlertBehavior` blocks it as any window of the app (the event filter from PR #87 did not cover the panel; since W6-K3 it does, and a colour that reaches the well all the same is put back).
 
 ### 5.4 The drawn panel (`controls/color/**`)
 

@@ -914,13 +914,14 @@ change of month is announced.
 the field and for the calendar in the page, and `GtkCalendar` on Linux for
 the calendar in the page. Everything else is drawn in the platform's
 manner: every picker on Windows, fields on Linux, and any picker in a kit
-theme. It is drawn as well where the control cannot do what is asked:
+theme that does not ask for `ControlStyle::Native` itself. It is drawn as
+well where the control cannot do what is asked:
 
 | Option | macOS | Linux, calendar in the page |
 |---|---|---|
 | `.range`, `.from`, `.until` | native | drawn |
 | `.disabled_days`, `.first_weekday`, `.locale`, `.week_numbers(true)` | drawn | drawn |
-| `.closes_on_choice(..)` | drawn | |
+| `.closes_on_choice(..)` | a field is drawn, a calendar in the page native | native |
 | `.commit(DateCommit::OnEnd)` | a field is drawn, a calendar in the page native | native |
 | A date and a time with seconds | drawn | |
 | `.control_style(ControlStyle::Themed)` | drawn | drawn |
@@ -930,7 +931,10 @@ way. A native field looks like the system's: it does not show a form
 field's error on itself (the message below it shows), and its calendar
 opens as the field is clicked and closes on Escape, Return or a click
 elsewhere. Its parts are AppKit's, so the test ids below, but the picker's
-own, are the drawn one's.
+own, are the drawn one's. A date the platform's control does not have is
+shown as the nearest it has, and your value stays as it is until the user
+chooses another: macOS has dates from 15 October 1582, GTK's calendar the
+years 1 to 9999. Use `ControlStyle::Themed` for older dates.
 
 **From TypeScript.** The composite kinds `DatePicker`, `TimePicker` and
 `DateTimePicker` take ISO 8601 text; the typed builders come with W6-L2.
@@ -1012,6 +1016,11 @@ Column::new()
     .child(ColorPicker::new(accent))
     .child(Dyn::new(move || preview(accent.get())))   // not around the picker
 ```
+
+**Answering a colour.** `on_change` may set the signal to another colour, or
+to the one it had. The picker shows the answer and does not report it back.
+On Linux the system's dialog may be open as your app changes the colour: it
+follows until the user picks one in it, which then wins.
 
 Dragging to black or grey and back returns to the same hue: the picker
 remembers what `Rgba` cannot say.

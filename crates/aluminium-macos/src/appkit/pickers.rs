@@ -58,7 +58,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
-use std::rc::{Rc, Weak};
+use std::rc::Weak;
 
 use aluminium_core::protocol::{
     ColorUpdate, Date, DateParts, DateStyle, DateTime, Event, Prop, Rgba, Time, WidgetId,
@@ -202,7 +202,7 @@ impl AluDatePicker {
         self.setCalendar(Some(&calendar));
         self.show(shown);
         // Another day is today, maybe with nothing else changed.
-        self.setNeedsDisplay();
+        NSView::setNeedsDisplay(self, true);
     }
 
     /// Whether it is a calendar in the page.
@@ -540,6 +540,10 @@ define_class!(
             // Off, it would not report at all, not even as a drag ends.
             panel.setContinuous(true);
             panel.setShowsAlpha(self.ivars().alpha.get());
+            // The app heard of the last well's colour meanwhile.
+            if !self.isEnabled() || self.isHiddenOrHasHiddenAncestor() {
+                self.close_panel();
+            }
         }
 
         // SAFETY: the signature matches `NSColorWell`'s `deactivate`.
@@ -730,7 +734,8 @@ impl AluColorWell {
         let well = objc2::rc::Weak::from_retained(&self.retain());
         let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
             match well.load() {
-                Some(well) if well.is_held() => {}
+                Some(well) if well.is_held() && well.can_answer() => {}
+                // Also as an alert comes up over a drag: that drops it.
                 Some(well) => well.settle(),
                 // SAFETY: the timer is alive while its block runs.
                 None => unsafe { timer.as_ref() }.invalidate(),
@@ -768,7 +773,7 @@ impl AluColorWell {
             self.drop_timer();
             return self.forget_choice();
         };
-        if !self.can_answer(&shared) {
+        if !self.can_answer() {
             self.drop_timer();
             self.forget_choice();
             return self.write();
@@ -784,8 +789,11 @@ impl AluColorWell {
     }
 
     /// Whether the user may choose a colour for it now.
-    fn can_answer(&self, shared: &Shared) -> bool {
-        self.isEnabled() && !self.isHiddenOrHasHiddenAncestor() && !shared.is_blocked(self.window())
+    fn can_answer(&self) -> bool {
+        let shared = self.ivars().shared.upgrade();
+        self.isEnabled()
+            && !self.isHiddenOrHasHiddenAncestor()
+            && shared.is_some_and(|shared| !shared.is_blocked(self.window()))
     }
 
     /// The session is over: the panel closed, or is another's, or the well

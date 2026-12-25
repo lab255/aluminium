@@ -6,8 +6,9 @@ use crate::harness::{self, Case};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::Date;
+use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
 use aluminium_core::{
-    AlertOptions, DatePicker, DatePickerStyle, Rgba, WidgetId, WidgetKind, WindowId,
+    AlertOptions, ButtonRole, DatePicker, DatePickerStyle, Rgba, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
@@ -48,8 +49,8 @@ pub const CASES: &[Case] = &[
         an_optional_date_empties_and_comes_back,
     ),
     (
-        "pickers_return_in_a_calendar_does_not_answer_the_alert_it_opens",
-        return_in_a_calendar_does_not_answer_the_alert_it_opens,
+        "pickers_return_in_a_calendar_does_not_answer_the_dialog_it_opens",
+        return_in_a_calendar_does_not_answer_the_dialog_it_opens,
     ),
     (
         "pickers_the_apps_colour_under_an_open_dialog",
@@ -564,8 +565,8 @@ fn an_optional_date_empties_and_comes_back() {
 }
 
 /// Return in a calendar ends the choice. The key is that calendar's where
-/// the handler of the choice asked something: not the question's too.
-fn return_in_a_calendar_does_not_answer_the_alert_it_opens() {
+/// the app asks something then: not the question's default button's too.
+fn return_in_a_calendar_does_not_answer_the_dialog_it_opens() {
     let mut driver = app(|| {
         let date = signal(day("2026-03-10"));
         Column::new()
@@ -576,7 +577,14 @@ fn return_in_a_calendar_does_not_answer_the_alert_it_opens() {
                     .commit(aluminium_core::DateCommit::OnEnd)
                     .on_change(|d| {
                         log(d.unwrap().to_string());
-                        show_alert(AlertOptions::new("Sure?"), |_| log("answered"));
+                        let sure = || {
+                            Button::new("Sure")
+                                .role(ButtonRole::Default)
+                                .on_click(|| log("sure"))
+                                .into()
+                        };
+                        // Open to the end of the test.
+                        std::mem::forget(show_modal_overlay(OverlayPlacement::Center, sure));
                     }),
             )
             .into()
@@ -584,16 +592,12 @@ fn return_in_a_calendar_does_not_answer_the_alert_it_opens() {
     let calendar = calendar(&driver);
     click(&mut driver, &day_label(&calendar, "20"));
     assert_eq!(take_log(), [""; 0], "it is not over");
-    driver
-        .send_key(WINDOW, Key::Enter, Modifiers::NONE)
-        .unwrap();
+    driver.key_press(WINDOW, Key::Enter, Modifiers::NONE);
     driver.run_for(SETTLE);
     assert_eq!(take_log(), ["2026-03-20"]);
-    let up = driver.alerts();
-    assert_eq!(up.len(), 1, "the alert is still up");
-    driver.respond_to_alert(up[0].0, Some(0)).unwrap();
+    driver.key_press(WINDOW, Key::Enter, Modifiers::NONE);
     driver.run_for(SETTLE);
-    assert_eq!(take_log(), ["answered"]);
+    assert_eq!(take_log(), ["sure"], "the next one does");
 }
 
 /// What the colour chooser in `dialog` has.
@@ -742,33 +746,30 @@ fn a_calendar_marks_the_day_it_is() {
         let now = gtk4::glib::DateTime::now_local().unwrap();
         let of = |n: i32| u8::try_from(n).unwrap();
         let today = Date::new(now.year(), of(now.month()), of(now.day_of_month())).unwrap();
-        let (date, hidden) = (signal(today), signal(false));
+        let hidden = signal(false);
         Column::new()
             .padding(20.0)
             .child(
-                DatePicker::new(date)
+                DatePicker::new(signal(today))
                     .style(DatePickerStyle::Calendar)
                     .hidden(hidden),
             )
             .child(Button::new("hide").on_click(move || hidden.set(true)))
-            .child(Button::new("west").on_click(move || {
-                let west = today.add_days(-1).unwrap();
-                date.set(west);
-                hidden.set(false);
-            }))
+            .child(Button::new("show").on_click(move || hidden.set(false)))
             .into()
     });
     let calendar = calendar(&driver);
     numbers.push(marked(&calendar));
     press(&mut driver, "hide");
     std::env::set_var("TZ", "<-11>11");
-    press(&mut driver, "west");
+    press(&mut driver, "show");
     numbers.push(marked(&calendar));
     match before {
         Some(zone) => std::env::set_var("TZ", zone),
         None => std::env::remove_var("TZ"),
     }
-    assert!(numbers.iter().all(|n| n.len() == 1), "{numbers:?}");
+    assert_eq!(numbers[0].len(), 1, "{numbers:?}");
+    // On the first of a month the other is not in it.
     assert_ne!(numbers[0], numbers[1]);
 }
 

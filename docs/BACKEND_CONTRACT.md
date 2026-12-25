@@ -2845,9 +2845,19 @@ sends one only with the capability for its style. From the backend:
   month. A control that moves its own value as the user browses (GTK's)
   does not show a day as chosen meanwhile.
 * The app's `DateValue` is shown as it is, also outside `DateLimits`; a
-  choice of the user's is kept within them.
+  choice of the user's is kept within them. The protocol's calendar is
+  Gregorian in every year. A date the control does not have is shown as the
+  nearest it has, never as another, and not reported: 15 October 1582 is
+  AppKit's first, GTK has the years 1 to 9999. Another time chosen on such a
+  day comes with the date the app gave.
+* Any way of changing the date that the control does not report is off
+  (GTK's drop target).
+* A new time zone, another day or a clock that was set changes which day is
+  today, not the date shown. AppKit reports the environment then, for the
+  drawn calendar's today.
 * `Submitted` for Return in a calendar in the page, which ends the choice
-  (`DateCommit::OnEnd`). The key then goes on to the default button.
+  (`DateCommit::OnEnd`). The key then goes on to the default button, unless
+  the app opened or closed a dialog in answer to it.
 * `Text` is the value in words, as on the drawn field, and is exposed the
   same way.
 * A calendar the control opens closes without a choice as the picker is
@@ -2902,13 +2912,21 @@ opens the platform's own panel. From the backend:
   with `committed: false`, and the last one again as the pointer is let go
   of. With `OnCommit`, or without `color_live`, the last one only.
 * While `WellAlpha` is off, an alpha of 255, whatever the panel says.
-* A panel that several wells share writes to one at a time. As another takes
-  it, or it closes, the first commits a colour still on its way, before the
-  second reports any.
+* The app may answer a colour with another `WellColor`, from inside the
+  event. That is shown and never reported back. The choice still ends with
+  one `committed: true`, with the app's colour.
+* A panel that several wells share writes to one at a time, always. As
+  another takes it, or it closes, the first commits a colour still on its
+  way, before the second reports any.
 * Disabling, hiding or destroying the well, or closing its window, takes the
-  panel down; nothing is reported for it afterwards.
+  panel down, and what was still on its way with it; nothing is reported
+  for it afterwards.
 * An alert that blocks the window blocks the panel as well: a colour chosen
-  in it is put back.
+  in it, or on its way as the alert came, is put back.
+* A panel that is the app's too (`NSColorPanel`) is left as it was found:
+  open, and with its settings.
+* A dialog that reports on Select only (GTK's) follows `WellColor` until the
+  user picks a colour in it; that one wins.
 
 **The drawn colour picker** (W6-K2) is surfaces, shapes and labels, and
 sends no `ColorWell` widget. From a backend it takes:
