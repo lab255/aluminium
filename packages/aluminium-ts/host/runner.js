@@ -22,6 +22,8 @@
 //     delivered(app): number;         // event batches handed out so far
 //     free(app): void;                // an app that never ran
 //     closeHandle(handle): void;      // once the worker can no longer post
+//     stopped?(held): void;           // how much of the app its runtime still
+//                                     // held once stopped (tests)
 //   }
 //
 // The worker may die while the app runs (process.exit in app code). It then
@@ -114,7 +116,7 @@ function startWorker(native, entryUrl, handle, state, headless) {
  * Resolves to `null` when it stopped as asked, or to why it did not (it
  * had exited on its own, or did not answer in time).
  */
-async function stopWorker(channel) {
+async function stopWorker(native, channel) {
   let problem = null;
   if (channel.exited !== null) {
     problem = `the app's worker exited with code ${channel.exited} while the app was running`;
@@ -128,7 +130,10 @@ async function stopWorker(channel) {
   }
   for (;;) {
     const message = await channel.next(STOP_MS);
-    if (message.type === 'stopped') break;
+    if (message.type === 'stopped') {
+      native.stopped?.(message.held);
+      break;
+    }
     if (message.type === 'exit') {
       problem = `the app's worker exited with code ${message.code} while the app was running`;
       break;
@@ -183,7 +188,7 @@ async function prepare(native, entry, headless) {
     }
   } catch (e) {
     native.free(app);
-    await stopWorker(channel);
+    await stopWorker(native, channel);
     native.closeHandle(handle);
     throw new Error(`the core rejected the first frame (a bug in aluminium): ${e.message}`);
   }
@@ -216,7 +221,7 @@ export async function runEntry(native, entry, { headless = false } = {}) {
     process.stderr.write(`alu: ${e.message}\n`);
     failed = true;
   }
-  const problem = await stopWorker(channel);
+  const problem = await stopWorker(native, channel);
   native.closeHandle(handle);
   if (problem) {
     process.stderr.write(`alu: ${problem}\n`);
@@ -245,7 +250,7 @@ export async function openEntry(native, entry) {
     driver = native.drive(app);
   } catch (e) {
     // Driving consumes the app even when it fails.
-    await stopWorker(channel);
+    await stopWorker(native, channel);
     native.closeHandle(handle);
     throw e;
   }
@@ -314,7 +319,7 @@ export async function openEntry(native, entry) {
         try {
           driver.free();
         } finally {
-          await stopWorker(channel);
+          await stopWorker(native, channel);
           native.closeHandle(handle);
         }
       })();

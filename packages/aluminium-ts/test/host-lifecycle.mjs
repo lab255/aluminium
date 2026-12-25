@@ -11,6 +11,8 @@
 //   AluApp addresses are reused while an earlier app still runs);
 // - every app handle is released, on success and on failure, counted at
 //   the native boundary (`liveHandles`, from the host's test);
+// - an app that has stopped has left nothing in its JavaScript runtime: no
+//   node, callback or scope, after every test and every scripted session;
 // - a worker that dies after startup fails the session instead of hanging;
 // - an app knows what its backend can do from its first frame on, and sees
 //   it change when the backend declares more once it has started;
@@ -29,17 +31,22 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openEntry, runEntry } from '../host/runner.js';
+import { playSession, SCRIPTED } from './scripted-sessions.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const examples = join(here, '..', '..', '..', 'examples');
 const COUNTER = join(examples, 'counter.ts');
 const EXIT_ON_CLICK = join(here, 'fixtures', 'exit-on-click.mjs');
 const CAPABILITIES = join(here, 'fixtures', 'capabilities.mjs');
+const LEAKS = join(here, 'fixtures', 'leaks-scope.mjs');
 const THROWS = join(here, 'fixtures', 'throws-on-import.mjs');
 // The vendored Typable Sans fixtures (docs/FONTS.md), from the repository's
 // root: a release that renames the family's files changes these two lines.
 const FIXTURE_DIR = join('tests', 'fonts', 'typable-sans-0.301');
 const FIXTURE_REGULAR = 'TypableSans-Regular.ttf';
+
+/** What each app of the test left in its runtime when it had stopped. */
+let left = [];
 
 /** The host's adapter, counting handles and catching use of freed drivers. */
 function watched(native) {
@@ -54,6 +61,9 @@ function watched(native) {
       const parts = native.createApp();
       stats.created++;
       return parts;
+    },
+    stopped(held) {
+      left.push(held);
     },
     closeHandle(handle) {
       stats.closed++;
@@ -238,15 +248,35 @@ export async function runLifecycleSuite(native, host, { liveHandles, sendTo }) {
   }));
 
   test("act({cmd:'quit'}) returns whether the app quit once it settled", async () => {
-    const session = await openEntry(native, COUNTER);
+    const session = await openEntry(watched(native).adapter, COUNTER);
     assert.equal(await session.act({ cmd: 'quit' }), true);
     await session.close();
   });
 
+  for (const name of SCRIPTED) {
+    test(`the ${name} session leaves nothing in the runtime`, balanced(async () => {
+      await playSession((entry) => openEntry(watched(native).adapter, entry), name);
+      assert.equal(left.length, 1);
+    }));
+  }
+
+  test('a scope that an app leaves behind is seen', balanced(async () => {
+    const session = await openEntry(watched(native).adapter, LEAKS);
+    await session.close();
+    assert.equal(left.length, 1);
+    assert.equal(left[0].scopes, 1);
+    left[0].scopes = 0;
+  }));
+
   let failed = 0;
   for (const { name, body } of tests) {
     try {
+      left = [];
       await body();
+      for (const held of left) {
+        assert.ok('scopes' in held && 'callbacks' in held);
+        for (const [what, n] of Object.entries(held)) assert.equal(n, 0, `${what} left in the runtime`);
+      }
       console.log(`ok   ${host} ${name}`);
     } catch (e) {
       failed++;

@@ -27,7 +27,9 @@ const second = signal('');
 const size = signal(0);
 const swapped = signal(false);
 let bars = 0;
+const order: string[] = [];
 coverage.watchSent((json: string) => {
+  if (order.at(-1) !== '|') order.push('|');
   if (json.includes('"SetToolbar"')) bars++;
 });
 
@@ -39,6 +41,17 @@ const spin = () => {
   frames++;
   if (spinning) grid.requestFrame(spin);
 };
+// Grids that ask for each other's frames.
+const others = { A: ui.CellGrid.handle(), B: ui.CellGrid.handle() };
+/** Ask for a frame of the first of `path`, whose callback asks for the next. */
+const chain = (path: string, paint: boolean) => {
+  const [at, ...rest] = path;
+  others[at as 'A' | 'B'].requestFrame((frame) => {
+    order.push(at);
+    if (paint) frame.put(0, 0, `${at}${rest.length}`);
+    if (rest.length > 0) chain(rest.join(''), paint);
+  });
+};
 const time = signal<string>('15:26');
 const held = signal('');
 
@@ -46,7 +59,7 @@ run(
   {
     title: 'Races',
     width: 500,
-    height: 900,
+    height: 1200,
     commands: () => ({
       groups: [{ group: 'file', items: [{ id: 'go', title: 'Go', onInvoke: swapped.get() ? () => say('new go') : () => say('old go') }] }],
     }),
@@ -75,6 +88,8 @@ run(
         onInput: () => {},
         onClear: () => grid.update((frame) => frame.clearAll().put(0, 0, 'fresh')),
       }),
+      ui.CellGrid({ label: 'A', height: 40, handle: others.A }),
+      ui.CellGrid({ label: 'B', height: 40, handle: others.B }),
       ui.TimePicker({ value: time, seconds: signal(false), a11yLabel: 'Time' }),
       ui.Text({ text: () => `time ${time.get()}` }),
       ui.Text({ text: said }),
@@ -106,6 +121,18 @@ run(
         'Stop spinning': () => {
           spinning = false;
         },
+        ...Object.fromEntries(
+          ['AB', 'ABA'].flatMap((path) =>
+            [false, true].map((paint) => [
+              `${path}${paint ? ' painted' : ''}`,
+              () => {
+                order.length = 0;
+                chain(path, paint);
+              },
+            ]),
+          ),
+        ),
+        Order: () => say(order.join('')),
         'Throw and write': () => {
           for (const by of [32768, -32769, 0.5]) {
             try {
@@ -117,15 +144,14 @@ run(
           grid.update((frame) => frame.put(1, 0, 'still here'));
         },
         'Bad toast': () => {
+          const before = coverage.held();
           try {
             showToast({ message: 'never', timeout: -1, action: { title: 'Act', onInvoke: () => {} } });
           } catch (e) {
             say((e as Error).message);
           }
-        },
-        Held: () => {
-          const { callbacks, scopes } = coverage.held();
-          held.set(`${callbacks} callbacks, ${scopes} scopes`);
+          const after = coverage.held();
+          held.set(`kept ${after.callbacks - before.callbacks} callbacks, ${after.scopes - before.scopes} scopes`);
         },
       }).map(([label, onInvoke]) => ui.Button({ label, onInvoke })),
     ),

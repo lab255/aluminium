@@ -30,6 +30,8 @@
 //     stop(): void;       // the app ended with windows open (the host
 //                         // dropped it, or its backend returned): dispose
 //                         // them as a close would, sending nothing
+//     held(): object;     // how much of the app is still held, by what it is
+//                         // (tests: all zero once the app has stopped)
 //   }
 //
 // Plain modern JavaScript with no TS syntax: hosts load it unchanged.
@@ -380,14 +382,27 @@ function beforeFlush(who, f) {
   schedule();
 }
 
+let turns = 0;
+let inTurn = false;
+
+/** The flush that runs what `beforeFlush` queued, by its number; else 0. */
+const flushTurn = () => (inTurn ? turns : 0);
+
 function flushOps() {
   flushQueued = false;
-  for (const [who, f] of beforeNextFlush) {
-    beforeNextFlush.delete(who);
+  // What one of them queues for another waits for the next flush, and so
+  // does the rest if one of them has what is queued sent at once (a toast).
+  if (!inTurn) {
+    inTurn = true;
+    turns++;
     try {
-      f();
-    } catch (e) {
-      report('uncaught error', e);
+      for (const who of [...beforeNextFlush.keys()]) {
+        const f = beforeNextFlush.get(who);
+        beforeNextFlush.delete(who);
+        guard('uncaught error', () => f?.());
+      }
+    } finally {
+      inTurn = false;
     }
   }
   sendFocus();
@@ -1452,7 +1467,7 @@ const PICKERS = {
 
 function isDay(text) {
   const [, year, month, day] = (DAY.exec(text) ?? []).map(Number);
-  if (year === undefined || Math.abs(year) > 0x7fffffff || month < 1 || month > 12 || day < 1) return false;
+  if (year === undefined || (year | 0) !== year || month < 1 || month > 12 || day < 1) return false;
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
 }
@@ -2574,7 +2589,13 @@ function start() {
   flushOps();
 }
 
-host().attach({ loaded, start, dispatch, stop, capabilities: setCapabilities });
+/** How many nodes, requests, callbacks, views of cells and scopes the runtime keeps. */
+function held() {
+  const { callbacks, requests } = shell.held();
+  return { nodes: nodes.size, alerts: requests, windows: windows.size, callbacks, cells: heldCells(), scopes: __liveScopes() };
+}
+
+host().attach({ loaded, start, dispatch, stop, held, capabilities: setCapabilities });
 
 function guard(context, f) {
   try {
@@ -2607,6 +2628,7 @@ export const __internals = {
   emitRaw,
   emitSelection,
   flushOps,
+  flushTurn,
   forget,
   guard,
   handle: (kind) => new Handle(kind),
@@ -2757,11 +2779,7 @@ export const __coverage = {
   watchSent(watch) {
     watchSent = watch;
   },
-  /** How many nodes, requests, callbacks, views of cells and scopes the runtime keeps. */
-  held() {
-    const { callbacks, requests } = shell.held();
-    return { nodes: nodes.size, alerts: requests, windows: windows.size, callbacks, cells: heldCells(), scopes: __liveScopes() };
-  },
+  held,
   /**
    * The op batch that mounting `view` would send, captured instead of
    * sent: the parity test checks what each builder and setter emits.

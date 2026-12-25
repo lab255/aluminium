@@ -353,7 +353,11 @@ run({ title: 'Songs' }, () => {
 `items` is an array, a signal or closure of one, or a `RowStore`. `key`
 names a row: the selection holds keys, and a row that keeps its key keeps
 its place in the selection when it moves. A key made from the index names
-the place and not the row: use one of the item's own. `onSelect` gets the
+the place and not the row: use one of the item's own. Over a `RowStore` a
+`key` that does take the index says so by a plain second parameter:
+JavaScript does not count one with a default (`(_, index = 0) => index`),
+so it never gets the index, and the console reports two rows with one key.
+`onSelect` gets the
 key or `null`, and with `multiSelection` or `selectionMode: 'multiple'` the
 keys.
 
@@ -470,15 +474,17 @@ run({ title: 'Terminal' }, () =>
   when the grid has its place, and at each change.
 * **Write the screen again in `onClear`.** The user chose Clear, and the
   grid is empty. What was written or asked for before that, and is not drawn
-  yet, is dropped (but for `resize` and `title`), so a program that writes
-  only what changed must send a whole frame. What `onClear` writes or asks
-  for is drawn.
+  yet, is dropped, so a program that writes only what changed must send a
+  whole frame. What `onClear` writes or asks for is drawn. A `resize` or a
+  `title` that waits is not drawing but the app's own state, and stays, as
+  in Rust: a frame that `onClear` writes is cut off at the new size.
 * `update` writes now; while the UI still draws the last frame, what is
   written goes with the next one. A program that prints faster than the
   screen shows keeps its own screen and uses `requestFrame`, which calls it
   when the UI is ready, for the last request only. A callback that asks
   again is called for the next frame, at the display's pace, also when it
-  wrote nothing.
+  wrote nothing. A callback never runs in the flush it was asked for in,
+  whichever grid's callback asked.
 * `cellWidth(text)` is how many cells the grid gives one grapheme (`'é'`,
   `'❤️'`, a flag), by the grid's own rule. Lay out with it, and the columns
   agree. A number is a code point.
@@ -575,6 +581,10 @@ run({
   was shown.** An item stays the same while it has the same `id` and writes
   the same signal, and shows the same prompt or options or has the same
   handler. Input for an item that has been replaced meanwhile is dropped.
+  A field of which only `onSearch` or `onChoose` is another one is the same
+  field, and its latest handler runs: an inline closure is a new one at each
+  render, and the user keeps what they typed. An app that means another
+  field gives it another `id`.
   Two fields without signals that look alike are told apart by `id`.
 * **A menu that is open is a snapshot.** Choosing an item runs the handler
   it was shown with, even if the app has replaced or disabled it since. The

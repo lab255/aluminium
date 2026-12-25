@@ -54,7 +54,7 @@
     {"cmd": "timers", "ms": 16},
     {"cmd": "timers", "ms": 16},
     {"cmd": "timers", "ms": 16},
-    {"cmd": "cells", "is": {"rows": ["fresh"]}}] },
+    {"cmd": "cells", "of": "Screen", "is": {"rows": ["fresh"]}}] },
   { "name": "a frame that asks for the next one is called at the display's pace", "do": [
     {"cmd": "click", "label": "Spin"},
     {"cmd": "click", "label": "Frames"},
@@ -68,16 +68,46 @@
     {"cmd": "click", "label": "Stop spinning"},
     {"cmd": "timers", "ms": 16},
     {"cmd": "timers", "ms": 16}] },
+  { "name": "a frame that asks another grid for one has it in a later flush", "do": [
+    {"cmd": "click", "label": "AB"},
+    {"cmd": "click", "label": "Order"},
+    {"check": "text", "is": "A|B|"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16}] },
+  { "name": "a frame asked for by way of another grid waits for its own pace", "do": [
+    {"cmd": "click", "label": "ABA"},
+    {"cmd": "click", "label": "Order"},
+    {"check": "text", "is": "A|B|"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "click", "label": "Order"},
+    {"check": "text", "is": "A|B|A|"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16}] },
+  { "name": "a frame that asks another grid for one has it in a later flush, painted", "do": [
+    {"cmd": "click", "label": "AB painted"},
+    {"cmd": "click", "label": "Order"},
+    {"check": "text", "is": "A|B|"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16}] },
+  { "name": "a frame asked for by way of another grid waits for its own pace, painted", "do": [
+    {"cmd": "click", "label": "ABA painted"},
+    {"cmd": "click", "label": "Order"},
+    {"check": "text", "is": "A|B|"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "click", "label": "Order"},
+    {"check": "text", "is": "A|B|A|"},
+    {"cmd": "timers", "ms": 16},
+    {"cmd": "timers", "ms": 16}] },
   { "name": "a frame with an edit out of range writes nothing, and the grid goes on", "do": [
     {"cmd": "click", "label": "Throw and write"},
     {"check": "text", "is": "by must be a whole number from -32768 to 32767, got 0.5"},
     {"cmd": "timers", "ms": 16},
     {"cmd": "timers", "ms": 16},
-    {"cmd": "cells", "is": {"rows": ["fresh", "still here"]}}] },
+    {"cmd": "cells", "of": "Screen", "is": {"rows": ["fresh", "still here"]}}] },
   { "name": "graphemes take the cells the grid gives them", "do": [
     {"check": "text", "is": "widths 2 2 2 2 1 1 1"}] },
   { "name": "a toast that is refused keeps no callback", "do": [
-    {"cmd": "click", "label": "Held"},
     {"cmd": "click", "label": "Bad toast"},
+    {"check": "text", "is": "kept 0 callbacks, 0 scopes"},
     {"check": "text", "is": "showToast(): timeout must be 0 or more milliseconds, got -1"}] }
 ]

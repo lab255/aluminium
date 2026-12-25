@@ -62,6 +62,7 @@ export interface MainNative<App = unknown> {
   delivered(app: App): number;
   free(app: App): void;
   closeHandle(handle: number): void;
+  stopped?(held: Record<string, number>): void;
 }
 
 /** Run the app whose entry module is `entry` until it quits; resolves to an exit code. */

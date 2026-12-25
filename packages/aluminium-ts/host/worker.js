@@ -24,7 +24,8 @@
 //
 // Messages to the main thread: { type: 'ready', batches } once the first
 // frame's ops are built; { type: 'failed', message } if the app cannot
-// start; { type: 'stopped' } after a stop. From it: { type: 'events',
+// start; { type: 'stopped', held } after a stop, with how much of the app the
+// runtime still holds (all zero, or something leaked). From it: { type: 'events',
 // batch } and { type: 'stop' }. A batch is an array of events; an object is
 // the host's own: { capabilities } when the backend, once started, declared
 // others.
@@ -263,7 +264,7 @@ function stop() {
   } catch (e) {
     report('error while closing the windows', e);
   }
-  parentPort.postMessage({ type: 'stopped' });
+  parentPort.postMessage({ type: 'stopped', held: runtime?.held() });
 }
 
 parentPort.on('message', (message) => {

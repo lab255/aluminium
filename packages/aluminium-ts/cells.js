@@ -271,14 +271,18 @@ function gridHandle() {
   const handle = I.handle('CellGrid');
   let edits = [];
   let draw = null;
+  // The flush `draw` was asked for in: it is for a later one.
+  let askedIn = 0;
   let busy = false;
   const send = () => {
     const node = handle._node;
     if (!node || busy || (!draw && edits.length === 0)) return;
+    const early = draw !== null && askedIn === I.flushTurn();
+    if (early && edits.length === 0) return due();
     // From here on: what is asked for while this frame is drawn is for a
     // later one, even when this one turns out to write nothing.
     busy = true;
-    if (draw) {
+    if (draw && !early) {
       const f = draw;
       draw = null;
       const mine = [];
@@ -312,6 +316,7 @@ function gridHandle() {
   handle.requestFrame = (write) => {
     if (typeof write !== 'function') throw new TypeError('requestFrame() expects a function');
     draw = write;
+    askedIn = I.flushTurn();
     due();
   };
   handle._drawn = () => {
