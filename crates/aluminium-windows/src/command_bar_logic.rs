@@ -87,6 +87,15 @@ impl Slot {
             Slot::Overflow => None,
         }
     }
+
+    /// The slot of the same item, now at `index`.
+    pub(crate) fn at(self, index: usize) -> Slot {
+        match self {
+            Slot::Item(_) => Slot::Item(index),
+            Slot::Search { collapsed, .. } => Slot::Search { index, collapsed },
+            Slot::Overflow => Slot::Overflow,
+        }
+    }
 }
 
 /// One slot placed in the bar, `x` from the bar's leading edge.

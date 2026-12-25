@@ -408,7 +408,17 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                 let Some(bar) = st.windows.get_mut(&window.0).and_then(|w| w.bar.as_mut()) else {
                     return;
                 };
+                // The keyboard stays on its item, wherever that is now.
+                let focused = bar.focus.and_then(|slot| {
+                    let item = bar.items.get(slot.item()?)?;
+                    Some((slot, item.id))
+                });
                 bar.items = toolbar.items;
+                if let Some((slot, item)) = focused {
+                    if let Some(index) = bar.index_of(item) {
+                        bar.focus = Some(slot.at(index));
+                    }
+                }
                 bar.overflow_presentation = toolbar.overflow;
                 bar.generation = bar.generation.wrapping_add(1);
                 bar.hover = None;
