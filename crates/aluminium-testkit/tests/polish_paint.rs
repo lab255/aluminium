@@ -837,6 +837,35 @@ fn a_rows_accessory_clears_the_thumb_and_its_text_already_does() {
     }
 }
 
+/// A centred control moves half as far as its room narrows, so the points
+/// it lacked at the full width are not enough: it gets the whole 9.
+#[test]
+fn a_centred_control_clears_the_thumb_too() {
+    // (its width, where it ends): 389 and 387 end 5.5 and 6.5 points from
+    // the edge of 400, so they are centred in 391; 380 ends 10 from it and
+    // stays.
+    for (width, edge) in [(389.0, 390.0), (387.0, 389.0), (380.0, 390.0)] {
+        let ui = thumbed_at((400.0, 300.0), move || {
+            Scroll::new(
+                Column::new()
+                    .align(Align::Center)
+                    .child(
+                        Surface::new()
+                            .width(width)
+                            .height(32.0)
+                            .focusable(true)
+                            .test_id("control"),
+                    )
+                    .child(Surface::new().min_height(600.0)),
+            )
+            .test_id("scroll")
+            .into()
+        });
+        assert_eq!(trailing_edge(&ui, "control"), edge, "{width} wide");
+        holds("thumb", thumb_is_clear(&ui, id(&ui, "scroll"), THUMB));
+    }
+}
+
 /// Backgrounds and dividers may lie under the thumb: they alone take no
 /// room.
 #[test]

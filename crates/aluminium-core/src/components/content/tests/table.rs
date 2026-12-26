@@ -3059,6 +3059,29 @@ fn a_fit_column_grows_to_its_built_cells() {
     assert!(long > short * 4.0, "{long} after {short}");
 }
 
+/// A table measures its cells with the inset its rows are drawn with: in a
+/// sidebar the sidebar row's, which a theme may give its own.
+#[test]
+fn a_sidebar_tables_columns_use_the_sidebars_row_inset() {
+    use crate::components::content::ListStyle;
+    let width = |style: ListStyle| {
+        let mut theme = macos();
+        theme.components.sidebar_row.rest = theme.components.sidebar_row.rest.padding((20.0, 4.0));
+        let ui = run(theme, 900.0, 400.0, move || {
+            Table::new(|| vms(3), |vm: &Vm| vm.id)
+                .style(style)
+                .column(
+                    TableColumn::new("x", "X", |vm: &Vm| Cell::text(vm.name.clone()))
+                        .width(TableColumnWidth::Fit),
+                )
+                .into()
+        });
+        ui.table(the_table(&ui)).model.as_ref().unwrap().columns[0].width
+    };
+    // macOS's 8 on each side against the theme's 20.
+    assert_eq!(width(ListStyle::Sidebar) - width(ListStyle::Plain), 24.0);
+}
+
 /// Edits keep the rows built to the ones in view: a visible row moved far
 /// away builds no rows between; under `BuildRows::All` a row appended out
 /// of view is built.

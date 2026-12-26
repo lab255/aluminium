@@ -2586,9 +2586,16 @@ fn table_count<T: 'static>(items: &Items<T>) -> Memo<usize> {
 }
 
 /// The columns' widths from the theme and their titles: (min, width, max).
-fn column_widths<T>(columns: &[TableColumn<T>], sortable: &[bool]) -> Vec<(f32, f32, Option<f32>)> {
+fn column_widths<T>(
+    columns: &[TableColumn<T>],
+    sortable: &[bool],
+    sidebar: bool,
+) -> Vec<(f32, f32, Option<f32>)> {
     let theme = use_theme();
-    let (pad, mark) = theme.with(|t| (crate::theme::row_inset(t, false), t.layout.row_icon_size));
+    let (pad, mark) = theme.with(|t| {
+        let pad = crate::theme::row_inset(t, sidebar);
+        (pad, t.layout.row_icon_size)
+    });
     let style = theme.type_style(TextRole::Body).text_style();
     columns
         .iter()
@@ -2655,7 +2662,8 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         .iter()
         .map(|c| c.sortable && (c.sort_by.is_some() || sort_mode == SortMode::App))
         .collect();
-    let widths = column_widths(&columns, &sortable);
+    let sidebar = style == super::list::ListStyle::Sidebar;
+    let widths = column_widths(&columns, &sortable, sidebar);
     // `Fit` columns grow to the widest cell built so far: what the rows'
     // building measured (`grown`), then the model's widths (`fit`).
     let fits: Vec<usize> = columns
@@ -2681,7 +2689,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         let measurer = crate::runtime::current_measurer();
         let body = theme.type_style(TextRole::Body).text_style();
         let footnote = theme.type_style(TextRole::Footnote).text_style();
-        let pad = theme.with(|t| crate::theme::row_inset(t, false));
+        let pad = theme.with(|t| crate::theme::row_inset(t, sidebar));
         Rc::new(move |cell: &Cell| {
             let measure = |text: &str, style: &crate::protocol::TextStyle| {
                 if text.is_empty() {
@@ -3102,7 +3110,8 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         .iter()
         .map(|c| c.sortable && (c.sort_by.is_some() || sort_mode == SortMode::App))
         .collect();
-    let widths = column_widths(&columns, &sortable);
+    let sidebar = style == super::list::ListStyle::Sidebar;
+    let widths = column_widths(&columns, &sortable, sidebar);
     let cell_fns: Vec<CellFn<T>> = columns.iter().map(|c| c.cell.clone()).collect();
     let compares: Vec<(String, Option<Compare<T>>)> = columns
         .iter()

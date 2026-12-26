@@ -1,0 +1,202 @@
+# Polish contract: focus rings, clipping and nested corners
+
+POL-2, 26 December 2026. What the core now decides about the parts drawn
+on and round a control, and what the Windows and GTK backends do with it.
+It follows the audit [`reviews/polish-non-mac.md`](reviews/polish-non-mac.md);
+IDs such as W1 and G5 are its `POL-` findings.
+
+Nothing here is on the wire: `PROTOCOL_VERSION` is unchanged, and an older
+backend keeps working, with the old faults. AppKit's own drawing does not
+change.
+
+## The five rules
+
+Each rule has one function, in `aluminium_core::theme` unless noted
+(`crates/aluminium-core/src/theme/geometry.rs`, `theme/table.rs`). A backend
+calls it and scales the result to pixels. It does not write the numbers down
+again.
+
+### 1. One focus ring, inside the control
+
+`FocusRingBands::within(&theme.metrics)` gives the bands the ring is drawn
+in, as depths in from the control's edge:
+
+| Preset | Ring | Keyline | `depth()` |
+|---|---|---|---|
+| Fluent | 0–2 | 2–3 | 3 |
+| Adwaita | 0–2 | none | 2 |
+| macOS | 0–3 | none | 3 |
+
+* Stroke `band.centreline(frame, radii)` with `band.width()`. The corners
+  keep the control's own arc centres.
+* Nothing but the ring is painted between the edge and `depth()`: not a
+  selection marker, a thumb, a neighbour or a child painted later.
+* `authored()` gives the theme's own offsets, which may lie outside the
+  frame. No backend paints there today, so use `within()`.
+
+A list takes the focus as one control. `focused_row(rows)` says which row
+its ring is round: the selected row, if it is the only one, enabled and all
+in view. `None` means the ring is round the list itself, with the list's
+corners. There is never a second ring. In tests, `HeadlessUi::focus_visual()`
+is the reference answer.
+
+### 2. A dialog's focus is on something to operate
+
+Off macOS a dialog no longer focuses its panel (G1). The core focuses, in
+this order: whatever asked with `.autofocus()` or a handle; the first control
+of the content; the button Return chooses; the first button that destroys
+nothing. The panel keeps the focus only if there is nothing else, and is not
+focusable otherwise. On macOS the panel keeps it, unless something asked.
+
+A backend does nothing for this, and must not focus the panel itself.
+Return, Escape and key equivalents still go to the modal scope. Return on an
+alert with no default action does nothing.
+
+### 3. Corners come from the box as drawn
+
+* `CornerRadii::fitted(width, height)` is what a box is drawn with, by the
+  CSS rule. A pill of radius 999 in a 39-high box has 19.5.
+* `radii.fitted(..).inset(by)` is a box `by` inside it with the same centres,
+  never below 0. `outset(by)` is the reverse, and a square corner stays
+  square.
+
+Use them for whatever follows another outline: a ring, a clip inside a
+border, a footer in a dialog. A control that merely sits in a padded card
+keeps its own radius.
+
+### 4. Content is clipped, effects are not
+
+A surface clips its children to the inside of its own outline. It does not
+clip what is painted for a child outside that child's frame, which today is
+its shadow: `Shadow::reach()` gives the distance on each side. The parent
+paints the shadow, under the child. Only a scroll view, a surface that clips
+its content, or the window cuts it. Hit testing never includes it.
+
+### 5. A scroll thumb covers nothing you read or operate
+
+`ScrollMetrics::clearance` is how far in from the viewport's trailing edge an
+overlay thumb reaches at its **widest**, with the space beside it. Report it
+with `ScrollMetrics::OVERLAY.with_clearance(..)`; the default is 0. The core
+does the rest: when the content overflows, it moves texts and controls in by
+as much as their own trailing space falls short. Row fills and backgrounds
+still run under the thumb.
+
+The author's override is `Scroll::clearance(ScrollClearance::Overlay)`, which
+gives the content the whole width.
+
+### One more shared number: the row inset
+
+`row_inset(theme, sidebar)` is the space between a row's edge and what is in
+it: 12 on Windows, 6 on GNOME, 8 on macOS. A theme that gives `list_row` or
+`sidebar_row` its own padding wins. List rows, sidebar captions and the
+core's table measuring read it. **So must every backend that draws a table
+cell or header**, or tables and lists drift apart.
+
+## Already fixed in the core
+
+| Finding | Now | Fixture in `tests/polish_paint.rs` |
+|---|---|---|
+| G1 | Rule 2 | `a_dialog_…`, `autofocus_in_a_dialog_wins_everywhere`, `tab_in_a_dialog_…` |
+| W1, lists and sidebars | Marker starts at the ring's depth (3); row text at 12 on Windows | `a_selected_rows_marker_leaves_the_ring_whole`, `a_rows_text_keeps_clear_of_the_marker`, `a_sidebars_captions_line_up_with_its_rows` |
+| W3 | Rule 5; needs the backend's number | `content_that_overflows_by_a_point_…`, `a_grid_that_stacks_when_narrowed_settles` and the others on the thumb |
+| W4 | A segment fills its track, radius = the track's less the inset | `segments_fill_their_track_and_follow_its_ends` |
+| G3 | A number input is never narrower than the backend's reported minimum, even with `.width()`. Only `.min_width()` goes below. **Neither backend reports a width yet**, so nothing changes on screen until it does | `a_number_input_…` |
+| W5, banner | Radius from the metrics is capped at half a control's height | `a_tall_banner_is_no_rounder_than_a_control` |
+
+G2 is **not a backend fault**. With a real Tab, in the container under X11,
+`FOCUS_VISIBLE` was set and a complete ring at least 2 points wide was drawn
+round a button, plain button, checkbox, text field, slider and focusable
+surface. The scene focuses its control from code, and GTK shows no ring for
+that. Wayland was not run.
+
+Waiting for the native pickers (K3) to merge: W2 (swatches) and the gradient
+half of W5 (hue and alpha rails). Both will be core fixes.
+
+## Windows
+
+Paths are under `crates/aluminium-windows/src/`. Do the first three before
+blessing: the Windows goldens change once, with lists and tables together.
+
+| File | Do | Finding |
+|---|---|---|
+| `win32/table/paint.rs:160` | `pad: th.space(Space::Sm)` → `theme::row_inset(th, sidebar)`. Cells (`:820`), headers (`:438`) and `table/mod.rs:601` read that field already | W1 |
+| `win32/table/paint.rs:754` | The marker is at x 0. Start it at `FocusRingBands::within(..).depth()`, scaled: `rect_f(d, iy, d + iw, iy + ih)` | W1 |
+| `win32/table/paint.rs:544–548, 957` | The thumb is painted over the row's ring. End the ring before the thumb, as `list_focus.rs` does for lists, using the hot width | W1 |
+| `win32/metrics.rs:110` (`Win32Metrics`) | Implement `scroll_metrics()`: `ScrollMetrics::OVERLAY.with_clearance(9.0)`, which is 6 (hot thumb) + 2 (inset) + 1. Derive it from the constants in `overlay_scroll.rs`. A `Classic` bar keeps its gutter; the core then adds no clearance | W3 |
+| `win32/overlay_scroll.rs:120` | `room()` uses the resting width (3). A ring that ends there is crossed when the thumb grows. Use the hot width | W1, W3 |
+| `win32/list_focus.rs:142` | Replace the choice in `only_selected_row` with `focused_row`. Same rule, one owner | W1 |
+| `win32/metrics.rs:145–153` | The number input reports a minimum width of 0. Report the width its arrows and a short value need; text and password fields stay at 0 | G3 |
+| `win32/draw.rs:1045–1092` | Take `focus_strokes` and the two insets from `FocusRingBands`, and the outlines from `centreline` | W1, W6 |
+| `logic.rs:475` | `fit_radii` → `CornerRadii::fitted`. Keep its tests, pointed at the core's | – |
+| `win32/draw.rs:5–8`, `win32/order.rs:376–393` | Children are clipped to rectangles, so they paint over a rounded parent's corners and border. Clip decorative children to the parent's inner outline (rule 3). Leave editors' input regions alone | W5 |
+
+Left for the Windows agent, with no new rule: W6 (compare Tab and click on
+the same button first), W7, W8, W9 and W11.
+
+## GTK
+
+Paths are under `crates/aluminium-gtk/src/linux/`.
+
+| File | Do | Finding |
+|---|---|---|
+| `canvas.rs:396–438` | The child clip cuts a native `card`'s CSS shadow at its frame. Widen it for the `card` class as for popovers, by that shadow's own reach, measured. Only widen the clip: the frame and hit area stay | G5 |
+| `canvas.rs:408–425` | Explicit shadows are already painted in the parent. Keep that, and use `Shadow::reach()` for any bounds | G5 |
+| `props.rs:624` | `Prop::FieldChrome` is ignored. Where it is set, flatten the entry or spin button inside (`.flat`, or no frame and background) and drop its own focus outline: the themed field draws both. The core sends the marker on every themed field already (`every_themed_field_marks_the_frame_it_draws`) | G4 |
+| `metrics.rs:371–391` | Report a minimum for the number input: `.with_min_size(w, height)`, with `w` the measured width of a real spin button with both its buttons (about 143). It reports none today, so the core has no floor to apply. Text and password fields need none | G3 |
+| `css.rs:65` | The focus outline is a fixed 2 px at −2, square on a rounded surface that gives no radius. Take the width from `FocusRingBands` and give the outline the surface's fitted radii | G1, G2 |
+| `table/cells.rs:69–70` | `lead` and `pad` → `row_inset(th, false)`. No change to the GNOME preset, but a kit's own row padding now reaches the table | W1 |
+| `table/look.rs:121–132` | After Home, a selected row shows no separate keyboard lead. Repeat with a real key before changing anything | G6 |
+
+Left for the GTK agent, with no new rule: G7, G12, G14, G18 and G19.
+
+The gallery's focus scenes (`tests/visual/scenes/gallery.scenes:17–25`) have
+to press Tab to show a ring. That adds new GNOME pictures, for approval.
+
+## macOS
+
+`crates/aluminium-macos/src/appkit/table/cells.rs:81–83` has the same `pad`
+and `lead` as GTK: read `row_inset`. Nothing changes under the macOS preset.
+
+## Examples
+
+| Finding | Where |
+|---|---|
+| Headings over lists line up with the rows' 12 on Windows (“Work” in the notes list; also G21) | `examples/showcase-notes` |
+| G3: remove the hard width 72 | `examples/showcase-settings:710, 861–894` |
+| G9, G11, W16 | `examples/showcase-settings` |
+| G20, G22 | `examples/showcase-notes` |
+| W10 | `examples/theme-rs:1126–1135` |
+| W15 | `examples/gallery-rs` |
+
+## Left in the core, not part of this work
+
+G8 (corners of first and last rows, joined selections), G10, G13, G15, G16,
+G17, G23, G24, W12, W13, W14 and W17. Each is a look to agree on, not a fault
+in the rules above.
+
+## Known gaps
+
+* **Several rows selected.** The ring is round the list, so the row the
+  keyboard moves from is not shown. The core does not say which it is.
+* **Rings outside a frame** are not painted, whatever offset a theme gives.
+* **`ScrollClearance`** is in Rust only: not in TypeScript, not on the wire.
+* **Right-to-left and horizontal scrolling.** The core supports neither in a
+  scroll view, so rule 5 covers a vertical thumb at the right edge. Content
+  wider than its viewport is tested only for settling.
+* **A segment narrower than it is high** (one letter, `Large`) cannot share
+  its capsule's arc centres exactly.
+* **`row_inset`** takes the leading padding only.
+* **A popover** with a focusable panel still focuses the panel, as dialogs
+  did before G1.
+* **A number input** as a row's accessory may still shrink when the row is
+  narrower than the input.
+
+## How to prove it
+
+* `cargo test -p aluminium-testkit --test polish_paint`. The checks are in
+  `aluminium_testkit::polish::paint` and each has a broken variant it
+  refuses. They read the headless layout, not a backend's pixels.
+* **The headless goldens cannot show a Windows or GNOME change.** On every
+  OS they use the macOS preset. Use fixtures that name their preset, and
+  native captures.
+* Use a real Tab for anything about a focus ring.
