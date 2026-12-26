@@ -9,7 +9,7 @@ use aluminium_core::controls::{SearchField, Segmented};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::metrics::{ControlMetrics, ScrollMetrics};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{NativeParent, SystemColor, TextStyle};
+use aluminium_core::protocol::{NativeParent, PointerButton, SystemColor, TextStyle};
 use aluminium_core::theme::{self, DesignKit, LayoutMetrics, Platform};
 use aluminium_core::{
     App, Appearance, PlatformMetrics, Rect, UiCore, WidgetId, WidgetKind, Window, WindowId,
@@ -418,9 +418,50 @@ fn a_marker_on_the_ring_is_refused() {
 
 fn segmented(ui: &HeadlessUi) -> (WidgetId, Vec<WidgetId>) {
     let track = id(ui, "view");
-    let segments = ui.native_children(NativeParent::SurfaceContent(track));
-    assert_eq!(segments.len(), 3);
-    (track, segments)
+    let chips = ui.native_children(NativeParent::SurfaceContent(track));
+    assert_eq!(chips.len(), 3);
+    (track, chips)
+}
+
+/// What the user presses is as high as the track, and so no lower than the
+/// platform's controls; a press on the track's edge picks the segment.
+#[test]
+fn a_segments_target_is_as_high_as_its_track() {
+    for (preset, least) in [(Preset::Windows, 32.0), (Preset::Gnome, 34.0)] {
+        let view = signal(0usize);
+        let mut ui = on(preset, move || {
+            Column::new()
+                .align(Align::Start)
+                .child(
+                    Segmented::new(["Day", "Week", "Month"])
+                        .bind(view)
+                        .test_id("view"),
+                )
+                .into()
+        });
+        let (track, chips) = segmented(&ui);
+        let t = ui.absolute_frame(track);
+        for (i, &chip) in chips.iter().enumerate() {
+            let f = ui.absolute_frame(chip);
+            assert_eq!((f.y, f.height), (t.y + 2.0, t.height - 4.0), "{preset}");
+            assert!(t.height >= least, "{preset}: {t:?}");
+            let press = |ui: &mut HeadlessUi, from: (f32, f32), to: (f32, f32)| {
+                view.set((i + 1) % 3);
+                ui.flush();
+                ui.pointer_down(W, from.0, from.1, PointerButton::Primary);
+                ui.pointer_up(W, to.0, to.1, PointerButton::Primary);
+                view.get()
+            };
+            let x = f.x + f.width / 2.0;
+            for y in [t.y, t.y + 1.0, t.y + t.height / 2.0, t.y + t.height - 1.0] {
+                assert_eq!(press(&mut ui, (x, y), (x, y)), i, "{preset} at {y}");
+            }
+            // Let go elsewhere, it is no click.
+            let other = (i + 1) % 3;
+            let below = (x, t.y + t.height + 5.0);
+            assert_eq!(press(&mut ui, (x, t.y + 1.0), below), other, "{preset}");
+        }
+    }
 }
 
 #[test]
@@ -612,6 +653,76 @@ fn a_number_input_keeps_its_parts_in_a_narrow_row_or_form() {
     holds("form", number_inputs_are_whole(&ui, W, SPIN));
 }
 
+/// Every way a layout gives a width comes to the same floor: a share of
+/// the row, a list row's accessory with a width or in a line of its own,
+/// and a grid's columns, which stack before two inputs overlap.
+#[test]
+fn a_number_inputs_floor_holds_in_every_layout() {
+    use aluminium_core::components::{Grid, GridCollapse, GridColumn, GridItem};
+    let share = || {
+        Row::new()
+            .width(300.0)
+            .child(hours().width_percent(20.0))
+            .into()
+    };
+    let accessory = |view: fn() -> View| {
+        move || {
+            List::new(
+                || vec![0u32],
+                |i| *i,
+                move |_| ListRow::new("Remind me").accessory(view()),
+            )
+            .into()
+        }
+    };
+    let one = accessory(|| hours().width(72.0).into());
+    let two = accessory(|| {
+        Row::new()
+            .child(hours().width(72.0))
+            .child(hours().width(72.0))
+            .into()
+    });
+    let grid = || {
+        Column::new()
+            .width(200.0)
+            .child(
+                Grid::new()
+                    .collapse(GridCollapse::Stack)
+                    .columns([GridColumn::fill(), GridColumn::fill()])
+                    .row([
+                        GridItem::new(hours().width(72.0)),
+                        GridItem::new(hours().width(72.0)),
+                    ]),
+            )
+            .into()
+    };
+    type Case = (&'static str, f32, Box<dyn Fn() -> View>);
+    let views: [Case; 5] = [
+        ("share", 600.0, Box::new(share)),
+        ("accessory", 600.0, Box::new(one)),
+        ("narrow accessory", 200.0, Box::new(one)),
+        ("two in an accessory", 320.0, Box::new(two)),
+        ("grid", 600.0, Box::new(grid)),
+    ];
+    for (name, width, view) in views {
+        let ui = spinning(width, view);
+        holds(name, number_inputs_are_whole(&ui, W, SPIN));
+        let inputs = ui.widgets.iter();
+        let inputs = inputs.filter(|(_, w)| w.kind == WidgetKind::NumberInput);
+        let frames: Vec<Rect> = inputs.map(|(id, _)| ui.absolute_frame(*id)).collect();
+        assert!(!frames.is_empty(), "{name}");
+        for f in &frames {
+            // 200 is what the grid has; the others have the window.
+            let end = if name == "grid" { 200.0 } else { width };
+            assert!(f.x + f.width <= end, "{name}: {f:?} in {end}");
+        }
+        if let [a, b] = frames[..] {
+            let apart = (a.x - b.x).abs() >= SPIN || (a.y - b.y).abs() >= a.height;
+            assert!(apart, "{name}: {a:?} over {b:?}");
+        }
+    }
+}
+
 /// The override: an explicit minimum, 0 included, beats the platform's.
 #[test]
 fn an_explicit_minimum_makes_a_number_input_narrower() {
@@ -659,6 +770,56 @@ fn every_themed_field_marks_the_frame_it_draws() {
             .into()
     });
     refused("two frames", editors_have_one_frame(&ui, W));
+}
+
+// ---------------------------------------------------------------------------
+// W6, W7: one focus ring
+
+/// Win32 rings a focused surface itself, with both strokes and only while
+/// the window shows focus cues. A border in the ring's colour from the core
+/// lay under it, and stayed after a click, where Windows shows none. GTK
+/// and AppKit keep theirs, and so does a select, whose focused style is its
+/// theme's own.
+#[test]
+fn a_windows_controls_focus_is_drawn_once() {
+    for (preset, theme, rings) in [
+        (Preset::Windows, Theme::fluent(), false),
+        (Preset::Gnome, Theme::adwaita(), true),
+        (Preset::MacOS, Theme::macos(), true),
+    ] {
+        let width = theme.metrics.focus_ring_width;
+        let mut ui = mount(metrics(preset), theme, (400.0, 400.0), || {
+            ThemeScope::modify_with(
+                |t| t.control_style = ControlStyle::Themed,
+                || {
+                    Column::new()
+                        .child(Button::new("Save").test_id("button"))
+                        .child(Checkbox::new("On").test_id("checkbox"))
+                        .child(Slider::new(0.0, 1.0).test_id("slider"))
+                },
+            )
+            .into()
+        });
+        for name in ["button", "checkbox", "slider"] {
+            let control = id(&ui, name);
+            let borders = |ui: &HeadlessUi| {
+                let mut inside = vec![control];
+                let mut found = Vec::new();
+                while let Some(id) = inside.pop() {
+                    found.push((ui.widget(id).border_width, ui.widget(id).border_color));
+                    inside.extend(ui.native_children(NativeParent::SurfaceContent(id)));
+                }
+                found
+            };
+            let rest = borders(&ui);
+            ui.focus(control);
+            assert_eq!(ui.focused(), Some(control));
+            let focused = borders(&ui);
+            assert_eq!(rest != focused, rings, "{preset:?} {name}");
+            let ringed = focused.iter().any(|(w, _)| *w == width);
+            assert!(!rings || ringed, "{preset:?} {name}: {focused:?}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -837,14 +998,13 @@ fn a_rows_accessory_clears_the_thumb_and_its_text_already_does() {
     }
 }
 
-/// A centred control moves half as far as its room narrows, so the points
-/// it lacked at the full width are not enough: it gets the whole 9.
+/// A centred control moves half as far as its margin grows: it gets twice
+/// what it lacked at the full width, and ends at the limit.
 #[test]
 fn a_centred_control_clears_the_thumb_too() {
-    // (its width, where it ends): 389 and 387 end 5.5 and 6.5 points from
-    // the edge of 400, so they are centred in 391; 380 ends 10 from it and
-    // stays.
-    for (width, edge) in [(389.0, 390.0), (387.0, 389.0), (380.0, 390.0)] {
+    // (its width, where it ends): 389 and 387 would end at 394.5 and
+    // 393.5; 380 ends 10 from the edge of 400 and stays.
+    for (width, edge) in [(389.0, 391.0), (387.0, 391.0), (380.0, 390.0)] {
         let ui = thumbed_at((400.0, 300.0), move || {
             Scroll::new(
                 Column::new()
@@ -886,14 +1046,147 @@ fn a_background_under_the_thumb_takes_no_room() {
     assert_eq!(trailing_edge(&ui, "panel"), 500.0);
 }
 
+/// Only texts and controls move: a card goes on under the thumb, and the
+/// field and the text in it end 9 points from the edge.
+#[test]
+fn a_card_keeps_its_width_and_what_is_in_it_clears_the_thumb() {
+    for padding in [0.0, 4.0, 16.0] {
+        let ui = thumbed(move || {
+            Scroll::new(
+                Column::new()
+                    .child(
+                        Surface::new()
+                            .background(Rgba::rgb(200, 200, 200))
+                            .corner_radius(8.0)
+                            .padding(padding)
+                            .test_id("card")
+                            .child(Row::new().child(TextInput::new().grow().test_id("field")))
+                            .child(
+                                Row::new()
+                                    .child(Text::new("Name").grow())
+                                    .child(Button::new("Clear").test_id("button")),
+                            ),
+                    )
+                    .child(Surface::new().min_height(900.0)),
+            )
+            .test_id("scroll")
+            .into()
+        });
+        assert_eq!(trailing_edge(&ui, "card"), 500.0, "{padding}");
+        let edge = (500.0 - padding).min(491.0);
+        assert_eq!(trailing_edge(&ui, "field"), edge, "{padding}");
+        assert_eq!(trailing_edge(&ui, "button"), edge, "{padding}");
+        holds("thumb", thumb_is_clear(&ui, id(&ui, "scroll"), THUMB));
+    }
+}
+
+/// Every way to a content lays it out as a window opened with it: the
+/// layout before has no say. The contents wrap, stack, fit, overflow by a
+/// little and reach the edge or not.
+#[test]
+fn the_room_for_the_thumb_depends_on_the_content_only() {
+    use aluminium_core::components::{Grid, GridCollapse, GridColumn, GridItem};
+    // 63 to a line of 500 points, a line fewer without the thumb's room.
+    const TEXT: &str = "one two three four five six seven eight nine ten eleven twelve ";
+    fn content(state: u32, height: f32) -> View {
+        let part: View = match state {
+            0 => Surface::new().height(32.0).focusable(true).into(),
+            1 => Surface::new()
+                .height(32.0)
+                .width(100.0)
+                .focusable(true)
+                .into(),
+            2 => Text::new(TEXT.repeat(4)).wrap().into(),
+            3 => Grid::new()
+                .collapse(GridCollapse::Stack)
+                .columns([GridColumn::fill(), GridColumn::fill()])
+                .row([
+                    GridItem::new(Slider::new(0.0, 1.0).min_width(246.0)),
+                    GridItem::new(Slider::new(0.0, 1.0).min_width(246.0)),
+                ])
+                .into(),
+            4 => Column::new()
+                .align(Align::End)
+                .padding(Edges {
+                    right: 3.0,
+                    ..Edges::default()
+                })
+                .child(Button::new("Go"))
+                .into(),
+            _ => Scroll::new(Surface::new().min_height(200.0).focusable(true))
+                .height(60.0)
+                .into(),
+        };
+        Column::new()
+            .child(Surface::new().height(1.0).background(Rgba::rgb(0, 0, 0)))
+            .child(part)
+            .child(TextInput::new())
+            .child(Surface::new().height(height))
+            .into()
+    }
+    let shape = |ui: &HeadlessUi| {
+        let order: Vec<_> = ui
+            .native_children(NativeParent::Window(W))
+            .into_iter()
+            .flat_map(|scroll| frames_under(ui, scroll))
+            .collect();
+        order
+    };
+    fn frames_under(ui: &HeadlessUi, id: WidgetId) -> Vec<(WidgetKind, Rect)> {
+        let w = ui.widget(id);
+        let mut out = vec![(w.kind, w.frame)];
+        let parent = match w.kind {
+            WidgetKind::Scroll => NativeParent::ScrollContent(id),
+            _ => NativeParent::SurfaceContent(id),
+        };
+        for child in ui.native_children(parent) {
+            out.extend(frames_under(ui, child));
+        }
+        out
+    }
+    let contents: Vec<(u32, f32)> = (0..6)
+        .flat_map(|state| [250.0, 320.0, 345.0, 360.0, 900.0].map(|h| (state, h)))
+        .collect();
+    let fresh: Vec<_> = contents
+        .iter()
+        .map(|&(state, height)| {
+            let ui = thumbed(move || Scroll::new(content(state, height)).into());
+            shape(&ui)
+        })
+        .collect();
+    for (from, _) in contents.iter().enumerate() {
+        let now = signal(contents[from]);
+        let mut ui = thumbed(move || {
+            Scroll::new(Dyn::new(move || {
+                let (state, height) = now.get();
+                content(state, height)
+            }))
+            .into()
+        });
+        for (to, fresh) in fresh.iter().enumerate() {
+            now.set(contents[to]);
+            ui.flush();
+            assert_eq!(
+                &shape(&ui),
+                fresh,
+                "{:?} to {:?}",
+                contents[from],
+                contents[to]
+            );
+            now.set(contents[from]);
+            ui.flush();
+        }
+    }
+}
+
 /// Content too wide for its viewport does not make the thumb's room grow:
-/// the layout settles, with at most the whole clearance taken.
+/// the layout settles, and what is beside it moves as it would without.
 #[test]
 fn content_wider_than_its_viewport_settles() {
     let ui = thumbed(|| {
         Scroll::new(
             Column::new()
-                .child(Surface::new().height(1.0).test_id("content"))
+                .child(Row::new().child(TextInput::new().grow().test_id("content")))
                 .child(Surface::new().width(700.0).height(32.0).focusable(true))
                 .child(Surface::new().min_height(600.0)),
         )
@@ -938,28 +1231,29 @@ fn the_room_for_the_thumb_follows_the_content() {
     let mut ui = thumbed(move || {
         Scroll::new(
             Column::new()
-                .align(Align::Start)
                 .child(
                     Surface::new()
                         .height(1.0)
-                        .width_percent(100.0)
+                        .background(Rgba::rgb(0, 0, 0))
                         .test_id("fill"),
                 )
                 .child(Dyn::new(move || {
-                    Surface::new()
-                        .height(32.0)
-                        .focusable(true)
-                        .width(if wide.get() { 500.0 } else { 100.0 })
-                        .into()
+                    let control = Surface::new().height(32.0).focusable(true);
+                    let control = match wide.get() {
+                        true => control,
+                        false => control.width(100.0),
+                    };
+                    control.test_id("control").into()
                 }))
                 .child(Surface::new().min_height(900.0)),
         )
         .into()
     });
-    for (now, edge) in [(false, 500.0), (true, 491.0), (false, 500.0), (true, 491.0)] {
+    for (now, edge) in [(false, 100.0), (true, 491.0), (false, 100.0), (true, 491.0)] {
         wide.set(now);
         ui.flush();
-        assert_eq!(trailing_edge(&ui, "fill"), edge, "wide: {now}");
+        assert_eq!(trailing_edge(&ui, "control"), edge, "wide: {now}");
+        assert_eq!(trailing_edge(&ui, "fill"), 500.0, "wide: {now}");
     }
 }
 
@@ -996,5 +1290,68 @@ fn a_tall_banner_is_no_rounder_than_a_control() {
         assert!(banner.frame.height > 100.0, "{:?}", banner.frame);
         let capsule = banner.frame.height / 2.0;
         assert_eq!(banner.corner_radius, radius.unwrap_or(capsule), "{preset}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Corners that fit, and shadows that are whole
+
+/// The backend gets each box's radii fitted to it once, in proportion: 30
+/// and 10 on a side of 20 are 15 and 5, not 10 and 10.
+#[test]
+fn a_surfaces_radii_arrive_fitted_in_proportion() {
+    use aluminium_core::protocol::CornerRadii;
+    let height = signal(100.0f32);
+    let mut ui = on(Preset::Windows, move || {
+        Column::new()
+            .align(Align::Start)
+            .child(Dyn::new(move || {
+                Surface::new()
+                    .width(20.0)
+                    .height(height.get())
+                    .corner_radii(CornerRadii::new(30.0, 10.0, 0.0, 0.0))
+                    .test_id("box")
+                    .into()
+            }))
+            .into()
+    });
+    let radii = |ui: &HeadlessUi| ui.widget(id(ui, "box")).corner_radii;
+    assert_eq!(radii(&ui), CornerRadii::new(15.0, 5.0, 0.0, 0.0));
+    holds("fitted", radii_fit(&ui, W));
+    // Lower than the corners want: 30 on a side of 10.
+    height.set(10.0);
+    ui.flush();
+    assert_eq!(radii(&ui), CornerRadii::new(10.0, 10.0 / 3.0, 0.0, 0.0));
+}
+
+/// A shadow 12 round and 4 down reaches 12 beside its card, 8 above and 16
+/// below it. A page's margin leaves room for it or cuts it, and it never
+/// takes a press beside the card.
+#[test]
+fn a_shadow_needs_its_reach_round_the_card_and_takes_no_press() {
+    use aluminium_core::protocol::Shadow;
+    let page = |side: f32, top: f32| {
+        on(Preset::Gnome, move || {
+            Scroll::new(
+                Column::new().padding((side, top)).child(
+                    Surface::new()
+                        .height(100.0)
+                        .background(Rgba::rgb(255, 255, 255))
+                        .shadow(Shadow::new(Rgba::rgb(0, 0, 0), 0.0, 4.0, 12.0))
+                        .on_click(|| {})
+                        .test_id("card"),
+                ),
+            )
+            .into()
+        })
+    };
+    let ui = page(12.0, 16.0);
+    let card = id(&ui, "card");
+    holds("room", shadow_is_whole(&ui, W, card));
+    refused("beside", shadow_is_whole(&page(11.0, 16.0), W, card));
+    refused("above", shadow_is_whole(&page(12.0, 7.0), W, card));
+    assert_eq!(ui.hit_test(W, 12.5, 16.5), Some(card));
+    for (x, y) in [(6.0, 60.0), (250.0, 10.0), (250.0, 125.0), (494.0, 60.0)] {
+        assert_eq!(ui.hit_test(W, x, y), None, "its shadow at {x}, {y}");
     }
 }

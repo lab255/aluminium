@@ -12,6 +12,7 @@
 
 use super::{Column, ElementBuilder, Row, Surface, View, ViewNode};
 use crate::protocol::{ButtonRole, Key, Prop, Rect, Size, SurfaceRole, WindowId};
+use crate::runtime::modal_focus::ModalFocus;
 use crate::runtime::overlay::{mount_overlay, OverlayMount};
 use crate::runtime::FocusHandle;
 use crate::style::{Align, Dim, Justify, Style};
@@ -166,6 +167,7 @@ impl OverlayHandle {
         let refocus = self.mount.holds_focus();
         if self.mount.close() {
             if refocus {
+                self.mount.give_focus_back();
                 match &self.focus {
                     // Only to a widget mounted now: a request queued on an
                     // unbound handle would take focus later, from wherever
@@ -683,7 +685,7 @@ pub fn show_overlay(
     let size = window_size_signal(window);
     let body: Rc<dyn Fn() -> View> =
         Rc::new(move || place(content(), &placement, window, size, None));
-    let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
+    let mount = mount_overlay(fill(), body, None).expect("the window has an overlay layer");
     OverlayHandle {
         mount,
         on_close: None,
@@ -703,16 +705,54 @@ pub fn show_overlay(
 /// Needs [`Capabilities::modal_surfaces`](crate::Capabilities::modal_surfaces)
 /// for the keyboard part; without it the core warns once and the overlay is
 /// shown without it (the window's default and cancel buttons keep Return
-/// and Escape). Focus is not trapped: give the dialog's first control
-/// `.autofocus()`.
+/// and Escape).
+///
+/// The focus stays in it. While it is the topmost modal and nothing in it
+/// that can take the focus has it, the core gives it to whatever asked with
+/// `.autofocus()`, or to the first control in it; Tab goes round its
+/// controls; and closing it gives the focus back to what had it before, or
+/// to the nearest control that can take it if that is gone.
 pub fn show_modal_overlay(
     placement: OverlayPlacement,
     content: impl Fn() -> View + 'static,
+) -> OverlayHandle {
+    show_modal(placement, content, true, app_modal_focus())
+}
+
+/// An app's own modal overlay: its first control has the focus. On macOS
+/// nothing in it has until the user moves it there.
+fn app_modal_focus() -> ModalFocus {
+    let platform = crate::runtime::with_current_host(|host, _, _| host.platform());
+    ModalFocus {
+        pick: Rc::new(|controls| controls.first().copied()),
+        panel: None,
+        on_panel: platform == Some(crate::theme::Platform::MacOS),
+    }
+}
+
+/// [`show_modal_overlay`], keeping its focus by `focus`. Not `surfaced`,
+/// without the modal surface and its scrim: what is shown has its own.
+pub(crate) fn show_modal(
+    placement: OverlayPlacement,
+    content: impl Fn() -> View + 'static,
+    surfaced: bool,
+    focus: ModalFocus,
 ) -> OverlayHandle {
     let window = current_window().expect(
         "show_modal_overlay() must be called while building a window or handling its events",
     );
     let size = window_size_signal(window);
+    if !surfaced {
+        let body: Rc<dyn Fn() -> View> =
+            Rc::new(move || place(content(), &placement, window, size, None));
+        let mount = mount_overlay(fill(), body, Some(focus));
+        return OverlayHandle {
+            mount: mount.expect("the window has an overlay layer"),
+            on_close: None,
+            focus: None,
+            window: None,
+        };
+    }
     let modal = super::chrome::supports(
         |c| c.modal_surfaces,
         "modal_surfaces",
@@ -739,7 +779,7 @@ pub fn show_modal_overlay(
             .child(place(dialog.into(), &placement, window, size, None))
             .into()
     });
-    let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
+    let mount = mount_overlay(fill(), body, Some(focus)).expect("the window has an overlay layer");
     OverlayHandle {
         mount,
         on_close: None,
@@ -1003,7 +1043,7 @@ impl Popover {
                 .child(place(panel.into(), &placement, window, size, extent))
                 .into()
         });
-        let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
+        let mount = mount_overlay(fill(), body, None).expect("the window has an overlay layer");
         let handle = OverlayHandle {
             mount,
             on_close: on_dismiss,

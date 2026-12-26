@@ -327,10 +327,11 @@ fn fluent_high_contrast() -> PaletteOverrides {
     for t in [T::SecondaryLabel, T::Placeholder] {
         o.set(t, sys(SystemColor::Label));
     }
-    for t in [T::Separator, T::Border] {
-        o.set(t, sys(SystemColor::Separator));
-    }
+    // Every outline and divider is text's colour too: a contrast theme has
+    // no other for them, and the system's separator reads as decoration.
     for t in [
+        T::Separator,
+        T::Border,
         T::StrongBorder,
         T::FocusRing,
         T::Danger,

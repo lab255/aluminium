@@ -4,7 +4,9 @@
 use super::{align_offset, measure, window_name, Command, PlatformReference, Preset, Tag};
 use aluminium_core::headless::headless_capabilities;
 use aluminium_core::metrics::{ContentPlacement, ControlMetrics, DefaultMetrics, PlatformMetrics};
-use aluminium_core::protocol::{split_pane_offsets_in, NativeToolbar, SplitPane};
+use aluminium_core::protocol::{
+    split_pane_offsets_in, AccessibilityRole, NativeToolbar, PointerMask, SplitPane,
+};
 use aluminium_core::theme::{ColorToken, LayoutMetrics, Platform, Theme};
 use aluminium_core::{
     App, Appearance, ButtonRole, ColorValue, ControlSize, Edges, Event, HeuristicMeasurer, MenuBar,
@@ -695,6 +697,8 @@ impl Model {
                 metrics: ControlMetrics::default(),
                 clickable: false,
                 focusable: false,
+                radio_group: false,
+                presses: false,
                 content_size: w.content_size,
                 key_equivalent: None,
                 platform: metrics.platform(),
@@ -850,11 +854,19 @@ pub struct Node {
     pub body_size: f32,
     /// A split view's panes, as the core set them (`Prop::SplitPanes`).
     pub split_panes: Vec<SplitPane>,
-    clickable: bool,
+    pub(super) clickable: bool,
     focusable: bool,
+    radio_group: bool,
+    presses: bool,
 }
 
 impl Node {
+    /// Whether it is a segmented control's track: a drawn radio group that
+    /// takes presses itself, beside those its segments take.
+    pub(super) fn is_track(&self) -> bool {
+        self.kind == WidgetKind::Surface && self.radio_group && self.presses
+    }
+
     fn apply(&mut self, prop: &Prop) {
         match prop {
             Prop::Text(t) => self.text = t.clone(),
@@ -874,6 +886,10 @@ impl Node {
             Prop::ControlSize(s) => self.control_size = *s,
             Prop::Clickable(c) => self.clickable = *c,
             Prop::Focusable(f) => self.focusable = *f,
+            Prop::AccessibilityRole(r) => {
+                self.radio_group = *r == AccessibilityRole::RadioGroup;
+            }
+            Prop::PointerEvents(m) => self.presses = m.contains(PointerMask::PRESS),
             Prop::KeyEquivalent(s) => self.key_equivalent = Some(*s),
             _ => {}
         }

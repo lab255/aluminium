@@ -1134,6 +1134,38 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
             WidgetKind::Checkbox | WidgetKind::RadioGroup | WidgetKind::Switch
         )
     };
+    // Two targets alone in a surface, one right behind the other, are one:
+    // a colour's gap from the next belongs to the swatch, whose own box is
+    // where its focus ring lies.
+    // A segmented control's track takes the presses above and below its
+    // segments for them, so each is as high as the track.
+    let hit = |n: &Node| {
+        if let NativeParent::SurfaceContent(id) = n.parent {
+            let track = layout.by_id(id).filter(|t| t.is_track() && n.clickable);
+            if let Some(track) = track {
+                return Rect {
+                    y: track.frame.y,
+                    height: track.frame.height,
+                    ..n.frame
+                };
+            }
+        }
+        let beside = targets
+            .iter()
+            .filter(|o| o.parent == n.parent && o.window == n.window && o.id != n.id);
+        match (n.parent, &beside.collect::<Vec<_>>()[..]) {
+            (NativeParent::SurfaceContent(_), [o])
+                if o.clickable
+                    && o.frame.x <= n.frame.x
+                    && o.frame.y <= n.frame.y
+                    && o.frame.x + o.frame.width >= n.frame.x + n.frame.width
+                    && o.frame.y + o.frame.height >= n.frame.y + n.frame.height =>
+            {
+                o.frame
+            }
+            _ => n.frame,
+        }
+    };
     let undersized =
         |n: &Node| n.frame.width < WCAG_TARGET - EPSILON || n.frame.height < WCAG_TARGET - EPSILON;
     let centre = |n: &Node| {
@@ -1167,7 +1199,8 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
             if indicator(n) {
                 undersized(n) && !spaced(n)
             } else {
-                n.frame.width < min - EPSILON || n.frame.height < min - EPSILON
+                let hit = hit(n);
+                hit.width < min - EPSILON || hit.height < min - EPSILON
             }
         })
         .map(|n| {

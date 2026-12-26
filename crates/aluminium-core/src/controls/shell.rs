@@ -132,7 +132,7 @@ impl Shell {
         style.control_kind = native_twin(role);
         el.style = style;
         if let Some(painter) = painter {
-            painter.paint(el, ring);
+            painter.paint(el, ring && super::state::rings_itself());
         }
         let enabled = machine.enabled.clone();
         el.push_dynamic(Prop::Enabled, move || enabled());

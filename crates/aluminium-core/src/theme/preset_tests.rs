@@ -771,3 +771,31 @@ fn the_fluent_preset_asked_for_high_contrast_follows_the_os_contrast_theme() {
         }
     }
 }
+
+/// POL-W8: under a contrast theme every outline and divider is the text's
+/// colour, as the outlines of cards are. The system's separator, a grey,
+/// lost a field's strong bottom stroke and a dialog's edge.
+#[test]
+fn a_contrast_themes_outlines_are_its_texts_colour() {
+    use crate::protocol::{Appearance, ColorValue, SystemColor};
+    let theme = Theme::fluent();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        for token in [
+            ColorToken::Separator,
+            ColorToken::Border,
+            ColorToken::StrongBorder,
+            ColorToken::GroupBorder,
+        ] {
+            assert_eq!(
+                theme.resolve_with(token, appearance, true),
+                ColorValue::System(SystemColor::Label),
+                "{token:?}"
+            );
+        }
+        assert_ne!(
+            theme.resolve_with(ColorToken::Border, appearance, false),
+            ColorValue::System(SystemColor::Label),
+            "without one, as before"
+        );
+    }
+}

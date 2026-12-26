@@ -736,7 +736,8 @@ mod standard {
                 .elevation(RAISED),
             hover: StateStyle::default().border(T::SecondaryLabel, BORDER),
             pressed: StateStyle::default().background(T::FillPressed),
-            focused: StateStyle::default().border(T::FocusRing, M::FocusRingWidth),
+            // The focus is the theme's ring round it, where the backend does
+            // not ring the slider itself.
             disabled: StateStyle::default().background(T::FillDisabled),
             ..ComponentStyle::default()
         }

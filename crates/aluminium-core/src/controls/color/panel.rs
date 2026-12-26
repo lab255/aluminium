@@ -12,14 +12,13 @@ use super::names::ColorStrings;
 use super::state::{Change, Part, Picker};
 use super::swatches;
 use crate::protocol::{
-    AccessibilityRange, AccessibilityRole, ButtonRole, ControlSize, GradientStop, Key,
+    AccessibilityRange, AccessibilityRole, ButtonRole, ControlSize, CornerRadii, GradientStop, Key,
     LinearGradient, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rgba,
+    ShapePath,
 };
 use crate::reactive::{memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
-use crate::theme::{
-    push_dynamic_color_prop, ColorToken, Length, MetricToken, Platform, Space, Theme,
-};
+use crate::theme::{push_dynamic_color_prop, ColorToken, Length, MetricToken, Space, Theme};
 use crate::view::overlay::key_surface;
 use crate::view::{
     push_a11y_range, Column, Dyn, Element, ElementBuilder, ElementKind, FocusHandle, PathBuilder,
@@ -119,9 +118,11 @@ struct Spacing {
     gap: f32,
     /// What a slider has above its bar, and below it.
     slider: f32,
-    /// What a ring takes: a swatch has it around its colour, and the other
-    /// parts keep it from the panel's edges.
+    /// What a ring takes, which the parts keep from the panel's edges.
     ring: f32,
+    /// What a swatch has around its colour: its ring, and what keeps that
+    /// from the next one's.
+    around: f32,
     /// The theme's steps.
     steps: [f32; Space::ALL.len()],
 }
@@ -141,6 +142,7 @@ fn spacing(p: &Picker) -> Spacing {
         gap: (related + slider).max(2.0 * slider),
         slider,
         ring,
+        around: ring + swatches::gap(p),
         steps,
     }
 }
@@ -186,13 +188,13 @@ impl Spacing {
 
     /// Above the swatches: the field keeps a ring's room below it.
     fn above_swatches(&self) -> f32 {
-        (self.step(self.gap - self.ring) - self.ring).max(0.0)
+        (self.step(self.gap - self.ring) - self.around).max(0.0)
     }
 
     fn under(&self, above: f32) -> Edges {
         Edges {
             top: above,
-            left: self.ring,
+            left: self.around,
             right: self.trailing(),
             bottom: 0.0,
         }
@@ -217,7 +219,7 @@ pub(super) fn popup_size(p: &Picker) -> (f32, f32) {
         0 => 0.0,
         rows => rows as f32 * unit + s.above_swatches(),
     };
-    let square = square_height(width - s.ring - s.trailing());
+    let square = square_height(width - s.around - s.trailing());
     let height = square + sliders + 2.0 * s.by_slider() + field + 2.0 * s.ring + swatches;
     (width, height)
 }
@@ -346,7 +348,7 @@ fn room(share: impl Fn() -> f64 + 'static) -> Column {
 }
 
 /// `el` over all of its parent's box.
-fn over(el: &mut Element) {
+pub(super) fn over(el: &mut Element) {
     el.style.absolute = Some([Some(0.0); 4]);
 }
 
@@ -363,21 +365,109 @@ fn place(p: &Picker, area: &FocusHandle, event: &PointerEvent) -> Option<(f64, f
 }
 
 /// The ends of a gradient along `length`, as shares of it: the middles of
-/// the knob at either end, so that it lies on the colour it stands for.
-fn ends(p: &Picker, length: f32) -> (f32, f32) {
+/// the knob at either end, `middle` from the gradient's, so that it lies on
+/// the colour it stands for.
+fn ends(middle: f32, length: f32) -> (f32, f32) {
     let inset = match length > 0.0 {
-        true => (knob_side(p) / 2.0 / length).min(0.5),
+        true => (middle.max(0.0) / length).min(0.5),
         false => 0.0,
     };
     (inset, 1.0 - inset)
 }
 
-/// A gradient over all of its parent.
-fn wash(gradient: impl Fn() -> LinearGradient + 'static) -> Shape {
-    let mut shape =
-        Shape::new(PathBuilder::rect(1.0, 1.0)).dynamic_gradient(move || Some(gradient()));
-    over(shape.el_mut());
-    shape
+/// The inside of a [`framed`] surface, for its colours to fill: all of it
+/// where the platform clips them to the corners, and elsewhere what is
+/// within the border, with corners of its own.
+#[derive(Clone)]
+struct Inside {
+    p: Rc<Picker>,
+    size: Rc<dyn Fn() -> (f32, f32)>,
+    radius: fn(&Theme) -> f32,
+    clipped: bool,
+}
+
+impl Inside {
+    fn new(
+        p: &Rc<Picker>,
+        size: impl Fn() -> (f32, f32) + 'static,
+        radius: fn(&Theme) -> f32,
+    ) -> Self {
+        Self {
+            p: p.clone(),
+            size: Rc::new(size),
+            radius,
+            clipped: p.appkit,
+        }
+    }
+
+    /// The border's width, where the colours keep clear of it (tracked).
+    fn border(&self) -> f32 {
+        match self.clipped {
+            true => 0.0,
+            false => (self.p.theme).with(|t| t.metrics.get(MetricToken::BorderWidth)),
+        }
+    }
+
+    /// The width and height the colours fill (tracked).
+    fn room(&self) -> (f32, f32) {
+        let ((width, height), border) = ((self.size)(), self.border());
+        let within = |side: f32| (side - 2.0 * border).max(0.0);
+        (within(width), within(height))
+    }
+
+    /// The ends of a gradient along a side of this length: see [`ends`].
+    fn ends(&self, length: f32) -> (f32, f32) {
+        ends(knob_side(&self.p) / 2.0 - self.border(), length)
+    }
+
+    fn shape(&self) -> Shape {
+        if self.clipped {
+            let mut shape = Shape::new(PathBuilder::rect(1.0, 1.0));
+            over(shape.el_mut());
+            return shape;
+        }
+        let q = self.clone();
+        let path = memo(move || {
+            let (width, height) = q.room();
+            let outer = CornerRadii::all(q.p.theme.with(q.radius));
+            let (w, h) = (q.size)();
+            rounded(width, height, outer.fitted(w, h).inset(q.border()).top_left)
+        });
+        let mut shape = Shape::dynamic(move || path.get());
+        let q = self.clone();
+        shape.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+            style.absolute = Some([Some(q.border()); 4]);
+        }));
+        shape
+    }
+
+    /// A gradient over all of it.
+    fn wash(&self, gradient: impl Fn() -> LinearGradient + 'static) -> Shape {
+        self.shape().dynamic_gradient(move || Some(gradient()))
+    }
+}
+
+/// A rectangle with round corners, filling its view box.
+fn rounded(width: f32, height: f32, radius: f32) -> ShapePath {
+    let (w, h) = (width.max(1.0), height.max(1.0));
+    let r = radius.clamp(0.0, w.min(h) / 2.0);
+    if r == 0.0 {
+        return PathBuilder::rect(w, h);
+    }
+    // Where a quarter circle's control points are, from its corner.
+    let c = r * (1.0 - 0.552_284_8);
+    PathBuilder::new(w, h)
+        .move_to(r, 0.0)
+        .line_to(w - r, 0.0)
+        .cubic_to(w - c, 0.0, w, c, w, r)
+        .line_to(w, h - r)
+        .cubic_to(w, h - c, w - c, h, w - r, h)
+        .line_to(r, h)
+        .cubic_to(c, h, 0.0, h - c, 0.0, h - r)
+        .line_to(0.0, r)
+        .cubic_to(0.0, c, c, 0.0, r, 0.0)
+        .close()
+        .build()
 }
 
 /// Tell the picker when `part`, being built, is taken away.
@@ -503,7 +593,7 @@ fn square(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
         },
     );
     let el = surface.el_mut();
-    framed(p, el, |t| t.metrics.get(MetricToken::RadiusSmall));
+    framed(p, el, square_radius);
     if let Some(id) = p.id("square") {
         el.push_static_prop(Prop::AccessibilityIdentifier(id));
     }
@@ -520,9 +610,7 @@ fn square(p: &Rc<Picker>, first: &FocusHandle, popup: bool) -> View {
 /// its own. AppKit rings a focused view outside its frame itself. GTK and
 /// Windows draw their focus visual inside it, where the square's colours are.
 fn ringed(p: &Rc<Picker>, square: View) -> View {
-    let appkit = crate::runtime::with_current_host(|host, _, _| host.platform())
-        .is_none_or(|platform| platform == Platform::MacOS);
-    if appkit {
+    if p.appkit {
         return square;
     }
     let mut ring = Surface::new().focusable(false).a11y_hidden(true);
@@ -555,6 +643,10 @@ fn ringed(p: &Rc<Picker>, square: View) -> View {
         .child(ring)
         .child(square)
         .into()
+}
+
+fn square_radius(t: &Theme) -> f32 {
+    t.metrics.get(MetricToken::RadiusSmall)
 }
 
 /// How high a square of `width` is.
@@ -683,19 +775,22 @@ fn field(p: &Rc<Picker>, width: Signal<f32>) -> View {
     if !current_capabilities().shape_gradients {
         return samples(p, pure);
     }
+    let size = move || {
+        let (across, down) = CELLS;
+        (width.get(), width.get() * down as f32 / across as f32)
+    };
+    let inside = Inside::new(p, size, square_radius);
     let q = p.clone();
-    let mut hue = Shape::new(PathBuilder::rect(1.0, 1.0)).dynamic_fill(move || q.tint(pure.get()));
-    over(hue.el_mut());
-    let q = p.clone();
-    let white = wash(move || {
-        let (from, to) = ends(&q, width.get());
+    let hue = inside.shape().dynamic_fill(move || q.tint(pure.get()));
+    let (q, room) = (p.clone(), inside.clone());
+    let white = inside.wash(move || {
+        let (from, to) = room.ends(room.room().0);
         let white = q.tint(WHITE);
         LinearGradient::new((from, 0.0), (to, 0.0), fade(white, clear(white)))
     });
-    let q = p.clone();
-    let black = wash(move || {
-        let (across, down) = CELLS;
-        let (from, to) = ends(&q, width.get() * down as f32 / across as f32);
+    let (q, room) = (p.clone(), inside.clone());
+    let black = inside.wash(move || {
+        let (from, to) = room.ends(room.room().1);
         let black = q.tint(BLACK);
         LinearGradient::new((0.0, from), (0.0, to), fade(clear(black), black))
     });
@@ -816,6 +911,11 @@ fn alpha() -> Track {
     }
 }
 
+fn rail_radius(t: &Theme) -> f32 {
+    let (_, height) = t.components.slider_thumb.rest.resolved_size(t);
+    height.unwrap_or(0.0) / 2.0
+}
+
 fn track(p: &Rc<Picker>, track: Track, popup: bool) -> View {
     let Track {
         part,
@@ -835,19 +935,19 @@ fn track(p: &Rc<Picker>, track: Track, popup: bool) -> View {
     let q = p.clone();
     if current_capabilities().shape_gradients {
         let stops = memo(move || stops(color.get()));
-        let r = p.clone();
-        bar = bar.child(wash(move || {
-            let (from, to) = ends(&r, width.get());
+        let (r, high) = (p.clone(), p.clone());
+        let size = move || (width.get(), knob_side(&high));
+        let inside = Inside::new(p, size, rail_radius);
+        let room = inside.clone();
+        bar = bar.child(inside.wash(move || {
+            let (from, to) = room.ends(room.room().0);
             let stops = stops.get();
             let last = (stops.len() - 1) as f32;
             let stops = stops.iter().enumerate();
             let stops = stops.map(|(i, c)| GradientStop::new(i as f32 / last, r.tint(*c)));
             LinearGradient::new((from, 0.0), (to, 0.0), stops.collect())
         }));
-        framed(p, bar.el_mut(), |t| {
-            let (_, height) = t.components.slider_thumb.rest.resolved_size(t);
-            height.unwrap_or(0.0) / 2.0
-        });
+        framed(p, bar.el_mut(), rail_radius);
         bar.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
             style.height = Dim::Px(knob_side(&q));
         }));

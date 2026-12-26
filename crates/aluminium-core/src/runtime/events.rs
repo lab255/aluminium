@@ -1035,6 +1035,7 @@ impl UiCore {
                 None => {
                     if inner.owners.places.remove(&id).is_some() {
                         inner.tree.record_focus(id, false);
+                        inner.tree.focus_left = false; // it is gone
                     }
                     inner.owners.owners.remove(&id)
                 }

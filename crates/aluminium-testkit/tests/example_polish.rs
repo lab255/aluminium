@@ -74,9 +74,6 @@ struct Known {
 ///   size (WS-7): the editor's `EmptyState` is centred in the height left
 ///   under the list, a flexible gap the assertion does not recognise (the
 ///   resized mounts keep it).
-/// * `hit_targets` on the segmented control's segments (WS-2 / WS-7): each
-///   segment is a clickable surface 28pt (Fluent) or 30pt (GNOME) tall in
-///   the 32pt or 34pt control, which is the hit target.
 /// * `window_margin` on counter's leading and top edges (WS-7): the
 ///   page's growing, centring `VStack` is not a native view, so the
 ///   assertion takes the content's union (centred in the page) for the
@@ -94,16 +91,6 @@ const KNOWN: &[Known] = &[
         // By the label's text, not its id: a Fluent list row's selection
         // pill (5d-2) is a widget, which shifts the Windows ids.
         contains: "\"No Contact Selected\" [[",
-    },
-    Known {
-        example: "colors-rs",
-        assertion: "hit_targets",
-        contains: "x28]] in window 1 is",
-    },
-    Known {
-        example: "colors-rs",
-        assertion: "hit_targets",
-        contains: "x30]] in window 1 is",
     },
     Known {
         example: "counter-rs",

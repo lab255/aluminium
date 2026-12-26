@@ -242,9 +242,9 @@ impl Painter {
 
     /// Paint a surface element from the style: background, border, corner
     /// radius and shadow, each a reactive prop that follows the theme, the
-    /// window's appearance and the control's state. With `ring`, keyboard
-    /// focus draws the theme's focus ring as the border, unless the
-    /// focused style sets a border of its own.
+    /// window's appearance and the control's state. With `ring`, focus
+    /// draws the theme's focus ring as the border, unless the focused style
+    /// sets a border of its own ([`rings_itself`]).
     pub fn paint(&self, el: &mut Element, ring: bool) {
         let p = self.clone();
         theme::push_dynamic_color_prop(
@@ -285,25 +285,17 @@ impl Painter {
         );
     }
 
-    /// The corner radius now, in points (tracked), at most half the part's
-    /// shorter fixed side (its style's width and height, else its `cap`).
-    /// A radius past that means "fully rounded", a capsule; it is never
-    /// sent larger, because a backend that clips content to the shape
-    /// (AppKit, with a continuous corner curve) draws nothing at all for
-    /// a radius beyond half the box: a pill design kit's
-    /// `RadiusMedium` of 999 made themed selects vanish.
+    /// The corner radius now, in points (tracked). A control that can grow
+    /// tall (its `cap`) is no rounder than one of its usual height. The
+    /// tree fits it to the box, as it does every radius.
     pub fn radius(&self) -> f32 {
         let flags = (self.flags)();
         self.theme.with(|t| {
             let style = layered(&(self.pick)(t), flags);
             let radius = style.radius.map_or(0.0, |l| l.resolve(t));
-            let (w, h) = style.resolved_size(t);
-            let side = match (w, h.or_else(|| self.cap.as_ref().map(|c| c(t)))) {
-                (Some(w), Some(h)) => Some(w.min(h)),
-                (w, h) => w.or(h),
-            };
-            match side {
-                Some(side) => radius.min(side.max(0.0) / 2.0),
+            let (_, height) = style.resolved_size(t);
+            match height.or_else(|| self.cap.as_ref().map(|c| c(t))) {
+                Some(height) => radius.min(height.max(0.0) / 2.0),
                 None => radius,
             }
         })
@@ -332,6 +324,16 @@ impl Painter {
             .foreground
             .unwrap_or(Color::Token(ColorToken::Label))
     }
+}
+
+/// Whether a focusable surface shows its focus with a border of its own.
+/// Win32 rings every focused surface itself, with both strokes and only
+/// while the window shows focus cues, so not after a click: a border as well
+/// would lie under that ring, and stay where Windows shows none. A field's
+/// shell is not what has the focus, and keeps its own.
+pub(super) fn rings_itself() -> bool {
+    crate::runtime::with_current_host(|host, _, _| host.platform())
+        .is_none_or(|platform| platform != crate::theme::Platform::Windows)
 }
 
 #[cfg(test)]
