@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
+    GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SendMessageW, SC_CLOSE,
+    WM_CHANGEUISTATE, WM_SYSCOMMAND,
 };
 
 /// The adapters from the test kit's inputs to the methods
@@ -344,6 +345,8 @@ fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String>
 /// left (the driver's `Hover(false)`, a posted `WM_MOUSELEAVE`, which does
 /// not depend on the desktop delivering input), and from then on the
 /// driver drops the moves Windows generates itself.
+///
+/// Keyboard cues are hidden too, by each capture ([`hide_cues`]).
 fn steady_for_capture(native: &mut NativeDriver) -> String {
     native.park_cursor();
     let environment = super::steady_environment();
@@ -356,6 +359,33 @@ fn steady_for_capture(native: &mut NativeDriver) -> String {
             .resolved_system_color(window, aluminium_core::protocol::SystemColor::Accent)
     });
     super::accent_line(accent)
+}
+
+/// Hide the keyboard cues (focus visuals and underlined letters) of the
+/// top-level window `hwnd` and everything in it, as after a click. A new
+/// window takes them from the last input the *desktop* had, so whether an
+/// alert's button was ringed depended on what ran before the capture.
+/// Hidden is what a CI runner, which has had no key pressed, shows. A
+/// table's ring is its own and does not follow this.
+fn hide_cues(hwnd: HWND) {
+    set_cues(hwnd, false);
+}
+
+fn set_cues(hwnd: HWND, shown: bool) {
+    const UIS_SET: usize = 1;
+    const UIS_CLEAR: usize = 2;
+    const UISF_HIDEFOCUS_AND_ACCEL: usize = 0x1 | 0x2;
+    let action = if shown { UIS_CLEAR } else { UIS_SET };
+    // SAFETY: a plain message to a live window of this thread; the default
+    // procedure tells the windows inside.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_CHANGEUISTATE,
+            Some(WPARAM(action | (UISF_HIDEFOCUS_AND_ACCEL << 16))),
+            None,
+        );
+    }
 }
 
 impl NativeDriver {
@@ -714,7 +744,8 @@ impl TestDriverExt for NativeDriver {
     /// content included), so nothing is read back from the screen and an
     /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
-    /// caret, which blinks, is hidden for the capture only.
+    /// caret, which blinks, is hidden for the capture only. One made steady
+    /// (`steady_for_capture`) also hides the keyboard cues.
     /// A held alert or context menu is a window of its own over this one: it
     /// is printed the same way, frame included, and drawn where it is on
     /// screen.
@@ -724,6 +755,12 @@ impl TestDriverExt for NativeDriver {
             .hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let scale = self.driver.window_scale(window);
+        if self.held.is_some() {
+            // An alert is a window of its own, with cues of its own.
+            for shown in [hwnd].into_iter().chain(self.driver.alert_dialogs(window)) {
+                hide_cues(shown);
+            }
+        }
         // This thread's caret, wherever it is; HideCaret and ShowCaret
         // nest, so the pair leaves it as it was.
         // SAFETY: hiding this thread's caret; an error if it has none.
@@ -1019,6 +1056,55 @@ mod tests {
         assert!(hovered.get(), "the pointer over the surface hovers it");
         steady_for_capture(&mut native);
         assert!(!hovered.get(), "a steadied capture shows no hover");
+    }
+
+    /// A steadied capture shows no keyboard cues, whatever input the desktop
+    /// had last: an alert's default button, which has the focus, is not
+    /// ringed.
+    #[test]
+    fn a_steadied_capture_does_not_depend_on_the_last_input() {
+        let _desktop = desktop_pointer();
+        use aluminium_core::protocol::{AlertButton, AlertOptions, ButtonRole};
+        use aluminium_core::theme::{ControlStyle, ThemeScope};
+        let app = App::new().window(
+            Window::new("Cues", || {
+                let ask = Button::new("Ask").on_click(|| {
+                    let delete = AlertButton::new("Delete").role(ButtonRole::Default);
+                    let keep = AlertButton::new("Keep").role(ButtonRole::Cancel);
+                    let options = AlertOptions::new("Delete?").button(delete).button(keep);
+                    aluminium_core::show_alert(options, |_| {});
+                });
+                Column::new()
+                    .child(ThemeScope::control_style(ControlStyle::Native, ask))
+                    .into()
+            })
+            .size(480.0, 320.0),
+        );
+        let (mut native, _) = launch_for_capture(app).expect("start the Win32 backend");
+        let window = native.driver.windows()[0];
+        let button = native.driver.widgets().into_iter().find(|&id| {
+            let kind = native.driver.snapshot(id).map(|s| s.kind);
+            kind == Some(aluminium_core::WidgetKind::Button)
+        });
+        native.driver.hold_next_alert();
+        native.perform(button.expect("the button"), NativeAction::Click);
+        native.pump(Duration::from_millis(400));
+        let alert = native.driver.alert_dialogs(window)[0];
+        let owner = native.hwnd(window).unwrap();
+        let mut take = |shown: bool, steady: bool| {
+            // As the desktop's last input leaves them: a key, or a click.
+            for hwnd in [owner, alert] {
+                set_cues(hwnd, shown);
+            }
+            let held = native.held;
+            native.held = held.filter(|_| steady);
+            let image = TestDriverExt::capture(&mut native, window).expect("a capture");
+            native.held = held;
+            image.pixels
+        };
+        assert!(take(true, false) != take(false, false), "a key rings it");
+        assert!(take(true, true) == take(false, true), "steady");
+        assert!(take(true, true) == take(false, false), "without the ring");
     }
 
     /// The scenario adapter forwards `PointerCancel`'s window: cancelling
