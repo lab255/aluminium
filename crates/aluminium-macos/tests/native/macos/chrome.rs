@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::Mutation;
+use aluminium_core::protocol::{AlertPresentation, Mutation};
 use aluminium_core::{
-    FocusHandle, Icon, Pane, PointerButton, PointerEvent, PointerMask, PointerPhase, SafeArea,
-    SplitChange, SplitView, Toolbar, ToolbarItem, ToolbarPlacement, WidgetId, WidgetKind, WindowId,
-    WindowStyle,
+    AlertBehavior, AlertButton, AlertStyle, FocusHandle, Icon, Pane, PointerButton, PointerEvent,
+    PointerMask, PointerPhase, SafeArea, SplitChange, SplitView, Toolbar, ToolbarItem,
+    ToolbarPlacement, WidgetId, WidgetKind, WindowId, WindowStyle,
 };
 use aluminium_macos::MacosTestDriver;
 
@@ -61,6 +61,18 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::a_composition_that_disabling_a_toolbar_search_ends_is_reported_once",
         a_composition_that_disabling_a_toolbar_search_ends_is_reported_once,
+    ),
+    (
+        "chrome::a_composition_that_ends_as_it_began_still_wins_over_a_write",
+        a_composition_that_ends_as_it_began_still_wins_over_a_write,
+    ),
+    (
+        "chrome::a_composed_search_is_delivered_behind_the_sheet_of_the_same_batch",
+        a_composed_search_is_delivered_behind_the_sheet_of_the_same_batch,
+    ),
+    (
+        "chrome::a_composition_that_goes_with_its_toolbar_reports_nothing",
+        a_composition_that_goes_with_its_toolbar_reports_nothing,
     ),
     (
         "chrome::how_a_composition_ends_inside_a_batch_is_the_input_methods_word",
@@ -1020,7 +1032,17 @@ fn mark(editor: &NSTextView, text: &str) {
 fn a_composition_that_disabling_a_toolbar_search_ends_is_reported_once() {
     for before in ["", "ab"] {
         // The app's writes, before and after the item is disabled.
-        for writes in [[None, None], [Some("server"), None], [None, Some("server")]] {
+        let same = format!("{before}に");
+        let same = same.as_str();
+        // `before` too: the text the app heard last, and `same`: the user's.
+        for writes in [
+            [None, None],
+            [Some("server"), None],
+            [None, Some("server")],
+            [Some(same), None],
+            [None, Some(same)],
+            [None, Some(before)],
+        ] {
             let what = format!("{before:?}, {writes:?}");
             let (mut driver, field, _) = composing_search(before);
             let query = QUERY.with(|q| q.borrow().unwrap());
@@ -1050,6 +1072,105 @@ fn a_composition_that_disabling_a_toolbar_search_ends_is_reported_once() {
             query.set("later".into());
             flush(&mut driver);
             assert_eq!(field.stringValue().to_string(), "later", "{what}");
+        }
+    }
+}
+
+/// The user composes over the whole text and ends with what the app heard
+/// last, while the app wrote something else: the user's text wins, so the
+/// app hears it again.
+fn a_composition_that_ends_as_it_began_still_wins_over_a_write() {
+    let (mut driver, field, editor) = composing_search("");
+    let query = QUERY.with(|q| q.borrow().unwrap());
+    let insert = |text: &str| {
+        // SAFETY: the editor implements NSTextInputClient.
+        let _: () = unsafe {
+            msg_send![&*editor, insertText: &*NSString::from_str(text),
+                replacementRange: NO_RANGE]
+        };
+    };
+    insert("に");
+    driver.pump(SETTLE);
+    assert_eq!(query.get(), "に");
+    editor.setSelectedRange(objc2_foundation::NSRange::new(0, 1));
+    mark(&editor, "に");
+    take_log();
+    let (window, item) = (WindowId(1), item_id(&driver, "Search"));
+    query.set("server".into());
+    let mut batch = driver.core().flush();
+    batch.push(Mutation::SetToolbarItemState {
+        window,
+        item,
+        enabled: false,
+        checked: None,
+    });
+    driver.apply(batch);
+    driver.run_for(QUIET);
+    assert_eq!(field.stringValue().to_string(), "に");
+    assert_eq!(take_log(), ["search に"]);
+    assert_eq!(query.get(), "に", "the app agrees with the field");
+}
+
+/// The batch that disables the composing field also shows a sheet. That
+/// blocks new input, but the field had taken this text: it is delivered.
+fn a_composed_search_is_delivered_behind_the_sheet_of_the_same_batch() {
+    let (mut driver, field, _) = composing_search("ab");
+    let query = QUERY.with(|q| q.borrow().unwrap());
+    let (window, item) = (WindowId(1), item_id(&driver, "Search"));
+    driver.hold_next_alert();
+    driver.apply(vec![
+        Mutation::SetToolbarItemState {
+            window,
+            item,
+            enabled: false,
+            checked: None,
+        },
+        Mutation::ShowAlert {
+            id: 7001,
+            window,
+            style: AlertStyle::Informational,
+            title: "Sheet".into(),
+            message: String::new(),
+            buttons: vec![AlertButton::new("OK")],
+            behavior: AlertBehavior::Block,
+            presentation: AlertPresentation::Native,
+            suppression: None,
+        },
+    ]);
+    driver.run_for(QUIET);
+    let shown = driver.window(window).unwrap().attachedSheet().is_some();
+    assert!(shown, "the sheet is up");
+    assert_eq!(field.stringValue().to_string(), "abに");
+    assert_eq!(take_log(), ["search abに"]);
+    assert_eq!(query.get(), "abに", "the app agrees with the field");
+}
+
+/// The composing field goes with its whole toolbar, disabled first or not,
+/// for no toolbar or another one: nobody is there to hear of its text.
+fn a_composition_that_goes_with_its_toolbar_reports_nothing() {
+    for disabled in [false, true] {
+        for next in [false, true] {
+            let what = format!("disabled: {disabled}, another toolbar: {next}");
+            let (mut driver, _, _) = composing_search("ab");
+            let query = QUERY.with(|q| q.borrow().unwrap());
+            let (window, item) = (WindowId(1), item_id(&driver, "Search"));
+            let mut batch = Vec::new();
+            if disabled {
+                batch.push(Mutation::SetToolbarItemState {
+                    window,
+                    item,
+                    enabled: false,
+                    checked: None,
+                });
+            }
+            batch.push(Mutation::SetToolbar {
+                window,
+                toolbar: next.then(|| aluminium_core::protocol::NativeToolbar::new(Vec::new())),
+            });
+            driver.apply(batch);
+            driver.run_for(QUIET);
+            assert_eq!(take_log(), Vec::<String>::new(), "{what}");
+            assert_eq!(query.get(), "ab", "{what}");
         }
     }
 }

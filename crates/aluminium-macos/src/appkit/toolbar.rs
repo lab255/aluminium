@@ -86,13 +86,16 @@ pub(super) struct ToolbarIvars {
     /// The identifiers in display order: the declared one, unless a search
     /// is revealed (`arranged`).
     order: RefCell<Vec<Retained<NSString>>>,
-    /// The search fields' text as last reported, by item.
+    /// The search fields' text as last reported or written, by item: never
+    /// a write that is still `held`.
     search_text: RefCell<HashMap<u64, String>>,
     /// The text the app wrote into a search field during a composition in
     /// it, by item, held until that ends (`input_call_ended`).
     held: RefCell<HashMap<u64, String>>,
     /// The search items whose composition ended while a batch was applied,
     /// and whether it was cancelled: settled after it (`aluSettleSearch:`).
+    /// The field had taken the text by then, so it is delivered whatever
+    /// the batch did since, also when an alert blocks new input now.
     settling: RefCell<HashMap<u64, bool>>,
     /// The search items brought out of the overflow menu (`reveal`), the
     /// one on screen last. Those before it hold a query: they come back
@@ -199,7 +202,7 @@ define_class!(
         fn alu_settle_search(&self, id: &NSNumber) {
             let cancelled = self.ivars().settling.borrow_mut().remove(&id.as_u64());
             if let Some(cancelled) = cancelled {
-                self.input_call_ended(ToolbarItemId(id.as_u64()), cancelled);
+                self.settle_search(ToolbarItemId(id.as_u64()), cancelled, true);
             }
         }
 
@@ -500,33 +503,37 @@ impl ToolbarDelegate {
     /// Report a search field's text when it differs from the last report.
     fn search_edited(&self, id: ToolbarItemId, text: &str) {
         if self.model_item(id).is_some_and(|i| i.enabled) {
-            self.report_search(id, text);
+            self.report_search(id, text, false);
         }
     }
 
     /// [`search_edited`](Self::search_edited), also of a disabled item: it
-    /// takes no new input, but what its field took before is reported.
-    fn report_search(&self, id: ToolbarItemId, text: &str) {
+    /// takes no new input, but what its field took before is reported. While
+    /// an alert blocks the window, only text that was `accepted` before is.
+    fn report_search(&self, id: ToolbarItemId, text: &str, accepted: bool) {
         if self.ivars().quiet.get() || self.model_item(id).is_none() {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if shared.is_some_and(|shared| self.refused(&shared)) {
-            let last = self.ivars().search_text.borrow().get(&id.0).cloned();
+        if !accepted && shared.is_some_and(|shared| self.refused(&shared)) {
+            let last = self.ivars().held.borrow_mut().remove(&id.0);
+            let last = last.or_else(|| self.ivars().search_text.borrow().get(&id.0).cloned());
             self.set_search_text(id, &last.unwrap_or_default());
             return;
         }
         // The app knows the user's text from here on: what it writes now is
         // its answer, and lands at once.
         self.ivars().settling.borrow_mut().remove(&id.0);
-        self.ivars().held.borrow_mut().remove(&id.0);
+        let dropped = self.ivars().held.borrow_mut().remove(&id.0).is_some();
         let changed = self
             .ivars()
             .search_text
             .borrow_mut()
             .insert(id.0, text.to_string())
             .is_none_or(|old| old != text);
-        if changed {
+        // The app wrote something else meanwhile and has to hear that the
+        // user's text won, also where the field's is what it was.
+        if changed || dropped {
             if let Some(shared) = self.ivars().shared.upgrade() {
                 shared.dispatch(Event::ToolbarSearchChanged {
                     window: self.ivars().window,
@@ -1012,10 +1019,6 @@ impl ToolbarDelegate {
                 .held
                 .borrow_mut()
                 .insert(id.0, text.to_string());
-            self.ivars()
-                .search_text
-                .borrow_mut()
-                .insert(id.0, text.to_string());
             return;
         }
         self.ivars().held.borrow_mut().remove(&id.0);
@@ -1048,8 +1051,7 @@ impl ToolbarDelegate {
         else {
             return;
         };
-        let field = item.searchField();
-        if marked_editor(&field).is_some() {
+        if marked_editor(&item.searchField()).is_some() {
             return;
         }
         // The core hears nothing while a batch is applied (one that moves
@@ -1070,11 +1072,32 @@ impl ToolbarDelegate {
             }
             return;
         }
-        let held = self.ivars().held.borrow_mut().remove(&id.0);
-        match held.filter(|_| cancelled) {
-            Some(text) => self.set_search_text(id, &text),
-            None => self.report_search(id, &field.stringValue().to_string()),
+        self.settle_search(id, cancelled, false);
+    }
+
+    /// Search item `id`'s composition is over: see
+    /// [`input_call_ended`](Self::input_call_ended).
+    fn settle_search(&self, id: ToolbarItemId, cancelled: bool, accepted: bool) {
+        let Some(item) = self.search_item_of(id) else {
+            return;
+        };
+        let field = item.searchField();
+        if marked_editor(&field).is_some() {
+            return; // composing again: that one's end settles both
         }
+        let held = cancelled.then(|| self.ivars().held.borrow_mut().remove(&id.0));
+        match held.flatten() {
+            Some(text) => self.set_search_text(id, &text),
+            None => self.report_search(id, &field.stringValue().to_string(), accepted),
+        }
+    }
+
+    /// The window's toolbar goes, and with it whatever its fields still had
+    /// to say: nothing is reported from here on.
+    fn retire(&self) {
+        self.ivars().model.borrow_mut().clear();
+        self.ivars().settling.borrow_mut().clear();
+        self.ivars().held.borrow_mut().clear();
     }
 
     /// The order to show the items in. While no search is revealed, the
@@ -1425,6 +1448,9 @@ impl Shared {
             .windows
             .get_mut(&window)
             .and_then(|entry| entry.toolbar.take());
+        if let Some(old) = &old {
+            old.delegate.retire();
+        }
         let Some(model) = toolbar else {
             // As when a toolbar goes on: the content keeps its size, and the
             // frame gives up the toolbar's height.

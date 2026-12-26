@@ -467,15 +467,15 @@ thread_local! {
 /// taken the editor from the field, and posts no edit notification of the
 /// field's: the editor alone cannot tell whose text the commit is.
 pub(super) fn while_disabling(editor: &NSTextView, field: SearchField, f: impl FnOnce()) {
-    struct Reset;
+    /// Puts back what an outer call had noted.
+    struct Reset(Option<(*const (), SearchField)>);
     impl Drop for Reset {
         fn drop(&mut self) {
-            DISABLING.with(|d| d.borrow_mut().take());
+            DISABLING.with(|d| *d.borrow_mut() = self.0.take());
         }
     }
     let editor: *const NSTextView = editor;
-    DISABLING.with(|d| *d.borrow_mut() = Some((editor.cast(), field)));
-    let _reset = Reset;
+    let _reset = Reset(DISABLING.with(|d| d.borrow_mut().replace((editor.cast(), field))));
     f();
 }
 
