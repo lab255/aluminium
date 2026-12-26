@@ -326,14 +326,17 @@ impl Painter {
     }
 }
 
-/// Whether a focusable surface shows its focus with a border of its own.
-/// Win32 rings every focused surface itself, with both strokes and only
-/// while the window shows focus cues, so not after a click: a border as well
-/// would lie under that ring, and stay where Windows shows none. A field's
-/// shell is not what has the focus, and keeps its own.
+/// Whether a focusable surface shows its focus with a border of its own:
+/// only where the backend draws no ring. Win32 and GTK ring every focused
+/// surface themselves ([`ring_frame`](crate::theme::ring_frame)), keyline
+/// and all, and only while the window shows focus cues, so not after a
+/// click: a border as well would be a second ring, and stay where the
+/// platform shows none. A field's shell is not what has the focus, and keeps
+/// its own.
 pub(super) fn rings_itself() -> bool {
+    use crate::theme::Platform;
     crate::runtime::with_current_host(|host, _, _| host.platform())
-        .is_none_or(|platform| platform != crate::theme::Platform::Windows)
+        .is_none_or(|platform| !matches!(platform, Platform::Windows | Platform::Linux))
 }
 
 #[cfg(test)]

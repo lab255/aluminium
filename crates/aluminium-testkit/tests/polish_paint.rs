@@ -10,7 +10,7 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::metrics::{ControlMetrics, ScrollMetrics};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{NativeParent, PointerButton, SystemColor, TextStyle};
-use aluminium_core::theme::{self, DesignKit, LayoutMetrics, Platform};
+use aluminium_core::theme::{self, DesignKit, FocusRingBands, LayoutMetrics, Platform};
 use aluminium_core::{
     App, Appearance, PlatformMetrics, Rect, UiCore, WidgetId, WidgetKind, Window, WindowId,
 };
@@ -800,14 +800,15 @@ fn every_themed_field_marks_the_frame_it_draws() {
 
 /// Win32 rings a focused surface itself, with both strokes and only while
 /// the window shows focus cues. A border in the ring's colour from the core
-/// lay under it, and stayed after a click, where Windows shows none. GTK
-/// and AppKit keep theirs, and so does a select, whose focused style is its
-/// theme's own.
+/// lay under it, and stayed after a click, where Windows shows none. GTK does
+/// the same: there the border was a second ring, round a checkbox's mark
+/// inside the one round the checkbox. AppKit keeps the core's, and so does a
+/// select, whose focused style is its theme's own.
 #[test]
-fn a_windows_controls_focus_is_drawn_once() {
+fn a_windows_or_gnome_controls_focus_is_drawn_once() {
     for (preset, theme, rings) in [
         (Preset::Windows, Theme::fluent(), false),
-        (Preset::Gnome, Theme::adwaita(), true),
+        (Preset::Gnome, Theme::adwaita(), false),
         (Preset::MacOS, Theme::macos(), true),
     ] {
         let width = theme.metrics.focus_ring_width;
@@ -818,12 +819,14 @@ fn a_windows_controls_focus_is_drawn_once() {
                     Column::new()
                         .child(Button::new("Save").test_id("button"))
                         .child(Checkbox::new("On").test_id("checkbox"))
+                        .child(Switch::new().test_id("switch"))
+                        .child(RadioGroup::new(["A", "B"]).test_id("radio"))
                         .child(Slider::new(0.0, 1.0).test_id("slider"))
                 },
             )
             .into()
         });
-        for name in ["button", "checkbox", "slider"] {
+        for name in ["button", "checkbox", "switch", "radio", "slider"] {
             let control = id(&ui, name);
             let borders = |ui: &HeadlessUi| {
                 let mut inside = vec![control];
@@ -841,6 +844,71 @@ fn a_windows_controls_focus_is_drawn_once() {
             assert_eq!(rest != focused, rings, "{preset:?} {name}");
             let ringed = focused.iter().any(|(w, _)| *w == width);
             assert!(!rings || ringed, "{preset:?} {name}: {focused:?}");
+        }
+    }
+}
+
+/// A checkbox, switch or radio group stretched over a wide column has its
+/// ring round its mark and label, with the ring's own room outside them; a
+/// button, painted or borderless, round all of itself.
+#[test]
+fn a_ring_is_round_what_a_control_paints_and_not_its_empty_width() {
+    for (preset, theme) in [
+        (Preset::Windows, Theme::fluent()),
+        (Preset::Gnome, Theme::adwaita()),
+    ] {
+        let depth = FocusRingBands::within(&theme.metrics).depth();
+        let mut ui = mount(metrics(preset), theme, (360.0, 400.0), || {
+            ThemeScope::modify_with(
+                |t| t.control_style = ControlStyle::Themed,
+                || {
+                    Column::new()
+                        .align(Align::Stretch)
+                        .child(Checkbox::new("Task").test_id("checkbox"))
+                        .child(Switch::new().width(360.0).test_id("switch"))
+                        .child(RadioGroup::new(["A", "B"]).test_id("radio"))
+                        .child(Button::new("Save").test_id("button"))
+                        .child(
+                            Button::new("More")
+                                .button_style(ButtonStyle::Plain)
+                                .test_id("plain"),
+                        )
+                },
+            )
+            .into()
+        });
+        for (name, whole) in [
+            ("checkbox", false),
+            ("switch", false),
+            ("radio", false),
+            ("button", true),
+            ("plain", true),
+        ] {
+            let control = id(&ui, name);
+            ui.focus(control);
+            let frame = ui.absolute_frame(control);
+            assert_eq!(frame.width, 360.0, "{preset:?} {name}: stretched");
+            let ring = ui.focus_ring_frame(depth).expect("it has the focus");
+            if whole {
+                assert_eq!(ring, frame, "{preset:?} {name}");
+                continue;
+            }
+            assert!(ring.width < 180.0, "{preset:?} {name}: {ring:?}");
+            assert!(ring.x >= frame.x && ring.y >= frame.y);
+            assert!(ring.y + ring.height <= frame.y + frame.height);
+            // Its last part ends the ring's depth before the ring does.
+            let mut end = 0.0f32;
+            let mut inside = vec![control];
+            while let Some(id) = inside.pop() {
+                let w = ui.widget(id);
+                if w.kind == WidgetKind::Label || w.border_width > 0.0 {
+                    let f = ui.absolute_frame(id);
+                    end = end.max(f.x + f.width);
+                }
+                inside.extend(ui.native_children(NativeParent::SurfaceContent(id)));
+            }
+            let clear = ring.x + ring.width - end;
+            assert!((clear - depth).abs() < 0.01, "{preset:?} {name}: {clear}");
         }
     }
 }

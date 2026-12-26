@@ -5,7 +5,7 @@
 //! (`docs/design/POLISH_CONTRACT.md`). Pure functions, in logical points.
 
 use super::tokens::{FocusRingStyle, ThemeMetrics};
-use crate::protocol::{CornerRadii, Rect, Shadow};
+use crate::protocol::{AccessibilityRole, CornerRadii, Rect, Shadow};
 use crate::style::Edges;
 
 /// A band along a control's edge, by its depth in from the edge: 0 is the
@@ -196,6 +196,59 @@ pub fn focused_row<T>(rows: impl IntoIterator<Item = FocusRow<T>>) -> Option<T> 
     (selected.next().is_none() && only.whole).then_some(only.row)
 }
 
+/// Whether a focused surface with accessibility role `role` that paints
+/// nothing itself has its ring round its parts ([`ring_frame`]): a checkbox,
+/// switch or radio button stretched over a wide column is still only its
+/// mark and its label. Any other surface that paints nothing (a borderless
+/// button, a day in a calendar, a list) is as large as its frame.
+pub fn rings_its_parts(role: Option<AccessibilityRole>) -> bool {
+    use AccessibilityRole as R;
+    matches!(
+        role,
+        Some(R::Checkbox | R::Switch | R::RadioButton | R::RadioGroup)
+    )
+}
+
+/// What a backend that draws the focus ring itself draws it round: what the
+/// control paints, not the empty width beside it. `frame` is the focused
+/// surface's. `paints` says whether the ring is round all of it: it shows a
+/// background or a border of its own, or its role is not one of
+/// [`rings_its_parts`]. Otherwise the ring is round `parts`, the frames of
+/// the visible labels, shapes and painting surfaces inside it, in `frame`'s
+/// coordinates, with `depth` ([`FocusRingBands::depth`]) of room for the
+/// ring outside them, as far as `frame` has it. With no part that has a
+/// size, it is `frame`.
+///
+/// The ring's corners are the surface's own where `paints`, and the theme's
+/// `RadiusSmall` where not.
+pub fn ring_frame(
+    frame: Rect,
+    paints: bool,
+    parts: impl IntoIterator<Item = Rect>,
+    depth: f32,
+) -> Rect {
+    if paints {
+        return frame;
+    }
+    let edges = |r: Rect| (r.x, r.y, r.x + r.width, r.y + r.height);
+    let all = parts
+        .into_iter()
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .map(edges)
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+    let Some((left, top, right, bottom)) = all else {
+        return frame;
+    };
+    let whole = edges(frame);
+    let (left, top) = ((left - depth).max(whole.0), (top - depth).max(whole.1));
+    let (right, bottom) = ((right + depth).min(whole.2), (bottom + depth).min(whole.3));
+    match right > left && bottom > top {
+        true => Rect::new(left, top, right - left, bottom - top),
+        // Every part lies outside: nothing of the control is seen there.
+        false => frame,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +378,33 @@ mod tests {
             Shadow::new(black, -3.0, 5.0, 0.0).reach(),
             edges(3.0, 0.0, 0.0, 5.0)
         );
+    }
+
+    #[test]
+    fn a_ring_is_round_what_the_control_paints() {
+        let frame = Rect::new(10.0, 20.0, 360.0, 34.0);
+        let (mark, label) = (
+            Rect::new(10.0, 27.0, 20.0, 20.0),
+            Rect::new(38.0, 28.0, 30.0, 18.0),
+        );
+        // Room for the ring above, below and after; the frame ends before.
+        assert_eq!(
+            ring_frame(frame, false, [mark, label], 2.0),
+            Rect::new(10.0, 25.0, 60.0, 24.0)
+        );
+        assert_eq!(ring_frame(frame, true, [mark, label], 2.0), frame);
+        assert_eq!(ring_frame(frame, false, [], 2.0), frame);
+        // An empty label counts for nothing, wherever it is.
+        let empty = Rect::new(300.0, 28.0, 0.0, 18.0);
+        assert_eq!(
+            ring_frame(frame, false, [mark, empty], 2.0),
+            Rect::new(10.0, 25.0, 22.0, 24.0)
+        );
+        // Never past the frame, and never nothing.
+        let wide = Rect::new(0.0, 0.0, 900.0, 900.0);
+        assert_eq!(ring_frame(frame, false, [wide], 2.0), frame);
+        let away = Rect::new(500.0, 27.0, 20.0, 20.0);
+        assert_eq!(ring_frame(frame, false, [away], 2.0), frame);
     }
 
     #[test]
