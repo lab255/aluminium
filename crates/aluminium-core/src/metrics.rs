@@ -209,7 +209,10 @@ impl ControlMetrics {
     /// applies also follows the app's style, which takes precedence per
     /// axis: an explicit `min_width`/`min_height` replaces it (0 included),
     /// an explicit size in points lowers it to that size, and a percentage
-    /// size removes it. A polish check comparing frames with this value
+    /// size removes it. A number input is the exception: its parts need the
+    /// width its backend reports, so `width` and `width_percent` leave that
+    /// minimum standing, and only an explicit `min_width` on the input
+    /// itself replaces it. A polish check comparing frames with this value
     /// must skip or adjust the axes the app styled.
     pub fn effective_min_size(&self, font_size: f32, body_size: f32) -> Option<Size> {
         let min = self.min_size?;
