@@ -546,6 +546,14 @@ impl ScenarioTarget for HeadlessTarget {
                 K::NumberInput => self.ui.spin(id, *up),
                 _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
             },
+            NativeAction::SetDate(value) => {
+                expect_kind(w, &[K::DatePicker], action)?;
+                self.ui.set_date(id, *value);
+            }
+            NativeAction::SetColor { color, committed } => {
+                expect_kind(w, &[K::ColorWell], action)?;
+                self.ui.set_color(id, *color, *committed);
+            }
             NativeAction::Select(index) if self.is_drop_down(id) => {
                 let (path, _) = self.open_drop_down(id, *index)?;
                 self.choose_in_drop_down(&path)?;
@@ -1083,6 +1091,14 @@ impl aluminium_core::PlatformMetrics for SharedMetrics {
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
         self.0.calendar_locale()
     }
+    fn date_picker_size(
+        &self,
+        parts: aluminium_core::protocol::DateParts,
+        style: aluminium_core::protocol::DateStyle,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::Size {
+        self.0.date_picker_size(parts, style, size)
+    }
     fn local_now(&self) -> aluminium_core::protocol::DateTime {
         self.0.local_now()
     }
@@ -1120,9 +1136,10 @@ impl aluminium_core::PlatformMetrics for PlatformDefaults {
 mod metrics_tests {
     use super::*;
     use aluminium_core::metrics::ScrollMetrics;
+    use aluminium_core::protocol::{DateParts, DateStyle};
     use aluminium_core::{
         Appearance, ControlMetrics, ControlSize, LayoutMetrics, Platform, PlatformMetrics, Rgba,
-        SystemColor, TextStyle, WidgetKind,
+        Size, SystemColor, TextStyle, WidgetKind,
     };
 
     /// Answers no method as the defaults do.
@@ -1148,6 +1165,9 @@ mod metrics_tests {
             let mut scroll = ScrollMetrics::OVERLAY;
             scroll.gutter = 17.0;
             scroll
+        }
+        fn date_picker_size(&self, _: DateParts, _: DateStyle, _: ControlSize) -> Size {
+            Size::new(94.0, 95.0)
         }
     }
 
@@ -1176,6 +1196,10 @@ mod metrics_tests {
             LayoutMetrics::for_platform(have.platform())
         );
         assert_eq!(have.scroll_metrics(), Odd.scroll_metrics());
+        let picker = |m: &dyn PlatformMetrics| {
+            m.date_picker_size(DateParts::Date, DateStyle::Field, ControlSize::Regular)
+        };
+        assert_eq!(picker(&*have), picker(&Odd));
     }
 }
 

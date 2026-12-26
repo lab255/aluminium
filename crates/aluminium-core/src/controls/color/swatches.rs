@@ -42,15 +42,20 @@ pub(super) fn in_page(p: &Rc<Picker>, common: Common) -> View {
     let q = p.clone();
     el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
         if style.width == Dim::Auto {
-            let count = q.palette.with(Vec::len).min(q.units());
-            style.width = Dim::Px(count as f32 * q.unit());
+            style.width = Dim::Px(width(&q));
         }
         style.max_width = Dim::Percent(100.0);
     }));
     surface.into()
 }
 
-/// The palette under a panel.
+/// The width of the swatches where they have all the room they want
+/// (tracked).
+pub(super) fn width(p: &Picker) -> f32 {
+    p.palette.with(Vec::len).min(p.units()) as f32 * p.unit()
+}
+
+/// The palette under a panel, or beside a native well.
 pub(super) fn palette(p: &Rc<Picker>, popup: bool) -> View {
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::RadioGroup)

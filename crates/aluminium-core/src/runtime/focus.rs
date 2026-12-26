@@ -475,6 +475,8 @@ fn collect_focusable(
             | K::RadioGroup
             | K::NumberInput
             | K::CellGrid
+            | K::DatePicker
+            | K::ColorWell
             | K::Table
     );
     let focusable = node.explicit_focusable.unwrap_or(kind_focusable)

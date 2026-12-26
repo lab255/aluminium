@@ -1367,7 +1367,7 @@ pub struct Capabilities {
     pub color_well: bool,
     /// Reports `Event::ColorChanged` while the user drags in the native
     /// colour panel, not only when they commit. Without it a well with
-    /// `ColorUpdate::Live` is drawn by the core.
+    /// `ColorUpdate::Live` reports as one with `OnCommit` does.
     pub color_live: bool,
     /// Fills a `Shape` with `Prop::Gradient`. Without it the core sends
     /// the gradient's middle colour as the `Fill`.
@@ -1446,7 +1446,8 @@ impl Capabilities {
 /// Added in wave 6 (W6-A1, wire 16): `Table` takes `TableModel`,
 /// `TableLook` and `TableActivates`; `DatePicker` takes `DateValue`,
 /// `DateLimits`, `DateParts` and `DateStyle`; `ColorWell` takes
-/// `WellColor`, `WellAlpha` and `WellUpdate`; `Shape` takes `Gradient`;
+/// `WellColor`, `WellAlpha` and `WellUpdate` (both also take `Text`, their
+/// accessible value, `Enabled` and `ControlSize`); `Shape` takes `Gradient`;
 /// `Surface` takes `AccessibilityRange`; `CellGrid` takes `CellMetrics`,
 /// `CellInput`, `OptionAsMeta` and `PointerEvents`.
 ///
@@ -1460,7 +1461,9 @@ pub enum Prop {
     /// caret/selection when the new value equals the widget's current native
     /// value (see the contract's controlled-input rule). On a `Surface`
     /// with the `Group` role it is the group's accessible value (the drawn
-    /// date field's whole date in words) and is not drawn.
+    /// date field's whole date in words) and is not drawn. The same on a
+    /// `DatePicker` and a `ColorWell`: the value in words, for assistive
+    /// technology.
     Text(String),
     Placeholder(String),
     Checked(bool),

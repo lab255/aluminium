@@ -100,6 +100,10 @@ pub(super) enum NativeWidget {
     CellGrid(Box<super::cell_grid::CellGrid>),
     /// A view-based `NSTableView` in a scroll view (`table/`, W6-G).
     Table(Box<super::table::Table>),
+    /// `NSDatePicker` (`pickers.rs`, W6-K3).
+    DatePicker(Retained<super::pickers::AluDatePicker>),
+    /// `NSColorWell` (`pickers.rs`, W6-K3).
+    ColorWell(Retained<super::pickers::AluColorWell>),
     /// `SplitView`: an `NSSplitView` holding one container per pane
     /// (`split.rs`).
     SplitView(Retained<super::split::AluSplitView>),
@@ -178,6 +182,8 @@ impl WidgetEntry {
             NativeWidget::LogView(log) => &log.scroll,
             NativeWidget::CellGrid(grid) => &grid.scroll,
             NativeWidget::Table(table) => &table.scroll,
+            NativeWidget::DatePicker(picker) => picker,
+            NativeWidget::ColorWell(well) => well,
             NativeWidget::SplitView(split) => split,
         }
     }
@@ -193,6 +199,8 @@ impl WidgetEntry {
             NativeWidget::Slider(slider) => Some(slider),
             NativeWidget::Select(popup) => Some(popup),
             NativeWidget::Switch(switch) => Some(switch),
+            NativeWidget::DatePicker(picker) => Some(picker),
+            NativeWidget::ColorWell(well) => Some(well),
             NativeWidget::Scroll { .. }
             | NativeWidget::TextArea { .. }
             | NativeWidget::Image(_)
@@ -287,6 +295,10 @@ impl Shared {
             }
             WidgetKind::SplitView => super::split::create_split(mtm, Rc::downgrade(self), id),
             WidgetKind::Table => super::table::create_table(mtm, Rc::downgrade(self), id),
+            WidgetKind::DatePicker => super::pickers::create_date_picker(mtm, id, target, action),
+            WidgetKind::ColorWell => {
+                super::pickers::create_color_well(mtm, Rc::downgrade(self), id, target, action)
+            }
             other => {
                 // An empty view keeps the id valid for the frames, props and
                 // destroy the core will still send for it.
@@ -533,6 +545,7 @@ impl Shared {
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
             NativeWidget::Surface(view) => view.clear_tracking_area(),
             NativeWidget::WebView(web) => web.destroy(),
+            NativeWidget::ColorWell(well) => well.destroy(),
             _ => {}
         }
         entry.view().removeFromSuperview();
@@ -660,6 +673,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     }
     // A table's own props (`table/`, W6-G).
     if super::table::apply_prop(entry, &prop) {
+        return;
+    }
+    // A picker's own props, and its `Enabled` and `Text` (`pickers.rs`).
+    if super::pickers::apply_prop(entry, &prop) {
         return;
     }
     match prop {
@@ -793,6 +810,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::Shape(_) => super::shape::apply_prop(entry, prop),
             NativeWidget::LogView(_) => super::log_view::apply_prop(entry, prop),
             NativeWidget::CellGrid(_) | NativeWidget::Table(_) => {}
+            NativeWidget::DatePicker(_) | NativeWidget::ColorWell(_) => {}
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)
@@ -929,6 +947,7 @@ pub(super) fn update_font(entry: &mut WidgetEntry) {
             | WidgetKind::ProgressBar
             | WidgetKind::Switch
             | WidgetKind::Divider
+            | WidgetKind::ColorWell
     ) {
         return;
     }

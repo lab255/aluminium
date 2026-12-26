@@ -415,6 +415,7 @@ impl Shared {
         };
         // Its alert or panel goes first, while the window is still up.
         self.close_dialogs_of(id, &entry.window);
+        self.close_color_panel_of(&entry.window);
         // Its widgets go with it; their focus loss is not reported.
         let focused = self.state.borrow().focused;
         if focused

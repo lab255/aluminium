@@ -4,9 +4,9 @@ use super::super::dispatch::{reader, Common};
 use super::super::flyout;
 use super::super::state::{Machine, Model};
 use super::model::{Entry, Limits, Part};
-use super::{calendar, field, locale, DateCommit, DatePickerProps, DatePickerStyle};
+use super::{calendar, field, locale, native, DateCommit, DatePickerProps, DatePickerStyle};
 use crate::metrics::{CalendarLocale, HourCycle};
-use crate::protocol::{ControlSize, Date, DateTime, TextStyle};
+use crate::protocol::{ControlSize, Date, DateParts, DateStyle, DateTime, Size, TextStyle, Time};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::theme::{use_theme, TextRole, ThemeHandle};
 use crate::timer::IntervalHandle;
@@ -27,6 +27,8 @@ pub(super) enum Spot {
     Button,
     /// The calendar in the page.
     Calendar,
+    /// A native picker, of these parts.
+    Native(DateParts),
 }
 
 /// What a picker leaves the one an ancestor's rebuild puts in its place,
@@ -73,6 +75,8 @@ pub(super) struct Picker {
     /// Whether the calendar is in the page rather than popped up.
     pub inline: bool,
     pub platform: crate::theme::Platform,
+    /// Whether the app gave it limits.
+    pub limited: bool,
     /// What the user is editing.
     pub entry: Signal<Entry>,
     /// The day the calendar's keyboard focus is on; its month is the one
@@ -96,6 +100,9 @@ pub(super) struct Picker {
     /// The picker's width, 0 while it or anything around it is hidden.
     pub width: Signal<f32>,
     pub test_id: Option<String>,
+    /// Bumped as a native picker reports a value: it shows that value, and
+    /// has to hear the picker's again where that is another.
+    heard: Signal<()>,
     model: Model,
     source: Rc<dyn Fn() -> Option<DateTime>>,
     /// Sets the app's signal; [`Picker::write`] is what calls it.
@@ -123,9 +130,11 @@ pub(super) struct Picker {
     gone: Cell<bool>,
 }
 
-/// Build the picker in the scope being mounted.
+/// Build the picker in the scope being mounted: the platform's own in
+/// `native` style, or drawn.
 pub(super) fn build(
     props: DatePickerProps,
+    native: Option<DateStyle>,
     model: Model,
     mut common: Common,
     test_id: Option<String>,
@@ -133,9 +142,10 @@ pub(super) fn build(
     on_change: Option<Rc<dyn Fn(Option<DateTime>)>>,
 ) -> View {
     let (has_date, has_time) = (props.has_date(), props.has_time());
-    let seconds = props.seconds || props.parts == crate::protocol::DateParts::TimeWithSeconds;
+    let seconds = props.seconds || props.parts == DateParts::TimeWithSeconds;
     let inline = has_date && props.style == DatePickerStyle::Calendar;
     let source = reader(props.value);
+    let limited = native::is_set(&props.min) || native::is_set(&props.max);
     let limits: Rc<dyn Fn() -> Limits> = {
         let (min, max) = (reader(props.min), reader(props.max));
         let disabled = reader(props.disabled_days);
@@ -189,6 +199,7 @@ pub(super) fn build(
         inline,
         platform: crate::runtime::with_current_host(|host, _, _| host.platform())
             .unwrap_or(crate::theme::Platform::MacOS),
+        limited,
         entry,
         cursor,
         focus: signal(None),
@@ -202,6 +213,7 @@ pub(super) fn build(
         opener: FocusHandle::new(),
         width: signal(f32::INFINITY),
         test_id,
+        heard: signal(()),
         model,
         source,
         store: write,
@@ -220,10 +232,10 @@ pub(super) fn build(
     });
     picker.note_terms();
     picker.follow_app();
-    let view = if inline {
-        calendar::in_page(&picker, common)
-    } else {
-        field::build(&picker, common)
+    let view = match native {
+        Some(style) => native::build(&picker, style, common),
+        None if inline => calendar::in_page(&picker, common),
+        None => field::build(&picker, common),
     };
     if autofocus {
         handle.focus();
@@ -354,12 +366,84 @@ impl Picker {
 
     /// The value in words, for assistive technology (tracked).
     pub fn spoken(&self) -> String {
+        self.spoken_parts(self.has_date, self.has_time)
+    }
+
+    /// Its date, its time or both in words (tracked).
+    pub fn spoken_parts(&self, date: bool, time: bool) -> String {
         if self.empty.get() {
             return String::new();
         }
         let at = self.shown();
         self.locale
-            .with(|l| l.describe(at, self.has_date, self.has_time, self.seconds))
+            .with(|l| l.describe(at, date, time, self.seconds))
+    }
+
+    // ---- a native picker -----------------------------------------------------
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    pub fn commits_at_end(&self) -> bool {
+        self.commit == DateCommit::OnEnd
+    }
+
+    /// What a native picker shows (tracked).
+    pub fn native_value(&self) -> DateTime {
+        self.heard.get();
+        self.shown()
+    }
+
+    /// The size of a native picker (tracks nothing).
+    pub fn native_size(&self, parts: DateParts, style: DateStyle) -> Size {
+        crate::runtime::with_current_host(|host, _, _| host.metrics())
+            .map(|m| m.date_picker_size(parts, style, self.size))
+            .unwrap_or_default()
+    }
+
+    /// The user made a native picker's date or time, or both, `value`'s.
+    /// The same as if they had done it in the drawn one: the limits hold,
+    /// and one that is disabled or hidden by now changes nothing.
+    pub fn native_changed(&self, date: bool, time: bool, value: DateTime) {
+        if self.gone.get() {
+            return;
+        }
+        self.heard.set(());
+        if !self.is_enabled() || self.width.get_untracked() <= 0.0 {
+            return;
+        }
+        let was = untrack(|| self.shown());
+        let mut at = was;
+        if date {
+            at.date = value.date;
+        }
+        if time {
+            // The seconds are kept where they are not shown.
+            let second = match self.seconds {
+                true => value.time.second,
+                false => was.time.second,
+            };
+            at.time = Time {
+                second,
+                ..value.time
+            };
+        }
+        let limits = self.limits_now();
+        let at = limits.clamp(at);
+        // A click on what is chosen already, or a year no picker takes: the
+        // control has it, and is given `was` again.
+        if at == was || !limits.allows(at) {
+            return;
+        }
+        self.edit(|e| {
+            e.set_date(at.date);
+            e.set_time(at.time);
+        });
+        // With no focus to leave, this was the end of it.
+        if self.commits_at_end() && self.focus.get_untracked().is_none() {
+            self.finish();
+        }
     }
 
     // ---- editing -------------------------------------------------------------

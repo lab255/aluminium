@@ -115,30 +115,34 @@ words! {
     no_date,
     /// Names the column of week numbers.
     week,
+    /// Names the date beside a time, or beside the button that empties it.
+    date,
+    /// Names the time beside a calendar.
+    time,
 }
 
 /// How many words a language has.
-const WORDS: usize = 15;
+const WORDS: usize = 17;
 
 /// The words, by language. A row is in [`CalendarWords`]' order.
 #[rustfmt::skip]
 const LANGUAGES: &[(&str, [&str; WORDS])] = &[
-    ("en", ["Day", "Month", "Year", "Hour", "Minute", "Second", "AM or PM", "Previous month", "Next month", "Open calendar", "Today", "Unavailable", "Clear date", "No date", "Week"]),
-    ("de", ["Tag", "Monat", "Jahr", "Stunde", "Minute", "Sekunde", "Tageshälfte", "Vorheriger Monat", "Nächster Monat", "Kalender öffnen", "Heute", "Nicht verfügbar", "Datum löschen", "Kein Datum", "Woche"]),
-    ("fr", ["Jour", "Mois", "Année", "Heure", "Minute", "Seconde", "Matin ou après-midi", "Mois précédent", "Mois suivant", "Ouvrir le calendrier", "Aujourd’hui", "Indisponible", "Effacer la date", "Aucune date", "Semaine"]),
-    ("es", ["Día", "Mes", "Año", "Hora", "Minuto", "Segundo", "a. m. o p. m.", "Mes anterior", "Mes siguiente", "Abrir calendario", "Hoy", "No disponible", "Borrar fecha", "Sin fecha", "Semana"]),
-    ("it", ["Giorno", "Mese", "Anno", "Ora", "Minuto", "Secondo", "AM o PM", "Mese precedente", "Mese successivo", "Apri calendario", "Oggi", "Non disponibile", "Cancella data", "Nessuna data", "Settimana"]),
-    ("pt", ["Dia", "Mês", "Ano", "Hora", "Minuto", "Segundo", "AM ou PM", "Mês anterior", "Próximo mês", "Abrir calendário", "Hoje", "Indisponível", "Limpar data", "Sem data", "Semana"]),
-    ("nl", ["Dag", "Maand", "Jaar", "Uur", "Minuut", "Seconde", "AM of PM", "Vorige maand", "Volgende maand", "Kalender openen", "Vandaag", "Niet beschikbaar", "Datum wissen", "Geen datum", "Week"]),
-    ("sv", ["Dag", "Månad", "År", "Timme", "Minut", "Sekund", "FM eller EM", "Föregående månad", "Nästa månad", "Öppna kalender", "I dag", "Inte tillgänglig", "Rensa datum", "Inget datum", "Vecka"]),
-    ("pl", ["Dzień", "Miesiąc", "Rok", "Godzina", "Minuta", "Sekunda", "AM lub PM", "Poprzedni miesiąc", "Następny miesiąc", "Otwórz kalendarz", "Dzisiaj", "Niedostępny", "Wyczyść datę", "Brak daty", "Tydzień"]),
-    ("ru", ["День", "Месяц", "Год", "Час", "Минута", "Секунда", "AM или PM", "Предыдущий месяц", "Следующий месяц", "Открыть календарь", "Сегодня", "Недоступно", "Очистить дату", "Нет даты", "Неделя"]),
-    ("tr", ["Gün", "Ay", "Yıl", "Saat", "Dakika", "Saniye", "ÖÖ veya ÖS", "Önceki ay", "Sonraki ay", "Takvimi aç", "Bugün", "Kullanılamıyor", "Tarihi temizle", "Tarih yok", "Hafta"]),
-    ("ar", ["اليوم", "الشهر", "السنة", "الساعة", "الدقيقة", "الثانية", "ص أو م", "الشهر السابق", "الشهر التالي", "فتح التقويم", "اليوم الحالي", "غير متاح", "مسح التاريخ", "بلا تاريخ", "الأسبوع"]),
-    ("ja", ["日", "月", "年", "時", "分", "秒", "午前または午後", "前の月", "次の月", "カレンダーを開く", "今日", "選択できません", "日付を消去", "日付なし", "週"]),
-    ("ko", ["일", "월", "연도", "시", "분", "초", "오전 또는 오후", "이전 달", "다음 달", "캘린더 열기", "오늘", "선택할 수 없음", "날짜 지우기", "날짜 없음", "주"]),
-    ("zh", ["日", "月", "年", "时", "分", "秒", "上午或下午", "上个月", "下个月", "打开日历", "今天", "不可用", "清除日期", "无日期", "周"]),
-    ("zh-hant", ["日", "月", "年", "時", "分", "秒", "上午或下午", "上個月", "下個月", "打開行事曆", "今天", "無法使用", "清除日期", "無日期", "週"]),
+    ("en", ["Day", "Month", "Year", "Hour", "Minute", "Second", "AM or PM", "Previous month", "Next month", "Open calendar", "Today", "Unavailable", "Clear date", "No date", "Week", "Date", "Time"]),
+    ("de", ["Tag", "Monat", "Jahr", "Stunde", "Minute", "Sekunde", "Tageshälfte", "Vorheriger Monat", "Nächster Monat", "Kalender öffnen", "Heute", "Nicht verfügbar", "Datum löschen", "Kein Datum", "Woche", "Datum", "Uhrzeit"]),
+    ("fr", ["Jour", "Mois", "Année", "Heure", "Minute", "Seconde", "Matin ou après-midi", "Mois précédent", "Mois suivant", "Ouvrir le calendrier", "Aujourd’hui", "Indisponible", "Effacer la date", "Aucune date", "Semaine", "Date", "Heure"]),
+    ("es", ["Día", "Mes", "Año", "Hora", "Minuto", "Segundo", "a. m. o p. m.", "Mes anterior", "Mes siguiente", "Abrir calendario", "Hoy", "No disponible", "Borrar fecha", "Sin fecha", "Semana", "Fecha", "Hora"]),
+    ("it", ["Giorno", "Mese", "Anno", "Ora", "Minuto", "Secondo", "AM o PM", "Mese precedente", "Mese successivo", "Apri calendario", "Oggi", "Non disponibile", "Cancella data", "Nessuna data", "Settimana", "Data", "Ora"]),
+    ("pt", ["Dia", "Mês", "Ano", "Hora", "Minuto", "Segundo", "AM ou PM", "Mês anterior", "Próximo mês", "Abrir calendário", "Hoje", "Indisponível", "Limpar data", "Sem data", "Semana", "Data", "Hora"]),
+    ("nl", ["Dag", "Maand", "Jaar", "Uur", "Minuut", "Seconde", "AM of PM", "Vorige maand", "Volgende maand", "Kalender openen", "Vandaag", "Niet beschikbaar", "Datum wissen", "Geen datum", "Week", "Datum", "Tijd"]),
+    ("sv", ["Dag", "Månad", "År", "Timme", "Minut", "Sekund", "FM eller EM", "Föregående månad", "Nästa månad", "Öppna kalender", "I dag", "Inte tillgänglig", "Rensa datum", "Inget datum", "Vecka", "Datum", "Tid"]),
+    ("pl", ["Dzień", "Miesiąc", "Rok", "Godzina", "Minuta", "Sekunda", "AM lub PM", "Poprzedni miesiąc", "Następny miesiąc", "Otwórz kalendarz", "Dzisiaj", "Niedostępny", "Wyczyść datę", "Brak daty", "Tydzień", "Data", "Godzina"]),
+    ("ru", ["День", "Месяц", "Год", "Час", "Минута", "Секунда", "AM или PM", "Предыдущий месяц", "Следующий месяц", "Открыть календарь", "Сегодня", "Недоступно", "Очистить дату", "Нет даты", "Неделя", "Дата", "Время"]),
+    ("tr", ["Gün", "Ay", "Yıl", "Saat", "Dakika", "Saniye", "ÖÖ veya ÖS", "Önceki ay", "Sonraki ay", "Takvimi aç", "Bugün", "Kullanılamıyor", "Tarihi temizle", "Tarih yok", "Hafta", "Tarih", "Saat"]),
+    ("ar", ["اليوم", "الشهر", "السنة", "الساعة", "الدقيقة", "الثانية", "ص أو م", "الشهر السابق", "الشهر التالي", "فتح التقويم", "اليوم الحالي", "غير متاح", "مسح التاريخ", "بلا تاريخ", "الأسبوع", "التاريخ", "الوقت"]),
+    ("ja", ["日", "月", "年", "時", "分", "秒", "午前または午後", "前の月", "次の月", "カレンダーを開く", "今日", "選択できません", "日付を消去", "日付なし", "週", "日付", "時刻"]),
+    ("ko", ["일", "월", "연도", "시", "분", "초", "오전 또는 오후", "이전 달", "다음 달", "캘린더 열기", "오늘", "선택할 수 없음", "날짜 지우기", "날짜 없음", "주", "날짜", "시간"]),
+    ("zh", ["日", "月", "年", "时", "分", "秒", "上午或下午", "上个月", "下个月", "打开日历", "今天", "不可用", "清除日期", "无日期", "周", "日期", "时间"]),
+    ("zh-hant", ["日", "月", "年", "時", "分", "秒", "上午或下午", "上個月", "下個月", "打開行事曆", "今天", "無法使用", "清除日期", "無日期", "週", "日期", "時間"]),
 ];
 
 impl Default for CalendarWords {

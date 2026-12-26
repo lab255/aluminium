@@ -169,8 +169,12 @@ fn the_calendar_follows_a_changed_system_locale() {
                 Column::new()
                     .padding(20.0)
                     .gap(12.0)
-                    .child(DatePicker::new(date))
-                    .child(DatePicker::new(date).style(DatePickerStyle::Calendar))
+                    .child(DatePicker::new(date).control_style(ControlStyle::Themed))
+                    .child(
+                        DatePicker::new(date)
+                            .style(DatePickerStyle::Calendar)
+                            .control_style(ControlStyle::Themed),
+                    )
                     .into()
             })
             .size(420.0, 460.0),
@@ -398,7 +402,11 @@ fn the_field_is_in_the_regions_own_order() {
                 let at = signal("2026-03-05T21:05:00".parse().unwrap());
                 Column::new()
                     .padding(20.0)
-                    .child(DateTimePicker::new(at).test_id("due"))
+                    .child(
+                        DateTimePicker::new(at)
+                            .control_style(ControlStyle::Themed)
+                            .test_id("due"),
+                    )
                     .into()
             })
             .size(520.0, 200.0),
