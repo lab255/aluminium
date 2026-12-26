@@ -124,7 +124,7 @@ cell or header**, or tables and lists drift apart.
 | W5, rails and square | The colours end inside the border with round corners of their own | `the_pickers_colours_follow_their_frames_corners` (core) |
 | W6, W7 | On Windows the core no longer draws a focused button, checkbox, radio, switch or slider a border in the ring's colour. Win32 draws the whole ring, and only while the window shows focus cues | `a_windows_controls_focus_is_drawn_once` |
 | W8 | Under a contrast theme every outline and divider is the text's colour | `a_contrast_themes_outlines_are_its_texts_colour` (core) |
-| Segments' press area | The track takes a press in the 2 points round its painted segments for the segment there, so what is pressed is as high as the control. No new surface | `a_segments_target_is_as_high_as_its_track` |
+| Segments' press area | The track takes a press in the 2 points round its painted segments for the segment there, so what is pressed is as high as the control: 32 on Windows, 34 on GNOME, and 24 for `ControlSize::Small`, which an author has to ask for. No new surface | `a_segments_target_is_as_high_as_its_track` |
 | Radii | Rule 3, fitted once | `a_surfaces_radii_arrive_fitted_in_proportion` |
 | G3 | A number input is never narrower than the backend's reported minimum, in any layout and even with `.width()`. Only `.min_width()` on the input itself goes below. **Neither backend reports a width yet**, so nothing changes on screen until it does | `a_number_input_…` |
 | W5, banner | Radius from the metrics is capped at half a control's height | `a_tall_banner_is_no_rounder_than_a_control` |

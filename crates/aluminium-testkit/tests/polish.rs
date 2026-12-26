@@ -1612,6 +1612,38 @@ fn a_target_is_as_large_as_the_one_right_behind_it() {
     }
 }
 
+/// A segment is as high as its track. A `Small` control is held to the small
+/// control height, 24, and not let off: one a point lower is refused.
+#[test]
+fn segments_are_held_to_their_controls_size() {
+    use aluminium_core::controls::Segmented;
+    use aluminium_core::prelude::*;
+    let found = |preset: Preset, size, lower: f32| {
+        let layout = mount(preset, (500.0, 300.0), move || {
+            let segments = move || {
+                Segmented::new(["Day", "Week", "Month"])
+                    .control_size(size)
+                    .width(300.0)
+            };
+            ThemeScope::modify_with(
+                move |t| {
+                    t.metrics.control_height_small -= lower;
+                    t.metrics.control_height_regular -= lower;
+                },
+                move || Column::new().align(Align::Start).child(segments()),
+            )
+            .into()
+        });
+        polish::hit_targets(&layout).len()
+    };
+    for preset in [Preset::Windows, Preset::Gnome] {
+        for size in [ControlSize::Small, ControlSize::Regular] {
+            assert_eq!(found(preset, size, 0.0), 0, "{preset} {size:?}");
+            assert_eq!(found(preset, size, 1.0), 3, "{preset} {size:?}");
+        }
+    }
+}
+
 /// `hit_targets` (phase 5c ruling): a push button is held to the
 /// platform's minimum (34 on GNOME, 20 on macOS); a check box, radio
 /// group or switch to WCAG 2.5.8's 24 pt, or its spacing exception. A
