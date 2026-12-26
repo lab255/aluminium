@@ -165,9 +165,10 @@ fn apart_as_painted(a: Rgba, b: Rgba) -> u8 {
     apart(painted(a), painted(b))
 }
 
-/// `build`'s widget at `frame` in a `gtk4::Fixed`, rendered by GTK alone:
-/// nothing of ours clips it.
-fn plain_gtk(class: &str, at: Rect, size: (usize, usize)) -> Capture {
+/// A box with `class` at `at` in a `gtk4::Fixed`, rendered by GTK alone:
+/// nothing of ours clips it. `size` is the picture's, in pixels, `scale` of
+/// them to a point.
+fn plain_gtk(class: &str, at: Rect, size: (usize, usize), scale: f32) -> Capture {
     let window = gtk4::Window::new();
     let fixed = gtk4::Fixed::new();
     let child = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -175,7 +176,10 @@ fn plain_gtk(class: &str, at: Rect, size: (usize, usize)) -> Capture {
     child.set_size_request(at.width as i32, at.height as i32);
     fixed.put(&child, f64::from(at.x), f64::from(at.y));
     window.set_child(Some(&fixed));
-    window.set_default_size(size.0 as i32, size.1 as i32);
+    window.set_default_size(
+        (size.0 as f32 / scale) as i32,
+        (size.1 as f32 / scale) as i32,
+    );
     window.present();
     let context = gtk4::glib::MainContext::default();
     let start = std::time::Instant::now();
@@ -183,6 +187,7 @@ fn plain_gtk(class: &str, at: Rect, size: (usize, usize)) -> Capture {
         context.iteration(false);
     }
     let snapshot = gtk4::Snapshot::new();
+    snapshot.scale(scale, scale);
     fixed.snapshot_child(&child, &snapshot);
     let node = snapshot.to_node().expect("the card paints");
     let bounds = gtk4::graphene::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
@@ -209,7 +214,7 @@ fn plain_gtk(class: &str, at: Rect, size: (usize, usize)) -> Capture {
 
 /// A card's shadow is libadwaita's own, all of it (it used to be cut at the
 /// card's frame, which left two ticks in the corners), and it is only paint:
-/// a press on it is a press beside the card.
+/// a press on it is a press beside the card. `native_hidpi` runs this at 2x.
 fn a_cards_whole_shadow_shows_and_takes_no_click() {
     if !GtkTestDriver::uses_libadwaita() {
         return;
@@ -230,13 +235,15 @@ fn a_cards_whole_shadow_shows_and_takes_no_click() {
             let card = frame(&driver, id);
             assert_eq!(card, Rect::new(40.0, 40.0, 200.0, 80.0));
             let ours = driver.capture(MAIN).expect("a capture");
-            let theirs = plain_gtk("card", card, (ours.width, ours.height));
+            let scale = driver.scale(MAIN).expect("a scale");
+            let theirs = plain_gtk("card", card, (ours.width, ours.height), scale);
+            let px = |points: usize| points * scale as usize;
             let (mut worst, mut outside) = (0, 0);
-            for y in 0..160 {
-                for x in 0..280 {
+            for y in 0..px(160) {
+                for x in 0..px(280) {
                     let (a, b) = (ours.pixel(x, y).unwrap(), theirs.pixel(x, y).unwrap());
                     worst = worst.max(apart_as_painted(a, b));
-                    let inside = (40..240).contains(&x) && (40..120).contains(&y);
+                    let inside = (px(40)..px(240)).contains(&x) && (px(40)..px(120)).contains(&y);
                     outside += usize::from(!inside && a.a > 0);
                 }
             }
@@ -244,8 +251,11 @@ fn a_cards_whole_shadow_shows_and_takes_no_click() {
                 worst <= 1,
                 "{role:?} {appearance:?}: {worst} from GTK's own card"
             );
-            // libadwaita's hairline alone is a pixel all round.
-            assert!(outside >= 560, "{role:?} {appearance:?}: {outside} outside");
+            // libadwaita's hairline alone is a point all round.
+            assert!(
+                outside >= px(px(560)),
+                "{role:?} {appearance:?}: {outside} outside"
+            );
             // Not a pixel more takes the pointer.
             assert_eq!(driver.pick(MAIN, 140.0, 119.5), Some(id));
             for (x, y) in [

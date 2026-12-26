@@ -19,6 +19,12 @@ mod visible_edges;
 #[path = "native/cell_grid.rs"]
 mod cell_grid;
 
+// POL-3G: a card's shadow at a real 2× surface.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "native/polish.rs"]
+mod polish;
+
 #[cfg(target_os = "linux")]
 mod hidpi {
     use aluminium_core::inspect::BackendTestDriver;
@@ -173,6 +179,7 @@ fn main() {
             cell_grid::HIDPI_CASES[1],
             cell_grid::HIDPI_CASES[2],
             cell_grid::HIDPI_CASES[3],
+            polish::CASES[0],
         ]));
     }
     #[cfg(not(target_os = "linux"))]
