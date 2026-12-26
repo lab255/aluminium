@@ -42,6 +42,16 @@ export function clear() {
   sentBars = null;
 }
 
+/**
+ * Dev mode: the app's code was replaced (dev.js). A callback of the old code
+ * does nothing any more; the factories of cells are the lists', which give
+ * the core new ones.
+ */
+export function replaceCallbacks(instead) {
+  for (const [id, run] of callbacks) if (typeof run === 'function') callbacks.set(id, instead);
+  registered.clear();
+}
+
 export const held = () => ({ callbacks: callbacks.size, requests: requests.size });
 
 function invoke(id, window, what) {
@@ -506,7 +516,13 @@ export function lowerToolbar(list) {
  */
 function nameFields(toolbar, fields) {
   const left = [...toolbar.fields.values()];
-  const same = (a, b) => a.kind === b.kind && a.id === b.id && a.binding === b.binding && (a.look === b.look || (a.kind === 'search' && a.handler === b.handler));
+  // The code that made the field was replaced (dev mode): its signals and its
+  // handlers are others, and what is left to know the field by is its `id`.
+  const { replaced } = toolbar;
+  const same = (a, b) =>
+    a.kind === b.kind &&
+    a.id === b.id &&
+    (replaced || (a.binding === b.binding && (a.look === b.look || (a.kind === 'search' && a.handler === b.handler))));
   const keep = (field, old) => {
     field.role.id = old.role.id;
     left.splice(left.indexOf(old), 1);
@@ -531,8 +547,13 @@ function nameFields(toolbar, fields) {
 
 /** Follow what the window `win` was given as `toolbar`. */
 export function declareToolbar(win, value) {
-  if (value === undefined) return;
-  win.toolbar = { items: [], fields: new Map(), named: 0, sent: '[]' };
+  if (value === undefined) {
+    if (win.toolbar && win.toolbar.sent !== '[]') I.emit({ SetToolbar: { window: win.id, items: [] } });
+    win.toolbar = undefined;
+    return;
+  }
+  // A window has one already when its code was replaced (dev mode).
+  win.toolbar = { items: [], fields: new Map(), named: 0, sent: '[]', ...win.toolbar, replaced: win.toolbar !== undefined };
   createEffect(() => {
     let lowered;
     try {
@@ -542,7 +563,9 @@ export function declareToolbar(win, value) {
       return;
     }
     const { toolbar } = win;
+    if (toolbar.replaced) keepTyped(toolbar, lowered.fields);
     nameFields(toolbar, lowered.fields);
+    toolbar.replaced = false;
     const items = knownOnly(lowered.items, 'a toolbar');
     const json = JSON.stringify(items);
     if (json === toolbar.sent) return;
@@ -550,6 +573,15 @@ export function declareToolbar(win, value) {
     toolbar.sent = json;
     I.emit({ SetToolbar: { window: win.id, items } });
   });
+}
+
+/** What the user typed stays in a search field that follows no signal. */
+function keepTyped(toolbar, fields) {
+  for (const field of fields) {
+    if (field.kind !== 'search' || field.binding) continue;
+    const old = [...toolbar.fields.values()].filter((o) => o.kind === 'search' && o.id === field.id);
+    if (old.length === 1) field.role.text = old[0].role.text;
+  }
 }
 
 /** The toolbars a change of the commands builds anew, with what the user
@@ -601,9 +633,31 @@ let nextRequest = 1;
  */
 export function ask(win, make, settle) {
   const id = nextRequest++;
-  requests.set(id, { win, settle });
+  requests.set(id, { win, settle, by: I.dev()?.asking() });
   send(win, () => make(id));
   return id;
+}
+
+/**
+ * Dev mode: the code that `gone` names was replaced. What it asked for is
+ * settled without an answer, and its dialogs close. How many there were.
+ */
+export function endRequests(gone) {
+  const ended = { requests: 0, dialogs: 0 };
+  for (const [id, request] of [...requests]) {
+    if (!gone(request.by)) continue;
+    if (request.dialog) {
+      ended.dialogs++;
+      I.emit({ CloseDialog: { id } });
+    } else ended.requests++;
+    answer(id, null);
+  }
+  return ended;
+}
+
+/** Dev mode: what the dropped code asked for was never sent. */
+export function dropRequests(gone) {
+  for (const [id, request] of [...requests]) if (gone(request.by)) requests.delete(id);
 }
 
 /** Send `make()` in a batch of its own, after what is already queued, so
@@ -616,7 +670,7 @@ function send(win, make) {
     I.host().send(JSON.stringify([op]));
   };
   if (win && win.afterOpen) win.afterOpen.push(show);
-  else show();
+  else if (!I.dev()?.defers(show)) show();
 }
 
 function answer(id, value) {
@@ -748,6 +802,7 @@ export function showDialog(options) {
       return null;
     }
     dialog._id = id;
+    requests.get(id).dialog = true;
     return { ShowDialog: { id, window: win.id, dialog: wire, content: content.id } };
   };
   ask(win, make, (action) => {

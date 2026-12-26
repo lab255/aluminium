@@ -131,6 +131,36 @@ export function onCleanup(f: Cleanup): void;
 export function createScope(): Scope;
 
 /**
+ * A value that is made once, by `create`, and is the same object after a
+ * reload in dev mode (docs/TYPESCRIPT.md, "Dev mode"). In an app that is not
+ * in dev mode: `create()`, once. It belongs to no window and no `Dyn`.
+ *
+ * Its own code is not replaced, so make it with a pinned module's.
+ */
+export function keep<T>(
+  key: string,
+  create: () => T,
+  options?: {
+    /**
+     * Connect the value to this version's code: runs when the version goes
+     * live (at a reload, or the app's start; at once if the app runs), never
+     * for a version that fails to start. The function it returns runs before
+     * the next version's `bind`, and before `dispose`.
+     */
+    bind?: (value: T) => void | (() => void);
+    /** Runs when a reloaded version no longer asks for the value. */
+    dispose?: (value: T) => void;
+  },
+): T;
+
+/**
+ * Run `cleanup` before the next version of the app's code goes live in dev
+ * mode, or when this one is dropped because it failed to start. Not when the
+ * app ends; in an app that is not in dev mode, never.
+ */
+export function onReload(cleanup: () => void): void;
+
+/**
  * Cross-axis alignment. `baseline` (in a `Row`) moves children down so their
  * first lines of text meet; in a `Column` it is `start`.
  */
@@ -1072,6 +1102,11 @@ export interface RunOptions {
    * the app's launch do (`'auto'`, the default), it always does, or never.
    */
   activation?: 'auto' | 'always' | 'never';
+  /**
+   * Which window this is after a reload in dev mode. Default: the place of
+   * its `run()` call among the others.
+   */
+  key?: string;
   /** Where it opens, when nothing was saved. `x`, `y` is its top-left corner. */
   placement?: 'auto' | 'centered' | { x: number; y: number };
   /** How the title bar and the content relate. Default: `'plain'`. */

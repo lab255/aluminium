@@ -2,6 +2,8 @@
 // run. Lines after `// @ts-expect-error` must be rejected by the compiler.
 
 import {
+  keep,
+  onReload,
   signal,
   computed,
   Column,
@@ -460,3 +462,19 @@ const canDraw: boolean = capabilities.cellGrid;
 capabilities.teleport;
 // @ts-expect-error — the backend says what it can do.
 capabilities.cellGrid = canDraw;
+
+// What is kept over a reload has the type it was made with.
+const connection = keep('connection', () => ({ onData: null as null | ((text: string) => void), close() {} }), {
+  bind: (c) => {
+    c.onData = (text) => text.length;
+    return () => {
+      c.onData = null;
+    };
+  },
+  dispose: (c) => c.close(),
+});
+connection.close();
+// @ts-expect-error — what `bind` returns lets go of the value.
+keep('n', () => 1, { bind: (n) => n + 1 });
+onReload(() => connection.close());
+run({ title: 'Keyed', key: 'main' }, () => Text('x'));
