@@ -4,9 +4,10 @@
 //! for.
 //!
 //! `cargo bench -p aluminium-testkit --bench clearance` prints both and
-//! fails when the room costs more than 10%. The two are timed in turns, a
-//! change each, so that a busy machine slows both; the medians are
-//! compared. No criterion: it times one after the other.
+//! fails when the room costs more than 10%. The two take turns, a change
+//! each, and it is the thread's own processor time that counts, so that a
+//! busy machine has little say; what is compared is the median of the
+//! turns' ratios. No criterion: it times one benchmark after the other.
 
 use aluminium_core::metrics::{ControlMetrics, PlatformMetrics, ScrollMetrics};
 use aluminium_core::prelude::*;
@@ -17,11 +18,31 @@ use aluminium_core::theme::Platform;
 use aluminium_core::{App, UiCore, Window};
 use aluminium_testkit::polish::{Preset, PresetMetrics};
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const ROWS: usize = 10_000;
 const CHANGES: usize = 200;
 const MOST: f64 = 1.10;
+
+/// The processor time of this thread so far.
+#[cfg(unix)]
+fn now() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is valid for writes.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(failed, 0);
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// Where the thread's own time is not to be had: the clock's.
+#[cfg(not(unix))]
+fn now() -> Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
 
 /// Windows' metrics with a thumb that asks for this much room.
 struct Thumb(PresetMetrics, f32);
@@ -75,38 +96,39 @@ impl Page {
     fn change(&self, n: usize) -> (Duration, Vec<Mutation>) {
         // Rows all over the page, and texts of other lengths.
         let row = n * 7_919 % ROWS;
-        let start = Instant::now();
+        let start = now();
         self.rows
             .update(|rows| rows[row] = format!("Row {row} {}", "x".repeat(1 + n % 7)));
         let batch = self.core.flush();
-        (start.elapsed(), batch)
+        (now() - start, batch)
     }
 }
 
-fn median(mut times: Vec<Duration>) -> f64 {
-    times.sort();
-    times[times.len() / 2].as_secs_f64() * 1e3
+fn median(mut of: Vec<f64>) -> f64 {
+    of.sort_by(f64::total_cmp);
+    of[of.len() / 2]
 }
 
 fn main() {
     let (without, with) = (page(0.0), page(9.0));
     let (mut a, mut b) = (Vec::new(), Vec::new());
     for n in 0..CHANGES {
-        // The first of the two finds the caches cold: each is, in turn.
-        for with_first in [n % 2 == 0, n % 2 != 0] {
-            let (page, times) = match with_first {
+        // Each goes first in turn: the first finds the caches cold.
+        for with_room in [n % 2 == 0, n % 2 != 0] {
+            let (page, times) = match with_room {
                 true => (&with, &mut b),
                 false => (&without, &mut a),
             };
             let (time, batch) = page.change(n);
             assert!(!black_box(batch).is_empty());
-            times.push(time);
+            times.push(time.as_secs_f64() * 1e3);
         }
     }
-    let (a, b) = (median(a), median(b));
-    let ratio = b / a;
+    let ratio = median(a.iter().zip(&b).map(|(a, b)| b / a).collect());
     println!(
-        "one row of {ROWS}: {a:.2} ms without the room, {b:.2} ms with it ({:+.1}%)",
+        "one row of {ROWS}: {:.2} ms without the room, {:.2} ms with it ({:+.1}%)",
+        median(a),
+        median(b),
         (ratio - 1.0) * 100.0
     );
     assert!(ratio <= MOST, "the room costs more than 10%");
