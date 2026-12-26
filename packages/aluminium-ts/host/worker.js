@@ -42,6 +42,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const { entry, aluminium, adapter, handle, state, capabilities, dev } = workerData;
+/** The runtime's own: in dev mode the app's reads a stack, to know whose it is. */
+const soon = globalThis.setImmediate;
 const ERRORS = 0;
 const HANDLED = 1;
 
@@ -244,7 +246,7 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
 
 /** Count an event batch as handled once its follow-up work has run. */
 function handled() {
-  setImmediate(() => {
+  soon(() => {
     Atomics.add(state, HANDLED, 1);
     Atomics.notify(state, HANDLED);
   });
@@ -290,7 +292,7 @@ function stop() {
   // Handlers that waited for an answer (an alert's, a dialog's) got it from
   // the stop and go on in microtasks: count when those have run. One turn, so
   // that a handler which never ends holds up nothing.
-  setImmediate(() => parentPort.postMessage({ type: 'held', held: runtime?.held() }));
+  soon(() => parentPort.postMessage({ type: 'held', held: runtime?.held() }));
 }
 
 parentPort.on('message', (message) => {

@@ -2,7 +2,7 @@
 // plays (dev-sessions.mjs), and what only these hosts do.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -167,6 +167,17 @@ run({ title: 'Imports' }, () => ui.VStack({}, ...[...strings, label, again, eith
     assert.deepEqual(modules.map((m) => m.path).sort(), ['app.ts', 'lib.ts', 'one.ts', 'two.ts']);
   }));
 
+  if (host.name.startsWith('bun')) {
+    await test('a name with escapes in it is refused, also beside one without', withApp({ loadTimeoutMs: 1000 }, async (app) => {
+      const text = String.raw`import { run, Text } from 'aluminium';
+import { label } from './lib.ts'; import { label as again } from './l\u0069b.ts';
+run({ title: 'Escapes' }, () => Text(label + again));
+`;
+      const result = await app.apply({ files: { 'app.ts': text } });
+      assert.deepEqual([result.outcome, result.errors[0].message], ['failed', "the name of the import of './lib.ts' has escapes in it: write it out"]);
+    }));
+  }
+
   // To make a link takes a right of its own on Windows.
   if (process.platform !== 'win32') await test('a file that has two names is one module', withApp({ loadTimeoutMs: 1000 }, async (app) => {
     writeFileSync(join(app.root, 'real.ts'), "import { signal } from 'aluminium';\nexport const n = signal(1);");
@@ -248,6 +259,134 @@ run({ title: 'Two' }, () => Text(() => (n === m ? 'one' : 'two')));
     } finally {
       rmSync(dir, { recursive: true });
     }
+  });
+
+  await test('a file that takes the place of another is seen, whatever its size and time', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'alu watch '));
+    try {
+      const file = (name) => join(dir, name);
+      const time = new Date(1_700_000_000_000);
+      const save = (name, text) => {
+        writeFileSync(file(name), text);
+        utimesSync(file(name), time, time);
+      };
+      const paths = new Set(['a']);
+      const watcher = new Watcher(dir, { poll: 100, debounce: 30 });
+      save('a', 'one');
+      watcher.look(paths, 0);
+      assert.deepEqual(watcher.look(paths, 30), paths);
+      assert.equal(watcher.look(paths, 130), null);
+      save('new', 'two');
+      renameSync(file('new'), file('a'));
+      assert.equal(statSync(file('a')).mtimeMs, time.getTime());
+      assert.equal(watcher.look(paths, 230), null);
+      assert.deepEqual(watcher.look(paths, 260), paths);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  // Bun 1.3.14 crashes when a worker is ended while it reads a stack, and the
+  // worker is ended right after its last turn.
+  await test('a turn of the worker reads no stack', withApp({ loadTimeoutMs: 1000 }, async (app) => {
+    const text = `import { run, signal, Text, ui } from 'aluminium';
+let stacks = 0;
+Error.prepareStackTrace = (e, frames) => { stacks++; return String(e) + frames.map((f) => '\\n    at ' + f).join(''); };
+const shown = signal('');
+run({ title: 'Stacks' }, () => ui.VStack({}, ui.Text({ text: shown }), ui.Button({ label: 'Count', onInvoke: () => { shown.set(String(stacks)); stacks = 0; } })));
+`;
+    assert.equal((await app.apply({ files: { 'app.ts': text } })).outcome, 'applied');
+    for (let i = 0; i < 3; i++) await app.step({ cmd: 'click', label: 'Count' });
+    await app.step({ check: 'text', is: '0' });
+  }));
+
+  // -- What the running version does while another loads -------------------------------
+
+  /** An app that lives while a version of it waits, at its top level, for `Open`. */
+  const GATE = `import { keep, run, signal, Text, ui } from 'aluminium';
+interface Kept { status: () => string; open?: () => void; wait?: Promise<void> }
+const kept = keep('kept', (): Kept => ({ status: () => 'opening' }));
+const shown = signal('');
+const row = signal({ id: 1, text: 'old' }, { equals: (a, b) => a.id === b.id });
+// module
+run({ title: 'Gate' }, () => ui.VStack({}, ui.Text({ text: shown }),
+  ui.Button({ label: 'Arm', onInvoke: () => { kept.wait = new Promise((open) => { kept.open = open; }); } }),
+  ui.Button({ label: 'Open', onInvoke: () => { kept.status = () => 'connected'; shown.set(keep('both', () => 'made by what runs', { dispose: () => { kept.status = () => 'disposed'; } })); kept.open?.(); } }),
+  ui.Button({ label: 'Edit', onInvoke: () => { row.set({ id: 2, text: '' }); row.set({ id: 1, text: 'new' }); } }),
+  ui.Button({ label: 'Row', onInvoke: () => shown.set(row.peek().text) }),
+  ui.Button({ label: 'Show', onInvoke: () => shown.set(kept.status()) })));
+`;
+  /** Have a version load that has `code`, and click `meanwhile` before it goes on. */
+  const whileItWaits = async (app, code, meanwhile) => {
+    const click = (label) => app.step({ cmd: 'click', label });
+    assert.equal((await app.apply({ files: { 'app.ts': GATE } })).outcome, 'applied');
+    await click('Arm');
+    const { digest } = await app.client.status();
+    const change = app.client.apply({ id: 'waits', base: digest, files: { 'app.ts': GATE.replace('// module', code) } });
+    await new Promise((r) => setTimeout(r, 100));
+    // To settle would wait for the load.
+    for (const label of [...meanwhile, 'Open']) app.session.command({ cmd: 'click', label });
+    const result = await change;
+    await app.session.settle();
+    return { click, result };
+  };
+  await test('what changes while a version loads is in it, whatever the signal calls equal', withApp({ loadTimeoutMs: 5000 }, async (app) => {
+    const { click, result } = await whileItWaits(app, 'await kept.wait;', ['Edit']);
+    assert.equal(result.outcome, 'applied', JSON.stringify(result));
+    await click('Row');
+    await app.step({ check: 'text', is: 'new' });
+  }));
+  await test('a version that fails takes nothing back that is not its own', withApp({ loadTimeoutMs: 5000 }, async (app) => {
+    const code = "keep('both', () => 'made by what fails', { dispose: () => { kept.status = () => 'disposed'; } }); await kept.wait; throw new Error('no');";
+    const { click, result } = await whileItWaits(app, code, []);
+    assert.deepEqual([result.outcome, result.errors[0].message], ['failed', 'no']);
+    assert.deepEqual(result.warnings, ["keep('kept').status was set while the code loaded, when the version before still ran: if the new code did it, that belongs in keep's `bind`"]);
+    await click('Show');
+    await app.step({ check: 'text', is: 'connected' });
+  }));
+
+  // -- Whose is what the app asks for ---------------------------------------------------
+
+  await test('every function has its owner in the design, and those that show something a test', () => {
+    const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const design = read('../../../docs/design/DEV_MODE.md');
+    const part = design.slice(design.indexOf('### 3.7'), design.indexOf('\n## 4.'));
+    const rows = part.split('\n').filter((line) => line.startsWith('| `'));
+    /** By name; `Class.*` in the first column is every method of it. */
+    const table = new Map(rows.flatMap((row) => {
+      const [, names, ...rest] = row.split('|').map((cell) => cell.trim());
+      return [...names.matchAll(/`([^`]+)`/g)].map(([, name]) => [name, rest]);
+    }));
+    const there = new Set();
+    for (const [file, prefix] of [['index', ''], ['shell', 'shell.'], ['reactive', 'reactive.']]) {
+      const text = read(`../${file}.js`);
+      for (const [, name] of text.matchAll(/^export (?:async )?(?:function\*?|const|let|class) (\w+)/gm)) there.add(prefix + name);
+      for (const [, names] of text.matchAll(/^export \{([^}]*)\}/gm)) for (const name of names.split(',')) there.add(prefix + name.trim().replace(/.* as /, ''));
+    }
+    // The methods of what the app is given to act with.
+    for (const [file, name] of [['index', 'WindowHandle'], ['index', 'Handle'], ['index', 'Signal'], ['shell', 'DialogHandle']]) {
+      const from = read(`../${file}.js`).split(`\nclass ${name} {`)[1];
+      const body = from.slice(0, from.indexOf('\n}'));
+      for (const [, method] of body.matchAll(/^  (?:async )?(?!constructor|get |set |_)(\w+)\(.*\{$/gm)) there.add(`${name}.${method}()`);
+    }
+    // What asks in fact, by the name it gives itself.
+    const asks = new Set();
+    for (const file of ['index', 'shell', 'cells', 'rows', 'dev']) {
+      const text = read(`../${file}.js`);
+      assert.equal([...text.matchAll(/\bact\((?!what, by|['`])/g)].length, 0, `${file}.js: an act() without a name`);
+      for (const [, name] of text.matchAll(/\b(?:act|ask|asker|send)\(\s*'([^']+\(\))'/g)) asks.add(name);
+    }
+    for (const [, name] of read('../index.js').matchAll(/this\._send\('(\w+)'/g)) asks.add(`WindowHandle.${name}()`);
+    for (const name of ['openFileDialog', 'saveFileDialog']) asks.add(`${name}()`);
+    const tried = new Set([...read('./dev/owners/app.ts').matchAll(/^    ?'([^']+\(\))': /gm), ...read('./dev/owners/app.ts').matchAll(/^  '([^']+\(\))': /gm)].map(([, name]) => name));
+    const plain = (name) => name.replace(/\(\)$/, '');
+    const inTable = (name) => table.has(name) || table.has(plain(name)) || table.has(`${plain(name)}()`);
+    assert.deepEqual([...there].filter((name) => !inTable(name)), [], 'functions without a row in DEV_MODE.md, 3.7');
+    const known = new Set([...there, ...asks].flatMap((name) => [plain(name), `${plain(name)}()`]));
+    assert.deepEqual([...table.keys()].filter((name) => !known.has(name) && !/^(set|clear)\w+\(\)$/.test(name)), [], 'rows without a function');
+    const shows = [...table].filter(([, [reaches]]) => reaches !== 'nothing').map(([name]) => name);
+    assert.deepEqual(shows.filter((name) => !tried.has(`${plain(name).replace('shell.', '')}()`) && !/^(set|clear)\w+\(\)$|^run\(\)$/.test(name)), [], 'rows that test/dev/owners does not try');
+    assert.deepEqual([...asks].filter((name) => !shows.includes(name)), [], 'what asks, and is said to reach nothing');
   });
 
   // -- Every example ----------------------------------------------------------

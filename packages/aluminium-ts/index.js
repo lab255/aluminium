@@ -77,14 +77,18 @@ function host() {
 let dev = null;
 
 /**
- * Do `effect`, which something in a window shows. Every handle the app has
- * goes through here: in dev mode it is up to the version of the app's code
- * that asks, or else to the one that got the handle (`by`), whether it is done
+ * Do `effect`, which something in a window shows: what the app asked for with
+ * the function `what`. Every one of them goes through here, with the version
+ * of the app's code that has the handle it was given (`by`), if any: in dev
+ * mode it is up to that one, or else the one that asks, whether it is done
  * now, once that version runs, or not at all (`gone` runs then).
  */
-function act(effect, by, gone) {
-  if (dev === null || dev.acts(effect, by, gone)) effect();
+function act(what, by, effect, gone) {
+  if (dev === null || dev.acts(what, by, effect, gone)) effect();
 }
+
+/** In dev mode: whose a handle is that is made now. */
+const maker = () => (dev === null ? null : dev.asking());
 
 /** An error about a view, reported as its message alone (no stack). */
 class ViewError {
@@ -455,7 +459,8 @@ function schedule() {
   flushQueued = true;
   // Writes made from promise callbacks (an async handler) are sent at the
   // end of their microtask.
-  Promise.resolve().then(flushOps);
+  if (dev === null) Promise.resolve().then(flushOps);
+  else dev.soon(flushOps);
 }
 
 /** What still has ops to queue before the next batch goes, by who it is. */
@@ -675,24 +680,24 @@ class WindowHandle {
   }
   setTitle(title) {
     const text = String(title);
-    this._send((window) => ({ SetWindowTitle: { window, title: shownTitle(this._win, text) } }));
+    this._send('setTitle', (window) => ({ SetWindowTitle: { window, title: shownTitle(this._win, text) } }));
   }
   setAppearance(appearance) {
     const wire = wireEnum('WindowAppearance', appearance, 'appearance');
-    this._send((window) => ({ SetWindowAppearance: { window, appearance: wire } }));
+    this._send('setAppearance', (window) => ({ SetWindowAppearance: { window, appearance: wire } }));
   }
   /** Bring the window to the front and give it the keyboard. */
   focus() {
-    this._send((window) => ({ FocusWindow: { window } }));
+    this._send('focus', (window) => ({ FocusWindow: { window } }));
   }
   /** While its UI is being built the window is not there yet. */
-  _send(op) {
+  _send(what, op) {
     const win = this._win;
     const send = () => {
       if (win.afterOpen) win.afterOpen.push(send);
       else if (win.open) emit(op(win.id));
     };
-    act(send, this._by);
+    act(`WindowHandle.${what}()`, this._by, send);
   }
 }
 
@@ -887,7 +892,7 @@ export function registerFont(family, source, options = {}) {
     flushOps();
     host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
   };
-  act(send);
+  act('registerFont()', null, send);
 }
 
 // ---------------------------------------------------------------------------
@@ -1822,20 +1827,21 @@ const MAX_WAITING = 10_000;
 class Handle {
   constructor(kind) {
     this._kind = kind; // the kind whose streams it writes, or null for any
+    this._by = maker();
     this._node = null;
     this._waiting = [];
   }
   /** Give the component's control the keyboard. */
   focus() {
     // One request waits, until its component is mounted in an open window.
-    act(() => {
+    act('Handle.focus()', this._by, () => {
       waitingFocus.delete(this);
       waitingFocus.add(this);
       schedule();
     });
   }
   _write(name, value) {
-    act(() => this._set(name, value));
+    act('Handle.write()', this._by, () => this._set(name, value));
   }
   _set(name, value) {
     if (this._node) {
@@ -2183,18 +2189,20 @@ export function showAlert(options) {
     if (options.window === undefined) win = busyWindow();
     else if (options.window !== null) win = windowOf(options.window, 'showAlert');
     const checked = options.suppression && options.suppression.checked;
-    showWireAlert(wire, win, isReactive(checked) ? checked : null).then(resolve);
+    showWireAlert(wire, win, isReactive(checked) ? checked : null, options.window?._by).then(resolve);
   });
 }
 
 /** Show the alert `options`, on the wire already. */
-function showWireAlert(options, win = busyWindow(), checked = null) {
+function showWireAlert(options, win = busyWindow(), checked = null, by = null) {
   return new Promise((resolve) => {
     if (win && !win.open) {
       resolve(null);
       return;
     }
     shell.ask(
+      'showAlert()',
+      by,
       win,
       (id) => ({ ShowAlert: { id, window: win ? win.id : null, options } }),
       (answer) => {
@@ -2805,6 +2813,7 @@ export const __internals = {
   handling,
   host,
   isReactive,
+  maker,
   makeWindow,
   mountDetached,
   moveWindow,

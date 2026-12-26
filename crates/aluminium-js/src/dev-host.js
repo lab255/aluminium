@@ -11,7 +11,7 @@ const asked = (message) => JSON.parse(ask(JSON.stringify(message)));
 const dev = install({
   root,
   entry,
-  load: (version) => import(`${root}${entry}#g${version}`),
+  load: (mark) => import(`${root}${entry}#g${mark}`),
   source: (version, path) => asked({ type: 'source', version, path }).text ?? null,
   importOf: (version, name) => asked({ type: 'importOf', version, name }).at ?? null,
   mapStack,

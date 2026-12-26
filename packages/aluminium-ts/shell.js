@@ -288,7 +288,7 @@ export function declareCommands(win, options) {
 
 /** Run the command `id` as its menu item would. Nothing happens while it is disabled. */
 export function invokeCommand(id) {
-  I.act(() => invokeNow(id));
+  I.act('invokeCommand()', null, () => invokeNow(id));
 }
 
 function invokeNow(id) {
@@ -633,13 +633,14 @@ let nextRequest = 1;
 
 /**
  * Ask with the op `make(id)`, for `win` (`null` for the app). `settle` runs
- * once: with the answer, or `null` when it went away without one.
+ * once: with the answer, or `null` when it went away without one. `what` and
+ * `by`: see `act` in index.js.
  */
-export function ask(win, make, settle) {
+export function ask(what, by, win, make, settle) {
   const id = nextRequest++;
-  requests.set(id, { win, settle, by: I.dev()?.asking() });
+  requests.set(id, { win, settle, by: I.dev()?.asking(by) });
   // Of code that was replaced: it goes away without an answer.
-  send(win, () => make(id), () => answer(id, null));
+  send(what, by, win, () => make(id), () => answer(id, null));
   return id;
 }
 
@@ -667,14 +668,14 @@ export function dropRequests(gone) {
 
 /** Send `make()` in a batch of its own, after what is already queued, so
  *  nothing else that the core refuses can take it along. */
-function send(win, make, gone) {
+function send(what, by, win, make, gone) {
   const show = () => {
     const op = make();
     if (!op) return;
     I.flushOps();
     I.host().send(JSON.stringify([op]));
   };
-  I.act(() => (win?.afterOpen ? win.afterOpen.push(show) : show()), null, gone);
+  I.act(what, by, () => (win?.afterOpen ? win.afterOpen.push(show) : show()), gone);
 }
 
 function answer(id, value) {
@@ -728,6 +729,8 @@ function fileDialog(kind, options, what) {
       return;
     }
     ask(
+      `${what}()`,
+      options.window?._by,
       win,
       (id) => ({ ShowFileDialog: { id, window: win.id, kind, options: wire } }),
       (paths) => resolve((paths ?? []).map(path)),
@@ -757,6 +760,7 @@ class DialogHandle {
   constructor() {
     this._id = 0;
     this._open = true;
+    this._by = I.maker();
     this.closed = new Promise((resolve) => (this._resolve = resolve));
   }
   get isOpen() {
@@ -764,7 +768,7 @@ class DialogHandle {
   }
   /** Close it, as if the user had dismissed it. */
   close() {
-    I.act(() => {
+    I.act('DialogHandle.close()', this._by, () => {
       if (this._id !== 0 && this._open) I.emit({ CloseDialog: { id: this._id } });
       else this._closeEarly = true;
     });
@@ -814,7 +818,7 @@ export function showDialog(options) {
     requests.get(id).dialog = true;
     return { ShowDialog: { id, window: win.id, dialog: wire, content: content.id } };
   };
-  ask(win, make, (action) => {
+  ask('showDialog()', options.window?._by, win, make, (action) => {
     // The core removes the content with the dialog.
     if (content) I.forget(content);
     if (scope) I.dispose(scope, 'a dialog');
@@ -845,7 +849,7 @@ export function showToast(options) {
   }
   const win = targetWindow(o, 'showToast');
   if (!win.open) return;
-  send(win, () => {
+  send('showToast()', o.window?._by, win, () => {
     if (action) toast.action = { title: action.title, callback: register(() => action.onInvoke()) };
     return { ShowToast: { window: win.id, toast } };
   });

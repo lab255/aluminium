@@ -37,8 +37,10 @@ pub(crate) const BUILTINS: [(&str, &str); 2] = [
     ("aluminium/dev-host.js", include_str!("dev-host.js")),
 ];
 
-/// Between the path of a module and the number of its version.
+/// Between the path of a module and its mark: the number of its version, and
+/// how often that was loaded before, in thousand millions (dev.js).
 const MARK: &str = "#g";
+const LOADS: u64 = 1_000_000_000;
 
 /// dev.js, as dev-host.js hands it over.
 struct Calls {
@@ -242,12 +244,12 @@ impl Dev {
 
     // -- Modules ------------------------------------------------------------
 
-    /// The path of module `name`, relative to the root, and its version.
+    /// The path of module `name`, relative to the root, and its mark.
     fn module(&self, name: &str) -> Option<(String, u64)> {
-        let (file, version) = name.rsplit_once(MARK)?;
+        let (file, mark) = name.rsplit_once(MARK)?;
         let path = file.strip_prefix(&self.root)?;
         let path = path.replace(std::path::MAIN_SEPARATOR, "/");
-        Some((path, version.parse().ok()?))
+        Some((path, mark.parse().ok()?))
     }
 
     /// The name of the module `name` in the module `base`; `None` if that is
@@ -256,7 +258,8 @@ impl Dev {
         if self.module(name).is_some() {
             return Some(Ok(name.into()));
         }
-        let (from, version) = self.module(base)?;
+        let (from, mark) = self.module(base)?;
+        let version = mark % LOADS;
         let relative = name.starts_with("./") || name.starts_with("../");
         if !relative && Path::new(name).is_absolute() {
             return None;
@@ -267,7 +270,7 @@ impl Dev {
         }));
         Some(if let Some(path) = found["path"].as_str() {
             let file = path.replace('/', std::path::MAIN_SEPARATOR_STR);
-            Ok(format!("{}{file}{MARK}{version}", self.root))
+            Ok(format!("{}{file}{MARK}{mark}", self.root))
         } else if let Some(file) = found["file"].as_str() {
             Ok(file.into())
         } else {
@@ -290,7 +293,8 @@ impl Dev {
 
     /// The code of the module `name`, if it is one of a version.
     pub fn load(&self, owner: usize, name: &str) -> Option<rquickjs::Result<String>> {
-        let (path, version) = self.module(name)?;
+        let (path, mark) = self.module(name)?;
+        let version = mark % LOADS;
         let found = self.ask(json!({ "type": "source", "version": version, "path": path }));
         let source = found["text"].as_str().unwrap_or_default();
         let file = Path::new(&path);

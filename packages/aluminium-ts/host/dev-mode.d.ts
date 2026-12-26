@@ -113,7 +113,7 @@ export interface DevResult {
     | 'root'
     | 'timeout'
     | 'revertedAfterErrors'
-    /** `strict`: it reported errors, and the version before did not start again. */
+    /** `strict`: it reported errors, and the version before did not start again, or did so with errors. */
     | 'restoreFailed'
     | 'pinned'
     | 'commitFailed'

@@ -13,6 +13,8 @@ import { pathToFileURL } from 'node:url';
 
 const BUN = typeof Bun !== 'undefined';
 const NODE_MARK = /\?alu-gen=(\d+)$/;
+/** A version may be loaded more than once: the mark also counts that, as in dev.js. */
+const versionOf = (mark) => mark % 1_000_000_000;
 
 /** An error that says itself what it is: `dev` is part of a `DevError`. */
 function known(dev) {
@@ -34,7 +36,7 @@ export async function devHost({ root, entry, aluminium, ask, reply }) {
   const base = root.endsWith(sep) ? root : root + sep;
   const source = (version, path) => ask({ type: 'source', version, path }).text ?? null;
   const loader = { base, entry, aluminium, ask, source, last: null };
-  const load = BUN ? bunLoader(loader) : await nodeLoader(loader);
+  const { load, mapStack } = BUN ? bunLoader(loader) : await nodeLoader(loader);
   return {
     root: base,
     entry,
@@ -42,8 +44,8 @@ export async function devHost({ root, entry, aluminium, ask, reply }) {
     source,
     importOf: (version, name) => ask({ type: 'importOf', version, name }).at ?? null,
     reply,
-    mapStack: (stack) => stack,
-    failure: (error) => error?.dev ?? (BUN ? bunFailure(error, base) : nodeFailure(error, loader)),
+    mapStack,
+    failure: (error) => error?.dev ?? (BUN ? bunFailure(error, base, mapStack) : nodeFailure(error, loader)),
     now: () => performance.now(),
     clock: { set, clear },
     timers: [
@@ -74,19 +76,20 @@ async function nodeLoader(loader) {
   const { registerHooks } = await import('node:module');
   const { base } = loader;
   const rootUrl = pathToFileURL(base).href;
-  const urlOf = (path, version) => `${pathToFileURL(base + path.split('/').join(sep)).href}?alu-gen=${version}`;
+  const urlOf = (path, mark) => `${pathToFileURL(base + path.split('/').join(sep)).href}?alu-gen=${mark}`;
   const pathOf = (url) => decodeURIComponent(url.slice(rootUrl.length).replace(NODE_MARK, ''));
   registerHooks({
     resolve(specifier, context, next) {
       if (NODE_MARK.test(specifier)) return { url: specifier, shortCircuit: true };
-      const mark = NODE_MARK.exec(context.parentURL ?? '');
-      if (!mark) return next(specifier, context);
-      const version = Number(mark[1]);
+      const found = NODE_MARK.exec(context.parentURL ?? '');
+      if (!found) return next(specifier, context);
+      const mark = Number(found[1]);
+      const version = versionOf(mark);
       const from = pathOf(context.parentURL);
       const plain = { ...context, parentURL: context.parentURL.replace(NODE_MARK, '') };
       if (isRelative(specifier)) {
         const { path, file } = resolveIn(loader, version, from, specifier);
-        if (path !== undefined) return { url: urlOf(path, version), shortCircuit: true };
+        if (path !== undefined) return { url: urlOf(path, mark), shortCircuit: true };
         return next(pathToFileURL(file).href, plain);
       }
       try {
@@ -97,18 +100,20 @@ async function nodeLoader(loader) {
       }
     },
     load(url, context, next) {
-      const mark = NODE_MARK.exec(url);
-      if (!mark || !url.startsWith(rootUrl)) return next(url, context);
+      const found = NODE_MARK.exec(url);
+      if (!found || !url.startsWith(rootUrl)) return next(url, context);
       const path = pathOf(url);
-      loader.last = { path, version: Number(mark[1]) };
+      const version = versionOf(Number(found[1]));
+      loader.last = { path, version };
       return {
         format: /\.m?ts$/.test(path) ? 'module-typescript' : 'module',
-        source: loader.source(Number(mark[1]), path) ?? '',
+        source: loader.source(version, path) ?? '',
         shortCircuit: true,
       };
     },
   });
-  return (version) => import(urlOf(loader.entry, version));
+  // It puts blanks where the types were: every place is that on disk.
+  return { load: (mark) => import(urlOf(loader.entry, mark)), mapStack: (stack) => stack };
 }
 
 /** V8 names the place of a syntax error in front of the stack, not in it. */
@@ -136,25 +141,29 @@ function nodeFailure(error, { last, source, base }) {
 // ---------------------------------------------------------------------------
 // Bun: its plugins are not asked about static imports of a running program,
 // so the modules of a version are found first, and each is registered under
-// its name, with what it imports written out.
+// its name, with what it imports written out. That moves what follows on the
+// same line: `mapStack` has the columns of the file on disk.
 
 function bunLoader(loader) {
   const { base, ask } = loader;
   const transpiler = new Bun.Transpiler({ loader: 'ts' });
   const fileOf = (path) => base + path.split('/').join(sep);
-  const marked = (path, version) => fileOf(path).replace(/(\.m?[tj]s)$/, `.alu-g${version}$1`);
+  const marked = (path, mark) => fileOf(path).replace(/(\.m?[tj]s)$/, `.alu-g${mark}$1`);
+  /** What was written out, by the name of the module and the line. */
+  const written = new Map();
   const aluminium = Bun.fileURLToPath(loader.aluminium);
   const inPackage = (specifier) => Bun.fileURLToPath(new URL(specifier.slice('aluminium/'.length), loader.aluminium));
 
   /** The name to import `specifier` by, in the file `from`. */
-  function target(version, from, specifier, wanted) {
+  function target(mark, from, specifier, wanted) {
+    const version = versionOf(mark);
     if (specifier === 'aluminium') return aluminium;
     if (specifier.startsWith('aluminium/')) return inPackage(specifier);
     if (isRelative(specifier)) {
       const { path, file } = resolveIn(loader, version, from, specifier);
       if (path === undefined) return file;
       wanted.push(path);
-      return marked(path, version);
+      return marked(path, mark);
     }
     try {
       return Bun.resolveSync(specifier, fileOf(from).slice(0, fileOf(from).lastIndexOf(sep)));
@@ -168,9 +177,11 @@ function bunLoader(loader) {
    * what a module imports, but not where that is written; and the same name
    * may be in a string or a comment too. So each place that reads like the
    * name gets a mark of its own, and the parser says which marks it finds
-   * imported: those are the places.
+   * imported: those are the places. `lines` gets what was written where: the
+   * columns from which on, in the new text, and how long it and what it
+   * replaces are.
    */
-  function withImports(text, to, refuse) {
+  function withImports(text, to, refuse, lines) {
     const imported = (code) => {
       const scan = (c) => transpiler.scanImports(c).filter((i) => i.kind !== 'require-call').map((i) => i.path);
       // `import(a ? './b.ts' : './c.ts')` it knows only once it has split it.
@@ -191,49 +202,86 @@ function bunLoader(loader) {
     let n = 0;
     const marks = imported(text.replace(places, (_, quote) => `${quote}${mark(n++)}${quote}`));
     n = 0;
-    const done = new Set();
-    const out = text.replace(places, (all, _, name) => {
+    let line = 1;
+    let start = 0; // of the line, in `text`
+    let seen = 0;
+    const out = text.replace(places, (all, _, name, at) => {
       if (!marks.has(mark(n++))) return all;
-      done.add(name);
-      return JSON.stringify(to(name));
+      const name_ = JSON.stringify(to(name));
+      for (let end; (end = text.indexOf('\n', seen)) >= 0 && end < at; line++) start = seen = end + 1;
+      if (!lines.has(line)) lines.set(line, []);
+      const before = lines.get(line).reduce((sum, w) => sum + w.length - w.was, 0);
+      lines.get(line).push({ at: at - start + before, length: name_.length, was: all.length });
+      return name_;
     });
-    for (const name of names) if (!done.has(name)) refuse(name);
+    // One that is left has escapes in it, so it was not found above: it would
+    // be the file on disk.
+    const left = imported(text.replace(places, (all) => all[0] + word + all[0]));
+    for (const name of left) if (name !== word) refuse(name);
     return out;
   }
 
-  return async (version) => {
+  /** `stack` with the columns that the files have on disk. */
+  function mapStack(stack) {
+    if (written.size === 0) return stack;
+    return stack.replace(/^(.*\.alu-g\d+\.m?[tj]s):(\d+):(\d+)/gm, (all, place, line, column) => {
+      const lines = written.get(place.slice(place.indexOf(base)));
+      const there = lines?.get(Number(line));
+      return there ? `${place}:${line}:${columnOnDisk(there, column - 1) + 1}` : all;
+    });
+  }
+
+  /** Both from 0. A place in the name of an import is where that begins. */
+  function columnOnDisk(there, column) {
+    let more = 0;
+    for (const { at, length, was } of there) {
+      if (column < at) break;
+      if (column < at + length) return at - more;
+      more += length - was;
+    }
+    return column - more;
+  }
+
+  async function load(mark) {
+    const version = versionOf(mark);
     const wanted = [loader.entry];
     const modules = new Map();
     while (wanted.length > 0) {
       const path = wanted.pop();
       if (modules.has(path)) continue;
       modules.set(path, null);
+      const lines = new Map();
       const text = withImports(
         loader.source(version, path) ?? '',
-        (specifier) => target(version, path, specifier, wanted),
+        (specifier) => target(mark, path, specifier, wanted),
         (specifier) => {
           const message = `the name of the import of '${specifier}' has escapes in it: write it out`;
           throw known({ kind: 'resolve', message, version, at: { path, line: 1, column: 1 } });
         },
+        lines,
       );
+      if (lines.size > 0) written.set(marked(path, mark), lines);
       modules.set(path, text);
     }
     Bun.plugin({
-      name: `aluminium version ${version}`,
+      name: `aluminium version ${mark}`,
       setup(build) {
-        for (const [path, contents] of modules) build.module(marked(path, version), () => ({ contents, loader: 'ts' }));
+        for (const [path, contents] of modules) build.module(marked(path, mark), () => ({ contents, loader: 'ts' }));
       },
     });
-    return import(marked(loader.entry, version));
-  };
+    return import(marked(loader.entry, mark));
+  }
+
+  return { load, mapStack };
 }
 
-function bunFailure(error, base) {
+function bunFailure(error, base, mapStack) {
   // Several syntax errors in one file come together.
   const first = error?.errors?.[0] ?? error;
   const { position } = first ?? {};
   if (!position?.file) return null;
+  const column = Number(/\d+$/.exec(mapStack(`${position.file}:${position.line}:${position.column}`))[0]);
   const file = position.file.replace(/\.alu-g\d+(\.m?[tj]s)$/, '$1');
   const path = (file.startsWith(base) ? file.slice(base.length) : file).split(sep).join('/');
-  return { kind: 'syntax', message: first.message, at: { path, line: position.line, column: position.column } };
+  return { kind: 'syntax', message: first.message, at: { path, line: position.line, column } };
 }

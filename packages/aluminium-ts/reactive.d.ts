@@ -70,7 +70,7 @@ export type Cleanup = () => void;
  * Create a reactive value. Values are stored as-is: a signal holding an
  * object returns that same object on every read.
  */
-export function signal<T>(initial: T, options?: NewSignalOptions<T>): Signal<T>;
+export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T>;
 
 /**
  * A lazy, cached derived value with an equality cutoff. `fn` receives the

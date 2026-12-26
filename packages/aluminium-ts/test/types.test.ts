@@ -478,6 +478,9 @@ connection.close();
 keep('n', () => 1, { bind: (n) => n + 1 });
 onReload(() => connection.close());
 signal(0, { reload: 'auto' });
+// That of 'aluminium' has it, and not the runtime's own.
+// @ts-expect-error — it is carried nowhere.
+reactive.signal(0, { reload: 'auto' });
 signal(0, { reload: 'reset', equals: false });
 signal('', { reload: { key: 'draft/1', version: 2, migrate: (old, version) => `${old}${version}` } });
 // @ts-expect-error — no guess by place.

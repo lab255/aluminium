@@ -346,7 +346,7 @@ macro_rules! sessions {
     ($($name:ident)*) => { $(#[test] fn $name() { play(stringify!($name)); })* };
 }
 
-sessions! { state failures signals keep requests windows session handles identity ends restore leaks }
+sessions! { state failures signals keep requests windows session handles identity ends restore mixed ambiguous columns owners claims leaks }
 
 fn failures_app(options: Value) -> App {
     let project = Project::new(&[]);
