@@ -42,6 +42,16 @@ export function clear() {
   sentBars = null;
 }
 
+/**
+ * Dev mode: the app's code was replaced (dev.js). A callback of the old code
+ * does nothing any more; the factories of cells are the lists', which give
+ * the core new ones.
+ */
+export function replaceCallbacks(instead) {
+  for (const [id, run] of callbacks) if (typeof run === 'function') callbacks.set(id, instead);
+  registered.clear();
+}
+
 export const held = () => ({ callbacks: callbacks.size, requests: requests.size });
 
 function invoke(id, window, what) {
@@ -278,6 +288,10 @@ export function declareCommands(win, options) {
 
 /** Run the command `id` as its menu item would. Nothing happens while it is disabled. */
 export function invokeCommand(id) {
+  I.act('invokeCommand()', null, () => invokeNow(id));
+}
+
+function invokeNow(id) {
   const item = commands().get(id);
   if (!item) throw new TypeError(`invokeCommand(): there is no command '${id}'`);
   if (!item.enabled) return;
@@ -506,7 +520,13 @@ export function lowerToolbar(list) {
  */
 function nameFields(toolbar, fields) {
   const left = [...toolbar.fields.values()];
-  const same = (a, b) => a.kind === b.kind && a.id === b.id && a.binding === b.binding && (a.look === b.look || (a.kind === 'search' && a.handler === b.handler));
+  // The code that made the field was replaced (dev mode): its signals and its
+  // handlers are others, and what is left to know the field by is its `id`.
+  const { replaced } = toolbar;
+  const same = (a, b) =>
+    a.kind === b.kind &&
+    a.id === b.id &&
+    (replaced || (a.binding === b.binding && (a.look === b.look || (a.kind === 'search' && a.handler === b.handler))));
   const keep = (field, old) => {
     field.role.id = old.role.id;
     left.splice(left.indexOf(old), 1);
@@ -531,8 +551,13 @@ function nameFields(toolbar, fields) {
 
 /** Follow what the window `win` was given as `toolbar`. */
 export function declareToolbar(win, value) {
-  if (value === undefined) return;
-  win.toolbar = { items: [], fields: new Map(), named: 0, sent: '[]' };
+  if (value === undefined) {
+    if (win.toolbar && win.toolbar.sent !== '[]') I.emit({ SetToolbar: { window: win.id, items: [] } });
+    win.toolbar = undefined;
+    return;
+  }
+  // A window has one already when its code was replaced (dev mode).
+  win.toolbar = { items: [], fields: new Map(), named: 0, sent: '[]', ...win.toolbar, replaced: win.toolbar !== undefined };
   createEffect(() => {
     let lowered;
     try {
@@ -542,7 +567,9 @@ export function declareToolbar(win, value) {
       return;
     }
     const { toolbar } = win;
+    if (toolbar.replaced) keepTyped(toolbar, lowered.fields);
     nameFields(toolbar, lowered.fields);
+    toolbar.replaced = false;
     const items = knownOnly(lowered.items, 'a toolbar');
     const json = JSON.stringify(items);
     if (json === toolbar.sent) return;
@@ -550,6 +577,15 @@ export function declareToolbar(win, value) {
     toolbar.sent = json;
     I.emit({ SetToolbar: { window: win.id, items } });
   });
+}
+
+/** What the user typed stays in a search field that follows no signal. */
+function keepTyped(toolbar, fields) {
+  for (const field of fields) {
+    if (field.kind !== 'search' || field.binding) continue;
+    const old = [...toolbar.fields.values()].filter((o) => o.kind === 'search' && o.id === field.id);
+    if (old.length === 1) field.role.text = old[0].role.text;
+  }
 }
 
 /** The toolbars a change of the commands builds anew, with what the user
@@ -597,26 +633,49 @@ let nextRequest = 1;
 
 /**
  * Ask with the op `make(id)`, for `win` (`null` for the app). `settle` runs
- * once: with the answer, or `null` when it went away without one.
+ * once: with the answer, or `null` when it went away without one. `what` and
+ * `by`: see `act` in index.js.
  */
-export function ask(win, make, settle) {
+export function ask(what, by, win, make, settle) {
   const id = nextRequest++;
-  requests.set(id, { win, settle });
-  send(win, () => make(id));
+  requests.set(id, { win, settle, by: I.dev()?.asking(by) });
+  // Of code that was replaced: it goes away without an answer.
+  send(what, by, win, () => make(id), () => answer(id, null));
   return id;
+}
+
+/**
+ * Dev mode: the code that `gone` names was replaced. What it asked for is
+ * settled without an answer, and its dialogs close. How many there were.
+ */
+export function endRequests(gone) {
+  const ended = { requests: 0, dialogs: 0 };
+  for (const [id, request] of [...requests]) {
+    if (!gone(request.by)) continue;
+    if (request.dialog) {
+      ended.dialogs++;
+      I.emit({ CloseDialog: { id } });
+    } else ended.requests++;
+    answer(id, null);
+  }
+  return ended;
+}
+
+/** Dev mode: what the dropped code asked for was never sent, and has no answer. */
+export function dropRequests(gone) {
+  for (const [id, request] of [...requests]) if (gone(request.by)) answer(id, null);
 }
 
 /** Send `make()` in a batch of its own, after what is already queued, so
  *  nothing else that the core refuses can take it along. */
-function send(win, make) {
+function send(what, by, win, make, gone) {
   const show = () => {
     const op = make();
     if (!op) return;
     I.flushOps();
     I.host().send(JSON.stringify([op]));
   };
-  if (win && win.afterOpen) win.afterOpen.push(show);
-  else show();
+  I.act(what, by, () => (win?.afterOpen ? win.afterOpen.push(show) : show()), gone);
 }
 
 function answer(id, value) {
@@ -670,6 +729,8 @@ function fileDialog(kind, options, what) {
       return;
     }
     ask(
+      `${what}()`,
+      options.window?._by,
       win,
       (id) => ({ ShowFileDialog: { id, window: win.id, kind, options: wire } }),
       (paths) => resolve((paths ?? []).map(path)),
@@ -699,6 +760,7 @@ class DialogHandle {
   constructor() {
     this._id = 0;
     this._open = true;
+    this._by = I.maker(this);
     this.closed = new Promise((resolve) => (this._resolve = resolve));
   }
   get isOpen() {
@@ -706,8 +768,10 @@ class DialogHandle {
   }
   /** Close it, as if the user had dismissed it. */
   close() {
-    if (this._id !== 0 && this._open) I.emit({ CloseDialog: { id: this._id } });
-    else this._closeEarly = true;
+    I.act('DialogHandle.close()', this._by, () => {
+      if (this._id !== 0 && this._open) I.emit({ CloseDialog: { id: this._id } });
+      else this._closeEarly = true;
+    });
   }
   _settle(action) {
     if (!this._open) return;
@@ -733,9 +797,12 @@ export function showDialog(options) {
     dialog._settle(null);
     return dialog;
   }
-  const scope = win.scope.run(() => createScope());
+  let scope = null;
   let content = null;
   const make = (id) => {
+    // Now, and not when it was asked for: in dev mode the window has the
+    // scope of the code that asks once that code runs.
+    scope = win.scope.run(() => createScope());
     try {
       content = scope.run(() => I.withWindow(win, () => I.mountDetached(I.slotView(options.content(dialog)), win)));
     } catch (e) {
@@ -748,12 +815,13 @@ export function showDialog(options) {
       return null;
     }
     dialog._id = id;
+    requests.get(id).dialog = true;
     return { ShowDialog: { id, window: win.id, dialog: wire, content: content.id } };
   };
-  ask(win, make, (action) => {
+  ask('showDialog()', options.window?._by, win, make, (action) => {
     // The core removes the content with the dialog.
     if (content) I.forget(content);
-    I.dispose(scope, 'a dialog');
+    if (scope) I.dispose(scope, 'a dialog');
     dialog._settle(action);
   });
   return dialog;
@@ -781,7 +849,7 @@ export function showToast(options) {
   }
   const win = targetWindow(o, 'showToast');
   if (!win.open) return;
-  send(win, () => {
+  send('showToast()', o.window?._by, win, () => {
     if (action) toast.action = { title: action.title, callback: register(() => action.onInvoke()) };
     return { ShowToast: { window: win.id, toast } };
   });

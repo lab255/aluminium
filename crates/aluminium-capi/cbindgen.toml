@@ -63,3 +63,9 @@ prefix_with_name = true
 
 [export]
 include = ["AluStatus"]
+# Rust's side of dev mode: C has its messages as JSON.
+exclude = ["Rights", "DEV_PROTOCOL"]
+
+# What the library has only with the Cargo feature.
+[defines]
+"feature = dev" = "ALUMINIUM_DEV"

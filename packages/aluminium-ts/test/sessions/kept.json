@@ -1,0 +1,15 @@
+[
+  { "name": "bound once, when the app starts", "do": [
+    { "check": "text", "is": "made loaded built bound" }] },
+  { "name": "asking again binds nothing", "do": [
+    { "cmd": "click", "label": "Tick" },
+    { "cmd": "click", "label": "Again" },
+    { "check": "text", "is": "made loaded built bound tick true" }] },
+  { "name": "made later it is bound at once", "do": [
+    { "cmd": "click", "label": "Late" },
+    { "cmd": "click", "label": "Again" },
+    { "check": "text", "is": "made loaded built bound tick true made bound true" }] },
+  { "name": "nothing of dev mode is there", "do": [
+    { "cmd": "click", "label": "Host" },
+    { "check": "text", "is": "made loaded built bound tick true made bound true false" }] }
+]

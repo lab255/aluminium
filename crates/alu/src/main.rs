@@ -3,6 +3,8 @@
 //! * `alu run app.ts` — type-strip, execute on QuickJS, and drive the
 //!   platform's native widgets. `--headless` builds and validates the UI
 //!   against the in-memory backend instead (CI smoke tests).
+//! * `alu dev app.ts` — run it, and show each save of its files in the
+//!   windows that are open.
 //! * `alu build app.ts` — just transpile to JavaScript (debugging aid).
 //!
 //! Exit codes: 0 success, 1 script error (details on stderr), 2 usage.
@@ -10,7 +12,13 @@
 //! error while it ran — a throwing root or `Dyn` builder, an unknown view
 //! kind, a failing handler or timer, an unhandled promise rejection — even
 //! though the app itself kept going. Under `--headless` the run is startup
-//! only, so any startup error fails the run.
+//! only, so any startup error fails the run. `alu dev` exits 0 whatever errors
+//! the app had while it was worked on.
+
+#[cfg(feature = "dev")]
+mod dev;
+#[cfg(feature = "dev")]
+mod watch;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -49,6 +57,11 @@ enum Command {
         #[arg(long, requires = "headless")]
         dump: bool,
     },
+    /// Run an app and show each save of its files in the windows that are
+    /// open, with the state they are in. A version with an error changes
+    /// nothing, and the error is printed.
+    #[cfg(feature = "dev")]
+    Dev(dev::DevArgs),
     /// Type-strip a TypeScript file to plain JavaScript (debugging aid).
     Build {
         /// The .ts file to transpile.
@@ -63,7 +76,7 @@ fn main() -> ExitCode {
     // clap exits with status 2 (and prints usage) on argument errors.
     let cli = Cli::parse();
     match execute(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("alu: {error}");
             ExitCode::from(1)
@@ -71,7 +84,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(cli: Cli) -> Result<(), aluminium::AluError> {
+fn execute(cli: Cli) -> Result<ExitCode, aluminium::AluError> {
     match cli.command {
         Command::Run {
             file,
@@ -89,7 +102,7 @@ fn execute(cli: Cli) -> Result<(), aluminium::AluError> {
                 script.app.run()?;
             }
             match errors.count() {
-                0 => Ok(()),
+                0 => Ok(ExitCode::SUCCESS),
                 1 => Err(aluminium::AluError::Script(
                     "the app reported an uncaught error (see above)".into(),
                 )),
@@ -109,7 +122,9 @@ fn execute(cli: Cli) -> Result<(), aluminium::AluError> {
                     }
                 }
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
+        #[cfg(feature = "dev")]
+        Command::Dev(args) => dev::run(args),
     }
 }

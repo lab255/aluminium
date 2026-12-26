@@ -66,6 +66,12 @@
 //! from the callback behaves as it would outside it.
 //! [`alu_handle_capabilities`] reads the backend's capabilities live.
 //!
+//! # Dev mode
+//!
+//! With the Cargo feature `dev` (on by default) a host can have an app's own
+//! code replaced while it runs: [`dev`] and the `alu_dev_*` functions. Without
+//! a call of [`dev::ffi::alu_dev_new`] none of it does anything.
+//!
 //! # Headless driving
 //!
 //! A host's own tests run the app on the headless reference backend with
@@ -90,6 +96,8 @@
 
 #![allow(clippy::missing_safety_doc)] // each function documents its contract
 
+#[cfg(feature = "dev")]
+pub mod dev;
 pub mod driver;
 pub mod platform;
 pub mod schema;
@@ -181,6 +189,25 @@ static NEXT_APP: AtomicU64 = AtomicU64::new(1);
 struct Live {
     core: UiCore,
     running: bool,
+    /// Where its events go, for what dev mode says to the script.
+    #[cfg(feature = "dev")]
+    callback: Option<(
+        unsafe extern "C" fn(*mut c_void, *const u8, usize),
+        *mut c_void,
+    )>,
+}
+
+/// Hand `bytes` to the event callback of `app`, on its thread.
+#[cfg(feature = "dev")]
+fn deliver_message(app: u64, bytes: &[u8]) {
+    let callback = LIVE.with(|live| live.borrow().get(&app).and_then(|l| l.callback));
+    if let Some((callback, user_data)) = callback {
+        DELIVERING.with(|d| d.borrow_mut().push(app));
+        let _delivering = Delivering;
+        // SAFETY: the contract of `alu_app_set_event_callback`; the app is
+        // live.
+        unsafe { callback(user_data, bytes.as_ptr(), bytes.len()) };
+    }
 }
 
 thread_local! {
@@ -408,6 +435,8 @@ pub unsafe extern "C" fn alu_app_new(format: u32, out: *mut *mut AluApp) -> AluS
                 Live {
                     core: core.clone(),
                     running: false,
+                    #[cfg(feature = "dev")]
+                    callback: None,
                 },
             )
         });
@@ -464,6 +493,12 @@ pub unsafe extern "C" fn alu_app_set_event_callback(
         let app = unsafe { app_ref(app)? };
         let format = app.format;
         let id = app.id;
+        #[cfg(feature = "dev")]
+        LIVE.with(|live| {
+            if let Some(l) = live.borrow_mut().get_mut(&id) {
+                l.callback = callback.map(|c| (c, user_data));
+            }
+        });
         match callback {
             None => app.core.set_app_event_sink(|_| {}),
             Some(callback) => app.core.set_app_event_sink(move |events| {

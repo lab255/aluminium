@@ -150,6 +150,7 @@ fn table(ui: &HeadlessUi, id: WidgetId) -> Value {
         "columns": columns.map(|c| c.title.clone()).collect::<Vec<_>>(),
         "count": table.count,
         "built": rows.len(),
+        "top": table.offset(),
         "rows": rows.iter().map(|&(i, row)| json!({
             "index": i,
             "cells": row.cells.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
@@ -289,10 +290,22 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             let cells = grid.snapshot();
             return Ok(json!({
                 "size": [cells.size.0, cells.size.1],
+                "top": cells.top_line,
                 "rows": grid.text().lines().collect::<Vec<_>>(),
                 "cursor": cells.cursor.map(|c| [c.row, c.column]),
                 "input": grid.input,
             }));
+        }
+        "scrollCells" => {
+            let id = only(ui, command, CELL_GRID)?;
+            ui.scroll_cells(id, f64::from(index(command, "line")?));
+        }
+        "scroll" => {
+            let id = named(ui, command, ANY)?;
+            if let Some(y) = command.get("y").and_then(Value::as_f64) {
+                ui.scroll_to(id, 0.0, y as f32);
+            }
+            return Ok(json!(ui.scroll_offset(id).1));
         }
         "typeCells" => {
             let id = only(ui, command, CELL_GRID)?;

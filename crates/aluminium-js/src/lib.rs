@@ -14,6 +14,9 @@
 //! * [`load_app`] — the same, plus the [`ErrorLog`] that every uncaught
 //!   JavaScript error is recorded in, so a runner can fail loudly.
 //!
+//! * `load_app_dev` (with the feature `dev`, on by default) — the same in
+//!   dev mode: the app's own code can be replaced while it runs.
+//!
 //! Scripts get `console` and the timer functions (`setTimeout`,
 //! `setInterval` and their `clear*` pairs, backed by core timers), and
 //! stack traces in reported errors are source-mapped to the TypeScript.
@@ -25,10 +28,14 @@
 //! same code its C ABI uses. State stays in JavaScript: a signal holding an
 //! object hands back that same object, and reads never cross into Rust.
 
+#[cfg(feature = "dev")]
+mod dev;
 mod engine;
 mod sourcemap;
 mod transpile;
 
+#[cfg(feature = "dev")]
+pub use dev::load_app_dev;
 #[doc(hidden)]
 pub use engine::thread_timer_usage;
 pub use engine::{build_app, load_app, ErrorLog, ScriptApp, ScriptCore, ScriptRuntime, ScriptUi};

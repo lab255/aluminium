@@ -21,6 +21,10 @@
 //   state      Int32Array on a SharedArrayBuffer: [0] errors reported,
 //              [1] event batches handled (for a test driver's settle)
 //   capabilities  what the backend will declare, as JSON
+//   dev        in dev mode only: { handle, root, entry }, the session's handle
+//              and which files are its (dev.js beside this file); the
+//              adapter then has `devAsk(handle, json): string` and
+//              `devReply(handle, json): void`
 //
 // Messages to the main thread: { type: 'ready', batches } once the first
 // frame's ops are built; { type: 'failed', message } if the app cannot
@@ -29,7 +33,7 @@
 // something leaked). From it: { type: 'events',
 // batch } and { type: 'stop' }. A batch is an array of events; an object is
 // the host's own: { capabilities } when the backend, once started, declared
-// others.
+// others; { dev } what the dev session says to dev.js of the package.
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { writeSync } from 'node:fs';
@@ -37,7 +41,9 @@ import { format } from 'node:util';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const { entry, aluminium, adapter, handle, state, capabilities } = workerData;
+const { entry, aluminium, adapter, handle, state, capabilities, dev } = workerData;
+/** The runtime's own: in dev mode the app's reads a stack, to know whose it is. */
+const soon = globalThis.setImmediate;
 const ERRORS = 0;
 const HANDLED = 1;
 
@@ -121,11 +127,18 @@ function describe(error) {
 }
 
 function report(context, error) {
-  print(2, [`aluminium: ${context}: ${describe(error)}`]);
+  // In dev mode the session has it (dev.js), and whoever drives that shows it.
+  if (!devMode) print(2, [`aluminium: ${context}: ${describe(error)}`]);
   Atomics.add(state, ERRORS, 1);
 }
 
-process.on('uncaughtException', (error) => report('uncaught error', error));
+/** An error that the package did not see. */
+function uncaught(context, error) {
+  devMode?.reported(context, error);
+  report(context, error);
+}
+
+process.on('uncaughtException', (error) => uncaught('uncaught error', error));
 
 // A worker that exits while the app runs (the app called process.exit, say)
 // can no longer answer its windows, and the main thread is blocked in the
@@ -140,7 +153,7 @@ process.on('exit', () => {
     }
   }
 });
-process.on('unhandledRejection', (reason) => report('uncaught error in promise (async handler?)', reason));
+process.on('unhandledRejection', (reason) => uncaught('uncaught error in promise (async handler?)', reason));
 
 function fail(message) {
   parentPort.postMessage({ type: 'failed', message });
@@ -187,6 +200,8 @@ async function installResolver() {
 // ---------------------------------------------------------------------------
 // The host.
 
+/** dev.js of the package, in dev mode. */
+let devMode = null;
 let runtime = null;
 let phase = 'load';
 const startBatches = [];
@@ -231,7 +246,7 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
 
 /** Count an event batch as handled once its follow-up work has run. */
 function handled() {
-  setImmediate(() => {
+  soon(() => {
     Atomics.add(state, HANDLED, 1);
     Atomics.notify(state, HANDLED);
   });
@@ -240,7 +255,15 @@ function handled() {
 function dispatch(batch) {
   if (phase !== 'run') return;
   if (batch.startsWith('{')) {
-    runtime.capabilities(JSON.stringify(JSON.parse(batch).capabilities));
+    const message = JSON.parse(batch);
+    if (message.dev) {
+      devMode
+        .command(message.dev)
+        .catch((e) => report('error in dev mode', e))
+        .finally(handled);
+      return;
+    }
+    runtime.capabilities(JSON.stringify(message.capabilities));
     handled();
     return;
   }
@@ -269,13 +292,28 @@ function stop() {
   // Handlers that waited for an answer (an alert's, a dialog's) got it from
   // the stop and go on in microtasks: count when those have run. One turn, so
   // that a handler which never ends holds up nothing.
-  setImmediate(() => parentPort.postMessage({ type: 'held', held: runtime?.held() }));
+  soon(() => parentPort.postMessage({ type: 'held', held: runtime?.held() }));
 }
 
 parentPort.on('message', (message) => {
   if (message.type === 'events') dispatch(message.batch);
   else if (message.type === 'stop') stop();
 });
+
+/** Dev mode: the app's modules come from the session, version by version. */
+async function startDev() {
+  const { devHost } = await import('./dev.js');
+  const { install } = await import(new URL('dev.js', packageDir).href);
+  return install(
+    await devHost({
+      ...dev,
+      aluminium,
+      adapter,
+      ask: (message) => JSON.parse(native.devAsk(dev.handle, JSON.stringify(message))),
+      reply: (json) => native.devReply(dev.handle, json),
+    }),
+  );
+}
 
 async function main() {
   native = (await import(adapter)).default;
@@ -286,9 +324,12 @@ async function main() {
     return fail(`cannot load the aluminium module: ${describe(e)}`);
   }
   try {
-    await import(entry);
+    if (dev) devMode = await startDev();
+    // The runner counts the time of the first version from here on.
+    if (devMode) parentPort.postMessage({ type: 'loading' });
+    await (devMode ? devMode.first(dev.loadTimeoutMs) : import(entry));
   } catch (e) {
-    return fail(describe(e));
+    return fail(e?.dev ? e.message : describe(e));
   }
   const windows = runtime ? runtime.loaded() : 0;
   if (windows === 0) {
