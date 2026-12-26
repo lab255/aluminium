@@ -895,7 +895,7 @@ patched with what the new code draws, as a `Dyn` does.
 
 Three things end the process and start it again with the same arguments: a
 change to a pinned module; a version that runs only in part, or that `--strict`
-was to go back from when the one before did not start again; and, on Node and
+was to go back from when the one before did not come back whole; and, on Node and
 Bun, a reload whose code is in an endless loop, which nothing else can end.
 QuickJS ends the loop itself and goes on. A first version that does not start in
 time is given up on every host; `dev` then waits for the next save.
@@ -920,6 +920,9 @@ time is given up on every host; `dev` then waits for the next save.
   ```
 
   A key is a name of the whole app; two signals with one key are ambiguous too.
+  When a new version turns out to make several where the one before made one,
+  it is loaded once more, so that none of them ever has the value of another:
+  its modules run twice for that change.
   `{ key, version: 2, migrate: (old, oldVersion) => … }` makes the new value from
   that of another version, `reload: 'reset'` always starts anew, and
   `devMode({ state: 'reset' })` does that for every signal that says nothing.
@@ -934,7 +937,14 @@ time is given up on every host; `dev` then waits for the next save.
   windows.** After an `await` it may go on, but its titles, dialogs, commands,
   focus moves and grid updates are left out, and one line on the console says
   so. What a version asks for while it starts (an alert, a title) is done once it
-  is live. Signals and row stores are data: they are not held back.
+  is live, and so is stopping a timer that is not its own. Signals and row stores
+  are data: they are not held back.
+- **A handle belongs to the version that got it** (`useWindow()`,
+  `createHandle()`, `ui.<Kind>.handle()`): get it anew in each version, or make
+  it in `keep`. A call that has neither a handle nor code of the app's behind
+  it (a pinned module that shows a toast by itself, on an event of its own)
+  could be anybody's: from the first reload on it is left out, and the console
+  says so once. Pass it the `window`.
 
 What has to live longer than the code goes into `keep`:
 
@@ -969,9 +979,9 @@ run({ title: 'Terminal' }, () => ui.CellGrid({ handle: grid, onInput: (input) =>
 - `bind` runs when a version goes live, last of all, and what it returned
   runs before the next version binds. A version that fails to start never
   binds, so the one that runs keeps its handlers. Do not write to a kept
-  object at the top level of a module: the version before still uses it. If
-  that is done to a field that holds a function, dev mode puts it right and
-  says so once; other writes it does not see.
+  object at the top level of a module: the version before still uses it, and
+  nothing takes the write back. If a field that holds a function changes while
+  a version loads, dev mode says so once; other writes it does not see.
 - `dispose` runs when a version no longer asks for the key.
 - `onReload(cleanup)` runs `cleanup` before the next version goes live, for
   what is not kept: a listener on something of the runtime's own.
@@ -1016,7 +1026,7 @@ await client.revert('lastGood'); // or 'previous', 'original', a version's numbe
   `lost`, and the times in `ms`), `failed` (with `errors`; nothing changed) or
   `needsRestart`. `strict` gives `failed` with `revertedAfterErrors` once the
   version before runs again, or `needsRestart` with `restoreFailed` and both
-  errors when it did not start. What the version before throws as it is cleaned
+  errors when it did not start, or reported an error as it drew. What the version before throws as it is cleaned
   up, or a kept value as it is disposed of, is in `errors` of a change that is
   `applied`. An **error** has its `kind`, `message` and place `at` in the
   original source.
@@ -1076,8 +1086,6 @@ look and web views.
   it, not always the line of the loop.
 - A window whose root is of another kind than before (a `ui.Page` that
   became a `ui.NavigationSplit`) is closed and opened anew, with the same state.
-- When a new version makes a second signal of a line that made one, the first has
-  its old value until the second is made: only then is it known.
 
 ## Node and Bun
 

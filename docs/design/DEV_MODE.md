@@ -179,6 +179,12 @@ through its own loader in dev mode.
 | Node ≥ 22.15 | `module.registerHooks`: `resolve` returns `file:///path?alu-gen=<n>`, and resolves `./x`, `./x.ts`, `./x.js` itself, as QuickJS does | `load` returns `{ format: 'module-typescript', source }` **[P]** on Node 26.14; Appliance's Node 24 **[A]** |
 | Bun ≥ 1.2 | `delete require.cache[path]` for every reloadable path, then `import(path)` **[P]** | `Bun.plugin` `onLoad` returns `{ contents, loader: 'ts' }` **[P]** on Bun 1.3.14 |
 
+As built in D1, Bun gets each version's modules as virtual ones under names of
+their own (`list.alu-g3.ts`), with the names in their imports written out. That
+moves the columns of what follows on the line, so every stack is mapped back
+to the text on disk before anything is read off it: an error's place and what
+a signal is known by (§5.1) are those of the file.
+
 Old generations stay in the runtime's module map on Node (a leak of the
 source size per reload; it ends with the process) **[A]**. QuickJS frees a
 module when nothing refers to it **[A]**.
@@ -311,14 +317,15 @@ Rules that follow:
   `onReload`. That is wrong both ways: the old clean-up cleared the new
   handler at the commit, and a failed load cleared the old one. Found in
   D1.)
-- **The net under that rule.** Code will still write to a kept object at
-  module level. In dev mode the package notes each kept object's own
-  function-valued fields when a load starts. One that the load changed is
-  put back for as long as the old version runs, for good if the load fails,
-  and set to the new function at the commit after the old clean-ups; each
-  such field is reported once, by name, with the advice to use `bind`. The
-  net covers own fields that hold functions and nothing else (no setters,
-  no nested objects, no `on()` registries): it is a help, not the contract.
+- **What is checked of that rule.** Code will still write to a kept object at
+  module level. In dev mode the package compares each kept object's own
+  function-valued fields before and after a load, and reports one that
+  changed, once, by name, with the advice to use `bind`. It puts nothing
+  back: a kept transport may have set the field itself while the load
+  waited, and nothing tells its function from one that the new code made
+  (the coordinator's ruling in D1's second review; the draft before restored
+  such fields, and so undid a transport's own update). `bind` is the
+  contract.
 - **The grid keeps its history only while its node is patched.** If an edit
   moves the grid to another place in the tree without a key, it is mounted
   again, empty. The emulator then writes its screen in `onResize`, which a
@@ -337,6 +344,63 @@ Rules that follow:
 For a restart Appliance needs the process outside the app's worker. That is
 its design to make; decision 11 says what Aluminium would add then.
 
+### 3.7 Whose is what the app asks for
+
+A promise, a kept object or a menu that is still open can call the package
+long after the version that set it up was replaced, and one that is starting
+can reach for what the running one has. So whatever reaches the live app or
+the session has an owner. It is found in this order:
+
+1. **the handle** the call was given or is a method of: a `WindowHandle`, a
+   component's handle, a dialog, a timer. It belongs to the version whose code
+   got it; one made in `keep`, or by a pinned module, belongs to none;
+2. **the code on the stack**: the innermost frame of a reloadable module;
+3. **the code the package is calling**, when that has no frame of its own
+   (`onInvoke: showToast.bind(null, …)`): handlers of events are the running
+   version's, a timer's callback is that of who started it, a clean-up that of
+   who registered it, and a promise's that of who gave it to `then` (Bun leaves
+   a function that ends in a call out of the stack, so
+   `.then(() => showToast('Saved'))` has no frame there);
+4. **nobody.**
+
+| Owner | What happens |
+|---|---|
+| the version that runs | it is done |
+| one that is starting | it waits for the commit; if the version fails, it never happens |
+| one that was replaced or dropped | left out; told once for each version |
+| nobody, while another version is on its way or was there | left out; told once for each function |
+| nobody, in the first version; or a kept handle, used by no reloadable code that can be told | it is done |
+
+Where the handle and the code are of two versions, the one counts that may do
+less. The order alone would let a version that is starting act at once
+through a handle of the running one, and then fail.
+
+A test reads this table (`every function has its owner in the design`, in
+dev-suite.mjs): a function of index.js, shell.js or reactive.js without a row
+fails, and so does a row that reaches something and is not tried by a call
+without a frame (test/dev/owners).
+
+| Function | Reaches | Owner by | When it is nobody's |
+|---|---|---|---|
+| `WindowHandle.setTitle()`, `WindowHandle.setAppearance()`, `WindowHandle.focus()` | the window | the handle, the code | left out |
+| `showAlert()`, `shell.openFileDialog`, `shell.saveFileDialog`, `shell.showDialog`, `shell.showToast`, `openFileDialog()`, `saveFileDialog()`, `showDialog()`, `showToast()` | the window; the first four wait for an answer, which is none for what is left out | the option `window`, the code | left out |
+| `DialogHandle.close()` | the dialog | the handle, the code | left out |
+| `Handle.focus()`, `Handle.write()`, `CellGridHandle.update()`, `CellGridHandle.requestFrame()` | the component: `Handle.write()` is every method that `ui.<Kind>.handle()` has beside `focus`, such as `scrollTo` | the handle, the code | left out |
+| `invokeCommand()`, `shell.invokeCommand` | the running version's command | the code | left out |
+| `registerFont()` | the core's fonts | the code | left out |
+| `keep()` | the session's slots | the code | gives what there is; makes nothing |
+| `onReload()` | the session's clean-ups | the code | left out |
+| `setTimeout()`, `setInterval()`, `setImmediate()` | the session's timers | the code | done: a pinned module's own, which goes on |
+| `clearTimeout()`, `clearInterval()`, `clearImmediate()` | a timer. A version that is starting stops its own at once, any other at the commit | the timer, the code | done: a pinned module's own |
+| `run()` | the declared windows | the code: that of a version whose modules are being evaluated | it throws, as in any app that has started |
+| `signal`, `computed`, `effect`, `createScope`, `Signal.get()`, `Signal.peek()`, `Signal.set()`, `Signal.update()` | nothing | values of the version that made them, and end with it; a kept one is every version's | |
+| `batch`, `untrack`, `onCleanup`, `RowStore`, `cellStyle`, `cellWidth`, `capabilities`, `designKit`, `createHandle` | nothing | | |
+| `useWindow`, `useWindowSize`, `useBreakpoint`, `useAppearance` | nothing | only while a window's UI is built; `useWindow` gives a handle of the version that builds | |
+| `ui`, `component`, `Column`, `Row`, `Surface`, `Text`, `Button`, `TextInput`, `SecureInput`, `TextArea`, `Checkbox`, `Slider`, `Image`, `ProgressBar`, `Select`, `Shape`, `Switch`, `RadioGroup`, `NumberInput`, `Divider`, `Scroll`, `Spacer`, `FixedSpacer`, `Dyn`, `Show`, `List`, `ThemeScope` | nothing | views, which show something once a window has them | |
+| `reactive.signal`, `reactive.computed`, `reactive.effect`, `reactive.createScope`, `reactive.batch`, `reactive.untrack`, `reactive.onCleanup`, `reactive.probe`, `reactive.__countOperations`, `reactive.__watchRuns`, `reactive.__recover`, `reactive.__owned`, `reactive.__detached`, `reactive.__liveScopes` | nothing | the runtime itself: values | |
+| `shell.register`, `shell.callbackOf`, `shell.retire`, `shell.clear`, `shell.replaceCallbacks`, `shell.held`, `shell.shortcut`, `shell.lowerCommands`, `shell.declareCommands`, `shell.settle`, `shell.configureMenu`, `shell.dropMenu`, `shell.lowerToolbar`, `shell.declareToolbar`, `shell.ask`, `shell.endRequests`, `shell.dropRequests`, `shell.settleRequests`, `shell.targetWindow`, `shell.shellEvent` | nothing | the package's own: called while it mounts a version's windows, or by the functions above | |
+| `__internals`, `__coverage` | nothing | the package's own, and its tests' | |
+
 ## 4. Failure
 
 The rule: **a version that does not start never replaces one that runs.**
@@ -349,9 +413,9 @@ The rule: **a version that does not start never replaces one that runs.**
 | No `run()` | 2 | `failed` (`noWindows`) **[P]** | the same |
 | Half-written or empty file | 2 as a syntax error or `noWindows` **[P]**; mostly never seen, because a change set is whole (§7) | `failed` | the same |
 | Throw in a root | 3 | `failed`; nothing was touched **[P]** | the same |
-| Error in a prop closure, a `Dyn` builder, an effect, during or after the commit | 4 or later | `applied`, with `runtimeErrors`; the new version stays, as today's rule for a running app **[R]**. With `strict` in the request: the engine applies the previous version again at once and answers `failed` (`revertedAfterErrors`); if that one does not start again, `needsRestart` (`restoreFailed`) with both errors, and the state is `broken` | result, terminal, window notice |
+| Error in a prop closure, a `Dyn` builder, an effect, during or after the commit | 4 or later | `applied`, with `runtimeErrors`; the new version stays, as today's rule for a running app **[R]**. With `strict` in the request: the engine applies the previous version again at once and answers `failed` (`revertedAfterErrors`); if that one does not start again, or reports errors as it draws, `needsRestart` (`restoreFailed`) with both errors, and the state is `broken` | result, terminal, window notice |
 | The first version never settles, or is in an endless loop | the start | the same deadline: the host gives it up (Node and Bun end the worker), `failed` (`timeout`); a repaired file starts it, in the same process | terminal, events |
-| Late code of a version that was replaced or never started | any | each effect on a window goes through one gate (`acts` in dev.js), which asks whose code it is: what a starting version asks for is done at the commit, and that of a version that is over is left out, and logged once | the console |
+| Late code of a version that was replaced or never started | any | each effect on a window goes through one gate (`acts` in dev.js), which asks whose it is (§3.7): what a starting version asks for is done at the commit, and that of a version that is over is left out, and logged once | the console |
 | Endless loop at top level or in a root, QuickJS | 2 or 3 | an interrupt handler with a deadline (`loadTimeoutMs`, default 5,000) ends it: `failed` (`timeout`), old version runs on **[A]** | the same |
 | Endless loop in a handler, QuickJS | later | in dev mode every turn has the deadline (`turnTimeoutMs`, default 10,000): the handler is ended and reported, the app goes on **[A]**. Outside dev mode there is no handler, as today | terminal, events |
 | Endless loop, Node or Bun | any | the worker is stuck, the window still draws **[R]**. The controller, which is not in the worker, sees no answer within the deadline: `needsRestart` (`unresponsive`). It cannot be ended in place: the main thread is blocked in the native loop | result, terminal |
@@ -417,6 +481,15 @@ or in the new one (a loop, a `map`, two identical lines, a chain cut off by
 the stack limit), all of them start fresh, listed once per key as
 `state.reset: [{ at, reason: 'ambiguous', count }]` with the advice to give
 them `reload: { key }`.
+
+That a key occurs twice may be known only when the second signal is made,
+and the first has had the old value by then; code may have read it. There is
+no such provisional value (the second review's ruling): the load is dropped
+as one that failed, clean-ups and all, and the same version is loaded once
+more, with those keys known from the start. That second load is paid only in
+this case, and inside the same time limit; each of the two runs its roots
+once. (Only if the second one, now that other values differ, repeats a further
+key, is there a third.)
 
 ```ts
 const count = signal(0);      // shows 7: stays 7 after an edit anywhere else
