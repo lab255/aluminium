@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Worker } from 'node:worker_threads';
 
@@ -108,13 +108,16 @@ async function runApp(name, given, client, { run, open, devMode }) {
     loadTimeoutMs: given['load-timeout'],
   });
   const file = resolve(given.file);
-  const dir = resolve(given.root ?? dirname(file));
-  let entry = basename(file);
-  try {
-    entry = relative(realpathSync(dir), realpathSync(file)).split(sep).join('/');
-  } catch {
-    // The host says that it is not there.
-  }
+  // The session's own: where the entry file is, not a link to it.
+  const real = (path) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return path; // The host says that it is not there.
+    }
+  };
+  const dir = real(given.root === undefined ? dirname(real(file)) : resolve(given.root));
+  const entry = relative(dir, real(file)).split(sep).join('/');
   const flags = new Int32Array(new SharedArrayBuffer(4));
   const watch = { name, handle: dev.handle, client, dir, entry, options: given, flags };
   const worker = new Worker(new URL('./dev-watch.js', import.meta.url), { workerData: { devWatch: watch } });

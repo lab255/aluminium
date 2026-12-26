@@ -41,6 +41,9 @@ const ALUMINIUM = new URL('../index.js', import.meta.url).href;
 /** How long a stopping worker gets to run its cleanups. */
 const STOP_MS = 2000;
 
+/** How much longer than its first version may take a worker gets to say so. */
+const GRACE_MS = 1000;
+
 /**
  * The file URL of an app's entry module: a path (relative to the working
  * directory), or anything with a string `href` (a URL). Throws for
@@ -177,8 +180,9 @@ async function prepare(native, entry, headless, dev) {
   const state = new Int32Array(new SharedArrayBuffer(8));
   const { app, handle } = native.createApp();
   let channel;
+  let link;
   try {
-    const link = dev && { handle: dev.handle, ...dev.bind(app, { entry: fileURLToPath(url), host: native.host, headless }) };
+    link = dev && { handle: dev.handle, ...dev.bind(app, { entry: fileURLToPath(url), host: native.host, headless }) };
     channel = startWorker(native, url, handle, state, headless, link);
     if (dev) channel.worker.on('exit', () => dev.stopped());
   } catch (e) {
@@ -186,7 +190,19 @@ async function prepare(native, entry, headless, dev) {
     native.closeHandle(handle);
     throw e;
   }
-  const ready = await channel.next();
+  let ready = await channel.next();
+  if (ready.type === 'loading') {
+    // Code that never ends its first turn cannot say that it is late.
+    const { loadTimeoutMs } = link;
+    const started = performance.now();
+    ready = await channel.next(loadTimeoutMs + GRACE_MS);
+    if (ready.type === 'timeout') {
+      await channel.end();
+      const seconds = ((performance.now() - started) / 1000).toFixed(1);
+      ready.message = `the app's code does not answer: is it in an endless loop? (waited ${seconds} s)`;
+      dev.failed({ kind: 'timeout', message: ready.message, version: 0, at: { path: link.entry, line: 1, column: 1 } });
+    }
+  }
   if (ready.type !== 'ready') {
     native.free(app);
     await channel.end();

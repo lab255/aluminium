@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -15,13 +15,18 @@ run({ title: 'Dev' }, () => ui.Text({ text: label }));
 `;
 
 class Dev {
-  constructor(cli, label, args) {
+  constructor(cli, label, args, { linked = false } = {}) {
     this.dir = mkdtempSync(join(tmpdir(), 'alu dev cli '));
     mkdirSync(join(this.dir, 'pinned'));
     this.save('app.ts', APP);
     this.save('label.ts', label);
     this.save('pinned/p.ts', 'export const p = 1;');
-    this.child = spawn(process.execPath, [cli, 'dev', '--headless', '--poll', '20', ...args, join(this.dir, 'app.ts')], {
+    let entry = join(this.dir, 'app.ts');
+    if (linked) {
+      mkdirSync(join(this.dir, 'links'));
+      symlinkSync(entry, (entry = join(this.dir, 'links', 'start.ts')));
+    }
+    this.child = spawn(process.execPath, [cli, 'dev', '--headless', '--poll', '20', ...args, entry], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     this.lines = [];
@@ -77,8 +82,8 @@ class Dev {
 }
 
 export function devCliTests(test, cli) {
-  const withDev = (label, args, use) => async () => {
-    const dev = new Dev(cli, label, args);
+  const withDev = (label, args, use, options) => async () => {
+    const dev = new Dev(cli, label, args, options);
     try {
       await use(dev);
     } finally {
@@ -107,6 +112,28 @@ export function devCliTests(test, cli) {
       dev.save('deep.ts', "export const label = 'deep';");
       assert.equal((await dev.event('result')).outcome, 'applied');
     })),
+    // To make a link takes a right of its own on Windows.
+    process.platform !== 'win32' && test('dev finds the files of an entry that is a link', withDev("export const label = 'one';", [], async (dev) => {
+      await dev.until('what you save shows at once');
+      dev.save('label.ts', 'export const label = ;');
+      assert.ok((await dev.until('>    1 | ')).includes('>    1 | export const label = ;'));
+      dev.save('label.ts', "export const label = 'two';");
+      await dev.until('version 2 in ');
+    }, { linked: true })),
+    test('dev waits for a first version that never ends to be repaired', withDev(
+      'export const label = await new Promise(() => {});',
+      ['--json', '--load-timeout', '300'],
+      async (dev) => {
+        const error = await dev.event('error');
+        assert.deepEqual([error.kind, error.version], ['timeout', 0], JSON.stringify(error));
+        dev.save('label.ts', 'while (true) {} export const label = 1;');
+        assert.equal((await dev.event('error')).kind, 'timeout');
+        dev.save('label.ts', "export const label = 'one';");
+        await dev.runs();
+        dev.save('label.ts', "export const label = 'two';");
+        assert.equal((await dev.event('result')).version, 1);
+      },
+    )),
     test('dev starts again for a pinned file, and for an endless loop', withDev(
       "export const label = 'one'; import './pinned/p.ts';",
       ['--json', '--pin', 'pinned/**', '--load-timeout', '1000'],

@@ -87,9 +87,11 @@ pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
     let session = DevSession::new(options);
     *quit.lock().unwrap_or_else(PoisonError::into_inner) = Some(session.client(Rights::ALL));
 
+    // The session's own: where the entry file is, not a link to it.
+    let entry = args.file.canonicalize().unwrap_or(args.file.clone());
     let dir = match &args.root {
-        Some(root) => root.clone(),
-        None => args.file.parent().map(Into::into).unwrap_or_default(),
+        Some(root) => root.canonicalize().unwrap_or(root.clone()),
+        None => entry.parent().map(Into::into).unwrap_or_default(),
     };
     let printer = session.client(Rights::READ);
     if args.bench.is_none() {
@@ -209,10 +211,10 @@ fn wait_for_a_save(session: &DevSession, dir: &Path, timing: Timing) {
                     .ok()
                     .map(|t| text_digest(&t))
             };
-            if changed
+            let news = changed
                 .iter()
-                .any(|path| now(path).as_deref() != failed.get(path.as_str()).copied())
-            {
+                .any(|path| now(path).as_deref() != failed.get(path.as_str()).copied());
+            if news && watcher.unchanged(&changed) {
                 return;
             }
         }
@@ -245,6 +247,9 @@ fn follow(session: &DevSession, dir: &Path, timing: Timing, strict: bool) {
                 continue;
             }
         };
+        if !watcher.unchanged(&saved) {
+            continue;
+        }
         change.strict = strict;
         let modules = session.modules();
         change.files.retain(|path, text| match modules.get(path) {
@@ -297,6 +302,11 @@ fn print(event: &DevEvent, dir: &Path, started: &AtomicBool) {
                 Some("applied") => {
                     eprintln!("alu dev: version {} in {total:.0} ms", data["version"])
                 }
+                Some("needsRestart") if data["reason"] == "restoreFailed" => {
+                    eprintln!(
+                        "alu dev: the new version reported errors, and the one before did not start again"
+                    );
+                }
                 Some("needsRestart") => {}
                 _ if data["reason"] == "revertedAfterErrors" => {
                     eprintln!(
@@ -334,13 +344,16 @@ fn notes(result: &Value) -> Vec<String> {
             Some("shape") => "its first value is of another kind now",
             Some("notPlainData") => "it holds more than plain data",
             Some("tooLarge") => "it holds too much",
+            Some("version") => "its key has another version now, and no `migrate`",
+            Some("ambiguous") => signal["advice"].as_str().unwrap_or("it is one of several"),
             // Its line was edited: that is what one does.
             _ => continue,
         };
-        notes.push(format!(
-            "the signal of {} starts anew: {why}",
-            signal["at"].as_str().unwrap_or("?")
-        ));
+        let at = signal["at"].as_str().unwrap_or("?");
+        notes.push(match signal["count"].as_u64() {
+            Some(count) => format!("the {count} signals of {at} start anew: {why}"),
+            None => format!("the signal of {at} starts anew: {why}"),
+        });
     }
     for what in list(&result["lost"]["remounted"]) {
         notes.push(format!("{} was made anew", what.as_str().unwrap_or("?")));

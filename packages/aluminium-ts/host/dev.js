@@ -163,25 +163,59 @@ function bunLoader(loader) {
     }
   }
 
+  /**
+   * `text` with the names in its imports as `to` has them. Bun's parser says
+   * what a module imports, but not where that is written; and the same name
+   * may be in a string or a comment too. So each place that reads like the
+   * name gets a mark of its own, and the parser says which marks it finds
+   * imported: those are the places.
+   */
+  function withImports(text, to, refuse) {
+    const imported = (code) => {
+      const scan = (c) => transpiler.scanImports(c).filter((i) => i.kind !== 'require-call').map((i) => i.path);
+      // `import(a ? './b.ts' : './c.ts')` it knows only once it has split it.
+      return new Set([...scan(code), ...(/\bimport\b[^'"`]*\(/.test(code) ? scan(transpiler.transformSync(code)) : [])]);
+    };
+    let names;
+    try {
+      names = imported(text);
+    } catch {
+      return text; // A syntax error: importing it says where.
+    }
+    if (names.size === 0) return text;
+    const escaped = [...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    const places = new RegExp(`(['"\`])(${escaped})\\1`, 'g');
+    let word = 'alu_import';
+    while (text.includes(word)) word += '_';
+    const mark = (n) => `${word}_${n}_`;
+    let n = 0;
+    const marks = imported(text.replace(places, (_, quote) => `${quote}${mark(n++)}${quote}`));
+    n = 0;
+    const done = new Set();
+    const out = text.replace(places, (all, _, name) => {
+      if (!marks.has(mark(n++))) return all;
+      done.add(name);
+      return JSON.stringify(to(name));
+    });
+    for (const name of names) if (!done.has(name)) refuse(name);
+    return out;
+  }
+
   return async (version) => {
     const wanted = [loader.entry];
     const modules = new Map();
     while (wanted.length > 0) {
       const path = wanted.pop();
       if (modules.has(path)) continue;
-      let text = loader.source(version, path) ?? '';
       modules.set(path, null);
-      let imports = [];
-      try {
-        imports = transpiler.scanImports(text);
-      } catch {
-        // A syntax error: importing it says where.
-      }
-      for (const specifier of new Set(imports.map((i) => i.path))) {
-        const to = JSON.stringify(target(version, path, specifier, wanted));
-        const quoted = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        text = text.replace(new RegExp(`(\\bfrom\\s*|\\bimport\\s*\\(?\\s*)(['"])${quoted}\\2`, 'g'), (_, before) => before + to);
-      }
+      const text = withImports(
+        loader.source(version, path) ?? '',
+        (specifier) => target(version, path, specifier, wanted),
+        (specifier) => {
+          const message = `the name of the import of '${specifier}' has escapes in it: write it out`;
+          throw known({ kind: 'resolve', message, version, at: { path, line: 1, column: 1 } });
+        },
+      );
       modules.set(path, text);
     }
     Bun.plugin({

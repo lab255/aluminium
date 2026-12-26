@@ -31,15 +31,21 @@ export interface DevOptions {
    * always do. Default: 20.
    */
   history?: number;
+  /**
+   * What signals do over a reload that do not say it themselves
+   * (`signal(…, { reload })`): keep their value where that is sure, or start
+   * anew. Default: `'auto'`.
+   */
+  state?: 'auto' | 'reset';
 }
 
 /** An app's dev session. */
 export interface DevMode {
-  /** For `devClient`, on another thread. */
+  /** For `devClient`, on another thread. A number that no other session gets. */
   readonly handle: number;
   /** A client on this thread. */
   client(options?: DevClientOptions): DevClient;
-  /** Free the session, once its app is over. */
+  /** Free the session, once its app is over. Again, it does nothing. */
   close(): void;
 }
 
@@ -78,6 +84,21 @@ export interface DevError {
   tried?: string[];
 }
 
+/** A signal that started anew, or several of one line. */
+export interface LostSignal {
+  /** `path:line`. */
+  at: string;
+  /**
+   * `ambiguous`: the same lines, or the same key, make several signals, and
+   * so nothing says which is which.
+   */
+  reason: 'lineChanged' | 'ambiguous' | 'shape' | 'notPlainData' | 'tooLarge' | 'version';
+  /** How many there are, if more than one. */
+  count?: number;
+  /** How to keep them. */
+  advice?: string;
+}
+
 export interface DevResult {
   /** The change set's. */
   id: string;
@@ -92,6 +113,8 @@ export interface DevResult {
     | 'root'
     | 'timeout'
     | 'revertedAfterErrors'
+    /** `strict`: it reported errors, and the version before did not start again. */
+    | 'restoreFailed'
     | 'pinned'
     | 'commitFailed'
     | 'unresponsive'
@@ -106,7 +129,7 @@ export interface DevResult {
   kept: { nodes: number; signals: number; slots: string[] };
   lost: {
     remounted: string[];
-    signals: { at: string; reason: 'lineChanged' | 'shape' | 'notPlainData' | 'tooLarge' }[];
+    signals: LostSignal[];
     requests: number;
     timers: number;
     dialogs: number;

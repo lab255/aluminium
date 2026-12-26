@@ -60,6 +60,15 @@ export class Watcher {
     this.changed = new Set();
     return changed;
   }
+
+  /**
+   * Whether `paths`, which were read after `look` handed them out, are still
+   * as it saw them. If not, what was read may be half of a save: the next
+   * look sees that one.
+   */
+  unchanged(paths) {
+    return [...paths].every((path) => !this.seen.has(path) || this.seen.get(path) === this.stamp(path));
+  }
 }
 
 /** The text of a file, or `null` when it is not there. */
@@ -91,7 +100,7 @@ async function follow(client, dir, options) {
         const text = read(dir, path);
         return (text === null ? undefined : digest(text)) !== was.get(path);
       });
-      if (news) parentPort.postMessage('saved');
+      if (news && watcher.unchanged(changed)) parentPort.postMessage('saved');
       continue;
     }
     for (const path of changed) saved.add(path);
@@ -101,6 +110,7 @@ async function follow(client, dir, options) {
       const text = read(dir, path);
       if ((text === null ? undefined : digest(text)) !== runs.get(path)) files[path] = text;
     }
+    if (!watcher.unchanged(saved)) continue;
     const change = JSON.stringify(files);
     if (change === (failed ?? '{}')) continue;
     try {
@@ -127,6 +137,8 @@ const RESET = {
   shape: 'its first value is of another kind now',
   notPlainData: 'it holds more than plain data',
   tooLarge: 'it holds too much',
+  version: 'its key has another version now, and no `migrate`',
+  ambiguous: 'it is one of several',
 };
 
 /**
@@ -162,6 +174,8 @@ function print(name, client, dir) {
     if (result.outcome === 'applied') say(`${name} dev: version ${result.version} in ${Math.round(applied)} ms`);
     else if (result.reason === 'revertedAfterErrors') {
       say(`${name} dev: went back to the version before, as the new one reported errors`);
+    } else if (result.reason === 'restoreFailed') {
+      say(`${name} dev: the new version reported errors, and the one before did not start again`);
     } else if (result.outcome === 'failed') say(`${name} dev: not applied; the version before runs on`);
     for (const error of [...result.errors, ...result.runtimeErrors]) say(errorText(error, dir));
     for (const note of notes(result)) say(`  ${note}`);
@@ -171,7 +185,8 @@ function print(name, client, dir) {
 /** What a reload did not keep, or worked around. */
 function notes({ lost, ignored, warnings }) {
   return [
-    ...lost.signals.filter((s) => s.reason in RESET).map((s) => `the signal of ${s.at} starts anew: ${RESET[s.reason]}`),
+    ...lost.signals.filter((s) => s.reason in RESET).map(({ at, reason, count, advice = RESET[reason] }) =>
+      count ? `the ${count} signals of ${at} start anew: ${advice}` : `the signal of ${at} starts anew: ${advice}`),
     ...lost.remounted.map((what) => `${what} was made anew`),
     ...ignored.map((what) => `${what}: an open window does not follow this`),
     ...warnings,

@@ -92,6 +92,16 @@ impl Watcher {
         }
         Some(std::mem::take(&mut self.changed))
     }
+
+    /// Whether `paths`, which were read after [`look`](Self::look) handed
+    /// them out, are still as it saw them. If not, what was read may be half
+    /// of a save: the next look sees that one.
+    pub fn unchanged<'a>(&self, paths: impl IntoIterator<Item = &'a String>) -> bool {
+        paths.into_iter().all(|path| {
+            let seen = self.seen.get(path);
+            seen.is_none_or(|seen| *seen == stamp(&self.dir.join(path)))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -157,6 +167,25 @@ mod tests {
         );
         assert_eq!(watcher.look(&paths, now + ms(3050)), Some(paths.clone()));
         assert_eq!(watcher.look(&paths, now + ms(4000)), None);
+    }
+
+    #[test]
+    fn a_file_that_is_saved_while_it_is_read_is_read_again() {
+        let files = Files::new("reading");
+        files.write("a", "1");
+        let (paths, now) = (set(&["a"]), Instant::now());
+        let mut watcher = watching(&files, &paths, now);
+        files.write("a", "22");
+        assert_eq!(watcher.look(&paths, now + ms(3000)), None);
+        let changed = watcher.look(&paths, now + ms(3030)).expect("a save");
+        assert!(watcher.unchanged(&changed));
+        // The next save begins, by emptying the file, as it is read.
+        files.write("a", "");
+        assert!(!watcher.unchanged(&changed));
+        files.write("a", "333");
+        assert_eq!(watcher.look(&paths, now + ms(3130)), None);
+        let changed = watcher.look(&paths, now + ms(3160)).expect("that save");
+        assert!(watcher.unchanged(&changed));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -24,6 +24,11 @@ struct Dev {
 
 impl Dev {
     fn start(label: &str, args: &[&str]) -> Dev {
+        Dev::start_with(label, args, |dir| dir.join("app.ts"))
+    }
+
+    /// `entry` makes and names the file that is started, in the directory.
+    fn start_with(label: &str, args: &[&str], entry: impl Fn(&Path) -> PathBuf) -> Dev {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("alu dev test {} {n}", std::process::id()));
@@ -34,7 +39,7 @@ impl Dev {
         let mut child = Command::new(env!("CARGO_BIN_EXE_alu"))
             .args(["dev", "--headless", "--poll", "20"])
             .args(args)
-            .arg(dir.join("app.ts"))
+            .arg(entry(&dir))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -131,6 +136,37 @@ fn a_file_that_is_missing_is_waited_for() {
     dev.save("deep.ts", "export const label = 'deep';");
     let result = dev.event("result");
     assert_eq!(result["outcome"], "applied", "{result}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_that_is_a_link_has_its_files_beside_what_it_leads_to() {
+    let dev = Dev::start_with("export const label = 'one';", &[], |dir| {
+        std::fs::create_dir(dir.join("links")).expect("a directory");
+        let link = dir.join("links/start.ts");
+        std::os::unix::fs::symlink(dir.join("app.ts"), &link).expect("a link");
+        link
+    });
+    dev.until("what you save shows at once");
+    dev.save("label.ts", "export const label = ;");
+    let text = dev.until(">    1 | ");
+    assert!(text.contains(">    1 | export const label = ;"), "{text}");
+    dev.save("label.ts", "export const label = 'two';");
+    dev.until("version 2 in ");
+}
+
+#[test]
+fn a_first_version_that_never_ends_is_given_up_and_waited_for() {
+    let dev = Dev::start(
+        "while (true) {} export const label = 1;",
+        &["--json", "--load-timeout", "300"],
+    );
+    let error = dev.event("error");
+    assert_eq!(error["kind"], "timeout", "{error}");
+    dev.save("label.ts", "export const label = 'one';");
+    while dev.event("status")["state"] != "running" {}
+    dev.save("label.ts", "export const label = 'two';");
+    assert_eq!(dev.event("result")["version"], 1);
 }
 
 #[test]

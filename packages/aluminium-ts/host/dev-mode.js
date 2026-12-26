@@ -4,8 +4,10 @@
 // any thread, whatever the app's code does.
 //
 //   interface DevNative {
-//     create(optionsJson): number;   // the session's handle
+//     create(optionsJson): number;   // the session's handle: a number that is
+//                                    // never used again, and no address
 //     bind(handle, app, linkJson): string;
+//     reply(handle, json): void;     // as the script (dev.js) does
 //     stopped(handle): void;
 //     free(handle): void;
 //     // Answers and events, as JSON, go to `receive` on this thread.
@@ -128,6 +130,7 @@ export function createDevMode(native, options = {}) {
     client: (clientOptions) => openClient(native, handle, clientOptions),
     /** For the runner. */
     bind: (app, link) => JSON.parse(native.bind(handle, app, JSON.stringify(link))),
+    failed: (error) => native.reply(handle, JSON.stringify({ type: 'failed', error })),
     stopped: () => native.stopped(handle),
     /** Free the session, when its app is over. */
     close: () => native.free(handle),

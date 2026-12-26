@@ -322,7 +322,9 @@ async function main() {
   }
   try {
     if (dev) devMode = await startDev();
-    await (devMode ? devMode.first() : import(entry));
+    // The runner counts the time of the first version from here on.
+    if (devMode) parentPort.postMessage({ type: 'loading' });
+    await (devMode ? devMode.first(dev.loadTimeoutMs) : import(entry));
   } catch (e) {
     return fail(e?.dev ? e.message : describe(e));
   }
