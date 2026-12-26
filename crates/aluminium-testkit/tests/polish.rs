@@ -1612,12 +1612,15 @@ fn a_target_is_as_large_as_the_one_right_behind_it() {
     }
 }
 
-/// A segment is as high as its track. A `Small` control is held to the small
-/// control height, 24, and not let off: one a point lower is refused.
+/// A segment is as high as its track. A `Small` control is held to the
+/// height it has, which is never below the small control height, 24, and not
+/// let off: one a point lower is refused, and so is a regular one.
 #[test]
 fn segments_are_held_to_their_controls_size() {
     use aluminium_core::controls::Segmented;
     use aluminium_core::prelude::*;
+    // The control's height, its own or a point lower than the theme makes
+    // it, and how many targets are refused.
     let found = |preset: Preset, size, lower: f32| {
         let layout = mount(preset, (500.0, 300.0), move || {
             let segments = move || {
@@ -1629,17 +1632,35 @@ fn segments_are_held_to_their_controls_size() {
                 move |t| {
                     t.metrics.control_height_small -= lower;
                     t.metrics.control_height_regular -= lower;
+                    // The text sets the height of a small one.
+                    let padding = t.components.segment.rest.padding;
+                    let mut padding = padding.map(|p| p.resolve(t)).unwrap_or_default();
+                    padding.top -= lower;
+                    t.components.segment.rest.padding = Some(Insets {
+                        top: padding.top.into(),
+                        left: padding.left.into(),
+                        bottom: padding.bottom.into(),
+                        right: padding.right.into(),
+                    });
                 },
                 move || Column::new().align(Align::Start).child(segments()),
             )
             .into()
         });
-        polish::hit_targets(&layout).len()
+        let high = layout.nodes[0].frame.height;
+        (high, polish::hit_targets(&layout).len())
     };
-    for preset in [Preset::Windows, Preset::Gnome] {
+    for (preset, least) in [(Preset::Windows, 32.0), (Preset::Gnome, 34.0)] {
         for size in [ControlSize::Small, ControlSize::Regular] {
-            assert_eq!(found(preset, size, 0.0), 0, "{preset} {size:?}");
-            assert_eq!(found(preset, size, 1.0), 3, "{preset} {size:?}");
+            let (high, refused) = found(preset, size, 0.0);
+            assert_eq!(refused, 0, "{preset} {size:?} {high}");
+            match size {
+                ControlSize::Small => assert!((24.0..least).contains(&high), "{high}"),
+                _ => assert_eq!(high, least),
+            }
+            // The three and the track.
+            let lower = found(preset, size, 1.0);
+            assert_eq!(lower, (high - 1.0, 4), "{preset} {size:?}");
         }
     }
 }

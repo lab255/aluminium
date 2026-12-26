@@ -592,7 +592,7 @@ the same way, so their local copies of these assertions can go.
 | `form_columns_align` | Grouped (`form.row`s, or a painted `form.group`): labels at one leading inset, controls at one trailing inset per row container. Stacked: labels and controls share a leading alignment edge. Column: labels' text edges (trailing under `LabelAlignment::Trailing`) and controls' alignment edges coincide |
 | `leading_edges_align` | `vstack.item`s of a group share a leading alignment edge |
 | `no_clipped_text` | No label's text is larger than its frame, at 100% and at 200% text |
-| `hit_targets` | Interactive frames reach the preset's minimum hit target; a `Small` segmented control reaches 24 on Windows and GNOME |
+| `hit_targets` | Interactive frames reach the preset's minimum hit target; a `Small` segmented control, exactly as high as the theme's small control or as its text needs, reaches 24 on Windows and GNOME |
 | `pixel_grid` | Frames land on device pixels at 100%, 125%, 150% and 200% |
 | `button_order` | A dialog's buttons follow the idiom's order, with a default and a cancel, and no destructive default |
 | `contrast` | Label text against what is behind it reaches WCAG AA (4.5:1, or 3:1 for large text and non-text); `theme_contrast` checks a theme's token pairs through the core's `Theme::contrast_issues`, with "increase contrast" on or off |

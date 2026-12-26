@@ -599,9 +599,9 @@ impl From<SystemColor> for ColorValue {
 #[non_exhaustive]
 pub enum ControlSize {
     /// For dense places a pointer is used in. On Windows and GNOME a small
-    /// control is 24 points high, below the platform's usual minimum target
-    /// (32 and 34) and at WCAG 2.5.8's least: a size to ask for, never the
-    /// default.
+    /// control is 24 points high, or as high as its text needs: below the
+    /// platform's usual minimum target (32 and 34) and never below WCAG
+    /// 2.5.8's least. A size to ask for, never the default.
     Small,
     #[default]
     Regular,
