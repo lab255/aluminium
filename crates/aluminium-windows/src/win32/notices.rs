@@ -314,9 +314,9 @@ fn run(
     let Ok(_styles) = VisualStyles::activate() else {
         return (None, content.suppressed(None));
     };
-    let _keys = content
-        .no_default()
-        .then(|| DialogKeys::install(None, true));
+    let (no_default, destructive) = (content.no_default(), content.destructive());
+    let _keys = (no_default || !destructive.is_empty())
+        .then(|| DialogKeys::install(None, no_default, destructive));
     let _quiet = quiet.then(Quiet::install);
     let data = CallbackData {
         link,

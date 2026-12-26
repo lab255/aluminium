@@ -2295,6 +2295,58 @@ fn return_in_a_modal_dialog_field_fires_the_dialogs_default_only() {
     assert_eq!(*hits.borrow(), vec!["dialog ok"]);
 }
 
+/// Return on a focused native `Destructive` button in a dialog does nothing,
+/// and does not reach the dialog's default; Space presses it. In the page it
+/// is a button like any other.
+#[test]
+fn return_on_a_focused_destructive_button_in_a_dialog_does_nothing() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let _serial = serial();
+    let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let button = |name: &'static str, role| {
+            let h = h.clone();
+            Button::new(name)
+                .role(role)
+                .on_click(move || h.borrow_mut().push(name))
+        };
+        let (delete, ok) = (
+            button("Delete", ButtonRole::Destructive),
+            button("OK", ButtonRole::Default),
+        );
+        let dialog = Rc::new(RefCell::new(Some((delete, ok))));
+        Column::new()
+            .child(button("Erase", ButtonRole::Destructive))
+            .child(Button::new("Open").on_click(move || {
+                let dialog = dialog.clone();
+                std::mem::forget(show_modal_overlay(OverlayPlacement::Center, move || {
+                    let (delete, ok) = dialog.borrow_mut().take().expect("shown once");
+                    Column::new().child(delete).child(ok).into()
+                }));
+            }))
+            .into()
+    }));
+    let press = |driver: &mut Win32TestDriver, name: &str, key: u16| {
+        let id = button_named(driver, name);
+        driver.perform(id, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(id), "{name}");
+        driver.press_key(id, key);
+        driver.pump(SETTLE);
+        std::mem::take(&mut *hits.borrow_mut())
+    };
+    assert_eq!(press(&mut driver, "Erase", VK_RETURN.0), ["Erase"]);
+    let open = button_named(&driver, "Open");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(press(&mut driver, "Delete", VK_RETURN.0).is_empty());
+    assert_eq!(press(&mut driver, "OK", VK_RETURN.0), ["OK"]);
+    assert_eq!(press(&mut driver, "Delete", VK_SPACE.0), ["Delete"]);
+}
+
 /// The text of a widget's window.
 fn window_text(driver: &Win32TestDriver, id: WidgetId) -> String {
     super::widgets::get_window_text(driver.hwnd(id).expect("window"))

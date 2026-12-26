@@ -347,8 +347,8 @@ fn ui_automation_reads_a_dialog_with_its_parts_in_order() {
 
 /// A dialog's keys, typed into the focused control and delivered by the
 /// app's loop: the focus starts on the Default button; Tab moves it;
-/// Return presses the focused button (Windows' idiom); Space presses one
-/// too; with the check box focused Return is the Default button's; with no
+/// Return presses the focused button (Windows' idiom), but never a
+/// destructive one; Space presses any; with the check box focused Return is the Default button's; with no
 /// Default button Return presses nothing; Escape is the Cancel button, or
 /// no button without one.
 #[test]
@@ -374,9 +374,14 @@ fn the_keys_of_a_drawn_alert_through_the_loop() {
         button_of(&driver, popup, 1),
         "on Discard"
     );
+    // It destroys something and is not the default: Space only.
     key(&mut driver, VK_RETURN.0);
+    driver.pump(SETTLE * 2);
+    assert!(alive(popup), "Return on Discard pressed nothing");
+    assert!(answers.borrow().is_empty());
+    key(&mut driver, VK_SPACE.0);
     wait(&mut driver, &answers, 1);
-    assert_eq!(answers.borrow()[0].button, Some(1), "Return on Discard");
+    assert_eq!(answers.borrow()[0].button, Some(1), "Space on Discard");
 
     let popup = ask(&mut driver, save()).expect("drawn");
     key(&mut driver, VK_TAB.0);
@@ -387,9 +392,9 @@ fn the_keys_of_a_drawn_alert_through_the_loop() {
         button_of(&driver, popup, 2),
         "on Cancel"
     );
-    key(&mut driver, VK_SPACE.0);
+    key(&mut driver, VK_RETURN.0);
     wait(&mut driver, &answers, 2);
-    assert_eq!(answers.borrow()[1].button, Some(2), "Space on Cancel");
+    assert_eq!(answers.borrow()[1].button, Some(2), "Return on Cancel");
 
     let popup = ask(
         &mut driver,

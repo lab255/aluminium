@@ -900,7 +900,7 @@ fn an_alert_without_a_default_drops_return_in_its_own_dialog_only() {
             ..Default::default()
         })
     };
-    let _keys = DialogKeys::install(None, true);
+    let _keys = DialogKeys::install(None, true, Vec::new());
     DialogKeys::created(alert);
     assert!(dropped(alert) && dropped(inside(ONE)), "the alert's own");
     assert!(!dropped(chooser) && !dropped(inside(TWO)), "the chooser's");

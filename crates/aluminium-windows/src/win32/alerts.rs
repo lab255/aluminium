@@ -16,7 +16,8 @@
 //!   as sent. The default (Return) is the `Default` button; without one,
 //!   none: a task dialog always defaults to some button (the first, often
 //!   the destructive one), so Return is filtered out while such an alert
-//!   is open, and the `Cancel` button, if any, only has the focus. A
+//!   is open, and the `Cancel` button, if any, only has the focus. It is
+//!   filtered out on a focused `Destructive` button too: Space presses it. A
 //!   `Destructive` button is never the default (coordinator ruling). Windows has no destructive button
 //!   style, so `Destructive` looks like any other. The
 //!   reported index is always into the buttons as sent.
@@ -741,6 +742,15 @@ impl Content {
         crate::logic::alert_default(&self.roles()).is_none()
     }
 
+    /// The titles of its `Destructive` buttons.
+    pub(super) fn destructive(&self) -> Vec<String> {
+        let buttons = self.buttons.iter();
+        buttons
+            .filter(|b| b.role == ButtonRole::Destructive)
+            .map(|b| b.title.clone())
+            .collect()
+    }
+
     /// The index reported for the task dialog's result.
     pub(super) fn reported(&self, pressed: i32) -> Option<usize> {
         reported_button(&self.buttons, pressed)
@@ -853,7 +863,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
         (owner.is_none() && disabled.is_some_and(|d| d.contains(&front))).then_some(front)
     };
     let pressed = {
-        let _keys = DialogKeys::install(Some(shared), content.no_default());
+        let _keys = DialogKeys::install(Some(shared), content.no_default(), content.destructive());
         content.run(
             owner.unwrap_or_default(),
             shared.hinstance.0 as isize,
@@ -964,6 +974,9 @@ struct KeyRules {
     /// An alert with no Default button has no default, and Return must not
     /// press one (focused or first).
     no_return: bool,
+    /// The titles of its `Destructive` buttons: Return on one presses
+    /// nothing. A task dialog tells no more of a button than its title.
+    destructive: Vec<String>,
     /// The task dialog, once created. Its loop runs the keys of dialogs
     /// opened meanwhile through the filter too (a file chooser's).
     dialog: Option<isize>,
@@ -986,12 +999,17 @@ thread_local! {
 pub(super) struct DialogKeys(HHOOK);
 
 impl DialogKeys {
-    pub(super) fn install(session: Option<&Rc<Shared>>, no_return: bool) -> DialogKeys {
+    pub(super) fn install(
+        session: Option<&Rc<Shared>>,
+        no_return: bool,
+        destructive: Vec<String>,
+    ) -> DialogKeys {
         let session = session.map(Rc::downgrade);
         KEY_RULES.with_borrow_mut(|rules| {
             rules.push(KeyRules {
                 session,
                 no_return,
+                destructive,
                 dialog: None,
             })
         });
@@ -1059,7 +1077,9 @@ pub(super) fn filter_key(msg: &MSG) -> bool {
     };
     // SAFETY: a plain query.
     let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
-    rules.no_return && enter && rules.dialog == Some(key(root))
+    enter
+        && rules.dialog == Some(key(root))
+        && (rules.no_return || rules.destructive.contains(&get_window_text(msg.hwnd)))
 }
 
 unsafe extern "system" fn dialog_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

@@ -79,16 +79,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, IsWindowEnabled, SetFocus, VIRTUAL_KEY, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateDialogIndirectParamW, CreateWindowExW, DestroyWindow, GetClientRect, GetForegroundWindow,
-    IsDialogMessageW, IsWindow, KillTimer, PostMessageW, SendMessageW, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BN_SETFOCUS,
-    BS_AUTOCHECKBOX, BS_NOTIFY, BS_PUSHBUTTON, DC_HASDEFID, DLGTEMPLATE, DM_GETDEFID,
-    GWLP_USERDATA, HMENU, IDCANCEL, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE,
-    UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE,
-    WM_CHAR, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETOBJECT, WM_INITDIALOG, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY,
-    WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN,
-    WS_GROUP, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    CreateDialogIndirectParamW, CreateWindowExW, DestroyWindow, GetClientRect, GetDlgCtrlID,
+    GetForegroundWindow, IsDialogMessageW, IsWindow, KillTimer, PostMessageW, SendMessageW,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, BM_GETCHECK,
+    BM_SETCHECK, BN_CLICKED, BN_SETFOCUS, BS_AUTOCHECKBOX, BS_NOTIFY, BS_PUSHBUTTON, DC_HASDEFID,
+    DLGTEMPLATE, DM_GETDEFID, GWLP_USERDATA, HMENU, IDCANCEL, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_SHOW, SW_SHOWNOACTIVATE, UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE,
+    WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_COMMAND, WM_CTLCOLORBTN,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_INITDIALOG,
+    WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE,
+    WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The control ids of the parts that are not buttons (a button's id is
@@ -1559,8 +1559,8 @@ pub(super) fn popup_of(shared: &Shared, msg: &MSG) -> Option<HWND> {
 }
 
 /// A key for drawn alert `popup`, from the app's loop: Return is dropped
-/// when the alert has no `Default` button; otherwise the dialog manager
-/// takes the key (Tab, the arrows, Space, Return, Escape). Whether it was
+/// when the alert has no `Default` button, and on a `Destructive` one,
+/// which only Space or a click presses; otherwise the dialog manager takes the key (Tab, the arrows, Space, Return, Escape). Whether it was
 /// dealt with, so the loop does not dispatch it.
 pub(super) fn route_key(shared: &Rc<Shared>, popup: HWND, msg: &MSG) -> bool {
     if msg.message == WM_KEYDOWN && scroll_key(shared, popup, msg.wParam.0 as u16) {
@@ -1571,8 +1571,14 @@ pub(super) fn route_key(shared: &Rc<Shared>, popup: HWND, msg: &MSG) -> bool {
         WM_CHAR => msg.wParam.0 == 0x0D,
         _ => false,
     };
-    let no_default = with_drawn(shared, popup, |d| d.default.is_none()).unwrap_or(true);
-    if enter && no_default {
+    // SAFETY: a plain query of the control the key is for.
+    let on = unsafe { GetDlgCtrlID(msg.hwnd) };
+    let nothing = with_drawn(shared, popup, |d| {
+        let on = usize::try_from(on - FIRST_BUTTON).ok();
+        let on = on.and_then(|i| d.buttons.get(i)).map(|b| b.role);
+        d.default.is_none() || on == Some(ButtonRole::Destructive)
+    });
+    if enter && nothing.unwrap_or(true) {
         return true;
     }
     // SAFETY: msg came from this thread's queue; popup is a live dialog.

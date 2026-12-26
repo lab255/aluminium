@@ -368,6 +368,57 @@ fn on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cance
     assert!(driver.alert_dialog().is_none());
 }
 
+/// With a default, Tab can still move the focus of a task dialog to the
+/// `Destructive` button: Return there presses nothing, neither it nor the
+/// default; Space presses it.
+#[test]
+fn return_on_a_focused_destructive_button_presses_nothing_and_space_presses_it() {
+    use super::tests_drawn_alerts::key;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_RETURN, VK_SPACE, VK_TAB};
+    let _serial = serial();
+    let results = Results::default();
+    let r = results.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Alerts", move || {
+                let r = r.clone();
+                Column::new()
+                    .padding(12.0)
+                    .child(Button::new("Ask").on_click(move || {
+                        let r = r.clone();
+                        show_alert(
+                            AlertOptions::new("Delete the file?")
+                                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Keep").role(ButtonRole::Default)),
+                            move |b| r.borrow_mut().push(b),
+                        );
+                    }))
+                    .into()
+            })
+            .size(300.0, 160.0),
+        ),
+    );
+    driver.hold_next_alert();
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 4);
+    // SAFETY: a plain query.
+    let on = || super::widgets::get_window_text(unsafe { GetFocus() });
+    assert_eq!(on(), "Keep", "the default has the focus");
+    for _ in 0..3 {
+        if on() != "Delete" {
+            key(&mut driver, VK_TAB.0);
+        }
+    }
+    assert_eq!(on(), "Delete", "Tab reaches it");
+    key(&mut driver, VK_RETURN.0);
+    driver.run_for(SETTLE * 4);
+    assert!(results.borrow().is_empty(), "Return answered the alert");
+    assert!(driver.alert_dialog().is_some(), "Return closed the alert");
+    key(&mut driver, VK_SPACE.0);
+    driver.run_for(SETTLE * 4);
+    assert_eq!(*results.borrow(), [Some(0)], "Space presses it");
+}
+
 /// Blocker from review, round 2: an alert whose only button is
 /// Destructive has no default, through the real task dialog: Return does
 /// not press Delete (the dialog stays up), and Escape closes it with no

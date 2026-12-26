@@ -218,10 +218,12 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                 && modifiers.is_empty()
                 && shared.core.return_key() == ReturnKey::FocusedControl =>
         {
-            let usable = shared
-                .state
-                .try_borrow()
-                .is_ok_and(|st| can_take_focus(&st, id));
+            // In a dialog, Return runs no destructive action: Space does.
+            let usable = shared.state.try_borrow().is_ok_and(|st| {
+                let role = st.widgets.get(&id.0).map(|w| w.button_role);
+                can_take_focus(&st, id)
+                    && (modal_before.is_none() || role != Some(ButtonRole::Destructive))
+            });
             if usable {
                 dispatch_event(shared, Event::Clicked { id });
             }

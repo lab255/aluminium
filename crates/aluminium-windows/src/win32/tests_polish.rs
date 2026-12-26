@@ -780,6 +780,52 @@ fn tab_goes_from_one_themed_button_to_the_next() {
     }
 }
 
+/// Tab and Shift+Tab go round the topmost dialog, and nowhere behind it.
+#[test]
+fn tab_stays_in_the_topmost_dialog() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let _serial = serial();
+    let mut driver = super::tests_drawing::start_themed(WindowAppearance::Light, || {
+        Column::new()
+            .child(Button::new("Open").on_click(|| {
+                for name in ["Lower", "Upper"] {
+                    std::mem::forget(show_modal_overlay(OverlayPlacement::Center, move || {
+                        Column::new()
+                            .child(TextInput::new().a11y_label(name))
+                            .child(Button::new("One"))
+                            .child(Button::new("Two"))
+                            .into()
+                    }));
+                }
+            }))
+            .child(TextInput::new().a11y_label("Page"))
+            .into()
+    });
+    let open = with_role(&driver, AccessibilityRole::Button)[0];
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    // The page's button and the lower dialog's two come first.
+    let buttons = with_role(&driver, AccessibilityRole::Button);
+    assert_eq!(buttons.len(), 5);
+    let stops = [
+        nth(&driver, WidgetKind::TextInput, 2),
+        buttons[3],
+        buttons[4],
+    ];
+    assert_eq!(driver.focused(), Some(stops[0]), "the first control");
+    for i in 1..=6 {
+        tab(&mut driver);
+        assert_eq!(driver.focused(), Some(stops[i % 3]), "Tab {i}");
+    }
+    let shared = driver.session().shared.clone();
+    let root = driver.window_hwnd(W).unwrap();
+    for i in 0..3 {
+        let from = driver.hwnd(stops[i]).unwrap();
+        let back = super::keyboard::next_stop(&shared, root, from, true);
+        assert_eq!(back, driver.hwnd(stops[(i + 2) % 3]), "back from {i}");
+    }
+}
+
 /// Tab leaves a list that is the window's only stop where it is.
 #[test]
 fn tab_in_a_window_with_one_list_keeps_the_focus() {
