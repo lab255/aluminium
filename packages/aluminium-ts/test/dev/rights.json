@@ -84,6 +84,20 @@
       {"cmd": "click", "label": "Go on"},
       {"wait": 40},
       {"cmd": "click", "label": "Log"},
-      {"check": "text", "is": "drawn by twelve; timer of twelve"}] }
+      {"check": "text", "is": "drawn by twelve; timer of twelve"}] },
+    { "name": "what the running version binds as it draws, because code that is over wrote, is its own", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'thirteen'"], ["// module", "count.set(0);\nvoid later().then(() => count.set(1));"]]}}, "is": {"outcome": "applied"}},
+      {"apply": {"edit": {"app.ts": [["'one'", "'fourteen'"], ["    ui.Text({ text: shown }),", "    ui.Text({ text: shown }),\n    Dyn(() => {\n      const n = count.get();\n      const [scope, total] = [createScope.bind(null), computed.bind(null, () => count.get())];\n      shared.given = {\n        make: () => { scope().run(() => effect(() => { log.push(`scope at ${n}`); })); return total().get; },\n        effect: effect.bind(null, () => { log.push(`effect at ${n}`); }),\n        start: setTimeout.bind(null, () => log.push(`timer at ${n}`), 5),\n      };\n      return ui.Text({ text: `drawn at ${n}` });\n    }),"]]}}, "is": {"outcome": "applied"}},
+      {"cmd": "click", "label": "Log"},
+      {"cmd": "click", "label": "Go on"},
+      {"check": "text", "is": "drawn at 1"},
+      {"cmd": "click", "label": "Use"},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "scope at 1; effect at 1; read by fourteen; timer at 1"},
+      {"cmd": "click", "label": "Add"},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "read by fourteen"}] }
   ]
 }

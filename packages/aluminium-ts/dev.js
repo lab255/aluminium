@@ -616,19 +616,22 @@ export function install(host) {
   /**
    * Have the package's functions remember who binds them. A bound function
    * has no frame, so one that a pinned module calls later looks as if that
-   * module had called the function itself.
+   * module had called the function itself. One that makes something is bound
+   * by whose code makes it (`makerIn`), one that asks by who may ask.
    */
   function ownBinds() {
     const { openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand } = shell;
-    const functions = [computed, effect, scopeOf, keepOf, onReload, registerFont, showAlert, openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand];
-    for (const f of [...functions, ...host.timers.flat().map((name) => globalThis[name])]) rememberBinder(f);
+    const makers = [computed, effect, scopeOf, ...host.timers.map(([start]) => globalThis[start])];
+    for (const f of makers) rememberBinder(f, (stack) => makerIn(stack) ?? whose(null, stack));
+    const functions = [keepOf, onReload, registerFont, showAlert, openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand];
+    for (const f of [...functions, ...host.timers.map(([, clear]) => globalThis[clear])]) rememberBinder(f);
   }
 
-  function rememberBinder(f) {
+  function rememberBinder(f, binds = (stack) => whose(null, stack)) {
     if (Object.hasOwn(f, 'bind')) return;
     const value = function (...given) {
       const bound = Function.prototype.bind.apply(f, given);
-      const by = keeping > 0 ? KEPT : whose(null, here());
+      const by = keeping > 0 ? KEPT : binds(here());
       if (by === null) return bound;
       return (...args) => {
         const was = binder;
