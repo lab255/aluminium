@@ -11,11 +11,17 @@ rust-version.workspace = true
 name = "alu"
 path = "src/main.rs"
 
+[features]
+# `alu dev`. An app shipped as this binary and a script can do without it.
+default = ["dev"]
+dev = ["aluminium-js/dev", "aluminium-capi/dev", "dep:serde_json"]
+
 [dependencies]
 aluminium = { workspace = true }
-aluminium-js = { workspace = true }
-aluminium-capi = { path = "../aluminium-capi", version = "0.1" }
+aluminium-js = { path = "../aluminium-js", version = "0.1", default-features = false }
+aluminium-capi = { path = "../aluminium-capi", version = "0.1", default-features = false }
 clap = { workspace = true }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 serde_json = "1"
