@@ -493,11 +493,11 @@ fn a_lists_ring_is_round_its_one_selected_row() {
     driver.pump(SETTLE);
     let list = driver.focused().expect("the list has the focus");
     let role = |d: &GtkTestDriver, id| d.snapshot(id).and_then(|s| s.a11y_role);
-    assert_eq!(role(&driver, list), Some("list".to_string()));
+    assert_eq!(role(&driver, list), Some("List".to_string()));
     let rows: Vec<WidgetId> = driver
         .document_order(MAIN)
         .into_iter()
-        .filter(|id| role(&driver, *id) == Some("list-item".to_string()))
+        .filter(|id| role(&driver, *id) == Some("ListItem".to_string()))
         .collect();
     assert_eq!(rows.len(), 3);
     assert_eq!(

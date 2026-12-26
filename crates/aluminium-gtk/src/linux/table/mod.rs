@@ -890,16 +890,18 @@ impl Table {
             .theme_at(ThemePlace::Widget(self.id))
             .or_else(|| shared.core.theme_at(ThemePlace::App));
         let Some(theme) = theme else { return };
-        let same = self
-            .inner
-            .borrow()
-            .paint
-            .as_ref()
-            .is_some_and(|p| p.theme == theme);
+        let (sidebar, same) = {
+            let inner = self.inner.borrow();
+            let model = inner.state.model.as_ref();
+            let sidebar = model.is_some_and(|m| m.style == TableStyle::Sidebar);
+            let paint = inner.paint.as_ref();
+            let same = paint.is_some_and(|p| p.theme == theme && p.sidebar == sidebar);
+            (sidebar, same)
+        };
         if same {
             return;
         }
-        let paint = Rc::new(Paint::new(theme, shared.layout_measurer.clone()));
+        let paint = Rc::new(Paint::new(theme, sidebar, shared.layout_measurer.clone()));
         let mut inner = self.inner.borrow_mut();
         inner.paint = Some(paint);
         inner.pending.all = true;
@@ -1127,6 +1129,9 @@ impl Table {
         }
         if let Some(look) = &look {
             css.push_str(&look::look_rules(&class, look));
+            if let Some(paint) = &paint {
+                css.push_str(&look::ring_rules(&class, look, &paint.theme));
+            }
         }
         drop(view);
         let mut tables = shared.tables.borrow_mut();

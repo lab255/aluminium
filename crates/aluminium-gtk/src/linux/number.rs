@@ -20,6 +20,12 @@ use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// The digits of a value a spin button has room for at its narrowest. A
+/// longer one scrolls in its field, as in any entry: GTK would ask for the
+/// room its range's ends need, which the core, sizing every number input
+/// alike, does not give, and the buttons would not fit.
+pub(crate) const LEAST_CHARS: i32 = 3;
+
 /// Steps at or above this keep the adjustment in plain units.
 const SCALED_BELOW: f64 = 1e-4;
 
@@ -52,6 +58,7 @@ impl NumberField {
         let spin = gtk4::SpinButton::with_range(0.0, 1.0, 1.0);
         spin.set_update_policy(gtk4::SpinButtonUpdatePolicy::Always);
         spin.set_numeric(false);
+        spin.set_width_chars(LEAST_CHARS);
         let state = Rc::new(State {
             value: Cell::new(0.0),
             min: Cell::new(0.0),

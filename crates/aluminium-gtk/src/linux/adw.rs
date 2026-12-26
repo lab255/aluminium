@@ -67,9 +67,12 @@ pub(crate) const ROLE_CLASSES: [&str; 5] = [
     "alu-role-popover",
 ];
 
-/// How far a popover-role surface's hairline and shadow reach past its
-/// frame: the shadow's 2 + 14 + 3 points, and the hairline's one.
-pub(crate) const POPOVER_REACH: f32 = 20.0;
+/// Whether the stylesheet draws `widget`'s shadow, outside its frame: a
+/// surface with one of the role classes for something raised. Its content is
+/// clipped to its outline (`Overflow::Hidden`, set with the class).
+pub(crate) fn casts_own_shadow(widget: &gtk4::Widget) -> bool {
+    widget.has_css_class("card") || widget.has_css_class("alu-role-popover")
+}
 
 /// The backend's role rules (libadwaita 1.5+ names every colour used).
 ///

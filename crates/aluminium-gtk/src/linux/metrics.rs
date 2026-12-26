@@ -403,10 +403,15 @@ impl<'a> Lab<'a> {
                 } else {
                     MIN_TEXT_FIELD_WIDTH
                 };
-                ControlMetrics::fixed(m.min_w.max(floor), height)
+                let metrics = ControlMetrics::fixed(m.min_w.max(floor), height)
                     .with_chrome(m.min_w, (height - body_line).max(0.0))
                     .with_height_per_font_point(per_point)
-                    .with_alignment_insets(m.insets)
+                    .with_alignment_insets(m.insets);
+                match kind {
+                    // Narrower, it would lose one of its buttons.
+                    WidgetKind::NumberInput => metrics.with_min_size(m.min_w, height),
+                    _ => metrics,
+                }
             }
             WidgetKind::Slider => {
                 let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 1.0, 0.01);
@@ -552,6 +557,7 @@ fn text_field(size: f32, password: bool) -> gtk4::Widget {
 
 fn spin(size: f32) -> gtk4::Widget {
     let spin = gtk4::SpinButton::with_range(0.0, 100.0, 1.0);
+    spin.set_width_chars(super::number::LEAST_CHARS);
     set_text_attrs(spin.upcast_ref(), &font(size).attrs());
     spin.upcast()
 }

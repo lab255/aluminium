@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use aluminium_core::protocol::{ColorValue, Rgba, TableLook};
+use aluminium_core::theme::{FocusRingBands, ThemeSnapshot};
 use gtk4::gdk;
 
 /// Rules for every table, whatever its look.
@@ -42,6 +43,10 @@ columnview.alu-table.alu-no-header > header { min-height: 0; }
 const PLAIN_GTK: &str = "\
 columnview.alu-table:not(.alu-look) > header {
   box-shadow: inset 0 -1px alpha(currentColor, 0.15); }
+/* Its ring on a selected row is the colour of the selection. */
+listview.alu-table:not(.alu-look) > row:selected:focus:focus-visible,
+columnview.alu-table:not(.alu-look) > listview > row:selected:focus:focus-visible {
+  outline-color: alpha(@theme_selected_fg_color, 0.8); }
 ";
 
 /// A colour as CSS.
@@ -150,14 +155,19 @@ pub(super) fn look_rules(class: &str, look: &TableLook) -> String {
         );
     }
     state(&mut s, ".alu-row-disabled", &look.disabled);
+    // Straight, and clear of a rounded row's corners: a shadow or a border
+    // would follow them up.
     if look.separator_width > 0.0 {
         let _ = writeln!(
             s,
             "listview.{class}.alu-lines > row:not(:last-child), \
              columnview.{class}.alu-lines > listview > row:not(:last-child) {{ \
-             box-shadow: inset 0 -{w}px {c}; }}",
+             background-image: linear-gradient({c}, {c}); \
+             background-size: calc(100% - {ends}px) {w}px; \
+             background-position: center bottom; background-repeat: no-repeat; }}",
             w = look.separator_width,
-            c = css(look.separator)
+            c = css(look.separator),
+            ends = 2.0 * look.row_radius.max(0.0),
         );
     }
     let _ = writeln!(
@@ -186,6 +196,29 @@ pub(super) fn look_rules(class: &str, look: &TableLook) -> String {
             look.border_width.max(0.0),
             css(look.border),
             look.corner_radius.max(0.0)
+        );
+    }
+    s
+}
+
+/// The focus ring of the row the keyboard is on, in a table with a look:
+/// the theme's width, in a colour that shows on that row's fill.
+pub(super) fn ring_rules(class: &str, look: &TableLook, theme: &ThemeSnapshot) -> String {
+    let ring = FocusRingBands::within(&theme.theme().metrics).ring;
+    let mut s = String::new();
+    for (state, fill) in [
+        ("", look.background),
+        (":selected", look.selected.background),
+    ] {
+        let fill = super::super::props::resolve_color(fill);
+        let _ = writeln!(
+            s,
+            "listview.{class} > row{state}:focus:focus-visible, \
+             columnview.{class} > listview > row{state}:focus:focus-visible {{ \
+             outline: {}px solid {}; outline-offset: {}px; }}",
+            ring.width(),
+            css(ColorValue::Rgba(super::super::ring::color_on(fill))),
+            -ring.inner,
         );
     }
     s

@@ -478,8 +478,6 @@ fn collect_focusable(
             | K::DatePicker
             | K::ColorWell
             | K::Table
-            | K::DatePicker
-            | K::ColorWell
     );
     let focusable = node.explicit_focusable.unwrap_or(kind_focusable)
         || node

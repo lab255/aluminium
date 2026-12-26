@@ -22,7 +22,9 @@
 use super::canvas::Canvas;
 use super::native::Native;
 use super::{Shared, State};
-use aluminium_core::protocol::{AccessibilityRole, CornerRadii, NativeParent, Rect, WidgetId};
+use aluminium_core::protocol::{
+    AccessibilityRole, CornerRadii, NativeParent, Rect, Rgba, WidgetId,
+};
 use aluminium_core::theme::{
     ensure_contrast, focused_row, FocusRingBands, FocusRow, Platform, ThemePlace, ThemeSnapshot,
 };
@@ -165,16 +167,20 @@ fn ring(shared: &Shared) -> Option<Ring> {
 /// The ring's colour on `fill`, where it is not the platform's: a kit may
 /// fill a selected row with the accent, on which GTK's ring, the accent
 /// too, cannot be seen.
-fn color_over(
-    theme: &ThemeSnapshot,
-    fill: aluminium_core::protocol::Rgba,
-) -> Option<aluminium_core::protocol::Rgba> {
+fn color_over(theme: &ThemeSnapshot, fill: Rgba) -> Option<Rgba> {
     if theme.theme().native_palette == Some(Platform::Linux) || fill.a < 255 {
         return None;
     }
+    let color = color_on(fill);
+    (color.a == 255).then_some(color)
+}
+
+/// The platform's ring, or, where that is too faint on `fill`, the nearest
+/// colour that is not.
+pub(super) fn color_on(fill: Rgba) -> Rgba {
     let accent = super::palette::resolve(aluminium_core::protocol::SystemColor::Accent);
-    let color = ensure_contrast(accent, fill, LEAST_CONTRAST);
-    (color != accent).then_some(color)
+    let ring = Rgba { a: 153, ..accent }; // `css`'s 0.6
+    ensure_contrast(ring, fill, LEAST_CONTRAST)
 }
 
 /// The row of the focused `list` that shows its ring, by the core's rule.

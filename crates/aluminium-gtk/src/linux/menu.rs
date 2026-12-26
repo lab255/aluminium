@@ -219,6 +219,14 @@ pub(crate) fn accelerator(shortcut: Shortcut) -> Option<String> {
     Some(accel)
 }
 
+/// Whether GTK shows `accel` as the words of `title`.
+fn says_the_same(accel: &str, title: &str) -> bool {
+    gtk4::accelerator_parse(accel).is_some_and(|(key, modifiers)| {
+        let shown = gtk4::accelerator_get_label(key, modifiers);
+        shown.to_lowercase() == title.trim().to_lowercase()
+    })
+}
+
 /// Build the `GMenu` for `menu`, collecting its items.
 fn model(menu: &NativeMenu, group: &str, items: &mut Vec<NativeMenuItem>) -> gio::Menu {
     let out = gio::Menu::new();
@@ -236,7 +244,12 @@ fn model(menu: &NativeMenu, group: &str, items: &mut Vec<NativeMenuItem>) -> gio
                     Some(&label(&item.title)),
                     Some(&format!("{group}.{}", action_name(item.id))),
                 );
-                if let Some(accel) = item.shortcut.and_then(accelerator) {
+                let accel = item.shortcut.and_then(accelerator);
+                // "Delete" on the Delete key is not written twice in a
+                // context menu. The key works all the same.
+                let shown = accel
+                    .filter(|accel| group != CONTEXT_GROUP || !says_the_same(accel, &item.title));
+                if let Some(accel) = shown {
                     gitem.set_attribute_value("accel", Some(&accel.to_variant()));
                 }
                 section.append_item(&gitem);

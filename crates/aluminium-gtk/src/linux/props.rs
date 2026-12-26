@@ -601,15 +601,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 if let Some(class) = role.and_then(super::adw::role_class) {
                     canvas.add_css_class(class);
                 }
-                // Nothing inside covers a popover's rounded corners, as in
-                // GTK's own.
-                canvas.set_overflow(
-                    if role == Some(aluminium_core::protocol::SurfaceRole::Popover) {
-                        gtk4::Overflow::Hidden
-                    } else {
-                        gtk4::Overflow::Visible
-                    },
-                );
+                // Nothing inside covers the rounded corners of a card or a
+                // popover, as in GTK's own.
+                let raised = super::adw::casts_own_shadow(canvas.upcast_ref());
+                canvas.set_overflow(match raised {
+                    true => gtk4::Overflow::Hidden,
+                    false => gtk4::Overflow::Visible,
+                });
             }
         }
         Prop::SplitPanes(panes) => {
@@ -620,9 +618,17 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // GNOME has no per-window divider persistence; the app keeps the
         // positions it is told through `SplitChanged`.
         Prop::SplitAutosave(_) => {}
-        // A themed field's chrome: the entry inside keeps its own frame
-        // here until the GTK field-chrome rule reads this marker.
-        Prop::FieldChrome(_) => {}
+        // A themed field draws the frame and the focus of the editor in it,
+        // which draws neither (`css`).
+        Prop::FieldChrome(chrome) => {
+            if let Native::Surface { canvas, .. } = &entry.native {
+                if chrome {
+                    canvas.add_css_class("alu-field-chrome");
+                } else {
+                    canvas.remove_css_class("alu-field-chrome");
+                }
+            }
+        }
         Prop::Borderless(borderless) => {
             // A flat entry (the theme's `.flat`: no frame or background,
             // its focus outline kept); a text area with no frame whose
