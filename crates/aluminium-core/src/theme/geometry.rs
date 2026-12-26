@@ -209,44 +209,63 @@ pub fn rings_its_parts(role: Option<AccessibilityRole>) -> bool {
     )
 }
 
-/// What a backend that draws the focus ring itself draws it round: what the
-/// control paints, not the empty width beside it. `frame` is the focused
-/// surface's. `paints` says whether the ring is round all of it: it shows a
-/// background or a border of its own, or its role is not one of
-/// [`rings_its_parts`]. Otherwise the ring is round `parts`, the frames of
-/// the visible labels, shapes and painting surfaces inside it, in `frame`'s
-/// coordinates, with `depth` ([`FocusRingBands::depth`]) of room for the
-/// ring outside them, as far as `frame` has it. With no part that has a
-/// size, it is `frame`.
+/// The air between what a checkbox, switch or radio button paints and its
+/// focus ring, in points, where there is room for it ([`ring_frame`]). A
+/// theme's keyline lies in it.
+pub const RING_AIR: f32 = 2.0;
+
+fn edges(r: Rect) -> [f32; 4] {
+    [r.x, r.y, r.x + r.width, r.y + r.height]
+}
+
+/// The outer edge of the focus ring of a control that has it round its
+/// parts ([`rings_its_parts`]). `frame` is the control's own, `painted` is
+/// round everything it shows, and `room` is what all the clips it is in
+/// leave: all three in the same coordinates.
 ///
-/// The ring's corners are the surface's own where `paints`, and the theme's
-/// `RadiusSmall` where not.
-pub fn ring_frame(
-    frame: Rect,
-    paints: bool,
-    parts: impl IntoIterator<Item = Rect>,
-    depth: f32,
-) -> Rect {
-    if paints {
-        return frame;
-    }
-    let edges = |r: Rect| (r.x, r.y, r.x + r.width, r.y + r.height);
-    let all = parts
-        .into_iter()
-        .filter(|r| r.width > 0.0 && r.height > 0.0)
-        .map(edges)
-        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
-    let Some((left, top, right, bottom)) = all else {
-        return frame;
+/// Each side by itself lies [`RING_AIR`] and the ring's width outside
+/// `painted`, or as far out as `room` goes. It never comes further in than
+/// the ring of a control that has no room at all: round `painted` with the
+/// ring's own [`depth`](FocusRingBands::depth), as far as `frame` has it, so
+/// that it lies on the control's edge at worst. Where `room` ends further in
+/// than that, the control itself is cut there (it is half scrolled away),
+/// and the ring is cut with it.
+///
+/// Draw [`FocusRingBands::within`] in the result, cut to `room`.
+/// [`UiCore::focus_ring`](crate::UiCore::focus_ring) finds all of this.
+pub fn ring_frame(frame: Rect, painted: Rect, room: Rect, bands: &FocusRingBands) -> Rect {
+    let (own, whole, room) = (edges(painted), edges(frame), edges(room));
+    let (air, depth) = (RING_AIR + bands.ring.width(), bands.depth());
+    let near = |i: usize| {
+        let inmost = (own[i] - depth).max(whole[i]).min(own[i]);
+        (own[i] - air).max(room[i]).min(inmost)
     };
-    let whole = edges(frame);
-    let (left, top) = ((left - depth).max(whole.0), (top - depth).max(whole.1));
-    let (right, bottom) = ((right + depth).min(whole.2), (bottom + depth).min(whole.3));
-    match right > left && bottom > top {
-        true => Rect::new(left, top, right - left, bottom - top),
-        // Every part lies outside: nothing of the control is seen there.
-        false => frame,
-    }
+    let far = |i: usize| {
+        let inmost = (own[i] + depth).min(whole[i]).max(own[i]);
+        (own[i] + air).min(room[i]).max(inmost)
+    };
+    let (left, top, right, bottom) = (near(0), near(1), far(2), far(3));
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+/// The corners of [`ring_frame`]'s result `ring`: `radii`, those of
+/// `painted`, as they are where a side of the ring lies on it, and with the
+/// same centres where both sides lie outside.
+pub fn ring_corners(ring: Rect, painted: Rect, radii: CornerRadii) -> CornerRadii {
+    let (ring_at, own) = (edges(ring), edges(painted));
+    let out = |across: usize, down: usize| {
+        let by = |i: usize| (ring_at[i] - own[i]).abs();
+        by(across).min(by(down))
+    };
+    let grown = |r: f32, by: f32| if r > 0.0 { r + by } else { 0.0 };
+    let r = radii.fitted(painted.width, painted.height);
+    CornerRadii::new(
+        grown(r.top_left, out(0, 1)),
+        grown(r.top_right, out(2, 1)),
+        grown(r.bottom_right, out(2, 3)),
+        grown(r.bottom_left, out(0, 3)),
+    )
+    .fitted(ring.width, ring.height)
 }
 
 #[cfg(test)]
@@ -380,31 +399,57 @@ mod tests {
         );
     }
 
+    /// A checkbox 48 points wide and 20 high in a 360-point shell: its box
+    /// starts at the shell's edge.
     #[test]
-    fn a_ring_is_round_what_the_control_paints() {
-        let frame = Rect::new(10.0, 20.0, 360.0, 34.0);
-        let (mark, label) = (
-            Rect::new(10.0, 27.0, 20.0, 20.0),
-            Rect::new(38.0, 28.0, 30.0, 18.0),
-        );
-        // Room for the ring above, below and after; the frame ends before.
+    fn a_ring_lies_outside_as_far_as_there_is_room() {
+        let frame = Rect::new(0.0, 0.0, 360.0, 34.0);
+        let painted = Rect::new(0.0, 7.0, 48.0, 20.0);
+        let sides = |theme: &Theme, room: [f32; 4]| {
+            let [l, t, r, b] = room;
+            let bands = FocusRingBands::within(&theme.metrics);
+            edges(ring_frame(
+                frame,
+                painted,
+                Rect::new(l, t, r - l, b - t),
+                &bands,
+            ))
+        };
+        let (gnome, fluent) = (Theme::adwaita(), Theme::fluent());
+        // Open space: 2 of air and 2 of ring.
+        let open = [-100.0, -100.0, 900.0, 900.0];
+        for theme in [&gnome, &fluent] {
+            assert_eq!(sides(theme, open), [-4.0, 3.0, 52.0, 31.0]);
+        }
+        // A clip at the shell's edge, and one a point beside it: that side
+        // alone moves.
+        for (left, ring) in [(0.0, 0.0), (-1.0, -1.0), (-3.0, -3.0), (-4.0, -4.0)] {
+            let room = [left, -100.0, 900.0, 900.0];
+            assert_eq!(sides(&gnome, room), [ring, 3.0, 52.0, 31.0]);
+        }
+        // No room anywhere: round what is painted, by the ring's depth,
+        // inside the shell.
+        let none = [0.0, 7.0, 48.0, 27.0];
+        assert_eq!(sides(&gnome, none), [0.0, 5.0, 50.0, 29.0]);
+        assert_eq!(sides(&fluent, none), [0.0, 4.0, 51.0, 30.0]);
+        // Half scrolled away: cut with the control, not drawn round the rest.
+        let half = [-100.0, 17.0, 900.0, 900.0];
+        assert_eq!(sides(&gnome, half), [-4.0, 5.0, 52.0, 31.0]);
+    }
+
+    #[test]
+    fn a_rings_corners_share_the_controls_centres_where_it_lies_outside() {
+        let painted = Rect::new(0.0, 0.0, 48.0, 40.0);
+        let radii = CornerRadii::all(4.0);
+        let open = Rect::new(-4.0, -4.0, 56.0, 48.0);
+        assert_eq!(ring_corners(open, painted, radii), CornerRadii::all(8.0));
+        let at_the_left = Rect::new(0.0, -4.0, 52.0, 48.0);
         assert_eq!(
-            ring_frame(frame, false, [mark, label], 2.0),
-            Rect::new(10.0, 25.0, 60.0, 24.0)
+            ring_corners(at_the_left, painted, radii),
+            CornerRadii::new(4.0, 8.0, 8.0, 4.0)
         );
-        assert_eq!(ring_frame(frame, true, [mark, label], 2.0), frame);
-        assert_eq!(ring_frame(frame, false, [], 2.0), frame);
-        // An empty label counts for nothing, wherever it is.
-        let empty = Rect::new(300.0, 28.0, 0.0, 18.0);
-        assert_eq!(
-            ring_frame(frame, false, [mark, empty], 2.0),
-            Rect::new(10.0, 25.0, 22.0, 24.0)
-        );
-        // Never past the frame, and never nothing.
-        let wide = Rect::new(0.0, 0.0, 900.0, 900.0);
-        assert_eq!(ring_frame(frame, false, [wide], 2.0), frame);
-        let away = Rect::new(500.0, 27.0, 20.0, 20.0);
-        assert_eq!(ring_frame(frame, false, [away], 2.0), frame);
+        let square = CornerRadii::all(0.0);
+        assert_eq!(ring_corners(open, painted, square), square);
     }
 
     #[test]
