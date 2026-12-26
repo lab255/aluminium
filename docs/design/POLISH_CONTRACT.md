@@ -48,8 +48,10 @@ paints `within()`'s bands in its `frame` and works out no geometry of its own.
 * **Each side is clamped to the room by itself.** The room is what all the
   clips round the control leave together: every scroll view, split view pane,
   table and table cell, the window, and every surface with an outline of its
-  own (inside its border). A side without room moves in until it fits, the
-  others stay.
+  own (inside its border). Of a scroll view it is what the content shows in,
+  without the lane of a classic scroll bar (an overlay bar has none); of a
+  table the rows' part, without the header. A side without room moves in
+  until it fits, the others stay.
 * **A side never comes further in than the ring with no room at all**:
   `depth()` outside what is painted, but inside the control's own frame. A
   box or circle starts at its shell's edge, so on that side the ring then
@@ -92,7 +94,10 @@ and `clip` stay. `room` changes. `frame` and `radii` change only
 while a side is short of room: a clamped side moves against the content, an
 unclamped ring goes with the content and need not be moved, only cut anew.
 Nothing is laid out and nothing is sent; the core reads its last layout and
-`NativeGeometry::scroll_offset`, so do not hold a borrow that needs. `None`
+`NativeGeometry::scroll_offset`, so do not hold a borrow that needs. For a
+table that must answer how far the rows are scrolled **less the height of a
+shown header**, as Win32 and AppKit do: with `None` the rows count as
+unscrolled. `None`
 means the widget is gone, has no frame yet, or the core is in the middle of
 something: keep the ring there is until the next batch.
 
@@ -231,7 +236,7 @@ cell or header**, or tables and lists drift apart.
 | W2 | Two swatches' rings have 2 points between them, inside the same press area: 1 at each side, and both below, so that the grid starts on the theme's step. A press anywhere in that area is of the colour it went down on, and a palette that changes meanwhile cancels it. The colour keeps the theme's radius (Fluent 2) and the ring is concentric (4). AppKit's are as they were | `a_swatchs_ring_is_clear_of_the_next_one` (core) |
 | W5, rails and square | The colours end inside the border with round corners of their own | `the_pickers_colours_follow_their_frames_corners` (core) |
 | W6, W7 | On Windows and GNOME the core no longer draws a focused button, checkbox, radio, switch or slider a border in the ring's colour. The backend draws the whole ring, and only while the window shows focus cues | `a_windows_or_gnome_controls_focus_is_drawn_once`, `a_ring_is_round_what_a_control_paints_…` |
-| Ring outside checkboxes, switches and radio buttons | Rule 1: `UiCore::focus_ring` | `a_rings_side_without_room_moves_in_alone`, `a_ring_is_cut_with_a_control_scrolled_half_away`, `a_ring_names_the_nearest_clip_…`, `a_ring_stays_in_its_pane_…`, `the_kits_forms_and_lists_leave_a_ring_its_room` |
+| Ring outside checkboxes, switches and radio buttons | Rule 1: `UiCore::focus_ring` | `a_rings_side_without_room_moves_in_alone`, `a_ring_is_cut_with_a_control_scrolled_half_away`, `a_ring_names_the_nearest_clip_…`, `a_ring_stays_in_its_pane_…`, `a_rings_room_ends_before_a_classic_scroll_bar`, `a_rings_room_in_a_cell_…`, `the_kits_forms_and_lists_leave_a_ring_its_room` |
 | W8 | Under a contrast theme every outline and divider is the text's colour | `a_contrast_themes_outlines_are_its_texts_colour` (core) |
 | Segments' press area | Rule 6. The track takes a press in the 2 points round its painted segments for the segment there, so what is pressed is as high as the control: 32 on Windows, 34 on GNOME, and 24, or what its text needs (27 with Fluent's), for `ControlSize::Small`, which an author has to ask for. No new surface | `a_segments_target_is_as_high_as_its_track` |
 | Radii | Rule 3, fitted once | `a_surfaces_radii_arrive_fitted_in_proportion` |

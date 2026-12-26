@@ -347,6 +347,12 @@ impl ChromeState {
         }
     }
 
+    /// Whether `item` is on a window's toolbar now, and enabled.
+    pub(crate) fn toolbar_item_enabled(&self, item: ToolbarItemId) -> bool {
+        let entry = self.toolbar_items.get(&item);
+        entry.is_some_and(|e| !e.retired && e.state.get().0)
+    }
+
     /// The menu with `item` is the one the user sees on status item `id`.
     pub(crate) fn status_menu_shown(&mut self, id: StatusItemId, item: MenuItemId) {
         if self.status_items.contains_key(&id) {
@@ -628,8 +634,15 @@ pub(crate) fn install_toolbar(
         // Focus handles attach once their field is on the backend's
         // toolbar, so a request made before (pending) follows `SetToolbar`.
         if sent {
-            for (focus, action) in texts.focuses {
-                focus.set_action(Some(action));
+            for (focus, item) in texts.focuses {
+                let early = focus.take_early();
+                let ask = handle.clone();
+                focus.set_action(Some(Rc::new(move || {
+                    ask(&mut |host| host.focus_toolbar_item(window, item, None))
+                })));
+                if early.is_some() {
+                    handle(&mut |host| host.focus_toolbar_item(window, item, early));
+                }
             }
         }
     });
@@ -643,7 +656,7 @@ type SearchText = Rc<dyn Fn() -> String>;
 #[derive(Default)]
 struct SearchTexts {
     texts: Vec<(ToolbarItemId, String)>,
-    focuses: Vec<(crate::runtime::FocusHandle, Rc<dyn Fn()>)>,
+    focuses: Vec<(crate::runtime::FocusHandle, ToolbarItemId)>,
 }
 
 /// A search field's app-written text: sent now and whenever it changes
@@ -702,11 +715,7 @@ fn control_search_field(
         }
     }
     if let Some(focus) = focus {
-        let handle = handle.clone();
-        let action: Rc<dyn Fn()> = Rc::new(move || {
-            handle(&mut |host| host.emit(Mutation::FocusToolbarItem { window, item: id }))
-        });
-        initial.focuses.push((focus.clone(), action));
+        initial.focuses.push((focus.clone(), id));
         on_cleanup(move || focus.set_action(None));
     }
     Some(shown)

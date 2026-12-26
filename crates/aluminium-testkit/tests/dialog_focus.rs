@@ -581,6 +581,128 @@ fn a_focus_asked_for_behind_open_dialogs_waits_for_them() {
     }
 }
 
+/// Two fields and a toolbar's search field; their handles, and how to open
+/// a dialog with a field of its own.
+fn with_search(preset: Preset) -> (HeadlessUi, [FocusHandle; 3], Signal<bool>) {
+    with_search_asked(preset, true, |_| [(); 3])
+}
+
+/// [`with_search`], its search field `enabled` or not; `ask` runs before the
+/// window is there.
+fn with_search_asked(
+    preset: Preset,
+    enabled: bool,
+    ask: impl Fn(&[FocusHandle; 3]) -> [(); 3],
+) -> (HeadlessUi, [FocusHandle; 3], Signal<bool>) {
+    use aluminium_core::view::{Toolbar, ToolbarItem};
+    let handles: [FocusHandle; 3] = std::array::from_fn(|_| FocusHandle::new());
+    ask(&handles);
+    let [a, b, search] = handles.clone();
+    let enabled = signal(enabled);
+    let body = move || {
+        Column::new()
+            .child(Button::new("Open").test_id("open").on_click(|| {
+                drop(rename(|| TextInput::new().test_id("name").autofocus().into()).show())
+            }))
+            .child(TextInput::new().test_id("a").focus_handle(&a))
+            .child(TextInput::new().test_id("b").focus_handle(&b))
+            .into()
+    };
+    let window = Window::new("t", body).size(500.0, 400.0).toolbar(move || {
+        let field = ToolbarItem::search("Search").focus_handle(&search);
+        Toolbar::new().item(field.enabled(move || enabled.get()))
+    });
+    let core = UiCore::new(App::new().theme(preset.theme()).window(window));
+    core.set_metrics(PresetMetrics::new(preset));
+    let mut ui = HeadlessUi::from_core(core, aluminium_core::headless::headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    (ui, handles, enabled)
+}
+
+/// What has the keyboard in [`with_search`]'s window: "search", or a widget.
+fn keyboard(ui: &HeadlessUi) -> String {
+    match ui.windows[&W].focused_toolbar_item {
+        Some(_) => "search".into(),
+        None => focused(ui),
+    }
+}
+
+/// A toolbar's search field is behind an open dialog like any other.
+#[test]
+fn a_toolbars_search_field_waits_for_the_dialog() {
+    for preset in Preset::ALL {
+        let (mut ui, [_, _, search], enabled) = with_search(preset);
+        press(&mut ui, "open");
+        assert_eq!(keyboard(&ui), "name", "{preset}");
+        search.focus();
+        ui.flush();
+        assert_eq!(keyboard(&ui), "name", "{preset}: it stays in the dialog");
+        key(&mut ui, Key::Escape);
+        assert!(ui.find_by_test_id("name").is_none(), "{preset}: closed");
+        assert_eq!(keyboard(&ui), "search", "{preset}");
+        // One that is disabled by then is passed over, as a field is.
+        press(&mut ui, "open");
+        search.focus();
+        ui.flush();
+        enabled.set(false);
+        ui.flush();
+        key(&mut ui, Key::Escape);
+        assert_eq!(keyboard(&ui), "open", "{preset}");
+    }
+}
+
+/// The last request counts, also of a target asked for before, whether it
+/// is a widget or a toolbar's field, with a dialog open or without, and
+/// however the requests fall into batches.
+#[test]
+fn the_last_focus_request_wins_however_they_are_batched() {
+    let names = ["a", "b", "search"];
+    for preset in Preset::ALL {
+        for order in [[1, 0, 1], [2, 0, 2], [0, 2, 0], [0, 1, 2], [2, 1, 0]] {
+            for (dialog, each) in [(true, false), (true, true), (false, false), (false, true)] {
+                let (mut ui, handles, _) = with_search(preset);
+                if dialog {
+                    press(&mut ui, "open");
+                }
+                for i in order {
+                    handles[i].focus();
+                    if each {
+                        ui.flush();
+                    }
+                }
+                ui.flush();
+                if dialog {
+                    assert_eq!(keyboard(&ui), "name", "{preset} {order:?}");
+                    key(&mut ui, Key::Escape);
+                }
+                let last = names[order[2]];
+                let what = format!("{preset} {order:?} dialog {dialog} each {each}");
+                assert_eq!(keyboard(&ui), last, "{what}");
+            }
+        }
+    }
+}
+
+/// So does the last one made before the window is there, though a toolbar is
+/// put in before the content. A disabled search field is no request.
+#[test]
+fn the_last_request_made_before_the_window_opens_wins() {
+    let names = ["a", "b", "search"];
+    for preset in Preset::ALL {
+        for order in [[1, 0, 1], [2, 0, 2], [0, 2, 0], [0, 1, 2], [2, 1, 0]] {
+            for enabled in [true, false] {
+                let ask = |handles: &[FocusHandle; 3]| order.map(|i| handles[i].focus());
+                let (ui, _, _) = with_search_asked(preset, enabled, ask);
+                let mut last = order.iter().rev().filter(|i| enabled || **i != 2);
+                let last = names[*last.next().expect("a widget")];
+                let what = format!("{preset} {order:?} enabled {enabled}");
+                assert_eq!(keyboard(&ui), last, "{what}");
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Return on a destructive action
 

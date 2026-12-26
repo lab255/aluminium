@@ -3,7 +3,10 @@
 
 use super::UiCore;
 use crate::protocol::{CornerRadii, NativeParent, Rect, WidgetId};
-use crate::theme::{ring_corners, ring_frame, FocusRingBands, MetricToken, ThemeMetrics};
+use crate::theme::{
+    ring_corners, ring_frame, table_header_height, FocusRingBands, MetricToken, TextRole,
+    ThemeMetrics, ThemePlace,
+};
 
 /// Where a focus ring goes. The rectangles are in the control's own
 /// coordinates, in logical points: its frame's top-left corner is (0, 0), so
@@ -16,7 +19,9 @@ pub struct RingPlace {
     pub frame: Rect,
     /// Its corners.
     pub radii: CornerRadii,
-    /// What every clip round the control leaves: cut the ring to it.
+    /// What every clip round the control leaves: cut the ring to it. Of a
+    /// scroll view that is what its content shows in, without the lane of
+    /// classic scroll bars; of a table its rows' part, without the header.
     pub room: Rect,
     /// The content the nearest of those clips cuts: a scroll view's, a split
     /// view's pane, a table's cell, that of a surface with an outline of its
@@ -48,7 +53,15 @@ impl UiCore {
     /// or has no frame yet, and while the core is borrowed: keep the ring
     /// there is until the batch that follows.
     pub fn focus_ring(&self, id: WidgetId, metrics: &ThemeMetrics) -> Option<RingPlace> {
-        let ground = self.inner.try_borrow().ok()?.tree.ring_ground(id)?;
+        let tables = self.inner.try_borrow().ok()?.tree.headed_tables(id);
+        let header = |table: WidgetId| {
+            let theme = self.theme_at(ThemePlace::Widget(table))?;
+            let body = theme.type_style(TextRole::Body);
+            Some((table, table_header_height(theme.theme(), &body)))
+        };
+        let headers = tables.into_iter().map(header).collect::<Option<Vec<_>>>()?;
+        let ground = self.inner.try_borrow().ok()?;
+        let ground = ground.tree.ring_ground(id, &headers)?;
         let small = CornerRadii::all(metrics.get(MetricToken::RadiusSmall));
         let bands = FocusRingBands::within(metrics);
         let (frame, radii) = match ground.painted {

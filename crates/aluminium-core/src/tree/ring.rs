@@ -133,10 +133,37 @@ impl Tree {
         offset.unwrap_or((0.0, 0.0))
     }
 
+    /// The tables with a header that `widget` is in a cell of.
+    pub(crate) fn headed_tables(&self, widget: WidgetId) -> Vec<WidgetId> {
+        let mut tables = Vec::new();
+        let mut next = self.widget_lookup.get(&widget).copied();
+        while let Some(key) = next {
+            next = self.nodes.get(key).and_then(|n| n.parent);
+            if next.is_none() {
+                let Some(cell) = self.cells.iter().find(|c| c.root == key) else {
+                    break;
+                };
+                let table = cell.cell.table;
+                next = self.widget_lookup.get(&table).copied();
+                let headed = |p: &Prop| matches!(p, Prop::TableModel(m) if m.header);
+                let node = next.and_then(|key| self.nodes.get(key));
+                if node.is_some_and(|n| n.applied_props.iter().any(headed)) {
+                    tables.push(table);
+                }
+            }
+        }
+        tables
+    }
+
     /// Where the ring of `widget` may lie, from the last layout and where
-    /// the backend's scroll views are now. `None` for a widget that is gone
+    /// the backend's scroll views are now. `headers` has the height of each
+    /// of [`Self::headed_tables`]' headers. `None` for a widget that is gone
     /// or was not laid out.
-    pub(crate) fn ring_ground(&self, widget: WidgetId) -> Option<Ground> {
+    pub(crate) fn ring_ground(
+        &self,
+        widget: WidgetId,
+        headers: &[(WidgetId, f32)],
+    ) -> Option<Ground> {
         let start = *self.widget_lookup.get(&widget)?;
         let node = self.nodes.get(start)?;
         let own = self.emitted_frame(start)?;
@@ -163,14 +190,26 @@ impl Tree {
                 walk.cut(root, NativeParent::TableCell(cell.cell), walk.inside(root));
                 key = *self.widget_lookup.get(&cell.cell.table)?;
                 let table = self.emitted_frame(key)?;
-                let (dx, dy) = self.scrolled_by(cell.cell.table);
+                let id = cell.cell.table;
+                let header = headers.iter().find(|(t, _)| *t == id);
+                let header = header.map_or(0.0, |(_, height)| *height);
+                // A backend that does not say has its rows at rest, under
+                // the header.
+                let offset = self.geometry.as_ref().and_then(|g| g.scroll_offset(id));
+                let (dx, dy) = offset.unwrap_or((0.0, -header));
                 let (x, y) = walk.inside(root);
                 walk.at = (
                     table.x + cell.origin.0 + x - dx,
                     table.y + cell.origin.1 + y - dy,
                 );
                 let parent = NativeParent::TableCell(cell.cell);
-                walk.cut(table, parent, (x, y));
+                let body = Rect::new(
+                    table.x,
+                    table.y + header,
+                    table.width,
+                    (table.height - header).max(0.0),
+                );
+                walk.cut(body, parent, (x, y));
                 continue;
             };
             let outer = self.nodes.get(parent)?;
@@ -181,7 +220,15 @@ impl Tree {
                     // In the content, which does not move under what is in it.
                     let origin = walk.inside(area);
                     walk.at = (walk.at.0 - dx, walk.at.1 - dy);
-                    walk.cut(area, NativeParent::ScrollContent(id), origin);
+                    // A classic bar has a lane of its own beside the content.
+                    let bars = self.taffy.layout(outer.taffy).ok()?.scrollbar_size;
+                    let view = Rect::new(
+                        area.x,
+                        area.y,
+                        (area.width - bars.width).max(0.0),
+                        (area.height - bars.height).max(0.0),
+                    );
+                    walk.cut(view, NativeParent::ScrollContent(id), origin);
                 }
                 (ElementKind::SplitView, Some(split)) => {
                     let pane = outer.children.iter().position(|c| *c == key)? as u32;

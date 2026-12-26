@@ -2180,7 +2180,12 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
     let (cell, inside) = ui.host_placement(button).unwrap();
     assert!(inside);
     let t = ui.absolute_frame(table);
-    let (ax, ay) = (t.x + cell.x, t.y + cell.y);
+    // `host_placement` counts from the rows' top edge, under the header.
+    let theme = ui.core().theme_at(crate::theme::ThemePlace::Widget(table));
+    let theme = theme.expect("mounted");
+    let body = theme.type_style(crate::theme::TextRole::Body);
+    let header = crate::theme::table_header_height(theme.theme(), &body);
+    let (ax, ay) = (t.x + cell.x, t.y + header + cell.y);
     ui.click(&format!("Info {row}"));
     let details = ui.find_by_test_id("details").expect("popover shown");
     assert_eq!(ui.widget(details).text, format!("Details {row}"));
