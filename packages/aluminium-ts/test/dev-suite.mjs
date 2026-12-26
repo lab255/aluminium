@@ -1,0 +1,153 @@
+// The dev-mode tests of a worker-model host: the sessions that every host
+// plays (dev-sessions.mjs), and what only these hosts do.
+
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { devCliTests } from './dev-cli.mjs';
+import { openEntry } from '../host/runner.js';
+import { DEV_SESSIONS, DevApp, playDevSession } from './dev-sessions.mjs';
+
+export async function runDevSuite(host) {
+  const only = process.argv[2];
+  let failed = 0;
+  let passed = 0;
+  const test = async (name, run) => {
+    if (only && !name.includes(only)) return;
+    try {
+      await run();
+      passed++;
+      console.log(`ok   ${host.name} ${name}`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${host.name} ${name}\n${String(e?.stack ?? e).replace(/^/gm, '     ')}`);
+    }
+  };
+  for (const name of DEV_SESSIONS) await test(`session ${name}`, () => playDevSession(host, name));
+
+  /** Run `use` with an app of test/dev that is closed in any case. */
+  const withApp = (options, use) => async () => {
+    const app = await DevApp.open(host, 'failures', options);
+    try {
+      await use(app);
+    } finally {
+      await app.close();
+    }
+  };
+  const LOOP = 'while (true) {}';
+  const loops = {
+    'at the top level': { edit: { 'app.ts': [['// top level', LOOP]] } },
+    'in a root': { edit: { 'app.ts': [['// root', LOOP]] } },
+  };
+  for (const [where, change] of Object.entries(loops)) {
+    await test(`an endless loop ${where} is told of, and asks for a restart`, withApp({ loadTimeoutMs: 300 }, async (app) => {
+      const started = performance.now();
+      const { digest } = await app.client.status();
+      const result = await app.client.apply({ id: 'loop', base: digest, files: app.files(change) });
+      const took = performance.now() - started;
+      assert.deepEqual([result.outcome, result.reason, result.version, result.digest], ['needsRestart', 'unresponsive', 0, digest]);
+      assert.deepEqual([result.errors[0].kind, result.errors[0].at.path], ['timeout', 'app.ts']);
+      assert.ok(took < 3000, `after ${took} ms`);
+      // It still answers, and changes nothing.
+      const again = await app.client.apply({ id: 'more', base: digest, files: {} });
+      assert.deepEqual([again.outcome, again.reason], ['needsRestart', 'unresponsive']);
+      assert.equal((await app.client.status()).state, 'unresponsive');
+      assert.equal(app.events.get('restart').reason, 'unresponsive');
+    }));
+  }
+  await test('a worker that ends is told of', withApp({ loadTimeoutMs: 1000 }, async (app) => {
+    const { digest } = await app.client.status();
+    const files = app.files({ edit: { 'app.ts': [['// top level', 'process.exit(3);']] } });
+    const result = await app.client.apply({ id: 'exit', base: digest, files });
+    assert.deepEqual([result.outcome, result.reason], ['failed', 'stopped']);
+    assert.equal((await app.client.status()).state, 'stopped');
+  }));
+
+  // -- Every example ----------------------------------------------------------
+
+  const examples = fileURLToPath(new URL('../../../examples/', import.meta.url));
+  for (const entry of readdirSync(examples).filter((name) => name.endsWith('.ts'))) {
+    await test(`${entry} is reloaded in place`, async () => {
+      const dev = host.devMode({ loadTimeoutMs: 5000 });
+      const client = dev.client();
+      const session = await host.open(join(examples, entry), { dev });
+      try {
+        await session.settle();
+        assert.equal((await client.status()).state, 'running');
+        const before = session.command({ cmd: 'dump' });
+        const text = readFileSync(join(examples, entry), 'utf8');
+        for (const added of ['// more\n', '// yet more\n']) {
+          const { digest } = await client.status();
+          const result = await client.apply({ id: 'more', base: digest, files: { [entry]: added + text } });
+          assert.deepEqual([result.outcome, result.runtimeErrors, result.lost.remounted, result.lost.signals], ['applied', [], [], []], JSON.stringify(result));
+          await session.settle();
+          assert.deepEqual(session.command({ cmd: 'dump' }), before);
+        }
+      } finally {
+        await session.close();
+        client.close();
+        dev.close();
+      }
+    });
+  }
+
+  // -- What a client may do ---------------------------------------------------
+
+  await test('each request needs its right, for each set of rights', withApp({ loadTimeoutMs: 1000 }, async (app) => {
+    const needs = { hello: null, status: 'read', errors: 'read', apply: 'replace', revert: 'replace', restart: 'replace', stop: 'replace' };
+    const { digest } = await app.client.status();
+    for (const rights of [[], ['read'], ['replace'], ['input'], ['read', 'input'], ['replace', 'input']]) {
+      const client = app.dev.client({ rights });
+      const events = [];
+      for (const event of ['result', 'error', 'status', 'restart']) client.on(event, () => events.push(event));
+      assert.deepEqual((await client.hello()).rights, rights.filter((r) => r !== 'input'), 'the session allows no input');
+      for (const [method, right] of Object.entries(needs)) {
+        if (right === null || rights.includes(right)) continue;
+        const params = { apply: { id: 'x', base: digest, files: {} }, revert: { to: 'original' } }[method] ?? {};
+        await assert.rejects(client.request(method, params), (e) => e.code === 'rights' && e.message.includes(right), `${method} with ${rights}`);
+      }
+      await app.apply({ files: { 'lib.ts': `export const label = '${rights.length}';` } });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(events.length > 0, rights.includes('read'), `events with ${rights}: ${events}`);
+      client.close();
+    }
+    await assert.rejects(app.client.request('no such'), (e) => e.code === 'unknownMethod');
+    await assert.rejects(app.client.request('apply', { files: 3 }), (e) => e.code === 'badRequest');
+    // The session itself was made with fewer.
+    const less = host.devMode({ rights: ['read'] });
+    const client = less.client();
+    assert.deepEqual((await client.hello()).rights, ['read']);
+    client.close();
+    less.close();
+  }));
+
+  await test('without a session there is none, whatever the process was given', async () => {
+    const left = [];
+    const native = { ...host.native, stopped: (held) => left.push(held) };
+    const session = await openEntry(native, join(examples, 'counter.ts'));
+    assert.equal(session.command({ cmd: 'dump' }).windows[0].title.includes('dev'), false);
+    await session.close();
+    // Nothing in the code of dev mode looks at what the process was given.
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const files = [
+      ...['dev.js', 'host/dev.js', 'host/dev-mode.js'].map((f) => `packages/aluminium-ts/${f}`),
+      'packages/aluminium-node/dev.js',
+      'packages/aluminium-bun/dev.js',
+      'crates/aluminium-js/src/dev.rs',
+      'crates/aluminium-js/src/dev-host.js',
+      'crates/aluminium-node/src/dev.rs',
+      ...readdirSync(join(root, 'crates/aluminium-capi/src/dev')).map((f) => `crates/aluminium-capi/src/dev/${f}`),
+    ];
+    for (const file of files) {
+      const text = readFileSync(join(root, file), 'utf8');
+      const found = /process\.(env|argv|execArgv)|Bun\.(env|argv)|import\.meta\.env|env::(var|args)|std::env|getenv|option_env/.exec(text);
+      assert.equal(found, null, `${file}: ${found?.[0]}`);
+      assert.equal(/TcpListener|UnixListener|createServer|Bun\.(listen|serve)/.test(text), false, `${file} listens`);
+    }
+  });
+  // Each waits most of its time for another process.
+  await Promise.all(devCliTests(test, host.cli));
+  console.log(`${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exitCode = 1;
+}

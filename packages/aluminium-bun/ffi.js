@@ -4,7 +4,7 @@
 // build in the repository's target/; ALUMINIUM_CAPI_LIB names a file.
 // Loaded once per thread; every thread gets the same library image.
 
-import { dlopen, ptr, toArrayBuffer } from 'bun:ffi';
+import { CString, dlopen, ptr, toArrayBuffer } from 'bun:ffi';
 import { findNativeLibrary, cdylibName } from './host.js';
 
 const FORMAT_JSON = 1;
@@ -13,6 +13,7 @@ export const OK = 0;
 export const CLOSED = 5;
 
 let lib = null;
+let libPath = null;
 
 function open() {
   if (lib) return lib;
@@ -23,6 +24,7 @@ function open() {
     stem: 'aluminium_capi',
     packageUrl: import.meta.url,
   });
+  libPath = path;
   lib = dlopen(path, {
     alu_protocol_version: { args: [], returns: 'u32' },
     alu_last_error: { args: ['ptr', 'usize'], returns: 'usize' },
@@ -83,6 +85,49 @@ function sized(what, call) {
 function bytes(text) {
   const b = encoder.encode(text);
   return [b.length ? b : null, b.length];
+}
+
+/** `text` with a NUL at its end, for a C string. */
+const cstring = (text) => encoder.encode(`${text}\0`);
+
+/** The dev functions, which a library may be built without. */
+let devLib = null;
+
+function openDev() {
+  if (devLib) return devLib;
+  open();
+  const functions = {
+    alu_dev_new: { args: ['ptr'], returns: 'ptr' },
+    alu_dev_free: { args: ['ptr'], returns: 'void' },
+    alu_dev_bind: { args: ['ptr', 'ptr', 'ptr', 'ptr'], returns: 'i32' },
+    alu_dev_ask: { args: ['ptr', 'ptr'], returns: 'ptr' },
+    alu_dev_reply: { args: ['ptr', 'ptr'], returns: 'i32' },
+    alu_dev_stopped: { args: ['ptr'], returns: 'i32' },
+    alu_dev_client_new: { args: ['ptr', 'u32'], returns: 'ptr' },
+    alu_dev_client_send: { args: ['ptr', 'ptr'], returns: 'i32' },
+    alu_dev_client_receive: { args: ['ptr', 'u32'], returns: 'ptr' },
+    alu_dev_client_free: { args: ['ptr'], returns: 'void' },
+    alu_dev_string_free: { args: ['ptr'], returns: 'void' },
+  };
+  try {
+    devLib = dlopen(libPath, functions).symbols;
+  } catch {
+    throw new Error('this build of the native library has no dev mode (the Cargo feature `dev`)');
+  }
+  return devLib;
+}
+
+/** Read a string that a dev function returned, and free it. */
+function taken(pointer) {
+  const text = new CString(pointer).toString();
+  openDev().alu_dev_string_free(pointer);
+  return text;
+}
+
+/** What a function returned, or its error if that is null. */
+function found(pointer, what) {
+  if (!pointer) throw new Error(`aluminium: ${what} failed: ${lastError()}`);
+  return pointer;
 }
 
 /** Decode `len` bytes at `pointer` (copied, so the library may free them). */
@@ -146,5 +191,25 @@ export const capi = {
     check(status, 'alu_handle_quit');
     return true;
   },
+  devNew: (options) => Number(found(openDev().alu_dev_new(cstring(options)), 'alu_dev_new')),
+  devFree: (dev) => openDev().alu_dev_free(dev),
+  devBind(dev, app, link) {
+    const c = openDev();
+    let status;
+    const out = outPointer((p) => (status = c.alu_dev_bind(dev, app, cstring(link), p)));
+    check(status, 'alu_dev_bind');
+    return taken(out);
+  },
+  devAsk: (dev, json) => taken(found(openDev().alu_dev_ask(dev, cstring(json)), 'alu_dev_ask')),
+  devReply: (dev, json) => check(openDev().alu_dev_reply(dev, cstring(json)), 'alu_dev_reply'),
+  devStopped: (dev) => check(openDev().alu_dev_stopped(dev), 'alu_dev_stopped'),
+  devClientNew: (dev, rights) => Number(found(openDev().alu_dev_client_new(dev, rights), 'alu_dev_client_new')),
+  devClientSend: (client, json) => check(openDev().alu_dev_client_send(client, cstring(json)), 'alu_dev_client_send'),
+  /** The next message, or null; it does not wait. */
+  devClientReceive(client) {
+    const pointer = openDev().alu_dev_client_receive(client, 0);
+    return pointer ? taken(pointer) : null;
+  },
+  devClientFree: (client) => openDev().alu_dev_client_free(client),
   handleFree: (handle) => check(open().alu_handle_free(handle), 'alu_handle_free'),
 };

@@ -8,4 +8,6 @@ import { capi } from './ffi.js';
 export default {
   post: (handle, json) => capi.post(handle, json),
   quit: (handle) => capi.quit(handle),
+  devAsk: (dev, json) => capi.devAsk(dev, json),
+  devReply: (dev, json) => capi.devReply(dev, json),
 };

@@ -6,6 +6,8 @@
 //   AppKit and exits 0 through the ALUMINIUM_SMOKE_MS hook;
 // - a worker that dies after startup ends the native run at once, and the
 //   run fails (fixtures/exit-after-start.mjs);
+// - the editor keeps the keyboard while the gallery is reloaded in dev mode
+//   (dev-native-macos.mjs);
 // - whatever the host adds (Node: the busy-loop resize test).
 //
 // Usage: runNativeSuite({ host: 'Node', exec: process.execPath, cli, extra })
@@ -54,6 +56,14 @@ export function runNativeSuite({ host, exec, cli, extra = [] }) {
       assert.match(result.stderr, /worker exited with code 7/);
       assert.doesNotMatch(result.stderr, /ALUMINIUM_SMOKE_ELAPSED_MS/, 'the smoke hook ended the run');
       assert.ok(result.elapsed < 15_000, `the run took ${result.elapsed} ms`);
+    },
+  });
+  tests.push({
+    name: `the editor keeps the keyboard while an app is reloaded under ${host}`,
+    body: () => {
+      const result = spawnSync(process.execPath, [join(here, 'dev-native-macos.mjs'), exec, cli], { encoding: 'utf8', timeout: 180_000 });
+      assert.equal(result.status, 0, `exit ${result.status} ${result.signal ?? ''}\n${result.stdout}\n${result.stderr}`);
+      console.log(`     ${result.stdout.trim()}`);
     },
   });
   for (const t of extra) tests.push({ name: t.name, body: () => t.body(run) });

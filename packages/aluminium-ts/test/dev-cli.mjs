@@ -1,0 +1,138 @@
+// `alu-node dev` and `alu-bun dev` end to end, on the headless backend: files
+// are saved, and what they print is read. As crates/alu/tests/dev.rs does for
+// `alu dev`.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const APP = `import { run, ui } from 'aluminium';
+import { label } from './label.ts';
+run({ title: 'Dev' }, () => ui.Text({ text: label }));
+`;
+
+class Dev {
+  constructor(cli, label, args) {
+    this.dir = mkdtempSync(join(tmpdir(), 'alu dev cli '));
+    mkdirSync(join(this.dir, 'pinned'));
+    this.save('app.ts', APP);
+    this.save('label.ts', label);
+    this.save('pinned/p.ts', 'export const p = 1;');
+    this.child = spawn(process.execPath, [cli, 'dev', '--headless', '--poll', '20', ...args, join(this.dir, 'app.ts')], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    this.lines = [];
+    this.wake = () => {};
+    this.ended = new Promise((done) => this.child.on('exit', done));
+    for (const from of [this.child.stdout, this.child.stderr]) {
+      createInterface({ input: from }).on('line', (line) => {
+        this.lines.push(line);
+        this.wake();
+      });
+    }
+  }
+
+  save(path, text) {
+    writeFileSync(join(this.dir, path), text);
+  }
+
+  async line() {
+    for (const deadline = Date.now() + 20_000; this.lines.length === 0; ) {
+      assert.ok(Date.now() < deadline, 'no line in time');
+      await new Promise((done) => {
+        this.wake = done;
+        setTimeout(done, 100);
+      });
+    }
+    return this.lines.shift();
+  }
+
+  /** Read until a line has `text`; all of them. */
+  async until(text) {
+    let all = '';
+    while (!all.includes(text)) all += `${await this.line()}\n`;
+    return all;
+  }
+
+  /** The next event of this name (`--json`). */
+  async event(name) {
+    for (;;) {
+      const { event, data } = JSON.parse(await this.line());
+      if (event === name) return data;
+    }
+  }
+
+  async runs() {
+    while ((await this.event('status')).state !== 'running');
+  }
+
+  async close() {
+    this.child.kill();
+    await this.ended;
+    rmSync(this.dir, { recursive: true, force: true });
+  }
+}
+
+export function devCliTests(test, cli) {
+  const withDev = (label, args, use) => async () => {
+    const dev = new Dev(cli, label, args);
+    try {
+      await use(dev);
+    } finally {
+      await dev.close();
+    }
+  };
+  return [
+    test('dev shows a save, and a broken one changes nothing', withDev("export const label = 'one';", [], async (dev) => {
+      await dev.until('what you save shows at once');
+      dev.save('label.ts', "export const label = 'two';");
+      await dev.until('version 1 in ');
+      dev.save('label.ts', '// here\nexport const label = ;\n// there');
+      const text = await dev.until('   3 | // there');
+      assert.match(text, /not applied; the version before runs on\nlabel\.ts:2:\d+: /);
+      assert.ok(text.includes('\n     1 | // here\n>    2 | export const label = ;\n'), text);
+      dev.save('label.ts', "export const label = 'two';");
+      await dev.until('version 3 in ');
+    })),
+    test('dev waits for a file that is missing', withDev("export * from './more.ts';", ['--json'], async (dev) => {
+      const error = await dev.event('error');
+      assert.deepEqual([error.kind, error.at.path], ['resolve', 'label.ts'], JSON.stringify(error));
+      dev.save('more.ts', "export const label = 'more';");
+      await dev.runs();
+      dev.save('more.ts', "export * from './deep.ts';");
+      assert.equal((await dev.event('result')).reason, 'load');
+      dev.save('deep.ts', "export const label = 'deep';");
+      assert.equal((await dev.event('result')).outcome, 'applied');
+    })),
+    test('dev starts again for a pinned file, and for an endless loop', withDev(
+      "export const label = 'one'; import './pinned/p.ts';",
+      ['--json', '--pin', 'pinned/**', '--load-timeout', '1000'],
+      async (dev) => {
+        await dev.runs();
+        dev.save('pinned/p.ts', 'export const p = 2;');
+        assert.equal((await dev.event('restart')).reason, 'pinned');
+        await dev.runs();
+        dev.save('label.ts', "export const label = 'one'; import './pinned/p.ts'; while (true) {}");
+        assert.equal((await dev.event('restart')).reason, 'unresponsive');
+        // It does not start either, and is waited for.
+        dev.save('label.ts', "export const label = 'two';");
+        await dev.runs();
+        dev.save('label.ts', "export const label = 'three';");
+        assert.equal((await dev.event('result')).version, 1);
+      },
+    )),
+    test('dev --strict goes back from a version with errors', withDev("export const label = 'one';", ['--strict'], async (dev) => {
+      await dev.until('what you save shows at once');
+      dev.save('label.ts', "export const label = () => { throw new Error('no such label'); };");
+      assert.match(await dev.until('no such label'), /went back to the version before/);
+    })),
+    test('dev --bench prints its table and ends', withDev("export const label = 'one';", ['--bench', '3'], async (dev) => {
+      const text = await dev.until('save to ops in the core ');
+      assert.ok(text.includes('(3 reloads, ms)'), text);
+      assert.equal(await dev.ended, 0);
+    })),
+  ];
+}

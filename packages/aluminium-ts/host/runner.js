@@ -22,6 +22,7 @@
 //     delivered(app): number;         // event batches handed out so far
 //     free(app): void;                // an app that never ran
 //     closeHandle(handle): void;      // once the worker can no longer post
+//     host: string;                   // 'node' or 'bun', for dev mode
 //     stopped?(held): void;           // how much of the app its runtime still
 //                                     // held once stopped (tests)
 //   }
@@ -31,7 +32,7 @@
 // the run: a worker that exits without being asked is a failure.
 
 import { Worker } from 'node:worker_threads';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
 const WORKER = new URL('./worker.js', import.meta.url).href;
@@ -65,9 +66,9 @@ function fontOf(batch) {
   }
 }
 
-function startWorker(native, entryUrl, handle, state, headless) {
+function startWorker(native, entryUrl, handle, state, headless, dev) {
   const worker = new Worker(new URL(WORKER), {
-    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state, capabilities: native.capabilities(headless) },
+    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state, capabilities: native.capabilities(headless), dev },
   });
   // Messages that arrive while the main thread is blocked in the native
   // loop are read when it returns.
@@ -171,13 +172,15 @@ async function stopWorker(native, channel) {
  * Start the app in `entry` and apply its first frame. Resolves to the
  * running parts, or throws with the reason the app cannot start.
  */
-async function prepare(native, entry, headless) {
+async function prepare(native, entry, headless, dev) {
   const url = entryUrl(entry);
   const state = new Int32Array(new SharedArrayBuffer(8));
   const { app, handle } = native.createApp();
   let channel;
   try {
-    channel = startWorker(native, url, handle, state, headless);
+    const link = dev && { handle: dev.handle, ...dev.bind(app, { entry: fileURLToPath(url), host: native.host, headless }) };
+    channel = startWorker(native, url, handle, state, headless, link);
+    if (dev) channel.worker.on('exit', () => dev.stopped());
   } catch (e) {
     native.free(app);
     native.closeHandle(handle);
@@ -224,13 +227,17 @@ async function prepare(native, entry, headless) {
  * return). Resolves to the process exit code: 0, or 1 when the app could
  * not start, the backend failed, or the app reported uncaught errors
  * (printed to stderr as they happened).
+ *
+ * `dev` is a dev session (devMode() of the host's `dev` module): the app's
+ * code can then be replaced while it runs.
  */
-export async function runEntry(native, entry, { headless = false } = {}) {
+export async function runEntry(native, entry, { headless = false, dev } = {}) {
   let parts;
   try {
-    parts = await prepare(native, entry, headless);
+    parts = await prepare(native, entry, headless, dev);
   } catch (e) {
-    process.stderr.write(`alu: ${e.message}\n`);
+    // In dev mode the session says it, to whoever drives it.
+    if (!dev) process.stderr.write(`alu: ${e.message}\n`);
     return 1;
   }
   const { app, handle, channel, state } = parts;
@@ -241,6 +248,7 @@ export async function runEntry(native, entry, { headless = false } = {}) {
     process.stderr.write(`alu: ${e.message}\n`);
     failed = true;
   }
+  dev?.stopped();
   const problem = await stopWorker(native, channel);
   native.closeHandle(handle);
   if (problem) {
@@ -248,7 +256,8 @@ export async function runEntry(native, entry, { headless = false } = {}) {
     failed = true;
   }
   const errors = Atomics.load(state, 0);
-  if (errors > 0) {
+  // An app that is being worked on has errors; the session told them.
+  if (errors > 0 && !dev) {
     process.stderr.write(
       `alu: ${errors === 1 ? 'the app reported an uncaught error' : `the app reported ${errors} uncaught errors`} (see above)\n`,
     );
@@ -263,8 +272,8 @@ export async function runEntry(native, entry, { headless = false } = {}) {
  * commands (aluminium-capi's `driver` module lists them) and settles the
  * app's answers. Once `close()` is called every other method throws.
  */
-export async function openEntry(native, entry) {
-  const { app, handle, channel, state } = await prepare(native, entry, true);
+export async function openEntry(native, entry, { dev } = {}) {
+  const { app, handle, channel, state } = await prepare(native, entry, true, dev);
   let driver;
   try {
     driver = native.drive(app);
@@ -276,6 +285,11 @@ export async function openEntry(native, entry) {
   }
   let closed = false;
   let closing = null;
+  // What the session sends waits for the UI thread, like all posted work;
+  // nobody else runs it here.
+  const pump = dev && setInterval(() => {
+    if (command({ cmd: 'posted' })) command({ cmd: 'flush' });
+  }, 2);
   const open = () => {
     if (closed) throw new Error('aluminium: this session is closed');
   };
@@ -335,6 +349,8 @@ export async function openEntry(native, entry) {
     close() {
       if (closing) return closing;
       closed = true;
+      clearInterval(pump);
+      dev?.stopped();
       closing = (async () => {
         try {
           driver.free();

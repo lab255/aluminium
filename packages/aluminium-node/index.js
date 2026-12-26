@@ -28,8 +28,8 @@ export function run(entry, options) {
  * `openEntry` in aluminium's host/runner.js): `command`, `act`, `settle`,
  * `close`.
  */
-export function open(entry) {
-  return openEntry(mainNative, entry);
+export function open(entry, options) {
+  return openEntry(mainNative, entry, options);
 }
 
 /** The op and event vocabulary's version (`PROTOCOL_VERSION`). */
