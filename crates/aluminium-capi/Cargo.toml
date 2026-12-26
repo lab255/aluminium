@@ -12,11 +12,18 @@ rust-version.workspace = true
 # linking, `rlib` so Rust hosts (alu, a napi-rs adapter) share the code.
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+# Dev mode (`docs/TYPESCRIPT.md`): the `dev` module and the `alu_dev_*`
+# functions. An app is in dev mode only if its program asks for it.
+default = ["dev"]
+dev = ["dep:sha2"]
+
 [dependencies]
 aluminium-core = { workspace = true, features = ["wire"] }
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde-reflection = "0.5"
+sha2 = { version = "0.10", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 aluminium-macos = { workspace = true }
