@@ -224,7 +224,8 @@ impl GtkTestDriver {
     /// What the focus ring is drawn round: the widget with the focus, or
     /// the row of a focused list that has the ring.
     pub fn focus_ring(&self) -> Option<WidgetId> {
-        self.focused()
+        let ring = self.shared.ring.borrow().as_ref().map(|r| r.round());
+        ring.or_else(|| self.focused())
     }
 
     /// Press Tab (Shift-Tab when `forward` is false) in `window`, with real

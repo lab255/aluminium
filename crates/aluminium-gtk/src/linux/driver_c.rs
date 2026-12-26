@@ -715,7 +715,7 @@ pub struct ShapeColors {
     pub stroke: Option<(Rgba, f32)>,
 }
 
-fn rgba(color: gdk::RGBA) -> Rgba {
+pub(super) fn rgba(color: gdk::RGBA) -> Rgba {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgba::new(
         byte(color.red()),

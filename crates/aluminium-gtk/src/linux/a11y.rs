@@ -188,6 +188,7 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             }
         }
         Prop::AccessibilitySelected(selected) => {
+            entry.state.a11y_selected = *selected;
             node.update_state(&[gtk4::accessible::State::Selected(Some(*selected))]);
             // Which of a radio group's options is chosen is their checked
             // state, as GTK's own radio buttons have it.

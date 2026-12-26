@@ -68,10 +68,13 @@ calendar.alu-browsed > grid > label.day-number:selected {
 alu-canvas:disabled > label, alu-canvas:disabled > picture { opacity: 1; filter: none; }
 
 /* A focusable surface draws the platform focus ring while it has keyboard
-   focus. */
-alu-canvas.alu-focusable:focus-visible {
+   focus: round itself, or round one row of it. `ring` gives it the theme's
+   width and the surface's corners. */
+alu-canvas.alu-focusable:focus-visible,
+alu-canvas.alu-ring-on-row:focus-visible alu-canvas.alu-ring-row {
   outline: 2px solid alpha(@theme_selected_bg_color, 0.6);
   outline-offset: -2px; }
+alu-canvas.alu-focusable.alu-ring-on-row:focus-visible { outline-style: none; }
 ";
 
 /// Horizontal chrome per side the core budgets for a button's text
@@ -108,6 +111,8 @@ pub(crate) struct AppCss {
     display: Option<gdk::Display>,
     /// Selector → declarations.
     rules: RefCell<BTreeMap<String, String>>,
+    /// Class → whole rules ([`ensure_rule`](Self::ensure_rule)).
+    whole: RefCell<BTreeMap<String, String>>,
     /// Rules computed from the current theme ([`button_chrome_rule`]).
     theme_rules: RefCell<String>,
     dirty: Cell<bool>,
@@ -129,6 +134,7 @@ impl AppCss {
             provider,
             display,
             rules: RefCell::new(BTreeMap::new()),
+            whole: RefCell::new(BTreeMap::new()),
             theme_rules: RefCell::new(String::new()),
             dirty: Cell::new(true),
         };
@@ -143,6 +149,16 @@ impl AppCss {
         let mut rules = self.rules.borrow_mut();
         if !rules.contains_key(class) {
             rules.insert(class.to_owned(), declarations());
+            self.dirty.set(true);
+        }
+    }
+
+    /// As [`ensure_class`](Self::ensure_class), for a rule with selectors of
+    /// its own: `rule` is the whole of it.
+    pub(crate) fn ensure_rule(&self, class: &str, rule: impl FnOnce() -> String) {
+        let mut rules = self.whole.borrow_mut();
+        if !rules.contains_key(class) {
+            rules.insert(class.to_owned(), rule());
             self.dirty.set(true);
         }
     }
@@ -171,6 +187,9 @@ impl AppCss {
             // nodes; the rule covers the widget and all of its descendants
             // (a drop-down's popover list included).
             sheet.push_str(&format!(".{class}, .{class} * {{ {declarations} }}\n"));
+        }
+        for rule in self.whole.borrow().values() {
+            sheet.push_str(rule);
         }
         self.provider.load_from_string(&sheet);
     }

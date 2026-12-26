@@ -90,6 +90,7 @@ pub(super) fn sync(shared: &Rc<Shared>) {
         }
     }
     shared.syncing_focus.set(false);
+    super::ring::sync(shared);
 }
 
 /// Forget a widget that is being destroyed: its focus loss is not reported.

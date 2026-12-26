@@ -87,6 +87,7 @@ mod pickers;
 mod pointer;
 mod props;
 mod refuse;
+mod ring;
 mod scroll;
 mod services;
 mod shape;
@@ -175,6 +176,8 @@ pub(crate) struct Shared {
     /// The widget last reported focused (`FocusChanged { focused: true }`
     /// without a matching `false` yet).
     focus_reported: Cell<Option<WidgetId>>,
+    /// The focused surface's focus ring.
+    ring: RefCell<Option<ring::Ring>>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
     /// The tray host's xdg-activation token for the tray click or menu
@@ -317,6 +320,7 @@ pub(crate) struct WidgetState {
     a11y_label: Option<String>,
     a11y_help: Option<String>,
     a11y_role: Option<AccessibilityRole>,
+    a11y_selected: bool,
     a11y_identifier: Option<String>,
     /// Surfaces: takes keyboard focus and reports keys.
     focusable: bool,
@@ -609,6 +613,7 @@ impl Shared {
             settings_handlers: RefCell::new(Vec::new()),
             style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
+            ring: RefCell::new(None),
             syncing_focus: Cell::new(false),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
@@ -878,6 +883,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         focus::request(shared, id);
     }
     focus::sync(shared);
+    ring::sync(shared);
     for id in after.scroll {
         scroll::scroll_to_visible(shared, id);
     }

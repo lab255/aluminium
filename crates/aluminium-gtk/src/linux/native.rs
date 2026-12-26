@@ -402,6 +402,12 @@ fn build(
             scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
             let content = Canvas::new();
             scrolled.set_child(Some(&content));
+            let weak = Rc::downgrade(shared);
+            scrolled.vadjustment().connect_value_changed(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    super::ring::scrolled(&shared);
+                }
+            });
             Native::Scroll { scrolled, content }
         }
         WidgetKind::TextArea => {
