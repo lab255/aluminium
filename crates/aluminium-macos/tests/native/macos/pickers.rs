@@ -1227,7 +1227,6 @@ fn clicks_that_change_the_value_are_reported() {
         let mut told = "2024-10-16".to_string();
         let mut check = |what: &str| {
             told = take_log().pop().unwrap_or(told.clone());
-            println!("{style:?} {what}: told {told}, shows {}", text_of(&picker));
             assert!(
                 text_of(&picker).contains(&told),
                 "{what}: {} but told {told}",
@@ -1421,16 +1420,23 @@ fn today(hours: i64) -> Date {
 /// The user's zone changes while the pickers are up: the same date and time
 /// are shown, and "today" is the new zone's.
 fn the_pickers_follow_the_time_zone_and_the_day() {
-    struct Restore;
+    /// Foundation's system zone, which is the user's, is `TZ` where set.
+    fn set_tz(zone: Option<&str>) {
+        match zone {
+            Some(zone) => std::env::set_var("TZ", zone),
+            None => std::env::remove_var("TZ"),
+        }
+        NSTimeZone::resetSystemTimeZone();
+    }
+    struct Restore(Option<String>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            NSTimeZone::setDefaultTimeZone(&NSTimeZone::systemTimeZone());
+            set_tz(self.0.as_deref());
         }
     }
-    let _restore = Restore;
+    let _restore = Restore(std::env::var("TZ").ok());
     let set_zone = |driver: &mut MacosTestDriver, name: &str| {
-        let zone = NSTimeZone::timeZoneWithName(&NSString::from_str(name)).expect("a zone");
-        NSTimeZone::setDefaultTimeZone(&zone);
+        set_tz(Some(name));
         // SAFETY: the name is a constant Foundation exports; no object.
         unsafe {
             NSNotificationCenter::defaultCenter()
