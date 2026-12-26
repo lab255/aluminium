@@ -764,9 +764,7 @@ fn tab_goes_from_one_themed_button_to_the_next() {
             if i % stops.len() < 2 {
                 let shot = Shot::of(&driver, *stop);
                 let at = |pt: f32| shot.at(shot.w / 2, (pt * shot.scale) as i32);
-                // Dark: over the core's own ring it is darker still (W6).
-                let outer = |pt| apart(at(pt), RING) <= 26;
-                assert!(outer(0.0) && outer(1.5), "the ring's outer stroke");
+                assert!(ring(at(0.0)) && ring(at(1.5)), "the ring's outer stroke");
                 assert!(apart(at(2.5), RING) > 200, "its keyline: {:06x}", at(2.5));
             }
             let before = stops[(i + stops.len() - 1) % stops.len()];
@@ -778,6 +776,41 @@ fn tab_goes_from_one_themed_button_to_the_next() {
             );
         }
     }
+}
+
+/// W6: a click focuses a themed button without a ring; Tab rings the same
+/// button, once.
+#[test]
+fn a_click_leaves_no_ring_on_a_button_and_tab_draws_one() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let mut driver = super::tests_drawing::start_themed(WindowAppearance::Light, || {
+        Column::new()
+            .padding(20.0)
+            .align(Align::Start)
+            .child(Button::new("Only"))
+            .into()
+    });
+    let id = with_role(&driver, AccessibilityRole::Button)[0];
+    let hwnd = driver.hwnd(id).unwrap();
+    let ringed = |driver: &Win32TestDriver| {
+        let shot = Shot::of(driver, id);
+        let y = shot.h / 2;
+        (0..shot.w / 4).filter(|x| ring(shot.at(*x, y))).count()
+    };
+    for (message, held) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+        // SAFETY: a post to a live window of this thread, as the pointer's.
+        let at = LPARAM((10 << 16) | 10);
+        unsafe { PostMessageW(Some(hwnd), message, WPARAM(held), at) }.unwrap();
+        driver.pump(SETTLE);
+    }
+    assert_eq!(driver.focused(), Some(id), "the click focuses it");
+    assert_eq!(ringed(&driver), 0, "after a click");
+    tab(&mut driver);
+    assert_eq!(driver.focused(), Some(id), "the only stop");
+    assert_eq!(ringed(&driver), 2, "after Tab");
 }
 
 /// Tab and Shift+Tab go round the topmost dialog, and nowhere behind it.
