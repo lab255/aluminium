@@ -545,33 +545,40 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
     }
 }
 
-/// The windows Tab goes through in `root`, in tab order: the visible, enabled
+/// The window of the modal surface that covers `root`'s others, if one does:
+/// Tab goes round what is in it, and the command bar is not.
+fn modal_scope(shared: &Shared, root: HWND) -> Option<HWND> {
+    let st = shared.state.try_borrow().ok()?;
+    let window = *st.window_ids.get(&key(root))?;
+    let modal = topmost_modal(&st, window)?;
+    st.widgets.get(&modal.0).map(|w| w.hwnd)
+}
+
+/// The windows Tab goes through in `scope`, in tab order: the visible, enabled
 /// ones, and which of them stop it. A focusable surface (a themed button, a
 /// list, a table) stops it and then its contents do. The dialog manager looks
 /// for stops only *inside* such a window (`WS_EX_CONTROLPARENT`): it passes
 /// the surface itself by, and never returns where it finds no other stop.
-fn tab_order(shared: &Shared, root: HWND) -> Vec<(HWND, bool)> {
-    let st = shared.state.try_borrow().ok();
-    let behind = |hwnd: HWND| {
-        let widget = st
-            .as_ref()
-            .and_then(|st| Some((st, *st.widget_ids.get(&key(hwnd))?)));
-        widget.is_some_and(|(st, id)| behind_modal(st, id))
-    };
+/// `modal`: `scope` is a surface, which may take the focus too, first.
+fn tab_order(scope: HWND, modal: bool) -> Vec<(HWND, bool)> {
     // SAFETY: plain window-manager queries on live windows of this thread.
     unsafe {
         let first_child = |of: HWND| GetWindow(of, GW_CHILD).ok().filter(|h| !h.0.is_null());
-        let mut found = Vec::new();
+        let is_stop = |of: HWND| GetWindowLongW(of, GWL_STYLE) as u32 & WS_TABSTOP.0 != 0;
+        // The bit is the maximize button's on a top-level window.
+        let mut found = match modal && is_stop(scope) {
+            true => vec![(scope, true)],
+            false => Vec::new(),
+        };
         let mut above = Vec::new();
-        let mut at = first_child(root);
+        let mut at = first_child(scope);
         while let Some(hwnd) = at.or_else(|| above.pop()) {
             let next = GetWindow(hwnd, GW_HWNDNEXT);
             at = next.ok().filter(|h| !h.0.is_null());
             if !IsWindowVisible(hwnd).as_bool() || !IsWindowEnabled(hwnd).as_bool() {
                 continue;
             }
-            let stops = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_TABSTOP.0 != 0;
-            found.push((hwnd, stops && !behind(hwnd)));
+            found.push((hwnd, is_stop(hwnd)));
             if is_container(hwnd) {
                 if let Some(child) = first_child(hwnd) {
                     above.extend(at);
@@ -612,15 +619,18 @@ fn stop_after(order: &[(HWND, bool)], from: Option<HWND>, backwards: bool) -> Op
 }
 
 /// The next tab stop in `root` after `from`, or the one before it: what
-/// `GetNextDlgTabItem` is for a window without focusable surfaces.
+/// `GetNextDlgTabItem` is for a window without focusable surfaces or a modal
+/// one.
 pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool) -> Option<HWND> {
-    stop_after(&tab_order(shared, root), Some(from), backwards)
+    let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
+    stop_after(&order, Some(from), backwards)
 }
 
 /// Tab or Shift+Tab, where the dialog manager does not move the focus as it
-/// should: while the top-level window itself has it (no control focused), and
-/// in a window with a focusable surface ([`tab_order`]). Returns whether the
-/// key was handled.
+/// should: while the top-level window itself has it (no control focused), in a
+/// window with a focusable surface ([`tab_order`]), and behind a modal one,
+/// whose stops are the only ones. Returns whether the key was handled.
 pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
         return false;
@@ -631,9 +641,10 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
     }
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
-    let order = tab_order(shared, root);
+    let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
     if focus != root {
-        let ours = order.iter().any(|(h, stops)| *stops && is_container(*h));
+        let ours = modal.is_some() || order.iter().any(|(h, stops)| *stops && is_container(*h));
         // SAFETY: a query of a live window; `msg` outlives it.
         let wanted = || unsafe {
             let (vk, at) = (WPARAM(VK_TAB.0.into()), LPARAM(msg as *const MSG as isize));

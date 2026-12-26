@@ -345,7 +345,7 @@ fn run(
 unsafe extern "system" fn callback(
     dialog: HWND,
     msg: TASKDIALOG_NOTIFICATIONS,
-    _wparam: WPARAM,
+    wparam: WPARAM,
     _lparam: LPARAM,
     data: isize,
 ) -> HRESULT {
@@ -368,7 +368,8 @@ unsafe extern "system" fn callback(
             TDN_TIMER => tick(data, dialog),
             TDN_BUTTON_CLICKED => {
                 let state = data.link.get();
-                if state.blocked && !state.cancelled {
+                let held = state.blocked && !state.cancelled;
+                if held || DialogKeys::refuses(wparam.0 as i32) {
                     return S_FALSE; // stays up
                 }
             }

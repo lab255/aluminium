@@ -368,13 +368,81 @@ fn on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cance
     assert!(driver.alert_dialog().is_none());
 }
 
-/// With a default, Tab can still move the focus of a task dialog to the
-/// `Destructive` button: Return there presses nothing, neither it nor the
-/// default; Space presses it.
+/// With a default, Tab can still move the focus to the `Destructive` button:
+/// Return there presses nothing, neither it nor the default; Space presses
+/// it. Return on the default is the default's. The button is known by what it
+/// is, not by its title: the two may have the same one, and Windows ends one
+/// at a NUL.
 #[test]
 fn return_on_a_focused_destructive_button_presses_nothing_and_space_presses_it() {
     use super::tests_drawn_alerts::key;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_RETURN, VK_SPACE, VK_TAB};
+    let _serial = serial();
+    for (delete, keep) in [("Delete", "Keep"), ("OK", "OK"), ("Delete\0 all", "Keep")] {
+        let results = Results::default();
+        let r = results.clone();
+        let mut driver = start(
+            App::new().window(
+                Window::new("Alerts", move || {
+                    let r = r.clone();
+                    Column::new()
+                        .padding(12.0)
+                        .child(Button::new("Ask").on_click(move || {
+                            let r = r.clone();
+                            show_alert(
+                                AlertOptions::new("Delete the file?")
+                                    .button(AlertButton::new(delete).role(ButtonRole::Destructive))
+                                    .button(AlertButton::new(keep).role(ButtonRole::Default)),
+                                move |b| r.borrow_mut().push(b),
+                            );
+                        }))
+                        .into()
+                })
+                .size(300.0, 160.0),
+            ),
+        );
+        // SAFETY: a plain query.
+        let focus = || unsafe { GetFocus() };
+        let ask = |driver: &mut super::driver::Win32TestDriver| {
+            driver.hold_next_alert();
+            driver.perform(nth(driver, WidgetKind::Button, 0), NativeAction::Click);
+            driver.pump(SETTLE * 4);
+            assert!(driver.alert_dialog().is_some(), "{delete:?}: no alert");
+            focus()
+        };
+        // Two buttons: the default has the focus, the other is destructive.
+        let default = ask(&mut driver);
+        key(&mut driver, VK_TAB.0);
+        assert_ne!(focus(), default, "{delete:?}: Tab reaches the other");
+        key(&mut driver, VK_RETURN.0);
+        driver.run_for(SETTLE * 4);
+        assert!(results.borrow().is_empty(), "{delete:?}: Return answered");
+        assert!(
+            driver.alert_dialog().is_some(),
+            "{delete:?}: Return closed it"
+        );
+        key(&mut driver, VK_SPACE.0);
+        driver.run_for(SETTLE * 4);
+        assert_eq!(*results.borrow(), [Some(0)], "{delete:?}: Space presses it");
+        ask(&mut driver);
+        key(&mut driver, VK_RETURN.0);
+        driver.run_for(SETTLE * 4);
+        let answers = results.borrow().clone();
+        assert_eq!(
+            answers,
+            [Some(0), Some(1)],
+            "{keep:?}: Return on the default"
+        );
+    }
+}
+
+/// Without a default nothing is chosen at first, so Return does nothing on
+/// the button that the focus starts on; once Tab has moved it to one that is
+/// not `Destructive`, that button takes Return.
+#[test]
+fn without_a_default_return_presses_the_button_that_tab_moved_to() {
+    use super::tests_drawn_alerts::key;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_RETURN, VK_TAB};
     let _serial = serial();
     let results = Results::default();
     let r = results.clone();
@@ -389,7 +457,7 @@ fn return_on_a_focused_destructive_button_presses_nothing_and_space_presses_it()
                         show_alert(
                             AlertOptions::new("Delete the file?")
                                 .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
-                                .button(AlertButton::new("Keep").role(ButtonRole::Default)),
+                                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
                             move |b| r.borrow_mut().push(b),
                         );
                     }))
@@ -402,21 +470,23 @@ fn return_on_a_focused_destructive_button_presses_nothing_and_space_presses_it()
     driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
     driver.pump(SETTLE * 4);
     // SAFETY: a plain query.
-    let on = || super::widgets::get_window_text(unsafe { GetFocus() });
-    assert_eq!(on(), "Keep", "the default has the focus");
-    for _ in 0..3 {
-        if on() != "Delete" {
-            key(&mut driver, VK_TAB.0);
-        }
-    }
-    assert_eq!(on(), "Delete", "Tab reaches it");
+    let focus = || unsafe { GetFocus() };
+    let cancel = focus();
+    let up = |driver: &mut super::driver::Win32TestDriver, what: &str| {
+        key(driver, VK_RETURN.0);
+        driver.run_for(SETTLE * 4);
+        assert!(results.borrow().is_empty(), "{what}: Return answered");
+        assert!(driver.alert_dialog().is_some(), "{what}: Return closed it");
+    };
+    up(&mut driver, "at first");
+    key(&mut driver, VK_TAB.0);
+    assert_ne!(focus(), cancel, "Tab reaches Delete");
+    up(&mut driver, "on Delete");
+    key(&mut driver, VK_TAB.0);
+    assert_eq!(focus(), cancel, "and comes back");
     key(&mut driver, VK_RETURN.0);
     driver.run_for(SETTLE * 4);
-    assert!(results.borrow().is_empty(), "Return answered the alert");
-    assert!(driver.alert_dialog().is_some(), "Return closed the alert");
-    key(&mut driver, VK_SPACE.0);
-    driver.run_for(SETTLE * 4);
-    assert_eq!(*results.borrow(), [Some(0)], "Space presses it");
+    assert_eq!(*results.borrow(), [Some(1)], "Return on Cancel");
 }
 
 /// Blocker from review, round 2: an alert whose only button is
@@ -516,6 +586,8 @@ super::tests::with_task_dialogs_too!(
     a_window_opened_under_a_modal_alert_is_disabled_until_it_closes,
     escape_without_a_cancel_button_closes_the_alert_with_no_button,
     on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cancels,
+    return_on_a_focused_destructive_button_presses_nothing_and_space_presses_it,
     return_on_a_destructive_only_alert_presses_nothing,
+    without_a_default_return_presses_the_button_that_tab_moved_to,
     return_on_delete_then_keep_presses_nothing,
 );

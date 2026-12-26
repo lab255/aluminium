@@ -416,17 +416,30 @@ fn the_keys_of_a_drawn_alert_through_the_loop() {
     );
     assert!(answers.borrow()[2].suppressed, "Space checked the box");
 
-    let no_default = AlertOptions::new("Delete everything?")
-        .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
-        .button(AlertButton::new("Keep"));
-    let popup = ask(&mut driver, no_default).expect("drawn");
+    let no_default = || {
+        AlertOptions::new("Delete everything?")
+            .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+            .button(AlertButton::new("Keep"))
+    };
+    let popup = ask(&mut driver, no_default()).expect("drawn");
     key(&mut driver, VK_RETURN.0);
     driver.pump(SETTLE * 2);
     assert!(alive(popup), "Return pressed nothing");
     assert_eq!(answers.borrow().len(), 3);
-    // Not even on a button Tab moved to, which the dialog manager makes
-    // its default push button and would press (review round 1: the guard
-    // was untested).
+    // Nor on the destructive button when Tab has come back to it; but once
+    // it has moved the focus to another, that one takes Return.
+    key(&mut driver, VK_TAB.0);
+    key(&mut driver, VK_TAB.0);
+    // SAFETY: plain query.
+    assert_eq!(
+        unsafe { GetFocus() },
+        button_of(&driver, popup, 0),
+        "round to Delete"
+    );
+    key(&mut driver, VK_RETURN.0);
+    driver.pump(SETTLE * 2);
+    assert!(alive(popup), "Return on Delete pressed nothing");
+    assert_eq!(answers.borrow().len(), 3);
     key(&mut driver, VK_TAB.0);
     // SAFETY: plain query.
     assert_eq!(
@@ -435,17 +448,18 @@ fn the_keys_of_a_drawn_alert_through_the_loop() {
         "on Keep"
     );
     key(&mut driver, VK_RETURN.0);
-    driver.pump(SETTLE * 2);
-    assert!(alive(popup), "Return on Keep pressed nothing");
-    assert_eq!(answers.borrow().len(), 3);
-    key(&mut driver, VK_ESCAPE.0);
     wait(&mut driver, &answers, 4);
-    assert_eq!(answers.borrow()[3].button, None, "Escape with no Cancel");
+    assert_eq!(answers.borrow()[3].button, Some(1), "Return on Keep");
+
+    let _ = ask(&mut driver, no_default()).expect("drawn");
+    key(&mut driver, VK_ESCAPE.0);
+    wait(&mut driver, &answers, 5);
+    assert_eq!(answers.borrow()[4].button, None, "Escape with no Cancel");
 
     let _ = ask(&mut driver, save()).expect("drawn");
     key(&mut driver, VK_ESCAPE.0);
-    wait(&mut driver, &answers, 5);
-    assert_eq!(answers.borrow()[4].button, Some(2), "Escape is Cancel");
+    wait(&mut driver, &answers, 6);
+    assert_eq!(answers.borrow()[5].button, Some(2), "Escape is Cancel");
     assert!(driver.take_error().is_none());
 }
 
@@ -827,4 +841,53 @@ fn a_non_blocking_drawn_alert_is_the_card_alone() {
     driver.respond_to_next_alert(Some(0));
     wait(&mut driver, &answers, 1);
     assert_eq!(answers.borrow()[0].button, Some(0));
+}
+
+/// W7: the focused button is ringed while the keyboard is used and not after
+/// a press of the pointer, both through the app's loop and each as often as it
+/// changes.
+#[test]
+fn the_ring_in_a_drawn_alert_follows_the_input() {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+    let _serial = serial();
+    if super::appearance::high_contrast() {
+        return;
+    }
+    let (mut driver, _answers, _) = launch(WindowAppearance::Light);
+    let popup = ask(&mut driver, save()).expect("drawn");
+    // Along the focused button's top edge: the ring's outer stroke, which is
+    // nearly black, where a border or a fill is not.
+    let ringed = |driver: &Win32TestDriver| {
+        let (layout, parts) = parts_of(&driver.session().shared, popup).unwrap();
+        // SAFETY: a plain query.
+        let focus = unsafe { GetFocus() };
+        let n = parts[3..].iter().position(|b| *b == focus);
+        let r = layout.buttons[n.expect("a button has the focus")];
+        let image = driver.drawn_alert_image(popup).unwrap();
+        let dark = |x: i32| {
+            let at = ((r.y * image.width as i32 + x) * 4) as usize;
+            image.rgba[at..at + 3].iter().all(|c| *c < 0x30)
+        };
+        let across = r.x + 10..r.right() - 10;
+        let count = across.clone().filter(|x| dark(*x)).count();
+        assert!(count == 0 || count == across.len(), "part of a ring");
+        count > 0
+    };
+    let press = |driver: &mut Win32TestDriver| {
+        let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
+        let at = LPARAM(((layout.title.y as isize) << 16) | layout.title.x as isize);
+        for (message, held) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            // SAFETY: a post to a live window of this thread.
+            unsafe { PostMessageW(Some(popup), message, WPARAM(held), at) }.unwrap();
+        }
+        driver.pump(SETTLE);
+    };
+    for round in 0..2 {
+        press(&mut driver);
+        assert!(!ringed(&driver), "after a press, round {round}");
+        key(&mut driver, VK_TAB.0);
+        assert!(ringed(&driver), "after Tab, round {round}");
+    }
+    driver.respond_to_next_alert(None);
+    driver.pump(SETTLE * 2);
 }

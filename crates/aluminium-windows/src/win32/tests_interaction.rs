@@ -2442,10 +2442,17 @@ fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_
     );
     assert!(button_named_opt(&driver, "Confirm"), "the dialog is open");
     // The dialog has the focus, and takes it back from the field behind it.
-    assert_ne!(driver.focused(), Some(field), "the dialog has the focus");
+    let in_dialog = |driver: &Win32TestDriver| {
+        let on = driver.focused().expect("something has the focus");
+        let st = driver.session().shared.state.borrow();
+        assert!(super::keyboard::topmost_modal(&st, WindowId(1)).is_some());
+        assert_eq!(st.widgets[&on.0].kind, WidgetKind::Button, "the focused");
+        !super::keyboard::behind_modal(&st, on)
+    };
+    assert!(in_dialog(&driver), "the dialog has the focus");
     driver.perform(field, NativeAction::Focus);
     driver.pump(SETTLE);
-    assert_ne!(driver.focused(), Some(field), "the focus stays in it");
+    assert!(in_dialog(&driver), "the focus stays in it");
     driver
         .key_press(WindowId(1), Key::Character('x'), Modifiers::NONE)
         .unwrap();

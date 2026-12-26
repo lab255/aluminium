@@ -138,6 +138,9 @@ pub(super) struct Drawn {
     initial: Option<HWND>,
     /// The focus went to `initial` at its first activation.
     focused: Cell<bool>,
+    /// The user has moved the focus with the keyboard: Return is for the
+    /// button it is on, without a default too.
+    moved: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -504,6 +507,7 @@ pub(super) fn open(
         palette,
         initial,
         focused: Cell::new(false),
+        moved: Cell::new(false),
     };
     let (title, checked, check, timer) = (
         wide(&drawn.title),
@@ -1558,10 +1562,12 @@ pub(super) fn popup_of(shared: &Shared, msg: &MSG) -> Option<HWND> {
     is_popup(shared, root).then_some(root)
 }
 
-/// A key for drawn alert `popup`, from the app's loop: Return is dropped
-/// when the alert has no `Default` button, and on a `Destructive` one,
-/// which only Space or a click presses; otherwise the dialog manager takes the key (Tab, the arrows, Space, Return, Escape). Whether it was
-/// dealt with, so the loop does not dispatch it.
+/// A key for drawn alert `popup`, from the app's loop. Return is dropped on
+/// a `Destructive` button, which only Space or a click presses, and in an
+/// alert with no `Default` one, unless the user has moved the focus to a
+/// button with the keyboard: nothing is chosen at first. Otherwise the dialog
+/// manager takes the key (Tab, the arrows, Space, Return, Escape). Whether it
+/// was dealt with, so the loop does not dispatch it.
 pub(super) fn route_key(shared: &Rc<Shared>, popup: HWND, msg: &MSG) -> bool {
     if msg.message == WM_KEYDOWN && scroll_key(shared, popup, msg.wParam.0 as u16) {
         return true;
@@ -1576,13 +1582,23 @@ pub(super) fn route_key(shared: &Rc<Shared>, popup: HWND, msg: &MSG) -> bool {
     let nothing = with_drawn(shared, popup, |d| {
         let on = usize::try_from(on - FIRST_BUTTON).ok();
         let on = on.and_then(|i| d.buttons.get(i)).map(|b| b.role);
-        d.default.is_none() || on == Some(ButtonRole::Destructive)
+        let chosen = on.is_some() && d.moved.get();
+        on == Some(ButtonRole::Destructive) || (d.default.is_none() && !chosen)
     });
     if enter && nothing.unwrap_or(true) {
         return true;
     }
-    // SAFETY: msg came from this thread's queue; popup is a live dialog.
-    unsafe { IsDialogMessageW(popup, msg) }.as_bool()
+    // SAFETY: msg came from this thread's queue; popup is a live dialog; the
+    // rest are plain queries.
+    unsafe {
+        let focus = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        let was = focus();
+        let taken = IsDialogMessageW(popup, msg).as_bool();
+        if msg.message == WM_KEYDOWN && focus() != was {
+            with_drawn(shared, popup, |d| d.moved.set(true));
+        }
+        taken
+    }
 }
 
 /// Page Up, Page Down, Home and End scroll an alert too tall for its
