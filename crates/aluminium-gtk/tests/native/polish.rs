@@ -74,7 +74,18 @@ pub const CASES: &[Case] = &[
 // Helpers
 
 fn boot(build: impl Fn() -> View + 'static, appearance: Appearance) -> GtkTestDriver {
-    let app = App::new().window(Window::new("Polish", build).size(420.0, 320.0));
+    boot_with(Theme::system(), build, appearance)
+}
+
+/// With `theme` as the app's.
+fn boot_with(
+    theme: Theme,
+    build: impl Fn() -> View + 'static,
+    appearance: Appearance,
+) -> GtkTestDriver {
+    let app = App::new()
+        .theme(theme)
+        .window(Window::new("Polish", build).size(420.0, 320.0));
     let mut driver = GtkTestDriver::new(app).expect("GTK driver");
     driver.simulate_system_appearance(Some(appearance));
     driver.pump(SETTLE);
@@ -416,11 +427,15 @@ fn a_ring_is_as_wide_as_the_theme_says_and_follows_the_corners() {
         ("the preset, a capsule", 2.0, 999.0),
         ("a ring of 5", 5.0, 16.0),
     ] {
-        let mut driver = boot(
+        let mut theme = Theme::system();
+        theme.metrics.focus_ring_width = width;
+        let mut driver = boot_with(
+            theme,
             move || {
-                ThemeScope::modify(
-                    move |t: &mut Theme| t.metrics.focus_ring_width = width,
-                    VStack::new().padding(40.0).align(Align::Start).child(
+                VStack::new()
+                    .padding(40.0)
+                    .align(Align::Start)
+                    .child(
                         Surface::new()
                             .background(grey)
                             .corner_radius(radius)
@@ -428,9 +443,8 @@ fn a_ring_is_as_wide_as_the_theme_says_and_follows_the_corners() {
                             .height(40.0)
                             .on_click(|| {})
                             .focusable(true),
-                    ),
-                )
-                .into()
+                    )
+                    .into()
             },
             Appearance::Light,
         );
@@ -544,7 +558,10 @@ fn small_buttons_are_24_points_tall() {
                 .control_size(ControlSize::Small)
                 .child(Button::new("Small"))
                 .child(Select::new(vec!["Small".to_string()]))
-                .child(ColorPicker::new(signal(Rgba::rgb(10, 90, 200))))
+                .child(
+                    ColorPicker::new(signal(Rgba::rgb(10, 90, 200)))
+                        .control_size(ControlSize::Small),
+                )
                 .child(TextInput::new())
                 .into()
         },
@@ -566,23 +583,20 @@ fn small_buttons_are_24_points_tall() {
 // ---------------------------------------------------------------------------
 // Tables
 
-fn people(theme: Theme) -> View {
-    ThemeScope::new(
-        theme,
-        VStack::new()
-            .padding(20.0)
-            .align(Align::Stretch)
-            .grow()
-            .child(
-                Table::new(|| (0..6u32).collect::<Vec<_>>(), |i: &u32| *i)
-                    .label("People")
-                    .column(TableColumn::new("name", "Name", |i: &u32| {
-                        Cell::text(format!("Person {i}"))
-                    }))
-                    .multi_selection(signal(Vec::<u32>::new())),
-            ),
-    )
-    .into()
+fn people() -> View {
+    VStack::new()
+        .padding(20.0)
+        .align(Align::Stretch)
+        .grow()
+        .child(
+            Table::new(|| (0..6u32).collect::<Vec<_>>(), |i: &u32| *i)
+                .label("People")
+                .column(TableColumn::new("name", "Name", |i: &u32| {
+                    Cell::text(format!("Person {i}"))
+                }))
+                .multi_selection(signal(Vec::<u32>::new())),
+        )
+        .into()
 }
 
 fn table_row(driver: &GtkTestDriver, index: usize) -> (gtk4::Widget, Rect) {
@@ -612,7 +626,7 @@ fn a_kit_tables_separators_are_straight() {
     ] {
         let theme = kit.build();
         let name = theme.name.clone();
-        let driver = boot(move || people(theme.clone()), Appearance::Light);
+        let driver = boot_with(theme, people, Appearance::Light);
         let shot = Shot::of(&driver);
         let (_, at) = table_row(&driver, 1);
         let bottom = at.y + at.height - 0.5;
@@ -623,15 +637,19 @@ fn a_kit_tables_separators_are_straight() {
             continue;
         }
         lined += 1;
-        // Above the last pixel, there is no line at either end of the row.
+        // Above the last pixel, the row's lower corners are its upper ones:
+        // no line follows them up.
         for up in 1..10 {
             for end in 0..12 {
                 for x in [at.x + end as f32 + 0.5, at.x + at.width - end as f32 - 0.5] {
-                    let y = bottom - up as f32;
-                    let c = shot.at(x, y);
+                    let (low, high) = (
+                        shot.at(x, bottom - up as f32),
+                        shot.at(x, at.y + up as f32 + 0.5),
+                    );
                     assert!(
-                        apart(c, fill) <= 2,
-                        "{name}: the line curls up to ({x}, {y}) in {at:?}: {c:?}"
+                        apart(low, high) <= 2,
+                        "{name}: the line curls up to {up} above the edge at {x} in {at:?}: \
+                         {low:?}, not {high:?}"
                     );
                 }
             }
@@ -649,7 +667,7 @@ fn a_table_reads_the_themes_row_inset() {
             theme.components.list_row.rest = rest.padding((inset, 4.0));
         }
         let want = inset.unwrap_or(6.0);
-        let driver = boot(move || people(theme.clone()), Appearance::Light);
+        let driver = boot_with(theme, people, Appearance::Light);
         let id = nth(&driver, WidgetKind::Table, 0);
         let (_, row) = table_row(&driver, 0);
         let columns = driver.table_text_columns(id).expect("columns");
@@ -675,8 +693,7 @@ fn a_focused_table_shows_its_lead_row() {
         ("sorbet", DesignKit::sorbet().build()),
     ] {
         for appearance in [Appearance::Light, Appearance::Dark] {
-            let theme = theme.clone();
-            let mut driver = boot(move || people(theme.clone()), appearance);
+            let mut driver = boot_with(theme.clone(), people, appearance);
             driver.tab(MAIN, true);
             driver.pump(SETTLE);
             driver.key_press(MAIN, Key::Home, Modifiers::NONE);
