@@ -155,6 +155,9 @@ pub struct NativeDriver {
     /// The environment [`steady_for_capture`] holds the app in, for the
     /// shadow.
     held: Option<aluminium_core::Environment>,
+    /// The focus was last put by a `focus` step, as the keyboard would: a
+    /// capture shows it ([`set_cues`]).
+    keyboard: bool,
     /// Reads the next context menu off the screen
     /// ([`TestDriverExt::watch_context_menus`]).
     menu_watch: Option<MenuWatch>,
@@ -279,6 +282,7 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
         driver,
         pinned: true,
         held: None,
+        keyboard: false,
         menu_watch: None,
     })
 }
@@ -324,6 +328,7 @@ fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String>
         driver,
         pinned: false,
         held: None,
+        keyboard: false,
         menu_watch: None,
     })
 }
@@ -346,7 +351,7 @@ fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String>
 /// not depend on the desktop delivering input), and from then on the
 /// driver drops the moves Windows generates itself.
 ///
-/// Keyboard cues are hidden too, by each capture ([`hide_cues`]).
+/// Each capture sets the keyboard cues too ([`set_cues`]).
 fn steady_for_capture(native: &mut NativeDriver) -> String {
     native.park_cursor();
     let environment = super::steady_environment();
@@ -361,16 +366,13 @@ fn steady_for_capture(native: &mut NativeDriver) -> String {
     super::accent_line(accent)
 }
 
-/// Hide the keyboard cues (focus visuals and underlined letters) of the
-/// top-level window `hwnd` and everything in it, as after a click. A new
-/// window takes them from the last input the *desktop* had, so whether an
-/// alert's button was ringed depended on what ran before the capture.
-/// Hidden is what a CI runner, which has had no key pressed, shows. A
-/// table's ring is its own and does not follow this.
-fn hide_cues(hwnd: HWND) {
-    set_cues(hwnd, false);
-}
-
+/// Show or hide the keyboard cues (focus visuals and underlined letters) of
+/// the top-level window `hwnd` and everything in it, as after a key or a
+/// click. A new window takes them from the last input the *desktop* had, so
+/// whether an alert's button was ringed depended on what ran before the
+/// capture. A capture hides them, unless the scene put the focus there itself
+/// (`focus`), as the keyboard would. A table's ring is its own and does not
+/// follow this.
 fn set_cues(hwnd: HWND, shown: bool) {
     const UIS_SET: usize = 1;
     const UIS_CLEAR: usize = 2;
@@ -468,6 +470,11 @@ impl BackendTestDriver for NativeDriver {
         self.driver.snapshot(id)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        match action {
+            NativeAction::Focus => self.keyboard = true,
+            NativeAction::Click => self.keyboard = false,
+            _ => {}
+        }
         self.driver.perform(id, action);
     }
     fn clipboard_text(&self) -> Result<Option<String>, String> {
@@ -745,7 +752,7 @@ impl TestDriverExt for NativeDriver {
     /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
     /// caret, which blinks, is hidden for the capture only. One made steady
-    /// (`steady_for_capture`) also hides the keyboard cues.
+    /// (`steady_for_capture`) also sets the keyboard cues.
     /// A held alert or context menu is a window of its own over this one: it
     /// is printed the same way, frame included, and drawn where it is on
     /// screen.
@@ -758,7 +765,7 @@ impl TestDriverExt for NativeDriver {
         if self.held.is_some() {
             // An alert is a window of its own, with cues of its own.
             for shown in [hwnd].into_iter().chain(self.driver.alert_dialogs(window)) {
-                hide_cues(shown);
+                set_cues(shown, self.keyboard);
             }
         }
         // This thread's caret, wherever it is; HideCaret and ShowCaret
@@ -1105,6 +1112,12 @@ mod tests {
         assert!(take(true, false) != take(false, false), "a key rings it");
         assert!(take(true, true) == take(false, true), "steady");
         assert!(take(true, true) == take(false, false), "without the ring");
+        // The `focus` step, on anything: what has the focus is ringed.
+        let ringed = take(true, false);
+        native.keyboard = true;
+        set_cues(alert, false);
+        let image = TestDriverExt::capture(&mut native, window).expect("a capture");
+        assert!(image.pixels == ringed, "with the ring");
     }
 
     /// The scenario adapter forwards `PointerCancel`'s window: cancelling
