@@ -2740,6 +2740,10 @@ fn a_swatchs_ring_is_clear_of_the_next_one() {
         assert_eq!(first.height, first.width);
         assert_eq!(second.x - first.x, side);
         assert_eq!(second.x - first.x - first.width, 2.0 * gap);
+        // Down the page the gap lies below, so that the grid starts with
+        // its first ring, on the theme's step; a row is as high as before.
+        let grid = frame(&t, "c.swatches");
+        assert_eq!((grid.y, grid.height), (first.y, side), "{platform:?}");
         let chip =
             t.ui.native_children(NativeParent::SurfaceContent(t.id("c.swatch.0")))[0];
         let inner = t.ui.absolute_frame(chip);

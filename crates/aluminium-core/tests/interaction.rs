@@ -1996,12 +1996,19 @@ fn a_focused_control_behind_a_modal_gets_no_key() {
     ui.focus(open);
     assert_eq!(press(&mut ui, Key::Enter), Some(open), "opens the dialog");
     assert_eq!(modals(&ui), 1);
-    // Focus stays on "Open", behind the dialog: Return is the dialog's.
-    assert_eq!(ui.focused(), Some(open));
+    // The dialog takes the focus from "Open", and takes it back when it
+    // lands behind it all the same: Return is the dialog's.
+    let ok = ui.find_by_text("Dialog OK").unwrap();
+    assert_eq!(ui.focused(), Some(ok));
+    let field = ui.find_by_test_id("field").unwrap();
+    for behind in [open, field] {
+        ui.focus(behind);
+        assert_eq!(ui.focused(), Some(ok));
+    }
     press(&mut ui, Key::Enter);
     assert_eq!(modals(&ui), 0, "the dialog closed; no second one opened");
-    // A focused field behind the dialog does not submit.
-    let field = ui.find_by_test_id("field").unwrap();
+    assert_eq!(ui.focused(), Some(open), "back on what opened it");
+    // A field that had the focus behind the dialog does not submit.
     ui.focus(field);
     ui.click("Open");
     press(&mut ui, Key::Enter);

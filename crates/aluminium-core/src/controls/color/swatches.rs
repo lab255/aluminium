@@ -353,7 +353,16 @@ impl Group {
             .child(surface);
         let q = p.clone();
         cell.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-            style.padding = Edges::all(gap(&q));
+            // Down the page all of it lies below the swatch, so that the
+            // grid, whose own edge is seen by nobody, starts where its
+            // colours' rings do and keeps to the theme's steps.
+            let gap = gap(&q);
+            style.padding = Edges {
+                top: 0.0,
+                left: gap,
+                right: gap,
+                bottom: 2.0 * gap,
+            };
             style.flex_shrink = 0.0;
         }));
         cell.into()
