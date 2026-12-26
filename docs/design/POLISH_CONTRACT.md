@@ -60,9 +60,10 @@ in the accent cannot be told from the colours under it:
   the square, at the slider.
 * The **knobs** of the square and the sliders get a thicker outline. A
   rail's border does not change with the focus.
-* A **focused style a theme gives** (a swatch, a day in a calendar, a
-  select) is that theme's look. Those borders lie at the control's own edge,
-  under the backend's ring.
+* A **focused style a theme gives** (a swatch, a select, a day in a calendar
+  whose theme sets one; the presets do not) is that theme's look. Those
+  borders lie at the control's own edge, under the backend's ring. A calendar
+  day keeps the outline of today and of the chosen day, focused or not.
 
 A list takes the focus as one control. `focused_row(rows)` says which row
 its ring is round: the selected row, if it is the only one, enabled and all
@@ -131,9 +132,11 @@ with `ScrollMetrics::OVERLAY.with_clearance(..)`; the default is 0. The core
 does the rest. When the content overflows, texts and controls that reach
 under the thumb move in, or get narrower, by what they lack. Nothing else
 does: row fills, backgrounds, pictures and a card round a field keep their
-full width and run on under the thumb. A control's width in percent is one of
-the space that is clear of the thumb, so two halves stay equal, and a half
-alone is as wide as they are. The result depends on the content and the
+full width and run on under the thumb. A control whose own
+box is clear of the thumb does not change. One with a width in percent that
+reaches under it takes the percentage of the part that is clear: of what it
+is in, or, in a grid, of its own cell. The others in percent in the same row
+then do too, so two halves stay equal. The result depends on the content and the
 viewport only, never on the layout before.
 
 A changed row costs no second layout of the page: the core lays the row out

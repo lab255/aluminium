@@ -5,8 +5,9 @@ use super::{ColorToken as T, MetricToken as M};
 
 /// A day of a month: a list row's washes while the pointer is on it, a
 /// list row's selection colours while it is the chosen day (the system
-/// accent under white text misses 4.5:1). The focused day has a border of its
-/// own, in the focus ring's colour, so the ring sits on the day's edge.
+/// accent under white text misses 4.5:1). It gives the focused day no
+/// border: the backend rings it, and on macOS the calendar does. One a theme
+/// adds is drawn as given.
 ///
 /// The chosen day is outlined in the accent colour too: Fluent's and
 /// Adwaita's selection fills are a shade off the card's, and macOS's is a
@@ -27,7 +28,6 @@ pub(super) fn calendar_day() -> ComponentStyle {
             .background(T::SelectedBackground)
             .foreground(T::SelectedLabel)
             .border(T::Accent, M::FocusRingWidth),
-        focused: StateStyle::default().border(T::FocusRing, M::FocusRingWidth),
         disabled: StateStyle::default().foreground(T::TertiaryLabel),
         selected_disabled: StateStyle::default()
             .background(T::FillPressed)

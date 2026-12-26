@@ -1301,9 +1301,11 @@ fn all_frames(ui: &HeadlessUi) -> Vec<(WidgetKind, Rect)> {
 /// fitting to overflowing and back.
 #[test]
 fn an_edited_page_is_the_page_opened_so() {
-    use aluminium_core::components::{Grid, GridCollapse, GridColumn, GridItem, HStack};
+    use aluminium_core::components::{
+        ColumnWidth, Grid, GridCollapse, GridColumn, GridItem, HStack,
+    };
     const ROWS: usize = 6;
-    const KINDS: u32 = 14;
+    const KINDS: u32 = 16;
     fn words(n: u32) -> String {
         "one two three four five six seven ".repeat(1 + n as usize % 5)
     }
@@ -1351,6 +1353,20 @@ fn an_edited_page_is_the_page_opened_so() {
                 .child(Button::new("Open"))
                 .into(),
             11 => control().hidden(true).into(),
+            13 => Grid::new()
+                .columns([
+                    GridColumn::new(ColumnWidth::Points(375.0)),
+                    GridColumn::fill(),
+                ])
+                .row([
+                    GridItem::new(TextInput::new().width_percent(25.0)).justify(Align::End),
+                    GridItem::new(TextInput::new().width_percent(60.0)).justify(Align::End),
+                ])
+                .into(),
+            14 => Grid::new()
+                .columns([GridColumn::fill()])
+                .row([GridItem::new(TextInput::new().width_percent(50.0)).justify(Align::Center)])
+                .into(),
             12 => control().max_width(495.0).margin(Edges::all(2.0)).into(),
             _ => Text::new("Plain").into(),
         }
@@ -1431,10 +1447,45 @@ fn an_edited_page_is_the_page_opened_so() {
     }
 }
 
-/// A width in percent is one of the space clear of the thumb, whatever
-/// stands beside it, and however the content came to it.
+/// A row whose text wraps, in a column with a height of its own: by itself
+/// it is far higher than the column lets it be, so its frame is the
+/// window's layout to give, not the one of the row alone.
+#[test]
+fn a_row_squeezed_by_its_column_is_as_in_a_page_opened_so() {
+    let page = |long: Signal<bool>, high: f32| {
+        thumbed(move || {
+            let text = move || "one two three four five ".repeat(if long.get() { 90 } else { 2 });
+            let row = Row::new()
+                .child(Text::dynamic(text).wrap().grow().test_id("text"))
+                .child(Button::new("Clear").test_id("clear"));
+            let row = Surface::new().child(row).test_id("row");
+            let column = Column::new()
+                .height(high)
+                .child(row)
+                .child(Surface::new().height(32.0).focusable(true).test_id("after"));
+            Scroll::new(column.child(Surface::new().height(900.0))).into()
+        })
+    };
+    for high in [60.0, 120.0, 300.0, 450.0] {
+        let (long, other) = (signal(false), signal(true));
+        let (mut ui, opened) = (page(long, high), page(other, high));
+        long.set(true);
+        ui.flush();
+        assert_eq!(all_frames(&ui), all_frames(&opened), "{high}: longer");
+        long.set(false);
+        other.set(false);
+        ui.flush();
+        let opened = page(other, high);
+        assert_eq!(all_frames(&ui), all_frames(&opened), "{high}: shorter");
+    }
+}
+
+/// A width in percent that reaches under the thumb is one of the space
+/// clear of it, whatever stands beside it, and however the content came to
+/// it. A field whose own box is clear of the thumb does not change.
 #[test]
 fn a_width_in_percent_is_of_what_the_thumb_leaves() {
+    use aluminium_core::components::{ColumnWidth, Grid, GridColumn, GridItem};
     let field =
         |name: &'static str, percent: f32| TextInput::new().width_percent(percent).test_id(name);
     let page = move |state: u32| -> View {
@@ -1451,14 +1502,45 @@ fn a_width_in_percent_is_of_what_the_thumb_leaves() {
                 .child(Text::new("Name").width(100.0))
                 .child(field("a", 100.0))
                 .into(),
-            // Clear of it by itself, and still half: below a row of two
-            // halves it is as wide as one.
+            // Clear of it by itself.
             3 => field("a", 50.0).into(),
             // In a box as wide as the content.
             4 => Surface::new()
                 .width_percent(100.0)
                 .padding(4.0)
                 .child(field("a", 100.0))
+                .into(),
+            // In a grid's cells: one that ends far from the thumb, one that
+            // ends at the window's edge, both, and one over a gap.
+            7 => Grid::new()
+                .columns([
+                    GridColumn::new(ColumnWidth::Points(375.0)),
+                    GridColumn::fill(),
+                ])
+                .column_gap(0.0)
+                .row([
+                    GridItem::new(field("a", 25.0)).justify(Align::End),
+                    GridItem::new(field("b", 100.0)),
+                ])
+                .into(),
+            8 => Grid::new()
+                .columns([GridColumn::fill()])
+                .row([GridItem::new(field("a", 50.0)).justify(Align::Center)])
+                .row([GridItem::new(field("b", 100.0))])
+                .into(),
+            9 => Grid::new()
+                .columns([
+                    GridColumn::new(ColumnWidth::Points(100.0)),
+                    GridColumn::new(ColumnWidth::Points(180.0)),
+                    GridColumn::fill(),
+                ])
+                .column_gap(20.0)
+                .padding(10.0)
+                .row([GridItem::new(field("a", 100.0)).span(2)])
+                .row([
+                    GridItem::new(Text::new("Name")),
+                    GridItem::new(field("b", 50.0)).span(2).justify(Align::End),
+                ])
                 .into(),
             _ => Text::new("Nothing").into(),
         };
@@ -1468,11 +1550,16 @@ fn a_width_in_percent_is_of_what_the_thumb_leaves() {
             .into()
     };
     let edges = [
+        // The reviewer's.
+        (7, vec![("a", 281.25, 375.0), ("b", 375.0, 491.0)]),
+        (8, vec![("a", 125.0, 375.0), ("b", 0.0, 491.0)]),
         (0, vec![("a", 0.0, 491.0)]),
         (1, vec![("a", 0.0, 245.5), ("b", 245.5, 491.0)]),
         (2, vec![("a", 90.0, 491.0)]),
-        (3, vec![("a", 0.0, 245.5)]),
+        (3, vec![("a", 0.0, 250.0)]),
         (4, vec![("a", 4.0, 491.0)]),
+        // The second starts at 130; its cell ends at 490, clear by itself.
+        (9, vec![("a", 10.0, 310.0), ("b", 310.0, 490.0)]),
     ];
     let at = |ui: &HeadlessUi, name: &str| {
         let f = ui.absolute_frame(id(ui, name));
