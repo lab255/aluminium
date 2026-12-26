@@ -755,6 +755,7 @@ impl BackendTestDriver for Win32TestDriver {
     /// notch at a time until row `top` is at the top edge.
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
         let shared = self.session.shared.clone();
+        let before = super::table::driver::scrolled(&shared, id)?;
         for _ in 0..64 {
             if super::table::driver::at_top(&shared, id, top)? {
                 return Ok(());
@@ -767,9 +768,10 @@ impl BackendTestDriver for Win32TestDriver {
         if super::table::driver::at_top(&shared, id, top)? {
             return Ok(());
         }
-        let shown = super::table::driver::rows_in_view(&shared, id)?;
+        let after = super::table::driver::scrolled(&shared, id)?;
+        let to = super::table::driver::wheel_goes_to(&shared, id)?;
         Err(format!(
-            "table {} did not scroll to row {top}: it shows {shown:?}",
+            "table {} did not scroll to row {top}: it was {before}, and is {after}; {to}",
             id.0
         ))
     }
