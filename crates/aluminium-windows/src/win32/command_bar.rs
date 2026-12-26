@@ -69,9 +69,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    Event, Icon, Key, MenuItemId, MenuPresentation, Modifiers, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, NativeToolbar, NativeToolbarItem, Rgba, ToolbarItemId, ToolbarItemKind,
-    WindowId,
+    CornerRadii, Event, Icon, Key, MenuItemId, MenuPresentation, Modifiers, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, NativeToolbar, NativeToolbarItem, Rgba, ToolbarItemId,
+    ToolbarItemKind, WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 
@@ -2226,9 +2226,8 @@ fn paint_into(shared: &Shared, dc: HDC, all: &RECT, p: &BarPaint) {
             all,
             &[Mark::Focus {
                 rect: rect_f(r),
-                radius,
-                palette: p.palette,
-                dpi: p.dpi,
+                radii: CornerRadii::all(radius),
+                ring: super::draw::Ring::fluent(p.palette, p.dpi),
             }],
         );
     }

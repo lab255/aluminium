@@ -19,6 +19,9 @@
 //! lines the same way, so the frame the core lays out holds exactly the
 //! lines drawn.
 //!
+//! A label that an outline crosses (a corner or border of what it lies in)
+//! is painted here as well: a STATIC would fill it with one colour.
+//!
 //! The lines last painted are kept on the widget (`WidgetData::rendered`)
 //! for the test driver's readbacks.
 
@@ -330,17 +333,17 @@ unsafe extern "system" fn label_proc(
         let id = WidgetId(uidsubclass as u64);
         let mode = {
             let mut st = shared.state.borrow_mut();
+            let crossed = super::behind::behind(&st, id).crossed();
             st.widgets.get_mut(&id.0).and_then(|w| {
-                if paints_itself(w) {
-                    Some(Layout::of(w))
-                } else {
+                let own = paints_itself(w);
+                if !own {
                     w.rendered = None;
-                    None
                 }
+                (own || crossed).then(|| (Layout::of(w), own))
             })
         };
         match mode {
-            Some(layout) if !panicked(&shared) => {
+            Some((layout, own)) if !panicked(&shared) => {
                 let given = (msg == WM_PRINTCLIENT).then_some(HDC(wparam.0 as *mut _));
                 // What lies behind, when it is not one colour (the edge of
                 // a card, a corner, a snapshot): painted as it is.
@@ -350,7 +353,8 @@ unsafe extern "system" fn label_proc(
                     behind.flat().is_none().then_some(behind)
                 };
                 let (lines, tops) = paint(&shared, hwnd, layout, given, behind.as_ref());
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                let mut st = shared.state.borrow_mut();
+                if let Some(w) = st.widgets.get_mut(&id.0).filter(|_| own) {
                     w.rendered = Some(RenderedLabel {
                         lines,
                         limit: layout.limit,

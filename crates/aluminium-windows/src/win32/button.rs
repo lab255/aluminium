@@ -320,8 +320,9 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
     );
     if state & BST_FOCUS != 0 && focus_cues_shown(hwnd) {
-        let radii = CornerRadii::all(RADIUS);
-        return super::draw::paint_focus_visual(shared, hdc, &rect, palette, radii, dpi);
+        let radii = CornerRadii::all(RADIUS * scale);
+        let ring = super::draw::Ring::fluent(palette, dpi);
+        return super::draw::paint_focus_visual(shared, hdc, &rect, radii, &ring);
     }
     true
 }

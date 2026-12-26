@@ -81,7 +81,7 @@ fn same(a: Rgb, b: Rgb) -> bool {
 }
 
 /// Start an app with its controls drawn by the theme, as apps get them.
-fn start_themed(
+pub(super) fn start_themed(
     appearance: WindowAppearance,
     view: impl Fn() -> View + 'static,
 ) -> Win32TestDriver {
@@ -852,9 +852,14 @@ fn a_self_painted_label_half_on_a_card_shows_both() {
     assert!(driver.take_error().is_none());
 }
 
-/// An 8-bit RGBA PNG of `w` × `h` fully transparent pixels, stored without
-/// compression.
+/// An 8-bit RGBA PNG of `w` × `h` fully transparent pixels.
 fn clear_png(w: u32, h: u32) -> Vec<u8> {
+    png(w, h, [0; 4])
+}
+
+/// An 8-bit RGBA PNG of `w` × `h` pixels of `color`, stored without
+/// compression.
+pub(super) fn png(w: u32, h: u32, color: [u8; 4]) -> Vec<u8> {
     fn crc(bytes: &[u8]) -> u32 {
         let mut c = !0u32;
         for &b in bytes {
@@ -880,7 +885,7 @@ fn clear_png(w: u32, h: u32) -> Vec<u8> {
     let mut raw = Vec::new();
     for _ in 0..h {
         raw.push(0); // no filter
-        raw.extend(std::iter::repeat_n(0u8, (w * 4) as usize));
+        raw.extend(color.repeat(w as usize));
     }
     // A zlib stream of one stored block.
     let mut z = vec![0x78, 0x01, 1];
@@ -1485,8 +1490,7 @@ fn a_bordered_surface_filling_the_window_keeps_all_its_sides() {
             .background(Rgba::rgb(240, 240, 240))
             .border_color(Rgba::rgb(200, 0, 0))
             .border_width(2.0)
-            // Padded, as a bordered surface's content is: a child laid over
-            // the border paints its own background there (routed).
+            // Padded, as a bordered surface's content is.
             .padding(12.0)
             .child(Text::new("Inside"))
             .into()

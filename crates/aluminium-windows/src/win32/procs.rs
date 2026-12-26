@@ -11,7 +11,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::{Event, Rgba, TextEdit, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    CornerRadii, Event, Rgba, TextEdit, WidgetId, WidgetKind, WindowId,
+};
 
 use super::appearance::{
     dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
@@ -378,7 +380,7 @@ fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Opt
             behind,
             fill: None,
             border: None,
-            radii: [0.0; 4],
+            radii: CornerRadii::default(),
             shadows,
             underline: None,
         });
@@ -674,9 +676,9 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         // How much of its trailing edge the focus visual keeps clear, if it
         // has one.
         let focus_visual = match super::list_focus::row(shared) {
-            Some((_, row, clear)) if row == id => Some(clear),
+            Some((list, row, clear)) if row == id => Some((list, clear)),
             Some((list, ..)) if list == id => None,
-            _ => focused.then_some(0),
+            _ => focused.then_some((id, 0)),
         };
         (job, shape, w.radii, dpi, palette, focus_visual)
     };
@@ -728,12 +730,18 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             }
         }
     }
-    if let Some(clear) = focus_visual.filter(|_| shape.is_none() && focus_cues_shown(hwnd)) {
+    if let Some((of, clear)) = focus_visual.filter(|_| shape.is_none() && focus_cues_shown(hwnd)) {
         let rect = RECT {
             right: rect.right - clear,
             ..*rect
         };
-        super::draw::paint_focus_visual(shared, hdc, &rect, palette, corners, dpi);
+        let under = job.behind.color(palette.face());
+        let on = job
+            .fill
+            .map_or(under, |fill| super::widgets::composite(fill, under));
+        let ring = super::draw::Ring::of(shared, of, palette, dpi, on);
+        let radii = super::draw::radii_px(corners, dpi);
+        super::draw::paint_focus_visual(shared, hdc, &rect, radii, &ring);
     }
 }
 

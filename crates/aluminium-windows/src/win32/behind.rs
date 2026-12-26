@@ -22,22 +22,22 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, Rgba, WidgetId, WidgetKind};
+use aluminium_core::protocol::{CornerRadii, NativeParent, Rgba, WidgetId, WidgetKind};
 
 use super::appearance::{resolve, Palette};
-use super::draw::{radii_px, ChildShadow};
+use super::draw::{inside as inset, radii_px, ChildShadow, Clip};
 use super::state::{Shared, State, WidgetData};
 use super::util::colorref;
 use super::widgets::composite;
-use crate::logic::{fit_radii, to_px};
+use crate::logic::to_px;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-    FillRect, IntersectClipRect, MapWindowPoints, OffsetViewportOrgEx, RedrawWindow, RestoreDC,
-    SaveDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HBRUSH,
-    HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SRCCOPY,
+    FillRect, GdiFlush, IntersectClipRect, MapWindowPoints, OffsetViewportOrgEx, RedrawWindow,
+    RestoreDC, SaveDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    HBRUSH, HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, SendMessageW, GWL_STYLE, GW_CHILD,
@@ -56,7 +56,10 @@ pub(super) enum Base {
 /// One painted surface behind a window, in that window's client pixels.
 pub(super) struct Layer {
     pub(super) rect: D2D_RECT_F,
-    pub(super) radii: [f32; 4],
+    pub(super) radii: CornerRadii,
+    /// The insides of the outlines it lies in itself, those that cut some
+    /// of it where the window is.
+    pub(super) clips: Vec<Clip>,
     /// As the app gave it, alpha included.
     pub(super) fill: Option<Rgba>,
     pub(super) border: Option<(Rgba, f32)>,
@@ -68,6 +71,9 @@ pub(super) struct Layer {
 pub(super) struct Behind {
     pub(super) base: Base,
     pub(super) layers: Vec<Layer>,
+    /// The insides of the outlines the window lies in, those that cut some
+    /// of it: its own drawing stays inside them.
+    pub(super) clips: Vec<Clip>,
     /// The window's size, pixels.
     size: (i32, i32),
 }
@@ -237,7 +243,8 @@ fn layer(
             right: (x + width) as f32,
             bottom: (y + height) as f32,
         },
-        radii: fit_radii(radii_px(w.radii, dpi), width as f32, height as f32),
+        radii: radii_px(w.radii, dpi).fitted(width as f32, height as f32),
+        clips: Vec::new(),
         fill: w.background,
         border: border(w, dpi),
         shadows,
@@ -261,7 +268,8 @@ pub(super) fn behind(st: &State, id: WidgetId) -> Behind {
 
 /// `behind`, with the snapshot of `id` itself only if `own`.
 fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
-    let mut layers = Vec::new(); // topmost first, until the end
+    let mut layers: Vec<Layer> = Vec::new(); // topmost first, until the end
+    let mut clips: Vec<Clip> = Vec::new();
     let mut size = (0, 0);
     let mut palette = Palette::Light;
     if let Some(w) = st.widgets.get(&id.0) {
@@ -301,6 +309,12 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
         match w.parent {
             NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => {
                 if let Some(l) = layer(st, p, (-dx, -dy), current, size) {
+                    // Everything found so far is inside it.
+                    let clip = l.inside();
+                    if !clip.covers(size) {
+                        layers.iter_mut().for_each(|l| l.clips.push(clip));
+                        clips.push(clip);
+                    }
                     layers.push(l);
                 }
                 current = p;
@@ -320,7 +334,8 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
                 };
                 let fill = |color: Rgba| Layer {
                     rect: whole,
-                    radii: [0.0; 4],
+                    radii: CornerRadii::default(),
+                    clips: Vec::new(),
                     fill: Some(color),
                     border: None,
                     shadows: Vec::new(),
@@ -359,7 +374,8 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
                             right: size.0 as f32,
                             bottom: size.1 as f32,
                         },
-                        radii: [0.0; 4],
+                        radii: CornerRadii::default(),
+                        clips: Vec::new(),
                         fill: None,
                         border: None,
                         shadows,
@@ -370,16 +386,19 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
         }
     }
     layers.reverse();
-    Behind { base, layers, size }
+    Behind {
+        base,
+        layers,
+        clips,
+        size,
+    }
 }
 
-impl Layer {
-    /// Whether the whole of `(w, h)` is on this layer's fill, clear of its
-    /// border and corners.
+impl Clip {
+    /// Whether the whole of a window of `(w, h)` is inside, corners and all.
     fn covers(&self, (w, h): (i32, i32)) -> bool {
-        let inset = self.border.map_or(0.0, |(_, width)| width);
-        let (l, t) = (self.rect.left + inset, self.rect.top + inset);
-        let (r, b) = (self.rect.right - inset, self.rect.bottom - inset);
+        let (l, t) = (self.rect.left, self.rect.top);
+        let (r, b) = (self.rect.right, self.rect.bottom);
         let (w, h) = (w as f32, h as f32);
         if l > 0.0 || t > 0.0 || r < w || b < h {
             return false;
@@ -387,13 +406,31 @@ impl Layer {
         // Each corner of the window against the arc nearest to it: `x` and
         // `y` are its distances from the layer's two edges there.
         let clear = |x: f32, y: f32, radius: f32| {
-            let radius = (radius - inset).max(0.0);
             x >= radius || y >= radius || (radius - x).hypot(radius - y) <= radius
         };
-        clear(-l, -t, self.radii[0])
-            && clear(r - w, -t, self.radii[1])
-            && clear(r - w, b - h, self.radii[2])
-            && clear(-l, b - h, self.radii[3])
+        clear(-l, -t, self.radii.top_left)
+            && clear(r - w, -t, self.radii.top_right)
+            && clear(r - w, b - h, self.radii.bottom_right)
+            && clear(-l, b - h, self.radii.bottom_left)
+    }
+}
+
+impl Layer {
+    /// The inside of its outline, border left out: what is on it stays there.
+    fn inside(&self) -> Clip {
+        let border = self.border.map_or(0.0, |(_, width)| width);
+        let (rect, radii) = inset(self.rect, self.radii, border);
+        Clip { rect, radii }
+    }
+
+    /// Whether the whole of `size` is on this layer's fill, clear of its
+    /// border and corners.
+    fn covers(&self, size: (i32, i32)) -> bool {
+        self.clips.is_empty() && self.inside().covers(size)
+    }
+
+    fn painted(&self) -> bool {
+        (self.fill, self.border) != (None, None)
     }
 }
 
@@ -403,6 +440,7 @@ impl Behind {
         Behind {
             base: Base::Color(color),
             layers: Vec::new(),
+            clips: Vec::new(),
             size: (0, 0),
         }
     }
@@ -412,9 +450,11 @@ impl Behind {
         let Base::Color(mut color) = self.base else {
             return None;
         };
+        if !self.clips.is_empty() {
+            return None;
+        }
         for l in &self.layers {
-            if !l.shadows.is_empty() || ((l.fill, l.border) != (None, None) && !l.covers(self.size))
-            {
+            if !l.shadows.is_empty() || (l.painted() && !l.covers(self.size)) {
                 return None;
             }
             if let Some(fill) = l.fill {
@@ -422,6 +462,41 @@ impl Behind {
             }
         }
         Some(color)
+    }
+
+    /// Whether an outline crosses the window: a corner or a border of what
+    /// it lies in, or the edge of a card half under it.
+    pub(super) fn crossed(&self) -> bool {
+        let crosses = |l: &Layer| l.painted() && !l.covers(self.size);
+        !self.clips.is_empty() || self.layers.iter().any(crosses)
+    }
+
+    /// A fingerprint of everything found, if an outline cuts the window:
+    /// what a picture kept of it was cut to, and shows beyond.
+    pub(super) fn cut(&self) -> Option<u64> {
+        (!self.clips.is_empty()).then(|| fingerprint(self))
+    }
+
+    /// Move everything found by `(x, y)`: for a child window at `(-x, -y)`.
+    pub(super) fn shift(&mut self, x: f32, y: f32) {
+        let moved = |r: &mut D2D_RECT_F| {
+            r.left += x;
+            r.right += x;
+            r.top += y;
+            r.bottom += y;
+        };
+        for layer in &mut self.layers {
+            moved(&mut layer.rect);
+            layer.clips.iter_mut().for_each(|c| moved(&mut c.rect));
+            for shadow in &mut layer.shadows {
+                shadow.offset_by(x, y);
+            }
+        }
+        self.clips.iter_mut().for_each(|c| moved(&mut c.rect));
+        if let Base::Snapshot(_, (bx, by)) = &mut self.base {
+            *bx -= x as i32;
+            *by -= y as i32;
+        }
     }
 
     /// The colour behind the window's centre: for a control that can only
@@ -576,7 +651,7 @@ fn shadow_of(st: &State, id: u64) -> Option<ChildShadow> {
             right: (x + width) as f32,
             bottom: (y + height) as f32,
         },
-        radii: fit_radii(radii_px(w.radii, dpi), width as f32, height as f32),
+        radii: radii_px(w.radii, dpi).fitted(width as f32, height as f32),
         color: resolve(shadow.color, Palette::of(st, w.window)),
         offset: (shadow.offset_x * s, shadow.offset_y * s),
         blur: shadow.blur * s,
@@ -706,12 +781,19 @@ fn fingerprint(behind: &Behind) -> u64 {
         Base::Color(c) => color(Some(c)).hash(&mut h),
         Base::Snapshot(bitmap, at) => (bitmap.0 as usize, at).hash(&mut h),
     }
-    for l in &behind.layers {
-        let r = &l.rect;
+    let mut outline = |r: &D2D_RECT_F, c: &CornerRadii| {
         [r.left, r.top, r.right, r.bottom]
-            .map(f32::to_bits)
-            .hash(&mut h);
-        l.radii.map(f32::to_bits).hash(&mut h);
+            .into_iter()
+            .chain([c.top_left, c.top_right, c.bottom_right, c.bottom_left])
+            .for_each(|v| v.to_bits().hash(&mut h));
+    };
+    for c in &behind.clips {
+        outline(&c.rect, &c.radii);
+    }
+    for l in &behind.layers {
+        outline(&l.rect, &l.radii);
+    }
+    for l in &behind.layers {
         color(l.fill).hash(&mut h);
         l.border
             .map(|(c, w)| (color(Some(c)), w.to_bits()))
@@ -812,8 +894,8 @@ pub(super) fn release_all(shared: &Shared) {
     shared.state.borrow_mut().snapshots = Snapshots::default();
 }
 
-/// A top-down 32-bit bitmap of `w` by `h` pixels.
-fn bitmap(w: i32, h: i32) -> Option<HBITMAP> {
+/// A top-down 32-bit bitmap of `w` by `h` pixels, and those pixels.
+fn bitmap(w: i32, h: i32) -> Option<(HBITMAP, *mut std::ffi::c_void)> {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -829,7 +911,67 @@ fn bitmap(w: i32, h: i32) -> Option<HBITMAP> {
     let mut bits = std::ptr::null_mut();
     // SAFETY: info and bits are valid for the call; the section owns its
     // memory.
-    unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()
+    let made = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) };
+    Some((made.ok()?, bits))
+}
+
+/// A memory DC and its bitmap, released however the paint into it ends (a
+/// panic in it unwinds through here).
+struct Buffer {
+    dc: HDC,
+    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    bitmap: HBITMAP,
+    bits: *mut std::ffi::c_void,
+}
+
+impl Buffer {
+    fn new(like: HDC, w: i32, h: i32) -> Option<Buffer> {
+        let (bitmap, bits) = bitmap(w, h)?;
+        // SAFETY: a memory DC and bitmap owned by the guard.
+        unsafe {
+            let dc = CreateCompatibleDC(Some(like));
+            let old = SelectObject(dc, bitmap.into());
+            Some(Buffer {
+                dc,
+                old,
+                bitmap,
+                bits,
+            })
+        }
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: the DC and bitmap are owned here; the bitmap is
+        // deselected before both are deleted.
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bitmap.into());
+        }
+    }
+}
+
+/// What `paint` draws in a window of `w` by `h` pixels, top row first (blue
+/// in each pixel's low byte; the high one means nothing).
+pub(super) fn painted(
+    like: HDC,
+    w: i32,
+    h: i32,
+    paint: impl FnOnce(HDC) -> bool,
+) -> Option<Vec<u32>> {
+    let buffer = Buffer::new(like, w, h)?;
+    if !paint(buffer.dc) {
+        return None;
+    }
+    // SAFETY: GDI has finished with the section's `w * h` pixels, which
+    // live as long as the buffer.
+    unsafe {
+        let _ = GdiFlush();
+        let pixels = std::slice::from_raw_parts(buffer.bits.cast::<u32>(), (w * h) as usize);
+        Some(pixels.to_vec())
+    }
 }
 
 /// Draw with `paint` into a bitmap of `rect`'s size, then copy it to `hdc`.
@@ -840,32 +982,8 @@ pub(super) fn buffered(hdc: HDC, rect: &RECT, paint: impl FnOnce(HDC) -> bool) -
     if w <= 0 || h <= 0 {
         return true;
     }
-    let Some(bitmap) = bitmap(w, h) else {
+    let Some(buffer) = Buffer::new(hdc, w, h) else {
         return false;
-    };
-    /// The memory DC and its bitmap, released however the paint ends (a
-    /// panic in it unwinds through here).
-    struct Buffer {
-        dc: HDC,
-        old: windows::Win32::Graphics::Gdi::HGDIOBJ,
-        bitmap: HBITMAP,
-    }
-    impl Drop for Buffer {
-        fn drop(&mut self) {
-            // SAFETY: the DC and bitmap are owned here; the bitmap is
-            // deselected before both are deleted.
-            unsafe {
-                SelectObject(self.dc, self.old);
-                let _ = DeleteDC(self.dc);
-                let _ = DeleteObject(self.bitmap.into());
-            }
-        }
-    }
-    // SAFETY: a memory DC and bitmap owned by the guard.
-    let buffer = unsafe {
-        let dc = CreateCompatibleDC(Some(hdc));
-        let old = SelectObject(dc, bitmap.into());
-        Buffer { dc, old, bitmap }
     };
     if !paint(buffer.dc) {
         return false;
@@ -942,7 +1060,7 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
     if size.0 <= 0 || size.1 <= 0 {
         return None;
     }
-    let bitmap = bitmap(size.0, size.1)?;
+    let (bitmap, _) = bitmap(size.0, size.1)?;
     let mut at = RECT::default();
     let all = RECT {
         left: 0,

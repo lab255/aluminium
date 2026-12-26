@@ -98,7 +98,7 @@ pub(super) struct ImageData {
     pub(super) size_px: (i32, i32),
     /// The colour `hbitmap` was composed over: what lies behind changing
     /// (a card's fill) triggers a re-render too.
-    pub(super) behind: Option<aluminium_core::protocol::Rgba>,
+    pub(super) behind: Option<(aluminium_core::protocol::Rgba, Option<u64>)>,
     /// A symbol name (`Prop::Symbol`), drawn in place of a file.
     pub(super) symbol: Option<String>,
     /// The symbol's colour (`Prop::ImageTint`); the label colour if unset.
@@ -501,6 +501,11 @@ pub(super) struct Shared {
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// Where the focused list shows its focus visual (`list_focus.rs`).
     pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
+    /// The strips of hosted cells' windows that the ring of their row needs
+    /// (`list_focus::set_host_strips`), by widget.
+    pub(super) host_strips: RefCell<HashMap<u64, Vec<super::list_focus::Px>>>,
+    /// The focus ring last painted from a theme (`draw::Ring::of`).
+    pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,

@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::Rgba;
+use aluminium_core::protocol::{CornerRadii, Rgba};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -196,7 +196,11 @@ pub(super) fn paint_spin(shared: &Shared, hdc: HDC, rect: &RECT, look: &SpinLook
                 if let Some(fill) = fill {
                     let brush = target.CreateSolidColorBrush(&color(fill, 1.0), None)?;
                     let r = 2.0 * s;
-                    target.FillGeometry(&rounded_path(factory, cell, [r; 4])?, &brush, None);
+                    target.FillGeometry(
+                        &rounded_path(factory, cell, CornerRadii::all(r))?,
+                        &brush,
+                        None,
+                    );
                 }
                 // A chevron 8 points wide and 4 high, centred in its half.
                 let (cx, cy) = (w / 2.0, (top + bottom) / 2.0);

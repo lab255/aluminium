@@ -13,7 +13,7 @@
 
 use std::ffi::c_void;
 
-use aluminium_core::metrics::ContentPlacement;
+use aluminium_core::metrics::{ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
     Appearance, ControlSize, Rgba, Size, SystemColor, TextStyle, WidgetKind,
 };
@@ -165,6 +165,14 @@ impl PlatformMetrics for Win32Metrics {
 
     fn body_font(&self) -> TextStyle {
         TextStyle::new(self.body)
+    }
+
+    /// The drawn overlay scroll bar (`overlay_scroll.rs`): no gutter, and
+    /// clear of texts and controls at its widest. A `ScrollBars::Classic`
+    /// view has a gutter of its own (`scrollbar_inset`), and the core then
+    /// leaves the clearance out.
+    fn scroll_metrics(&self) -> ScrollMetrics {
+        ScrollMetrics::OVERLAY.with_clearance(super::overlay_scroll::CLEARANCE)
     }
 
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {

@@ -152,6 +152,8 @@ mod tests_menus;
 #[cfg(test)]
 mod tests_pointer_cover;
 #[cfg(test)]
+mod tests_polish;
+#[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
 mod tests_standard_and_steps;
@@ -386,6 +388,8 @@ impl Session {
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
             list_focus: Cell::new(None),
+            host_strips: Default::default(),
+            last_ring: Cell::new(None),
             pointer_press: Cell::new(false),
             body_size,
             acc_props: RefCell::new(None),

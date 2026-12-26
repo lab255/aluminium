@@ -45,7 +45,8 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::WindowCapture;
 use aluminium_core::protocol::{
-    AlertBehavior, AlertButton, AlertStyle, AlertSuppression, ButtonRole, Icon, Rgba, WindowId,
+    AlertBehavior, AlertButton, AlertStyle, AlertSuppression, ButtonRole, CornerRadii, Icon, Rgba,
+    WindowId,
 };
 
 use super::alerts::{self, Answering, PendingAlert, FIRST_BUTTON};
@@ -1476,9 +1477,8 @@ fn paint_control(shared: &Shared, popup: HWND, draw: &NMCUSTOMDRAW) {
     if focused {
         marks.push(Mark::Focus {
             rect: rect_f(whole),
-            radius: (4.0 * s).round(),
-            palette,
-            dpi,
+            radii: CornerRadii::all((4.0 * s).round()),
+            ring: super::draw::Ring::fluent(palette, dpi),
         });
     }
     let client = RECT {

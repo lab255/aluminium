@@ -460,31 +460,13 @@ fn row_at_px(t: &Table, y: i32, dpi: u32) -> Option<u32> {
     t.state.row_at(f64::from(to_pt(y, dpi)))
 }
 
-fn body_track(
-    hwnd: HWND,
-    dpi: u32,
-) -> (
-    crate::scroll_indicator::Track,
-    crate::scroll_indicator::Track,
-) {
-    let (w, h) = client_size(hwnd);
-    super::paint::tracks(
-        &RECT {
-            left: 0,
-            top: 0,
-            right: w,
-            bottom: h,
-        },
-        dpi,
-    )
-}
-
 fn body_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, at: Option<(i32, i32)>) {
     let dpi = super::table_dpi(shared, id);
-    let (vt, ht) = body_track(hwnd, dpi);
+    let size = client_size(hwnd);
     let mut scroll_to = None;
     let changed = with(shared, id, |t| {
         let (ve, he) = super::paint::extents(t);
+        let (vt, ht) = super::paint::tracks(t, size, dpi);
         let atf = at.map(|(x, y)| (f64::from(x), f64::from(y)));
         if let Some(p) = atf {
             if let Some(to) = t.vbar.drag(ve, &vt, p) {
@@ -530,10 +512,11 @@ fn body_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, at: Option<(i32, i32
 fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::table_dpi(shared, id);
-    let (vt, ht) = body_track(hwnd, dpi);
+    let size = client_size(hwnd);
     // The scroll indicators take a press near their edge first.
     let bar = with(shared, id, |t| {
         let (ve, he) = super::paint::extents(t);
+        let (vt, ht) = super::paint::tracks(t, size, dpi);
         let p = (f64::from(x), f64::from(y));
         match t.vbar.press(ve, &vt, p) {
             Press::Missed => match t.hbar.press(he, &ht, p) {

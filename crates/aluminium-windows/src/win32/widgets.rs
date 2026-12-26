@@ -1040,9 +1040,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if w.kind == K::Surface {
                     w.border_value = Some(color);
                     w.border_color = Some(resolve(color, palette));
-                    unsafe {
-                        let _ = InvalidateRect(Some(w.hwnd), None, true);
-                    }
+                    outline_changed(w.hwnd);
                 }
             }
         }
@@ -1050,9 +1048,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                 if w.kind == K::Surface {
                     w.border_width = width.max(0.0);
-                    unsafe {
-                        let _ = InvalidateRect(Some(w.hwnd), None, true);
-                    }
+                    outline_changed(w.hwnd);
                 }
             }
         }
@@ -2174,6 +2170,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                     super::order::forget_backdrop(&mut st, w.parent, id);
                 }
                 super::order::forget(&mut st, w.parent, id);
+                shared.host_strips.borrow_mut().remove(&id.0);
                 super::behind::set_shadowed(&mut st, w.parent, id, false);
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
@@ -2263,11 +2260,22 @@ fn set_radii(shared: &Rc<Shared>, id: WidgetId, radii: CornerRadii) {
         return;
     }
     w.radii = radii;
+    outline_changed(w.hwnd);
+    super::draw::shadow_changed(&st, id.0);
+}
+
+/// Repaint a surface whose outline changed, and what is in it: that cuts
+/// itself to the outline, and paints its corners.
+fn outline_changed(surface: HWND) {
     // SAFETY: a live window of this thread.
     unsafe {
-        let _ = InvalidateRect(Some(w.hwnd), None, false);
+        let _ = RedrawWindow(
+            Some(surface),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        );
     }
-    super::draw::shadow_changed(&st, id.0);
 }
 
 /// Apply `Hidden`: hide or show the widget's window (and a NumberInput's

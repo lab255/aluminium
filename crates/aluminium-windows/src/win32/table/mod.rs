@@ -41,7 +41,7 @@ mod paint;
 pub(super) mod uia;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -110,6 +110,9 @@ pub(super) struct Table {
     /// The focus came, or was last used, by the keyboard: the lead row
     /// shows Fluent's focus ring.
     pub(super) cues: bool,
+    /// Whether the table window was last painted with its part of a ring
+    /// round the whole table.
+    pub(super) ringed: std::cell::Cell<bool>,
     /// The theme's fonts and sizes, at the window's DPI.
     pub(super) look: Option<paint::Look>,
     /// When the frame's work began: the first change since the last paint.
@@ -238,6 +241,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
             tracking: false,
             focused: false,
             cues: false,
+            ringed: Default::default(),
             look: None,
             work_began: None,
             header_dirty: true,

@@ -10,13 +10,15 @@
 //! as the composed list's (`components/content/list.rs`, `RowLook::resolve`).
 
 use aluminium_core::protocol::{
-    CellTone, ColorValue, Icon, Rgba, RowSeparators, SortDirection, TableCell, TableIcon,
-    TableStyle, TextAlign, Truncation,
+    CellTone, ColorValue, CornerRadii, Icon, Rgba, RowSeparators, SortDirection, TableCell,
+    TableIcon, TableStyle, TextAlign, Truncation, WidgetId,
 };
-use aluminium_core::theme::{ControlState, Space, TextRole, ThemePlace, ThemeSnapshot};
+use aluminium_core::theme::{
+    focused_row, row_inset, ControlState, FocusRow, Space, TextRole, ThemePlace, ThemeSnapshot,
+};
 
 use super::super::appearance::{resolve, Palette};
-use super::super::draw::{paint_marks, Mark};
+use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
 use super::super::drawn_menu::{make_font, Font};
 use super::super::state::Shared;
 use super::super::util::colorref;
@@ -32,7 +34,8 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::Graphics::Gdi::{
-    MapWindowPoints, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+    InvalidateRect, MapWindowPoints, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_INVALIDATE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -55,6 +58,8 @@ pub(in super::super) struct Look {
     header_step: i32,
     /// A cell's horizontal padding, an icon's gap, an icon's size, points.
     pub(super) pad: f32,
+    /// How far in from an edge the focus ring reaches, pixels.
+    ring: f32,
     gap: f32,
     icon: f32,
     /// The selection indicator: width, height, radius (points), and its
@@ -157,7 +162,8 @@ fn look_from(
         title_step,
         detail_step,
         header_step,
-        pad: th.space(Space::Sm),
+        pad: row_inset(th, sidebar),
+        ring: crate::logic::ring_px(&th.metrics, dpi as f32 / 96.0).depth(),
         gap: th.space(Space::Control),
         icon: th.layout.row_icon_size,
         indicator,
@@ -357,21 +363,28 @@ pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
         )
     };
     let _ = super::with(shared, id, |t| ensure_look(shared, t, dpi));
+    let ring = ring(shared, id, palette, dpi);
     let Ok(tables) = shared.tables.try_borrow() else {
         return;
     };
     let Some(t) = tables.tables.get(&id) else {
         return;
     };
-    super::super::behind::buffered(hdc, &all, |dc| {
+    let around = ring_at(t, dpi) == Some(RingAt::Table);
+    paint_clipped(shared, hdc, &all, &behind, |dc| {
         super::super::draw::paint_layers(shared, dc, &all, &behind);
         let mut marks = Vec::new();
         let mut texts = Vec::new();
         table_marks(t, &all, dpi, palette, &mut marks, &mut texts);
         paint_marks(shared, dc, &all, &marks);
         draw_texts(dc, texts);
+        if around {
+            let edge = rect_f(0.0, 0.0, all.right as f32, all.bottom as f32);
+            paint_marks(shared, dc, &all, &[table_ring(t, edge, dpi, ring)]);
+        }
         true
     });
+    t.ringed.set(around);
 }
 
 pub(super) fn table_marks(
@@ -403,7 +416,11 @@ pub(super) fn table_marks(
             let top = (radius - border).max(0.0);
             marks.push(Mark::FillCorners {
                 rect: rect_f(border, border, w - border, header_px),
-                radii: [top, top, 0.0, 0.0],
+                radii: CornerRadii {
+                    top_left: top,
+                    top_right: top,
+                    ..CornerRadii::default()
+                },
                 color: header_bg,
             });
             // The columns start where the body's do, at the table's edge.
@@ -526,15 +543,19 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
     unsafe {
         MapWindowPoints(Some(hwnd), Some(table_hwnd), &mut at);
     }
-    shift_behind(&mut behind, at[0].x, at[0].y);
+    let (x, y) = (at[0].x as f32, at[0].y as f32);
+    behind.shift(-x, -y);
     let _ = super::with(shared, id, |t| ensure_look(shared, t, dpi));
+    let ring = ring(shared, id, palette, dpi);
     let Ok(tables) = shared.tables.try_borrow() else {
         return;
     };
     let Some(t) = tables.tables.get(&id) else {
         return;
     };
-    super::super::behind::buffered(hdc, &all, |dc| {
+    let at = ring_at(t, dpi);
+    let table = client(table_hwnd);
+    paint_clipped(shared, hdc, &all, &behind, |dc| {
         super::super::draw::paint_layers(shared, dc, &all, &behind);
         let mut marks = Vec::new();
         let mut texts = Vec::new();
@@ -545,11 +566,135 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
         // rows (under a header, its top corners fall above the body).
         let mut bars = Vec::new();
         border_marks(t, &all, dpi, palette, &mut bars);
+        // The ring over the border, and clear of the indicators.
+        match at {
+            Some(RingAt::Row(index)) => bars.push(row_ring(t, index, &all, dpi, ring)),
+            Some(RingAt::Table) => {
+                let edge = rect_f(-x, -y, table.right as f32 - x, table.bottom as f32 - y);
+                bars.push(table_ring(t, edge, dpi, ring));
+            }
+            None => {}
+        }
         indicator_marks(t, &all, dpi, palette, &mut bars);
         paint_marks(shared, dc, &all, &bars);
         true
     });
+    if t.ringed.get() != (at == Some(RingAt::Table)) {
+        // The header's part of a ring round the table comes or goes too.
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = InvalidateRect(Some(table_hwnd), None, false);
+        }
+    }
     record_fills(shared, t, palette);
+    let strips = host_strips(t, at, &all, dpi, ring);
+    drop(tables);
+    super::super::list_focus::set_host_strips(shared, id, strips);
+}
+
+/// Where a focused table shows its ring.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RingAt {
+    /// Round the row the keyboard moves from.
+    Row(u32),
+    /// Round the table: no such row, or not all of it in view.
+    Table,
+}
+
+/// Table `id`'s ring. Its theme is read: not while tables are borrowed.
+fn ring(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32) -> Ring {
+    let on = super::read(shared, id, |t| t.state.look.as_ref().map(|l| l.background)).flatten();
+    let on = on.map_or(palette.face(), |c| {
+        super::super::widgets::composite(resolve(c, palette), palette.face())
+    });
+    Ring::of(shared, id, palette, dpi, on)
+}
+
+/// Where table `t`'s ring is, while it has the focus and shows it. The
+/// table knows which row the keyboard moves from, so unlike a composed list
+/// it need not be the only one selected.
+pub(super) fn ring_at(t: &Table, dpi: u32) -> Option<RingAt> {
+    if !(t.focused && t.cues) {
+        return None;
+    }
+    let s = f64::from(dpi) / 96.0;
+    let row = t.state.lead.filter(|i| *i < t.state.count).map(|index| {
+        let top = ((t.state.top_of(index) - t.state.offset()) * s).round();
+        let bottom = top + (f64::from(t.state.height_of(index)) * s).round();
+        FocusRow {
+            row: index,
+            selected: true,
+            enabled: t.state.row(index).is_none_or(|r| r.enabled),
+            whole: top >= 0.0 && bottom <= (t.state.viewport().1 * s).round(),
+        }
+    });
+    Some(focused_row(row).map_or(RingAt::Table, RingAt::Row))
+}
+
+/// The table's corners, pixels.
+fn table_radii(t: &Table, dpi: u32) -> CornerRadii {
+    let radius = t.state.look.as_ref().map_or(0.0, |l| l.corner_radius);
+    CornerRadii::all(radius * dpi as f32 / 96.0)
+}
+
+/// The ring round the table, whose edge is `rect` in the painted window.
+fn table_ring(t: &Table, rect: D2D_RECT_F, dpi: u32, ring: Ring) -> Mark {
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    let radii = table_radii(t, dpi).fitted(w, h);
+    Mark::Focus { rect, radii, ring }
+}
+
+/// The ring round row `index`: short of the scroll indicators at their
+/// widest, and rounder where the row fills a corner of the table.
+pub(super) fn row_ring(t: &Table, index: u32, all: &RECT, dpi: u32, ring: Ring) -> Mark {
+    let s = dpi as f32 / 96.0;
+    let (w, h) = (all.right as f32, all.bottom as f32);
+    let top = ((t.state.top_of(index) - t.state.offset()) * f64::from(s)) as f32;
+    let (top, bottom) = (top.round(), (top + t.state.height_of(index) * s).round());
+    let (ve, he) = extents(t);
+    let room = super::super::overlay_scroll::room(dpi) as f32;
+    let right = if ve.overflows() { w - room } else { w };
+    let bottom = if he.overflows() {
+        bottom.min(h - room)
+    } else {
+        bottom
+    };
+    let own = t.state.look.as_ref().map_or(0.0, |l| l.row_radius * s);
+    let own = own.max(4.0 * s);
+    let corner = table_radii(t, dpi).fitted(w, h).bottom_left.max(own);
+    let under_header = header_height_px(t, dpi) > 0;
+    let at = |touches: bool| if touches { corner } else { own };
+    let (first, last) = (top <= 0.0 && !under_header, bottom >= h);
+    Mark::Focus {
+        rect: rect_f(0.0, top, right, bottom),
+        radii: CornerRadii {
+            top_left: at(first),
+            top_right: at(first && right >= w),
+            bottom_right: at(last && right >= w),
+            bottom_left: at(last),
+        },
+        ring,
+    }
+}
+
+/// The strips the ring needs of the body, in its pixels, which the hosted
+/// cells over them leave to it. They are the ring's box: its corners too.
+fn host_strips(
+    t: &Table,
+    at: Option<RingAt>,
+    all: &RECT,
+    dpi: u32,
+    ring: Ring,
+) -> Vec<(i32, i32, i32, i32)> {
+    let Some(RingAt::Row(index)) = at else {
+        return Vec::new();
+    };
+    let Mark::Focus { rect, .. } = row_ring(t, index, all, dpi, ring) else {
+        return Vec::new();
+    };
+    let (x, y) = (rect.left as i32, rect.top as i32);
+    let (w, h) = (rect.right as i32 - x, rect.bottom as i32 - y);
+    super::super::list_focus::strips((x, y, w, h), ring.bands.depth() as i32)
 }
 
 /// Keep what the body painted under its hosted cells for their own
@@ -629,26 +774,6 @@ fn border_marks(t: &Table, all: &RECT, dpi: u32, palette: Palette, marks: &mut V
     });
 }
 
-/// Move `behind`, gathered for the table window, to a child of it at
-/// `(x, y)` in the table's client pixels.
-fn shift_behind(behind: &mut super::super::behind::Behind, x: i32, y: i32) {
-    use super::super::behind::Base;
-    let (dx, dy) = (-x as f32, -y as f32);
-    for layer in &mut behind.layers {
-        layer.rect.left += dx;
-        layer.rect.right += dx;
-        layer.rect.top += dy;
-        layer.rect.bottom += dy;
-        for shadow in &mut layer.shadows {
-            shadow.offset_by(dx, dy);
-        }
-    }
-    if let Base::Snapshot(_, (bx, by)) = &mut behind.base {
-        *bx += x;
-        *by += y;
-    }
-}
-
 /// Where a block `block` tall starts, centred in a span `span` tall from
 /// `top`: a half pixel rounds down the page, as the core's layout rounds
 /// a composed row's label (`lists-pair`: the titles of one-line rows sat
@@ -726,7 +851,6 @@ fn body_marks(
     let row_radius = look.row_radius * s;
     let lines = model.separators == RowSeparators::Lines;
     let sep = (look.separator_width.max(1.0 / s) * s).round().max(1.0);
-    let lead = t.state.lead;
     for index in range.first..range.first + range.count {
         let top = ((t.state.top_of(index) - offset) * f64::from(s)) as f32;
         let height = t.state.height_of(index) * s;
@@ -751,7 +875,8 @@ fn body_marks(
                 let (iw, ih) = ((iw * s).round().max(1.0), (ih * s).round().max(1.0));
                 let iy = ((top + bottom - ih) / 2.0).round();
                 marks.push(Mark::Fill {
-                    rect: rect_f(0.0, iy, iw, iy + ih),
+                    // Inside the focus ring, there or not.
+                    rect: rect_f(l.ring, iy, l.ring + iw, iy + ih),
                     radius: ir * s,
                     color: resolve(color, palette),
                 });
@@ -789,14 +914,6 @@ fn body_marks(
                 marks,
                 texts,
             );
-        }
-        if t.focused && t.cues && lead == Some(index) {
-            marks.push(Mark::Focus {
-                rect: rect_f(0.0, top, width, bottom),
-                radius: row_radius.max(4.0 * s),
-                palette,
-                dpi,
-            });
         }
     }
 }
@@ -900,26 +1017,30 @@ fn cell_marks(
     }
 }
 
-/// The scroll indicators' track in the body, pixels.
-pub(super) fn tracks(all: &RECT, dpi: u32) -> (Track, Track) {
+/// The scroll indicators' track in the body, pixels: inside a ring round
+/// the table.
+pub(super) fn tracks(t: &Table, (w, h): (i32, i32), dpi: u32) -> (Track, Track) {
     let scale = f64::from(dpi) / 96.0;
-    let (w, h) = (f64::from(all.right), f64::from(all.bottom));
-    (
-        Track {
-            x: 0.0,
-            y: 0.0,
-            width: w,
-            height: h,
-            scale,
-        },
-        Track {
-            x: 0.0,
-            y: 0.0,
-            width: w,
-            height: h,
-            scale,
-        },
-    )
+    let ring = match (ring_at(t, dpi), t.look.as_ref()) {
+        (Some(RingAt::Table), Some(l)) => f64::from(l.ring),
+        _ => 0.0,
+    };
+    // What the ring takes beyond the indicators' own inset.
+    let inset = (ring - (crate::scroll_indicator::INSET * scale).round()).max(0.0);
+    // Under a header the ring's top is on that.
+    let top = if header_height_px(t, dpi) > 0 {
+        0.0
+    } else {
+        inset
+    };
+    let track = Track {
+        x: inset,
+        y: top,
+        width: (f64::from(w) - 2.0 * inset).max(0.0),
+        height: (f64::from(h) - top - inset).max(0.0),
+        scale,
+    };
+    (track, track)
 }
 
 /// The vertical and horizontal extents of table `t`, points.
@@ -955,7 +1076,7 @@ pub(in super::super) fn indicator_mark(bar: Bar, color: Rgba) -> Mark {
 }
 
 fn indicator_marks(t: &Table, all: &RECT, dpi: u32, palette: Palette, marks: &mut Vec<Mark>) {
-    let (vt, ht) = tracks(all, dpi);
+    let (vt, ht) = tracks(t, (all.right, all.bottom), dpi);
     let (ve, he) = extents(t);
     // The overlay scroll bar's colour (`overlay_scroll.rs`).
     let color = super::super::overlay_scroll::color(palette);
