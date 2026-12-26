@@ -32,7 +32,7 @@ struct Todo {
 /// The app's state: plain signals, created once so the window and the
 /// menu bar share them.
 #[derive(Clone, Copy)]
-struct Todos {
+pub struct Todos {
     items: Signal<Vec<Todo>>,
     next_id: Signal<u64>,
     selected: Signal<Option<u64>>,
@@ -149,7 +149,7 @@ fn main() -> Result<(), aluminium::AluError> {
 }
 
 /// The app, and the state it owns (returned for the tests).
-fn app() -> (App, Todos) {
+pub fn app() -> (App, Todos) {
     // The state lives in a scope of its own, which goes when the app and
     // its windows do.
     let (scope, todos) = aluminium::reactive::create_scope(Todos::new);

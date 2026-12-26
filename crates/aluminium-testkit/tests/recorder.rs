@@ -46,6 +46,28 @@ fn the_recorder_mirrors_toolbar_search_text_and_focus() {
     assert_eq!(recorder.mirror.focused, None, "one focus owner");
 }
 
+/// A disabled search field takes no focus, and what has it keeps it.
+#[test]
+fn the_recorder_gives_a_disabled_toolbar_search_no_focus() {
+    for enabled in [false, true] {
+        let (body, find) = (FocusHandle::new(), FocusHandle::new());
+        body.focus();
+        find.focus();
+        let app = App::new().window(
+            Window::new("Notes", move || TextInput::new().focus_handle(&body).into()).toolbar(
+                move || {
+                    let search = ToolbarItem::search("Search").focus_handle(&find);
+                    Toolbar::new().item(search.enabled(enabled))
+                },
+            ),
+        );
+        let mirror = RecordingTarget::new(app).mirror;
+        let search = mirror.focused_toolbar_item.contains_key(&WindowId(1));
+        assert_eq!(search, enabled);
+        assert_eq!(mirror.focused.is_none(), enabled);
+    }
+}
+
 /// A number input's range as a client may send it, empty or NaN (the
 /// core's own `NumberInput::new` never does), does not panic the
 /// recorder: a value is held between `max` then `min`, as the headless

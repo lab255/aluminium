@@ -1,0 +1,805 @@
+// aluminium/shell — what an app has beside its views: commands, context
+// menus, toolbars, file dialogs, dialogs and toasts (docs/TYPESCRIPT.md,
+// "Commands, menus and dialogs").
+//
+// A command, a toast's action and a hosted cell's factory each have a
+// callback id. The core says which one ran: the callback of the menu as it
+// was shown, even when the app has replaced it since. The package keeps a
+// callback until the core retires its id, and never uses an id again.
+
+import { effect as createEffect, createScope } from './reactive.js';
+import { schema } from './schema.js';
+import { __internals as I } from './index.js';
+
+// ---------------------------------------------------------------------------
+// Callbacks.
+
+const callbacks = new Map();
+let nextCallback = 1;
+
+/** An id for `run`, kept until the core retires it. */
+export function register(run) {
+  const id = nextCallback++;
+  callbacks.set(id, run);
+  return id;
+}
+
+export const callbackOf = (id) => callbacks.get(id);
+
+export function retire(ids) {
+  for (const id of ids) callbacks.delete(id);
+}
+
+/** The app is over: nothing will run or retire what is left. */
+export function clear() {
+  callbacks.clear();
+  sources.clear();
+  registered.clear();
+  changedState.clear();
+  inBatch.clear();
+  dirty = false;
+  sentCommands = null;
+  sentBars = null;
+}
+
+export const held = () => ({ callbacks: callbacks.size, requests: requests.size });
+
+function invoke(id, window, what) {
+  const run = callbacks.get(id);
+  if (!run) return;
+  I.handling(window);
+  try {
+    run();
+  } catch (e) {
+    I.report(`error in ${what}`, e);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Commands. Every window's `commands` and every context menu's own items
+// together are the app's, sent as one `SetCommands`. It goes first in the
+// batch, so what names a command comes after it.
+
+/** Who declares commands: a window, or a menu. Each has `items` (by id),
+ *  and a window `groups` and `standard`. */
+const sources = new Map();
+/** The callback each command the core has was registered with. */
+const registered = new Map();
+/** The ids whose `enabled` or `checked` changed since the last flush. */
+const changedState = new Set();
+/** The commands ops of this batch name: a menu may go again before it is sent. */
+const inBatch = new Map();
+let dirty = false;
+let sentCommands = null;
+/** What the menu bar and the toolbars were last built from. */
+let sentBars = null;
+
+function changed() {
+  dirty = true;
+  I.schedule();
+}
+
+/** Every command there is now, by id. */
+function commands() {
+  const all = new Map();
+  for (const source of sources.values()) {
+    for (const [id, item] of source.items) if (!all.has(id)) all.set(id, item);
+  }
+  return all;
+}
+
+const ENTRY = ['title', 'icon', 'shortcut', 'role', 'help', 'enabled', 'checked', 'confirm', 'onInvoke'];
+
+function only(o, names, what) {
+  for (const name of Object.keys(o)) {
+    if (!names.includes(name)) throw new I.ViewError(`${what} has no '${name}': expected ${names.join(', ')}`);
+  }
+}
+
+const text = (v) => String(I.read(v));
+
+/** A command as declared: its look, and what it runs. */
+function command(o, id, what) {
+  if (o.title === undefined) throw new I.ViewError(`${what} needs a 'title'`);
+  if (typeof o.onInvoke !== 'function') throw new I.ViewError(`${what} needs an 'onInvoke' function`);
+  const icon = I.read(o.icon);
+  return {
+    id,
+    handler: o.onInvoke,
+    run: () => o.onInvoke(),
+    enabled: true,
+    checked: null,
+    state: { enabled: o.enabled, checked: o.checked },
+    look: {
+      title: text(o.title),
+      icon: icon === undefined || icon === null ? null : I.wireEnum('Icon', icon, 'icon'),
+      shortcut: o.shortcut === undefined ? null : shortcut(o.shortcut),
+      role: I.wireEnum('CommandRoleSpec', o.role ?? 'normal', 'command role'),
+      help: o.help === undefined ? '' : text(o.help),
+      confirm: o.confirm === undefined ? null : confirmation(o.confirm),
+    },
+  };
+}
+
+function confirmation(options) {
+  for (const name of ['suppression', 'window']) {
+    if (options && options[name] !== undefined) throw new I.ViewError(`a command's 'confirm' takes no '${name}'`);
+  }
+  return I.alertOptions(options, 'confirm');
+}
+
+const MODIFIERS = {
+  shift: 1,
+  control: 2,
+  ctrl: 2,
+  alt: 4,
+  option: 4,
+  meta: 8,
+  command: 8,
+  cmd: 8,
+};
+
+/** `'primary+shift+k'`: Command on a Mac and Control elsewhere, Shift, K. */
+export function shortcut(value) {
+  const parts = String(value).split('+');
+  // `primary++` is the plus key.
+  if (parts.length > 1 && parts.at(-1) === '' && parts.at(-2) === '') parts.splice(-2, 2, '+');
+  const key = parts.pop();
+  let modifiers = 0;
+  for (const part of parts) {
+    const name = part.trim().toLowerCase();
+    const bit = name === 'primary' ? I.primary() : MODIFIERS[name];
+    if (!bit) {
+      throw new I.ViewError(`invalid shortcut ${JSON.stringify(value)}: '${part}' is none of primary, ${Object.keys(MODIFIERS).join(', ')}`);
+    }
+    modifiers |= bit;
+  }
+  if (!key) throw new I.ViewError(`invalid shortcut ${JSON.stringify(value)}: it has no key`);
+  return { key: I.wireKey(key), modifiers };
+}
+
+/**
+ * Menu entries on the wire, with the commands they bring in `items`.
+ * `own(o, path)` makes the command of an entry that is not an id.
+ */
+function entries(list, items, own, what, path = '') {
+  if (!Array.isArray(list)) throw new I.ViewError(`${what} must be an array of entries`);
+  const out = [];
+  list.forEach((entry, i) => {
+    if (entry === null || entry === undefined || entry === false) return;
+    const at = path === '' ? String(i) : `${path}.${i}`;
+    if (typeof entry === 'string') {
+      out.push({ Command: entry });
+    } else if (entry.separator) {
+      out.push('Separator');
+    } else if (entry.submenu !== undefined) {
+      only(entry, ['submenu', 'items'], `a submenu of ${what}`);
+      out.push({ Submenu: { title: text(entry.submenu), entries: entries(entry.items, items, own, what, at) } });
+    } else {
+      const item = own(entry, at);
+      if (items.has(item.id)) throw new I.ViewError(`${what}: there are two commands with the id '${item.id}'`);
+      items.set(item.id, item);
+      out.push({ Command: item.id });
+    }
+  });
+  return out;
+}
+
+const GROUPS = ['app', 'file', 'edit', 'view', 'window', 'help'];
+const STANDARD = ['edit', 'window', 'quit'];
+
+/** A window's `commands`, checked and on the wire. */
+export function lowerCommands(options) {
+  const { standard = false, groups = [] } = options ?? {};
+  if (options) only(options, ['standard', 'groups'], 'commands');
+  const items = new Map();
+  const out = new Map();
+  for (const group of groups) {
+    only(group, ['group', 'items'], 'a command group');
+    const name = group.group;
+    let wire;
+    if (GROUPS.includes(name)) wire = name[0].toUpperCase() + name.slice(1);
+    else if (name && typeof name === 'object' && name.title !== undefined) wire = { Custom: text(name.title) };
+    else throw new I.ViewError(`unknown command group ${JSON.stringify(name)}: expected ${GROUPS.map((g) => `'${g}'`).join(', ')} or { title }`);
+    const own = (o) => {
+      if (typeof o.id !== 'string' || o.id === '') throw new I.ViewError(`the command ${JSON.stringify(o.title)} needs an 'id'`);
+      only(o, ['id', ...ENTRY], `the command '${o.id}'`);
+      return command(o, o.id, `the command '${o.id}'`);
+    };
+    const list = entries(group.items, items, own, 'commands');
+    if (JSON.stringify(list).includes('"Separator"')) {
+      throw new I.ViewError('a command group has no separators: start another group');
+    }
+    const key = JSON.stringify(wire);
+    if (!out.has(key)) out.set(key, [wire, []]);
+    out.get(key)[1].push(...list);
+  }
+  if (standard !== null && typeof standard === 'object') only(standard, STANDARD, 'standard commands');
+  const on = (name) => (typeof standard === 'object' && standard !== null ? !!standard[name] : !!standard);
+  return { items, groups: out, standard: Object.fromEntries(STANDARD.map((name) => [name, on(name)])) };
+}
+
+/** Follow a command's `enabled` and `checked`. */
+function follow(item) {
+  for (const name of ['enabled', 'checked']) {
+    const value = item.state[name];
+    if (value === undefined) continue;
+    if (!I.isReactive(value)) {
+      item[name] = !!value;
+      continue;
+    }
+    if (name === 'checked') item.checked = false;
+    let first = true;
+    createEffect(() => {
+      let now;
+      try {
+        now = !!I.read(value);
+      } catch (e) {
+        I.report(`error in '${name}' of the command '${item.id}'`, e);
+        return;
+      }
+      if (now === item[name] && !first) return;
+      item[name] = now;
+      if (!first) {
+        changedState.add(item.id);
+        I.schedule();
+      }
+      first = false;
+    });
+  }
+}
+
+/** Declare what the window `win` was given as `commands`. */
+export function declareCommands(win, options) {
+  if (options === undefined) return;
+  I.onCleanup(() => {
+    sources.delete(win);
+    changed();
+  });
+  createEffect(() => {
+    let source;
+    try {
+      source = lowerCommands(I.read(options));
+    } catch (e) {
+      I.report('error in commands', e);
+      return;
+    }
+    for (const [other, { items }] of sources) {
+      if (other === win) continue;
+      for (const id of source.items.keys()) {
+        if (items.has(id)) I.report('commands', new I.ViewError(`two windows declare the command '${id}'`));
+      }
+    }
+    for (const item of source.items.values()) follow(item);
+    sources.set(win, source);
+    changed();
+  });
+}
+
+/** Run the command `id` as its menu item would. Nothing happens while it is disabled. */
+export function invokeCommand(id) {
+  const item = commands().get(id);
+  if (!item) throw new TypeError(`invokeCommand(): there is no command '${id}'`);
+  if (!item.enabled) return;
+  const run = () => {
+    try {
+      item.run();
+    } catch (e) {
+      I.report(`error in the command '${id}'`, e);
+    }
+  };
+  if (!item.look.confirm) {
+    run();
+    return;
+  }
+  const buttons = inPlatformOrder(item.look.confirm.buttons);
+  I.showWireAlert({ ...item.look.confirm, buttons }).then((button) => {
+    const role = button === null ? null : buttons[button].role;
+    // It may have been disabled, or have gone, while the user was asked.
+    const now = commands().get(id);
+    if ((role === 'Default' || role === 'Destructive') && now?.enabled) run();
+  });
+}
+
+/** A confirmation's buttons where the platform has them, as the core puts
+ *  those of a command chosen from a menu (`alert_order`). */
+function inPlatformOrder(buttons) {
+  if (buttons.length === 0) return [{ title: 'OK', role: 'Default' }];
+  const of = (role) => buttons.find((b) => b.role === role);
+  const primary = of('Default') ?? of('Destructive');
+  const cancel = of('Cancel');
+  const others = buttons.filter((b) => b !== primary && b !== cancel);
+  const order = {
+    windows: [primary, ...others, cancel],
+    linux: [cancel, ...others, primary],
+  }[I.host().platform] ?? [...others, cancel, primary];
+  return order.filter(Boolean);
+}
+
+function wireCommand(item) {
+  let known = registered.get(item.id);
+  if (!known || known.handler !== item.handler) {
+    known = { handler: item.handler, callback: register(() => item.run()) };
+    registered.set(item.id, known);
+  }
+  const { enabled, checked } = item;
+  return { ...schema.defaults.command, id: item.id, ...item.look, enabled, checked, callback: known.callback };
+}
+
+/** Put what commands and menus need into the batch about to go. */
+export function settle(ops) {
+  const known = commands();
+  if (dirty) {
+    dirty = false;
+    const items = new Map(known);
+    // An op of this batch may name a command that is gone again.
+    for (const [id, item] of inBatch) {
+      if (items.has(id)) continue;
+      items.set(id, item);
+      changed();
+    }
+    const groups = new Map();
+    const standard = { edit: false, window: false, quit: false };
+    for (const source of sources.values()) {
+      for (const [key, [wire, list]] of source.groups ?? []) {
+        if (!groups.has(key)) groups.set(key, [wire, []]);
+        groups.get(key)[1].push(...list);
+      }
+      for (const name of STANDARD) if (source.standard?.[name]) standard[name] = true;
+    }
+    for (const id of [...registered.keys()]) if (!items.has(id)) registered.delete(id);
+    const op = {
+      SetCommands: { commands: [...items.values()].map(wireCommand), groups: [...groups.values()], standard },
+    };
+    const json = JSON.stringify(op);
+    if (json !== (sentCommands ?? EMPTY)) {
+      ops.unshift(op);
+      sentCommands = json;
+      changedState.clear();
+      const shown = [...items.values()].filter((item) => !item.menu);
+      const bars = JSON.stringify([shown.map((item) => [item.id, item.look, registered.get(item.id).callback]), op.SetCommands.groups, standard]);
+      if (sentBars !== null && bars !== sentBars) ops.push(...toolbarsAgain());
+      sentBars = bars;
+    }
+  }
+  for (const id of changedState) {
+    const item = known.get(id);
+    if (item) ops.push({ SetCommandState: { command: id, enabled: item.enabled, checked: item.checked } });
+  }
+  if (changedState.size > 0) sentCommands = '';
+  changedState.clear();
+  inBatch.clear();
+}
+
+const EMPTY = JSON.stringify({ SetCommands: { commands: [], groups: [], standard: { edit: false, window: false, quit: false } } });
+
+// ---------------------------------------------------------------------------
+// Context menus.
+
+/**
+ * Give the node `m` the menu `value`: entries, or a closure or signal of
+ * them; `undefined` for none. On rows, the handlers of the menu's own
+ * items get the keys the menu was opened for.
+ */
+export function configureMenu(m, value, rows) {
+  if (value === undefined) {
+    if (!m.menu) return;
+    dropMenu(m);
+    I.emit({ SetContextMenu: { id: m.id, entries: [] } });
+    return;
+  }
+  const menu = (m.menu ??= { items: new Map(), keys: [], sent: '[]' });
+  createEffect(() => {
+    const items = new Map();
+    let wire;
+    try {
+      const own = (o, path) => {
+        only(o, ENTRY, 'a menu item');
+        const item = command(o, `@${m.id}/${path}`, 'a menu item');
+        if (rows) {
+          if (o.confirm !== undefined) throw new I.ViewError("a row's menu item takes no 'confirm': ask with showAlert()");
+          item.run = () => o.onInvoke(menu.keys);
+        }
+        item.menu = menu;
+        return item;
+      };
+      wire = entries(I.read(value) ?? [], items, own, 'a context menu');
+    } catch (e) {
+      I.report('error in a context menu', e);
+      return;
+    }
+    for (const item of items.values()) follow(item);
+    menu.items = items;
+    sources.set(menu, menu);
+    changed();
+    wire = knownOnly(wire, 'a context menu');
+    const json = JSON.stringify(wire);
+    if (json === menu.sent) return;
+    menu.sent = json;
+    I.emit({ SetContextMenu: { id: m.id, entries: wire } });
+  });
+}
+
+/** The node `m` is gone, or has no menu any more. */
+export function dropMenu(m) {
+  if (!m.menu) return;
+  sources.delete(m.menu);
+  m.menu = null;
+  changed();
+}
+
+/** `list` without what names no command, which is reported. */
+function knownOnly(list, what) {
+  const all = commands();
+  const known = (id) => {
+    const item = all.get(id);
+    if (item) inBatch.set(id, item);
+    else I.report(what, new I.ViewError(`there is no command '${id}'`));
+    return !!item;
+  };
+  const walk = (entries) =>
+    entries.flatMap((e) => {
+      if (e.Command !== undefined) return known(e.Command) ? [e] : [];
+      if (e.Submenu) return [{ Submenu: { title: e.Submenu.title, entries: walk(e.Submenu.entries) } }];
+      if (e.role?.Command !== undefined) return known(e.role.Command) ? [e] : [];
+      return [e];
+    });
+  return walk(list);
+}
+
+// ---------------------------------------------------------------------------
+// Toolbars.
+
+/**
+ * A toolbar's items on the wire, and its fields: where each one's wire id
+ * goes (`role`), and what tells it from the others.
+ */
+export function lowerToolbar(list) {
+  if (!Array.isArray(list)) throw new I.ViewError('toolbar must be an array of items');
+  const ids = new Set();
+  const fields = [];
+  const items = [];
+  const field = (item, kind, handler, what, look, role) => {
+    const { id } = item;
+    if (id !== undefined) {
+      if (typeof id !== 'string' || id === '') throw new I.ViewError(`the id of a toolbar item must be a text, got ${JSON.stringify(id)}`);
+      if (ids.has(id)) throw new I.ViewError(`the toolbar has two items with the id '${id}'`);
+      ids.add(id);
+    }
+    const value = item[kind];
+    fields.push({ kind, id, handler, what, look: JSON.stringify(look), role, binding: typeof value?.set === 'function' ? value : null });
+  };
+  for (const item of list) {
+    if (item === null || item === undefined || item === false) continue;
+    const placement = item.placement === undefined ? null : I.wireEnum('ToolbarPlacement', item.placement, 'toolbar placement');
+    let role;
+    if (item.command !== undefined) {
+      only(item, ['command', 'placement'], 'a toolbar command');
+      role = { Command: String(item.command) };
+    } else if (item.search !== undefined) {
+      only(item, ['search', 'prompt', 'onSearch', 'placement', 'id'], 'a toolbar search field');
+      const placeholder = item.prompt === undefined ? '' : text(item.prompt);
+      role = { Search: { id: '', placeholder, text: text(item.search) } };
+      field(item, 'search', item.onSearch, 'onSearch', placeholder, role.Search);
+    } else if (item.choice !== undefined) {
+      only(item, ['choice', 'options', 'onChoose', 'placement', 'id'], 'a toolbar choice');
+      const options = I.read(item.options).map((o) =>
+        typeof o === 'string' ? [o, null] : [String(o.title), o.icon === undefined ? null : I.wireEnum('Icon', o.icon, 'icon')],
+      );
+      role = { Choice: { id: '', options, selected: I.num(I.read(item.choice), 'choice') } };
+      field(item, 'choice', item.onChoose, 'onChoose', options, role.Choice);
+    } else if (item.flexibleSpace) role = 'FlexibleSpace';
+    else if (item.separator) role = 'Separator';
+    else throw new I.ViewError(`unknown toolbar item ${JSON.stringify(item)}: expected { command }, { search }, { choice }, { flexibleSpace } or { separator }`);
+    items.push({ role, placement });
+  }
+  return { items, fields };
+}
+
+/**
+ * Give each of `fields` its id on the wire. What the user types or chooses
+ * belongs to the field that was shown, so an id is never that of another
+ * field: the one a field had stays its own while it is the same field, and
+ * goes with it. The same field has the same `id`, writes the same signal
+ * and, with another look, has the same handler still (a choice's numbers
+ * mean something only among the same options).
+ */
+function nameFields(toolbar, fields) {
+  const left = [...toolbar.fields.values()];
+  const same = (a, b) => a.kind === b.kind && a.id === b.id && a.binding === b.binding && (a.look === b.look || (a.kind === 'search' && a.handler === b.handler));
+  const keep = (field, old) => {
+    field.role.id = old.role.id;
+    left.splice(left.indexOf(old), 1);
+  };
+  for (const field of fields) {
+    const old = left.find((o) => same(o, field) && o.handler === field.handler);
+    if (old) keep(field, old);
+  }
+  // A closure made anew is another handler of the same field, where there is
+  // no doubt which field that is.
+  const rest = fields.filter((f) => f.role.id === '');
+  const pairs = rest.map((field) => {
+    const old = left.filter((o) => same(o, field));
+    return old.length === 1 && rest.filter((f) => same(old[0], f)).length === 1 ? old[0] : null;
+  });
+  rest.forEach((field, i) => {
+    if (pairs[i]) keep(field, pairs[i]);
+    else field.role.id = `${field.id ?? field.kind}#${++toolbar.named}`;
+  });
+  toolbar.fields = new Map(fields.map((f) => [f.role.id, f]));
+}
+
+/** Follow what the window `win` was given as `toolbar`. */
+export function declareToolbar(win, value) {
+  if (value === undefined) return;
+  win.toolbar = { items: [], fields: new Map(), named: 0, sent: '[]' };
+  createEffect(() => {
+    let lowered;
+    try {
+      lowered = lowerToolbar(I.read(value));
+    } catch (e) {
+      I.report('error in a toolbar', e);
+      return;
+    }
+    const { toolbar } = win;
+    nameFields(toolbar, lowered.fields);
+    const items = knownOnly(lowered.items, 'a toolbar');
+    const json = JSON.stringify(items);
+    if (json === toolbar.sent) return;
+    toolbar.items = items;
+    toolbar.sent = json;
+    I.emit({ SetToolbar: { window: win.id, items } });
+  });
+}
+
+/** The toolbars a change of the commands builds anew, with what the user
+ *  has typed in them. */
+function toolbarsAgain() {
+  const out = [];
+  for (const { id, toolbar } of I.windows.values()) {
+    if (toolbar?.items.some((item) => item.role.Search?.text)) {
+      out.push({ SetToolbar: { window: id, items: toolbar.items } });
+    }
+  }
+  return out;
+}
+
+/** The user typed in a toolbar's field, or chose in it. */
+function toolbarEvent(window, id, role, name, value) {
+  const win = I.windows.get(window);
+  if (!win?.toolbar) return;
+  const { toolbar } = win;
+  const field = toolbar.fields.get(id);
+  // Of a field that is gone: nobody is left to hear it.
+  if (!field) return;
+  const item = toolbar.items.find((i) => i.role[role]?.id === id);
+  // The field shows it already: a write of the same value sends nothing.
+  if (item) {
+    item.role[role][name] = value;
+    toolbar.sent = JSON.stringify(toolbar.items);
+  }
+  I.handling(window);
+  field.binding?.set(value);
+  if (!field.handler) return;
+  try {
+    field.handler(value);
+  } catch (e) {
+    I.report(`error in ${field.what} handler`, e);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Requests: what the app asks for and the core answers once.
+
+/** The requests without an answer, by id. */
+const requests = new Map();
+let nextRequest = 1;
+
+/**
+ * Ask with the op `make(id)`, for `win` (`null` for the app). `settle` runs
+ * once: with the answer, or `null` when it went away without one.
+ */
+export function ask(win, make, settle) {
+  const id = nextRequest++;
+  requests.set(id, { win, settle });
+  send(win, () => make(id));
+  return id;
+}
+
+/** Send `make()` in a batch of its own, after what is already queued, so
+ *  nothing else that the core refuses can take it along. */
+function send(win, make) {
+  const show = () => {
+    const op = make();
+    if (!op) return;
+    I.flushOps();
+    I.host().send(JSON.stringify([op]));
+  };
+  if (win && win.afterOpen) win.afterOpen.push(show);
+  else show();
+}
+
+function answer(id, value) {
+  const request = requests.get(id);
+  if (!request) return;
+  requests.delete(id);
+  request.settle(value);
+}
+
+/** Settle, without an answer, the requests whose window or app is gone. */
+export function settleRequests(gone) {
+  for (const [id, request] of [...requests]) if (gone(request)) answer(id, null);
+}
+
+/** The window an option names, or else the one the app is busy with. */
+export function targetWindow(options, what) {
+  if (options.window === undefined || options.window === null) {
+    const win = I.busyWindow();
+    if (win) return win;
+    throw new TypeError(`${what}(): which window? Pass 'window', from useWindow()`);
+  }
+  return I.windowOf(options.window, what);
+}
+
+function checked(what, f) {
+  try {
+    return f();
+  } catch (e) {
+    throw e instanceof I.ViewError ? new TypeError(`${what}(): ${e.message}`) : e;
+  }
+}
+
+const FILE_DIALOG = ['title', 'allowedExtensions', 'defaultFilename', 'multiple', 'directories', 'presentation', 'window'];
+
+function fileDialog(kind, options, what) {
+  return new Promise((resolve) => {
+    const wire = checked(what, () => {
+      only(options, FILE_DIALOG, 'its options');
+      const w = { ...schema.defaults.fileDialog };
+      if (options.title !== undefined) w.title = String(options.title);
+      if (options.allowedExtensions !== undefined) w.allowed_extensions = options.allowedExtensions.map(String);
+      if (options.defaultFilename !== undefined) w.default_filename = String(options.defaultFilename);
+      if (options.multiple !== undefined) w.multiple = !!options.multiple;
+      if (options.directories !== undefined) w.directories = !!options.directories;
+      if (options.presentation !== undefined) w.presentation = I.wireEnum('DialogPresentation', options.presentation, 'presentation');
+      return w;
+    });
+    const win = targetWindow(options, what);
+    if (!win.open) {
+      resolve([]);
+      return;
+    }
+    ask(
+      win,
+      (id) => ({ ShowFileDialog: { id, window: win.id, kind, options: wire } }),
+      (paths) => resolve((paths ?? []).map(path)),
+    );
+  });
+}
+
+/** A path as the host's file APIs take it: text, or its own units where it
+ *  is not Unicode. */
+function path(p) {
+  if (p.Utf8 !== undefined) return p.Utf8;
+  return p.Unix ? Uint8Array.from(p.Unix) : Uint16Array.from(p.Windows);
+}
+
+/** Ask the user for files to open: their paths, none when cancelled. */
+export function openFileDialog(options = {}) {
+  return fileDialog('Open', options, 'openFileDialog');
+}
+
+/** Ask the user where to save: a path, or `null` when cancelled. */
+export function saveFileDialog(options = {}) {
+  return fileDialog('Save', options, 'saveFileDialog').then((paths) => paths[0] ?? null);
+}
+
+/** An open dialog: see {@link showDialog}. */
+class DialogHandle {
+  constructor() {
+    this._id = 0;
+    this._open = true;
+    this.closed = new Promise((resolve) => (this._resolve = resolve));
+  }
+  get isOpen() {
+    return this._open;
+  }
+  /** Close it, as if the user had dismissed it. */
+  close() {
+    if (this._id !== 0 && this._open) I.emit({ CloseDialog: { id: this._id } });
+    else this._closeEarly = true;
+  }
+  _settle(action) {
+    if (!this._open) return;
+    this._open = false;
+    this._resolve(action);
+  }
+}
+
+/** Show a dialog around a view of the app's own, with `actions` below it. */
+export function showDialog(options) {
+  if (!options || typeof options.title !== 'string') throw new TypeError('showDialog(): title is required and must be a string');
+  if (typeof options.content !== 'function') throw new TypeError('showDialog(): content must be a function returning a view');
+  const wire = checked('showDialog', () => {
+    only(options, ['title', 'content', 'actions', 'dismissal', 'window'], 'its options');
+    const w = { ...schema.defaults.dialog, title: options.title };
+    if (options.actions !== undefined) w.actions = I.wireButtons(options.actions);
+    if (options.dismissal !== undefined) w.dismissal = I.wireEnum('DismissalSpec', options.dismissal, 'dismissal');
+    return w;
+  });
+  const win = targetWindow(options, 'showDialog');
+  const dialog = new DialogHandle();
+  if (!win.open) {
+    dialog._settle(null);
+    return dialog;
+  }
+  const scope = win.scope.run(() => createScope());
+  let content = null;
+  const make = (id) => {
+    try {
+      content = scope.run(() => I.withWindow(win, () => I.mountDetached(I.slotView(options.content(dialog)), win)));
+    } catch (e) {
+      I.report('error in the content of a dialog', e);
+    }
+    if (!content || dialog._closeEarly) {
+      if (content) I.remove(content);
+      content = null;
+      answer(id, null);
+      return null;
+    }
+    dialog._id = id;
+    return { ShowDialog: { id, window: win.id, dialog: wire, content: content.id } };
+  };
+  ask(win, make, (action) => {
+    // The core removes the content with the dialog.
+    if (content) I.forget(content);
+    I.dispose(scope, 'a dialog');
+    dialog._settle(action);
+  });
+  return dialog;
+}
+
+let nextToast = 1;
+
+/** Show a short message that goes away by itself. */
+export function showToast(options) {
+  const o = typeof options === 'string' ? { message: options } : options;
+  if (!o || typeof o.message !== 'string') throw new TypeError('showToast(): message is required and must be a string');
+  const toast = checked('showToast', () => {
+    only(o, ['message', 'action', 'timeout', 'window'], 'its options');
+    const w = { ...schema.defaults.toast, id: `toast${nextToast++}`, message: o.message };
+    if (o.timeout !== undefined) {
+      const ms = Math.round(I.num(o.timeout, 'timeout'));
+      if (!Number.isSafeInteger(ms) || ms < 0) throw new I.ViewError(`timeout must be 0 or more milliseconds, got ${JSON.stringify(o.timeout)}`);
+      w.timeout_ms = ms;
+    }
+    return w;
+  });
+  const { action } = o;
+  if (action !== undefined && (typeof action?.title !== 'string' || typeof action.onInvoke !== 'function')) {
+    throw new TypeError("showToast(): an action has a 'title' and an 'onInvoke' function");
+  }
+  const win = targetWindow(o, 'showToast');
+  if (!win.open) return;
+  send(win, () => {
+    if (action) toast.action = { title: action.title, callback: register(() => action.onInvoke()) };
+    return { ShowToast: { window: win.id, toast } };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Events.
+
+/** Handle an event of the app that is not a node's or a window's. */
+export function shellEvent(event) {
+  if (event.Command) invoke(event.Command.callback, event.Command.window, `the command '${event.Command.id}'`);
+  else if (event.CallbacksRetired) retire(event.CallbacksRetired.callbacks);
+  else if (event.ToastAction) invoke(event.ToastAction.callback, event.ToastAction.window, "a toast's action");
+  else if (event.ToolbarSearch) toolbarEvent(event.ToolbarSearch.window, event.ToolbarSearch.item, 'Search', 'text', event.ToolbarSearch.text);
+  else if (event.ToolbarChoice) toolbarEvent(event.ToolbarChoice.window, event.ToolbarChoice.item, 'Choice', 'selected', event.ToolbarChoice.selected);
+  else if (event.Alert) answer(event.Alert.id, event.Alert);
+  else if (event.FileDialog) answer(event.FileDialog.id, event.FileDialog.paths);
+  else if (event.Dialog) answer(event.Dialog.id, event.Dialog.action);
+  else return false;
+  return true;
+}

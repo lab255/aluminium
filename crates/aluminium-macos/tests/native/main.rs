@@ -43,6 +43,8 @@ mod macos {
     mod props;
     mod screenshots;
     mod sidebar;
+    #[path = "../../../../aluminium-core/tests/common/split_toolbar.rs"]
+    mod split_toolbar;
     mod status_item;
     mod status_popover;
     mod surface;

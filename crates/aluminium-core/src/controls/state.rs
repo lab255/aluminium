@@ -11,7 +11,7 @@ use crate::view::Element;
 use std::rc::Rc;
 
 /// Nothing painted: a part with no fill or stroke in its style.
-pub(super) const CLEAR: Color = Color::Rgba(Rgba::new(0, 0, 0, 0));
+pub(crate) const CLEAR: Color = Color::Rgba(Rgba::new(0, 0, 0, 0));
 
 /// What a control edits. A rebuild can put a control of something else in
 /// the place, and so the widget, of another: what the user had not finished

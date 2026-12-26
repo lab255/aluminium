@@ -61,7 +61,7 @@
 //! [`NodeKind::Composite`]: super::NodeKind::Composite
 //! [`DesignKit`]: crate::theme::DesignKit
 
-mod build;
+pub(crate) mod build;
 pub(crate) mod host;
 pub(crate) mod kinds;
 pub(crate) mod values;
@@ -70,7 +70,7 @@ pub(crate) mod values;
 mod tests;
 
 pub(crate) use build::kind_sets;
-pub use build::{Bindable, Composite, Record, SlotChild};
+pub use build::{Bindable, Composite, Record, RowsWrite, SlotChild};
 pub use values::{color_token_named, metric_token_named, metric_tokens, space_named};
 
 use super::{NodeId, NodeKind};
@@ -435,6 +435,10 @@ pub struct PropSpec {
     /// state: writes queue in order, none replaces another, and the kind
     /// takes them with [`Composite::stream`].
     pub stream: bool,
+    /// The prop each write of this stream edits (a list's `rows` edit its
+    /// `items`): a write to that one starts afresh, whatever its value was
+    /// and whatever edits were still queued.
+    pub edits: Option<&'static str>,
     /// Setting it updates the control in place (no re-render), as a bound
     /// prop does; the control never writes it. The kind reads it with
     /// [`Composite::live`].
@@ -460,6 +464,7 @@ impl PropSpec {
             default,
             bound: false,
             stream: false,
+            edits: None,
             live: false,
             required: false,
             doc,
@@ -525,6 +530,13 @@ impl PropSpec {
         self
     }
 
+    /// This prop, a stream of edits to the prop `name` (see
+    /// [`PropSpec::edits`]).
+    pub const fn stream_editing(mut self, name: &'static str) -> Self {
+        self.edits = Some(name);
+        self.stream()
+    }
+
     /// This prop, one a binding should ask for (see
     /// [`PropSpec::required`]).
     pub const fn required(mut self) -> Self {
@@ -539,6 +551,10 @@ pub struct SlotSpec {
     pub name: &'static str,
     /// It shows one child: the first.
     pub single: bool,
+    /// It holds something beside what the component is about (a sidebar's
+    /// footer action), so a binding takes it as a prop even when it is the
+    /// only slot.
+    pub aside: bool,
     pub doc: &'static str,
 }
 
@@ -547,6 +563,7 @@ impl SlotSpec {
         Self {
             name,
             single: false,
+            aside: false,
             doc,
         }
     }
@@ -556,7 +573,16 @@ impl SlotSpec {
         Self {
             name,
             single: true,
+            aside: false,
             doc,
+        }
+    }
+
+    /// Not the main content: see [`SlotSpec::aside`].
+    pub const fn aside(self) -> Self {
+        Self {
+            aside: true,
+            ..self
         }
     }
 }
@@ -586,6 +612,12 @@ pub struct CompositeSpec {
     /// Whether [`Op::SetStyle`](super::Op::SetStyle) may give its node an
     /// outer layout (see [`CompositeSpec::no_outer_layout`]).
     pub outer_layout: bool,
+    /// Whether [`Op::SetContextMenu`](super::Op::SetContextMenu) may give
+    /// its node a menu (see [`CompositeSpec::takes_context_menu`]).
+    pub context_menu: bool,
+    /// Carries out the client's writes to its rows, for a kind that has
+    /// them (see [`CompositeSpec::rows`]).
+    pub rows: Option<fn(&Composite, build::RowsWrite) -> bool>,
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -609,6 +641,8 @@ impl CompositeSpec {
             events: &[],
             client_props: CONTAINER_PROPS,
             outer_layout: true,
+            context_menu: false,
+            rows: None,
             build,
         }
     }
@@ -650,6 +684,23 @@ impl CompositeSpec {
     /// outer layout on it is an error, never ignored.
     pub const fn no_outer_layout(mut self) -> Self {
         self.outer_layout = false;
+        self
+    }
+
+    /// The kind shows a menu of the client's
+    /// ([`Op::SetContextMenu`](super::Op::SetContextMenu)): for its rows,
+    /// telling which with `RowMenuShown`, or for itself. On any other kind
+    /// a menu is an error, never ignored.
+    pub const fn takes_context_menu(mut self) -> Self {
+        self.context_menu = true;
+        self
+    }
+
+    /// A kind with rows, which the client writes with one prop and edits
+    /// with another ([`PropSpec::stream_editing`]): `write` carries both
+    /// out, also before the node is shown.
+    pub const fn rows(mut self, write: fn(&Composite, build::RowsWrite) -> bool) -> Self {
+        self.rows = Some(write);
         self
     }
 

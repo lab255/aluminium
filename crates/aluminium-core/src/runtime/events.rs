@@ -124,11 +124,25 @@ impl UiCore {
         // window.
         // The component that owns the widget, if one does ([`WidgetOwner`]).
         let owned = target_widget(&event).filter(|id| self.has_widget_owner(*id));
+        // A widget a table cell hosts, the app's or the client's: the
+        // table's rows core hears its focus, marked text and pointer too,
+        // to keep its row built (W6-C).
+        let hosted = match &event {
+            Event::FocusChanged { id, .. }
+            | Event::TextEdited(TextEdit { id, .. })
+            | Event::Pointer(PointerEvent { id, .. }) => self
+                .inner
+                .borrow()
+                .tree
+                .cell_of_widget(*id)
+                .map(|cell| (cell.table, event.clone())),
+            _ => None,
+        };
         if self.is_client_event(&event) {
             let window = self.event_window(&event);
             let for_owner = owned.map(|id| (id, event.clone()));
             self.client_event(event);
-            if let Some((id, event)) = for_owner {
+            for (id, event) in hosted.into_iter().chain(for_owner) {
                 let _current_core = CurrentCoreGuard::enter(&self.inner);
                 let _current_window = CurrentWindowGuard::enter(window);
                 let _ = self.route_to_owner(id, event);
@@ -145,19 +159,6 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
-        // A widget a table cell hosts: the table's rows core hears its
-        // focus, marked text and pointer too, to keep its row built (W6-C).
-        let hosted = match &event {
-            Event::FocusChanged { id, .. }
-            | Event::TextEdited(TextEdit { id, .. })
-            | Event::Pointer(PointerEvent { id, .. }) => self
-                .inner
-                .borrow()
-                .tree
-                .cell_of_widget(*id)
-                .map(|cell| (cell.table, event.clone())),
-            _ => None,
-        };
         if let Some((table, event)) = hosted {
             let _ = self.route_to_owner(table, event);
         }
@@ -402,8 +403,9 @@ impl UiCore {
                 let _ = self.route_to_owner(id, event);
                 self.context_menu_requested(id, x, y)
             }
-            Event::ToolbarSearchChanged { item, text, .. } => {
-                chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
+            Event::ToolbarSearchChanged { window, item, text } => {
+                let handle = super::context::host_handle(&self.inner);
+                chrome::toolbar_search(&handle, window, item, text);
                 Flow::Finish
             }
             Event::SplitChanged(change) => self.call_bound(
@@ -882,6 +884,14 @@ pub trait WidgetOwner {
     /// `open` says the popover is. Nothing by default.
     fn anchor_held(&self, widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
         let _ = (widget, open);
+    }
+
+    /// The content of these cells of the owner's changed since it was last
+    /// measured (a view that came later than its cell, a longer text, a
+    /// child added deep inside, another text size): it may need another
+    /// size. Called before the layout that shows it. Nothing by default.
+    fn hosted_changed(&self, cells: &[crate::protocol::CellKey]) {
+        let _ = cells;
     }
 }
 

@@ -11,12 +11,17 @@
 //   AluApp addresses are reused while an earlier app still runs);
 // - every app handle is released, on success and on failure, counted at
 //   the native boundary (`liveHandles`, from the host's test);
+// - an app that has stopped has left nothing in its JavaScript runtime: no
+//   node, callback or scope, after every test and every scripted session;
 // - a worker that dies after startup fails the session instead of hanging;
+// - an app knows what its backend can do from its first frame on, and sees
+//   it change when the backend declares more once it has started;
 // - `act({cmd:'quit'})` reports the settled quit state.
 //
 // Usage, from a host's test:
-//   await runLifecycleSuite(mainNative, host, { liveHandles })
-// where `liveHandles()` counts the handles the native side still holds.
+//   await runLifecycleSuite(mainNative, host, { liveHandles, sendTo })
+// where `liveHandles()` counts the handles the native side still holds and
+// `sendTo(app, batch)` hands the app's worker a batch, as a run does.
 // (That Bun keeps each launch's callback apart even when every app gets
 // the same address is tested deterministically in
 // packages/aluminium-bun/test/adapter.test.mjs.)
@@ -26,16 +31,23 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openEntry, runEntry } from '../host/runner.js';
+import { playAlertQuit, playSession, SCRIPTED } from './scripted-sessions.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const examples = join(here, '..', '..', '..', 'examples');
 const COUNTER = join(examples, 'counter.ts');
 const EXIT_ON_CLICK = join(here, 'fixtures', 'exit-on-click.mjs');
+const CAPABILITIES = join(here, 'fixtures', 'capabilities.mjs');
+const LEAKS = join(here, 'fixtures', 'leaks-scope.mjs');
+const PENDING = join(here, 'fixtures', 'pending-alert.mjs');
 const THROWS = join(here, 'fixtures', 'throws-on-import.mjs');
 // The vendored Typable Sans fixtures (docs/FONTS.md), from the repository's
 // root: a release that renames the family's files changes these two lines.
 const FIXTURE_DIR = join('tests', 'fonts', 'typable-sans-0.301');
 const FIXTURE_REGULAR = 'TypableSans-Regular.ttf';
+
+/** What each app of the test left in its runtime when it had stopped. */
+let left = [];
 
 /** The host's adapter, counting handles and catching use of freed drivers. */
 function watched(native) {
@@ -50,6 +62,9 @@ function watched(native) {
       const parts = native.createApp();
       stats.created++;
       return parts;
+    },
+    stopped(held) {
+      left.push(held);
     },
     closeHandle(handle) {
       stats.closed++;
@@ -81,7 +96,7 @@ function count(session) {
   return dump.widgets.find((w) => w.a11yLabel === 'Count').text;
 }
 
-export async function runLifecycleSuite(native, host, { liveHandles }) {
+export async function runLifecycleSuite(native, host, { liveHandles, sendTo }) {
   const tests = [];
   const test = (name, body) => tests.push({ name, body });
   // Every test ends with as many native handles as it started with.
@@ -212,16 +227,104 @@ export async function runLifecycleSuite(native, host, { liveHandles }) {
     assert.equal(stats.closed, stats.created);
   }));
 
+  test('an app sees what the backend can do from its first frame, and when that changes', balanced(async () => {
+    const { adapter, stats } = watched(native);
+    const declared = JSON.parse(native.capabilities(true));
+    let app;
+    const session = await openEntry({
+      ...adapter,
+      capabilities: () => JSON.stringify({ ...declared, cell_grid: false, status_items: false }),
+      drive(of) {
+        app = of;
+        return adapter.drive(of);
+      },
+    }, CAPABILITIES);
+    const texts = () => session.command({ cmd: 'dump' }).widgets.map((w) => w.text);
+    assert.deepEqual(texts(), ['no grid, no status items', 'built once']);
+    sendTo(app, JSON.stringify({ capabilities: { ...declared, cell_grid: false, status_items: true } }));
+    await session.settle();
+    assert.deepEqual(texts(), ['no grid, status items', 'built once']);
+    await session.close();
+    assert.equal(stats.closed, stats.created);
+  }));
+
   test("act({cmd:'quit'}) returns whether the app quit once it settled", async () => {
-    const session = await openEntry(native, COUNTER);
+    const session = await openEntry(watched(native).adapter, COUNTER);
     assert.equal(await session.act({ cmd: 'quit' }), true);
     await session.close();
   });
 
+  for (const name of SCRIPTED) {
+    test(`the ${name} session leaves nothing in the runtime`, balanced(async () => {
+      await playSession((entry) => openEntry(watched(native).adapter, entry), name);
+      assert.equal(left.length, 1);
+    }));
+  }
+
+  test('an app that quits under an alert leaves nothing in the runtime', balanced(async () => {
+    await playAlertQuit((entry) => openEntry(watched(native).adapter, entry));
+    assert.equal(left.length, 1);
+  }));
+
+  /** Stop the app while the alert that the button `label` asks for is pending. */
+  const stopPending = async (label, over = {}) => {
+    const { adapter, stats } = watched(native);
+    const session = await openEntry({ ...adapter, ...over }, PENDING);
+    await session.act({ cmd: 'click', label });
+    assert.equal(session.command({ cmd: 'alerts' }).length, 1);
+    await session.close();
+    assert.equal(stats.closed, 1);
+  };
+
+  test('what a handler releases once the stop has answered its alert is released', balanced(async () => {
+    await stopPending('Dispose');
+    assert.equal(left.length, 1);
+  }));
+
+  test('what a handler leaves behind once the stop has answered its alert is seen', balanced(async () => {
+    await stopPending('Leak');
+    assert.equal(left.length, 1);
+    assert.equal(left[0].scopes, 1);
+    left[0].scopes = 0;
+  }));
+
+  test('a handler that never ends, or ends the worker, does not hold up the stop', balanced(async () => {
+    await stopPending('Hang');
+    assert.equal(left.length, 1);
+    await stopPending('Spin');
+    await stopPending('Exit');
+    assert.equal(left.length, 1, 'nobody is left to count');
+  }));
+
+  test('an observer that throws is reported, and the app is still released', balanced(async () => {
+    const write = process.stderr.write;
+    let said = '';
+    process.stderr.write = (text) => ((said += text), true);
+    try {
+      await stopPending('Dispose', { stopped: () => { throw new Error('observer'); } });
+    } finally {
+      process.stderr.write = write;
+    }
+    assert.match(said, /error in the adapter's stopped\(\): .*observer/);
+  }));
+
+  test('a scope that an app leaves behind is seen', balanced(async () => {
+    const session = await openEntry(watched(native).adapter, LEAKS);
+    await session.close();
+    assert.equal(left.length, 1);
+    assert.equal(left[0].scopes, 1);
+    left[0].scopes = 0;
+  }));
+
   let failed = 0;
   for (const { name, body } of tests) {
     try {
+      left = [];
       await body();
+      for (const held of left) {
+        assert.ok('scopes' in held && 'callbacks' in held);
+        for (const [what, n] of Object.entries(held)) assert.equal(n, 0, `${what} left in the runtime`);
+      }
       console.log(`ok   ${host} ${name}`);
     } catch (e) {
       failed++;

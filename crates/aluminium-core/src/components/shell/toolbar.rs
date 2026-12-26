@@ -207,6 +207,29 @@ impl Toolbar {
     }
 }
 
+/// The toggle of a collapsed sidebar in `window`, while there is one. It
+/// leads, as AppKit, libadwaita and the Windows command bar place it.
+/// Tracked.
+// TODO(WS-4D2): `toggleSidebar:` on AppKit once #55 maps a Navigation item
+// with the sidebar icon to it.
+pub(crate) fn sidebar_toggle_item(window: &super::app::WindowShell) -> Option<view::ToolbarItem> {
+    let slot = window.sidebar_toggle;
+    let toggle = slot.get()?;
+    let (owner, show) = (toggle.owner, toggle.show.clone());
+    Some(
+        view::ToolbarItem::button(toggle.title)
+            .icon(Icon::Sidebar)
+            .placement(ToolbarPlacement::Navigation)
+            // An open overflow menu keeps the item it showed: by now its
+            // split may be gone, or its sidebar back in its pane.
+            .on_action(move || {
+                if slot.try_with(|t| t.as_ref().is_some_and(|t| t.owner == owner)) == Ok(true) {
+                    show()
+                }
+            }),
+    )
+}
+
 /// The title of the primary menu's button.
 pub(crate) const PRIMARY_MENU_TITLE: &str = "Main Menu";
 
@@ -223,19 +246,8 @@ impl From<Toolbar> for view::Toolbar {
             if !window.shell_toolbar.get_untracked() {
                 window.shell_toolbar.set(true);
             }
-            // A collapsed sidebar's toggle leads, as AppKit, libadwaita
-            // and the Windows command bar place it.
-            // TODO(WS-4D2): `toggleSidebar:` on AppKit once #55 maps a
-            // Navigation item with the sidebar icon to it.
-            if let Some(toggle) = window.sidebar_toggle.get() {
-                let show = toggle.show.clone();
-                out = out.item(
-                    view::ToolbarItem::button(toggle.title.clone())
-                        .icon(Icon::Sidebar)
-                        .placement(ToolbarPlacement::Navigation)
-                        .on_action(move || show()),
-                );
-            }
+            let window = window.clone();
+            out = out.leading(move || sidebar_toggle_item(&window));
         }
         let mut shown: Vec<String> = Vec::new();
         for item in toolbar.items {

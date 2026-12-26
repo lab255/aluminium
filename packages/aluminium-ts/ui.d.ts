@@ -14,6 +14,7 @@ import type {
   Handle,
   LengthValue,
   LoadFailure,
+  MenuEntry,
   Size,
   Slot,
   SlotChild,
@@ -603,6 +604,160 @@ export interface DividerProps extends CommonProps, LayoutProps {
 /** A separator line. */
 export function Divider(props?: DividerProps): View;
 
+/** Props of {@link DatePicker}. */
+export interface DatePickerProps extends CommonProps, LayoutProps {
+  /** The date, as `YYYY-MM-DD`; the user's changes write it back. Unset, an optional picker is empty and any other shows today. Two-way with a signal. */
+  value?: Bound<string | null>;
+  /** Whether the user can clear it. Default: `false`. */
+  optional?: Dynamic<boolean>;
+  /** The title of an empty optional picker ("No date", translated, when unset). */
+  emptyLabel?: Dynamic<string | null>;
+  /** The first value the user may choose, as `value` is written. */
+  min?: Dynamic<string | null>;
+  /** The last value the user may choose, as `value` is written. */
+  max?: Dynamic<string | null>;
+  /** Days of every week that cannot be chosen, by their English names (`Saturday`). */
+  disabledWeekdays?: Dynamic<readonly string[]>;
+  /** Days that cannot be chosen, as `YYYY-MM-DD`. */
+  disabledDates?: Dynamic<readonly string[]>;
+  /** A field with a pop-up calendar, or a month in the page. Default: `'automatic'`. */
+  pickerStyle?: Dynamic<'automatic' | 'field' | 'calendar'>;
+  /** The first day of the week; the user's own when Automatic. Default: `'automatic'`. */
+  firstWeekday?: Dynamic<'automatic' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday'>;
+  /** Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar. Default: `'onChange'`. */
+  commit?: Dynamic<'onChange' | 'onEnd'>;
+  /** Whether choosing a day closes the pop-up calendar; Automatic closes it unless there is a time to set. Default: `'automatic'`. */
+  closesOnChoice?: Dynamic<'automatic' | 'yes' | 'no'>;
+  /** Show each week's ISO 8601 number in the calendar. Default: `false`. */
+  weekNumbers?: Dynamic<boolean>;
+  /** Whether the control accepts input. Default: `true`. */
+  enabled?: Dynamic<boolean>;
+  /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
+  controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
+  /** The accessible name, when the visible label is not enough. */
+  a11yLabel?: Dynamic<string | null>;
+  /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
+  controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
+  /** Hide the view; it keeps no space. */
+  hidden?: Dynamic<boolean>;
+  /** The user chose another value, given as `value` is written. */
+  onChange?: (value: string | null) => void;
+  /** For acting on it from outside its props. */
+  handle?: Handle;
+}
+
+/** A date picker. Reports `DateChanged`, and `TextChanged` with an empty text when the user clears an optional one. */
+export function DatePicker(props?: DatePickerProps): View;
+
+/** Props of {@link TimePicker}. */
+export interface TimePickerProps extends CommonProps, LayoutProps {
+  /** The time, as `HH:MM` or `HH:MM:SS`; the user's changes write it back. Unset, it shows the time now. Two-way with a signal. */
+  value?: Bound<string | null>;
+  /** The first value the user may choose, as `value` is written. */
+  min?: Dynamic<string | null>;
+  /** The last value the user may choose, as `value` is written. */
+  max?: Dynamic<string | null>;
+  /** Show and edit the seconds. Default: `false`. */
+  seconds?: Dynamic<boolean>;
+  /** Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar. Default: `'onChange'`. */
+  commit?: Dynamic<'onChange' | 'onEnd'>;
+  /** Whether the control accepts input. Default: `true`. */
+  enabled?: Dynamic<boolean>;
+  /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
+  controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
+  /** The accessible name, when the visible label is not enough. */
+  a11yLabel?: Dynamic<string | null>;
+  /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
+  controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
+  /** Hide the view; it keeps no space. */
+  hidden?: Dynamic<boolean>;
+  /** The user chose another value, given as `value` is written. */
+  onChange?: (value: string) => void;
+  /** For acting on it from outside its props. */
+  handle?: Handle;
+}
+
+/** A time picker. Reports `DateChanged`, whose date means nothing. */
+export function TimePicker(props?: TimePickerProps): View;
+
+/** Props of {@link DateTimePicker}. */
+export interface DateTimePickerProps extends CommonProps, LayoutProps {
+  /** The date and time, as `YYYY-MM-DDTHH:MM`; the user's changes write it back. Unset, it shows the time now. Two-way with a signal. */
+  value?: Bound<string | null>;
+  /** The first value the user may choose, as `value` is written. */
+  min?: Dynamic<string | null>;
+  /** The last value the user may choose, as `value` is written. */
+  max?: Dynamic<string | null>;
+  /** Show and edit the seconds. Default: `false`. */
+  seconds?: Dynamic<boolean>;
+  /** Days of every week that cannot be chosen, by their English names (`Saturday`). */
+  disabledWeekdays?: Dynamic<readonly string[]>;
+  /** Days that cannot be chosen, as `YYYY-MM-DD`. */
+  disabledDates?: Dynamic<readonly string[]>;
+  /** A field with a pop-up calendar, or a month in the page. Default: `'automatic'`. */
+  pickerStyle?: Dynamic<'automatic' | 'field' | 'calendar'>;
+  /** The first day of the week; the user's own when Automatic. Default: `'automatic'`. */
+  firstWeekday?: Dynamic<'automatic' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday'>;
+  /** Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar. Default: `'onChange'`. */
+  commit?: Dynamic<'onChange' | 'onEnd'>;
+  /** Whether choosing a day closes the pop-up calendar; Automatic closes it unless there is a time to set. Default: `'automatic'`. */
+  closesOnChoice?: Dynamic<'automatic' | 'yes' | 'no'>;
+  /** Show each week's ISO 8601 number in the calendar. Default: `false`. */
+  weekNumbers?: Dynamic<boolean>;
+  /** Whether the control accepts input. Default: `true`. */
+  enabled?: Dynamic<boolean>;
+  /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
+  controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
+  /** The accessible name, when the visible label is not enough. */
+  a11yLabel?: Dynamic<string | null>;
+  /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
+  controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
+  /** Hide the view; it keeps no space. */
+  hidden?: Dynamic<boolean>;
+  /** The user chose another value, given as `value` is written. */
+  onChange?: (value: string) => void;
+  /** For acting on it from outside its props. */
+  handle?: Handle;
+}
+
+/** A date and time picker, without a time zone. Reports `DateChanged`. */
+export function DateTimePicker(props?: DateTimePickerProps): View;
+
+/** Props of {@link ColorPicker}. */
+export interface ColorPickerProps extends CommonProps, LayoutProps {
+  /** The colour, as `#RRGGBB` or `#RRGGBBAA` (black when unset); the user's changes write it back. Two-way with a signal. */
+  value?: Bound<string>;
+  /** A well that opens the panel, the panel in the page, or swatches alone. Default: `'automatic'`. */
+  pickerStyle?: Dynamic<'automatic' | 'well' | 'inline' | 'swatches'>;
+  /** Whether the user can choose an alpha; a chosen colour is opaque otherwise. Default: `false`. */
+  alpha?: Dynamic<boolean>;
+  /** Colours to choose from: records with a `color`, written as `value` is, and a `name` for assistive technology. */
+  palette?: Dynamic<readonly { color?: string; name?: string }[]>;
+  /** Report each step while the user drags, or only the colour they end on. Default: `'live'`. */
+  update?: Dynamic<'live' | 'onCommit'>;
+  /** What Escape does in the pop-up panel: takes the change back, or keeps it. Automatic leaves it to the platform's panel; the drawn one takes it back. Default: `'automatic'`. */
+  escape?: Dynamic<'automatic' | 'revert' | 'keep'>;
+  /** Whether the panel has a field for the hex code. Automatic leaves it to the platform's panel; the drawn one has it. Default: `'automatic'`. */
+  hexField?: Dynamic<'automatic' | 'yes' | 'no'>;
+  /** Whether the control accepts input. Default: `true`. */
+  enabled?: Dynamic<boolean>;
+  /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
+  controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
+  /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
+  controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
+  /** Hide the view; it keeps no space. */
+  hidden?: Dynamic<boolean>;
+  /** The accessible name. */
+  a11yLabel?: Dynamic<string>;
+  /** The user chose a colour, given as `value` is written. It is `final` when they have let go: a drag reports each step before that. */
+  onChange?: (value: string, final: boolean) => void;
+  /** For acting on it from outside its props. */
+  handle?: Handle;
+}
+
+/** A colour picker. Reports `ColorChanged`, and whether the colour is final. */
+export function ColorPicker(props?: ColorPickerProps): View;
+
 /** Props of {@link VStack}. */
 export interface VStackProps extends CommonProps, Omit<LayoutProps, 'grow'> {
   /** The gap between children (the theme's default when unset). */
@@ -707,6 +862,8 @@ export interface PageProps extends CommonProps, Omit<LayoutProps, 'margin'> {
   spacing?: Dynamic<LengthValue | null>;
   /** Whether the page scrolls when its content is taller. Default: `'automatic'`. */
   scroll?: Dynamic<'automatic' | 'never'>;
+  /** How wide the content grows: to a readable column, centred beyond it, or to the page's whole width, for a split view or an editor. Default: `'readable'`. */
+  contentWidth?: Dynamic<'readable' | 'full'>;
   /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** Hide the view; it keeps no space. */
@@ -849,6 +1006,90 @@ export function Group(props: GroupProps, ...children: SlotChild[]): View;
 /** With children that change as a list: give each a `key`. */
 export function Group(props: GroupProps, children: () => readonly SlotChild[]): View;
 
+/** The props of {@link List} that `ListProps` adds the rest to. */
+export interface ListBaseProps extends CommonProps, LayoutProps {
+  /** Which rows exist as widgets: all of them, or only those on screen (and a few beyond) for a long list. Default: `'all'`. */
+  buildRows?: Dynamic<'all' | 'visible'>;
+  /** The list's accessible name. */
+  label?: Dynamic<string | null>;
+  /** The gap between rows (the theme's when unset). */
+  gap?: Dynamic<LengthValue | null>;
+  /** Another name for `gap`. */
+  spacing?: Dynamic<LengthValue | null>;
+  /** The most lines a row's title shows, the rest cut with an ellipsis (0 for every line). Default: `1`. */
+  titleLines?: Dynamic<number>;
+  /** The most lines a row's subtitle shows, the rest cut with an ellipsis (0 for every line). Default: `1`. */
+  subtitleLines?: Dynamic<number>;
+  /** How tall it is: as its container gives it, scrolling its rows, or as its rows are. Default: `'fill'`. */
+  sizing?: Dynamic<'fill' | 'fitContent'>;
+  /** As tall as this many rows at most, then it scrolls; instead of `sizing`. */
+  maxVisibleRows?: Dynamic<number>;
+  /** How it draws its rows: a content list, a sidebar's source list, or one that fills a split pane edge to edge. Default: `'plain'`. */
+  style?: Dynamic<'plain' | 'sidebar' | 'pane'>;
+  /** How many rows are built beyond the ones on screen, on each side: half a screenful and at least 4 when unset. */
+  overscan?: Dynamic<number>;
+  /** Every row's height; when unset, the platform's, or the row's text if that is taller. */
+  rowHeight?: Dynamic<LengthValue | null>;
+  /** Every row is as tall as the first. Default: `false`. */
+  uniformRowHeight?: Dynamic<boolean>;
+  /** What activates a row with the pointer: a double click by default. Return always does. Default: `'automatic'`. */
+  activation?: Dynamic<'automatic' | 'singleClick' | 'doubleClick'>;
+  /** How rows are told apart: the platform's way by default. Default: `'automatic'`. */
+  separators?: Dynamic<'automatic' | 'none' | 'lines' | 'alternating'>;
+  /** What stays in place after a sort or a filter: the lead row, the scroll offset, or nothing (back to the first row). Default: `'keepLead'`. */
+  afterReorder?: Dynamic<'keepLead' | 'keepOffset' | 'scrollToTop'>;
+  /** What rows added above do: the rows on screen stay, or a list scrolled to its top stays there and shows them. Default: `'keepVisible'`. */
+  insertion?: Dynamic<'keepVisible' | 'stayAtStart'>;
+  /** Typing goes to the row whose text starts so. Default: `true`. */
+  typeSelect?: Dynamic<boolean>;
+  /** Hide the view; it keeps no space. */
+  hidden?: Dynamic<boolean>;
+  /** Shown instead of the rows while there are none. */
+  empty?: SlotChild;
+}
+
+export { List, type ListProps } from './rows.js';
+
+/** The props of {@link Table} that `TableProps` adds the rest to. */
+export interface TableBaseProps extends CommonProps, LayoutProps {
+  /** The table's accessible name. */
+  label?: Dynamic<string | null>;
+  /** Which rows exist as widgets: only those on screen (and a few beyond), or all. Default: `'visible'`. */
+  buildRows?: Dynamic<'all' | 'visible'>;
+  /** Show the column headers. Default: `true`. */
+  header?: Dynamic<boolean>;
+  /** The user can move columns. Default: `false`. */
+  reorderableColumns?: Dynamic<boolean>;
+  /** What a screen reader says after a sort: `{column}` is the column's title. */
+  sortedAscending?: Dynamic<string | null>;
+  /** See `sortedAscending`. */
+  sortedDescending?: Dynamic<string | null>;
+  /** How it draws its rows: a content list, a sidebar's source list, or one that fills a split pane edge to edge. Default: `'plain'`. */
+  style?: Dynamic<'plain' | 'sidebar' | 'pane'>;
+  /** How many rows are built beyond the ones on screen, on each side: half a screenful and at least 4 when unset. */
+  overscan?: Dynamic<number>;
+  /** Every row's height; when unset, the platform's, or the row's text if that is taller. */
+  rowHeight?: Dynamic<LengthValue | null>;
+  /** Every row is as tall as the first. Default: `false`. */
+  uniformRowHeight?: Dynamic<boolean>;
+  /** What activates a row with the pointer: a double click by default. Return always does. Default: `'automatic'`. */
+  activation?: Dynamic<'automatic' | 'singleClick' | 'doubleClick'>;
+  /** How rows are told apart: the platform's way by default. Default: `'automatic'`. */
+  separators?: Dynamic<'automatic' | 'none' | 'lines' | 'alternating'>;
+  /** What stays in place after a sort or a filter: the lead row, the scroll offset, or nothing (back to the first row). Default: `'keepLead'`. */
+  afterReorder?: Dynamic<'keepLead' | 'keepOffset' | 'scrollToTop'>;
+  /** What rows added above do: the rows on screen stay, or a list scrolled to its top stays there and shows them. Default: `'keepVisible'`. */
+  insertion?: Dynamic<'keepVisible' | 'stayAtStart'>;
+  /** Typing goes to the row whose text starts so. Default: `true`. */
+  typeSelect?: Dynamic<boolean>;
+  /** Hide the view; it keeps no space. */
+  hidden?: Dynamic<boolean>;
+  /** Shown instead of the rows while there are none. */
+  empty?: SlotChild;
+}
+
+export { Table, type TableProps } from './rows.js';
+
 /** Props of {@link EmptyState}. */
 export interface EmptyStateProps extends CommonProps, LayoutProps {
   /** The headline. */
@@ -856,7 +1097,7 @@ export interface EmptyStateProps extends CommonProps, LayoutProps {
   /** Explanatory text. */
   message?: Dynamic<string | null>;
   /** A symbol name. */
-  icon?: Dynamic<IconName | null>;
+  icon?: Dynamic<string | null>;
   /** The action button's title (no button when unset). */
   action?: Dynamic<string | null>;
   /** Hide the view; it keeps no space. */
@@ -879,7 +1120,7 @@ export interface BannerProps extends CommonProps, LayoutProps {
   /** Explanatory text. */
   message?: Dynamic<string | null>;
   /** A symbol name (the severity's when unset). */
-  icon?: Dynamic<IconName | null>;
+  icon?: Dynamic<string | null>;
   /** The action button's title (no button when unset). */
   action?: Dynamic<string | null>;
   /** Show a close button. Default: `false`. */
@@ -1024,6 +1265,58 @@ export namespace LogView {
   function handle(): LogViewHandle;
 }
 
+/** The props of {@link CellGrid} that `CellGridProps` adds the rest to. */
+export interface CellGridBaseProps extends CommonProps, LayoutProps {
+  /** The accessible name. */
+  label?: Dynamic<string | null>;
+  /** Whether the grid takes keys: `auto` does if the client listens for `CellInput` when the grid is first shown, and `interactive` also for a client that listens later. Default: `'auto'`. */
+  mode?: Dynamic<'auto' | 'interactive' | 'readOnly'>;
+  /** With `rows`, a fixed size in cells; 0 fits the cells to the frame. Default: `0`. */
+  columns?: Dynamic<number>;
+  /** See `columns`. Default: `0`. */
+  rows?: Dynamic<number>;
+  /** Lines the history keeps (0 for none). Default: `10000`. */
+  history?: Dynamic<number>;
+  /** Where the view goes when output arrives while scrolled up. Default: `'whenAtEnd'`. */
+  follow?: Dynamic<'whenAtEnd' | 'always' | 'never'>;
+  /** Typing while scrolled up returns to the end. Default: `true`. */
+  scrollOnInput?: Dynamic<boolean>;
+  /** Text size in points; 0 for the body size. Default: `0`. */
+  fontSize?: Dynamic<number>;
+  /** The user can select text. Default: `true`. */
+  selectable?: Dynamic<boolean>;
+  /** Copy what is selected as it is. Default: `false`. */
+  copyOnSelect?: Dynamic<boolean>;
+  /** Tab moves the focus instead of going to the program. Default: `false`. */
+  tabMovesFocus?: Dynamic<boolean>;
+  /** Option on macOS is Meta. Default: `false`. */
+  optionAsMeta?: Dynamic<boolean>;
+  /** Report the pointer as `CellInput` instead of selecting (Shift-drag still selects). Default: `false`. */
+  mouseReport?: Dynamic<boolean>;
+  /** A registered monospaced family; the platform's when unset. */
+  fontFamily?: Dynamic<string | null>;
+  /** Line height as a multiple of the font's own; 0 for that, so box drawing joins. Default: `0`. */
+  lineHeight?: Dynamic<number>;
+  /** The 16 ANSI colours as `#RRGGBB`, instead of the theme's. */
+  palette?: Dynamic<readonly string[]>;
+  /** The contrast each foreground is moved to on its background (4.5, say); 0 shows colours as sent. Default: `0`. */
+  minimumContrast?: Dynamic<number>;
+  /** Whether the cursor blinks: `platform` is steady under reduced motion. Default: `'platform'`. */
+  cursorBlink?: Dynamic<'platform' | 'always' | 'never'>;
+  /** The characters that end a word for a double click. */
+  wordSeparators?: Dynamic<string | null>;
+  /** Who gets Ctrl-C on Windows and Linux while there is a selection. Default: `'ctrlCWithSelection'`. */
+  copyKey?: Dynamic<'ctrlCWithSelection' | 'ctrlShiftOnly'>;
+  /** Shortcuts the window keeps while the grid has focus, as `primary+shift+k`. */
+  passThrough?: Dynamic<readonly string[]>;
+  /** Read new output to screen readers. Default: `true`. */
+  announce?: Dynamic<boolean>;
+  /** Hide the view; it keeps no space. */
+  hidden?: Dynamic<boolean>;
+}
+
+export { CellGrid, type CellGridProps } from './cells.js';
+
 /** Props of {@link Icon}. */
 export interface IconProps extends CommonProps, LayoutProps {
   /** The icon's kebab-case name (`chevron-left`). */
@@ -1051,13 +1344,23 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   role?: Dynamic<'none' | 'group' | 'sidebar' | 'toolbar' | 'card' | 'banner' | 'popover'>;
   /** The fill (the role's when unset). */
   background?: Dynamic<ThemeColor | null>;
+  /** The fill while the pointer is over it and a press would do something, instead of `background`. */
+  hoverBackground?: Dynamic<ThemeColor | null>;
+  /** Whether it can be pressed, for one that listens for `Invoked`. Default: `true`. */
+  enabled?: Dynamic<boolean>;
+  /** The space around its content (none when unset). */
+  padding?: Dynamic<LengthValue | null>;
+  /** Cross-axis alignment of the content (stretched by default). Default: `'default'`. */
+  align?: Dynamic<'default' | 'start' | 'center' | 'end' | 'stretch' | 'baseline'>;
+  /** Where the content is along the surface's height. Default: `'start'`. */
+  justify?: Dynamic<'start' | 'center' | 'end' | 'spaceBetween' | 'spaceAround' | 'spaceEvenly'>;
   /** The border's colour (the role's when unset). */
   borderColor?: Dynamic<ThemeColor | null>;
   /** The border's width (the role's when unset). */
   borderWidth?: Dynamic<LengthValue | null>;
   /** Every corner's radius (the role's when unset). */
   cornerRadius?: Dynamic<LengthValue | null>;
-  /** The accessible name. */
+  /** The accessible name. Unset, the platform names a button from its visible text. */
   a11yLabel?: Dynamic<string | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
@@ -1073,11 +1376,15 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
+  /** It was pressed. */
+  onInvoke?: () => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
 
-/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. */
+/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off. */
 export function Surface(props: SurfaceProps, ...children: SlotChild[]): View;
 /** With children that change as a list: give each a `key`. */
 export function Surface(props: SurfaceProps, children: () => readonly SlotChild[]): View;
@@ -1172,6 +1479,10 @@ export interface SidebarProps extends CommonProps, LayoutProps {
   selected?: Bound<string | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
+  /** The menu of a row, whose key its handlers get. */
+  contextMenu?: Dynamic<readonly MenuEntry<string[]>[]>;
+  /** Shown at the foot of the sidebar, below the pinned destinations (a button, say). */
+  footerAction?: SlotChild;
   /** The user changed the selection. */
   onSelect?: (key: string | null) => void;
   /** For acting on it from outside its props. */

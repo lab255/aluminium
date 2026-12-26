@@ -5,8 +5,10 @@
 //! `aluminium::AppExt::run`, which builds the core from an `App`. These do
 //! the same platform selection for a core.
 
-use aluminium_core::headless::HeadlessBackend;
-use aluminium_core::{AluError, Backend, UiCore};
+use aluminium_core::headless::{headless_capabilities, HeadlessBackend};
+use aluminium_core::{AluError, Backend, Capabilities, UiCore};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Run `core` on the platform's native backend until it quits, or on the
 /// headless backend when `ALUMINIUM_HEADLESS` is set (as
@@ -40,4 +42,61 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
 /// then return.
 pub fn run_headless(core: UiCore) -> Result<(), AluError> {
     HeadlessBackend.run(core)
+}
+
+/// What the backend [`run`] picks will support, known before it starts: a
+/// worker-model host builds its first frame before the run. What a backend
+/// finds out only when it starts is what the core then has
+/// ([`UiCore::capabilities`]).
+pub fn capabilities() -> Capabilities {
+    if std::env::var_os("ALUMINIUM_HEADLESS").is_some() {
+        return headless_capabilities();
+    }
+    #[cfg(target_os = "macos")]
+    return aluminium_macos::MacosBackend::capabilities();
+    #[cfg(target_os = "linux")]
+    return aluminium_gtk::GtkBackend::capabilities();
+    #[cfg(target_os = "windows")]
+    return aluminium_windows::WindowsBackend::capabilities();
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Capabilities::default()
+}
+
+/// `capabilities` as JSON, by the names the core gives them.
+pub fn capabilities_json(capabilities: &Capabilities) -> String {
+    serde_json::to_string(capabilities).expect("Capabilities serialises")
+}
+
+type Started = Box<dyn FnOnce(Capabilities)>;
+
+thread_local! {
+    /// The cores of [`when_started`], and who asked, by watch.
+    static WATCHED: RefCell<HashMap<u64, (UiCore, Started)>> = RefCell::default();
+}
+
+/// Ends its [`when_started`] when dropped. It keeps the core: drop it once
+/// the run has returned.
+pub struct CapabilityWatch(u64);
+
+impl Drop for CapabilityWatch {
+    fn drop(&mut self) {
+        let watched = WATCHED.with(|w| w.borrow_mut().remove(&self.0));
+        drop(watched);
+    }
+}
+
+/// Call `f` on the UI thread with what the backend declared, in the first
+/// drain of `core`'s run: it may differ from what [`capabilities`] said.
+pub fn when_started(core: &UiCore, f: impl FnOnce(Capabilities) + 'static) -> CapabilityWatch {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    WATCHED.with(|w| w.borrow_mut().insert(id, (core.clone(), Box::new(f))));
+    let _ = core.handle().run_on_ui(move || {
+        let watched = WATCHED.with(|w| w.borrow_mut().remove(&id));
+        if let Some((core, f)) = watched {
+            f(core.capabilities());
+        }
+    });
+    CapabilityWatch(id)
 }

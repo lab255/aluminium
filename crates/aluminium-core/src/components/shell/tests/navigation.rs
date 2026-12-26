@@ -8,7 +8,7 @@ use crate::headless::HeadlessUi;
 use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
-use crate::view::{Column, Dyn, Text, TextInput};
+use crate::view::{self, Column, Dyn, Text, TextInput};
 use crate::{App, Window};
 
 const W: WindowId = WindowId(1);
@@ -1849,5 +1849,363 @@ fn arrow_keys_move_along_a_tab_bar() {
         ui.key_down(tabs[0], Key::ArrowLeft, Modifiers::NONE);
         assert_eq!(current.get(), 2, "wraps back");
         assert_eq!(ui.focused(), Some(tabs[2]));
+    }
+}
+
+/// A window with a toolbar search and a split that `with_split` shows.
+fn searching(with_split: Signal<bool>) -> App {
+    use crate::components::shell::{Toolbar, ToolbarItem};
+    App::new().window(
+        Window::new("Mail", move || {
+            Dyn::new(move || match with_split.get() {
+                true => NavigationSplit::new(|| Text::new("The sidebar"), || Text::new("Content"))
+                    .into(),
+                false => Text::new("No split").into(),
+            })
+            .into()
+        })
+        .size(1200.0, 500.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::search("Find")).into()),
+    )
+}
+
+fn overflow(ui: &mut HeadlessUi, open: bool) {
+    report(
+        ui,
+        crate::protocol::Event::ToolbarOverflowShown { window: W, open },
+    );
+}
+
+/// As a backend does, whatever the toolbar shows by now.
+fn report(ui: &mut HeadlessUi, event: crate::protocol::Event) {
+    let batch = ui.core().handle_event(event);
+    ui.apply_mutations(batch);
+    ui.flush();
+}
+
+/// An overflow menu that is open keeps the items it was opened with: by the
+/// time Show Sidebar is chosen, its split may have gone or have its sidebar
+/// back.
+#[test]
+fn a_stale_show_sidebar_item_does_nothing() {
+    for gone in [true, false] {
+        let with_split = signal(true);
+        let mut ui = mount(searching(with_split), Platform::Windows, Caps::Full);
+        ui.resize(W, 500.0, 500.0);
+        let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+        overflow(&mut ui, true);
+        match gone {
+            true => with_split.set(false),
+            false => ui.resize(W, 1200.0, 500.0),
+        }
+        ui.flush();
+        let before = visible(&ui, "The sidebar");
+        assert_eq!(before, usize::from(!gone));
+        report(
+            &mut ui,
+            crate::protocol::Event::ToolbarAction { window: W, item },
+        );
+        assert_eq!(visible(&ui, "The sidebar"), before, "gone: {gone}");
+        overflow(&mut ui, false);
+        // It works again once it is real.
+        with_split.set(true);
+        ui.flush();
+        ui.resize(W, 500.0, 500.0);
+        let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+        ui.click_toolbar(W, item).unwrap();
+        ui.flush();
+        assert_eq!(visible(&ui, "The sidebar"), 1);
+    }
+}
+
+/// Show Sidebar comes and goes alone: the window's own items are the same
+/// ones throughout, with what the user typed in them.
+#[test]
+fn a_toolbar_search_stays_while_the_sidebar_collapses() {
+    let mut ui = mount(searching(signal(true)), Platform::MacOS, Caps::Full);
+    let find = |ui: &HeadlessUi| {
+        let items = &ui.windows[&W].toolbar.as_ref().expect("a toolbar").items;
+        items.last().expect("the search").id
+    };
+    let id = find(&ui);
+    ui.search_toolbar(W, id, "unsent draft");
+    for width in [500.0, 1200.0, 500.0] {
+        ui.resize(W, width, 500.0);
+        ui.flush();
+        assert_eq!(ui.toolbar_item(W, "Show Sidebar").is_some(), width == 500.0);
+        assert_eq!(find(&ui), id, "at {width}");
+        assert_eq!(ui.toolbar_search_text(W, "Find"), Some("unsent draft"));
+    }
+}
+
+/// What the toolbar shows, by title or prompt, with each item's state.
+fn toolbar_items(ui: &HeadlessUi) -> Vec<(crate::protocol::ToolbarItemId, String, bool)> {
+    use crate::protocol::ToolbarItemKind;
+    let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+    let shown = toolbar.items.iter().map(|i| {
+        let name = match &i.kind {
+            ToolbarItemKind::Search { placeholder } => placeholder.clone(),
+            _ => i.title.clone(),
+        };
+        (i.id, name, i.enabled)
+    });
+    shown.collect()
+}
+
+/// Items of every kind and place, one of them disabled by `ready`.
+fn busy(
+    ready: Signal<bool>,
+    find: crate::runtime::FocusHandle,
+    titles: Signal<&'static str>,
+) -> App {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    App::new()
+        .commands(move || {
+            Commands::new()
+                .command(CommandGroup::File, Command::new("back", "Back"))
+                .command(
+                    CommandGroup::File,
+                    Command::new("send", "Send").enabled(ready),
+                )
+        })
+        .window(
+            Window::new("Mail", || {
+                NavigationSplit::new(|| Text::new("The sidebar"), || Text::new("Content")).into()
+            })
+            .size(1200.0, 500.0)
+            .toolbar(move || {
+                Toolbar::new()
+                    .item(ToolbarItem::command("back").placement(ToolbarPlacement::Navigation))
+                    .item(ToolbarItem::command("send"))
+                    .item(ToolbarItem::search(titles.get()).focus_handle(&find))
+                    .into()
+            }),
+        )
+}
+
+/// The items around Show Sidebar keep their places, their state as it is by
+/// then, and the focus; a toolbar the app builds again has new items.
+#[test]
+fn show_sidebar_leaves_the_items_beside_it_as_they_are() {
+    let (ready, titles) = (signal(true), signal("Find"));
+    let find = crate::runtime::FocusHandle::new();
+    let app = busy(ready, find.clone(), titles);
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let wide = toolbar_items(&ui);
+    let names = |of: &[(crate::protocol::ToolbarItemId, String, bool)]| {
+        of.iter().map(|i| i.1.clone()).collect::<Vec<_>>().join(" ")
+    };
+    let first = names(&wide);
+    find.focus();
+    ui.flush();
+    let field = wide.iter().find(|i| i.1 == "Find").expect("the search").0;
+    assert_eq!(ui.windows[&W].focused_toolbar_item, Some(field));
+    ready.set(false);
+    ui.flush();
+
+    ui.resize(W, 500.0, 500.0);
+    let narrow = toolbar_items(&ui);
+    assert_eq!(names(&narrow), format!("Show Sidebar {first}"));
+    let is_send = |i: &&(_, String, bool)| i.1 == "Send";
+    assert!(
+        !narrow.iter().find(is_send).expect("Send").2,
+        "still disabled"
+    );
+    let ids = |of: &[(crate::protocol::ToolbarItemId, String, bool)]| {
+        of.iter().map(|i| i.0).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&narrow)[1..], ids(&wide)[..]);
+    assert_eq!(ui.windows[&W].focused_toolbar_item, Some(field));
+    ready.set(true);
+    ui.flush();
+    assert!(toolbar_items(&ui).iter().find(is_send).expect("Send").2);
+
+    // Built again: all new, once.
+    titles.set("Search");
+    ui.flush();
+    let again = toolbar_items(&ui);
+    assert_eq!(again.len(), narrow.len());
+    assert!(ids(&again).iter().all(|id| !ids(&narrow).contains(id)));
+    ui.resize(W, 1200.0, 500.0);
+    assert_eq!(ids(&toolbar_items(&ui)), ids(&again)[1..]);
+}
+
+/// An open overflow menu keeps what it showed: the item it has works while
+/// its sidebar is collapsed, whichever item the toolbar has by then, and a
+/// toolbar that was replaced says nothing more.
+#[test]
+fn an_open_overflow_menu_keeps_the_show_sidebar_item_it_has() {
+    let titles = signal("Find");
+    let app = busy(signal(true), crate::runtime::FocusHandle::new(), titles);
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let item = ui.toolbar_item(W, "Show Sidebar").expect("the item").id;
+    overflow(&mut ui, true);
+    titles.set("Search");
+    ui.flush();
+    ui.resize(W, 1200.0, 500.0);
+    ui.resize(W, 500.0, 500.0);
+    let now = toolbar_items(&ui);
+    assert_eq!(now.iter().filter(|i| i.1 == "Show Sidebar").count(), 1);
+    assert!(now.iter().any(|i| i.1 == "Search") && now[0].0 != item);
+    report(
+        &mut ui,
+        crate::protocol::Event::ToolbarAction { window: W, item },
+    );
+    assert_eq!(visible(&ui, "The sidebar"), 1);
+    overflow(&mut ui, false);
+    // Closed: the old item is gone.
+    ui.resize(W, 1200.0, 500.0);
+    ui.resize(W, 500.0, 500.0);
+    report(
+        &mut ui,
+        crate::protocol::Event::ToolbarAction { window: W, item },
+    );
+    assert_eq!(visible(&ui, "The sidebar"), 0);
+}
+
+/// A composed toolbar's search field keeps its widget and its text while
+/// Show Sidebar comes and goes beside it.
+#[test]
+fn a_composed_toolbars_search_stays_while_the_sidebar_collapses() {
+    for (name, platform) in PLATFORMS {
+        let mut ui = mount(searching(signal(true)), platform, Caps::NoToolbars);
+        let id = ui.only(WidgetKind::TextInput);
+        ui.type_text(id, "unsent draft");
+        for width in [500.0, 1200.0, 500.0] {
+            ui.resize(W, width, 500.0);
+            ui.flush();
+            assert_eq!(ui.only(WidgetKind::TextInput), id, "{name} at {width}");
+            assert_eq!(ui.widgets[&id].text, "unsent draft", "{name}");
+        }
+    }
+}
+
+const PLACEMENTS: [ToolbarPlacement; 5] = [
+    ToolbarPlacement::Navigation,
+    ToolbarPlacement::Primary,
+    ToolbarPlacement::Secondary,
+    ToolbarPlacement::Principal,
+    ToolbarPlacement::Search,
+];
+
+/// What a `SetToolbar` may repeat, whatever the app has in its toolbar: an
+/// item of every kind in every placement, and without one, is as it was
+/// through every crossing, with each way to draw the overflow menu.
+#[test]
+fn show_sidebar_changes_no_other_items_placement() {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    use crate::protocol::{MenuPresentation, NativeToolbarItem};
+    let placements = PLACEMENTS.map(Some).into_iter().chain([None]);
+    for presentation in [
+        MenuPresentation::Auto,
+        MenuPresentation::Drawn,
+        MenuPresentation::Native,
+    ] {
+        for (name, platform) in PLATFORMS {
+            let placements = placements.clone();
+            let picked = signal(0);
+            let app = App::new()
+                .commands(|| {
+                    Commands::new()
+                        .command(CommandGroup::File, Command::new("send", "Send"))
+                        // In no toolbar: the primary menu has it.
+                        .command(CommandGroup::File, Command::new("export", "Export"))
+                })
+                .window(
+                    Window::new("Mail", || {
+                        NavigationSplit::new(|| Text::new("The sidebar"), || Text::new("Content"))
+                            .into()
+                    })
+                    .size(1200.0, 500.0)
+                    .toolbar(move || {
+                        let mut toolbar = Toolbar::new();
+                        for placement in placements.clone() {
+                            for item in [
+                                ToolbarItem::command("send"),
+                                ToolbarItem::search("Find"),
+                                ToolbarItem::choice("view", ["Grid", "List"], picked),
+                                ToolbarItem::separator(),
+                                ToolbarItem::flexible_space(),
+                            ] {
+                                toolbar = toolbar.item(match placement {
+                                    Some(placement) => item.placement(placement),
+                                    None => item,
+                                });
+                            }
+                        }
+                        view::Toolbar::from(toolbar).overflow_presentation(presentation)
+                    }),
+                );
+            let mut ui = mount(app, platform, Caps::Full);
+            let what = format!("{name}, {presentation:?}");
+            let shown = |ui: &HeadlessUi| -> Vec<NativeToolbarItem> {
+                let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+                toolbar.items.clone()
+            };
+            let wide = shown(&ui);
+            for placement in PLACEMENTS {
+                let there = wide.iter().any(|i| i.placement == placement);
+                assert!(there, "{what}: {placement:?}");
+            }
+            assert!(wide.len() >= 36, "{what}: {}", wide.len());
+            for width in [500.0, 1200.0, 300.0, 1200.0] {
+                ui.resize(W, width, 500.0);
+                ui.flush();
+                let mut now = shown(&ui);
+                if width < 1200.0 {
+                    assert_eq!(now.remove(0).title, "Show Sidebar", "{what}");
+                }
+                assert_eq!(now, wide, "{what} at {width}");
+            }
+        }
+    }
+}
+
+/// An item that changes its placement is a new one: in a toolbar the app
+/// builds again, and as the leading item, which changes alone.
+#[test]
+fn an_item_in_another_placement_has_a_new_id() {
+    let (find, lead) = (
+        signal(ToolbarPlacement::Search),
+        signal(ToolbarPlacement::Navigation),
+    );
+    let app = App::new().window(
+        Window::new("Mail", || Text::new("Content").into())
+            .size(900.0, 400.0)
+            .toolbar(move || {
+                view::Toolbar::new()
+                    .leading(move || Some(view::ToolbarItem::button("Lead").placement(lead.get())))
+                    .item(view::ToolbarItem::search("Find").placement(find.get()))
+            }),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let shown = |ui: &HeadlessUi| {
+        let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+        let items = toolbar.items.iter().map(|i| (i.id, i.placement));
+        items.collect::<Vec<_>>()
+    };
+    let mut seen: Vec<_> = shown(&ui).iter().map(|i| i.0).collect();
+    for placement in PLACEMENTS {
+        if placement != lead.get_untracked() {
+            let before = shown(&ui);
+            lead.set(placement);
+            ui.flush();
+            let now = shown(&ui);
+            assert_eq!(now[1], before[1], "the search stays");
+            assert_eq!(now[0].1, placement);
+            assert!(!seen.contains(&now[0].0), "Lead in {placement:?}");
+            seen.push(now[0].0);
+        }
+        if placement != find.get_untracked() {
+            find.set(placement);
+            ui.flush();
+            let now = shown(&ui);
+            assert_eq!(now[1].1, placement);
+            for (id, _) in now {
+                assert!(!seen.contains(&id), "Find in {placement:?}");
+                seen.push(id);
+            }
+        }
     }
 }

@@ -101,6 +101,11 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// Whether it has no entry: such a context menu is not shown.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),

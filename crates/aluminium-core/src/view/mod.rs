@@ -398,6 +398,7 @@ pub(crate) mod cells;
 mod choice;
 pub(crate) mod chrome;
 mod containers;
+pub(crate) use containers::role_fill;
 mod dynamic;
 mod element;
 pub(crate) mod icons;

@@ -610,9 +610,20 @@ impl Mirror {
                             self.toolbars.remove(window);
                         }
                     }
-                    // A new toolbar has new fields.
-                    self.toolbar_search_text.retain(|(w, _), _| w != window);
-                    self.focused_toolbar_item.remove(window);
+                    // A field stays if its item does.
+                    let kept = |id: &ToolbarItemId| {
+                        let items = toolbar.iter().flat_map(|t| &t.items);
+                        items.map(|i| i.id).any(|i| i == *id)
+                    };
+                    self.toolbar_search_text
+                        .retain(|(w, id), _| w != window || kept(id));
+                    if self
+                        .focused_toolbar_item
+                        .get(window)
+                        .is_some_and(|id| !kept(id))
+                    {
+                        self.focused_toolbar_item.remove(window);
+                    }
                 }
                 Mutation::SetToolbarSearchText { window, item, text } => {
                     if self.is_toolbar_search(*window, *item) {
@@ -621,7 +632,12 @@ impl Mirror {
                     }
                 }
                 Mutation::FocusToolbarItem { window, item } => {
-                    if self.is_toolbar_search(*window, *item) {
+                    // A disabled field takes no focus, and nothing else
+                    // loses it.
+                    let toolbar = self.toolbars.get(window);
+                    let enabled =
+                        toolbar.is_some_and(|t| t.items.iter().any(|i| i.id == *item && i.enabled));
+                    if enabled && self.is_toolbar_search(*window, *item) {
                         self.toolbar_focus_requests.push((*window, *item));
                     }
                 }

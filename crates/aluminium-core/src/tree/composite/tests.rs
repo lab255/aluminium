@@ -15,6 +15,10 @@ use crate::UiCore;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod rows;
+mod split;
+mod surface;
+
 // ---------------------------------------------------------------------------
 // Helpers
 
@@ -782,6 +786,9 @@ const KNOWN_EVENTS: &[&str] = &[
     // A cell grid's (W6-D).
     "CellInput",
     "CellsResized",
+    "CellsCleared",
+    "SortRequested",
+    "ColumnsChanged",
 ];
 
 /// Builders that are tree-ops primitives already (a `NodeKind` of their
@@ -1364,6 +1371,45 @@ fn set_theme_reaches_a_field_read_as_data_by_its_form() {
         .unwrap();
     ui.flush();
     assert_eq!(dump(&ui), before);
+}
+
+/// A composite drawn inside another has no node of its own there. The theme
+/// set on it still reaches what is below a plain container in its slots, set
+/// before the window opens or after, and until it is cleared.
+#[test]
+fn set_theme_on_an_inner_composite_reaches_what_a_container_in_it_holds() {
+    let theme = |theme| Op::SetTheme {
+        target: ThemeTarget::Node(NodeId(2)),
+        theme,
+    };
+    let kind = |ui: &HeadlessUi, title| ui.widget(ui.find_by_text(title).unwrap()).kind;
+    let mut ui = client(&[
+        create(1, "VStack"),
+        create(2, "VStack"),
+        create(3, "Group"),
+        column(4),
+        create(5, "Button"),
+        prop(5, "label", text("Inside")),
+        create(6, "Button"),
+        prop(6, "label", text("Outside")),
+        theme(ThemeSpec::Kit(Box::new(kit()))),
+        insert(4, 5),
+        slot(3, "children", 4),
+        slot(2, "children", 3),
+        slot(1, "children", 2),
+        slot(1, "children", 6),
+        open(1),
+    ]);
+    assert_eq!(kind(&ui, "Inside"), WidgetKind::Label, "drawn by the kit");
+    assert_eq!(kind(&ui, "Outside"), WidgetKind::Button);
+    let mut set = |spec| {
+        ui.core().apply_ops(&[theme(spec)]).unwrap();
+        ui.flush();
+        assert_eq!(kind(&ui, "Outside"), WidgetKind::Button);
+        kind(&ui, "Inside")
+    };
+    assert_eq!(set(ThemeSpec::Inherit), WidgetKind::Button);
+    assert_eq!(set(ThemeSpec::Kit(Box::new(kit()))), WidgetKind::Label);
 }
 
 // ---------------------------------------------------------------------------
@@ -5012,6 +5058,7 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     ("LabeledContent.label", "none: the content starts the line"),
     ("List.buildRows", "other rows"),
     ("List.items", "the focused row leaves"),
+    ("List.sizing", "a list as tall as its rows is composed"),
     (
         "NavigationSplit.autosave",
         "a split's native state is its widget's",
@@ -5028,6 +5075,10 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     (
         "Section.title",
         "a row before the others, which go by position",
+    ),
+    (
+        "Sidebar.footer",
+        "the first or last pinned destination: the action goes by position",
     ),
     (
         "SplitView.autosave",
@@ -5898,6 +5949,9 @@ fn outer_styles() -> Vec<(&'static str, Style)> {
     vec![
         ("width", style(|s| s.width = Dim::Px(210.0))),
         ("a narrow width", style(|s| s.width = Dim::Px(20.0))),
+        // More than the half of a form's line that a text entry has
+        // without a width.
+        ("a wide width", style(|s| s.width = Dim::Px(330.0))),
         ("width %", style(|s| s.width = Dim::Percent(50.0))),
         ("height", style(|s| s.height = Dim::Px(70.0))),
         ("height %", style(|s| s.height = Dim::Percent(40.0))),
@@ -6614,7 +6668,7 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
     for ((name, node, control), width_only) in all.chain(width_only) {
         let styles: Vec<_> = outer_styles()
             .into_iter()
-            .filter(|(what, _)| !width_only || matches!(*what, "width" | "a narrow width"))
+            .filter(|(what, _)| !width_only || what.ends_with("width") && !what.starts_with("m"))
             .collect();
         for theme in [ThemeSpec::System, kit_spec()] {
             for (form, form_style) in [
@@ -6623,7 +6677,7 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                 ("Columns", FormStyle::Columns),
             ] {
                 for (label_text, width) in [("Name", 480.0), ("Name", 230.0), ("", 480.0)] {
-                    let rust = |style: &Style| {
+                    let app = |style: &Style| {
                         let style = style.clone();
                         let root = move || {
                             let style = style.clone();
@@ -6633,8 +6687,9 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                                 .section(Section::untitled().field(field))
                                 .into()
                         };
-                        shown(&app_of(&theme, width, Rc::new(root)))
+                        app_of(&theme, width, Rc::new(root))
                     };
+                    let rust = |style: &Style| shown(&app(style));
                     let start = |style: Option<&Style>| {
                         let mut ops = vec![app_theme(theme.clone())];
                         ops.extend(node.clone());
@@ -6663,13 +6718,12 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                         "SecureInput" => Some(WidgetKind::SecureInput),
                         _ => None,
                     };
-                    let typed = entry.is_some();
                     if let Some(entry) = entry {
                         let input = live.only(entry);
                         live.focus(input);
                     }
                     let (focused, before) = (live.focused(), shown(&live));
-                    if !typed && before != plain {
+                    if entry.is_none() && before != plain {
                         wrong.push(format!("{name} {form}: without a style"));
                     }
                     for (what, style) in styles.clone() {
@@ -6682,8 +6736,17 @@ fn a_clients_outer_layout_in_a_form_is_the_rust_builders() {
                             wrong.push(format!("{at}: at the start"));
                         }
                         apply_and_take(&mut live, &[restyle(1, &style)]);
-                        // The focused one draws its ring.
-                        if !typed && shown(&live) != expected {
+                        // The focused one draws its ring, in Rust too.
+                        let expected = match entry {
+                            None => expected,
+                            Some(entry) => {
+                                let mut twin = app(&style);
+                                let input = twin.only(entry);
+                                twin.focus(input);
+                                shown(&twin)
+                            }
+                        };
+                        if shown(&live) != expected {
                             wrong.push(format!("{at}: later"));
                         }
                         if live.focused() != focused {
@@ -6804,4 +6867,84 @@ fn a_token_margin_is_the_theme_where_the_control_is_mounted() {
         apply_and_take(&mut ui, &[themed(window, large)]);
         assert_eq!(x(&ui), group(large), "{at}: the window's changed");
     }
+}
+
+/// A window whose root is a component is laid out as a Rust window with it,
+/// layer or not, and so it is after its children were put in a new order.
+#[test]
+fn a_root_component_fills_its_window_and_can_be_reordered() {
+    let mut ops = vec![create(1, "VStack")];
+    for (id, title) in [(2, "a"), (3, "b"), (4, "c")] {
+        ops.extend([create(id, "Text"), prop(id, "text", text(title))]);
+        ops.push(slot(1, "children", id));
+    }
+    ops.extend([prop(1, "justify", text("End")), open(1)]);
+    let mut ui = client(&ops);
+    let rust = |titles: [&'static str; 3]| {
+        let mut ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("Settings", move || {
+                    VStack::new()
+                        .justify(Justify::End)
+                        .children(titles.map(Text::new))
+                        .into()
+                })
+                .size(480.0, 360.0),
+            ),
+        );
+        ui.flush();
+        dump(&ui)
+    };
+    assert_eq!(dump(&ui), rust(["a", "b", "c"]));
+    ui.core()
+        .apply_ops(&[Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "children".into(),
+            child: NodeId(4),
+            before: Some(NodeId(2)),
+        }])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), rust(["c", "a", "b"]));
+}
+
+#[test]
+fn a_page_grows_as_wide_as_the_rust_builders() {
+    use crate::components::layout::{Page, PageWidth};
+    let rust = |width: PageWidth| -> String {
+        let platform = crate::metrics::PlatformMetrics::platform(&crate::metrics::DefaultMetrics);
+        let mut ui = HeadlessUi::new(
+            App::new().theme(kit().build_for(platform)).window(
+                Window::new("Settings", move || {
+                    Page::new().width(width).child(Divider::new()).into()
+                })
+                .size(1600.0, 360.0),
+            ),
+        );
+        ui.flush();
+        dump(&ui)
+    };
+    let ops = |width: Option<&str>| {
+        let mut ops = vec![
+            app_theme(kit_spec()),
+            create(1, "Page"),
+            create(2, "Divider"),
+            slot(1, "children", 2),
+        ];
+        ops.extend(width.map(|w| prop(1, "contentWidth", text(w))));
+        ops.push(Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Settings").size(1600.0, 360.0),
+            root: NodeId(1),
+        });
+        ops
+    };
+    let mut ui = client(&ops(None));
+    assert_eq!(dump(&ui), rust(PageWidth::Readable));
+    ui.core()
+        .apply_ops(&[prop(1, "contentWidth", text("Full"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(dump(&ui), rust(PageWidth::Full));
+    assert_ne!(rust(PageWidth::Full), rust(PageWidth::Readable));
 }

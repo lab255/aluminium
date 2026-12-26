@@ -51,6 +51,12 @@ impl MacosBackend {
     pub fn new() -> Self {
         Self { _private: () }
     }
+
+    /// The capabilities the backend declares when it starts, for a host
+    /// that needs them before.
+    pub fn capabilities() -> Capabilities {
+        capabilities()
+    }
 }
 
 impl Default for MacosBackend {

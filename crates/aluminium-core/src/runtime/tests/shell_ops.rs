@@ -134,3 +134,145 @@ fn a_core_that_quit_and_dropped_leaves_no_reactive_state_behind() {
         );
     }
 }
+
+/// A window whose root is a composite: what the composite builds, and
+/// builds again, leaves the window's overlay layer alone, and over it.
+#[test]
+fn a_window_that_is_a_composite_shows_dialogs_and_toasts() {
+    use crate::tree::composite::{CompositeKind, Value};
+    let window = crate::protocol::WindowId(1);
+    let text = |id: u64, text: &str| {
+        let kind = NodeKind::Label;
+        let prop = crate::protocol::Prop::Text(text.into());
+        let id = NodeId(id);
+        [Op::CreateNode { id, kind }, Op::SetProp { id, prop }]
+    };
+    let set = |name: &str, value| Op::SetCompositeProp {
+        id: NodeId(1),
+        name: name.into(),
+        value,
+    };
+    let page = CompositeKind::named("Page");
+    let mut ops = vec![Op::CreateNode {
+        id: NodeId(1),
+        kind: NodeKind::Composite(page),
+    }];
+    ops.extend(text(2, "content"));
+    ops.push(Op::InsertChild {
+        parent: NodeId(1),
+        child: NodeId(2),
+        before: None,
+    });
+    ops.push(Op::OpenWindow {
+        window,
+        options: WindowOptions::new("Page"),
+        root: NodeId(1),
+    });
+    let core = UiCore::new(App::new());
+    core.apply_ops(&ops).unwrap();
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    ui.flush();
+    let bare = ui.absolute_frame(ui.find_by_text("content").unwrap());
+
+    let mut ops = text(10, "asked").to_vec();
+    let go_on = crate::protocol::AlertButton::new("Go on");
+    let dialog = DialogSpec::new("Really?", vec![go_on]);
+    ops.push(Op::ShowDialog {
+        id: 1,
+        window,
+        dialog,
+        content: NodeId(10),
+    });
+    ops.push(Op::ShowToast {
+        window,
+        toast: ToastSpec::new("t", "Saved"),
+    });
+    ui.core().apply_ops(&ops).unwrap();
+    ui.flush();
+    let shown = ["content", "asked", "Go on", "Saved"];
+    let all = |ui: &HeadlessUi| shown.iter().all(|t| ui.has_text(t));
+    assert!(all(&ui));
+    assert_eq!(
+        ui.absolute_frame(ui.find_by_text("content").unwrap()),
+        bare,
+        "the content is laid out as without them"
+    );
+    // Built again, from another tree too, and added to: both stay.
+    for op in [
+        set("scroll", Value::Text("Never".into())),
+        set("gap", Value::Number(30.0)),
+        set("scroll", Value::Text("Automatic".into())),
+    ] {
+        ui.core().apply_ops(&[op]).unwrap();
+        ui.flush();
+        assert!(all(&ui));
+    }
+    ui.click("Go on");
+    let events = ui.core().take_app_events();
+    let answer = AppEvent::Dialog {
+        id: 1,
+        action: Some(0),
+    };
+    assert!(events.contains(&answer), "{events:?}");
+    ui.flush();
+    assert!(!ui.has_text("asked") && ui.has_text("content"));
+}
+
+/// The app menu, About and Quit carry the app's name: `App::name`, or the
+/// first window's title, as in a Rust app, whichever op comes first.
+#[test]
+fn the_first_window_names_a_clients_app() {
+    let commands = || Op::SetCommands {
+        commands: vec![CommandSpec::new("file.save", "Save", CallbackId(1))],
+        groups: vec![(
+            CommandGroupSpec::File,
+            vec![MenuEntrySpec::Command("file.save".into())],
+        )],
+        standard: StandardCommandsSpec::ALL,
+    };
+    let open = |n: u32, title: &str| {
+        [
+            Op::CreateNode {
+                id: NodeId(n.into()),
+                kind: NodeKind::Column,
+            },
+            Op::OpenWindow {
+                window: crate::protocol::WindowId(n),
+                options: WindowOptions::new(title),
+                root: NodeId(n.into()),
+            },
+        ]
+    };
+    let named = |ui: &HeadlessUi, name: &str| {
+        let quit = ui.menu_item(&[name, &format!("Quit {name}")]);
+        quit.is_some() && ui.menu_item(&[name, &format!("About {name}")]).is_some()
+    };
+    let start = |app: App, ops: &[Op]| {
+        let core = UiCore::new(app);
+        core.apply_ops(ops).unwrap();
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        ui
+    };
+    let windows = [open(1, "First"), open(2, "Second")].concat();
+
+    let before = start(App::new(), &[vec![commands()], windows.clone()].concat());
+    assert!(named(&before, "First"));
+    let mut after = start(App::new(), &windows);
+    after.core().apply_ops(&[commands()]).unwrap();
+    after.flush();
+    assert!(named(&after, "First"));
+    // The menu bar is up before the first window opens.
+    let mut late = start(App::new(), &[commands()]);
+    late.core().apply_ops(&windows).unwrap();
+    late.flush();
+    assert!(named(&late, "First"));
+    let own = start(
+        App::new().name("Own"),
+        &[vec![commands()], windows].concat(),
+    );
+    assert!(named(&own, "Own"));
+}

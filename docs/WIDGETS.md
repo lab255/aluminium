@@ -910,8 +910,9 @@ change of month is announced.
 `due.period`, `due.open`, `due.clear`, `due.empty`, `due.calendar`,
 `due.previous`, `due.next`, and a day by its date, `due.2026-12-15`.
 
-**From TypeScript.** The composite kinds `DatePicker`, `TimePicker` and
-`DateTimePicker` take ISO 8601 text; the typed builders come with W6-L2.
+**From TypeScript.** `ui.DatePicker`, `ui.TimePicker` and
+`ui.DateTimePicker` take and report ISO 8601 text, as their composite kinds
+do; see [TYPESCRIPT.md](TYPESCRIPT.md#pickers-pointers-and-shapes).
 
 **Changes on a live app.** AppKit reports a change of region at once, and
 so does Windows. Linux has no signal for one: the locale is `LC_TIME`'s,
@@ -1033,8 +1034,9 @@ macOS, and that of a focused swatch elsewhere. A knob's outline is always in
 the text's colour, and thicker while its part has the focus: an outline in
 the accent would be lost on a colour like it.
 
-**From TypeScript.** The composite kind `ColorPicker` takes and gives back
-hex codes and reports `ColorChanged`; the typed builder comes with W6-L2.
+**From TypeScript.** `ui.ColorPicker` takes a hex code and reports one,
+and whether the change is final; its composite kind, `ColorPicker`, reports
+that as `ColorChanged`.
 Its props but `pickerStyle` and `controlStyle` change the picker there is:
 an open panel, a drag and the focus stay. Its accessible name is the widget
 prop `AccessibilityLabel`, which can come and go in the same way.

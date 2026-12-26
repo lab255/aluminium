@@ -22,6 +22,8 @@ use std::time::Duration;
 mod adjustable;
 #[path = "../../../../tests/native/own_name.rs"]
 mod own_name;
+#[path = "../../../../tests/native/pressable.rs"]
+mod pressable;
 
 #[path = "../../../../tests/native/color_picker.rs"]
 mod color_picker;
@@ -38,6 +40,10 @@ pub const CASES: &[Case] = &[
     (
         "a_hex_code_is_pasted_into_the_colour_field",
         a_hex_code_is_pasted_into_the_colour_field,
+    ),
+    (
+        "an_ops_clients_pressable_surface_is_named_by_the_text_it_shows",
+        an_ops_clients_pressable_surface_is_named_by_the_text_it_shows,
     ),
     (
         "a_control_has_its_own_name_back_when_the_app_stops_naming_it",
@@ -480,6 +486,20 @@ fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
     let mut driver = GtkTestDriver::new(own_name::app()).expect("a driver");
     driver.pump(SETTLE);
     own_name::run(&mut Client(driver));
+}
+
+/// An ops client's `Surface` that can be pressed is called by the text it
+/// shows, whatever kind of text that is, and follows it.
+fn an_ops_clients_pressable_surface_is_named_by_the_text_it_shows() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let driver = GtkTestDriver::new(pressable::app()).expect("a driver");
+    pressable::run(&mut Client(driver), |client, ops| {
+        client.0.core().apply_ops(&ops).expect("the ops");
+        let batch = client.0.core().flush();
+        own_name::Named::apply(client, batch);
+    });
 }
 
 /// GTK names a widget after its type until it has a name of its own, and

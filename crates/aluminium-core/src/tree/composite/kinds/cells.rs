@@ -1,10 +1,13 @@
 //! The cell grid's kind (W6-D, `WAVE6.md` §6): what an ops client gets
 //! for `NodeKind::CellGrid`, written with `Op::UpdateCells`.
 
-use crate::cells::{CellGridHandle, Follow, GridMode, GridSize, History, OptionKey, TabKey};
-use crate::protocol::CellFrame;
+use crate::cells::{
+    CellGridHandle, CellMouse, CopyKey, CursorBlink, Follow, GridMode, GridSize, History,
+    MinimumContrast, OptionKey, TabKey, TerminalPalette,
+};
+use crate::protocol::{CellFrame, FontFamily, Key, Modifiers, Rgba, Shortcut};
 use crate::runtime::shell_ops::{register_cell_grid, CellGridOps};
-use crate::tree::composite::{CompositeSpec, PropSpec};
+use crate::tree::composite::{CompositeSpec, PropDefault, PropSpec, PropType, Value};
 use crate::tree::{NodeEventKind, OpError};
 use crate::view::CellGrid;
 use std::rc::Rc;
@@ -24,14 +27,82 @@ impl CellGridOps for OpsGrid {
     }
 }
 
+/// The shortcut `text` names: modifiers and one key joined with `+`, as
+/// `primary+shift+k` or `ctrl+F5`. A key is a character or a [`Key`]'s name;
+/// `Plus` is the character `+`. `None` for anything else.
+fn shortcut(text: &str) -> Option<Shortcut> {
+    let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
+    let name = parts.pop()?;
+    let mut modifiers = Modifiers::NONE;
+    for part in parts {
+        modifiers |= match part.to_ascii_lowercase().as_str() {
+            "primary" => Modifiers::PRIMARY,
+            "shift" => Modifiers::SHIFT,
+            "ctrl" | "control" => Modifiers::CONTROL,
+            "alt" | "option" => Modifiers::ALT,
+            "meta" | "cmd" | "command" => Modifiers::META,
+            _ => return None,
+        };
+    }
+    const NAMED: &[(&str, Key)] = &[
+        ("plus", Key::Character('+')),
+        ("enter", Key::Enter),
+        ("tab", Key::Tab),
+        ("space", Key::Space),
+        ("escape", Key::Escape),
+        ("backspace", Key::Backspace),
+        ("delete", Key::Delete),
+        ("arrowleft", Key::ArrowLeft),
+        ("arrowright", Key::ArrowRight),
+        ("arrowup", Key::ArrowUp),
+        ("arrowdown", Key::ArrowDown),
+        ("home", Key::Home),
+        ("end", Key::End),
+        ("pageup", Key::PageUp),
+        ("pagedown", Key::PageDown),
+        ("insert", Key::Insert),
+    ];
+    let lower = name.to_lowercase();
+    let mut chars = lower.chars();
+    let key = match (chars.next(), chars.as_str()) {
+        (Some(c), "") => Key::Character(c),
+        (Some('f'), n) if n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => {
+            Key::F(n.parse().ok()?)
+        }
+        _ => NAMED.iter().find(|(n, _)| *n == lower)?.1,
+    };
+    Some(Shortcut::new(key, modifiers))
+}
+
+/// The 16 colours of a palette, if there are 16 and each is one.
+fn palette(codes: &[String]) -> Option<TerminalPalette> {
+    let colors: Option<Vec<Rgba>> = codes
+        .iter()
+        .map(|code| crate::controls::color::parse(code))
+        .collect();
+    colors?.try_into().ok().map(TerminalPalette)
+}
+
 pub(crate) static CELL_GRID: CompositeSpec =
     CompositeSpec::new("CellGrid", "view::CellGrid", |c| {
         // Kept across renders: it holds the screen and its history.
         let handle = c.keep(CellGridHandle::new);
         register_cell_grid(c.id(), Rc::new(OpsGrid(handle.clone())));
         let mut grid = CellGrid::new(&handle);
-        // Without a listener the grid is read-only, unless `mode` says.
-        if c.listens(crate::runtime::tree::EventMask::CELLS) {
+        let mode = c.choice("mode");
+        // Without a listener the grid is read-only, unless `mode` says. What
+        // was there when it was shown counts whenever `mode` is `auto`.
+        let listened = c.mounted_listening(
+            crate::runtime::tree::EventMask::CELLS,
+            mode == "auto",
+            "listen before the grid is shown, or set `mode` to `interactive`",
+        );
+        let takes_keys = match mode.as_str() {
+            "interactive" => true,
+            "readOnly" => false,
+            _ => listened,
+        };
+        if takes_keys {
             grid = grid.on_input(c.emitter_with(NodeEventKind::CellInput));
         }
         let mut grid = grid
@@ -41,6 +112,7 @@ pub(crate) static CELL_GRID: CompositeSpec =
                     rows: size.rows,
                 }
             }))
+            .on_clear(c.emitter(NodeEventKind::CellsCleared))
             .history(match c.number("history") {
                 n if n > 0.0 => History::Lines(n as usize),
                 _ => History::None,
@@ -51,7 +123,7 @@ pub(crate) static CELL_GRID: CompositeSpec =
         if let Some(label) = c.opt_text("label") {
             grid = grid.label(label);
         }
-        grid = match c.choice("mode").as_str() {
+        grid = match mode.as_str() {
             "interactive" => grid.mode(GridMode::Interactive),
             "readOnly" => grid.mode(GridMode::ReadOnly),
             _ => grid,
@@ -77,8 +149,40 @@ pub(crate) static CELL_GRID: CompositeSpec =
         if c.flag("optionAsMeta") {
             grid = grid.option_key(OptionKey::Meta);
         }
-        if c.flag("mouseReport") {
-            grid = grid.mouse(crate::cells::CellMouse::Report);
+        let report = c.live("mouseReport", |v| v == Value::Bool(true));
+        grid = grid.mouse(move || match report() {
+            true => CellMouse::Report,
+            false => CellMouse::Select,
+        });
+        if let Some(family) = c.opt_text("fontFamily") {
+            grid = grid.font(FontFamily::named(&family));
+        }
+        if c.number("lineHeight") > 0.0 {
+            grid = grid.line_height(c.number("lineHeight") as f32);
+        }
+        if let Some(palette) = palette(&c.texts("palette")) {
+            grid = grid.palette(palette);
+        }
+        if c.number("minimumContrast") > 0.0 {
+            grid = grid.minimum_contrast(MinimumContrast::AtLeast(c.number("minimumContrast")));
+        }
+        grid = grid.cursor_blink(match c.choice("cursorBlink").as_str() {
+            "always" => CursorBlink::Always,
+            "never" => CursorBlink::Never,
+            _ => CursorBlink::Platform,
+        });
+        if let Some(separators) = c.opt_text("wordSeparators") {
+            grid = grid.word_separators(separators);
+        }
+        if c.choice("copyKey") == "ctrlShiftOnly" {
+            grid = grid.copy_key(CopyKey::CtrlShiftOnly);
+        }
+        let kept = c.texts("passThrough");
+        grid = grid.pass_through(kept.iter().filter_map(|text| shortcut(text)));
+        if let Some(menu) = c.client_menu() {
+            grid = grid.context_menu(move || menu());
+        } else if !c.flag("contextMenu") {
+            grid = grid.no_context_menu();
         }
         if !c.flag("announce") {
             grid = grid.announce(crate::cells::Announce::Off);
@@ -88,8 +192,9 @@ pub(crate) static CELL_GRID: CompositeSpec =
     .doc(
         "A terminal's grid of character cells with a history, written with \
          `Op::UpdateCells` (the app's emulator decides what goes in each cell). \
-         Reports `CellInput` (what the user typed, pasted or did with the pointer) \
-         and `CellsResized` (how many whole cells fit).",
+         Reports `CellInput` (what the user typed, pasted or did with the pointer), \
+         `CellsResized` (how many whole cells fit) and `CellsCleared` (the user chose \
+         Clear: empty your own screen and send a whole frame).",
     )
     .props(&[
         PropSpec::opt_text("label", "The accessible name."),
@@ -97,8 +202,9 @@ pub(crate) static CELL_GRID: CompositeSpec =
             "mode",
             &["auto", "interactive", "readOnly"],
             "auto",
-            "Whether the grid takes keys: `auto` does when the client listens for \
-             `CellInput`.",
+            "Whether the grid takes keys: `auto` does if the client listens for \
+             `CellInput` when the grid is first shown, and `interactive` also for \
+             a client that listens later.",
         ),
         PropSpec::number(
             "columns",
@@ -131,10 +237,61 @@ pub(crate) static CELL_GRID: CompositeSpec =
             "mouseReport",
             false,
             "Report the pointer as `CellInput` instead of selecting (Shift-drag still selects).",
+        )
+        .live(),
+        PropSpec::opt_text(
+            "fontFamily",
+            "A registered monospaced family; the platform's when unset.",
+        ),
+        PropSpec::number(
+            "lineHeight",
+            0.0,
+            "Line height as a multiple of the font's own; 0 for that, so box drawing joins.",
+        ),
+        PropSpec::new(
+            "palette",
+            PropType::TextList,
+            PropDefault::Null,
+            "The 16 ANSI colours as `#RRGGBB`, instead of the theme's.",
+        ),
+        PropSpec::number(
+            "minimumContrast",
+            0.0,
+            "The contrast each foreground is moved to on its background (4.5, say); 0 shows \
+             colours as sent.",
+        ),
+        PropSpec::choice(
+            "cursorBlink",
+            &["platform", "always", "never"],
+            "platform",
+            "Whether the cursor blinks: `platform` is steady under reduced motion.",
+        ),
+        PropSpec::opt_text(
+            "wordSeparators",
+            "The characters that end a word for a double click.",
+        ),
+        PropSpec::choice(
+            "copyKey",
+            &["ctrlCWithSelection", "ctrlShiftOnly"],
+            "ctrlCWithSelection",
+            "Who gets Ctrl-C on Windows and Linux while there is a selection.",
+        ),
+        PropSpec::new(
+            "passThrough",
+            PropType::TextList,
+            PropDefault::Null,
+            "Shortcuts the window keeps while the grid has focus, as `primary+shift+k`.",
+        ),
+        PropSpec::flag(
+            "contextMenu",
+            true,
+            "Copy, Paste, Select All and Clear on a context click. A menu of the client's \
+             own (`Op::SetContextMenu`) replaces it.",
         ),
         PropSpec::flag("announce", true, "Read new output to screen readers."),
     ])
-    .events(&["CellInput", "CellsResized"]);
+    .events(&["CellInput", "CellsResized", "CellsCleared"])
+    .takes_context_menu();
 
 /// Give a new `NodeKind::CellGrid` node its handle and register its
 /// writer, before it first renders.
@@ -153,4 +310,43 @@ pub(crate) fn prepare(
         .cell_grids
         .insert(state.id, Rc::new(OpsGrid(handle)));
     drop(replaced);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_is_modifiers_and_one_key() {
+        let is = |text, key, modifiers| {
+            assert_eq!(
+                shortcut(text),
+                Some(Shortcut::new(key, modifiers)),
+                "{text}"
+            )
+        };
+        is("primary+K", Key::Character('k'), Modifiers::PRIMARY);
+        is(
+            "ctrl+shift+F5",
+            Key::F(5),
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        );
+        is("f", Key::Character('f'), Modifiers::NONE);
+        is("alt+Plus", Key::Character('+'), Modifiers::ALT);
+        is("meta+ArrowLeft", Key::ArrowLeft, Modifiers::META);
+        for none in ["", "ctrl+", "hyper+k", "ctrl+F25", "ctrl+nope"] {
+            assert_eq!(shortcut(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn a_palette_is_16_colours() {
+        let codes = vec!["#112233".to_string(); 16];
+        assert_eq!(
+            palette(&codes),
+            Some(TerminalPalette([Rgba::rgb(0x11, 0x22, 0x33); 16]))
+        );
+        assert_eq!(palette(&codes[1..]), None);
+        assert_eq!(palette(&[]), None);
+    }
 }

@@ -117,7 +117,7 @@ pub use progress::ProgressProps;
 pub use segmented::{Segmented, SegmentedProps};
 pub use select::SelectProps;
 pub use slider::SliderProps;
-pub(crate) use state::EnabledGate;
+pub(crate) use state::{gated, EnabledGate, CLEAR};
 
 use crate::protocol::Capabilities;
 use crate::theme::ControlStyle;

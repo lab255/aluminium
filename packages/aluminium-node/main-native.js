@@ -12,6 +12,7 @@ export default {
     // The app id doubles as its handle, which any thread may use.
     return { app, handle: app };
   },
+  capabilities: (headless) => native.capabilities(headless),
   applyOps: (app, json) => native.applyOps(app, json),
   run: (app, headless) => native.run(app, headless),
   drive(app) {

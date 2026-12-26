@@ -195,6 +195,12 @@ pub(crate) static SIDEBAR: CompositeSpec =
         if let Some(label) = c.opt_text("label") {
             sidebar = sidebar.label(label);
         }
+        if let Some(action) = c.first("footerAction") {
+            sidebar = sidebar.footer_action(action.view());
+        }
+        if let Some(menu) = c.row_menu() {
+            sidebar = sidebar.context_menu(move |key: String| menu(vec![key]));
+        }
         sidebar.into()
     })
     .doc(
@@ -225,7 +231,13 @@ pub(crate) static SIDEBAR: CompositeSpec =
         )
         .bound(),
     ])
-    .events(&["Selected"]);
+    .slots(&[SlotSpec::one(
+        "footerAction",
+        "Shown at the foot of the sidebar, below the pinned destinations (a button, say).",
+    )
+    .aside()])
+    .events(&["Selected"])
+    .takes_context_menu();
 
 // --- Tabs -----------------------------------------------------------------------
 

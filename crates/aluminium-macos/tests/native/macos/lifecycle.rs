@@ -24,6 +24,10 @@ pub const SCENARIO_VAR: &str = "ALUMINIUM_NATIVE_SCENARIO";
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "lifecycle::the_capabilities_known_before_the_start_are_those_declared",
+        the_capabilities_known_before_the_start_are_those_declared,
+    ),
+    (
         "lifecycle::quitting_with_an_open_status_menu_ends_the_run_loop",
         quitting_with_an_open_status_menu_ends_the_run_loop,
     ),
@@ -692,4 +696,11 @@ fn find_button(view: &NSView) -> Option<Retained<NSButton>> {
         }
     }
     None
+}
+
+fn the_capabilities_known_before_the_start_are_those_declared() {
+    let before = MacosBackend::capabilities();
+    let driver = driver(App::new().window(Window::new("Caps", || Text::new("x").into())));
+    assert_eq!(driver.core().capabilities(), before);
+    assert!(before.tables && before.cell_grid);
 }

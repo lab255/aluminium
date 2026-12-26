@@ -1,5 +1,5 @@
-// The TypeScript examples' sessions (the seven small apps and the
-// gallery), written once for every worker-model
+// The TypeScript examples' sessions (the seven small apps, Notes,
+// the gallery and the primitives), written once for every worker-model
 // host: each opens an example on the headless backend, plays what a user
 // would do and checks what they would see. They mirror the QuickJS suite
 // (crates/aluminium-js/tests/examples.rs) step for step, so the examples
@@ -66,6 +66,12 @@ function wrap(session) {
     type: (id, text) => session.act({ cmd: 'type', id, text }),
     submit: (id) => session.act({ cmd: 'submit', id }),
     toggle: (label) => session.act({ cmd: 'toggle', label }),
+    /** Press the primary button on what shows `label`, a list's row say. */
+    press: async (label) => {
+      for (const phase of ['down', 'up']) await session.act({ cmd: 'pointer', label, phase, dx: 0, dy: 0 });
+    },
+    menu: (...path) => session.act({ cmd: 'menu', path }),
+    answer: (title, button) => session.act({ cmd: 'alert', title, button }),
     slide: (id, value) => session.act({ cmd: 'slide', id, value }),
     resize: (window, width, height) => session.act({ cmd: 'resize', window, width, height }),
   };
@@ -89,12 +95,12 @@ export const SESSIONS = {
 
   async 'calc.ts'(ui) {
     for (const key of ['7', '×', '6', '=']) await ui.click(key);
-    assert.ok(ui.view().has('42'), ui.view().texts());
+    assert.ok(ui.view().has('42'), ui.view().texts().join(' | '));
     // `=` repeats the last operation.
     await ui.click('=');
-    assert.ok(ui.view().has('252'), ui.view().texts());
+    assert.ok(ui.view().has('252'), ui.view().texts().join(' | '));
     for (const key of ['C', '1', '÷', '0', '=']) await ui.click(key);
-    assert.ok(ui.view().has('Error'), ui.view().texts());
+    assert.ok(ui.view().has('Error'), ui.view().texts().join(' | '));
   },
 
   async 'temperature.ts'(ui) {
@@ -104,111 +110,195 @@ export const SESSIONS = {
     await ui.type(fahrenheit, 'abc');
     let v = ui.view();
     const error = 'Not a number. Celsius keeps its last value.';
-    assert.ok(v.has(error), v.texts());
+    assert.ok(v.has(error), v.texts().join(' | '));
     assert.equal(v.byId(celsius).text, '100', 'keeps its last value');
     await ui.click('−40°');
     v = ui.view();
     assert.equal(v.byId(celsius).text, '-40');
     assert.equal(v.byId(fahrenheit).text, '-40');
-    assert.ok(!v.has(error), v.texts());
+    assert.ok(!v.has(error), v.texts().join(' | '));
   },
 
   async 'colors.ts'(ui) {
     const preset = () => ui.view().labelled('Preset');
-    assert.ok(ui.view().has('#3A7BD5'), ui.view().texts());
+    assert.ok(ui.view().has('#3A7BD5'), ui.view().texts().join(' | '));
     assert.equal(preset().selected, 6, 'Custom');
     await ui.click('Sky');
     let v = ui.view();
-    assert.ok(v.has('#87CEEB'), v.texts());
+    assert.ok(v.has('#87CEEB'), v.texts().join(' | '));
     assert.ok(v.has('rgb(135, 206, 235)'));
     // The swatch surface's background follows the mix.
     assert.deepEqual(v.labelled('Swatch').background.slice(0, 3), [135, 206, 235]);
     await ui.act({ cmd: 'flip', id: v.labelled('Web safe').id });
-    assert.ok(ui.view().has('#99CCFF'), ui.view().texts());
+    assert.ok(ui.view().has('#99CCFF'), ui.view().texts().join(' | '));
     await ui.slide(ui.view().labelled('Red').id, 10);
-    assert.ok(ui.view().has('#00CCFF'), ui.view().texts());
+    assert.ok(ui.view().has('#00CCFF'), ui.view().texts().join(' | '));
     assert.equal(preset().selected, 6, 'a mix of the user’s own');
     // Custom brings the user's mix back after a preset.
     await ui.click('Coral');
     await ui.click('Custom');
-    assert.ok(ui.view().has('#00CCFF'), ui.view().texts());
+    assert.ok(ui.view().has('#00CCFF'), ui.view().texts().join(' | '));
   },
 
   async 'crud.ts'(ui) {
-    const filter = ui.view().input('Surname prefix').id;
-    await ui.type(filter, 'must');
-    const rows = ui
-      .view()
-      .all('Button')
-      .map((w) => w.text)
-      .filter((t) => t.includes(', '));
-    assert.deepEqual(rows, ['   Mustermann, Max', '   Mustermann, Erika']);
-    await ui.click('   Mustermann, Erika');
-    let v = ui.view();
-    assert.ok(v.has('▸ Mustermann, Erika'), v.texts());
-    assert.equal(v.input('Name').text, 'Erika');
+    const filter = () => ui.view().labelled('Filter by surname').id;
+    const listed = (name) => ui.view().has(name);
+    assert.ok(ui.view().has('No Contact Selected'), ui.view().texts().join(' | '));
+    await ui.type(filter(), 'must');
+    assert.ok(listed('Max Mustermann') && listed('Erika Mustermann') && !listed('John Doe'), ui.view().texts().join(' | '));
+    await ui.press('Erika Mustermann');
+    assert.equal(ui.view().labelled('First name').text, 'Erika');
     // The layout switches at the compact breakpoint; the state survives.
     await ui.resize(1, 400, 500);
-    v = ui.view();
-    assert.ok(v.has('▸ Mustermann, Erika'), v.texts());
-    assert.equal(v.input('Name').text, 'Erika');
-    await ui.click('Delete');
-    assert.ok(!ui.view().texts().some((t) => t.includes('Erika')), ui.view().texts());
-    await ui.type(filter, 'zz');
-    assert.ok(ui.view().has('No contacts match the filter.'));
+    assert.equal(ui.view().labelled('First name').text, 'Erika');
+    // Delete asks first.
+    await ui.menu('Edit', 'Delete Contact…');
+    await ui.answer('Delete Erika Mustermann?', 'Cancel');
+    assert.ok(listed('Erika Mustermann'));
+    await ui.click('Delete…');
+    await ui.answer('Delete Erika Mustermann?', 'Delete');
+    assert.ok(!listed('Erika Mustermann') && listed('Max Mustermann'), ui.view().texts().join(' | '));
+    await ui.type(filter(), 'zz');
+    assert.ok(ui.view().has('No Results'), ui.view().texts().join(' | '));
+    // A new contact the filter would hide clears it.
+    await ui.menu('File', 'New Contact');
+    await ui.type(ui.view().labelled('First name').id, 'Ada');
+    await ui.type(ui.view().labelled('Surname').id, 'Lovelace');
+    await ui.click('Create');
+    assert.equal(ui.view().byId(filter()).text, '');
+    assert.ok(listed('Ada Lovelace'), ui.view().texts().join(' | '));
   },
 
   async 'tictactoe.ts'(ui) {
     assert.ok(ui.view().has('X to move'));
-    const cells = ui
-      .view()
-      .all('Button')
-      .filter((w) => w.text === '')
-      .map((w) => w.id);
-    assert.equal(cells.length, 9);
-    for (const i of [0, 3, 1, 4, 2]) await ui.clickId(cells[i]);
+    const cell = (i, mark) => ui.view().labelled(`Row ${Math.floor(i / 3) + 1}, column ${(i % 3) + 1}: ${mark}`);
+    for (const i of [0, 3, 1, 4]) await ui.clickId(cell(i, 'empty').id);
+    // The winning move, from the keyboard.
+    await ui.act({ cmd: 'focus', id: cell(2, 'empty').id });
+    await ui.act({ cmd: 'key', window: 1, key: 'Space', modifiers: 0 });
     let v = ui.view();
-    assert.ok(v.texts().some((t) => t.startsWith('X wins')), v.texts());
-    assert.ok(v.has('X 1 · O 0 · draws 0'));
-    assert.equal(v.byId(cells[8]).enabled, false, 'the round is over');
-    await ui.click('New round');
+    assert.ok(v.has('X wins') && v.has('Three in the top row.'), v.texts().join(' | '));
+    assert.ok(v.has('X 1 · O 0 · Draws 0'), v.texts().join(' | '));
+    await ui.clickId(cell(8, 'empty').id);
+    assert.ok(ui.view().has('X wins'), 'the round is over');
+    await ui.click('Play Again');
     v = ui.view();
     assert.ok(v.has('O to move'), 'the loser opens the next round');
-    assert.equal(v.byId(cells[8]).enabled, true);
+    await ui.clickId(cell(8, 'empty').id);
+    assert.ok(ui.view().has('X to move'));
+    await ui.menu('Game', 'New Round');
+    cell(8, 'empty');
   },
 
   async 'todo.ts'(ui) {
+    assert.ok(ui.view().has('Nothing to Do'), ui.view().texts().join(' | '));
     const draft = ui.view().input('What needs doing?').id;
     for (const title of ['milk', 'eggs', 'bread']) {
       await ui.type(draft, title);
       await ui.submit(draft);
     }
-    let v = ui.view();
-    assert.equal(v.byId(draft).text, '', 'the binding clears the draft');
-    assert.ok(v.has('3 left · 0 done'), v.texts());
-    const eggs = v.find('eggs').id;
-    await ui.toggle('eggs');
-    assert.ok(ui.view().has('2 left · 1 done'));
-    await ui.click('Clear completed');
-    v = ui.view();
-    assert.ok(!v.find('eggs'));
-    assert.ok(!v.byId(eggs), 'its row was removed');
-    assert.deepEqual(
-      v.all('Checkbox').map((w) => w.text),
-      ['milk', 'bread'],
-    );
-    assert.ok(v.has('2 left · 0 done'));
+    const listed = () => ['milk', 'eggs', 'bread'].filter((t) => ui.view().has(t));
+    assert.equal(ui.view().byId(draft).text, '', 'the binding clears the draft');
+    assert.ok(ui.view().has('3 todos left'), ui.view().texts().join(' | '));
+    await ui.toggle('eggs done');
+    assert.ok(ui.view().has('2 todos left'), ui.view().texts().join(' | '));
+    await ui.click('Clear Completed');
+    assert.deepEqual(listed(), ['milk', 'bread']);
+    assert.ok(ui.view().has('Cleared 1 completed todo'), ui.view().texts().join(' | '));
+    await ui.click('Undo');
+    assert.deepEqual(listed(), ['milk', 'eggs', 'bread']);
+    await ui.press('bread');
+    await ui.menu('Edit', 'Delete Todo');
+    assert.deepEqual(listed(), ['milk', 'eggs']);
+  },
+
+  async 'showcase-notes.ts'(ui) {
+    const title = () => ui.view().windows[0].title;
+    const selected = () => ui.view().labelled('Title').text;
+    const listed = (name) => ui.view().has(name);
+    assert.equal(title(), 'Notes — Work', 'the title set while the window is built');
+    assert.equal(selected(), 'Design review');
+    // An edit reaches the list.
+    await ui.type(ui.view().labelled('Title').id, 'Design notes');
+    assert.ok(listed('Design notes') && ui.view().has('Edited just now'), ui.view().texts().join(' | '));
+    // Delete asks; Cancel leaves the note. The next one is selected after.
+    await ui.menu('Note', 'Delete');
+    await ui.answer('Delete “Design notes”?', 'Cancel');
+    assert.ok(listed('Design notes'));
+    await ui.menu('Note', 'Delete');
+    await ui.act({ cmd: 'alertSuppress', title: 'Delete “Design notes”?' });
+    await ui.answer('Delete “Design notes”?', 'Delete');
+    assert.ok(!listed('Design notes') && ui.view().has('Note moved to Trash'), ui.view().texts().join(' | '));
+    assert.equal(selected(), 'Release notes');
+    await ui.click('Undo');
+    assert.equal(selected(), 'Design notes');
+    // Not again: the user said so.
+    await ui.menu('Note', 'Delete');
+    assert.ok(!listed('Design notes'));
+    // The dialogs.
+    await ui.menu('Note', 'Move to Folder…');
+    await ui.click('Move');
+    assert.ok(!listed('Release notes') && ui.view().has('3 notes'), ui.view().texts().join(' | '));
+    await ui.menu('File', 'New Folder');
+    await ui.type(ui.view().labelled('Folder name').id, 'Ideas');
+    await ui.click('Create');
+    assert.equal(title(), 'Notes — Ideas');
+    assert.ok(ui.view().has('No Notes'), ui.view().texts().join(' | '));
+    // The search looks in every folder.
+    await ui.act({ cmd: 'toolbarSearch', window: 1, prompt: 'Search', text: 'dal' });
+    assert.ok(listed('Weeknight dal') && ui.view().has('1 note'), ui.view().texts().join(' | '));
+    // The compact stack: a note opens, Back returns to the list.
+    await ui.resize(1, 420, 600);
+    await ui.press('Weeknight dal');
+    assert.equal(selected(), 'Weeknight dal');
+    await ui.click('Back');
+    assert.ok(!ui.view().widgets.some((w) => w.a11yLabel === 'Title') && listed('Weeknight dal'));
   },
 
   async 'gallery.ts'(ui) {
+    // Every page, and what the View menu shows in place of one.
+    for (const [page, shows] of [
+      ['Text', 'Type ramp'],
+      ['Forms', 'The address is checked as you type.'],
+      ['Lists', 'Release notes'],
+      ['Dialogs', 'Dialog with a form'],
+      ['Navigation', 'The General tab’s content.'],
+      ['Feedback', 'Storage is almost full.'],
+      ['Layout', 'HStack, baseline alignment'],
+      ['Design kit', 'Sorbet'],
+      ['Controls', 'Selection and range'],
+    ]) {
+      await ui.press(page);
+      assert.ok(ui.view().has(shows), `${page}: ${ui.view().texts().join(' | ')}`);
+    }
+    for (const [command, shows] of [
+      ['Show Pickers', 'Calendar'],
+      ['Show Color Pickers', 'Wells and swatches'],
+      ['Show Terminal', 'Terminal'],
+      ['Show Form Rows', 'Icons and subtitles'],
+      ['Show Tables', 'Go to Row 5,000'],
+    ]) {
+      await ui.menu('View', command);
+      assert.ok(ui.view().has(shows), `${command}: ${ui.view().texts().join(' | ')}`);
+    }
+    await ui.press('Dialogs');
+    await ui.click('Show Destructive Alert');
+    await ui.answer('Delete “Report”?', 'Archive');
+    assert.ok(ui.view().has('Chose Archive'));
+    // The search filters the sidebar; the page stays.
+    await ui.act({ cmd: 'toolbarSearch', window: 1, prompt: 'Search', text: 'zzz' });
+    assert.ok(ui.view().has('No Results') && ui.view().has('Chose Archive'));
+  },
+
+  async 'primitives.ts'(ui) {
     let v = ui.view();
     for (const kind of [
       'Label', 'Button', 'TextInput', 'SecureInput', 'TextArea', 'Checkbox', 'Slider', 'ProgressBar',
       'Select', 'Switch', 'RadioGroup', 'NumberInput', 'Divider', 'Image', 'Surface', 'Scroll',
     ]) {
-      assert.ok(v.all(kind).length > 0, `the gallery shows a ${kind}`);
+      assert.ok(v.all(kind).length > 0, `it shows a ${kind}`);
     }
-    assert.ok(v.has('760 × 560 pt · Medium'), v.texts());
+    assert.ok(v.has('760 × 560 pt · Medium'), v.texts().join(' | '));
     await ui.click('Click me');
     assert.ok(ui.view().has('1 clicks'));
     const next = ui.view().find('Continue');
@@ -220,7 +310,7 @@ export const SESSIONS = {
     // Below 600 pt the sections stack; the state survives the rebuild.
     await ui.resize(1, 400, 560);
     v = ui.view();
-    assert.ok(v.has('400 × 560 pt · Compact'), v.texts());
+    assert.ok(v.has('400 × 560 pt · Compact'), v.texts().join(' | '));
     assert.ok(v.has('1 clicks') && v.has('Picked: Cherry'));
     // The image strip fits the scroll viewport at every supported width.
     for (const width of [320, 400, 599, 600, 760, 999, 1000, 1400]) {

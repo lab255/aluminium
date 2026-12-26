@@ -109,6 +109,14 @@ fn take_app(app: u32) -> Result<UiCore> {
 
 /// Hand an event batch to the app's listener, if a worker registered one.
 fn deliver(id: u32, events: &[AppEvent]) {
+    let json = encode_events(ALU_FORMAT_JSON, events);
+    // The core's encoder writes JSON, which is UTF-8.
+    send(id, String::from_utf8(json).unwrap_or_default());
+}
+
+/// Hand `json` to the app's listener: an event batch (an array), or what
+/// the host itself says (an object, see `host/worker.js`).
+fn send(id: u32, json: String) {
     let listener = {
         let mut registry = registry();
         let Some(entry) = registry.get_mut(&id) else {
@@ -120,9 +128,6 @@ fn deliver(id: u32, events: &[AppEvent]) {
         entry.delivered += 1;
         listener
     };
-    let json = encode_events(ALU_FORMAT_JSON, events);
-    // The core's encoder writes JSON, which is UTF-8.
-    let json = String::from_utf8(json).unwrap_or_default();
     // Non-blocking: the UI thread never waits for JavaScript. A worker that
     // has gone away (`Closing`) has nobody left to tell.
     let _ = listener.call(json, ThreadsafeFunctionCallMode::NonBlocking);
@@ -144,6 +149,18 @@ pub fn version() -> &'static str {
 #[napi]
 pub fn schema() -> String {
     aluminium_capi::schema::schema_json()
+}
+
+/// What the backend of a run (the headless one with `headless`) will
+/// declare, as JSON: for the first frame, which is built before the run.
+#[napi]
+pub fn capabilities(headless: bool) -> String {
+    let capabilities = if headless {
+        aluminium_core::headless::headless_capabilities()
+    } else {
+        aluminium_capi::platform::capabilities()
+    };
+    aluminium_capi::platform::capabilities_json(&capabilities)
 }
 
 /// Create an app with no windows on the calling thread (which must later
@@ -246,6 +263,14 @@ pub fn live_apps() -> u32 {
     registry().len() as u32
 }
 
+/// Test hook: hand the app's worker `batch`, as a run hands it an event
+/// batch, or what the backend declares once it has started.
+#[doc(hidden)]
+#[napi(js_name = "__send")]
+pub fn send_to_worker(app: u32, batch: String) {
+    send(app, batch);
+}
+
 /// Whether the app still accepts posts.
 #[napi]
 pub fn is_open(handle: u32) -> Result<bool> {
@@ -265,7 +290,17 @@ pub fn run(app: u32, headless: bool) -> Result<()> {
         let result = if headless {
             aluminium_capi::platform::run_headless(core)
         } else {
-            aluminium_capi::platform::run(core)
+            use aluminium_capi::platform::{capabilities, capabilities_json, when_started};
+            let known = capabilities();
+            let watch = when_started(&core, move |now| {
+                if now != known {
+                    let json = capabilities_json(&now);
+                    send(app, format!("{{\"capabilities\":{json}}}"));
+                }
+            });
+            let result = aluminium_capi::platform::run(core);
+            drop(watch);
+            result
         };
         let over = registry().remove(&app);
         drop(over);

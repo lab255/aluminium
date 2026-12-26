@@ -13,3 +13,6 @@ aluminium-capi = { path = "../aluminium-capi", version = "0.1" }
 serde_json = "1"
 rquickjs = { workspace = true }
 oxc = { workspace = true }
+
+[dev-dependencies]
+unicode-segmentation = "1.12"

@@ -27,6 +27,8 @@ function open() {
     alu_protocol_version: { args: [], returns: 'u32' },
     alu_last_error: { args: ['ptr', 'usize'], returns: 'usize' },
     alu_app_new: { args: ['u32', 'ptr'], returns: 'i32' },
+    alu_backend_capabilities: { args: ['u32', 'ptr', 'usize', 'ptr'], returns: 'i32' },
+    alu_handle_capabilities: { args: ['ptr', 'ptr', 'usize', 'ptr'], returns: 'i32' },
     alu_app_free: { args: ['ptr'], returns: 'i32' },
     alu_app_handle: { args: ['ptr', 'ptr'], returns: 'i32' },
     alu_app_apply: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
@@ -68,6 +70,15 @@ function outPointer(call) {
   return Number(out[0]);
 }
 
+/** Text the library writes into a buffer, whose length it says. */
+function sized(what, call) {
+  const len = new BigUint64Array(1);
+  check(call(null, 0, ptr(len)), what);
+  const buf = new Uint8Array(Number(len[0]) + 1);
+  check(call(buf, buf.length, ptr(len)), what);
+  return decoder.decode(buf.subarray(0, Number(len[0])));
+}
+
 /** UTF-8 bytes of `text`, and their length (an empty batch is fine). */
 function bytes(text) {
   const b = encoder.encode(text);
@@ -91,6 +102,12 @@ export const capi = {
     check(status, 'alu_app_handle');
     return { app, handle };
   },
+  /** What the backend `backend` will declare, as JSON. */
+  backendCapabilities: (backend) =>
+    sized('alu_backend_capabilities', (buf, cap, len) => open().alu_backend_capabilities(backend, buf, cap, len)),
+  /** What the backend of a running app declared, as JSON, on its thread. */
+  handleCapabilities: (handle) =>
+    sized('alu_handle_capabilities', (buf, cap, len) => open().alu_handle_capabilities(handle, buf, cap, len)),
   apply(app, json) {
     const [b, n] = bytes(json);
     check(open().alu_app_apply(app, b, n), 'alu_app_apply');

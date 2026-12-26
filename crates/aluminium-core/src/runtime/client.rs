@@ -240,6 +240,7 @@ impl UiCore {
             | Event::TextEdited(TextEdit { id, .. })
             | Event::FocusChanged { id, .. }
             | Event::KeyDown { id, .. }
+            | Event::AccessibilityAdjusted { id, .. }
             | Event::Pointer(PointerEvent { id, .. }) => client_widget(*id),
             Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
@@ -291,7 +292,6 @@ impl UiCore {
             | Event::SortRequested { .. }
             | Event::DateChanged { .. }
             | Event::ColorChanged { .. }
-            | Event::AccessibilityAdjusted { .. }
             | Event::CellText { .. }
             | Event::CellComposition { .. }
             | Event::CellPaste { .. }

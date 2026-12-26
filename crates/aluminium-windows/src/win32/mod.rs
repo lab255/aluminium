@@ -122,6 +122,8 @@ mod tests_command_bar;
 #[cfg(test)]
 mod tests_command_bar_input;
 #[cfg(test)]
+mod tests_command_bar_stays;
+#[cfg(test)]
 mod tests_dates;
 #[cfg(test)]
 mod tests_drawing;

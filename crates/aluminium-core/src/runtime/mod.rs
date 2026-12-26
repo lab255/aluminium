@@ -346,6 +346,9 @@ mod panic;
 mod props;
 mod reconcile;
 pub(crate) mod shell_ops;
+pub(crate) use shell_ops::client_window_shell;
+#[cfg(test)]
+pub(crate) use shell_ops::window_shell;
 mod theme_at;
 mod windows;
 
@@ -759,6 +762,7 @@ impl UiCore {
     /// was told until something else changes the layout.
     fn settle_widths(&self) {
         for pass in 0..=WIDTH_PASSES {
+            self.settle_cells();
             let changed = {
                 let mut inner = self.inner.borrow_mut();
                 if inner.shown_widths.is_empty() || inner.lifecycle != Lifecycle::Running {
@@ -798,6 +802,42 @@ impl UiCore {
             if !published {
                 return;
             }
+        }
+    }
+
+    /// Have the owner of each table cell whose content changed measure it
+    /// again, so its row fits it before anything is laid out. A cell in a
+    /// table in a cell takes a pass for each table round it.
+    fn settle_cells(&self) {
+        for _ in 0..=WIDTH_PASSES {
+            let mut changed: Vec<(Rc<dyn events::WidgetOwner>, _, Vec<_>)> = vec![];
+            {
+                let mut inner = self.inner.borrow_mut();
+                if inner.lifecycle != Lifecycle::Running {
+                    return;
+                }
+                for cell in inner.tree.changed_cells() {
+                    match changed
+                        .iter_mut()
+                        .find(|(_, table, _)| *table == cell.table)
+                    {
+                        Some((.., cells)) => cells.push(cell),
+                        None => {
+                            if let Some(owner) = inner.owners.owner(cell.table) {
+                                changed.push((owner, cell.table, vec![cell]));
+                            }
+                        }
+                    }
+                }
+            }
+            if changed.is_empty() {
+                return;
+            }
+            let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+            for (owner, _, cells) in &changed {
+                owner.hosted_changed(cells);
+            }
+            context::release_parked(&self.inner);
         }
     }
 

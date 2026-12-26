@@ -1,166 +1,235 @@
-// Contacts — the classic 7GUIs CRUD example, in TypeScript. A direct port of
-// examples/crud-rs: a filterable contact list with selection, Create/Update/
-// Delete actions with reactive enabled() bindings, and a responsive body
-// that stacks the list above the form at compact width and puts them side by
-// side at medium+. All state lives outside the Dyn, so resizing loses
-// nothing.
+// Contacts, the classic 7GUIs CRUD example: the twin of examples/crud-rs. A
+// filtered list beside a form that edits a draft of the selected contact, an
+// alert before a contact goes, and a layout that stacks in a narrow window.
 //
 // Run natively:            cargo run -p alu -- run examples/crud.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/crud.ts --headless
 
-// Layout values are the default macOS theme's, as the Rust twin gets them
-// from tokens (window margin 20, group spacing 20, control spacing 8, button
-// spacing 12) until the design kit reaches TypeScript (WS-8 Phase D).
-
 import {
-  signal,
-  computed,
-  Column,
-  Row,
-  Text,
-  Button,
-  TextInput,
-  Scroll,
-  Dyn,
-  Show,
-  List,
-  useBreakpoint,
-  run,
+  batch, computed, Dyn, effect, run, showAlert, signal, Spacer, ui, untrack, useBreakpoint,
 } from 'aluminium';
 
-/** One contact. Plain data — the UI re-renders from the array signal. */
 interface Contact {
   id: number;
   name: string;
   surname: string;
 }
 
-run({ title: 'Contacts', width: 560, height: 420, minWidth: 340, minHeight: 380 }, () => {
-  const bp = useBreakpoint();
+const contacts = signal<Contact[]>([
+  { id: 1, name: 'Emil', surname: 'Hans' },
+  { id: 2, name: 'Max', surname: 'Mustermann' },
+  { id: 3, name: 'Roman', surname: 'Tisch' },
+  { id: 4, name: 'Erika', surname: 'Mustermann' },
+  { id: 5, name: 'John', surname: 'Doe' },
+]);
+let nextId = 6;
 
-  // ---- State ----------------------------------------------------------
-  // Everything lives here, OUTSIDE the responsive Dyn below: a breakpoint
-  // flip rebuilds the widgets but loses no data.
-  const contacts = signal<Contact[]>([
-    { id: 1, name: 'Emil', surname: 'Hans' },
-    { id: 2, name: 'Max', surname: 'Mustermann' },
-    { id: 3, name: 'Roman', surname: 'Tisch' },
-    { id: 4, name: 'Erika', surname: 'Mustermann' },
-    { id: 5, name: 'John', surname: 'Doe' },
-  ]);
-  const nextId = signal(6);
-  const filter = signal('');
-  const selected = signal<number | null>(null);
-  const draftName = signal('');
-  const draftSurname = signal('');
+const filter = signal('');
+const selected = signal<number | null>(null);
+/**
+ * What the form edits: a contact by its id, a new one, or nothing. The
+ * selection drives it, but it is a state of its own: a filter that hides the
+ * selected row leaves no contact, not a new one with the old one's name.
+ */
+const editing = signal<number | 'new' | null>(null);
+const draftName = signal('');
+const draftSurname = signal('');
+/** Delete… waits for the answer it asked for, so there is never a second alert. */
+const confirming = signal(false);
 
-  // ---- Derived values -------------------------------------------------
-  // The visible slice of the list: case-insensitive surname-prefix match,
-  // with computed()'s equality cutoff so the list only re-renders when the
-  // visible set actually changes. If the filter hides the selected contact
-  // it stays selected — it just isn't visible.
-  const visible = computed(() => {
-    const prefix = filter.get().toLowerCase();
-    return contacts.get().filter((c: Contact) => c.surname.toLowerCase().startsWith(prefix));
+const editedContact = () => contacts.get().find((c) => c.id === editing.get());
+const isContact = () => typeof editing.get() === 'number';
+
+/** The drafts, trimmed, if both are filled in. */
+function draft() {
+  const [name, surname] = [draftName.get().trim(), draftSurname.get().trim()];
+  return name && surname ? { name, surname } : null;
+}
+
+function edit(what: number | 'new' | null, name = '', surname = '') {
+  batch(() => {
+    editing.set(what);
+    draftName.set(name);
+    draftSurname.set(surname);
+  });
+}
+
+function startNew() {
+  batch(() => {
+    edit('new');
+    selected.set(null);
+  });
+}
+
+function create() {
+  const filled = untrack(draft);
+  if (editing.peek() !== 'new' || !filled) return;
+  batch(() => {
+    // A filter that would hide the new contact goes, so the selection shows.
+    if (!filled.surname.toLowerCase().startsWith(filter.peek().toLowerCase())) filter.set('');
+    const id = nextId++;
+    contacts.update((all) => [...all, { id, ...filled }]);
+    selected.set(id);
+  });
+}
+
+function save() {
+  const filled = untrack(draft);
+  const id = editing.peek();
+  if (filled) contacts.update((all) => all.map((c) => (c.id === id ? { id, ...filled } : c)));
+}
+
+async function confirmDelete() {
+  const contact = untrack(editedContact);
+  if (!contact || confirming.peek()) return;
+  confirming.set(true);
+  const answer = await showAlert({
+    title: `Delete ${contact.name} ${contact.surname}?`,
+    message: 'You can’t undo this action.',
+    style: 'warning',
+    buttons: [{ title: 'Delete', role: 'destructive' }, { title: 'Cancel', role: 'cancel' }],
+  });
+  batch(() => {
+    confirming.set(false);
+    if (answer !== 0) return;
+    contacts.update((all) => all.filter((c) => c.id !== contact.id));
+    selected.set(null);
+    edit(null);
+  });
+}
+
+/** By surname, then by name: those whose surname starts with the filter. */
+const visible = computed(() => {
+  const prefix = filter.get().toLowerCase();
+  const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return contacts.get()
+    .filter((c) => c.surname.toLowerCase().startsWith(prefix))
+    .sort((a, b) => order(a.surname, b.surname) || order(a.name, b.name));
+});
+
+const none = () => contacts.get().length === 0;
+
+function contactList(grow?: boolean) {
+  return ui.VStack({ grow },
+    ui.HStack({},
+      ui.TextInput({
+        placeholder: 'Filter by surname',
+        text: filter,
+        a11yLabel: 'Filter by surname',
+        grow: true,
+      }),
+    ),
+    ui.List({
+      label: 'Contacts',
+      items: visible,
+      key: (c) => c.id,
+      row: (c) => `${c.name} ${c.surname}`,
+      selection: selected,
+      empty: ui.EmptyState({
+        title: () => (none() ? 'No Contacts' : 'No Results'),
+        message: () => (none() ? 'Contacts you add appear here.' : 'No surname starts with that.'),
+      }),
+    }),
+  );
+}
+
+function form() {
+  return ui.VStack({ grow: true, gap: 'group' },
+    ui.Form({},
+      ui.Section({ title: 'Name' },
+        ui.Field({ label: 'First name' }, ui.TextInput({ placeholder: 'Name', text: draftName })),
+        ui.Field({ label: 'Surname', help: 'Used to sort and filter the list.' },
+          ui.TextInput({ placeholder: 'Surname', text: draftSurname })),
+      ),
+    ),
+    Spacer(),
+    // Each is enabled only while it would do something.
+    ui.HStack({ gap: 'button' },
+      ui.Button({
+        label: 'Delete…',
+        onInvoke: confirmDelete,
+        enabled: () => isContact() && !confirming.get(),
+      }),
+      Spacer(),
+      ui.Button({
+        label: 'New',
+        onInvoke: startNew,
+        enabled: () => isContact() || draftName.get() !== '' || draftSurname.get() !== '',
+      }),
+      ui.Button({
+        label: 'Save',
+        onInvoke: save,
+        enabled: () => {
+          const c = editedContact();
+          return !!c && !!draft() && (c.name !== draftName.get() || c.surname !== draftSurname.get());
+        },
+      }),
+      ui.Button({
+        label: 'Create',
+        onInvoke: create,
+        enabled: () => editing.get() === 'new' && !!draft(),
+      }),
+    ),
+  );
+}
+
+/** The form, or a word on what it is for. Built again only between the two. */
+function editor() {
+  const nothing = computed(() => editing.get() === null);
+  return Dyn(() => (nothing.get()
+    ? ui.EmptyState({
+        title: 'No Contact Selected',
+        message: 'Select a contact to edit it.',
+        action: 'New Contact',
+        onInvoke: startNew,
+      })
+    : form()));
+}
+
+run({
+  title: 'Contacts',
+  width: 640,
+  height: 440,
+  minWidth: 360,
+  minHeight: 440,
+  commands: {
+    standard: true,
+    groups: [
+      {
+        group: 'file',
+        items: [{ id: 'contact.new', title: 'New Contact', shortcut: 'primary+n', onInvoke: startNew }],
+      },
+      {
+        group: 'edit',
+        items: [{
+          id: 'contact.delete',
+          title: 'Delete Contact…',
+          role: 'destructive',
+          enabled: () => isContact() && !confirming.get(),
+          onInvoke: confirmDelete,
+        }],
+      },
+    ],
+  },
+}, () => {
+  // The form follows the selection. Only that is tracked, so typing in the
+  // form never comes back through the list. A new contact being written stays.
+  effect(() => {
+    const id = selected.get();
+    untrack(() => {
+      const contact = contacts.get().find((c) => c.id === id);
+      if (contact) edit(contact.id, contact.name, contact.surname);
+      else if (editing.get() !== 'new') edit(null);
+    });
   });
 
-  // Blank-draft check shared by the Create and Update enabled() bindings.
-  const draftsFilled = () => draftName.get().trim() !== '' && draftSurname.get().trim() !== '';
-
-  // ---- Actions --------------------------------------------------------
-  const create = () => {
-    const name = draftName.get().trim();
-    const surname = draftSurname.get().trim();
-    if (name === '' || surname === '') return;
-    const id = nextId.get();
-    nextId.set(id + 1);
-    contacts.set([...contacts.get(), { id, name, surname }]);
-    selected.set(id);
-  };
-  const update = () => {
-    const id = selected.get();
-    const name = draftName.get().trim();
-    const surname = draftSurname.get().trim();
-    if (id === null || name === '' || surname === '') return;
-    contacts.set(contacts.get().map((c: Contact) => (c.id === id ? { ...c, name, surname } : c)));
-  };
-  const remove = () => {
-    const id = selected.get();
-    if (id === null) return;
-    contacts.set(contacts.get().filter((c: Contact) => c.id !== id));
-    selected.set(null);
-    draftName.set('');
-    draftSurname.set('');
-  };
-
-  // ---- Panes (rebuilt whenever the Dyn below re-runs) ------------------
-  // One list row: a button that selects the contact and copies its fields
-  // into the drafts (here, in the handler — not in an effect — so editing
-  // the drafts never feeds back into the list). The label closure reads
-  // `selected`, so a selection change patches just the affected buttons
-  // instead of rebuilding the list; the unselected rows indent with spaces
-  // to keep the labels aligned.
-  const contactRow = (c: Contact) =>
-    Button(() => `${selected.get() === c.id ? '▸ ' : '   '}${c.surname}, ${c.name}`).onClick(() => {
-      selected.set(c.id);
-      draftName.set(c.name);
-      draftSurname.set(c.surname);
-    });
-
-  // The scrolling contact list, with an empty state that says *why* it is
-  // empty: no contacts at all, or a filter that matches none of them.
-  const contactList = () =>
-    Scroll(
-      Column(
-        Show(
-          () => visible.get().length === 0,
-          () =>
-            Text(() =>
-              contacts.get().length === 0
-                ? 'No contacts yet — use the form to add one.'
-                : 'No contacts match the filter.',
-            ).color({ system: 'secondaryLabel' }),
-        ),
-        List(
-          () => visible.get(),
-          (c: Contact) => contactRow(c),
-        ),
-      ).gap(4),
-    );
-
-  // The name form: labeled inputs two-way bound to the draft signals.
-  const form = () =>
-    Column(
-      Column(Text('Name'), TextInput().placeholder('Name').bind(draftName)).gap(6),
-      Column(Text('Surname'), TextInput().placeholder('Surname').bind(draftSurname)).gap(6),
-    ).gap(8);
-
-  return Column(
-    // Filter row: the prefix applies live through the two-way binding.
-    Row(Text('Filter:'), TextInput().placeholder('Surname prefix').bind(filter).grow())
-      .gap(8)
-      .align('center'),
-
-    // Responsive body: only the arrangement lives inside the Dyn.
-    Dyn(() =>
-      bp.get() === 'compact'
-        ? Column(contactList(), form()).gap(20)
-        : Row(contactList().grow(), form().width(220))
-            .gap(20)
-            .align('stretch'),
-    ).grow(),
-
-    // Action row: each button enables itself only when it would do something.
-    Row(
-      Button('Create').onClick(create).enabled(draftsFilled),
-      Button('Update')
-        .onClick(update)
-        .enabled(() => selected.get() !== null && draftsFilled()),
-      Button('Delete')
-        .onClick(remove)
-        .enabled(() => selected.get() !== null),
-    ).gap(12),
-  )
-    .padding(20)
-    .gap(8);
+  const breakpoint = useBreakpoint();
+  return ui.Page({},
+    Dyn(() => (breakpoint.get() === 'compact'
+      ? ui.VStack({ grow: true, gap: 'group' }, contactList(true), editor())
+      : ui.HStack({ grow: true, gap: 'group', align: 'stretch' },
+          ui.VStack({ width: 220 }, contactList(true)),
+          editor().grow(),
+        ))).grow(),
+  );
 });

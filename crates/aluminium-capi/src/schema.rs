@@ -15,7 +15,11 @@
 //! and `wire.d.ts`); a test regenerates them and fails when they are stale
 //! (`ALUMINIUM_BLESS=1` rewrites them).
 
-use aluminium_core::tree::{AppEvent, EventMask, Op, WindowOptions, PROTOCOL_VERSION};
+use aluminium_core::cells::screen::grapheme_width;
+use aluminium_core::tree::{
+    AppEvent, CallbackId, CommandSpec, DialogSpec, EventMask, Op, ToastSpec, WindowOptions,
+    PROTOCOL_VERSION,
+};
 use aluminium_core::Breakpoint;
 use serde_json::{json, Value};
 use serde_reflection::{
@@ -272,6 +276,24 @@ pub fn schema() -> Value {
         "windowEvents": variants(&registry, "WindowEventKind"),
         "eventMask": mask,
         "composites": composites(),
+        // What a cell grid counts as no cell and as two, for a client that
+        // counts columns itself (a terminal).
+        "cellWidths": {
+            "zero": cell_widths(0),
+            "wide": cell_widths(2),
+            // The characters that a variation selector after them gives
+            // `cells` they do not have alone.
+            "selected": [
+                { "selector": 0xfe0f, "cells": 2, "of": selected_cells('\u{fe0f}', 2) },
+                { "selector": 0xfe0e, "cells": 1, "of": selected_cells('\u{fe0e}', 1) },
+                { "selector": 0xfe01, "cells": 2, "of": selected_cells('\u{fe01}', 2) },
+            ],
+            // The Khmer letters that take no cell under another one.
+            "khmerSubscript": khmer_subscripts(),
+        },
+        // How many rows a list builds before it is told that it is long.
+        "longList": aluminium_core::components::content::LONG_LIST,
+        "capabilities": capabilities(),
         // How a composite's events and widget props are named in an API:
         // `{ event: { handler, mask } }` and `{ prop: name }`.
         "handlers": crate::ui::HANDLERS
@@ -298,11 +320,67 @@ pub fn schema() -> Value {
                 .expect("AlertOptions serialises"),
             "designKit": serde_json::to_value(aluminium_core::theme::DesignKit::new(""))
                 .expect("DesignKit serialises"),
+            "command": spec(CommandSpec::new("", "", CallbackId(0))),
+            "toast": spec(ToastSpec::new("", "")),
+            "dialog": spec(DialogSpec::new("", Vec::new())),
+            "fileDialog": spec(aluminium_core::protocol::FileDialogOptions::default()),
         },
         "tokens": tokens(),
         "icons": aluminium_core::protocol::Icon::ALL.iter().map(|i| i.name()).collect::<Vec<_>>(),
         "registry": serde_json::to_value(&registry).expect("registry serialises"),
     })
+}
+
+fn spec(value: impl serde::Serialize) -> Value {
+    serde_json::to_value(value).expect("a spec serialises")
+}
+
+/// The characters a cell grid gives `width` cells, as `first-last` code
+/// points in decimal, joined with commas: the core's own rule
+/// ([`grapheme_width`]), so
+/// a client's columns are the grid's. From U+00A0: what is below is one
+/// cell, or a control.
+fn cell_widths(width: usize) -> String {
+    ranges_of('\u{a0}', char::MAX, |c| {
+        grapheme_width(&c.to_string()) == width
+    })
+}
+
+/// The characters that take `cells` before `selector`, and not alone.
+fn selected_cells(selector: char, cells: usize) -> String {
+    ranges_of('\u{20}', char::MAX, |c| {
+        let alone = grapheme_width(&c.to_string());
+        alone != cells && grapheme_width(&format!("{c}{selector}")) == cells
+    })
+}
+
+/// The Khmer letters that share their cell with the one they go under.
+fn khmer_subscripts() -> String {
+    ranges_of('\u{1780}', '\u{17af}', |c| {
+        grapheme_width(&format!("\u{1780}\u{17d2}{c}")) == 1
+    })
+}
+
+/// The characters from `first` to `last` that `f` picks, as
+/// [`cell_widths`] writes them.
+fn ranges_of(first: char, last: char, f: impl Fn(char) -> bool) -> String {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for c in (first..=last).filter(|c| f(*c)) {
+        match ranges.last_mut() {
+            Some((_, last)) if *last + 1 == c as u32 => *last = c as u32,
+            _ => ranges.push((c as u32, c as u32)),
+        }
+    }
+    let ranges: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+    ranges.join(",")
+}
+
+/// The names of what a backend may support (the core's `Capabilities`).
+pub fn capabilities() -> Vec<String> {
+    match spec(aluminium_core::Capabilities::default()) {
+        Value::Object(fields) => fields.keys().cloned().collect(),
+        _ => unreachable!("Capabilities is a struct"),
+    }
 }
 
 /// The theme tokens by group, by the names the wire takes.
@@ -488,7 +566,7 @@ pub fn composites() -> Value {
             let slots: Vec<Value> = spec
                 .slots
                 .iter()
-                .map(|s| json!({ "name": s.name, "single": s.single, "doc": s.doc }))
+                .map(|s| json!({ "name": s.name, "single": s.single, "aside": s.aside, "doc": s.doc }))
                 .collect();
             json!({
                 "name": spec.name,
@@ -500,6 +578,7 @@ pub fn composites() -> Value {
                 "events": spec.events,
                 "clientProps": spec.client_props,
                 "outerLayout": spec.outer_layout,
+                "contextMenu": spec.context_menu,
             })
         })
         .collect();

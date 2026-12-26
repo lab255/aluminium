@@ -730,7 +730,10 @@ export type NodeEventKind =
   | { CellsResized: {
     columns: number;
     rows: number;
-  } };
+  } }
+  | 'CellsCleared'
+  | { AccessibilityAdjusted: number }
+  | { RowMenuShown: string[] };
 
 export type NodeId = number;
 

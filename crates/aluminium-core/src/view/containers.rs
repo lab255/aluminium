@@ -259,6 +259,14 @@ fn role_look(role: SurfaceRole) -> RoleLook {
     }
 }
 
+/// The fill `role` has in `theme`, for a kind that draws another over it.
+pub(crate) fn role_fill(role: SurfaceRole, theme: &theme::Theme) -> Color {
+    let look = role_look(role);
+    look.elevation
+        .and_then(|level| theme.elevation.get(level).background)
+        .unwrap_or(look.background.into())
+}
+
 element_builder!(Surface);
 style_methods!(Surface);
 container_methods!(Surface);

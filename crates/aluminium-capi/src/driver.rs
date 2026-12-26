@@ -29,10 +29,10 @@
 //! | `quit?` | | | whether the core has quit |
 //! | `click` | `label` | clicks the button with this text, native or drawn | `null` |
 //! | `clickId` | `id` | clicks the widget | `null` |
-//! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
-//! | `submit` | `id` | presses Enter in an input | `null` |
+//! | `type` | `label` or `id`, `text` | replaces an input's text, as typed | `null` |
+//! | `submit` | `label` or `id` | presses Enter in an input | `null` |
 //! | `key` | `window`, `key`, `modifiers` (as on the wire: `"Enter"` or `{"Character":"s"}`, shift 1, control 2, alt 4, meta 8) | presses a key in a window | `null` |
-//! | `toggle` | `label` | flips the checkbox with this text | `null` |
+//! | `toggle` | `label` or `id` | flips the checkbox with this text or accessible name | `null` |
 //! | `flip` | `id` | flips a checkbox or switch | `null` |
 //! | `slide` | `id`, `value` | moves a slider | `null` |
 //! | `select` | `id`, `index` | picks an option | `null` |
@@ -42,19 +42,48 @@
 //! | `close` | `window` | asks to close a window | `null` |
 //! | `timers` | `ms` | advances the core's timers | `null` |
 //! | `alerts` | | | the alerts asked for and not answered: `[{ title, message, window, behavior, buttons }]` |
-//! | `alert` | `title`, `button` (an index, or `null`) | answers the alert with this title | `null` |
+//! | `alert` | `title`, `button` (an index, a title, or `null`) | answers the alert with this title | `null` |
 //! | `alertKey` | `title`, `key` (`Enter` or `Escape`) | presses a key in the alert | whether it ended it |
 //! | `alertSuppress` | `title` | flips the alert's "Don't ask again" checkbox | `null` |
 //! | `quit` | | the platform's Quit | whether the core quit |
+//! | `menus` | | | the menu bar (`null` without one), as `[{ title, items: [...] }]`; an item is `{ title, enabled, checked, shortcut }`, a submenu `{ title, items }`, and a separator `null` |
+//! | `openMenus`, `closeMenus` | | the user opens the menu bar's menus, which stay as they are until closed | `null` |
+//! | `menu` | `path` (titles) | chooses an item of the menu bar | `null` |
+//! | `contextMenu` | `label` or `id` | a secondary click on the widget (on a row, see `row`) | the menu that opened, or `null` |
+//! | `contextItems` | | | the menu on screen, or `null` |
+//! | `choose` | `path` | chooses an item of the context menu | `null` |
+//! | `dismiss` | | closes the context menu | `null` |
+//! | `toolbar` | `window` | | its items: `[{ title, kind, enabled, text }]` |
+//! | `toolbarClick` | `window`, `title` | clicks a toolbar button | `null` |
+//! | `toolbarSearch` | `window`, `prompt`, `text` | types in a toolbar's search field | `null` |
+//! | `files` | | | the file dialogs not answered: `[{ kind, window, options }]` |
+//! | `file` | `paths` | answers the oldest one | `null` |
+//! | `table` | `id`, or `of` (its label), or the only table | | `{ columns, count, built, rows: [{ index, cells, height, enabled }], selected }`: the rows it has, and how many are built |
+//! | `row` | as for `table`, `index`, `do` (`click`, `doubleClick`, `menu`, `return`), `modifiers` (as for `key`, or `"primary"`) | the user acts on a row | for `menu` the menu, else `null` |
+//! | `header` | as for `table`, `column` (an index) | clicks a column's header | `null` |
+//! | `scrollRows` | as for `table`, `top` | scrolls a table to a row | `null` |
+//! | `cells` | `id`, or `of` (its label), or the only cell grid | | its `size`, the `rows` on screen as text (without the blanks at the end), `cursor` (`[row, column]` or `null`), and whether it takes `input` |
+//! | `typeCells` | as for `cells`, `text` | focuses a cell grid and types in it | `null` |
+//! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
+//! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |
+//! | `focused` | | | the focused widget, or `null` |
+//! | `adjust` | `label` or `id`, `value` | an assistive technology sets a range | `null` |
+//!
+//! A `label` or `of` names a widget among those the command can act on; one
+//! that names several is an error, which lists them (`click` takes the first).
 //!
 //! A command the headless backend refuses (no button with that text, an
 //! action on the wrong kind of widget) is an error, not a panic, and so is
 //! a user's action in a window that an alert blocks.
 
 use aluminium_core::headless::{headless_capabilities, FakeWidget, HeadlessUi};
-use aluminium_core::{Key, NativeParent, Platform, Rgba, UiCore, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{
+    Event, Key, NativeParent, Platform, Rgba, UiCore, WidgetId, WidgetKind, WindowId,
+};
 use serde_json::{json, Value};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+mod parts;
 
 /// The headless reference backend around a host's core, driven by JSON
 /// commands (see the module docs).
@@ -110,11 +139,12 @@ pub fn command(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
 /// The alert the command names by its `title`.
 fn alert(ui: &HeadlessUi, command: &Value) -> Result<u64, String> {
     let title = text(command, "title")?;
-    ui.alerts
-        .iter()
-        .find(|(_, a)| a.title == title)
-        .map(|(id, _)| *id)
-        .ok_or_else(|| format!("no alert titled {title:?}"))
+    let mut called = ui.alerts.iter().filter(|(_, a)| a.title == title);
+    match (called.next(), called.next()) {
+        (Some((id, _)), None) => Ok(*id),
+        (None, _) => Err(format!("no alert titled {title:?}")),
+        _ => Err(format!("several alerts titled {title:?}")),
+    }
 }
 
 /// The alerts not answered yet, in the order they were asked for.
@@ -243,11 +273,11 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             ui.click_id(id);
         }
         "type" => {
-            let id = widget(ui, command)?;
+            let id = parts::named(ui, command, parts::EDITOR)?;
             ui.type_text(id, text(command, "text")?);
         }
         "submit" => {
-            let id = widget(ui, command)?;
+            let id = parts::named(ui, command, parts::EDITOR)?;
             ui.submit(id);
         }
         "key" => {
@@ -259,8 +289,11 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             ui.press_key(window, key, modifiers);
         }
         "toggle" => {
-            labelled(ui, command)?;
-            ui.toggle(text(command, "label")?);
+            let id = parts::named(ui, command, parts::CHECKBOX)?;
+            let w = ui.widgets.get_mut(&id).expect("just found");
+            w.checked = !w.checked;
+            let value = w.checked;
+            ui.deliver(Event::Toggled { id, value });
         }
         "flip" => {
             let id = widget(ui, command)?;
@@ -306,7 +339,19 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             let id = alert(ui, command)?;
             let button = match field(command, "button")? {
                 Value::Null => None,
-                index => Some(index.as_u64().ok_or("`button` must be an index or null")? as usize),
+                Value::String(title) => Some(
+                    ui.alerts[&id]
+                        .buttons
+                        .iter()
+                        .position(|b| b.title == *title)
+                        .ok_or_else(|| format!("the alert has no button {title:?}"))?,
+                ),
+                index => Some(
+                    index
+                        .as_u64()
+                        .ok_or("`button` must be an index, a title or null")?
+                        as usize,
+                ),
             };
             ui.complete_alert(id, button);
         }
@@ -324,7 +369,7 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             ui.toggle_alert_suppression(id);
         }
         "quit" => return Ok(Value::Bool(ui.request_quit())),
-        other => return Err(format!("unknown driver command `{other}`")),
+        other => return parts::run(ui, other, command),
     }
     Ok(Value::Null)
 }

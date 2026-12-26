@@ -83,7 +83,7 @@ fn evaluate(board: &Board) -> Outcome {
 /// The game's state: plain signals, created once for the app so the
 /// window and the menu bar share them.
 #[derive(Clone, Copy)]
-struct Game {
+pub struct Game {
     board: Signal<Board>,
     turn: Signal<Player>,
     /// Who opened the current round.
@@ -144,7 +144,7 @@ fn main() -> Result<(), aluminium::AluError> {
 }
 
 /// The app, and the state it owns (returned for the tests).
-fn app() -> (App, Game) {
+pub fn app() -> (App, Game) {
     // The state lives in a scope of its own, which goes when the app and
     // its windows do.
     let (scope, game) = aluminium::reactive::create_scope(Game::new);

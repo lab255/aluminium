@@ -92,6 +92,7 @@ dependencies = [
  "oxc",
  "rquickjs",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

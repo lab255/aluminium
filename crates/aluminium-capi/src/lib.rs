@@ -531,17 +531,56 @@ pub unsafe extern "C" fn alu_app_capabilities(
             return Err(null("out_len"));
         }
         // SAFETY: the caller's contract.
-        unsafe { write_capabilities(&app.core, buf, cap, out_len) };
+        unsafe { write_capabilities(&app.core.capabilities(), buf, cap, out_len) };
         Ok(())
     })
 }
 
-/// Write `core`'s capabilities as JSON, like [`alu_last_error`].
+/// The capabilities the backend `backend` ([`ALU_BACKEND_PLATFORM`] or
+/// [`ALU_BACKEND_HEADLESS`]) will declare, as JSON, known before any app
+/// runs: for a host that builds its first frame before the run. Written like
+/// [`alu_app_capabilities`]. From any thread.
 ///
 /// # Safety
 /// `buf` is null or valid for `cap` bytes; `out_len` is valid for writes.
-unsafe fn write_capabilities(core: &UiCore, buf: *mut c_char, cap: usize, out_len: *mut usize) {
-    let json = serde_json::to_string(&core.capabilities()).expect("serialise");
+#[no_mangle]
+pub unsafe extern "C" fn alu_backend_capabilities(
+    backend: u32,
+    buf: *mut c_char,
+    cap: usize,
+    out_len: *mut usize,
+) -> AluStatus {
+    guard(|| {
+        let capabilities = match backend {
+            ALU_BACKEND_PLATFORM => platform::capabilities(),
+            ALU_BACKEND_HEADLESS => aluminium_core::headless::headless_capabilities(),
+            other => {
+                return Err(Failure(
+                    AluStatus::InvalidArgument,
+                    format!("unknown backend {other}"),
+                ))
+            }
+        };
+        if out_len.is_null() {
+            return Err(null("out_len"));
+        }
+        // SAFETY: the caller's contract.
+        unsafe { write_capabilities(&capabilities, buf, cap, out_len) };
+        Ok(())
+    })
+}
+
+/// Write `capabilities` as JSON, like [`alu_last_error`].
+///
+/// # Safety
+/// `buf` is null or valid for `cap` bytes; `out_len` is valid for writes.
+unsafe fn write_capabilities(
+    capabilities: &aluminium_core::Capabilities,
+    buf: *mut c_char,
+    cap: usize,
+    out_len: *mut usize,
+) {
+    let json = platform::capabilities_json(capabilities);
     let bytes = json.as_bytes();
     if !buf.is_null() && cap > 0 {
         let n = bytes.len().min(cap - 1);
@@ -675,7 +714,7 @@ pub unsafe extern "C" fn alu_handle_capabilities(
         let core = LIVE.with(|live| live.borrow().get(&handle.app).map(|l| l.core.clone()));
         let core = core.ok_or_else(closed)?;
         // SAFETY: the caller's contract.
-        unsafe { write_capabilities(&core, buf, cap, out_len) };
+        unsafe { write_capabilities(&core.capabilities(), buf, cap, out_len) };
         Ok(())
     })
 }

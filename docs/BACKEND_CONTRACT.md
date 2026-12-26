@@ -1999,9 +1999,37 @@ with `None`. A `NativeToolbar` is plain data, shaped like the menu model.
 Each `NativeToolbarItem` has an id, a title, an optional `Icon`, a
 `ToolbarPlacement`, a kind (`Button`, `Search { placeholder }`,
 `FlexibleSpace`, `Separator`), an enabled flag and an optional checked
-state. Item ids are new for every `SetToolbar`, as for `SetMenuBar`.
-`SetToolbarItemState` updates one item's enabled and checked state in
+state. `SetToolbarItemState` updates one item's enabled and checked state in
 place.
+
+**An item may stay (since version 20).** A `SetToolbar` may repeat the id of
+an item that is on that window's current toolbar, for an item of the same
+kind in the same placement. A plain button and a toggle are different kinds
+here: `checked` is `None` in both items or `Some` in both. The backend then
+keeps the native item it has:
+
+* It takes the new title, icon, state and tooltip, and its new order among the
+  items of its placement.
+* A search field keeps its text, selection and focus, and an unfinished input
+  method composition in it goes on, whatever comes and goes before or after
+  it. The core does not send its text again (`SetToolbarSearchText`), and text
+  that the user typed and the core has not heard of yet stays.
+* A backend that lays the bar out itself (Win32's command bar) collapses the
+  search field with the focus last, on every layout: the other fields collapse
+  and the buttons go to the overflow first, and then the field shrinks. It
+  collapses only where the buttons that are left do not fit beside it at its
+  least width (96 points), and its button then has the focus.
+* An id that is left out is gone, as before; `None` removes every item.
+* A toolbar whose items are all repeated makes no new native item.
+
+Every other id is new. An item that changes its kind or its placement is a new
+item with a new id. The core never sends an id twice in one `SetToolbar`, one
+of another window or of an earlier toolbar, or one for an item of another kind
+or in another placement, and the headless reference refuses each. Today only
+the Show Sidebar button, which comes and goes with a collapsed sidebar, makes
+the core repeat ids; a toolbar that the app builds again has new ones
+throughout. A backend that makes every item again on each `SetToolbar` loses
+what the user typed.
 
 * Clicking an enabled button item reports `ToolbarAction { window, item }`.
   A disabled item reports nothing, and a test driver's action on it does
@@ -2020,13 +2048,17 @@ place.
   closed. AppKit's overflow menu is built from the live toolbar, and it
   reports only the current toolbar's enabled items, so it sends neither.
 * Editing a search item reports `ToolbarSearchChanged { window, item, text }`.
+  A disabled item takes no new input, but what it took is reported, once: an
+  input method's result that came before the item was disabled, or as the
+  keyboard left it, is not kept back. An item that is gone reports nothing.
 * With `toolbar_search_control`, the core also writes and focuses search
   items. `SetToolbarSearchText { window, item, text }` replaces the field's
   text, as the app wrote it. It comes right after `SetToolbar` for a field
   that starts with text. It is not reported back with `ToolbarSearchChanged`,
   and the insertion point goes to the end. `FocusToolbarItem { window, item }`
   gives the field keyboard focus without activating the window, revealing it
-  first if it is collapsed or in the overflow:
+  first if it is collapsed or in the overflow. For a disabled item it does
+  nothing: the focus stays where it is:
   * AppKit: the `NSSearchToolbarItem`'s field becomes first responder.
   * Win32: the edit control takes focus.
   * GTK: the entry grabs focus, opening its search bar.
@@ -2041,11 +2073,14 @@ place.
   reported, and the app's attempt to write or focus it warns once.
 * Placements map to the platform's regions: AppKit's navigation, principal
   and trailing areas, GTK's `AdwHeaderBar` start, title and end. Win32 has
-  no native toolbar worth using, so it declares the capability off.
+  no native toolbar worth using: its backend draws a command bar of its own
+  below the title bar, and declares the capability.
 
-Without `toolbars`, the core composes the toolbar from ordinary widgets
-(buttons, a text input for search items, spacers and dividers) in a row
-above the window's content.
+Without `toolbars`, the core composes the toolbar of a window built in Rust
+from ordinary widgets (buttons, a text input for search items, spacers and
+dividers) in a row above the window's content. An ops client's window has no
+toolbar then: `SetToolbar` shows nothing, and a collapsed sidebar has its
+Show Sidebar button in the content.
 
 ## Split views
 
@@ -2645,6 +2680,10 @@ the typed overrides of fixed behaviours: `CreateWindow`'s and
 capability, and version 15 (wave 5, phase 5d-1) added `Prop::ScrollBars`. Version 18
 (W6-M1) added `NativeMenuItem`'s `icon` and `style`; versions 16 and 17 are
 described with [tables](#tables-pickers-and-cell-grids-wave-6) and fonts.
+Version 20 (W6-L2) lets a `SetToolbar` repeat the ids of items that stay, which
+the backend must then keep ([Toolbars](#toolbars)): the encoding of
+`SetToolbar` is as it was, so **a backend outside this repository has to be
+changed by hand**.
 A message with any other version is refused
 with a version error.
 
