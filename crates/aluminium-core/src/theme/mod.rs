@@ -27,6 +27,7 @@
 mod color;
 mod components;
 mod date;
+mod geometry;
 mod idiom;
 pub mod kit;
 mod layout;
@@ -55,6 +56,7 @@ pub use components::{
     BannerAnatomy, ButtonStyles, ComponentStyle, Components, ControlState, StateStyle,
     TerminalStyle,
 };
+pub use geometry::{focused_row, Band, FocusRingBands, FocusRow};
 pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,
     SettingsPresentation,
@@ -66,7 +68,7 @@ pub use kit::{
 pub use layout::{LayoutMetrics, Space, WidthRange};
 pub use menu::{MenuItemLook, MenuLook};
 pub use snapshot::{ThemePlace, ThemeSnapshot};
-pub use table::{sends_table_look, table_header_height, TABLE_HEADER_MIN};
+pub use table::{row_inset, sends_table_look, table_header_height, TABLE_HEADER_MIN};
 pub use terminal::{ensure_contrast, indexed_color, TerminalColors, TerminalPair};
 pub use tokens::{
     Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, FocusRingStyle, Insets,

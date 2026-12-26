@@ -321,7 +321,30 @@ impl Scroll {
         self.el.push_reactive(bars, Prop::ScrollBars);
         self
     }
+
+    /// Whether what is in the view keeps clear of an overlay scroll bar's
+    /// thumb ([`ScrollClearance`]): as far as it needs to by default.
+    pub fn clearance(mut self, clearance: ScrollClearance) -> Self {
+        self.el.style.semantics_mut().scroll_clearance = clearance;
+        self
+    }
 }
+/// Whether a scroll view's texts and controls keep clear of its thumb
+/// where the scroll bar is an overlay ([`Scroll::clearance`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum ScrollClearance {
+    /// While the content overflows, and only as far as its own trailing
+    /// space falls short of what the platform's thumb needs
+    /// ([`ScrollMetrics::clearance`](crate::metrics::ScrollMetrics::clearance)).
+    /// The default.
+    #[default]
+    Auto,
+    /// The content keeps the whole width, and the thumb lies over it: for
+    /// content that should reach the edge (a picture, a map).
+    Overlay,
+}
+
 element_builder!(Scroll);
 style_methods!(Scroll);
 into_view!(Scroll);

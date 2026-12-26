@@ -433,10 +433,7 @@ impl crate::metrics::PlatformMetrics for Scrollbars {
         crate::metrics::DefaultMetrics.system_color(color, appearance)
     }
     fn scroll_metrics(&self) -> crate::metrics::ScrollMetrics {
-        crate::metrics::ScrollMetrics {
-            gutter: 17.0,
-            overlay: false,
-        }
+        crate::metrics::ScrollMetrics::new(17.0, false)
     }
 }
 

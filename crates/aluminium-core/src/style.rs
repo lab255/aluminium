@@ -177,6 +177,8 @@ pub(crate) struct LayoutSemantics {
     /// At least what the nearest grid deciding its columns leaves (see
     /// [`GridFloor`]).
     pub grid_floor: Option<GridFloor>,
+    /// Whether this scroll view keeps its content clear of the thumb.
+    pub scroll_clearance: crate::view::ScrollClearance,
 }
 
 /// A minimum width relative to the grid a node is in: the grid's content

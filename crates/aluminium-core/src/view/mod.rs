@@ -231,7 +231,9 @@ macro_rules! element_builder {
 macro_rules! style_methods {
     ($ty:ident) => {
         impl $ty {
-            /// Fixed width in logical points.
+            /// Fixed width in logical points. A `NumberInput` is never
+            /// narrower than the platform needs for its value and both its
+            /// buttons; `min_width` is the way to go below that.
             pub fn width(mut self, w: f32) -> Self {
                 self.el_mut().style.width = Dim::Px(w);
                 self
@@ -251,6 +253,8 @@ macro_rules! style_methods {
                 self.el_mut().style.height = Dim::Percent(p);
                 self
             }
+            /// The least width in logical points, instead of the least one
+            /// the platform reports for a control (0 for none at all).
             pub fn min_width(mut self, w: f32) -> Self {
                 self.el_mut().style.min_width = Dim::Px(w);
                 self
@@ -423,7 +427,7 @@ pub use chrome::{
     announce, open_url, set_clipboard_text, use_window_insets, SafeArea, StatusItem, Toolbar,
     ToolbarItem,
 };
-pub use containers::{Column, Row, Scroll, Spacer, Surface};
+pub use containers::{Column, Row, Scroll, ScrollClearance, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, GivenWidth, Handlers, Interaction,

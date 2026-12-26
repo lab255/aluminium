@@ -479,6 +479,8 @@ fn apply_grid(style: &mut taffy::Style, s: &Style) {
 ///   shrink to nothing: the floor is the smaller of it and the effective
 ///   minimum, so a 10pt slider stays 10pt and a 200pt one shrinks no
 ///   further than the platform minimum;
+/// - but a number input is never narrower than the effective minimum,
+///   whatever width it asks for: less would cut off one of its buttons;
 /// - a percentage size gets no floor (there is no length to compare);
 /// - an automatic size is floored at the effective minimum.
 ///
@@ -500,7 +502,23 @@ fn apply_min_size(
     let Some(min) = m.effective_min_size(font_size, metrics.body_font().size) else {
         return;
     };
-    if let Some(floor) = floor_for(s.width, s.min_width, min.width) {
+    let (width, min_width) = if kind == WidgetKind::NumberInput {
+        // In a themed field the editor keeps its minimum inside the frame.
+        let frame = if themed {
+            horizontal_padding(style)
+        } else {
+            0.0
+        };
+        let width = match s.width {
+            Dim::Px(_) => Dim::Auto,
+            other => other,
+        };
+        let frame = if min.width > 0.0 { frame } else { 0.0 };
+        (width, min.width + frame)
+    } else {
+        (s.width, min.width)
+    };
+    if let Some(floor) = floor_for(width, s.min_width, min_width) {
         style.min_size.width = length(floor);
     }
     // A themed control's height is the theme's.
@@ -812,6 +830,10 @@ pub(crate) struct NodeMemo {
     placed: Option<Placed>,
     /// A scroll view's committed gutter decision (see [`ScrollMemo`]).
     scroll: Option<ScrollMemo>,
+    /// How far right what the thumb must not cover reaches in the node, and
+    /// the node's width then (see [`SemanticPass::content_edge`]); dropped
+    /// when anything in it changes.
+    edge: Option<(f32, f32)>,
     /// What the frame emission last sent for the node and its children.
     pub(crate) emitted: Option<crate::runtime::tree::layout_pass::Emitted>,
 }
@@ -825,12 +847,38 @@ struct Placed {
     children: Vec<LKey>,
 }
 
-/// A scroll view's viewport size and content height when its gutter was
-/// last looked at.
+/// A scroll view's viewport size, content height and what its thumb would
+/// need when its gutter was last looked at.
 #[derive(Clone, Copy)]
 struct ScrollMemo {
     viewport: (f32, f32),
     content_height: f32,
+    /// How much of the clearance the content did not leave by itself.
+    lacking: f32,
+}
+
+/// Whether a scroll thumb must not cover `node` itself (see
+/// [`SemanticPass::content_edge`]).
+fn keeps_clear(node: &Node) -> bool {
+    use crate::protocol::{AccessibilityRole, Prop};
+    match node.kind {
+        ElementKind::Column
+        | ElementKind::Row
+        | ElementKind::Spacer
+        | ElementKind::Scroll
+        | ElementKind::SplitView
+        | ElementKind::Shape
+        | ElementKind::Divider => false,
+        ElementKind::Surface => {
+            let has = |prop: Prop| node.applied_props.contains(&prop);
+            let row = has(Prop::AccessibilityRole(AccessibilityRole::List))
+                || has(Prop::AccessibilityRole(AccessibilityRole::ListItem));
+            !row && (node.style.control_kind.is_some()
+                || node.explicit_focusable == Some(true)
+                || has(Prop::Focusable(true)))
+        }
+        _ => true,
+    }
 }
 
 /// See [`SemanticPass::through`].
@@ -1056,12 +1104,19 @@ impl SemanticPass<'_, '_> {
         if !self.taffy.dirty(node.taffy).unwrap_or(true) {
             return;
         }
-        self.state.dirty.insert(key);
-        self.state.touched.insert(key);
+        self.mark_dirty(key);
         for &child in &node.children {
             let size = self.size(child);
             self.state.sizes.insert(child, size);
             self.record(child);
+        }
+    }
+
+    fn mark_dirty(&mut self, key: LKey) {
+        self.state.dirty.insert(key);
+        self.state.touched.insert(key);
+        if let Some(memo) = self.state.memo.get_mut(key) {
+            memo.edge = None;
         }
     }
 
@@ -1448,42 +1503,71 @@ impl SemanticPass<'_, '_> {
     /// nothing out at another width. Content that fits the narrowed
     /// viewport fits the wider one too, so its gutter goes at once.
     ///
+    /// Overlay scroll bars whose platform asks for room
+    /// ([`ScrollMetrics::clearance`]) get a gutter the same way, as wide as
+    /// what the content's own trailing space lacks of it: a page with
+    /// enough padding does not move. If the content at that width lacks
+    /// some still (a grid stacked, and its controls reach the edge now), it
+    /// takes the whole clearance: a layout only ever narrows it from there.
+    ///
     /// [`ScrollMetrics::reserved`]: crate::metrics::ScrollMetrics::reserved
+    /// [`ScrollMetrics::clearance`]: crate::metrics::ScrollMetrics::clearance
     fn scroll_gutter(&mut self, key: LKey, settled: bool) {
         let (permanent, gutter) = self.gutters(key);
-        if gutter <= permanent + MARGIN_EPSILON || !settled {
+        let clearance = self.clearance(key, gutter);
+        if (gutter <= permanent + MARGIN_EPSILON && clearance <= 0.0) || !settled {
             return;
         }
         let taffy_node = self.nodes[key].taffy;
         let current = self.scrollbar_width(taffy_node);
         let layout = self.layout(key);
+        let (viewport, content_height) = (
+            (layout.size.width, layout.size.height),
+            layout.content_size.height,
+        );
+        let overflows = content_height > viewport.1 + MARGIN_EPSILON;
+        let lacking = if overflows && clearance > 0.0 {
+            let nodes = self.nodes;
+            let mut edge = f32::NEG_INFINITY;
+            for &child in &nodes[key].children {
+                edge = edge.max(self.layout(child).location.x + self.content_edge(child));
+            }
+            (clearance - (viewport.0 - edge)).clamp(0.0, clearance)
+        } else {
+            0.0
+        };
         let now = ScrollMemo {
-            viewport: (layout.size.width, layout.size.height),
-            content_height: layout.content_size.height,
+            viewport,
+            content_height,
+            lacking,
         };
         let before = self.state.memo.get(key).and_then(|m| m.scroll);
         if let Some(memo) = self.state.memo.entry(key).map(|e| e.or_default()) {
             memo.scroll = Some(now);
         }
+        let on = current > permanent + MARGIN_EPSILON;
         if self.state.gutters_decided.contains(&key) {
+            if on && lacking > MARGIN_EPSILON && current < clearance - MARGIN_EPSILON {
+                self.set_scrollbar_width(taffy_node, clearance);
+                self.changed = true;
+            }
             return;
         }
-        let overflows = now.content_height > now.viewport.1 + MARGIN_EPSILON;
-        let on = current > permanent + MARGIN_EPSILON;
         let want = if !on {
             // At the full width: exact.
             if !overflows {
                 return;
             }
             self.state.gutters_decided.insert(key);
-            gutter
+            gutter.max(lacking)
         } else if !overflows {
             permanent
         } else {
             let resized = before.is_none_or(|b| b.viewport != now.viewport);
             let shorter =
                 before.is_some_and(|b| now.content_height < b.content_height - MARGIN_EPSILON);
-            if !(resized || shorter) || !self.state.gutters_redecided.insert(key) {
+            let moved = before.is_some_and(|b| (now.lacking - b.lacking).abs() > MARGIN_EPSILON);
+            if !(resized || shorter || moved) || !self.state.gutters_redecided.insert(key) {
                 return;
             }
             permanent
@@ -1506,6 +1590,64 @@ impl SemanticPass<'_, '_> {
             permanent,
             self.metrics.scroll_metrics().reserved().max(permanent),
         )
+    }
+
+    /// The room an overlay scroll bar of scroll view `key` needs over its
+    /// content: none for a bar with a gutter (`gutter` is positive), or
+    /// where the app lets the bar cover it.
+    fn clearance(&self, key: LKey, gutter: f32) -> f32 {
+        use crate::view::ScrollClearance;
+        let node = &self.nodes[key];
+        let own = node.style.semantics().map(|s| s.scroll_clearance);
+        let clearance = self.metrics.scroll_metrics().clearance;
+        if gutter > 0.0 || own == Some(ScrollClearance::Overlay) || !clearance.is_finite() {
+            return 0.0;
+        }
+        clearance.max(0.0)
+    }
+
+    /// How far right, in `key`'s own coordinates, what the user reads or
+    /// operates in it reaches (`-∞` with nothing of the kind): texts,
+    /// images, controls and surfaces that act as one. Fills, shapes,
+    /// dividers, lists and their rows may lie under a scroll thumb; what is
+    /// in them counts. A nested scroll view that overflows has a thumb of
+    /// its own at its edge.
+    fn content_edge(&mut self, key: LKey) -> f32 {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if self.is_hidden(node) {
+            return f32::NEG_INFINITY;
+        }
+        let layout = self.layout(key);
+        let (width, height, content) = (
+            layout.size.width,
+            layout.size.height,
+            layout.content_size.height,
+        );
+        if let Some((edge, at)) = self.state.memo.get(key).and_then(|m| m.edge) {
+            if at == width {
+                return edge;
+            }
+        }
+        let mut edge = if keeps_clear(node) {
+            width
+        } else {
+            f32::NEG_INFINITY
+        };
+        if edge < width {
+            for &child in &node.children {
+                let x = self.layout(child).location.x;
+                edge = edge.max(x + self.content_edge(child));
+            }
+        }
+        if node.kind == ElementKind::Scroll && edge.is_finite() {
+            let thumb = content > height + MARGIN_EPSILON;
+            edge = if thumb { width } else { edge.min(width) };
+        }
+        if let Some(memo) = self.state.memo.entry(key).map(|e| e.or_default()) {
+            memo.edge = Some((edge, width));
+        }
+        edge
     }
 
     fn scrollbar_width(&self, node: taffy::NodeId) -> f32 {
@@ -1805,8 +1947,7 @@ impl SemanticPass<'_, '_> {
         }
         #[cfg(test)]
         SEMANTIC_VISITS.with(|n| n.set(n.get() + 1));
-        self.state.dirty.insert(key);
-        self.state.touched.insert(key);
+        self.mark_dirty(key);
         if node.children.is_empty() {
             return;
         }

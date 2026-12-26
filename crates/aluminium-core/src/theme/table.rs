@@ -39,6 +39,35 @@ pub fn table_header_height(theme: &Theme, body: &TypeStyle) -> f32 {
     (body.line_height + 2.0 * theme.space(Space::Sm)).max(TABLE_HEADER_MIN)
 }
 
+/// The space, in points, between a row's leading and trailing edges and
+/// what is in it: a list's or sidebar's row, a table's cells and its
+/// header's titles, and the captions over a sidebar's rows, which start
+/// where the rows' icons do. Every backend that draws a row reads it here,
+/// so they stay in line (POL-2).
+///
+/// [`Space::Sm`], or [`Space::Md`] on Windows, where the selection marker
+/// stands inside the focus ring and needs the room. A theme that gives
+/// `Components::list_row` (or `sidebar_row`) a padding of its own has that
+/// padding's leading edge instead.
+pub fn row_inset(theme: &Theme, sidebar: bool) -> f32 {
+    let (row, stock) = if sidebar {
+        (
+            &theme.components.sidebar_row,
+            super::components::stock_rows().1,
+        )
+    } else {
+        (
+            &theme.components.list_row,
+            super::components::stock_rows().0,
+        )
+    };
+    match row.rest.padding {
+        Some(padding) if Some(padding) != stock.rest.padding => padding.resolve(theme).left,
+        _ if theme.idiom.platform == Platform::Windows => theme.space(Space::Md),
+        _ => theme.space(Space::Sm),
+    }
+}
+
 /// Whether a table drawn on `platform` under `theme` is sent a
 /// `TableLook`: when the theme is not the platform's own preset (a kit,
 /// another platform's preset), and always on Win32, which draws its rows.
