@@ -1073,3 +1073,79 @@ fn tab_in_a_window_with_one_list_keeps_the_focus() {
         assert_eq!(driver.focused(), Some(id), "{kind:?}");
     }
 }
+
+/// A theme whose control height gives an indicator a broken size (20.2 points
+/// in `paper`) still draws it whole: a radio button's circle and a switch's
+/// knob come out the same on all sides, wherever they lie on the pixels.
+#[test]
+fn round_indicators_are_whole_at_a_broken_size() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let mut kit = aluminium_core::theme::DesignKit::paper();
+    for height in [30.0, 31.0, 33.0] {
+        kit.control_height = height;
+        let theme = kit.build();
+        for scale in SCALES {
+            let view = || {
+                let switch = |on: bool| Switch::new().checked(move || on);
+                Column::new()
+                    .padding(21.0)
+                    .align(Align::Start)
+                    .child(RadioGroup::new(["Radio", "Other"]).selected(|| 0))
+                    .child(Surface::new().height(3.0))
+                    .child(switch(true))
+                    .child(Surface::new().height(3.0))
+                    .child(switch(false))
+                    .into()
+            };
+            let app = App::new()
+                .window(Window::new("Whole", view).size(300.0, 220.0))
+                .theme(theme.clone());
+            let mut driver = Win32TestDriver::new(app).unwrap();
+            driver.set_system_appearance(Some(Appearance::Light));
+            driver.simulate_scale(W, scale).unwrap();
+            driver.pump(SETTLE);
+            let mut round = 0;
+            for id in driver.widgets() {
+                let shape = {
+                    let st = driver.session().shared.state.borrow();
+                    let w = &st.widgets[&id.0];
+                    (w.kind, w.frame.width, w.frame.height)
+                };
+                let (WidgetKind::Surface, across, down) = shape else {
+                    continue;
+                };
+                if !(16.0..26.0).contains(&across) || (across - down).abs() > 1.0 {
+                    continue;
+                }
+                round += 1;
+                let shot = Shot::of(&driver, id);
+                let (w, h) = (shot.w, shot.h);
+                let mut worst = 0;
+                for (x, y) in (0..w * h).map(|i| (i % w, i / w)) {
+                    let dx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+                    let dy = (y as f32 + 0.5) / h as f32 * 2.0 - 1.0;
+                    // The corners show what is behind it.
+                    if dx.hypot(dy) > 1.0 {
+                        continue;
+                    }
+                    let here = shot.at(x, y);
+                    for there in [shot.at(w - 1 - x, y), shot.at(x, h - 1 - y)] {
+                        worst = worst.max(apart(here, there));
+                    }
+                }
+                // Smoothing alone may differ by this much of 255.
+                assert!(
+                    worst <= 48,
+                    "{height} at {scale}: {w}x{h}, its sides differ by {worst}"
+                );
+            }
+            assert_eq!(
+                round, 4,
+                "{height} at {scale}: two radio buttons, two knobs"
+            );
+        }
+    }
+}

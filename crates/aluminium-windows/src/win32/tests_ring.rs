@@ -270,7 +270,14 @@ fn placed(place: Place) -> View {
         Place::Open => check().into(),
         Place::Stretched => check().width(260.0).into(),
         Place::ScrollEdge | Place::HalfScrolled => {
+            // Scrolled, its ring's top goes from open space to the edge.
+            let above = if place == Place::HalfScrolled {
+                6.0
+            } else {
+                0.0
+            };
             let tall = Column::new()
+                .child(Surface::new().height(above))
                 .child(check())
                 .child(Surface::new().height(300.0));
             Scroll::new(tall).height(VIEW).into()
