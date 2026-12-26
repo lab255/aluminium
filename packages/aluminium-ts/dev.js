@@ -39,7 +39,7 @@
 //     notes?: string[];              // what is less exact here, for people
 //   }
 
-import { __internals as I, keep as keepOf, onReload, registerFont, showAlert } from './index.js';
+import { __internals as I, computed, createScope as scopeOf, effect, keep as keepOf, onReload, registerFont, showAlert } from './index.js';
 import { __detached, __owned, __recover, __watchRuns, batch, createScope } from './reactive.js';
 import * as shell from './shell.js';
 
@@ -236,6 +236,13 @@ export function install(host) {
     if (acting?.starting || (acting && !code && !(by === KEPT && isOver(acting)))) known.push(acting);
     return least(known) ?? (code || by === KEPT ? KEPT : null);
   }
+
+  /**
+   * Whose code makes a value or starts a timer: the innermost, or who bound the
+   * function, if that may do less. Code further out only led to it: a write
+   * by code that is over may have the running version draw something anew.
+   */
+  const makerIn = (stack) => least([binder, generationOf(stack)].filter((g) => g && g !== KEPT));
 
   /** The generation that asks for `what`, or `null` if it is left out, which is told once. */
   function asker(what, by, stack) {
@@ -548,7 +555,7 @@ export function install(host) {
           keptTimers.set(handle, slot);
           return handle;
         }
-        const generation = keeping > 0 || typeof callback !== 'function' ? null : generationOf(here());
+        const generation = keeping > 0 || typeof callback !== 'function' ? null : makerIn(here());
         // A kept thing's own, which goes on.
         if (generation === null) return set(callback, ...rest);
         // Code that was replaced goes on, after an `await` say. It starts nothing.
@@ -613,7 +620,7 @@ export function install(host) {
    */
   function ownBinds() {
     const { openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand } = shell;
-    const functions = [keepOf, onReload, registerFont, showAlert, openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand];
+    const functions = [computed, effect, scopeOf, keepOf, onReload, registerFont, showAlert, openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand];
     for (const f of [...functions, ...host.timers.flat().map((name) => globalThis[name])]) rememberBinder(f);
   }
 
@@ -692,6 +699,8 @@ export function install(host) {
     // the only one of theirs. From then on it is known which: none has had a
     // value that is not its own. The third time, none has one from before at
     // all: then nothing can turn out to be wrong, so there is no fourth.
+    // Of the three, one may be for a slot that the version that runs made.
+    let clashed = false;
     for (let load = 0; ; load++) {
       const before = generation;
       generation = next = new Generation(version, load);
@@ -727,12 +736,13 @@ export function install(host) {
       }
       // The version that runs made a slot that this one made too, and keeps it.
       const taken = failed ? undefined : [...generation.made.keys()].find((key) => slots.has(key));
-      if (taken !== undefined && load === 0) {
+      if (taken !== undefined && !clashed && load < 2) {
+        clashed = true;
         drop(generation);
         continue;
       }
       if (taken !== undefined) {
-        const message = `keep('${taken}') was made by the version that runs, each time that this one was loading`;
+        const message = `keep('${taken}') was made by the version that runs while this one was loading, and it is not loaded again`;
         failed = { reason: 'load', error: new Error(message) };
       }
       if (failed) fail(generation, failed.reason, failed.error);
@@ -1162,7 +1172,7 @@ export function install(host) {
   }
 
   const ALL_AFRESH =
-    'other signals turned out to be several, twice in a row, so this version starts with none of the old values: a key for each of those keeps the rest';
+    'other signals turned out to be several, so this version starts with none of the old values: a key for each of those keeps the rest';
 
   /** Whether starting anew loses anything. Data may have been changed in place. */
   function hasChanged({ signal, initial }) {
@@ -1347,7 +1357,10 @@ export function install(host) {
     },
     /** Make something: code at the top level of a module has an owner here. */
     owned(kind, make, f) {
-      if (keeping > 0 || __owned()) return make();
+      if (keeping > 0 || __owned()) {
+        const by = several() ? makerIn(here()) : null;
+        return isOver(by) ? dead(kind, make, f, by) : make();
+      }
       const generation = whose(null, here());
       if (generation === null || generation === KEPT) return make();
       if (!isOver(generation) && !generation.scope.disposed) return generation.scope.run(make);

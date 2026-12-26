@@ -1,5 +1,5 @@
 // What a version that did not start, or was replaced, left to be called.
-import { computed, createScope, effect, keep, onReload, run, showAlert, signal, ui, useWindow } from 'aluminium';
+import { computed, createScope, Dyn, effect, keep, onReload, run, showAlert, signal, ui, useWindow } from 'aluminium';
 import type { WindowHandle } from 'aluminium';
 
 const version = 'one';
@@ -8,6 +8,8 @@ interface Shared {
   later: (() => void)[];
   win?: WindowHandle;
   timer?: ReturnType<typeof setTimeout>;
+  /** What a version gave away, for whatever version calls it. */
+  given?: { make: () => () => number; effect: () => unknown; start: () => unknown };
 }
 const shared: Shared = ((globalThis as { shared?: Shared }).shared ??= { log: [], later: [] });
 const { log } = shared;
@@ -26,6 +28,24 @@ const follow = () => {
   const double = computed(() => count.get() * 2);
   createScope().run(() => effect(() => { log.push(`scope of ${version} at ${double.get()}`); }));
 };
+const give = () => {
+  shared.given = {
+    make: () => {
+      effect(() => { log.push(`effect of ${version}`); });
+      createScope().run(() => effect(() => { log.push(`scope of ${version}`); }));
+      return computed(() => count.get()).get;
+    },
+    effect: effect.bind(null, () => { log.push(`bound effect of ${version}`); }),
+    start: setTimeout.bind(null, () => log.push(`bound timer of ${version}`), 5),
+  };
+};
+/** In a scope of the version that runs, which owns what is made in it. */
+const use = () => createScope().run(() => {
+  const get = shared.given!.make();
+  shared.given!.effect();
+  shared.given!.start();
+  effect(() => { get(); log.push(`read by ${version}`); });
+});
 const names = ['Ada'];
 for (const name of names) signal(name);
 // module
@@ -37,6 +57,8 @@ run({ title: 'Rights' }, () => {
     ui.Text({ text: shown }),
     ui.Button({ label: 'Start', onInvoke: () => { shared.timer = setTimeout(() => log.push(`the timer of ${version}`), 30); } }),
     ui.Button({ label: 'Go on', onInvoke: () => shared.later.splice(0).forEach((f) => f()) }),
+    ui.Button({ label: 'Give', onInvoke: give }),
+    ui.Button({ label: 'Use', onInvoke: use }),
     ui.Button({ label: 'Add', onInvoke: () => count.update((n) => n + 1) }),
     ui.Button({ label: 'Log', onInvoke: () => { shown.set(log.join('; ') || 'nothing'); log.length = 0; } }),
   );

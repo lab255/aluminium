@@ -420,7 +420,7 @@ without a frame (test/dev/owners).
 | `Handle.focus()`, `Handle.write()`, `CellGridHandle.update()`, `CellGridHandle.requestFrame()` | the component: `Handle.write()` is every method that `ui.<Kind>.handle()` has beside `focus`, such as `scrollTo` | the handle, the code | left out |
 | `invokeCommand()`, `shell.invokeCommand` | the running version's command | the code | left out |
 | `registerFont()` | the core's fonts | the code | left out |
-| `keep()` | the session's slots. One that a starting version makes is its own until the commit; if the running version makes the same key meanwhile, that one stays, and the starting version is loaded again, once; the second time it fails | the code | gives what there is; makes nothing |
+| `keep()` | the session's slots. One that a starting version makes is its own until the commit; if the running version makes the same key meanwhile, that one stays, and the starting version is loaded again, once; the second time, or in the third load, it fails | the code | gives what there is; makes nothing |
 | `onReload()` | the session's clean-ups | the code | left out |
 | `setTimeout()`, `setInterval()`, `setImmediate()` | the session's timers | the code | done: a pinned module's own, which goes on |
 | `clearTimeout()`, `clearInterval()`, `clearImmediate()` | a timer. A version that is starting stops its own at once, any other at the commit | the timer, the code | done: a pinned module's own |

@@ -52,6 +52,38 @@
       {"apply": {"edit": {"app.ts": [["'one'", "'bad'"], ["// module", "void showAlert({ title: 'Sure?', window: shared.win }).then((answer) => log.push(`answer ${answer}`));\nthrow new Error('no');"]]}}, "is": {"outcome": "failed"}},
       {"cmd": "alerts", "is": []},
       {"cmd": "click", "label": "Log"},
-      {"check": "text", "is": "answer null"}] }
+      {"check": "text", "is": "answer null"}] },
+    { "name": "what the running version gave away works for it, in a scope too", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'eight'"]]}}, "is": {"outcome": "applied"}},
+      {"cmd": "click", "label": "Give"},
+      {"cmd": "click", "label": "Use"},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "effect of eight; scope of eight; bound effect of eight; read by eight; bound timer of eight"},
+      {"cmd": "click", "label": "Add"},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "read by eight"}] },
+    { "name": "what one gave that is over makes nothing that lives, whoever calls it, and wherever", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'nine'"]]}}, "is": {"outcome": "applied"}},
+      {"apply": {"edit": {"app.ts": [["'one'", "'ten'"]]}}, "is": {"outcome": "applied"}},
+      {"cmd": "click", "label": "Use"},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "read by ten"},
+      {"cmd": "click", "label": "Add"},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "nothing"}] },
+    { "name": "a write by code that is over leaves whole what the running version draws for it", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'eleven'"], ["// module", "void later().then(() => count.update((n) => n + 1));"]]}}, "is": {"outcome": "applied"}},
+      {"apply": {"edit": {"app.ts": [["'one'", "'twelve'"], ["    ui.Text({ text: shown }),", "    ui.Text({ text: shown }),\n    Dyn(() => { count.get(); effect(() => { log.push(`drawn by ${version}`); }); setTimeout(() => log.push(`timer of ${version}`), 5); return ui.Text({ text: 'drawn' }); }),"]]}}, "is": {"outcome": "applied"}},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "drawn by twelve; timer of twelve"},
+      {"cmd": "click", "label": "Go on"},
+      {"wait": 40},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "drawn by twelve; timer of twelve"}] }
   ]
 }

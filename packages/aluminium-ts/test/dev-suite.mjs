@@ -318,12 +318,12 @@ run({ title: 'Gate' }, () => ui.VStack({}, ui.Text({ text: shown }),
   ui.Button({ label: 'Show', onInvoke: () => shown.set(kept.status()) })));
 `;
   /** Have a version load that has `code`, and click `meanwhile` before it goes on. */
-  const whileItWaits = async (app, code, meanwhile) => {
+  const whileItWaits = async (app, code, meanwhile, from = GATE, to = from) => {
     const click = (label) => app.step({ cmd: 'click', label });
-    assert.equal((await app.apply({ files: { 'app.ts': GATE } })).outcome, 'applied');
+    assert.equal((await app.apply({ files: { 'app.ts': from } })).outcome, 'applied');
     await click('Arm');
     const { digest } = await app.client.status();
-    const change = app.client.apply({ id: 'waits', base: digest, files: { 'app.ts': GATE.replace('// module', code) } });
+    const change = app.client.apply({ id: 'waits', base: digest, files: { 'app.ts': to.replace('// module', code) } });
     await new Promise((r) => setTimeout(r, 100));
     // To settle would wait for the load.
     for (const label of [...meanwhile, 'Open']) app.session.command({ cmd: 'click', label });
@@ -366,6 +366,14 @@ run({ title: 'Gate' }, () => ui.VStack({}, ui.Text({ text: shown }),
   }));
   await test('one that runs and made the same key keeps it, and the other loads again', withApp({ loadTimeoutMs: 5000 }, async (app) => {
     const { result } = await whileItWaits(app, `${LOG} ${MADE} await kept.wait;`, []);
+    assert.equal(result.outcome, 'applied', JSON.stringify(result));
+    assert.match(await logOf(app), /made by what loads; made by what loads, disposed; made by what runs"/);
+  }));
+  await test('also when it had to load again before, for its signals', withApp({ loadTimeoutMs: 5000 }, async (app) => {
+    const from = `${GATE}\nconst names = ['a'];\nfor (const name of names) signal(name);`;
+    const code = `${LOG} const g = globalThis as { loads?: number }; g.loads = (g.loads ?? 0) + 1;
+if (g.loads > 1) ${MADE}\nif (g.loads === 2) await kept.wait;`;
+    const { result } = await whileItWaits(app, code, [], from, from.replace("['a']", "['a', 'b']"));
     assert.equal(result.outcome, 'applied', JSON.stringify(result));
     assert.match(await logOf(app), /made by what loads; made by what loads, disposed; made by what runs"/);
   }));
