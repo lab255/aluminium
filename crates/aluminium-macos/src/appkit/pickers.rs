@@ -67,7 +67,7 @@ use aluminium_core::protocol::{
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Sel};
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSColorPanel, NSColorWell, NSControl, NSControlSize, NSDatePicker,
@@ -94,6 +94,16 @@ pub(super) struct DateIvars {
     limits: Cell<(Option<DateTime>, Option<DateTime>)>,
 }
 
+thread_local! {
+    static DATE_PICKER_MADE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether there ever was a date picker. That its class is there does not
+/// say so: looking whether an object is one ([`put_back`]) registers it.
+fn any_date_picker_made() -> bool {
+    DATE_PICKER_MADE.get()
+}
+
 define_class!(
     // SAFETY: NSDatePicker has no subclassing requirements beyond its
     // designated initializer; `AluDatePicker` has no `Drop` impl.
@@ -118,6 +128,7 @@ define_class!(
 
 impl AluDatePicker {
     fn new(mtm: MainThreadMarker, id: WidgetId) -> Retained<Self> {
+        DATE_PICKER_MADE.set(true);
         let this = Self::alloc(mtm).set_ivars(DateIvars {
             id,
             shown: Cell::new(DateTime::UNIX_EPOCH),
@@ -959,8 +970,7 @@ impl Shared {
         if let Some(metrics) = &self.metrics {
             metrics.clear_dates();
         }
-        // No date picker was ever made: the class comes with the first.
-        if AnyClass::get(c"AluminiumDatePicker").is_none() {
+        if !any_date_picker_made() {
             return;
         }
         let pickers: Vec<Retained<AluDatePicker>> = {
@@ -995,5 +1005,18 @@ impl Shared {
                 well.destroy();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2::runtime::{AnyClass, NSObject};
+
+    #[test]
+    fn another_controls_refused_action_makes_no_date_picker() {
+        assert!(!put_back(&NSObject::new()));
+        assert!(AnyClass::get(c"AluminiumDatePicker").is_some());
+        assert!(!any_date_picker_made(), "there is none to look for");
     }
 }
