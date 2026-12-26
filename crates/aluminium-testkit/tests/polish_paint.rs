@@ -10,7 +10,7 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::metrics::{ControlMetrics, ScrollMetrics};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{NativeParent, SystemColor, TextStyle};
-use aluminium_core::theme::{DesignKit, LayoutMetrics, Platform};
+use aluminium_core::theme::{self, DesignKit, LayoutMetrics, Platform};
 use aluminium_core::{
     App, Appearance, PlatformMetrics, Rect, UiCore, WidgetId, WidgetKind, Window, WindowId,
 };
@@ -278,6 +278,59 @@ fn a_selected_rows_marker_leaves_the_ring_whole() {
             focus_ring_is_whole(&ui, W, row, FLUENT_RING, None),
         );
     }
+}
+
+/// A row's text starts 12 points in on Windows, 6 past the marker. The
+/// others have none and keep GNOME's 6 and macOS's 8 (where a label's frame
+/// is 2 points wider than its ink at each end).
+#[test]
+fn a_rows_text_keeps_clear_of_the_marker() {
+    for (preset, inset) in [
+        (Preset::Windows, 12.0),
+        (Preset::Gnome, 6.0),
+        (Preset::MacOS, 8.0),
+    ] {
+        for style in [ListStyle::Plain, ListStyle::Pane, ListStyle::Sidebar] {
+            let ui = on(preset, move || rows().style(style).into());
+            let row = ui.absolute_frame(row(&ui, "Row 1"));
+            let title = ui.absolute_frame(ui.find_by_text("Row 1").expect("the title"));
+            let ink = if preset == Preset::MacOS { 2.0 } else { 0.0 };
+            assert_eq!(title.x - row.x + ink, inset, "{preset} {style:?}");
+        }
+        assert_eq!(theme::row_inset(&preset.theme(), false), inset);
+        assert_eq!(theme::row_inset(&preset.theme(), true), inset);
+    }
+}
+
+/// The override: a theme's own row padding, on every platform.
+#[test]
+fn a_themes_own_row_padding_wins() {
+    for preset in Preset::ALL {
+        let mut own = preset.theme();
+        own.components.list_row.rest = own.components.list_row.rest.padding((20.0, 4.0));
+        assert_eq!(theme::row_inset(&own, false), 20.0);
+        let ui = mount(metrics(preset), own, (500.0, 400.0), || rows().into());
+        let row = ui.absolute_frame(row(&ui, "Row 1"));
+        let title = ui.absolute_frame(ui.find_by_text("Row 1").expect("the title"));
+        assert_eq!(title.x - row.x, 20.0, "{preset}");
+    }
+}
+
+/// On Windows a section's caption starts where its rows' icons do.
+#[test]
+fn a_sidebars_captions_line_up_with_its_rows() {
+    use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
+    let ui = on(Preset::Windows, || {
+        Sidebar::new(signal(Some(0u32)))
+            .section(
+                SidebarSection::new("Library")
+                    .item(SidebarItem::new(0u32, "Work"))
+                    .item(SidebarItem::new(1, "Home")),
+            )
+            .into()
+    });
+    let x = |text: &str| ui.absolute_frame(ui.find_by_text(text).expect(text)).x;
+    assert_eq!(x("Library"), x("Work"));
 }
 
 /// The audit's fault: a 3 × 16 marker at the row's edge.

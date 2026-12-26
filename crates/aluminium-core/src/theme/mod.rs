@@ -68,7 +68,7 @@ pub use kit::{
 pub use layout::{LayoutMetrics, Space, WidthRange};
 pub use menu::{MenuItemLook, MenuLook};
 pub use snapshot::{ThemePlace, ThemeSnapshot};
-pub use table::{sends_table_look, table_header_height, TABLE_HEADER_MIN};
+pub use table::{row_inset, sends_table_look, table_header_height, TABLE_HEADER_MIN};
 pub use terminal::{ensure_contrast, indexed_color, TerminalColors, TerminalPair};
 pub use tokens::{
     Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, FocusRingStyle, Insets,

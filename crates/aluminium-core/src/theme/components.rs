@@ -520,6 +520,12 @@ impl StateStyle {
     }
 }
 
+/// The list and sidebar rows as the table has them before a theme restyles
+/// them (`theme::row_inset` tells a theme's own padding from theirs).
+pub(super) fn stock_rows() -> (ComponentStyle, ComponentStyle) {
+    (standard::list_row(), standard::sidebar_row())
+}
+
 /// The parts of [`Components::standard`], one function per style.
 mod standard {
     use super::*;

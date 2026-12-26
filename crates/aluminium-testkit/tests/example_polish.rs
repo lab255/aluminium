@@ -75,8 +75,8 @@ struct Known {
 ///   under the list, a flexible gap the assertion does not recognise (the
 ///   resized mounts keep it).
 /// * `hit_targets` on the segmented control's segments (WS-2 / WS-7): each
-///   segment is a clickable surface 23pt tall inside the 32pt (Fluent) or
-///   34pt (GNOME) control, which is the hit target.
+///   segment is a clickable surface 28pt (Fluent) or 30pt (GNOME) tall in
+///   the 32pt or 34pt control, which is the hit target.
 /// * `window_margin` on counter's leading and top edges (WS-7): the
 ///   page's growing, centring `VStack` is not a native view, so the
 ///   assertion takes the content's union (centred in the page) for the
@@ -98,7 +98,12 @@ const KNOWN: &[Known] = &[
     Known {
         example: "colors-rs",
         assertion: "hit_targets",
-        contains: "x23]] in window 1 is",
+        contains: "x28]] in window 1 is",
+    },
+    Known {
+        example: "colors-rs",
+        assertion: "hit_targets",
+        contains: "x30]] in window 1 is",
     },
     Known {
         example: "counter-rs",

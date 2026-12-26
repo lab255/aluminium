@@ -2344,7 +2344,7 @@ impl RowLook {
     fn resolve(theme: &ThemeHandle, list_style: ListStyle) -> Self {
         let (style, height, spaces) = theme.with(|t| {
             let spaces = (
-                t.space(Space::Sm),
+                crate::theme::row_inset(t, list_style == ListStyle::Sidebar),
                 t.space(Space::Xxs),
                 t.space(Space::Control),
                 // Windows lists give a two-line row WinUI's 12pt margin

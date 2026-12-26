@@ -2588,7 +2588,7 @@ fn table_count<T: 'static>(items: &Items<T>) -> Memo<usize> {
 /// The columns' widths from the theme and their titles: (min, width, max).
 fn column_widths<T>(columns: &[TableColumn<T>], sortable: &[bool]) -> Vec<(f32, f32, Option<f32>)> {
     let theme = use_theme();
-    let (pad, mark) = theme.with(|t| (t.space(Space::Sm), t.layout.row_icon_size));
+    let (pad, mark) = theme.with(|t| (crate::theme::row_inset(t, false), t.layout.row_icon_size));
     let style = theme.type_style(TextRole::Body).text_style();
     columns
         .iter()
@@ -2681,7 +2681,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         let measurer = crate::runtime::current_measurer();
         let body = theme.type_style(TextRole::Body).text_style();
         let footnote = theme.type_style(TextRole::Footnote).text_style();
-        let pad = theme.with(|t| t.space(Space::Sm));
+        let pad = theme.with(|t| crate::theme::row_inset(t, false));
         Rc::new(move |cell: &Cell| {
             let measure = |text: &str, style: &crate::protocol::TextStyle| {
                 if text.is_empty() {
