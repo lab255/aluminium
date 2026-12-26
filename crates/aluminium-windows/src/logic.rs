@@ -511,6 +511,60 @@ pub(crate) fn ring_px(metrics: &ThemeMetrics, scale: f32) -> FocusRingBands {
     bands
 }
 
+/// The pixels a ring in a box of `(w, h)` with corners of `radii` touches,
+/// from `band.outer` to `band.inner` in from the edge: left, top, width and
+/// height, by runs of rows. The window a ring is painted in has this shape,
+/// so that it covers nothing else.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn ring_cover(
+    (w, h): (i32, i32),
+    radii: CornerRadii,
+    band: Band,
+) -> Vec<(i32, i32, i32, i32)> {
+    // How far in a corner's arc is at `off` from the edge it starts at.
+    let arc = |radius: f32, off: f32| match radius - off {
+        dy if dy > 0.0 => radius - (radius * radius - dy * dy).max(0.0).sqrt(),
+        _ => 0.0,
+    };
+    // The columns inside the outline `by` in from the edge, of what lies
+    // between `above` and `below` the two edges.
+    let across = |by: f32, above: f32, below: f32| {
+        let r = |radius: f32| (radius - by).max(0.0);
+        let left = arc(r(radii.top_left), above).max(arc(r(radii.bottom_left), below));
+        let right = arc(r(radii.top_right), above).max(arc(r(radii.bottom_right), below));
+        (by + left, w as f32 - by - right)
+    };
+    let row = |y: i32| {
+        let (top, bottom) = (y as f32, (y + 1) as f32);
+        let from = |by: f32| (top - by, h as f32 - by - bottom);
+        // Touched: where the outer outline is widest in this row.
+        let (above, below) = from(band.outer);
+        if above <= -1.0 || below <= -1.0 {
+            return [(0, 0); 2];
+        }
+        let (l, r) = across(band.outer, above + 1.0, below + 1.0);
+        let (l, r) = (l.floor().max(0.0) as i32, (r.ceil() as i32).min(w));
+        // Clear of it: where the inner one is narrowest.
+        let (above, below) = from(band.inner);
+        let (il, ir) = across(band.inner, above, below);
+        let (il, ir) = (il.ceil() as i32, ir.floor() as i32);
+        match above >= 0.0 && below >= 0.0 && il < ir {
+            true => [(l, il), (ir, r)],
+            false => [(l, r), (0, 0)],
+        }
+    };
+    let mut cover = Vec::new();
+    let mut y = 0;
+    while y < h {
+        let now = row(y);
+        let rows = (y..h).take_while(|y| row(*y) == now).count() as i32;
+        let runs = now.into_iter().filter(|(from, to)| from < to);
+        cover.extend(runs.map(|(from, to)| (from, y, to - from, rows)));
+        y += rows;
+    }
+    cover
+}
+
 /// `radii` in pixels.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn radii_px(radii: CornerRadii, scale: f32) -> CornerRadii {
@@ -870,6 +924,42 @@ mod tests {
         assert_eq!(ring_px(&one, 1.0).ring, Band::new(3.0, 5.0));
         one.focus_ring_width = 0.25;
         assert_eq!(ring_px(&one, 1.0).ring.width(), 1.0);
+    }
+
+    #[test]
+    fn a_rings_window_covers_the_ring_and_nothing_inside_it() {
+        let (w, h) = (40, 24);
+        let band = Band::new(0.0, 3.0);
+        for radius in [0.0, 4.0, 9.0, 12.0] {
+            let cover = ring_cover((w, h), CornerRadii::all(radius), band);
+            // How far in from the outline a point is.
+            let depth = |x: f32, y: f32| {
+                let (dx, dy) = (x.min(w as f32 - x), y.min(h as f32 - y));
+                match dx < radius && dy < radius {
+                    true => radius - (radius - dx).hypot(radius - dy),
+                    false => dx.min(dy),
+                }
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    let hits = |r: &&(i32, i32, i32, i32)| {
+                        r.0 <= x && x < r.0 + r.2 && r.1 <= y && y < r.1 + r.3
+                    };
+                    let hits = cover.iter().filter(hits).count();
+                    let middle = depth(x as f32 + 0.5, y as f32 + 0.5);
+                    let at = format!("({x}, {y}), radius {radius}: {middle}");
+                    // Half a diagonal and what the arc bends in a pixel.
+                    if middle > 0.0 && middle < 3.0 {
+                        assert_eq!(hits, 1, "{at}");
+                    } else if !(-0.8..=3.8).contains(&middle) {
+                        assert_eq!(hits, 0, "{at}");
+                    }
+                }
+            }
+        }
+        // Too small for a hole.
+        let cover = ring_cover((6, 5), CornerRadii::default(), band);
+        assert_eq!(cover, [(0, 0, 6, 5)]);
     }
 
     #[test]

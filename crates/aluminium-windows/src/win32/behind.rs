@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// What is at the bottom, behind every layer.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Base {
     Color(Rgba),
     /// A snapshot (`Snapshot`), and where the window being painted is in
@@ -55,7 +55,7 @@ pub(super) enum Base {
 }
 
 /// One painted surface behind a window, in that window's client pixels.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Layer {
     pub(super) rect: D2D_RECT_F,
     pub(super) radii: CornerRadii,
@@ -70,7 +70,7 @@ pub(super) struct Layer {
 }
 
 /// Everything behind a window, bottom first.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Behind {
     pub(super) base: Base,
     pub(super) layers: Vec<Layer>,
@@ -266,7 +266,7 @@ pub(super) fn has_outline(w: &WidgetData) -> bool {
 
 /// Where a point at `inside` in hosted widget `w` is in its table's client
 /// area: a host's frame is in its cell, and the rows scroll under it.
-fn in_table(w: &WidgetData, table: &WidgetData, inside: (i32, i32)) -> (i32, i32) {
+pub(super) fn in_table(w: &WidgetData, table: &WidgetData, inside: (i32, i32)) -> (i32, i32) {
     let mut at = [POINT {
         x: inside.0,
         y: inside.1,
@@ -326,6 +326,42 @@ fn clips(st: &State, id: WidgetId) -> Vec<Clip> {
     }
     clips.retain(|c| !c.holds(&seen));
     clips
+}
+
+/// The pixels of a box of `size` at `(x, y)` in `host`, the window of
+/// `parent`'s content, that the curves of what `parent` is and lies in cut
+/// ([`Behind::holes`]).
+pub(super) fn cut_in(
+    st: &State,
+    parent: NativeParent,
+    host: HWND,
+    (mut x, mut y): (i32, i32),
+    size: (i32, i32),
+) -> Vec<super::list_focus::Px> {
+    let p = match parent {
+        NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
+        NativeParent::TableCell(cell) => cell.table,
+        _ => return Vec::new(),
+    };
+    let Some(w) = st.widgets.get(&p.0) else {
+        return Vec::new();
+    };
+    // A table's cells are in a window in the table's.
+    if let Some(at) = super::list_focus::client_in(host, Some(w.hwnd)) {
+        (x, y) = (x + at.left, y + at.top);
+    }
+    let mut cut = Behind::face(Rgba::rgb(0, 0, 0));
+    cut.clips = clips(st, p);
+    if has_outline(w) {
+        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let (_, _, width, height) = rect_px(st, w);
+        let radii = radii_px(w.radii, dpi).fitted(width as f32, height as f32);
+        let border = border(w, dpi).map_or(0.0, |(_, width)| width);
+        let (rect, radii) = inset(rect_at((0, 0), (width, height)), radii, border);
+        cut.clips.push(Clip { rect, radii });
+    }
+    cut.shift(-x as f32, -y as f32);
+    cut.holes(size)
 }
 
 /// Whether an outline cuts some of what can be seen of widget `id`.

@@ -95,6 +95,7 @@ mod placeholder;
 mod pointer;
 mod procs;
 mod radio_paint;
+mod ring_window;
 mod services;
 mod spin;
 mod state;
@@ -158,6 +159,8 @@ mod tests_pointer_cover;
 mod tests_polish;
 #[cfg(test)]
 mod tests_primitives;
+#[cfg(test)]
+mod tests_ring;
 #[cfg(test)]
 mod tests_standard_and_steps;
 #[cfg(test)]
@@ -391,6 +394,7 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            ring_window: RefCell::new(None),
             list_focus: Cell::new(None),
             host_strips: Default::default(),
             curves: Default::default(),
@@ -786,6 +790,11 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         overlay_scroll::INDICATOR_CLASS,
         overlay_scroll::indicator_proc,
+        HBRUSH::default(),
+    )?;
+    register(
+        ring_window::RING_CLASS,
+        ring_window::ring_proc,
         HBRUSH::default(),
     )?;
     // The bar paints its whole client area in WM_PAINT and skips erasing.

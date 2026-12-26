@@ -259,6 +259,15 @@ blessing: the Windows goldens change once, with lists and tables together.
 | `logic.rs:475` | `fit_radii` → `CornerRadii::fitted`, or nothing: the radii arrive fitted. Keep its tests, pointed at the core's | – |
 | `win32/draw.rs:5–8`, `win32/order.rs:376–393` | Children are clipped to rectangles, so they paint over a rounded parent's corners and border. Clip decorative children to the parent's inner outline (rule 3). Leave editors' input regions alone | W5 |
 
+**The ring's window** (`win32/ring_window.rs`). Windows keeps a window from
+painting over its children, so a ring outside its control has a window of its
+own, at most one, in the window of `clip`'s content. It is shaped to the ring,
+cut to `room`, to what lies over the control (a popover, a dialog) and to the
+curves round it, takes no input and is no element for UI Automation. It is
+there only while the ring shows. An accepted limit: the smoothed pixels at the
+ring's edge are blended with what is behind the control, also where a
+neighbour is under them.
+
 Left for the Windows agent, with no new rule: W9. W11 (a lighter, secondary
 arrow in a select) is a look the core draws on every platform, so it is not
 part of this work.

@@ -633,7 +633,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
         opacity: f32,
     }
-    let (job, shape, corners, dpi, palette, focus_visual, parts) = {
+    let (job, shape, corners, dpi, palette, focus_visual, apart) = {
         let st = shared.state.borrow();
         let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
             return;
@@ -680,10 +680,10 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             Some((list, ..)) if list == id => None,
             _ => focused.then_some((id, 0)),
         };
-        let parts = super::list_focus::ringed_parts(&st, id);
-        (job, shape, w.radii, dpi, palette, focus_visual, (id, parts))
+        // `ring_window.rs` shows that one.
+        let apart = super::ring_window::has(w);
+        (job, shape, w.radii, dpi, palette, focus_visual, apart)
     };
-    let (id, parts) = parts;
     let flat = job.behind.flat();
     let plain = shape.is_none()
         && flat.is_some()
@@ -732,12 +732,9 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             }
         }
     }
-    let ringed = focus_visual.filter(|_| shape.is_none() && focus_cues_shown(hwnd));
-    if parts.is_some() && ringed.is_none() {
-        super::list_focus::set_part_strips(shared, id, Vec::new());
-    }
+    let ringed = focus_visual.filter(|_| shape.is_none() && !apart && focus_cues_shown(hwnd));
     if let Some((of, clear)) = ringed {
-        let mut rect = RECT {
+        let rect = RECT {
             right: rect.right - clear,
             ..*rect
         };
@@ -746,24 +743,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             .fill
             .map_or(under, |fill| super::widgets::composite(fill, under));
         let ring = super::draw::Ring::of(shared, of, palette, dpi, on);
-        let mut radii = super::draw::radii_px(corners, dpi);
-        if let Some(parts) = parts {
-            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            let depth = ring.bands.depth();
-            let frame = aluminium_core::protocol::Rect::new(0.0, 0.0, w as f32, h as f32);
-            let r = aluminium_core::theme::ring_frame(frame, false, parts, depth);
-            let (x, y) = (r.x.round() as i32, r.y.round() as i32);
-            let (w, h) = (r.width.round() as i32, r.height.round() as i32);
-            radii = CornerRadii::all(ring.small);
-            let strips = super::list_focus::strips((x, y, w, h), depth as i32);
-            super::list_focus::set_part_strips(shared, id, strips);
-            rect = RECT {
-                left: rect.left + x,
-                top: rect.top + y,
-                right: rect.left + x + w,
-                bottom: rect.top + y + h,
-            };
-        }
+        let radii = super::draw::radii_px(corners, dpi);
         super::draw::paint_focus_visual(shared, hdc, &rect, radii, &ring);
     }
 }

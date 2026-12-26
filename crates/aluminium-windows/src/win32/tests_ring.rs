@@ -1,0 +1,429 @@
+//! The window of a focus ring round a checkbox, a switch or a radio button
+//! (`ring_window.rs`): where it is, and that it is there only while the ring
+//! shows.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use aluminium_core::components::shell::Dialog;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{AccessibilityRole, Appearance, WidgetId, WidgetKind, WindowId};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS,
+};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, GetClassNameW, IsWindowVisible, WindowFromPoint,
+};
+
+use super::appearance::high_contrast;
+use super::driver::Win32TestDriver;
+use super::tests::{screen_rect, serial, SETTLE};
+use super::tests_buttons::{on_screen, Shot};
+use super::tests_primitives::focus_cues;
+
+const W: WindowId = WindowId(1);
+
+/// `view` in a window, light, in the app's own theme.
+fn shown(view: impl Fn() -> View + Clone + 'static) -> Win32TestDriver {
+    let app = App::new().window(Window::new("Ring", view).size(360.0, 260.0));
+    let mut driver = Win32TestDriver::new(app).unwrap();
+    driver.set_system_appearance(Some(Appearance::Light));
+    driver.pump(SETTLE);
+    driver
+}
+
+fn with_role(driver: &Win32TestDriver, role: AccessibilityRole) -> Vec<WidgetId> {
+    let st = driver.session().shared.state.borrow();
+    let ids = driver.widgets().into_iter();
+    let mut found: Vec<WidgetId> = ids
+        .filter(|id| st.widgets[&id.0].a11y.role == Some(role))
+        .collect();
+    found.sort_by_key(|id| screen_rect(st.widgets[&id.0].hwnd).top);
+    found
+}
+
+/// Focus the first control with `role`, as the keyboard does.
+fn focus(driver: &mut Win32TestDriver, role: AccessibilityRole) -> WidgetId {
+    let id = with_role(driver, role)[0];
+    driver.perform(id, NativeAction::Focus);
+    focus_cues(driver, true);
+    driver.pump(SETTLE);
+    id
+}
+
+/// The rings' windows in window 1, shown or not.
+fn rings(driver: &Win32TestDriver) -> Vec<HWND> {
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+        let mut name = [0u16; 64];
+        // SAFETY: the buffer is valid for writes; `found` is the vector below,
+        // which outlives the enumeration.
+        unsafe {
+            let n = GetClassNameW(hwnd, &mut name).max(0) as usize;
+            if String::from_utf16_lossy(&name[..n]) == "AluminiumFocusRing" {
+                (*(found.0 as *mut Vec<HWND>)).push(hwnd);
+            }
+        }
+        true.into()
+    }
+    let mut found: Vec<HWND> = Vec::new();
+    let window = driver.window_hwnd(W).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        let to = LPARAM(&mut found as *mut Vec<HWND> as isize);
+        let _ = EnumChildWindows(Some(window), Some(each), to);
+    }
+    found
+}
+
+/// What is asked of a control with the ring.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Change {
+    Remove,
+    Disable,
+    RemoveWhatItIsIn,
+    HideWhatItIsIn,
+    HideCues,
+    Blur,
+    Popover,
+    Dialog,
+}
+
+#[test]
+fn the_ring_goes_with_its_control_and_its_focus() {
+    let _serial = serial();
+    let roles = [
+        AccessibilityRole::Checkbox,
+        AccessibilityRole::Switch,
+        AccessibilityRole::RadioGroup,
+    ];
+    for role in roles {
+        for change in [
+            Change::Remove,
+            Change::Disable,
+            Change::RemoveWhatItIsIn,
+            Change::HideWhatItIsIn,
+            Change::HideCues,
+            Change::Blur,
+            Change::Popover,
+            Change::Dialog,
+        ] {
+            let at = format!("{role:?}, {change:?}");
+            let (there, on, around) = (signal(true), signal(true), signal(true));
+            let (hidden, over) = (signal(false), signal(None::<Change>));
+            let mut driver = shown(move || {
+                let control = move || -> View {
+                    match role {
+                        AccessibilityRole::Checkbox => Checkbox::new("Task").enabled(on).into(),
+                        AccessibilityRole::Switch => Switch::new().enabled(on).into(),
+                        _ => RadioGroup::new(["Small", "Large"]).enabled(on).into(),
+                    }
+                };
+                let control = move || match there.get() {
+                    true => control(),
+                    false => Text::new("Gone").into(),
+                };
+                let around = move || match around.get() {
+                    true => Scroll::new(Column::new().padding(12.0).child(Dyn::new(control)))
+                        .height(120.0)
+                        .into(),
+                    false => Text::new("All gone").into(),
+                };
+                let over = move || -> View {
+                    match over.get() {
+                        Some(Change::Popover) => {
+                            drop(Popover::new(|| TextInput::new().into()).show())
+                        }
+                        Some(_) => drop(Dialog::new("Sure?", || Text::new("Yes")).show()),
+                        None => {}
+                    }
+                    Text::new("Under it").into()
+                };
+                Column::new()
+                    .padding(12.0)
+                    .child(Surface::new().hidden(hidden).child(Dyn::new(around)))
+                    .child(Dyn::new(over))
+                    .into()
+            });
+            assert_eq!(rings(&driver).len(), 0, "{at}: before");
+            let id = focus(&mut driver, role);
+            let ring = rings(&driver);
+            assert_eq!(ring.len(), 1, "{at}: focused");
+            // SAFETY: a plain query on a live window.
+            assert!(unsafe { IsWindowVisible(ring[0]) }.as_bool(), "{at}");
+            let ui = driver.core().handle();
+            match change {
+                Change::Remove => ui.setter(&there).set(false),
+                Change::Disable => ui.setter(&on).set(false),
+                Change::RemoveWhatItIsIn => ui.setter(&around).set(false),
+                Change::HideWhatItIsIn => ui.setter(&hidden).set(true),
+                Change::HideCues => focus_cues(&mut driver, false),
+                // As when another app's window is activated.
+                // SAFETY: a plain call on the window's own thread.
+                Change::Blur => drop(unsafe { SetFocus(None) }),
+                Change::Popover | Change::Dialog => ui.setter(&over).set(Some(change)),
+            }
+            driver.pump(SETTLE);
+            let there = driver.widgets().contains(&id);
+            let gone = matches!(change, Change::Remove | Change::RemoveWhatItIsIn);
+            assert_eq!(there, !gone, "{at}: the control");
+            assert_eq!(rings(&driver).len(), 0, "{at}: after");
+            assert!(driver.take_error().is_none(), "{at}");
+        }
+    }
+}
+
+#[test]
+fn moving_the_focus_leaves_no_ring_behind() {
+    let _serial = serial();
+    let mut driver = shown(|| {
+        let boxes = (0..4).map(|i| Checkbox::new(format!("Task {i}")).into());
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .children(boxes.collect::<Vec<View>>())
+            .into()
+    });
+    let boxes = with_role(&driver, AccessibilityRole::Checkbox);
+    let used = || {
+        // SAFETY: plain queries.
+        [GR_GDIOBJECTS, GR_USEROBJECTS]
+            .map(|kind| i64::from(unsafe { GetGuiResources(GetCurrentProcess(), kind) }))
+    };
+    let mut round = |times: usize| {
+        for n in 0..times {
+            driver.perform(boxes[n % 4], NativeAction::Focus);
+            focus_cues(&mut driver, n % 5 != 0);
+            driver.pump(std::time::Duration::ZERO);
+            assert_eq!(rings(&driver).len(), usize::from(n % 5 != 0), "step {n}");
+        }
+        focus_cues(&mut driver, true);
+        driver.pump(SETTLE);
+        used()
+    };
+    let before = round(21);
+    let after = round(201);
+    for (kind, (before, after)) in before.into_iter().zip(after).enumerate() {
+        assert!(after - before <= 2, "kind {kind}: {before} to {after}");
+    }
+}
+
+/// The pointer goes through the ring to what is under it, and assistive
+/// technology never meets it.
+#[test]
+fn the_ring_takes_no_input_and_is_no_element() {
+    let _serial = serial();
+    let pressed = Rc::new(Cell::new(0));
+    let count = pressed.clone();
+    let mut driver = shown(move || {
+        let count = count.clone();
+        Column::new()
+            .padding(12.0)
+            .child(Checkbox::new("Task"))
+            .child(Button::new("Below").on_click(move || count.set(count.get() + 1)))
+            .into()
+    });
+    focus(&mut driver, AccessibilityRole::Checkbox);
+    let ring = rings(&driver)[0];
+    let r: RECT = screen_rect(ring);
+    let under = |x: i32, y: i32| {
+        // SAFETY: a plain query.
+        unsafe { WindowFromPoint(POINT { x, y }) }
+    };
+    for x in r.left..r.right {
+        for y in [r.top, r.top + 1, r.bottom - 2, r.bottom - 1] {
+            assert_ne!(under(x, y), ring, "at ({x}, {y})");
+        }
+    }
+    // SAFETY: COM on this thread (the driver initialized it); live elements.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let element = automation.ElementFromHandle(ring).unwrap();
+        assert!(!element.CurrentIsControlElement().unwrap().as_bool());
+        assert!(!element.CurrentIsContentElement().unwrap().as_bool());
+    }
+}
+
+/// The kinds of places a ring is asked for in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    Open,
+    Stretched,
+    ScrollEdge,
+    CardEdge,
+    Neighbour,
+    HalfScrolled,
+}
+
+const VIEW: f32 = 80.0;
+
+/// A checkbox in `place`, 40 points into a window.
+fn placed(place: Place) -> View {
+    let check = || Checkbox::new("Task");
+    let inside: View = match place {
+        Place::Open => check().into(),
+        Place::Stretched => check().width(260.0).into(),
+        Place::ScrollEdge | Place::HalfScrolled => {
+            let tall = Column::new()
+                .child(check())
+                .child(Surface::new().height(300.0));
+            Scroll::new(tall).height(VIEW).into()
+        }
+        Place::CardEdge => Surface::new()
+            .corner_radius(8.0)
+            .background(Rgba::rgb(250, 240, 230))
+            // At the straight part of its edge: its corners may cut the ring.
+            .child(
+                Column::new()
+                    .child(Surface::new().height(12.0))
+                    .child(check())
+                    .child(Surface::new().height(12.0)),
+            )
+            .into(),
+        Place::Neighbour => Column::new()
+            .child(Surface::new().height(20.0).background(BLUE))
+            .child(check())
+            .child(Surface::new().height(20.0).background(BLUE))
+            .into(),
+    };
+    Column::new().padding(40.0).child(inside).into()
+}
+
+const BLUE: Rgba = Rgba::rgb(20, 40, 220);
+/// Fluent's ring on a light window, over white: its outer stroke.
+const RING: i32 = 0x1A;
+
+fn is_ring(pixel: u32) -> bool {
+    [16, 8, 0]
+        .iter()
+        .all(|s| (((pixel >> s) & 0xFF) as i32 - RING).abs() <= 14)
+}
+
+/// The box round the ring's outer stroke in what window 1 shows of the 20
+/// points round `at` (screen pixels), in `at`'s pixels: left, top, right and
+/// bottom.
+fn seen(driver: &Win32TestDriver, at: RECT, scale: f32) -> [i32; 4] {
+    let out = (20.0 * scale) as i32;
+    let area = RECT {
+        left: at.left - out,
+        top: at.top - out,
+        right: at.right + out,
+        bottom: at.bottom + out,
+    };
+    let shot = Shot::at_screen(driver, area);
+    let long = |n: usize| n as f32 > 12.0 * scale;
+    let column = |x: &i32| long((0..shot.h).filter(|y| is_ring(shot.at(*x, *y))).count());
+    let row = |y: &i32| long((0..shot.w).filter(|x| is_ring(shot.at(*x, *y))).count());
+    let columns: Vec<i32> = (0..shot.w).filter(column).collect();
+    let rows: Vec<i32> = (0..shot.h).filter(row).collect();
+    let ends = |v: &[i32]| match (v.first(), v.last()) {
+        (Some(a), Some(b)) => (a - out, b + 1 - out),
+        _ => (0, 0),
+    };
+    let ((left, right), (top, bottom)) = (ends(&columns), ends(&rows));
+    [left, top, right, bottom]
+}
+
+/// The ring is where the core has it, painted whole, over the neighbours, and
+/// cut only where the control is.
+#[test]
+fn the_ring_is_outside_as_far_as_there_is_room() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    for place in [
+        Place::Open,
+        Place::Stretched,
+        Place::ScrollEdge,
+        Place::CardEdge,
+        Place::Neighbour,
+    ] {
+        for scale in [1.0, 1.5, 2.0] {
+            let at = format!("{place:?} at {scale}");
+            let mut driver = shown(move || placed(place));
+            driver.simulate_scale(W, scale).unwrap();
+            driver.pump(SETTLE);
+            let id = focus(&mut driver, AccessibilityRole::Checkbox);
+            let control = screen_rect(driver.hwnd(id).unwrap());
+            let metrics = Theme::fluent().metrics;
+            let core = driver.core().focus_ring(id, &metrics).unwrap().frame;
+            let px = |v: f32| (v * scale).round() as i32;
+            let wanted = [
+                px(core.x),
+                px(core.y),
+                px(core.x + core.width),
+                px(core.y + core.height),
+            ];
+            assert_eq!(seen(&driver, control, scale), wanted, "{at}");
+            // What that means here, in points from the control's corner: 4
+            // outside, or at the edge that cuts it.
+            let left = match place {
+                Place::Open | Place::Stretched | Place::Neighbour => -4.0,
+                _ => 0.0,
+            };
+            assert_eq!(
+                wanted[0],
+                px(left),
+                "{at}: the box is at the control's edge"
+            );
+        }
+    }
+}
+
+/// Each step of a scroll view moves the side of the ring that its edge clamps,
+/// leaves the others where they are in the content and nothing of the ring
+/// behind.
+#[test]
+fn a_clamped_side_follows_each_scroll_step() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    for scale in [1.0, 2.0] {
+        let mut driver = shown(|| placed(Place::HalfScrolled));
+        driver.simulate_scale(W, scale).unwrap();
+        driver.pump(SETTLE);
+        let id = focus(&mut driver, AccessibilityRole::Checkbox);
+        let scroll = super::tests::nth(&driver, WidgetKind::Scroll, 0);
+        let hwnd = driver.hwnd(id).unwrap();
+        let shared = driver.session().shared.clone();
+        let metrics = Theme::fluent().metrics;
+        let window = driver.window_hwnd(W).unwrap();
+        let mut tops = Vec::new();
+        for to in [0, 1, 2, 3, 5, 9, 14, 9, 4, 2, 1, 0] {
+            let to = (to as f32 * scale) as i32;
+            super::frames::scroll_to(&shared, scroll, to);
+            // Until it is painted.
+            driver.pump(std::time::Duration::from_millis(40));
+            let core = driver.core().focus_ring(id, &metrics).unwrap();
+            let control = screen_rect(hwnd);
+            let ring = screen_rect(rings(&driver)[0]);
+            let px = |v: f32| (v * scale).round() as i32;
+            let top = ring.top - control.top;
+            assert_eq!(top, px(core.frame.y), "at {to}, scale {scale}");
+            assert_eq!(ring.left - control.left, px(core.frame.x), "at {to}");
+            tops.push(top);
+            // The bottom is where it was in the content.
+            let bottom = px(core.frame.y + core.frame.height);
+            assert_eq!(ring.bottom - control.top, bottom, "at {to}, scale {scale}");
+            let was = on_screen(window);
+            super::tests_buttons::repaint_all(window);
+            let now = on_screen(window);
+            let wide = (360.0 * scale) as usize;
+            let differ = (0..was.len()).filter(|i| was[*i] != now[*i]);
+            let stale: Vec<_> = differ
+                .map(|i| (i % wide, i / wide, was[i], now[i]))
+                .collect();
+            assert!(stale.is_empty(), "at {to}, scale {scale}: {stale:x?}");
+        }
+        tops.dedup();
+        assert!(tops.len() > 2, "it never moved: {tops:?}");
+    }
+}

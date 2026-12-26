@@ -271,9 +271,6 @@ fn after_move(shared: &Rc<Shared>, m: &Move) {
     let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
         return;
     };
-    if !m.still {
-        super::list_focus::part_moved(shared, id);
-    }
     match kind {
         // It paints what is behind it, which is another part now. Windows
         // would move the old picture along. One that stayed is as it was: a

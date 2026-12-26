@@ -504,6 +504,9 @@ pub(super) struct Shared {
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// Where the focused list shows its focus visual (`list_focus.rs`).
     pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
+    /// The window of a checkbox's, switch's or radio button's focus ring, while
+    /// one shows.
+    pub(super) ring_window: RefCell<Option<super::ring_window::Shown>>,
     /// The strips of hosted cells' windows that the ring of their row needs
     /// (`list_focus::set_host_strips`), by widget.
     pub(super) host_strips: RefCell<HashMap<u64, Vec<super::list_focus::Px>>>,

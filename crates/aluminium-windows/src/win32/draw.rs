@@ -562,7 +562,7 @@ pub(super) fn paint_field_strokes(
 }
 
 /// One surface's shadow, resolved for painting by what it falls on.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct ChildShadow {
     /// The surface's rectangle in the client pixels of the window painted.
     pub(super) rect: D2D_RECT_F,
@@ -1344,9 +1344,6 @@ fn focus_colors(palette: Palette) -> (Rgba, Rgba) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Ring {
     pub(super) bands: FocusRingBands,
-    /// The corners of a ring round a control's parts, pixels
-    /// (`theme::ring_frame`): the theme's `RadiusSmall`.
-    pub(super) small: f32,
     outer: Rgba,
     inner: Rgba,
 }
@@ -1356,15 +1353,11 @@ impl Ring {
     /// the command bar, an alert.
     pub(super) fn fluent(palette: Palette, dpi: u32) -> Self {
         thread_local! {
-            static FLUENT: (aluminium_core::theme::ThemeMetrics, f32) = {
-                let theme = Theme::fluent();
-                (theme.metrics, theme.metrics.radius.small)
-            };
+            static FLUENT: aluminium_core::theme::ThemeMetrics = Theme::fluent().metrics;
         }
         let (outer, inner) = focus_colors(palette);
         Ring {
-            bands: FLUENT.with(|(metrics, _)| ring_px(metrics, dpi as f32 / 96.0)),
-            small: FLUENT.with(|(_, small)| small * dpi as f32 / 96.0),
+            bands: FLUENT.with(|metrics| ring_px(metrics, dpi as f32 / 96.0)),
             outer,
             inner,
         }
@@ -1396,7 +1389,6 @@ impl Ring {
         };
         let ring = Ring {
             bands,
-            small: theme.theme().metrics.radius.small * dpi as f32 / 96.0,
             outer,
             inner: fluent.inner,
         };

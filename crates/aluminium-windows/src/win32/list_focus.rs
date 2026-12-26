@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{AccessibilityRole, NativeParent, Rect, WidgetId, WidgetKind};
+use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
 use aluminium_core::theme::{focused_row, FocusRow};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -106,78 +106,6 @@ pub(super) fn set_host_strips(shared: &Shared, id: WidgetId, strips: Vec<Px>) {
     leave_strips(shared, hosts, &strips);
 }
 
-/// The same for the ring that surface `id` has round its parts
-/// (`theme::ring_frame`), which it draws and they cover: a check box starts
-/// at the edge of its frame.
-pub(super) fn set_part_strips(shared: &Shared, id: WidgetId, strips: Vec<Px>) {
-    let parts: Vec<(u64, HWND)> = {
-        let Ok(st) = shared.state.try_borrow() else {
-            return;
-        };
-        let inside = st.top_order.get(&NativeParent::SurfaceContent(id));
-        let parts = inside.into_iter().flatten();
-        parts
-            .filter_map(|part| Some((part.0, st.widgets.get(&part.0)?.hwnd)))
-            .collect()
-    };
-    leave_strips(shared, parts, &strips);
-}
-
-/// What the ring of surface `id` goes round, if that is not all of it
-/// (`theme::rings_its_parts`): the frames, in its pixels, of what shows in
-/// it.
-pub(super) fn ringed_parts(st: &State, id: WidgetId) -> Option<Vec<Rect>> {
-    let paints = |w: &WidgetData| {
-        w.background.is_some_and(|c| c.a > 0) || super::behind::border(w, 96).is_some()
-    };
-    let w = st.widgets.get(&id.0)?;
-    if paints(w) || !aluminium_core::theme::rings_its_parts(w.a11y.role) {
-        return None;
-    }
-    let mut parts = Vec::new();
-    let mut inside = vec![(id, (0, 0))];
-    while let Some((at, (dx, dy))) = inside.pop() {
-        let children = st.top_order.get(&NativeParent::SurfaceContent(at));
-        for child in children.into_iter().flatten() {
-            let Some(w) = st.widgets.get(&child.0).filter(|w| !w.hidden) else {
-                continue;
-            };
-            let (x, y, width, height) = super::behind::rect_px(st, w);
-            let (x, y) = (x + dx, y + dy);
-            if w.kind == WidgetKind::Surface && !paints(w) {
-                inside.push((*child, (x, y)));
-            } else {
-                parts.push(Rect::new(x as f32, y as f32, width as f32, height as f32));
-            }
-        }
-    }
-    Some(parts)
-}
-
-/// Widget `id` moved: the ring that the focused surface it is in has round
-/// its parts goes elsewhere.
-pub(super) fn part_moved(shared: &Shared, id: WidgetId) {
-    let st = shared.state.borrow();
-    // SAFETY: a plain query.
-    let focus = unsafe { GetFocus() };
-    let Some(on) = st.widget_ids.get(&key(focus)).copied() else {
-        return;
-    };
-    let within = |parent: Option<NativeParent>| match parent {
-        Some(NativeParent::SurfaceContent(p)) => Some(p),
-        _ => None,
-    };
-    let mut at = Some(id);
-    while let Some(inside) = at {
-        at = within(st.widgets.get(&inside.0).map(|w| w.parent));
-        if at == Some(on) && ringed_parts(&st, on).is_some() {
-            // SAFETY: a live window of this thread.
-            let _ = unsafe { InvalidateRect(Some(focus), None, false) };
-            return;
-        }
-    }
-}
-
 /// Have each of `windows` leave out what of `strips`, in its parent's pixels,
 /// it covers, instead of what it left out before.
 fn leave_strips(shared: &Shared, windows: Vec<(u64, HWND)>, strips: &[Px]) {
@@ -242,6 +170,7 @@ pub(super) fn update(shared: &Rc<Shared>) {
 /// As [`update`], with the focus on `focus`: during `WM_SETFOCUS` and
 /// `WM_KILLFOCUS`, whose windows it is passing between.
 pub(super) fn set(shared: &Rc<Shared>, focus: HWND) {
+    super::ring_window::update(shared, focus);
     let list = focused_list(&shared.state.borrow(), focus);
     // The theme is read with nothing borrowed.
     let now = list.and_then(|(list, dpi)| {
