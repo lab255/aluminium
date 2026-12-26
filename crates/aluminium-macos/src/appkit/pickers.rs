@@ -731,7 +731,9 @@ impl AluColorWell {
         }
     }
 
-    /// Whether the user is choosing: the pointer is down in the panel.
+    /// Whether the user is choosing: the pointer is down in the panel. That
+    /// the button is up does not say it is over: a busy app has the last
+    /// events of the drag still to come, and each would be a choice.
     fn in_drag(&self) -> bool {
         let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
         self.is_held()
@@ -755,7 +757,7 @@ impl AluColorWell {
         let well = objc2::rc::Weak::from_retained(&self.retain());
         let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
             match well.load() {
-                Some(well) if well.is_held() && well.can_answer() => {}
+                Some(well) if well.in_drag() && well.can_answer() => {}
                 // Also as an alert comes up over a drag: that drops it.
                 Some(well) => well.settle(),
                 // SAFETY: the timer is alive while its block runs.

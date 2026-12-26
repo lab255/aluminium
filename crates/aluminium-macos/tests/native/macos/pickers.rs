@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
+use std::ptr::NonNull;
 use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WindowCapture};
@@ -14,6 +15,7 @@ use aluminium_core::{
     WidgetId, WidgetKind, WindowId,
 };
 use aluminium_macos::MacosTestDriver;
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
@@ -22,8 +24,8 @@ use objc2_app_kit::{
     NSEventModifierFlags, NSEventType, NSView, NSWindow,
 };
 use objc2_foundation::{
-    NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSString,
-    NSSystemTimeZoneDidChangeNotification, NSTimeZone,
+    NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes,
+    NSString, NSSystemTimeZoneDidChangeNotification, NSTimeZone, NSTimer,
 };
 
 use super::common::{
@@ -79,6 +81,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_drag_in_the_colour_panel_ends_with_a_commit",
         a_drag_in_the_colour_panel_ends_with_a_commit,
+    ),
+    (
+        "pickers::a_drag_heard_late_is_still_one_choice",
+        a_drag_heard_late_is_still_one_choice,
     ),
     (
         "pickers::another_well_commits_the_first",
@@ -229,23 +235,27 @@ fn shows(well: &NSColorWell, color: Rgba) -> bool {
         && near(srgb.blueComponent(), color.b)
 }
 
-/// Post pointer events at points of `window`, in its base coordinates, and
-/// run the loop.
+/// Post a pointer event at a point of `window`, in its base coordinates.
+fn post_pointer(window: &NSWindow, kind: NSEventType, at: NSPoint) {
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        at,
+        NSEventModifierFlags::empty(),
+        NSProcessInfo::processInfo().systemUptime(),
+        window.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    )
+    .expect("a mouse event");
+    NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+}
+
+/// Post pointer events to `window`, and run the loop.
 fn pointer(driver: &mut MacosTestDriver, window: &NSWindow, events: &[(NSEventType, NSPoint)]) {
     for &(kind, at) in events {
-        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            kind,
-            at,
-            NSEventModifierFlags::empty(),
-            NSProcessInfo::processInfo().systemUptime(),
-            window.windowNumber(),
-            None,
-            0,
-            1,
-            1.0,
-        )
-        .expect("a mouse event");
-        NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+        post_pointer(window, kind, at);
     }
     driver.run_for(Duration::from_millis(300));
 }
@@ -895,6 +905,12 @@ fn views(view: &NSView) -> Vec<Retained<NSView>> {
 
 /// Drag across the panel's colour wheel.
 fn drag_in_panel(driver: &mut MacosTestDriver) {
+    let events = drag_on_wheel();
+    pointer(driver, &panel(), &events);
+}
+
+/// The events of a drag over the panel's wheel.
+fn drag_on_wheel() -> Vec<(NSEventType, NSPoint)> {
     let panel = panel();
     let content = panel.contentView().expect("content");
     let wheel = views(&content)
@@ -914,7 +930,7 @@ fn drag_in_panel(driver: &mut MacosTestDriver) {
     let mut events = vec![(NSEventType::LeftMouseDown, at(0.0))];
     events.extend((1..=4).map(|i| (NSEventType::LeftMouseDragged, at(8.0 * f64::from(i)))));
     events.push((NSEventType::LeftMouseUp, at(32.0)));
-    pointer(driver, &panel, &events);
+    events
 }
 
 /// The pointer moves over the wheel, and is let go of.
@@ -940,6 +956,41 @@ fn a_drag_in_the_colour_panel_ends_with_a_commit() {
             ColorUpdate::Live => assert!(heard.len() > 1, "each step: {heard:?}"),
             _ => assert_eq!(heard.len(), 1, "the last one only"),
         }
+    }
+}
+
+/// A busy app gets the events of a drag late, when the user has let go of
+/// the button already. It is over with its last event, not before.
+fn a_drag_heard_late_is_still_one_choice() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        let mut driver = two_wells(update);
+        let a = well(&driver, 0);
+        click_well(&mut driver, &a);
+        panel().setMode(NSColorPanelMode::Wheel);
+        driver.run_for(Duration::from_millis(500));
+        let id = of_kind(&driver, WidgetKind::ColorWell)[0];
+        driver.take_color_reports(id);
+        // Longer apart than the backend looks for the release.
+        let left = RefCell::new(drag_on_wheel().into_iter());
+        let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
+            match left.borrow_mut().next() {
+                Some((kind, at)) => post_pointer(&panel(), kind, at),
+                // SAFETY: the timer is alive while its block runs.
+                None => unsafe { timer.as_ref() }.invalidate(),
+            }
+        });
+        // SAFETY: the block takes the timer, as the API requires; the mode
+        // is Foundation's immutable common-modes constant.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.1, true, &block);
+            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+        driver.run_for(Duration::from_millis(1500));
+        let told = driver.take_color_reports(id);
+        let finals = told.iter().filter(|(_, committed)| *committed).count();
+        assert_eq!(finals, 1, "{update:?}: {told:?}");
+        assert!(told.last().unwrap().1, "{update:?}: {told:?}");
+        assert_eq!(told.len() > 1, update == ColorUpdate::Live, "{told:?}");
     }
 }
 
