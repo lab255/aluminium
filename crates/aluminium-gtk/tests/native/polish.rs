@@ -9,6 +9,7 @@
 use crate::harness::Case;
 use aluminium_core::components::content::{Cell, Table, TableColumn};
 use aluminium_core::components::shell::{AlertAction, Dialog};
+use aluminium_core::controls::Segmented;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Mutation, Prop, SurfaceRole};
@@ -96,6 +97,10 @@ pub const CASES: &[Case] = &[
     (
         "polish_a_ring_outside_its_control_goes_in_only_where_there_is_no_room",
         a_ring_outside_its_control_goes_in_only_where_there_is_no_room,
+    ),
+    (
+        "polish_a_segments_and_a_swatchs_ring_stay_in_their_frames",
+        a_segments_and_a_swatchs_ring_stay_in_their_frames,
     ),
     (
         "polish_a_ring_is_cut_with_a_control_scrolled_half_away",
@@ -1315,6 +1320,47 @@ fn a_ring_outside_its_control_goes_in_only_where_there_is_no_room() {
                 hit.is_none_or(|w| w != control && !w.is_ancestor(&control)),
                 "{name}: the ring takes the pointer"
             );
+        }
+    }
+}
+
+/// Segments and swatches have the roles of radio buttons, but paint a track
+/// or a colour of their own: their ring is inside that.
+fn a_segments_and_a_swatchs_ring_stay_in_their_frames() {
+    let mut driver = boot_with(
+        DesignKit::paper().build(),
+        || {
+            VStack::new()
+                .padding(20.0)
+                .gap(20.0)
+                .child(Segmented::new(["Day", "Week"]))
+                .child(
+                    ColorPicker::new(signal(Rgba::rgb(40, 120, 60)))
+                        .style(ColorPickerStyle::Swatches),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    let before = Shot::of(&driver);
+    for part in ["the segments", "a swatch"] {
+        driver.tab(MAIN, true);
+        driver.pump(SETTLE);
+        let shot = Shot::of(&driver);
+        let at = frame(&driver, driver.focused().expect("a focus"));
+        let across = |y: f32| {
+            let line = |d: f32| (at.x - 8.0 + d, y);
+            changed_runs(&before, &shot, line, at.width + 16.0)
+        };
+        let runs = across(at.y + at.height / 2.0);
+        let (first, last) = (runs.first(), runs.last());
+        let (first, last) = (first.expect("a ring").0, last.expect("a ring").1);
+        assert!(
+            first >= 8.0 && last <= at.width + 8.0,
+            "{part} {at:?}: {runs:?}"
+        );
+        for y in [at.y - 1.0, at.y - 3.0, at.y + at.height + 1.0] {
+            assert_eq!(across(y), [], "{part}: outside its frame, at {y}");
         }
     }
 }

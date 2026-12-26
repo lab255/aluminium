@@ -16,7 +16,7 @@
 //! * **how wide** the ring is: the theme's, moved inside the control
 //!   ([`FocusRingBands::within`]);
 //! * **what it is round**: the surface; or, for a checkbox, a switch or a
-//!   radio button, what it paints, from outside. The core says where that is
+//!   radio group, what it paints, from outside. The core says where that is
 //!   ([`UiCore::focus_ring`](aluminium_core::UiCore::focus_ring)), and the
 //!   nearest thing that clips the control paints it, over what else is in
 //!   it: the control cannot paint outside its own frame;
@@ -38,9 +38,10 @@ use aluminium_core::protocol::{
     AccessibilityRole, Appearance, NativeParent, Rect, Rgba, SystemColor, WidgetId,
 };
 use aluminium_core::theme::{
-    ensure_contrast, focused_row, rings_its_parts, ColorToken, FocusRingBands, FocusRow, Platform,
-    ThemeMetrics, ThemePlace, ThemeSnapshot,
+    ensure_contrast, focused_row, rings_its_parts, rings_outside, ColorToken, FocusRingBands,
+    FocusRow, Platform, ThemeMetrics, ThemePlace, ThemeSnapshot,
 };
+use aluminium_core::RingPlace;
 use gtk4::prelude::*;
 use std::rc::Rc;
 
@@ -92,9 +93,13 @@ pub(super) fn scrolled(shared: &Shared) {
     let outside = |r: &Ring| Some((r.clone(), r.outside.clone()?));
     let ring = shared.ring.borrow().as_ref().and_then(outside);
     if let Some((mut ring, metrics)) = ring {
-        if let Some((on, spot)) = spot(shared, ring.round, &metrics) {
+        // Not while the state is borrowed: the core asks how far things are
+        // scrolled.
+        let place = shared.core.focus_ring(ring.round, &metrics);
+        let put = place.and_then(|place| in_clip(&shared.state.borrow(), &place));
+        if let Some((on, spot)) = put {
             (ring.on, ring.paint.spot) = (on, Some(spot));
-            place(shared, Some(ring));
+            self::place(shared, Some(ring));
         }
         return;
     }
@@ -126,39 +131,39 @@ fn place(shared: &Shared, ring: Option<Ring>) {
     *slot = ring;
 }
 
-/// Where the core has the ring of `id`, which is outside it, and what paints
-/// it there. `None` while the core is busy, or before it laid `id` out.
-fn spot(shared: &Shared, id: WidgetId, metrics: &ThemeMetrics) -> Option<(Canvas, RingSpot)> {
-    // Not while the state is borrowed: the core asks how far things are
-    // scrolled.
-    let place = shared.core.focus_ring(id, metrics)?;
-    let state = shared.state.borrow();
-    let on = match place.clip {
-        NativeParent::Window(window) => state.windows.get(&window)?.root.clone(),
-        NativeParent::ScrollContent(of) | NativeParent::SurfaceContent(of) => {
-            state.widgets.get(&of)?.native.child_canvas(place.clip)?
+/// The content of the nearest clip round a control, which paints a ring
+/// outside it, and where.
+fn in_clip(state: &State, place: &RingPlace) -> Option<(Canvas, RingSpot)> {
+    let owner = match place.clip {
+        NativeParent::Window(window) => {
+            let root = state.windows.get(&window)?.root.clone();
+            return Some((root, spot(place, place.origin)));
         }
-        NativeParent::SplitPane { split, .. } => {
-            state.widgets.get(&split)?.native.child_canvas(place.clip)?
-        }
-        NativeParent::TableCell(cell) => state
-            .widgets
-            .get(&cell.table)?
-            .native
-            .child_canvas(place.clip)?,
+        NativeParent::ScrollContent(id) | NativeParent::SurfaceContent(id) => id,
+        NativeParent::SplitPane { split, .. } => split,
+        NativeParent::TableCell(cell) => cell.table,
         _ => return None,
     };
-    let (x, y) = place.origin;
+    let on = state.widgets.get(&owner)?.native.child_canvas(place.clip)?;
+    Some((on, spot(place, place.origin)))
+}
+
+/// `place` for a canvas in which the control is at `origin`.
+fn spot(place: &RingPlace, (x, y): (f32, f32)) -> RingSpot {
     let at = |r: Rect| Rect::new(r.x + x, r.y + y, r.width, r.height);
-    let (frame, room) = (at(place.frame), at(place.room));
     let r = place.radii;
-    let spot = RingSpot {
-        frame,
+    RingSpot {
+        frame: at(place.frame),
         radii: [r.top_left, r.top_right, r.bottom_right, r.bottom_left],
         // All of it shows: then what scrolls it need not paint it again.
-        room: (!holds(room, frame)).then_some(room),
-    };
-    Some((on, spot))
+        room: (!holds(place.room, place.frame)).then(|| at(place.room)),
+    }
+}
+
+/// Whether a surface shows a background or a border.
+fn paints(style: &super::canvas::SurfaceStyle) -> bool {
+    let seen = |c: Option<gtk4::gdk::RGBA>| c.is_some_and(|c| c.alpha() > 0.0);
+    seen(style.background) || (style.border_width > 0.0 && seen(style.border))
 }
 
 /// The ring of the focused widget `id`, on its `row` if all of that shows.
@@ -179,15 +184,23 @@ fn ring(shared: &Shared, id: WidgetId, row: Option<WidgetId>) -> Option<Ring> {
     };
     let metrics = &theme.theme().metrics;
     let bands = FocusRingBands::within(metrics);
-    let role = |id| Some(shared.state.borrow().widgets.get(&id)?.state.a11y_role);
-    let outside = rings_its_parts(role(id)?).then(|| Rc::new(*metrics));
-    let place = match &outside {
-        Some(metrics) => match spot(shared, id, metrics) {
+    let shown = shared.state.borrow().widgets.get(&id).and_then(|entry| {
+        let Native::Surface { style, .. } = &entry.native else {
+            return None;
+        };
+        Some((entry.state.a11y_role, paints(style)))
+    });
+    let (role, painted) = shown?;
+    // One with a background or border of its own has the ring on that, as
+    // every other surface does.
+    let place = match rings_its_parts(role) && !painted {
+        true => match shared.core.focus_ring(id, metrics) {
             None => return as_it_was(),
             place => place,
         },
-        None => None,
+        false => None,
     };
+    let outside = rings_outside(role) && place.is_some();
     let state = shared.state.borrow();
     let canvas = |id: WidgetId| match &state.widgets.get(&id)?.native {
         Native::Surface { canvas, .. } => Some((id, canvas.clone())),
@@ -202,7 +215,12 @@ fn ring(shared: &Shared, id: WidgetId, row: Option<WidgetId>) -> Option<Ring> {
         return None;
     };
     let (on, spot) = match place {
-        Some((on, spot)) => (on, Some(spot)),
+        Some(place) if outside => {
+            let (on, spot) = in_clip(&state, &place)?;
+            (on, Some(spot))
+        }
+        // A tab's is round its label, in its own frame.
+        Some(place) => (round.1.clone(), Some(spot(&place, (0.0, 0.0)))),
         None => (round.1.clone(), None),
     };
     let fill = style.background.map(super::driver_c::rgba);
@@ -221,7 +239,7 @@ fn ring(shared: &Shared, id: WidgetId, row: Option<WidgetId>) -> Option<Ring> {
             spot,
             strokes: strokes.map(|(band, c)| (band, gdk(c))).collect(),
         },
-        outside,
+        outside: outside.then(|| Rc::new(*metrics)),
     })
 }
 
