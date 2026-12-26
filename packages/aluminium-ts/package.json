@@ -47,7 +47,13 @@
     "host/runner.js",
     "host/runner.d.ts",
     "host/worker.js",
-    "host/platform.js"
+    "host/platform.js",
+    "host/dev.js",
+    "host/dev-mode.js",
+    "host/dev-cli.js",
+    "host/dev-watch.js",
+    "host/dev-mode.d.ts",
+    "dev.js"
   ],
   "scripts": {
     "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs && node test/host-types.mjs",

@@ -1,0 +1,11 @@
+[
+  { "name": "an error has the column it has on disk", "do": [
+    {"cmd": "click", "label": "Throw"},
+    {"event": "error", "is": {"message": "far", "at": {"path": "app.ts", "line": 3, "column": 103}}}] },
+  { "name": "a signal on such a line keeps its value for ever", "do": [
+    {"cmd": "click", "label": "Type"},
+    {"repeat": 12, "do": [{"apply": {"files": {"a.ts": "export const a = 'a';\n"}}, "is": {"outcome": "applied", "lost": {"signals": []}, "kept": {"signals": 1}}}]},
+    {"check": "text", "is": "near typed ab"},
+    {"cmd": "click", "label": "Throw"},
+    {"event": "error", "is": {"message": "far", "at": {"path": "app.ts", "line": 3, "column": 103}}}] }
+]

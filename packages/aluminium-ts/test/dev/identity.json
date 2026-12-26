@@ -1,0 +1,69 @@
+[
+  { "name": "each has a draft", "do": [
+    { "cmd": "type", "label": "Ada", "text": "for Ada" },
+    { "cmd": "type", "label": "Bob", "text": "for Bob" },
+    { "cmd": "type", "label": "Cid", "text": "for Cid" },
+    { "cmd": "type", "label": "Dee", "text": "for Dee" },
+    { "cmd": "click", "label": "Change" }] },
+  { "name": "two calls of a helper, two on one line and keys: each goes with its own; a loop that nobody touched loses nothing", "do": [
+    { "apply": { "edit": { "app.ts": [["    field('Ada'),\n    field('Bob'),", "    field('Bob'),\n    field('Ada'),"], ["['Cid', 'Dee']", "['Dee', 'Eve', 'Cid']"], ["const counted = ", "const total = "], ["counted.get()", "total.get()"], ["counted.set", "total.set"]] } },
+      "is": { "outcome": "applied", "lost": { "signals": [] }, "kept": { "signals": 8 } } },
+    { "cmd": "value", "label": "Ada", "is": "for Ada" },
+    { "cmd": "value", "label": "Bob", "is": "for Bob" },
+    { "cmd": "value", "label": "Cid", "is": "for Cid" },
+    { "cmd": "value", "label": "Dee", "is": "for Dee" },
+    { "cmd": "value", "label": "Eve", "is": "" },
+    { "check": "text", "is": "sides L R" },
+    { "check": "text", "is": "numbers 1 2 2" }] },
+  { "name": "signals of a loop start anew, and are told of once", "do": [
+    { "cmd": "click", "label": "Loop" },
+    { "check": "text", "is": "loop xYz" },
+    { "apply": { "edit": { "app.ts": [["['x', 'y', 'z']", "['y', 'x']"]] } }, "is": { "outcome": "applied", "lost": { "signals": [{ "reason": "lineChanged", "at": "app.ts:16" }, { "reason": "lineChanged", "at": "app.ts:22", "count": 3 }] } } },
+    { "check": "text", "is": "loop yx" }] },
+  { "name": "also when only the data is another", "do": [
+    { "apply": { "files": { "names.ts": "export const names = ['p', 'q', 'r'];" }, "edit": { "app.ts": [["import type", "import { names } from './names.ts';\nimport type"], ["['x', 'y', 'z']", "names"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "click", "label": "Loop" },
+    { "apply": { "files": { "names.ts": "export const names = ['r', 'q', 'p', 'o'];" }, "edit": { "app.ts": [["import type", "import { names } from './names.ts';\nimport type"], ["['x', 'y', 'z']", "names"]] } },
+      "is": { "outcome": "applied", "lost": { "signals": [{ "at": "app.ts:23", "reason": "ambiguous", "count": 4, "advice": "the same lines make several signals, and nothing tells which is which: signal(…, { reload: { key: '…' } }), with a key for each, keeps them" }] } } },
+    { "check": "text", "is": "loop rqpo" }] },
+  { "name": "a field that was the only one of its line and now is one of two: neither has the draft", "do": [
+    { "apply": { "edit": { "app.ts": [["    field('Ada'),\n    field('Bob'),", "    ...['Ada'].map((n) => field(n)),"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "type", "label": "Ada", "text": "again" },
+    { "apply": { "files": { "names.ts": "export const names = ['Bob', 'Ada'];" }, "edit": { "app.ts": [["import type", "import { names } from './names.ts';\nimport type"], ["    field('Ada'),\n    field('Bob'),", "    ...names.map((n) => field(n)),"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "type", "label": "Bob", "text": "b" },
+    { "apply": { "files": { "names.ts": "export const names = ['Bob'];" }, "edit": { "app.ts": [["import type", "import { names } from './names.ts';\nimport type"], ["    field('Ada'),\n    field('Bob'),", "    ...names.map((n) => field(n)),"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "value", "label": "Bob", "is": "" },
+    { "cmd": "type", "label": "Bob", "text": "only" },
+    { "apply": { "files": { "names.ts": "export const names = ['Ada', 'Bob'];" }, "edit": { "app.ts": [["import type", "import { names } from './names.ts';\nimport type"], ["    field('Ada'),\n    field('Bob'),", "    ...names.map((n) => field(n)),"]] } },
+      "is": { "outcome": "applied", "lost": { "signals": [{ "at": "app.ts:9", "reason": "ambiguous", "count": 2 }] } } },
+    { "cmd": "value", "label": "Ada", "is": "" },
+    { "cmd": "value", "label": "Bob", "is": "" }] },
+  { "name": "one key for two", "do": [
+    { "cmd": "type", "label": "Cid", "text": "mine" },
+    { "apply": { "edit": { "app.ts": [["`draft/${id}`", "'draft/Cid'"]] } },
+      "is": { "outcome": "applied", "kept": { "signals": 4 }, "lost": { "signals": [
+        { "at": "app.ts:16", "reason": "ambiguous", "count": 2, "advice": "more than one signal has the key 'draft/Cid': give each a key of its own" }, { "at": "app.ts:17", "reason": "lineChanged" }, { "at": "app.ts:9", "reason": "lineChanged", "count": 2 }] } } },
+    { "cmd": "value", "label": "Cid", "is": "" },
+    { "cmd": "value", "label": "Dee", "is": "" }] },
+  { "name": "the shape of what a key names has a number", "do": [
+    { "cmd": "click", "label": "Change" },
+    { "apply": { "edit": { "app.ts": [["signal(1, { reload: { key: 'counted' } })", "signal({ n: 1 }, { reload: { key: 'counted', version: 1, migrate: (n, v) => ({ n: (n as number) * 10 + v }) } })"], ["${counted.get()}", "${counted.get().n}"], ["counted.set(2)", "counted.set({ n: 2 })"]] } },
+      "is": { "outcome": "applied" } },
+    { "check": "text", "is": "numbers 1 2 20" },
+    { "apply": { "edit": { "app.ts": [["signal(1, { reload: { key: 'counted' } })", "signal('new', { reload: { key: 'counted', version: 2 } })"], ["counted.set(2)", "counted.set('')"]] } },
+      "is": { "outcome": "applied", "lost": { "signals": [{ "at": "app.ts:20", "reason": "version" }] } } },
+    { "check": "text", "is": "numbers 1 2 new" },
+    { "apply": { "edit": { "app.ts": [["signal(1, { reload: { key: 'counted' } })", "signal(3, { reload: { key: 'counted', version: 3, migrate: () => { throw new Error('cannot'); } } })"]] } },
+      "is": { "outcome": "applied", "runtimeErrors": [{ "message": "cannot", "at": { "path": "app.ts", "line": 20 } }], "lost": { "signals": [{ "at": "app.ts:20", "reason": "version" }] } } },
+    { "check": "text", "is": "numbers 1 2 3" }] },
+  { "name": "a chain that the stack does not hold to its end is never taken for a whole one", "do": [
+    { "apply": { "edit": { "app.ts": [["    field('Ada'),\n    field('Bob'),", "    deep(130, 'Ada'), // a\n    deep(130, 'Bob'), // b"], ["...rows,", "...(rows as unknown[]).flat(Infinity) as ReturnType<typeof field>[],"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "type", "label": "Ada", "text": "Ada's" },
+    { "cmd": "type", "label": "Bob", "text": "Bob's" },
+    { "apply": { "edit": { "app.ts": [["    field('Ada'),\n    field('Bob'),", "    deep(130, 'Bob'), // b"], ["...rows,", "...(rows as unknown[]).flat(Infinity) as ReturnType<typeof field>[],"]] } },
+      "is": { "outcome": "applied", "lost": { "signals": [{ "at": "app.ts:8", "reason": "ambiguous", "count": 2 }] } } },
+    { "cmd": "value", "label": "Bob", "is": "" }] },
+  { "name": "what is no choice is said", "do": [
+    { "apply": { "edit": { "app.ts": [["reload: 'reset'", "reload: 'keep' as 'reset'"]] } },
+      "is": { "outcome": "failed", "errors": [{ "message": "signal(): reload is 'auto', 'reset' or { key: 'a name of its own' }", "at": { "path": "app.ts", "line": 18 } }] } }] }
+]

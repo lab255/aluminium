@@ -43,7 +43,8 @@ import {
   batch,
   untrack,
   onCleanup,
-  createScope,
+  createScope as createReactiveScope,
+  __detached,
   __liveScopes,
 } from './reactive.js';
 import { schema } from './schema.js';
@@ -55,7 +56,7 @@ import { cellInput, framesDue, isFrameTimer } from './cells.js';
 import * as ui from './ui.js';
 export { ui };
 
-export { batch, untrack, onCleanup, createScope };
+export { batch, untrack, onCleanup };
 export { RowStore } from './rows.js';
 export { cellStyle, cellWidth } from './cells.js';
 export { invokeCommand, openFileDialog, saveFileDialog, showDialog, showToast } from './shell.js';
@@ -69,10 +70,32 @@ function host() {
   return h;
 }
 
+/**
+ * Dev mode (dev.js), once the host has turned it on; `null` in every other
+ * app. Nothing here imports it.
+ */
+let dev = null;
+
+/**
+ * Do `effect`, which something in a window shows: what the app asked for with
+ * the function `what`. Every one of them goes through here, with the version
+ * of the app's code that has the handle it was given (`by`), if any: in dev
+ * mode it is up to that one, or else the one that asks, whether it is done
+ * now, once that version runs, or not at all (`gone` runs then).
+ */
+function act(what, by, effect, gone) {
+  if (dev === null || dev.acts(what, by, effect, gone)) effect();
+}
+
+/** In dev mode: whose a handle is that is made now. */
+const maker = (handle) => (dev === null ? null : dev.asking(undefined, handle));
+
 /** An error about a view, reported as its message alone (no stack). */
 class ViewError {
   constructor(message) {
     this.message = message;
+    // Dev mode says where it came from.
+    if (dev !== null) this.stack = new Error(message).stack;
   }
   toString() {
     return this.message;
@@ -81,6 +104,7 @@ class ViewError {
 
 /** Report an uncaught error to the host; the app keeps running. */
 function report(context, error) {
+  if (dev !== null) dev.reported(context, error);
   try {
     host().report(context, error instanceof ViewError ? error.message : error);
   } catch {
@@ -288,12 +312,24 @@ class Signal {
 
 /** Create a reactive value. A signal holding an object returns that same object. */
 export function signal(initial, options) {
+  if (dev !== null) return dev.signal(initial, options?.reload, (value) => new Signal(value, options));
   return new Signal(initial, options);
 }
 
 /** A lazy, cached derived value with an equality cutoff (`Object.is`). */
 export function computed(f, options) {
+  if (dev !== null) return dev.owned('computed', () => createComputed(f, options), f);
   return createComputed(f, options);
+}
+
+/**
+ * Create a reactive scope owned by the current scope, effect or computed
+ * value (or a root scope at top level). It is disposed with its owner, or
+ * explicitly.
+ */
+export function createScope() {
+  if (dev !== null) return dev.owned('scope', createReactiveScope);
+  return createReactiveScope();
 }
 
 /**
@@ -302,14 +338,66 @@ export function computed(f, options) {
  * disposer.
  */
 export function effect(f) {
-  return createEffect(() => {
+  const guarded = () => {
     try {
       return f();
     } catch (e) {
       report('uncaught error in effect', e);
       return undefined;
     }
-  });
+  };
+  if (dev !== null) return dev.owned('effect', () => createEffect(guarded));
+  return createEffect(guarded);
+}
+
+// ---------------------------------------------------------------------------
+// What outlives a reload (docs/TYPESCRIPT.md, "Dev mode").
+
+const slots = new Map();
+
+/**
+ * A value that is made once, under `key`, and is the same object after a
+ * reload in dev mode. In an app that is not in dev mode: `create()`, once.
+ * It belongs to no window and no `Dyn`. `options.bind` connects it to this
+ * version's code: it runs when the app starts, or at once if it did, and
+ * what it returns runs before a reloaded version binds. `options.dispose`
+ * runs when a reloaded version no longer asks for it.
+ */
+export function keep(key, create, options) {
+  if (dev !== null) return dev.keep(key, create, options);
+  if (!slots.has(key)) {
+    const value = unowned(create);
+    slots.set(key, value);
+    if (options?.bind) {
+      const bind = () => guard(`error in the bind of keep('${key}')`, () => unowned(() => options.bind(value)));
+      if (binds) binds.push(bind);
+      else bind();
+    }
+  }
+  return slots.get(key);
+}
+
+/** What `keep` binds when the app starts; `null` from then on. */
+let binds = [];
+
+/** Run `make` as code outside every window and builder. */
+function unowned(make) {
+  const depth = buildDepth;
+  buildDepth = 0;
+  try {
+    return __detached(make);
+  } finally {
+    buildDepth = depth;
+  }
+}
+
+/**
+ * Run `cleanup` before the next version of the app's code starts, or when
+ * this version is dropped because it failed to start. Not when the app ends;
+ * in an app that is not in dev mode, never.
+ */
+export function onReload(cleanup) {
+  if (dev !== null) dev.onReload(cleanup);
 }
 
 // ---------------------------------------------------------------------------
@@ -371,7 +459,8 @@ function schedule() {
   flushQueued = true;
   // Writes made from promise callbacks (an async handler) are sent at the
   // end of their microtask.
-  Promise.resolve().then(flushOps);
+  if (dev === null) Promise.resolve().then(flushOps);
+  else dev.soon(flushOps);
 }
 
 /** What still has ops to queue before the next batch goes, by who it is. */
@@ -495,12 +584,25 @@ function windowOptions(o) {
 /** Make the window of `options`, and declare its commands: those of every
  *  window are known before the views of any are built. */
 function createWindow(options) {
+  const win = makeWindow(options);
+  declareCommands(win, options);
+  return win;
+}
+
+function declareCommands(win, options) {
+  win.scope.run(() => withWindow(win, () => shell.declareCommands(win, options.commands)));
+}
+
+/** The title as the window shows it. */
+const shownTitle = (win, title) => (dev === null ? title : dev.title(win, title));
+
+function makeWindow(options) {
   const id = nextWindow++;
   const opts = windowOptions(options);
   const win = {
     id,
     open: true,
-    scope: createScope(),
+    scope: createReactiveScope(),
     size: createSignal({ width: opts.width, height: opts.height }),
     appearance: createSignal('light'),
     onCloseRequested: options.onCloseRequested,
@@ -509,76 +611,104 @@ function createWindow(options) {
   };
   win.handle = new WindowHandle(win);
   windows.set(id, win);
-  win.scope.run(() => withWindow(win, () => shell.declareCommands(win, options.commands)));
   return win;
 }
 
+/** The view that `root` gives. */
+function buildRoot(root) {
+  const out = root();
+  if (out && typeof out.then === 'function') {
+    throw new Error('got a Promise instead of a view: the run() root must return the view itself, not an async function');
+  }
+  return toView(out);
+}
+
 function openWindow(win, options, root) {
-  const { id } = win;
   win.scope.run(() =>
     withWindow(win, () => {
       let view = null;
       try {
-        const out = root();
-        if (out && typeof out.then === 'function') {
-          throw new Error('got a Promise instead of a view: the run() root must return the view itself, not an async function');
-        }
-        view = toView(out);
+        view = dev === null ? buildRoot(root) : dev.root(win, () => buildRoot(root));
       } catch (e) {
         report('error while building the UI root', e);
       }
-      if (view instanceof Component) {
-        // A component is the window's root itself: the core fills the
-        // window with it, as it does for a Rust component.
-        win.rootNode = mountDetached(view, win);
-      } else {
-        // The root is a column, as for a Rust window; the view goes in it.
-        win.rootNode = mountDetached(new V('column'), win);
-        if (view) reconcile(win.rootNode, [fillWindow(view)], win);
-      }
-      emit({ OpenWindow: { window: id, options: windowOptions(options), root: win.rootNode.id } });
-      if (options.theme !== undefined) {
-        track(options.theme, wireTheme, (theme) => emit({ SetTheme: { target: { Window: id }, theme } }));
-      }
-      shell.declareToolbar(win, options.toolbar);
-      const { afterOpen } = win;
-      win.afterOpen = null;
-      for (const show of afterOpen) show();
+      showWindow(win, options, view);
     }),
   );
 }
 
+/** Open the window with `view` in it, or empty; in its scope. */
+function showWindow(win, options, view) {
+  const { id } = win;
+  if (view instanceof Component) {
+    // A component is the window's root itself: the core fills the
+    // window with it, as it does for a Rust component.
+    win.rootNode = mountDetached(view, win);
+  } else {
+    // The root is a column, as for a Rust window; the view goes in it.
+    win.rootNode = mountDetached(new V('column'), win);
+    if (view) reconcile(win.rootNode, [fillWindow(view)], win);
+  }
+  const wire = windowOptions(options);
+  wire.title = shownTitle(win, wire.title);
+  emit({ OpenWindow: { window: id, options: wire, root: win.rootNode.id } });
+  if (options.theme !== undefined) followTheme(win, options.theme);
+  shell.declareToolbar(win, options.toolbar);
+  opened(win);
+}
+
+function followTheme(win, value) {
+  track(value, wireTheme, (theme) => emit({ SetTheme: { target: { Window: win.id }, theme } }));
+}
+
+/** Do what the window's builder asked of the window itself. */
+function opened(win) {
+  const { afterOpen } = win;
+  win.afterOpen = null;
+  for (const show of afterOpen) show();
+}
+
 /** What an app does with an open window: see {@link useWindow}. */
 class WindowHandle {
-  constructor(win) {
+  constructor(win, by = null) {
     this._win = win;
+    this._by = by; // in dev mode: the version of the code that has it
   }
   /** Whether the window is still open. What follows does nothing once it is not. */
   get isOpen() {
     return this._win.open;
   }
   setTitle(title) {
-    this._send({ SetWindowTitle: { window: this._win.id, title: String(title) } });
+    const text = String(title);
+    this._send('setTitle', (window) => ({ SetWindowTitle: { window, title: shownTitle(this._win, text) } }));
   }
   setAppearance(appearance) {
     const wire = wireEnum('WindowAppearance', appearance, 'appearance');
-    this._send({ SetWindowAppearance: { window: this._win.id, appearance: wire } });
+    this._send('setAppearance', (window) => ({ SetWindowAppearance: { window, appearance: wire } }));
   }
   /** Bring the window to the front and give it the keyboard. */
   focus() {
-    this._send({ FocusWindow: { window: this._win.id } });
+    this._send('focus', (window) => ({ FocusWindow: { window } }));
   }
   /** While its UI is being built the window is not there yet. */
-  _send(op) {
-    const { afterOpen } = this._win;
-    if (afterOpen) afterOpen.push(() => this._send(op));
-    else if (this._win.open) emit(op);
+  _send(what, op) {
+    const win = this._win;
+    const send = () => {
+      if (win.afterOpen) win.afterOpen.push(send);
+      else if (win.open) emit(op(win.id));
+    };
+    act(`WindowHandle.${what}()`, this._by, send);
   }
 }
 
 /** The window being built. Call it while building UI and keep the handle. */
 export function useWindow() {
-  return needWindow('useWindow').handle;
+  const win = needWindow('useWindow');
+  if (dev !== null) {
+    const by = dev.asking();
+    if (win.handle._by !== by) win.handle = dev.remembers(new WindowHandle(win, by));
+  }
+  return win.handle;
 }
 
 /**
@@ -648,6 +778,23 @@ function closeWindow(win) {
   }
 }
 
+/**
+ * Dev mode: what `win` is for the app goes on as another window of the core,
+ * with the size that `options` give it. Returns the one that is open, for
+ * `closeWindow`.
+ */
+function moveWindow(win, options) {
+  const was = { ...win };
+  windows.set(was.id, was);
+  win.id = nextWindow++;
+  windows.set(win.id, win);
+  const { width, height } = windowOptions(options);
+  win.size.set({ width, height });
+  win.rootNode = null;
+  win.toolbar = undefined;
+  return was;
+}
+
 /** Forget a window and dispose its scope, running its cleanups. */
 function disposeWindow(win) {
   win.open = false;
@@ -655,6 +802,7 @@ function disposeWindow(win) {
   shell.settleRequests((request) => request.win === win);
   if (win.rootNode) forget(win.rootNode);
   dispose(win.scope, 'a window');
+  if (dev !== null) dev.closed(win);
 }
 
 function dispose(scope, what) {
@@ -740,8 +888,11 @@ export function registerFont(family, source, options = {}) {
   }
   // A batch of its own, after what is already queued: a font the core
   // refuses (an unreadable file) is reported without dropping other ops.
-  flushOps();
-  host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
+  const send = () => {
+    flushOps();
+    host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
+  };
+  act('registerFont()', null, send);
 }
 
 // ---------------------------------------------------------------------------
@@ -1367,7 +1518,7 @@ export function List(items, render, key) {
  * Call at module top level.
  */
 export function run(options, root) {
-  if (started) {
+  if (dev === null ? started : !dev.declares()) {
     throw new Error('run() must be called during module evaluation; windows cannot be opened after startup');
   }
   if (!options || typeof options.title !== 'string') {
@@ -1664,7 +1815,7 @@ export function component(name) {
       const p = spec.props.get(stream);
       handle[stream] = (value = true) => handle._write(stream, wireValue(p, value, `ui.${name} ${stream}`));
     }
-    return handle;
+    return dev === null ? handle : dev.remembers(handle);
   };
   return make;
 }
@@ -1676,17 +1827,23 @@ const MAX_WAITING = 10_000;
 class Handle {
   constructor(kind) {
     this._kind = kind; // the kind whose streams it writes, or null for any
+    this._by = maker(this);
     this._node = null;
     this._waiting = [];
   }
   /** Give the component's control the keyboard. */
   focus() {
     // One request waits, until its component is mounted in an open window.
-    waitingFocus.delete(this);
-    waitingFocus.add(this);
-    schedule();
+    act('Handle.focus()', this._by, () => {
+      waitingFocus.delete(this);
+      waitingFocus.add(this);
+      schedule();
+    });
   }
   _write(name, value) {
+    act('Handle.write()', this._by, () => this._set(name, value));
+  }
+  _set(name, value) {
     if (this._node) {
       emit({ SetCompositeProp: { id: this._node.id, name, value } });
       return;
@@ -1696,7 +1853,7 @@ class Handle {
   }
   _attach(m) {
     this._node = m;
-    for (const [name, value] of this._waiting.splice(0)) this._write(name, value);
+    for (const [name, value] of this._waiting.splice(0)) this._set(name, value);
   }
   _detach(m) {
     if (this._node !== m) return;
@@ -1850,6 +2007,7 @@ function reconcileSlot(host, views, win) {
 function componentEvent(m, seq, kind) {
   let [event, payload] = typeof kind === 'string' ? [kind, undefined] : Object.entries(kind)[0];
   const { view } = m;
+  if (dev !== null) dev.componentEvent(m, event, payload);
   if (event === 'RowMenuShown') {
     if (m.menu) m.menu.keys = m.rows ? m.rows.raws(payload) : payload;
     return;
@@ -2031,18 +2189,20 @@ export function showAlert(options) {
     if (options.window === undefined) win = busyWindow();
     else if (options.window !== null) win = windowOf(options.window, 'showAlert');
     const checked = options.suppression && options.suppression.checked;
-    showWireAlert(wire, win, isReactive(checked) ? checked : null).then(resolve);
+    showWireAlert(wire, win, isReactive(checked) ? checked : null, options.window?._by).then(resolve);
   });
 }
 
 /** Show the alert `options`, on the wire already. */
-function showWireAlert(options, win = busyWindow(), checked = null) {
+function showWireAlert(options, win = busyWindow(), checked = null, by = null) {
   return new Promise((resolve) => {
     if (win && !win.open) {
       resolve(null);
       return;
     }
     shell.ask(
+      'showAlert()',
+      by,
       win,
       (id) => ({ ShowAlert: { id, window: win ? win.id : null, options } }),
       (answer) => {
@@ -2327,6 +2487,7 @@ function patch(parent, m, view, win) {
 
 /** Remove a node and its subtree (the core removes the subtree). */
 function remove(m) {
+  if (dev !== null) dev.removed(m);
   forget(m);
   emit({ RemoveNode: { id: m.id } });
 }
@@ -2538,6 +2699,7 @@ function windowEvent(id, kind) {
 
 function dispatch(events) {
   if (typeof events === 'string') events = JSON.parse(events);
+  if (dev !== null) events = dev.events(events);
   for (const event of events) {
     // Each event is its own batch, as in the core: effects run once per
     // event, after its handler.
@@ -2586,7 +2748,10 @@ function start() {
   // Roots build when the app runs, as Rust's window builders do.
   const opening = declared.splice(0).map((w) => ({ ...w, win: createWindow(w.options) }));
   for (const { win, options, root } of opening) openWindow(win, options, root);
+  for (const bind of binds.splice(0)) bind();
+  binds = null;
   flushOps();
+  if (dev !== null) dev.started();
 }
 
 /** How many nodes, requests, callbacks, views of cells and scopes the runtime keeps. */
@@ -2617,40 +2782,74 @@ function handling(id) {
  * @internal
  */
 export const __internals = {
+  Component,
+  V,
   ViewError,
+  WINDOW_DEFAULT,
+  act,
   alertOptions,
   beforeFlush,
+  buildRoot,
   busyWindow,
+  closeWindow,
   component,
+  componentEvent,
+  configure,
+  declareCommands,
+  declared,
+  dev: () => dev,
   dispose,
   emit,
   emitApart,
   emitRaw,
   emitSelection,
+  fillWindow,
   flushOps,
   flushTurn,
+  followTheme,
   forget,
   guard,
   handle: (kind) => new Handle(kind),
   handling,
   host,
   isReactive,
+  maker,
+  makeWindow,
   mountDetached,
+  moveWindow,
   nodes,
   num,
   onCleanup,
+  opened,
+  patchable,
   primary,
   propsOf,
   read,
+  reconcile,
+  /** The host ended the script in the middle of something (dev.js). */
+  recover() {
+    buildDepth = 0;
+    currentWindow = null;
+    handlerWindow = null;
+    inTurn = false;
+    flushQueued = false;
+  },
   remove,
   report,
   schedule,
+  /** Turn dev mode on (dev.js). */
+  setDev(d) {
+    dev = d;
+  },
+  showWindow,
   showWireAlert,
   slotView,
   wireButtons,
   wireEnum,
   wireKey,
+  unowned,
   windowOf,
+  windowOptions,
   windows,
   withWindow,
 };
@@ -2790,7 +2989,7 @@ export const __coverage = {
     const win = {
       id: 0,
       open: true,
-      scope: createScope(),
+      scope: createReactiveScope(),
       size: createSignal({ width: 0, height: 0 }),
       appearance: createSignal('light'),
       rootNode: null,

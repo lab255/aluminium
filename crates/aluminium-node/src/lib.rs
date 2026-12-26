@@ -47,6 +47,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+#[cfg(feature = "dev")]
+pub mod dev;
 mod probe;
 
 /// The callback a worker registers with [`listen`]: one JSON event batch

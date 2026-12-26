@@ -1,0 +1,97 @@
+[
+  { "name": "it runs", "do": [
+    { "cmd": "click", "label": "Add" },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "nothing" },
+    { "request": "status", "is": { "state": "running", "version": 0, "lastGood": 0 } },
+    { "remember": "before", "of": [{ "cmd": "widgets" }] }] },
+  { "name": "a syntax error", "do": [
+    { "apply": { "edit": { "app.ts": [["// top level", "const x = ;"]] } },
+      "is": { "outcome": "failed", "reason": "load", "version": 0, "errors": [
+        { "kind": "syntax", "version": 1, "at": { "path": "app.ts", "line": 10, "column": 11 } }] } },
+    { "check": "same", "as": "before" },
+    { "check": "windows", "is": [[1, "Failures — dev — error", 480, 360]] },
+    { "request": "status", "is": { "state": "error", "version": 0, "lastGood": 0, "failed": { "version": 1 } } }] },
+  { "name": "a name that is declared twice", "do": [
+    { "apply": { "edit": { "app.ts": [["// top level", "let twice = 1; let twice = 2;"]] } },
+      "is": { "outcome": "failed", "reason": "load", "errors": [
+        { "kind": "syntax", "at": { "path": "app.ts", "line": 10 } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "a file that is not there", "do": [
+    { "apply": { "edit": { "app.ts": [["// top level", "import './nope';"]] } },
+      "is": { "outcome": "failed", "reason": "load", "errors": [
+        { "kind": "resolve", "at": { "path": "app.ts", "line": 10, "column": 8 },
+          "tried": ["nope", "nope.ts", "nope.js"] }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "a package that is not there", "do": [
+    { "apply": { "edit": { "app.ts": [["// top level", "import 'nope-package';"]] } },
+      "is": { "outcome": "failed", "errors": [
+        { "kind": "resolve", "at": { "path": "app.ts", "line": 10, "column": 8 } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "a file that was removed", "do": [
+    { "apply": { "files": { "lib.ts": null } },
+      "is": { "outcome": "failed", "errors": [
+        { "kind": "resolve", "at": { "path": "app.ts", "line": 3, "column": 23 } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "an export that is not there", "do": [
+    { "apply": { "files": { "lib.ts": "export const lable = 'n';" } },
+      "is": { "outcome": "failed", "errors": [{ "kind": "syntax", "at": { "path": "app.ts", "line": 3, "column": 10 } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "a throw at top level: its own clean-ups ran, the old version's did not", "do": [
+    { "apply": { "edit": { "app.ts": [["// top level", "log.push('loaded');"]] },
+        "files": { "lib.ts": "interface Gone {\n  a: string;\n}\nexport const label = 'n';\nif (label) throw new Error('boom');" } },
+      "is": { "outcome": "failed", "reason": "load", "errors": [
+        { "kind": "load", "message": "boom", "at": { "path": "lib.ts", "line": 5 } }] } },
+    { "check": "same", "as": "before" },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "nothing" },
+    { "apply": { "edit": { "app.ts": [["// top level", "log.push('loaded'); throw new Error('bang');"]] } },
+      "is": { "outcome": "failed", "errors": [{ "kind": "load", "message": "bang", "at": { "path": "app.ts", "line": 10 } }] } },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "loaded, cleaned up" },
+    { "remember": "before", "of": [{ "cmd": "widgets" }] }] },
+  { "name": "something is thrown that is no error", "do": [
+    { "apply": { "edit": { "app.ts": [["// top level", "throw 'text';"]] } },
+      "is": { "outcome": "failed", "errors": [{ "kind": "load", "message": "text", "at": { "path": "app.ts" } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "no window, and an empty file", "do": [
+    { "apply": { "files": { "app.ts": "" } },
+      "is": { "outcome": "failed", "reason": "noWindows", "errors": [{ "kind": "noWindows", "at": { "path": "app.ts", "line": 1 } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "a throw in the root", "do": [
+    { "apply": { "edit": { "app.ts": [["// root", "throw new Error('no view');"]] } },
+      "is": { "outcome": "failed", "reason": "root", "errors": [
+        { "kind": "root", "message": "no view", "at": { "path": "app.ts", "line": 13 } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "it waits for ever", "do": [
+    { "apply": { "edit": { "app.ts": [["// top level", "await new Promise(() => {});"]] } },
+      "is": { "outcome": "failed", "reason": "timeout", "errors": [{ "kind": "timeout", "at": { "path": "app.ts" } }] } },
+    { "check": "same", "as": "before" }] },
+  { "name": "the next version that starts replaces it, and the error is gone", "do": [
+    { "cmd": "click", "label": "Add" },
+    { "check": "text", "is": "n 2" },
+    { "apply": { "files": { "lib.ts": "export const label = 'fixed';" } }, "is": { "outcome": "applied", "runtimeErrors": [] } },
+    { "check": "text", "is": "fixed 2" },
+    { "check": "windows", "is": [[1, "Failures — dev", 480, 360]] },
+    { "request": "errors", "is": [] },
+    { "request": "status", "is": { "state": "running", "failed": null } }] },
+  { "name": "errors while it draws: the new version stays", "do": [
+    { "apply": { "edit": { "app.ts": [["`${label} ${count.get()}`", "{ if (count.get() > 0) throw new Error('closure'); return ''; }"]] } },
+      "is": { "outcome": "applied", "runtimeErrors": [{ "kind": "runtime", "message": "closure", "at": { "path": "app.ts", "line": 16 } }] } },
+    { "check": "windows", "is": [[1, "Failures — dev — error", 480, 360]] },
+    { "event": "error", "none": true },
+    { "request": "status", "is": { "state": "error" } }] },
+  { "name": "with `strict` the version before it is back", "do": [
+    { "apply": { "files": { "lib.ts": "export const label = 'good';" }, "edit": { "app.ts": [] } }, "is": { "outcome": "applied" } },
+    { "apply": { "strict": true, "edit": { "app.ts": [["// root", "effect(() => { throw new Error('effect'); });"], ["import { onReload", "import { effect, onReload"]] } },
+      "is": { "outcome": "failed", "reason": "revertedAfterErrors", "errors": [{ "message": "effect", "context": "effect", "at": { "path": "app.ts", "line": 13 } }] } },
+    { "check": "text", "is": "good 2" },
+    { "check": "windows", "is": [[1, "Failures — dev", 480, 360]] }] },
+  { "name": "an error in a handler, later", "do": [
+    { "apply": { "edit": { "app.ts": [["log.join(', ') || 'nothing'", "((): string => { throw new Error('handler'); })()"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "click", "label": "Log" },
+    { "event": "error", "is": { "kind": "runtime", "message": "handler", "context": "onInvoke handler", "at": { "path": "app.ts", "line": 19 } } },
+    { "check": "windows", "is": [[1, "Failures — dev — error", 480, 360]] },
+    { "cmd": "click", "label": "Add" },
+    { "check": "text", "is": "good 3" }] }
+]

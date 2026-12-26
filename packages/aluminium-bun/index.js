@@ -19,8 +19,8 @@ export function run(entry, options) {
 }
 
 /** Open the app on the headless backend for a test session. */
-export function open(entry) {
-  return openEntry(mainNative, entry);
+export function open(entry, options) {
+  return openEntry(mainNative, entry, options);
 }
 
 /** The op and event vocabulary's version (`PROTOCOL_VERSION`). */

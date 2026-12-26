@@ -12,6 +12,10 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
+    "./dev": {
+      "types": "./dev.d.ts",
+      "default": "./dev.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -20,6 +24,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "dev.js",
+    "dev.d.ts",
     "host.js",
     "native.js",
     "main-native.js",

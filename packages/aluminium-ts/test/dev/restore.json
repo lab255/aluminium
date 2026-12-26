@@ -1,0 +1,13 @@
+[
+  { "name": "strict goes back", "do": [
+    { "apply": { "strict": true, "files": { "app.ts": "import { run, Text } from 'aluminium';\nrun({ title: 'Restore' }, () => Text(() => { throw new Error('first'); }));" } },
+      "is": { "outcome": "failed", "reason": "revertedAfterErrors", "errors": [{ "message": "first" }] } },
+    { "check": "text", "is": "v0" },
+    { "event": "restart", "none": true }] },
+  { "name": "or says that it could not, with both errors", "do": [
+    { "apply": { "strict": true, "files": { "app.ts": "import { run, Text } from 'aluminium';\nrun({ title: 'Restore' }, () => Text(() => { throw new Error('second'); }));" } },
+      "is": { "outcome": "needsRestart", "reason": "restoreFailed", "errors": [{ "message": "second" }, { "message": "only once", "at": { "path": "app.ts" } }] } },
+    { "event": "restart", "is": { "reason": "commitFailed" } },
+    { "request": "status", "is": { "state": "broken" } },
+    { "apply": { "files": {} }, "is": { "outcome": "needsRestart", "reason": "commitFailed" } }] }
+]

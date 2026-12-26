@@ -63,6 +63,56 @@ export function __countOperations(target) {
   counters = target;
 }
 
+/**
+ * The computations that are running, innermost last, or null (the default,
+ * when nothing asks). See {@link __recover}.
+ */
+let running = null;
+
+/**
+ * Dev mode on a host that can end a script in the middle (QuickJS): keep
+ * track of what runs, so that {@link __recover} can put it right.
+ * @internal
+ */
+export function __watchRuns() {
+  running = [];
+}
+
+/**
+ * The host ended the script in the middle of something: no `finally` ran.
+ * Go back to where nothing runs, and run the effects still queued. A
+ * computed value that was cut short is worked out again when it is read.
+ * @internal
+ */
+export function __recover() {
+  currentOwner = null;
+  currentObserver = null;
+  batchDepth = 0;
+  flushing = false;
+  for (const node of running.splice(0)) {
+    node._running = false;
+    if (!node._effect) node._state = DIRTY;
+  }
+  flush();
+}
+
+/** Whether what is made now has an owner. @internal */
+export const __owned = () => currentOwner !== null;
+
+/** Run `fn` with no owner and no observer: what it makes outlives both. @internal */
+export function __detached(fn) {
+  const prevOwner = currentOwner;
+  const prevObserver = currentObserver;
+  currentOwner = null;
+  currentObserver = null;
+  try {
+    return fn();
+  } finally {
+    currentOwner = prevOwner;
+    currentObserver = prevObserver;
+  }
+}
+
 function enqueue(node) {
   if (counters !== null) counters.queueOps++;
   queue.push(node);
@@ -398,6 +448,7 @@ function run(node) {
   currentOwner = node;
   currentObserver = node;
   node._running = true;
+  if (running !== null) running.push(node);
   // CLEAN before the run, not after: a write during the run to something
   // the run already read marks the node again, so it re-runs instead of
   // ending up clean but stale.
@@ -411,6 +462,7 @@ function run(node) {
     value = e;
   } finally {
     node._running = false;
+    if (running !== null) running.pop();
     currentOwner = prevOwner;
     currentObserver = prevObserver;
   }

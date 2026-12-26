@@ -13,11 +13,17 @@ publish = false
 # lets the crate's own tests link it.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Dev mode (`docs/TYPESCRIPT.md`): off for every app that does not ask for it.
+default = ["dev"]
+dev = ["aluminium-capi/dev", "dep:serde"]
+
 [dependencies]
 aluminium-core = { workspace = true, features = ["wire"] }
-aluminium-capi = { path = "../aluminium-capi", version = "0.1" }
+aluminium-capi = { path = "../aluminium-capi", version = "0.1", default-features = false }
 napi = { version = "3", features = ["napi6"] }
 napi-derive = "3"
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]

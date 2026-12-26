@@ -12,4 +12,6 @@ export default {
   listen: (handle, callback) => native.listen(handle, callback),
   unlisten: (handle) => native.unlisten(handle),
   quit: (handle) => native.quit(handle),
+  devAsk: (dev, json) => native.devAsk(dev, json),
+  devReply: (dev, json) => native.devReply(dev, json),
 };

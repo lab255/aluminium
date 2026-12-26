@@ -6,6 +6,7 @@ import { loadNative } from './native.js';
 const native = loadNative();
 
 export default {
+  host: 'node',
   workerAdapter: new URL('./worker-native.js', import.meta.url).href,
   createApp() {
     const app = native.createApp();
