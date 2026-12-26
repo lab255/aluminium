@@ -401,10 +401,20 @@ with blanks; Bun's stacks are mapped by Bun).
 **A signal keeps its value over a reload while the line that creates it is
 unchanged.**
 
-In dev mode `signal()` notes where it was called (a stack capture, §6.5) and
-takes that line's text, trimmed, as its key, with a count for a line that
-runs more than once. At step 3 a new signal whose key had a value in the old
-generation starts with that value.
+In dev mode `signal()` notes where it was called (a stack capture, §6.5).
+Its key is the chain of the app's lines that led there, innermost first: the
+creating line, then each caller's line, up to the module or the root, each as
+`path|trimmed text`. So a component used on two lines makes two keys, and
+they stay apart when the lines change places. At step 3 a new signal whose
+key had a value in the old generation starts with that value.
+
+**A key that occurs more than once is never guessed** (the coordinator's
+ruling in D1's review; the first draft counted the occurrences, which is a
+guess by order). If the same chain made several signals, in the old version
+or in the new one (a loop, a `map`, two identical lines, a chain cut off by
+the stack limit), all of them start fresh, listed once per key as
+`state.reset: [{ at, reason: 'ambiguous', count }]` with the advice to give
+them `reload: { key }`.
 
 ```ts
 const count = signal(0);      // shows 7: stays 7 after an edit anywhere else
@@ -419,7 +429,9 @@ was edited, and again when that edit was taken back.
 Why the line's text and not its number, or the order of creation: a line
 number moves with every edit above it; an order shifts when a signal is added
 in front, and then gives a value to the wrong signal without a word. Text
-fails safe: any doubt is a new key and a fresh value.
+fails safe: any doubt is a new key and a fresh value. The price of the
+chain is that an edit of a caller's line starts the signals under it afresh;
+that is the same safe side.
 
 Limits of the default:
 
@@ -449,15 +461,20 @@ input that is not bound keeps what the widget holds.
 signal(initial, {
   reload?: 'auto'      // the default above
          | 'reset'     // always start fresh
-         | 'keep'      // keep while the key holds, also when the line changed:
-                       //   the key is then the variable's place among the
-                       //   file's other 'keep' signals
          | {
-             key: string;                 // an own name: survives renames and moves
+             key: string;                 // an own name, one per app: survives
+                                          //   renames and moves. Two live signals
+                                          //   with one key are both 'ambiguous'
              version?: number;            // raise it when the shape changes
              migrate?: (old: unknown, oldVersion: number) => T;  // else: fresh
            };
 });
+
+// There is no 'keep' by place among a file's signals: that is a guess by
+// order. A component repeated over data keys its signals with the data:
+// `reload: { key: `draft/${id}` }`. A scope that gives everything made in it
+// a key prefix is noted for D2, to be built only if 'ambiguous' proves
+// common in Appliance's code.
 
 /** A value that is made once and survives reloads by identity. In an app
  *  that is not in dev mode: `create()`, once. */
