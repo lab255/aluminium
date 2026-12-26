@@ -693,6 +693,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
      it when the dialog opened, in the dialog beneath too; if that is gone
      or cannot take it, to the nearest widget that can, the next in Tab
      order first. What the app focuses in the same batch wins.
+     What the app asks for behind an open dialog, or as it opens it, does
+     not take the focus from the dialog, but has it when that closes.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the

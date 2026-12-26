@@ -488,6 +488,99 @@ fn the_app_and_a_following_dialog_come_first() {
     }
 }
 
+/// What the app asks for behind a dialog, as it shows it or later, has the
+/// focus when the dialog closes: so too for a dialog shown in place of the
+/// first.
+#[test]
+fn a_focus_asked_for_before_the_dialog_is_what_it_returns_to() {
+    for preset in Preset::ALL {
+        let field = FocusHandle::new();
+        let second = FocusHandle::new();
+        let mut ui = on(preset, move || {
+            let (first, then) = (field.clone(), second.clone());
+            let ask = move || {
+                first.focus();
+                let then = then.clone();
+                let dialog = rename(|| TextInput::new().test_id("name").into());
+                let dialog = dialog.on_action(move |action| {
+                    if action != Some(1) {
+                        return;
+                    }
+                    then.focus();
+                    drop(rename(|| TextInput::new().test_id("then").into()).show());
+                });
+                drop(dialog.show());
+            };
+            Column::new()
+                .child(Button::new("Ask").test_id("ask").on_click(ask))
+                .child(TextInput::new().test_id("field").focus_handle(&field))
+                .child(TextInput::new().test_id("second").focus_handle(&second))
+                .into()
+        });
+        press(&mut ui, "ask");
+        let inside = ui.focused().expect("a focus");
+        let behind = ["ask", "field", "second"].map(|b| id(&ui, b));
+        assert!(!behind.contains(&inside), "{preset}: in the dialog");
+        key(&mut ui, Key::Escape);
+        assert_eq!(focused(&ui), "field", "{preset}");
+        // Its action focuses another field and shows a dialog.
+        press(&mut ui, "ask");
+        key(&mut ui, Key::Enter);
+        assert!(ui.find_by_test_id("then").is_some(), "{preset}");
+        key(&mut ui, Key::Escape);
+        assert_eq!(focused(&ui), "second", "{preset}");
+    }
+}
+
+/// So too with another dialog over it, with nothing focused before, and
+/// while it is open; not for what can no longer take the focus.
+#[test]
+fn a_focus_asked_for_behind_open_dialogs_waits_for_them() {
+    for preset in Preset::ALL {
+        let field = FocusHandle::new();
+        let ask = field.clone();
+        let off = signal(false);
+        let mut ui = on(preset, move || {
+            Column::new()
+                .child(Button::new("Open").test_id("open").on_click(|| {
+                    let again = || {
+                        Button::new("More").test_id("more").on_click(|| {
+                            drop(rename(|| TextInput::new().test_id("inner").into()).show())
+                        })
+                    };
+                    drop(rename(move || again().into()).show());
+                }))
+                .child(
+                    TextInput::new()
+                        .test_id("field")
+                        .focus_handle(&field)
+                        .enabled(move || !off.get()),
+                )
+                .into()
+        });
+        // Opened by the mouse, with nothing focused.
+        assert_eq!(ui.focused(), None);
+        ui.click("Open");
+        press(&mut ui, "more");
+        let inside = ui.focused();
+        ask.focus();
+        ui.flush();
+        assert_eq!(ui.focused(), inside, "{preset}: it stays in the dialog");
+        key(&mut ui, Key::Escape);
+        assert_eq!(focused(&ui), "more", "{preset}");
+        key(&mut ui, Key::Escape);
+        assert_eq!(focused(&ui), "field", "{preset}");
+
+        press(&mut ui, "open");
+        ask.focus();
+        ui.flush();
+        off.set(true);
+        ui.flush();
+        key(&mut ui, Key::Escape);
+        assert_eq!(focused(&ui), "open", "{preset}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Return on a destructive action
 
