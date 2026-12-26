@@ -10,12 +10,14 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::metrics::{ControlMetrics, ScrollMetrics};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{NativeParent, PointerButton, SystemColor, TextStyle};
-use aluminium_core::theme::{self, DesignKit, LayoutMetrics, Platform};
+use aluminium_core::theme::{self, DesignKit, FocusRingBands, LayoutMetrics, Platform};
 use aluminium_core::{
     App, Appearance, PlatformMetrics, Rect, UiCore, WidgetId, WidgetKind, Window, WindowId,
 };
 use aluminium_testkit::polish::paint::*;
 use aluminium_testkit::polish::{Preset, PresetMetrics, Violation};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const W: WindowId = WindowId(1);
 /// Fluent's ring: a 2-point stroke and a 1-point keyline inside it.
@@ -456,6 +458,27 @@ fn a_segments_target_is_as_high_as_its_track() {
             for y in [t.y, t.y + 1.0, t.y + t.height / 2.0, t.y + t.height - 1.0] {
                 assert_eq!(press(&mut ui, (x, y), (x, y)), i, "{preset} at {y}");
             }
+            // One target: into the padding from the segment, and back.
+            for (from, to) in [(t.y + 3.0, t.y + 1.0), (t.y + 1.0, t.y + 3.0)] {
+                assert_eq!(
+                    press(&mut ui, (x, from), (x, to)),
+                    i,
+                    "{preset} {from} to {to}"
+                );
+            }
+            // Into the next segment, from either: no click.
+            let next = &chips[(i + 1) % 3];
+            let beside = ui.absolute_frame(*next);
+            for from in [t.y + 1.0, t.y + 3.0] {
+                for to in [t.y + 1.0, t.y + 3.0] {
+                    let to = (beside.x + beside.width / 2.0, to);
+                    assert_eq!(
+                        press(&mut ui, (x, from), to),
+                        (i + 1) % 3,
+                        "{preset}: selected before, and still"
+                    );
+                }
+            }
             // Let go elsewhere, it is no click.
             let other = (i + 1) % 3;
             let below = (x, t.y + t.height + 5.0);
@@ -777,14 +800,15 @@ fn every_themed_field_marks_the_frame_it_draws() {
 
 /// Win32 rings a focused surface itself, with both strokes and only while
 /// the window shows focus cues. A border in the ring's colour from the core
-/// lay under it, and stayed after a click, where Windows shows none. GTK
-/// and AppKit keep theirs, and so does a select, whose focused style is its
-/// theme's own.
+/// lay under it, and stayed after a click, where Windows shows none. GTK does
+/// the same: there the border was a second ring, round a checkbox's mark
+/// inside the one round the checkbox. AppKit keeps the core's, and so does a
+/// select, whose focused style is its theme's own.
 #[test]
-fn a_windows_controls_focus_is_drawn_once() {
+fn a_windows_or_gnome_controls_focus_is_drawn_once() {
     for (preset, theme, rings) in [
         (Preset::Windows, Theme::fluent(), false),
-        (Preset::Gnome, Theme::adwaita(), true),
+        (Preset::Gnome, Theme::adwaita(), false),
         (Preset::MacOS, Theme::macos(), true),
     ] {
         let width = theme.metrics.focus_ring_width;
@@ -795,12 +819,14 @@ fn a_windows_controls_focus_is_drawn_once() {
                     Column::new()
                         .child(Button::new("Save").test_id("button"))
                         .child(Checkbox::new("On").test_id("checkbox"))
+                        .child(Switch::new().test_id("switch"))
+                        .child(RadioGroup::new(["A", "B"]).test_id("radio"))
                         .child(Slider::new(0.0, 1.0).test_id("slider"))
                 },
             )
             .into()
         });
-        for name in ["button", "checkbox", "slider"] {
+        for name in ["button", "checkbox", "switch", "radio", "slider"] {
             let control = id(&ui, name);
             let borders = |ui: &HeadlessUi| {
                 let mut inside = vec![control];
@@ -818,6 +844,71 @@ fn a_windows_controls_focus_is_drawn_once() {
             assert_eq!(rest != focused, rings, "{preset:?} {name}");
             let ringed = focused.iter().any(|(w, _)| *w == width);
             assert!(!rings || ringed, "{preset:?} {name}: {focused:?}");
+        }
+    }
+}
+
+/// A checkbox, switch or radio group stretched over a wide column has its
+/// ring round its mark and label, with the ring's own room outside them; a
+/// button, painted or borderless, round all of itself.
+#[test]
+fn a_ring_is_round_what_a_control_paints_and_not_its_empty_width() {
+    for (preset, theme) in [
+        (Preset::Windows, Theme::fluent()),
+        (Preset::Gnome, Theme::adwaita()),
+    ] {
+        let depth = FocusRingBands::within(&theme.metrics).depth();
+        let mut ui = mount(metrics(preset), theme, (360.0, 400.0), || {
+            ThemeScope::modify_with(
+                |t| t.control_style = ControlStyle::Themed,
+                || {
+                    Column::new()
+                        .align(Align::Stretch)
+                        .child(Checkbox::new("Task").test_id("checkbox"))
+                        .child(Switch::new().width(360.0).test_id("switch"))
+                        .child(RadioGroup::new(["A", "B"]).test_id("radio"))
+                        .child(Button::new("Save").test_id("button"))
+                        .child(
+                            Button::new("More")
+                                .button_style(ButtonStyle::Plain)
+                                .test_id("plain"),
+                        )
+                },
+            )
+            .into()
+        });
+        for (name, whole) in [
+            ("checkbox", false),
+            ("switch", false),
+            ("radio", false),
+            ("button", true),
+            ("plain", true),
+        ] {
+            let control = id(&ui, name);
+            ui.focus(control);
+            let frame = ui.absolute_frame(control);
+            assert_eq!(frame.width, 360.0, "{preset:?} {name}: stretched");
+            let ring = ui.focus_ring_frame(depth).expect("it has the focus");
+            if whole {
+                assert_eq!(ring, frame, "{preset:?} {name}");
+                continue;
+            }
+            assert!(ring.width < 180.0, "{preset:?} {name}: {ring:?}");
+            assert!(ring.x >= frame.x && ring.y >= frame.y);
+            assert!(ring.y + ring.height <= frame.y + frame.height);
+            // Its last part ends the ring's depth before the ring does.
+            let mut end = 0.0f32;
+            let mut inside = vec![control];
+            while let Some(id) = inside.pop() {
+                let w = ui.widget(id);
+                if w.kind == WidgetKind::Label || w.border_width > 0.0 {
+                    let f = ui.absolute_frame(id);
+                    end = end.max(f.x + f.width);
+                }
+                inside.extend(ui.native_children(NativeParent::SurfaceContent(id)));
+            }
+            let clear = ring.x + ring.width - end;
+            assert!((clear - depth).abs() < 0.01, "{preset:?} {name}: {clear}");
         }
     }
 }
@@ -1176,6 +1267,252 @@ fn the_room_for_the_thumb_depends_on_the_content_only() {
             now.set(contents[from]);
             ui.flush();
         }
+    }
+}
+
+/// Every widget of the window, in order, with its frame.
+fn all_frames(ui: &HeadlessUi) -> Vec<(WidgetKind, Rect)> {
+    fn walk(ui: &HeadlessUi, parent: NativeParent, out: &mut Vec<(WidgetKind, Rect)>) {
+        for id in ui.native_children(parent) {
+            let w = ui.widget(id);
+            // One that is hidden keeps the frame it had.
+            if w.hidden {
+                continue;
+            }
+            out.push((w.kind, w.frame));
+            for inside in [
+                NativeParent::ScrollContent(id),
+                NativeParent::SurfaceContent(id),
+            ] {
+                walk(ui, inside, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(ui, NativeParent::Window(W), &mut out);
+    out
+}
+
+/// A page edited row by row is the page opened with those rows: a changed
+/// row is laid out alone, and nothing tells it from one that was always
+/// there. The rows wrap, stack, scroll, share their width, are hidden, sit
+/// at the end or the middle, and reach the thumb or not; the edits rebuild
+/// a row or change a text in it, some at once, and take the page from
+/// fitting to overflowing and back.
+#[test]
+fn an_edited_page_is_the_page_opened_so() {
+    use aluminium_core::components::{Grid, GridCollapse, GridColumn, GridItem, HStack};
+    const ROWS: usize = 6;
+    const KINDS: u32 = 14;
+    fn words(n: u32) -> String {
+        "one two three four five six seven ".repeat(1 + n as usize % 5)
+    }
+    fn row(kind: u32, text: Signal<u32>) -> View {
+        let control = || Surface::new().height(32.0).focusable(true);
+        match kind {
+            0 => control().into(),
+            1 => control().width(100.0).into(),
+            2 => Text::dynamic(move || words(text.get())).wrap().into(),
+            3 => Grid::new()
+                .collapse(GridCollapse::Stack)
+                .columns([GridColumn::fill(), GridColumn::fill()])
+                .row([
+                    GridItem::new(Slider::new(0.0, 1.0).min_width(246.0)),
+                    GridItem::new(Slider::new(0.0, 1.0).min_width(246.0)),
+                ])
+                .into(),
+            4 => Column::new()
+                .align(Align::End)
+                .child(Button::new("Go"))
+                .into(),
+            5 => Column::new()
+                .align(Align::Center)
+                .child(control().width(490.0))
+                .into(),
+            6 => Scroll::new(Surface::new().min_height(200.0).focusable(true))
+                .height(60.0)
+                .into(),
+            7 => TextInput::new().width_percent(100.0).into(),
+            8 => Row::new()
+                .child(TextInput::new().width_percent(50.0))
+                .child(TextInput::new().width_percent(50.0))
+                .into(),
+            9 => Surface::new()
+                .background(Rgba::rgb(200, 200, 200))
+                .padding(4.0)
+                .child(
+                    Row::new()
+                        .child(Text::dynamic(move || words(text.get())).wrap().grow())
+                        .child(Button::new("Clear")),
+                )
+                .into(),
+            10 => HStack::new()
+                .child(Text::dynamic(move || words(text.get() % 2)).grow())
+                .child(Button::new("Open"))
+                .into(),
+            11 => control().hidden(true).into(),
+            12 => control().max_width(495.0).margin(Edges::all(2.0)).into(),
+            _ => Text::new("Plain").into(),
+        }
+    }
+    #[derive(Clone, Copy)]
+    struct Page {
+        kinds: [Signal<u32>; ROWS],
+        texts: [Signal<u32>; ROWS],
+        height: Signal<f32>,
+        /// The content has a height of its own, and its rows shrink to it.
+        squeezed: bool,
+    }
+    fn page(p: Page) -> View {
+        let mut column = match p.squeezed {
+            true => Column::new().height(450.0),
+            false => Column::new(),
+        };
+        for (kind, text) in p.kinds.into_iter().zip(p.texts) {
+            column = column.child(Dyn::new(move || row(kind.get(), text)));
+        }
+        let filler = Dyn::new(move || Surface::new().height(p.height.get()).into());
+        Scroll::new(column.child(filler)).into()
+    }
+    let open = |kinds: [u32; ROWS], texts: [u32; ROWS], height: f32, squeezed: bool| {
+        let made = Rc::new(Cell::new(None));
+        let out = made.clone();
+        let ui = thumbed(move || {
+            let p = Page {
+                kinds: kinds.map(signal),
+                texts: texts.map(signal),
+                height: signal(height),
+                squeezed,
+            };
+            out.set(Some(p));
+            page(p)
+        });
+        (ui, made.get().expect("built"))
+    };
+    let mut seed = 20_261_227u32;
+    let mut next = |below: u32| {
+        // xorshift: the same edits every time.
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    for run in 0..12 {
+        let mut kinds = [0; ROWS].map(|_| next(KINDS));
+        let mut texts = [0; ROWS].map(|_| next(5));
+        let mut height = 900.0;
+        let (mut ui, p) = open(kinds, texts, height, run % 3 == 2);
+        for edit in 0..25 {
+            for _ in 0..1 + next(3) {
+                let at = next(ROWS as u32) as usize;
+                match next(8) {
+                    0 => {
+                        height = [60.0, 120.0, 200.0, 900.0][next(4) as usize];
+                        p.height.set(height);
+                    }
+                    1..=3 => {
+                        texts[at] = next(5);
+                        p.texts[at].set(texts[at]);
+                    }
+                    _ => {
+                        kinds[at] = next(KINDS);
+                        p.kinds[at].set(kinds[at]);
+                    }
+                }
+            }
+            ui.flush();
+            let (fresh, _) = open(kinds, texts, height, run % 3 == 2);
+            assert_eq!(
+                all_frames(&ui),
+                all_frames(&fresh),
+                "run {run}, edit {edit}: {kinds:?} {texts:?} {height}"
+            );
+        }
+    }
+}
+
+/// A width in percent is one of the space clear of the thumb, whatever
+/// stands beside it, and however the content came to it.
+#[test]
+fn a_width_in_percent_is_of_what_the_thumb_leaves() {
+    let field =
+        |name: &'static str, percent: f32| TextInput::new().width_percent(percent).test_id(name);
+    let page = move |state: u32| -> View {
+        let part: View = match state {
+            // The reviewer's.
+            0 => field("a", 100.0).into(),
+            1 => Row::new()
+                .child(field("a", 50.0))
+                .child(field("b", 50.0))
+                .into(),
+            // The two share what is too much, as they do without a thumb.
+            2 => Row::new()
+                .gap(8.0)
+                .child(Text::new("Name").width(100.0))
+                .child(field("a", 100.0))
+                .into(),
+            // Clear of it by itself, and still half: below a row of two
+            // halves it is as wide as one.
+            3 => field("a", 50.0).into(),
+            // In a box as wide as the content.
+            4 => Surface::new()
+                .width_percent(100.0)
+                .padding(4.0)
+                .child(field("a", 100.0))
+                .into(),
+            _ => Text::new("Nothing").into(),
+        };
+        Column::new()
+            .child(part)
+            .child(Surface::new().height(900.0))
+            .into()
+    };
+    let edges = [
+        (0, vec![("a", 0.0, 491.0)]),
+        (1, vec![("a", 0.0, 245.5), ("b", 245.5, 491.0)]),
+        (2, vec![("a", 90.0, 491.0)]),
+        (3, vec![("a", 0.0, 245.5)]),
+        (4, vec![("a", 4.0, 491.0)]),
+    ];
+    let at = |ui: &HeadlessUi, name: &str| {
+        let f = ui.absolute_frame(id(ui, name));
+        (f.x, f.x + f.width)
+    };
+    let near =
+        |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() <= 0.51 && (b - d).abs() <= 0.51;
+    for (state, expected) in edges {
+        let fresh = thumbed(move || Scroll::new(page(state)).test_id("scroll").into());
+        holds("fresh", thumb_is_clear(&fresh, id(&fresh, "scroll"), THUMB));
+        let now = signal(6u32);
+        let mut edited = thumbed(move || {
+            Scroll::new(Dyn::new(move || page(now.get())))
+                .test_id("scroll")
+                .into()
+        });
+        now.set(state);
+        edited.flush();
+        let mut resized = thumbed_at((321.0, 200.0), move || {
+            Scroll::new(page(state)).test_id("scroll").into()
+        });
+        resized.resize(W, 500.0, 400.0);
+        for (name, from, to) in expected {
+            for (how, ui) in [
+                ("fresh", &fresh),
+                ("edited", &edited),
+                ("resized", &resized),
+            ] {
+                let got = at(ui, name);
+                assert!(near(got, (from, to)), "{state} {name} {how}: {got:?}");
+            }
+            assert_eq!(at(&edited, name), at(&fresh, name), "{state}");
+            assert_eq!(at(&resized, name), at(&fresh, name), "{state}");
+        }
+        // The thumb goes, and so does the room.
+        resized.resize(W, 500.0, 2000.0);
+        let tall = thumbed_at((500.0, 2000.0), move || {
+            Scroll::new(page(state)).test_id("scroll").into()
+        });
+        assert_eq!(at(&resized, "a"), at(&tall, "a"), "{state}: no thumb");
     }
 }
 

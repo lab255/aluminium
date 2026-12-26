@@ -7,12 +7,14 @@ use super::super::state::{Machine, Painter};
 use super::model::opaque;
 use super::panel::{carrier, closes, over, root};
 use super::state::{Choice, Picker};
-use crate::protocol::{AccessibilityRole, CornerRadii, Key, PointerPhase, Prop, Rgba, Stroke};
+use crate::protocol::{
+    AccessibilityRole, CornerRadii, Key, PointerMask, PointerPhase, Prop, Rgba, Stroke,
+};
 use crate::reactive::{memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::theme::kit::color_space::contrast_ratio;
 use crate::theme::{push_dynamic_color_prop, ColorToken, MetricToken, StateStyle, Theme};
-use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, Row, Shape, Surface, View};
+use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, PressArea, Row, Shape, Surface, View};
 use std::rc::Rc;
 
 /// A colour with the edge a swatch has.
@@ -225,7 +227,7 @@ impl Group {
         when_focus_kept(&handle, move || {
             let _ = at.try_set(Some(index));
         });
-        let pressed = handle.clone();
+        let (pressed, target) = (handle.clone(), handle.clone());
         let mut carrier = carrier(p.id(&format!("swatch.{index}")), handle.clone());
         let q = p.clone();
         carrier.handlers.on_focus = Some(Rc::new(move |focused| {
@@ -238,7 +240,7 @@ impl Group {
             machine,
             common: Common::take(&mut carrier),
             name: Some(Rc::new(move || spoken.clone())),
-            activate: Some(activate.clone()),
+            activate: Some(activate),
             keys: Some(Rc::new(move |key, modifiers| {
                 if closes(&keys, key, modifiers, popup) {
                     return true;
@@ -277,8 +279,10 @@ impl Group {
                 true
             })),
             drag: Some(Rc::new(move |event| {
-                let side = untrack(|| sized.unit() - 2.0 * gap(&sized));
-                let inside = (0.0..=side).contains(&event.x) && (0.0..=side).contains(&event.y);
+                // In its cell, whose gap reports its presses here.
+                let (unit, gap) = untrack(|| (sized.unit(), gap(&sized)));
+                let inside =
+                    (-gap..=unit - gap).contains(&event.x) && (0.0..=unit).contains(&event.y);
                 match event.phase {
                     PointerPhase::Down => {
                         sized.pressed.set(pressed.widget().map(|at| (at, color)));
@@ -333,16 +337,15 @@ impl Group {
         // place where a press does nothing. What takes it there lies behind
         // the swatch, not round it, so that assistive technology finds the
         // swatches right in their group.
-        let q = p.clone();
+        let presses = PressArea::new(FocusHandle::new(), vec![target]);
+        el.handlers.set_press_area(&presses);
         let mut behind = Surface::new()
             .focusable(false)
             .a11y_hidden(true)
-            .on_click(move || {
-                if untrack(|| q.machine.is_enabled()) {
-                    activate();
-                }
-            });
+            .on_pointer_events(PointerMask::PRESS, |_| {})
+            .focus_handle(&presses.surface);
         let el = behind.el_mut();
+        el.handlers.set_press_area(&presses);
         over(el);
         let q = p.clone();
         el.push_dynamic(Prop::Enabled, move || q.machine.is_enabled());

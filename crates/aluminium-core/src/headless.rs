@@ -1956,6 +1956,34 @@ impl HeadlessUi {
         Some(crate::theme::focused_row(rows).unwrap_or(focused))
     }
 
+    /// The frame of the focus ring round [`focus_visual`](Self::focus_visual),
+    /// in the window's coordinates, for a backend that draws the ring
+    /// itself: the rule of [`ring_frame`](crate::theme::ring_frame), with
+    /// `depth` the ring's.
+    pub fn focus_ring_frame(&self, depth: f32) -> Option<Rect> {
+        let ringed = self.focus_visual()?;
+        let paints = |w: &FakeWidget| {
+            let seen = |c: Option<Rgba>| c.is_some_and(|c| c.a > 0);
+            seen(w.background) || (w.border_width > 0.0 && seen(w.border_color))
+        };
+        let surface = &self.widgets[&ringed];
+        let whole = paints(surface) || !crate::theme::rings_its_parts(surface.a11y_role);
+        let mut parts = Vec::new();
+        let mut inside = self.native_children(NativeParent::SurfaceContent(ringed));
+        while let Some(id) = inside.pop() {
+            let w = &self.widgets[&id];
+            if w.hidden {
+                continue;
+            }
+            if w.kind != WidgetKind::Surface || paints(w) {
+                parts.push(self.absolute_frame(id));
+            }
+            inside.extend(self.native_children(NativeParent::SurfaceContent(id)));
+        }
+        let frame = self.absolute_frame(ringed);
+        Some(crate::theme::ring_frame(frame, whole, parts, depth))
+    }
+
     /// Whether no scroll view, nor the window, cuts any of `id`.
     fn is_whole(&self, id: WidgetId) -> bool {
         let frame = self.absolute_frame(id);

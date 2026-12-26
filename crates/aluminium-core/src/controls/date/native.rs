@@ -14,7 +14,8 @@ use crate::protocol::{Capabilities, DateParts, DateStyle, DateTime, Prop};
 use crate::style::{Align, Dim, Style};
 use crate::theme::{ControlStyle, Space};
 use crate::view::{
-    Column, Dyn, Element, ElementKind, PickerChanged, PickerHandlers, Reactive, Row, View, ViewNode,
+    Column, Dyn, Element, ElementKind, PartHandlers, PickerChanged, PickerHandlers, Reactive, Row,
+    View, ViewNode,
 };
 use std::rc::Rc;
 
@@ -192,12 +193,12 @@ fn widget(p: &Rc<Picker>, parts: DateParts, style: DateStyle) -> Element {
     let (date, time) = (has_date(parts), has_time(parts));
     el.push_dynamic(Prop::Text, move || q.spoken_parts(date, time));
     let q = p.clone();
-    el.handlers.picker = Some(Rc::new(PickerHandlers {
+    el.handlers.part = Some(Rc::new(PartHandlers::Picker(PickerHandlers {
         model: p.model(),
         changed: PickerChanged::Date(Rc::new(move |value| {
             q.native_changed(date, time, value);
         })),
-    }));
+    })));
     let (q, spot) = (p.clone(), Spot::Native(parts));
     el.handlers.on_focus = Some(Rc::new(move |focused| q.focus_moved(spot, focused)));
     // Return, which goes on to the default button all the same.

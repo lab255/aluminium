@@ -56,7 +56,7 @@ pub use components::{
     BannerAnatomy, ButtonStyles, ComponentStyle, Components, ControlState, StateStyle,
     TerminalStyle,
 };
-pub use geometry::{focused_row, Band, FocusRingBands, FocusRow};
+pub use geometry::{focused_row, ring_frame, rings_its_parts, Band, FocusRingBands, FocusRow};
 pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,
     SettingsPresentation,

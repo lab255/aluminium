@@ -439,6 +439,10 @@ pub fn mount_app(options: MountOptions, app: App) -> Layout {
         if let Some(tag) = core.polish_tag(id) {
             model.polish_tags.insert(id, tag);
         }
+        // Where the core gives it presses beside it, likewise.
+        if let Some(area) = core.press_area(id) {
+            model.press_areas.insert(id, area);
+        }
     }
     // Every context menu, as the user would open it: requested, shown,
     // dismissed.
@@ -516,6 +520,7 @@ struct Model {
     widgets: HashMap<WidgetId, Widget>,
     order: Vec<WidgetId>,
     polish_tags: HashMap<WidgetId, &'static str>,
+    press_areas: HashMap<WidgetId, WidgetId>,
     menu_bar: Vec<NativeMenu>,
     toolbars: BTreeMap<WindowId, NativeToolbar>,
     context_menus: Vec<(WidgetId, NativeMenu)>,
@@ -699,6 +704,7 @@ impl Model {
                 focusable: false,
                 radio_group: false,
                 presses: false,
+                press_area: self.press_areas.get(id).copied(),
                 content_size: w.content_size,
                 key_equivalent: None,
                 platform: metrics.platform(),
@@ -858,6 +864,9 @@ pub struct Node {
     focusable: bool,
     radio_group: bool,
     presses: bool,
+    /// The surface whose presses the core gives to this one
+    /// (`UiCore::press_area`).
+    pub(super) press_area: Option<WidgetId>,
 }
 
 impl Node {

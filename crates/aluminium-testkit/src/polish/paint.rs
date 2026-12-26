@@ -12,7 +12,7 @@
 use super::{violation, Violation, EPSILON};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::protocol::NativeParent;
-use aluminium_core::{AccessibilityRole, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{AccessibilityRole, ButtonRole, Rect, WidgetId, WidgetKind, WindowId};
 
 /// The visible widgets of `window`, in the order they are painted.
 fn painted(ui: &HeadlessUi, window: WindowId) -> Vec<WidgetId> {
@@ -103,7 +103,9 @@ fn operable(w: &FakeWidget) -> bool {
 
 /// The focus is on one thing the user can act on: on something, and not on
 /// a container of controls (a dialog's panel), whose ring would point at
-/// all of them. While a modal surface is shown, it is in the topmost one.
+/// all of them. Where all of them destroy something the container has it: a
+/// dialog leaves that to the user. While a modal surface is shown, the
+/// focus is in the topmost one.
 pub fn focus_is_on_a_control(ui: &HeadlessUi, window: WindowId) -> Vec<Violation> {
     let assertion = "focus_is_on_a_control";
     let Some(focused) = ui.focused() else {
@@ -121,9 +123,10 @@ pub fn focus_is_on_a_control(ui: &HeadlessUi, window: WindowId) -> Vec<Violation
             ),
         )];
     }
-    let inside = order
-        .into_iter()
-        .find(|id| operable(ui.widget(*id)) && ancestors(ui, *id).contains(&focused));
+    let destroys = |id: WidgetId| ui.widget(id).button_role == ButtonRole::Destructive;
+    let inside = order.into_iter().find(|id| {
+        operable(ui.widget(*id)) && !destroys(*id) && ancestors(ui, *id).contains(&focused)
+    });
     match inside {
         Some(control) => vec![violation(
             assertion,

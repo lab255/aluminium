@@ -83,6 +83,10 @@ harness = false
 # criterion's JSON estimates, not its charts.
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
+# The thread's processor time, for `benches/clearance.rs`.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 # Reconcile and layout of a 1,000-row list; CI compares them with the base
 # branch (.github/scripts/bench-compare.sh).
 [[bench]]
@@ -104,4 +108,10 @@ harness = false
 # The rows core with the real Table (WAVE6.md §3.8, W6-C).
 [[bench]]
 name = "rows"
+harness = false
+
+# The room beside an overlay scroll thumb, one row of 10,000 changed, with
+# it and without (POL-2); at most 10% more. Not in CI's comparison.
+[[bench]]
+name = "clearance"
 harness = false

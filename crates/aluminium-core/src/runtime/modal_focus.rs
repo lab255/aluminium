@@ -222,7 +222,11 @@ fn settle(inner: &mut CoreInner, window: WindowId) -> Option<Settled> {
     let mut controls = Vec::new();
     inside(inner, window, Some(record), &mut controls);
     controls.retain(|id| Some(*id) != panel_id);
-    let rests = modal.focus.on_panel || controls.is_empty();
+    let picked = (modal.focus.pick)(&controls);
+    // With a panel, nothing to choose is no choice: a button that destroys
+    // is left to the user.
+    let rests =
+        modal.focus.on_panel || controls.is_empty() || (panel.is_some() && picked.is_none());
     let panel_change = || {
         let signal = panel?.focusable.get()?;
         (signal.try_get()? != rests).then_some((signal, rests))
@@ -274,7 +278,7 @@ fn settle(inner: &mut CoreInner, window: WindowId) -> Option<Settled> {
     }
     let chosen = match rests {
         true => panel_id,
-        false => (modal.focus.pick)(&controls).or_else(|| controls.first().copied()),
+        false => picked.or_else(|| controls.first().copied()),
     };
     modal.over.set(false);
     modal.asked.set(chosen);
