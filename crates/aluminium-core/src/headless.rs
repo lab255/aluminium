@@ -1921,6 +1921,65 @@ impl HeadlessUi {
         self.focused
     }
 
+    /// What the focus ring is drawn round: the widget with keyboard focus,
+    /// or, for a list, the row [`focused_row`](crate::theme::focused_row)
+    /// chooses. There is never a second ring.
+    pub fn focus_visual(&self) -> Option<WidgetId> {
+        let focused = self.focused?;
+        if self.widgets[&focused].a11y_role != Some(AccessibilityRole::List) {
+            return Some(focused);
+        }
+        let mut rows = Vec::new();
+        let mut inside = vec![focused];
+        while let Some(id) = inside.pop() {
+            for parent in [
+                NativeParent::SurfaceContent(id),
+                NativeParent::ScrollContent(id),
+            ] {
+                for child in self.native_children(parent) {
+                    let w = &self.widgets[&child];
+                    match w.a11y_role {
+                        _ if w.hidden => {}
+                        Some(AccessibilityRole::ListItem) => rows.push(crate::theme::FocusRow {
+                            row: child,
+                            selected: w.chrome.a11y_selected,
+                            enabled: w.enabled,
+                            whole: self.is_whole(child),
+                        }),
+                        // A list inside this one has a selection of its own.
+                        Some(AccessibilityRole::List) => {}
+                        _ => inside.push(child),
+                    }
+                }
+            }
+        }
+        Some(crate::theme::focused_row(rows).unwrap_or(focused))
+    }
+
+    /// Whether no scroll view, nor the window, cuts any of `id`.
+    fn is_whole(&self, id: WidgetId) -> bool {
+        let frame = self.absolute_frame(id);
+        let inside = |x: f32, y: f32, width: f32, height: f32| {
+            let slack = 0.01; // rounding
+            frame.x >= x - slack
+                && frame.y >= y - slack
+                && frame.x + frame.width <= x + width + slack
+                && frame.y + frame.height <= y + height + slack
+        };
+        let mut parent = self.widgets[&id].parent;
+        while let Some(p) = parent.container() {
+            let view = self.absolute_frame(p);
+            if self.widgets[&p].kind == WidgetKind::Scroll
+                && !inside(view.x, view.y, view.width, view.height)
+            {
+                return false;
+            }
+            parent = self.widgets[&p].parent;
+        }
+        let window = &self.windows[&self.window_of(id)];
+        inside(0.0, 0.0, window.width, window.height)
+    }
+
     /// `modifiers`, pressed in the test's (the host's) convention, as the
     /// core's keyboard platform ([`UiCore::keyboard_platform`]; macOS for
     /// headless unless set) has them: a test's [`Modifiers::PRIMARY`] is

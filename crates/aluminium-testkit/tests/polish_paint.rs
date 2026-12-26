@@ -281,8 +281,7 @@ fn a_selected_rows_marker_leaves_the_ring_whole() {
 }
 
 /// A row's text starts 12 points in on Windows, 6 past the marker. The
-/// others have none and keep GNOME's 6 and macOS's 8 (where a label's frame
-/// is 2 points wider than its ink at each end).
+/// others have none and keep GNOME's 6 and macOS's 8.
 #[test]
 fn a_rows_text_keeps_clear_of_the_marker() {
     for (preset, inset) in [
@@ -294,8 +293,7 @@ fn a_rows_text_keeps_clear_of_the_marker() {
             let ui = on(preset, move || rows().style(style).into());
             let row = ui.absolute_frame(row(&ui, "Row 1"));
             let title = ui.absolute_frame(ui.find_by_text("Row 1").expect("the title"));
-            let ink = if preset == Preset::MacOS { 2.0 } else { 0.0 };
-            assert_eq!(title.x - row.x + ink, inset, "{preset} {style:?}");
+            assert_eq!(title.x - row.x, inset, "{preset} {style:?}");
         }
         assert_eq!(theme::row_inset(&preset.theme(), false), inset);
         assert_eq!(theme::row_inset(&preset.theme(), true), inset);
@@ -331,6 +329,46 @@ fn a_sidebars_captions_line_up_with_its_rows() {
     });
     let x = |text: &str| ui.absolute_frame(ui.find_by_text(text).expect(text)).x;
     assert_eq!(x("Library"), x("Work"));
+}
+
+/// One ring: round the list's one selected row while all of it shows, else
+/// round the list.
+#[test]
+fn a_focused_list_shows_its_focus_once() {
+    let selected = signal(None::<u32>);
+    let mut ui = on(Preset::Windows, move || {
+        List::new(
+            || (0u32..40).collect::<Vec<_>>(),
+            |i| *i,
+            |i| ListRow::new(format!("Row {i}")),
+        )
+        .selection(selected)
+        .label("Rows")
+        .into()
+    });
+    assert_eq!(ui.focus_visual(), None, "nothing has the focus");
+    let list = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.a11y_role == Some(AccessibilityRole::List))
+        .expect("the list")
+        .0;
+    ui.focus(list);
+    assert_eq!(ui.focus_visual(), Some(list), "no row selected");
+    selected.set(Some(1));
+    ui.flush();
+    assert_eq!(ui.focus_visual(), Some(row(&ui, "Row 1")));
+    // Row 39 is below the window's edge until the list scrolls to it.
+    selected.set(Some(39));
+    ui.flush();
+    let last = row(&ui, "Row 39");
+    let f = ui.absolute_frame(last);
+    let shown = f.y >= 0.0 && f.y + f.height <= 400.0;
+    assert_eq!(ui.focus_visual(), Some(if shown { last } else { list }));
+    selected.set(Some(1));
+    ui.flush();
+    ui.resize(W, 500.0, 60.0);
+    assert_eq!(ui.focus_visual(), Some(list), "the row is cut off");
 }
 
 /// The audit's fault: a 3 × 16 marker at the row's edge.
