@@ -40,7 +40,7 @@
 //! allocation, which can reach up to one device pixel past a fractional
 //! frame's far edge.
 
-use aluminium_core::protocol::Rect;
+use aluminium_core::protocol::{CornerRadii, Rect};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::graphene;
@@ -73,8 +73,7 @@ pub(crate) struct ShadowStyle {
 }
 
 /// The rounded outline of a `width` × `height` box with `radii` (top left,
-/// top right, bottom right, bottom left), scaled down as CSS does when
-/// adjacent radii overlap.
+/// top right, bottom right, bottom left), fitted to it by the core's rule.
 pub(crate) fn outline(
     x: f32,
     y: f32,
@@ -82,26 +81,15 @@ pub(crate) fn outline(
     height: f32,
     radii: [f32; 4],
 ) -> gsk::RoundedRect {
-    let [tl, tr, br, bl] = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
-    let fit = |extent: f32, a: f32, b: f32| {
-        if a + b > extent && a + b > 0.0 {
-            extent / (a + b)
-        } else {
-            1.0
-        }
-    };
-    let f = fit(width, tl, tr)
-        .min(fit(width, bl, br))
-        .min(fit(height, tl, bl))
-        .min(fit(height, tr, br))
-        .max(0.0);
-    let corner = |r: f32| graphene::Size::new(r * f, r * f);
+    let [tl, tr, br, bl] = radii;
+    let fitted = CornerRadii::new(tl, tr, br, bl).fitted(width, height);
+    let corner = |r: f32| graphene::Size::new(r, r);
     gsk::RoundedRect::new(
         graphene::Rect::new(x, y, width.max(0.0), height.max(0.0)),
-        corner(tl),
-        corner(tr),
-        corner(br),
-        corner(bl),
+        corner(fitted.top_left),
+        corner(fitted.top_right),
+        corner(fitted.bottom_right),
+        corner(fitted.bottom_left),
     )
 }
 
