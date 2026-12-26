@@ -652,3 +652,41 @@ fn ui_automation_finds_and_realizes_row_5000_of_a_list() {
     );
     assert!(driver.take_error().is_none());
 }
+
+/// The driver's wheel reaches a table that another window, of another
+/// program say, covers: it puts its own window in front first, as for a click.
+#[test]
+fn the_drivers_wheel_reaches_a_covered_table() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    let _serial = serial();
+    let mut driver = start(machines(200, false));
+    let id = table_of(&driver);
+    let r = super::super::tests::screen_rect(driver.hwnd(id).unwrap());
+    // SAFETY: a plain window of this thread, destroyed below.
+    let cover = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            None,
+            WS_POPUP | WS_VISIBLE,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    driver.pump(SETTLE);
+    let scrolled = driver.scroll_table(id, 100);
+    // SAFETY: the window created above.
+    let _ = unsafe { DestroyWindow(cover) };
+    assert_eq!(scrolled, Ok(()));
+    assert!(offset(&driver, id) > 0.0);
+}

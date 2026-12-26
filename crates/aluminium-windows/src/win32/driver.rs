@@ -756,6 +756,11 @@ impl BackendTestDriver for Win32TestDriver {
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
         let shared = self.session.shared.clone();
         let before = super::table::driver::scrolled(&shared, id)?;
+        // Over any other window: a wheel goes to the one under the pointer.
+        if let Some(hwnd) = self.hwnd(id) {
+            // SAFETY: a plain query of a live window of this thread.
+            super::driver_front::bring_to_front(unsafe { GetAncestor(hwnd, GA_ROOT) });
+        }
         for _ in 0..64 {
             if super::table::driver::at_top(&shared, id, top)? {
                 return Ok(());
