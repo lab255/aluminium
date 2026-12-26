@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WindowCapture};
@@ -85,6 +86,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_drag_heard_late_is_still_one_choice",
         a_drag_heard_late_is_still_one_choice,
+    ),
+    (
+        "pickers::a_drag_whose_release_never_comes_is_one_choice",
+        a_drag_whose_release_never_comes_is_one_choice,
     ),
     (
         "pickers::another_well_commits_the_first",
@@ -312,10 +317,16 @@ fn post_key(driver: &mut MacosTestDriver, key: Key) {
         Key::ArrowDown => (125, "\u{f701}"),
         key => panic!("no key code for {key:?}"),
     };
-    let text = NSString::from_str(text);
     let window = driver.window(WINDOW).unwrap();
     for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
-        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        post_key_event(&window, kind, code, text);
+    }
+    driver.run_for(SETTLE);
+}
+
+fn post_key_event(window: &NSWindow, kind: NSEventType, code: u16, text: &str) {
+    let text = NSString::from_str(text);
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             kind,
             NSPoint::ZERO,
             NSEventModifierFlags::empty(),
@@ -328,9 +339,7 @@ fn post_key(driver: &mut MacosTestDriver, key: Key) {
             code,
         )
         .expect("a key event");
-        NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
-    }
-    driver.run_for(SETTLE);
+    NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
 }
 
 /// The text a field shows.
@@ -959,6 +968,76 @@ fn a_drag_in_the_colour_panel_ends_with_a_commit() {
     }
 }
 
+/// Run `step` again and again, also while AppKit follows a drag, until it
+/// returns `false`.
+fn every(time: Duration, step: impl FnMut() -> bool + 'static) {
+    let step = RefCell::new(step);
+    let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
+        if !step.borrow_mut()() {
+            // SAFETY: the timer is alive while its block runs.
+            unsafe { timer.as_ref() }.invalidate();
+        }
+    });
+    // SAFETY: the block takes the timer, as the API requires; the mode is
+    // Foundation's immutable common-modes constant.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(time.as_secs_f64(), true, &block);
+        NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+    }
+}
+
+/// The button is up, and its release never came: something else took the
+/// pointer. The choice is made once, with whatever happens next.
+fn a_drag_whose_release_never_comes_is_one_choice() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        for next in ["the pointer moves", "a key", "the panel closes"] {
+            let what = format!("{update:?}, {next}");
+            let mut driver = two_wells(update);
+            let a = well(&driver, 0);
+            click_well(&mut driver, &a);
+            panel().setMode(NSColorPanelMode::Wheel);
+            driver.run_for(Duration::from_millis(500));
+            let id = of_kind(&driver, WidgetKind::ColorWell)[0];
+            driver.take_color_reports(id);
+            take_log();
+            let mut events = drag_on_wheel();
+            let up = events.pop().expect("the release");
+            let window = driver.window(WINDOW).unwrap();
+            // What the app has heard before AppKit is let out of the drag.
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let (h, mut n) = (heard.clone(), 0);
+            every(Duration::from_millis(100), move || {
+                n += 1;
+                match n {
+                    1 => {
+                        for &(kind, at) in &events {
+                            post_pointer(&panel(), kind, at);
+                        }
+                    }
+                    5 => match next {
+                        "the pointer moves" => {
+                            post_pointer(&panel(), NSEventType::MouseMoved, up.1)
+                        }
+                        "a key" => post_key_event(&window, NSEventType::KeyDown, 125, "\u{f701}"),
+                        _ => panel().close(),
+                    },
+                    10 => h.borrow_mut().extend(take_log()),
+                    11 => post_pointer(&panel(), up.0, up.1),
+                    _ => {}
+                }
+                n < 11
+            });
+            driver.run_for(Duration::from_millis(2000));
+            let told = driver.take_color_reports(id);
+            let finals = told.iter().filter(|(_, committed)| *committed).count();
+            assert_eq!(finals, 1, "{what}: {told:?}");
+            assert!(told.last().unwrap().1, "{what}: {told:?}");
+            assert_eq!(take_log(), [""; 0], "{what}: heard by now");
+            assert!(!heard.borrow().is_empty(), "{what}");
+        }
+    }
+}
+
 /// A busy app gets the events of a drag late, when the user has let go of
 /// the button already. It is over with its last event, not before.
 fn a_drag_heard_late_is_still_one_choice() {
@@ -971,20 +1050,14 @@ fn a_drag_heard_late_is_still_one_choice() {
         let id = of_kind(&driver, WidgetKind::ColorWell)[0];
         driver.take_color_reports(id);
         // Longer apart than the backend looks for the release.
-        let left = RefCell::new(drag_on_wheel().into_iter());
-        let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
-            match left.borrow_mut().next() {
-                Some((kind, at)) => post_pointer(&panel(), kind, at),
-                // SAFETY: the timer is alive while its block runs.
-                None => unsafe { timer.as_ref() }.invalidate(),
+        let mut left = drag_on_wheel().into_iter();
+        every(Duration::from_millis(100), move || {
+            let next = left.next();
+            if let Some((kind, at)) = next {
+                post_pointer(&panel(), kind, at);
             }
+            next.is_some()
         });
-        // SAFETY: the block takes the timer, as the API requires; the mode
-        // is Foundation's immutable common-modes constant.
-        unsafe {
-            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.1, true, &block);
-            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-        }
         driver.run_for(Duration::from_millis(1500));
         let told = driver.take_color_reports(id);
         let finals = told.iter().filter(|(_, committed)| *committed).count();
