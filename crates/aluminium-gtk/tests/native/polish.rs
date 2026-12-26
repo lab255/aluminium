@@ -82,6 +82,10 @@ pub const CASES: &[Case] = &[
         return_destroys_nothing_in_an_alert,
     ),
     (
+        "polish_without_a_default_return_waits_for_the_keyboard",
+        without_a_default_return_waits_for_the_keyboard,
+    ),
+    (
         "polish_a_context_menu_says_delete_once",
         a_context_menu_says_delete_once,
     ),
@@ -1007,5 +1011,60 @@ fn return_destroys_nothing_in_an_alert() {
         driver.press_alert_key(id, Key::Space).expect("Space");
         driver.pump(SETTLE);
         assert_eq!(answers.get(), [Some(1)], "{size:?}: Space presses it");
+    }
+}
+
+/// An alert with no Default button opens with nothing chosen: Return does
+/// nothing. Once Tab has moved the focus to a button, that button takes it,
+/// unless it is destructive.
+fn without_a_default_return_waits_for_the_keyboard() {
+    for size in [(500.0, 420.0), (200.0, 80.0)] {
+        for (target, answer) in [("Keep", Some(0)), ("Delete", None), ("Cancel", Some(2))] {
+            let case = format!("{size:?} {target}");
+            let answers = signal(Vec::<Option<usize>>::new());
+            let app = App::new().window(
+                Window::new("Alerts", move || {
+                    Button::new("Ask")
+                        .on_click(move || {
+                            let options = AlertOptions::new("Delete?")
+                                .button(AlertButton::new("Keep"))
+                                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel));
+                            show_alert(options, move |i| answers.update(|a| a.push(i)));
+                        })
+                        .into()
+                })
+                .size(size.0, size.1),
+            );
+            let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+            driver.pump(SETTLE);
+            let ask = nth(&driver, WidgetKind::Button, 0);
+            driver.perform(ask, NativeAction::Click);
+            driver.pump(SETTLE);
+            let id = driver.alerts()[0].0;
+            let dialog = driver.alert_widget(id).expect("the alert");
+            let focused = || {
+                let focus = dialog.root().and_then(|root| root.focus());
+                let button = focus.and_then(|w| w.downcast::<gtk4::Button>().ok());
+                button.and_then(|b| b.label()).map(String::from)
+            };
+            driver.press_alert_key(id, Key::Enter).expect("Return");
+            driver.pump(SETTLE);
+            assert_eq!(answers.get(), [], "{case}: nothing is chosen at opening");
+            // At least one Tab, so a target that has the focus already is
+            // reached by going round.
+            for _ in 0..6 {
+                driver.press_alert_key(id, Key::Tab).expect("Tab");
+                driver.pump(SETTLE);
+                if focused().as_deref() == Some(target) {
+                    break;
+                }
+            }
+            assert_eq!(focused().as_deref(), Some(target), "{case}: Tab");
+            driver.press_alert_key(id, Key::Enter).expect("Return");
+            driver.pump(SETTLE);
+            let expected: Vec<_> = answer.map(Some).into_iter().collect();
+            assert_eq!(answers.get(), expected, "{case}: Return");
+        }
     }
 }

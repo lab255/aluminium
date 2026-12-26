@@ -53,7 +53,7 @@ use aluminium_core::protocol::{
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -190,32 +190,74 @@ pub(super) fn request(shared: &Rc<Shared>, request: AlertRequest) {
     pump_all(shared);
 }
 
-/// Return does nothing in an alert with no `Default` button, nor on a
-/// `Destructive` one the user moved the focus to: GTK would activate the
-/// focused button. Space still presses it, and Escape answers.
+/// What Return may press in an alert. GTK would activate the focused
+/// button, whichever it is; here:
+///
+/// * never a `Destructive` one: Space presses it;
+/// * with no `Default` button, nothing until the user has moved the focus
+///   with the keyboard: where it is at opening is GTK's choice, not theirs.
+///   Then the button they moved to.
+///
+/// Escape answers as ever.
 fn guard_return(dialog: &gtk4::Widget, buttons: &[AlertButton]) {
     let has_default = buttons.iter().any(|b| b.role == ButtonRole::Default);
     let destructive = buttons.iter().filter(|b| b.role == ButtonRole::Destructive);
     let destructive: Vec<String> = destructive.map(|b| b.title.clone()).collect();
+    // Whether a key has moved the focus, and what had it when the last key
+    // that may do so was pressed: the next key sees whether it did.
+    let moved = Cell::new(false);
+    let left = RefCell::new(None::<glib::WeakRef<gtk4::Widget>>);
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     keys.connect_key_pressed(move |keys, key, _, _| {
-        let enter = matches!(
-            key,
-            gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter | gtk4::gdk::Key::ISO_Enter
-        );
-        let on_destructive = || {
-            let focus = keys.widget()?.root()?.focus()?;
-            let title = focus.downcast::<gtk4::Button>().ok()?.label()?;
-            Some(destructive.iter().any(|d| *d == title))
+        use gtk4::gdk::Key;
+        let focus = keys.widget().and_then(|w| w.root()).and_then(|r| r.focus());
+        if left.take().is_some_and(|left| left.upgrade() != focus) {
+            moved.set(true);
+        }
+        if moves_focus(key) {
+            let from = glib::WeakRef::new();
+            from.set(focus.as_ref());
+            left.replace(Some(from));
+        }
+        if !matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter) {
+            return glib::Propagation::Proceed;
+        }
+        let button = focus.and_then(|w| w.downcast::<gtk4::Button>().ok());
+        let title = button.and_then(|b| b.label());
+        let on_destructive = title.as_ref().map(|t| destructive.iter().any(|d| d == t));
+        let presses = match on_destructive {
+            Some(true) => false,
+            Some(false) => has_default || moved.get(),
+            // Not on a button: the default's, if there is one.
+            None => has_default,
         };
-        if enter && (!has_default || on_destructive() == Some(true)) {
-            glib::Propagation::Stop
-        } else {
+        if presses {
             glib::Propagation::Proceed
+        } else {
+            glib::Propagation::Stop
         }
     });
     dialog.add_controller(keys);
+}
+
+/// Whether GTK may move the focus on `key`.
+fn moves_focus(key: gtk4::gdk::Key) -> bool {
+    use gtk4::gdk::Key;
+    matches!(
+        key,
+        Key::Tab
+            | Key::KP_Tab
+            | Key::ISO_Left_Tab
+            | Key::Left
+            | Key::KP_Left
+            | Key::Right
+            | Key::KP_Right
+            | Key::Up
+            | Key::KP_Up
+            | Key::Down
+            | Key::KP_Down
+    )
 }
 
 /// The on-screen order of `buttons`: Cancel first, Default last.
