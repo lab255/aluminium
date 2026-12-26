@@ -10,13 +10,14 @@ use crate::protocol::{
     AlertBehavior, AlertButton, AlertOptions, AlertPresentation, AlertStyle, AlertSuppression,
     ButtonRole, Prop,
 };
+use crate::reactive::{signal, Signal};
 use crate::style::{Align, Dim, GridCell, Justify};
 use crate::theme::{use_theme, ColorToken, Idiom, Platform, Space, TextRole};
 use crate::view::{
     key_surface, show_overlay, Button, Column, Dismissal, ElementBuilder, OverlayHandle,
     OverlayPlacement, Row, Surface, Text, View,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// What an action of an [`Alert`] or [`Dialog`] does.
@@ -641,6 +642,25 @@ impl Dialog {
         let title = props.title.clone();
         let focus = crate::runtime::FocusHandle::default();
         let focus_after = focus.clone();
+        // The buttons, by action, and whether the panel itself takes the
+        // focus: see `focus_first`, below.
+        let handles: Vec<_> = roles
+            .iter()
+            .map(|_| crate::runtime::FocusHandle::default())
+            .collect();
+        let button_handles = handles.clone();
+        let panel_focusable: Rc<Cell<Option<Signal<bool>>>> = Rc::default();
+        let panel_signal = panel_focusable.clone();
+        // On macOS the panel holds the focus until the user moves it, as
+        // `NSAlert`'s does with full keyboard access off. Elsewhere the
+        // focus shows, so it starts on a control; the keys the panel's
+        // handler claims are the role surfaces' there.
+        let on_panel = idiom.platform == Platform::MacOS || !(modal || roles_cap);
+        let first_button = default.or_else(|| {
+            let harmless = |r: &ActionRole| *r != ActionRole::Destructive;
+            order.iter().copied().find(|&i| harmless(&roles[i]))
+        });
+        let first_button = first_button.filter(|_| !alert || default.is_some());
         let build = move || -> View {
             // Windows' buttons share the row in equal widths.
             let equal = idiom.platform == Platform::Windows;
@@ -665,6 +685,7 @@ impl Dialog {
                 };
                 let mut button = Button::new(props.actions[i].title.clone())
                     .role(role)
+                    .focus_handle(&button_handles[i])
                     .on_click(move || choose(Some(i)));
                 if equal {
                     button.el_mut().style.semantics_mut().cell = Some(GridCell {
@@ -684,6 +705,11 @@ impl Dialog {
             // answer them.
             let (choose_return, choose_escape) = (choose.clone(), choose.clone());
             let mut panel = Surface::new();
+            let focusable = signal(true);
+            panel_signal.set(Some(focusable));
+            panel
+                .el_mut()
+                .push_dynamic(Prop::Focusable, move || focusable.get());
             // No wider than the window: what is in it gives way first (a
             // form stacks, a date field wraps, equal buttons give up their
             // one width).
@@ -691,7 +717,6 @@ impl Dialog {
             let panel = slot_tagged(
                 crate::components::content::paint_component(
                     panel
-                        .focusable(true)
                         .focus_handle(&focus)
                         .on_key_press(move |key, modifiers| {
                             if !modifiers.is_empty() {
@@ -762,7 +787,9 @@ impl Dialog {
             if return_surface {
                 let choose_default = choose.clone();
                 column = column.child(key_surface(ButtonRole::Default, move || {
-                    choose_default(default)
+                    if default.is_some() {
+                        choose_default(default)
+                    }
                 }));
             }
             column.child(panel).into()
@@ -772,7 +799,28 @@ impl Dialog {
         } else {
             show_overlay(OverlayPlacement::Fill, build)
         };
-        focus_after.focus();
+        // An `.autofocus()` in the content, or a handle's request, wins on
+        // every platform. Else the first control of the content, else the
+        // button Return chooses, else the first that destroys nothing; the
+        // panel only when there is nothing of the kind.
+        let asked = focus_after.asked_inside();
+        if on_panel {
+            if !asked {
+                focus_after.focus();
+            }
+        } else {
+            let found = asked
+                || focus_after.focus_inside(|inside| {
+                    let buttons: Vec<_> = handles.iter().filter_map(|h| h.widget()).collect();
+                    let content = inside.iter().find(|w| !buttons.contains(w)).copied();
+                    content.or_else(|| handles[first_button?].widget())
+                });
+            if !found {
+                focus_after.focus();
+            } else if let Some(focusable) = panel_focusable.get() {
+                focusable.set(false);
+            }
+        }
         *slot.borrow_mut() = Some(handle.clone());
         DialogHandle(handle)
     }

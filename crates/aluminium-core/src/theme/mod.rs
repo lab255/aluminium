@@ -27,6 +27,7 @@
 mod color;
 mod components;
 mod date;
+mod geometry;
 mod idiom;
 pub mod kit;
 mod layout;
@@ -55,6 +56,7 @@ pub use components::{
     BannerAnatomy, ButtonStyles, ComponentStyle, Components, ControlState, StateStyle,
     TerminalStyle,
 };
+pub use geometry::{focused_row, Band, FocusRingBands, FocusRow};
 pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,
     SettingsPresentation,

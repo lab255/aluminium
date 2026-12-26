@@ -349,7 +349,7 @@ fn segments_fill_their_track_and_follow_its_ends() {
                 Column::new()
                     .align(Align::Start)
                     .child(
-                        Segmented::new(["A", "B", "C"])
+                        Segmented::new(["Day", "Week", "Month"])
                             .control_size(size)
                             .bind(view)
                             .test_id("view"),
@@ -757,8 +757,7 @@ fn a_background_under_the_thumb_takes_no_room() {
                     Surface::new()
                         .min_height(600.0)
                         .background(Rgba::rgb(200, 200, 200))
-                        .test_id("panel")
-                        .child(Text::new("Short")),
+                        .test_id("panel"),
                 )
                 .child(Divider::new()),
         )
@@ -792,4 +791,90 @@ fn a_classic_scroll_bar_needs_no_clearance() {
     };
     let ui = mount(m, Theme::fluent(), (500.0, 400.0), || tall(900.0, 0.0));
     assert_eq!(trailing_edge(&ui, "control"), 483.0);
+}
+
+/// The override: a picture that should reach the edge does.
+#[test]
+fn a_scroll_view_can_let_the_thumb_cover_its_content() {
+    use aluminium_core::view::ScrollClearance;
+    let ui = thumbed(|| {
+        Scroll::new(
+            Surface::new()
+                .min_height(900.0)
+                .focusable(true)
+                .test_id("control"),
+        )
+        .clearance(ScrollClearance::Overlay)
+        .into()
+    });
+    assert_eq!(trailing_edge(&ui, "control"), 500.0);
+}
+
+/// What the content lacks is looked at again when a control comes to or
+/// leaves the edge, with the content's height as it was.
+#[test]
+fn the_room_for_the_thumb_follows_the_content() {
+    let wide = signal(false);
+    let mut ui = thumbed(move || {
+        Scroll::new(
+            Column::new()
+                .align(Align::Start)
+                .child(
+                    Surface::new()
+                        .height(1.0)
+                        .width_percent(100.0)
+                        .test_id("fill"),
+                )
+                .child(Dyn::new(move || {
+                    Surface::new()
+                        .height(32.0)
+                        .focusable(true)
+                        .width(if wide.get() { 500.0 } else { 100.0 })
+                        .into()
+                }))
+                .child(Surface::new().min_height(900.0)),
+        )
+        .into()
+    });
+    for (now, edge) in [(false, 500.0), (true, 491.0), (false, 500.0), (true, 491.0)] {
+        wide.set(now);
+        ui.flush();
+        assert_eq!(trailing_edge(&ui, "fill"), edge, "wide: {now}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// W5: a banner's text clears its corners
+
+/// Sorbet's controls are capsules 39 high, so a banner is 19.5 round
+/// however tall its message is; macOS draws what it drew.
+#[test]
+fn a_tall_banner_is_no_rounder_than_a_control() {
+    use aluminium_core::components::content::{Banner, Severity};
+    for (preset, radius) in [
+        (Preset::Windows, Some(19.5)),
+        (Preset::Gnome, Some(19.5)),
+        (Preset::MacOS, None),
+    ] {
+        let mut theme = DesignKit::sorbet().build();
+        theme.idiom = preset.theme().idiom;
+        let ui = mount(metrics(preset), theme, (240.0, 600.0), || {
+            Column::new()
+                .child(
+                    Banner::new(Severity::Warning, "Storage almost full").message(
+                        "A message long enough to take a good many lines in a window as \
+                         narrow as this one is, so that the banner is tall",
+                    ),
+                )
+                .into()
+        });
+        let banner = ui
+            .widgets
+            .values()
+            .find(|w| w.kind == WidgetKind::Surface && w.corner_radius > 0.0)
+            .expect("the banner");
+        assert!(banner.frame.height > 100.0, "{:?}", banner.frame);
+        let capsule = banner.frame.height / 2.0;
+        assert_eq!(banner.corner_radius, radius.unwrap_or(capsule), "{preset}");
+    }
 }

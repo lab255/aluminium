@@ -1933,7 +1933,8 @@ fn indicator_colour(ui: &HeadlessUi, row: WidgetId) -> Option<crate::protocol::R
 }
 
 /// R5-W5: Windows marks the selected row with WinUI's 3 x 16 accent pill at
-/// its leading edge, centred on the row; grey while the list has no focus.
+/// its leading edge, clear of the row's focus ring (3 points deep, POL-2)
+/// and centred on the row; grey while the list has no focus.
 /// A row keeps one fill, focused or not, and the pill moves nothing.
 #[test]
 fn fluent_rows_mark_the_selection_with_a_leading_pill() {
@@ -1953,7 +1954,7 @@ fn fluent_rows_mark_the_selection_with_a_leading_pill() {
     let pill = ui.absolute_frame(pills[1]);
     let f = ui.absolute_frame(row);
     assert_eq!((pill.width, pill.height), (3.0, 16.0));
-    assert_eq!(pill.x, f.x, "at the row's leading edge");
+    assert_eq!(pill.x, f.x + 3.0, "inside the row's focus ring");
     assert!(
         ((pill.y + pill.height / 2.0) - (f.y + f.height / 2.0)).abs() <= 0.5,
         "centred: {pill:?} in {f:?}"

@@ -883,7 +883,7 @@ mod standard {
         ComponentStyle {
             rest: StateStyle::default()
                 .foreground(T::Label)
-                .radius(M::RadiusSmall)
+                // No radius: it follows the track's (`controls/segmented`).
                 .padding((M::SpacingMd, M::SpacingXxs)),
             hover: StateStyle::default().background(T::FillHover),
             pressed: StateStyle::default().background(T::FillPressed),
