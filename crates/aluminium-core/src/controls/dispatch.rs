@@ -435,6 +435,7 @@ fn clone_control(el: &Element) -> Element {
         on_load_failed: h.on_load_failed.clone(),
         picker: h.picker.clone(),
         polish_tag: h.polish_tag,
+        press_area: h.press_area.clone(),
     };
     let i = &el.interaction;
     copy.interaction = Interaction {

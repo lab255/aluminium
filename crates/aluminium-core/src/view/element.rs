@@ -119,6 +119,37 @@ pub(crate) struct Handlers {
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
     pub polish_tag: Option<&'static str>,
+    /// The press area this is the surface or a target of.
+    pub press_area: Option<Rc<PressArea>>,
+}
+
+/// One press target made of a surface and what is drawn in it or before it
+/// (`runtime/press.rs`). The surface and the targets hold the same one, and
+/// the core gives a press on the surface to the target it is nearest to.
+/// The surface reports presses and has no click of its own.
+#[derive(Default)]
+pub(crate) struct PressArea {
+    pub surface: FocusHandle,
+    targets: std::cell::RefCell<Vec<FocusHandle>>,
+}
+
+impl PressArea {
+    pub fn new(surface: FocusHandle, targets: Vec<FocusHandle>) -> Rc<Self> {
+        Rc::new(PressArea {
+            surface,
+            targets: std::cell::RefCell::new(targets),
+        })
+    }
+
+    pub fn set_targets(&self, targets: Vec<FocusHandle>) {
+        *self.targets.borrow_mut() = targets;
+    }
+
+    /// The targets that are mounted.
+    pub fn targets(&self) -> Vec<crate::protocol::WidgetId> {
+        let targets = self.targets.borrow();
+        targets.iter().filter_map(FocusHandle::widget).collect()
+    }
 }
 
 pub(crate) struct Element {

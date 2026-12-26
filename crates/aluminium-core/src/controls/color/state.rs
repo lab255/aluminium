@@ -128,7 +128,7 @@ pub(super) struct Picker {
     known: Cell<Rgba>,
     /// The swatch the pointer is held on, and its colour as it went down: a
     /// click is of the colour the user pressed, not of the one the app has
-    /// put there since.
+    /// put there since. The gap round a swatch is its own.
     pub pressed: Cell<Option<(WidgetId, Rgba)>>,
     /// Unmounted: its signals can no longer be read.
     gone: Cell<bool>,

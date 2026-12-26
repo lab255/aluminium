@@ -107,6 +107,8 @@ pub(crate) struct CoreInner {
     /// The next builder-layer node id (in the reserved range).
     next_node: u64,
     handlers: HashMap<WidgetId, Handlers>,
+    /// The press going on in a press area (`press.rs`).
+    press: Option<press::Held>,
     windows: Vec<WindowState>,
     timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
@@ -344,6 +346,7 @@ pub(crate) mod modal_focus;
 pub(crate) mod mount;
 pub(crate) mod overlay;
 mod panic;
+mod press;
 mod props;
 mod reconcile;
 pub(crate) mod shell_ops;
@@ -411,6 +414,7 @@ impl UiCore {
             hosts: HashMap::new(),
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),
+            press: None,
             windows: Vec::new(),
             timers: HashMap::new(),
             next_file_dialog: 1,

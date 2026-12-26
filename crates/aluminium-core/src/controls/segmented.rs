@@ -8,17 +8,14 @@ use super::field::scoped;
 use super::indicator::{Choice, ChoiceEvents};
 use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
-use crate::protocol::{
-    AccessibilityRole, ControlSize, PointerButton, PointerEvent, PointerPhase, Prop,
-};
+use crate::protocol::{AccessibilityRole, ControlSize, Prop};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim};
 use crate::theme::{use_theme, Theme};
 use crate::view::{
-    Dyn, Element, ElementBuilder, ElementKind, FocusHandle, IntoReactive, Reactive, Row, Surface,
-    Text, View,
+    Dyn, Element, ElementBuilder, ElementKind, FocusHandle, IntoReactive, PressArea, Reactive, Row,
+    Surface, Text, View,
 };
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A segmented control's props.
@@ -167,7 +164,7 @@ fn build(s: Segmented) -> View {
         el.style.width = Dim::Px(width);
     }
     el.interaction.client = client;
-    let common = Common::take(&mut el);
+    let mut common = Common::take(&mut el);
 
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
@@ -184,10 +181,13 @@ fn build(s: Segmented) -> View {
         cap: super::state::control_cap(props.size),
     };
     let size = props.size;
-    // The segments mounted, to find the one a press beside them is for.
-    let chips: Rc<RefCell<Vec<FocusHandle>>> = Rc::default();
+    // What a user has to hit is as high as the control, though the segments
+    // are drawn inside its padding: a press beside one is its own.
+    let track_handle = &mut common.interaction.focus_handle;
+    let track_handle = track_handle.get_or_insert_with(FocusHandle::new).clone();
+    let presses = PressArea::new(track_handle, Vec::new());
     let segments = {
-        let chips = chips.clone();
+        let presses = presses.clone();
         let choice = choice.clone();
         let machine = machine.clone();
         let theme = theme.clone();
@@ -196,17 +196,17 @@ fn build(s: Segmented) -> View {
             let mut row = Row::new().align(Align::Stretch).grow();
             let mut mounted = Vec::with_capacity(items.len());
             for (index, item) in items.into_iter().enumerate() {
-                let (chip, handle) = segment(&theme, &machine, &choice, index, item, size);
+                let (mut chip, handle) = segment(&theme, &machine, &choice, index, item, size);
+                chip.el_mut().handlers.press_area = Some(presses.clone());
                 mounted.push(handle);
                 row = row.child(chip);
             }
-            *chips.borrow_mut() = mounted;
+            presses.set_targets(mounted);
             row.into()
         })
         // As high as the track, so the segments' corners follow its own.
         .grow()
     };
-    let beside = pressed_beside(machine.clone(), choice.clone(), chips);
     let shell = Shell {
         role: AccessibilityRole::RadioGroup,
         machine,
@@ -218,14 +218,7 @@ fn build(s: Segmented) -> View {
     };
     let mut surface = shell.build(vec![segments.into()], Some(&track), true);
     choice.expose(surface.el_mut());
-    let on_pointer = &mut surface.el_mut().handlers.on_pointer;
-    let shells = on_pointer.take();
-    *on_pointer = Some(Rc::new(move |event| {
-        if let Some(shells) = &shells {
-            shells(event);
-        }
-        beside(event);
-    }));
+    surface.el_mut().handlers.press_area = Some(presses);
     surface.el_mut().style.align_items = Some(Align::Stretch);
     control_box(&mut surface, move |t| {
         (
@@ -235,46 +228,6 @@ fn build(s: Segmented) -> View {
     });
     let _ = element_view::<Element>;
     surface.into()
-}
-
-/// A press on the track, beside the painted segments, picks the segment
-/// there: what a user has to hit is as high as the control, though the
-/// segments are drawn inside its padding. As with a click, it counts when
-/// the button comes up over the segment it went down on.
-fn pressed_beside(
-    machine: Machine,
-    choice: Choice,
-    chips: Rc<RefCell<Vec<FocusHandle>>>,
-) -> impl Fn(PointerEvent) {
-    let down = Cell::new(None);
-    move |event| {
-        if event.button != Some(PointerButton::Primary) {
-            return;
-        }
-        let frame = |chip: &FocusHandle| chip.widget().and_then(super::frame_of);
-        let under = || {
-            let frames: Option<Vec<_>> = chips.borrow().iter().map(frame).collect();
-            let frames = frames?;
-            let (first, last) = (frames.first()?, frames.last()?);
-            // As far beyond the ends as the padding goes, and as far above
-            // and below.
-            let on_track = (0.0..=last.x + last.width + first.x).contains(&event.x)
-                && (0.0..=2.0 * first.y + first.height).contains(&event.y);
-            let at = frames.iter().position(|f| event.x < f.x + f.width);
-            on_track.then_some(at.unwrap_or(frames.len() - 1))
-        };
-        match event.phase {
-            PointerPhase::Down => down.set(under()),
-            PointerPhase::Move => {}
-            PointerPhase::Up => {
-                let from = down.take();
-                if let Some(index) = from.filter(|_| machine.is_enabled() && from == under()) {
-                    choice.pick(index);
-                }
-            }
-            _ => down.set(None),
-        }
-    }
 }
 
 /// A segment's style: where the theme gives it no radius of its own, the
@@ -304,7 +257,7 @@ fn segment(
     index: usize,
     item: String,
     size: ControlSize,
-) -> (View, FocusHandle) {
+) -> (Surface, FocusHandle) {
     // Each segment has its own hover and press; enabled and focus are the
     // control's.
     let own = Machine::new(machine.enabled.clone());
@@ -356,5 +309,5 @@ fn segment(
     painter.paint(surface.el_mut(), false);
     control_box(&mut surface, |t| (None, t.components.segment.rest.padding));
     let handle = FocusHandle::new();
-    (surface.focus_handle(&handle).into(), handle)
+    (surface.focus_handle(&handle), handle)
 }

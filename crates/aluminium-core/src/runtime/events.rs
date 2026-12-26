@@ -335,10 +335,7 @@ impl UiCore {
                 button,
                 suppressed,
             } => self.alert_completed(id, button, suppressed),
-            Event::Pointer(pointer) => {
-                let id = pointer.id;
-                self.call(id, |h| h.on_pointer.clone(), |f| f(pointer))
-            }
+            Event::Pointer(pointer) => self.pointer(pointer),
             Event::EnvironmentChanged(environment) => self.environment_changed(environment),
             // The same as `UiCore::wake`: `dispatch` drains the queue after
             // every event.
@@ -486,7 +483,7 @@ impl UiCore {
     }
 
     /// Call one of a widget's handlers, picked by `pick`, inside a batch.
-    fn call<H: ?Sized>(
+    pub(super) fn call<H: ?Sized>(
         &self,
         id: WidgetId,
         pick: impl FnOnce(&Handlers) -> Option<Rc<H>>,
