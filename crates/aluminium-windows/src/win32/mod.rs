@@ -688,7 +688,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
             DispatchMessageW(msg);
         }
     } else if route != keyboard::KeyRoute::Consumed
-        && !dialog.is_some_and(|root| keyboard::tab_from_window(root, msg))
+        && !dialog.is_some_and(|root| keyboard::tab(shared, root, msg))
     {
         // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
         // root is a live top-level window of this session.

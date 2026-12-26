@@ -103,11 +103,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetWindowLongPtrW, IsChild,
-    IsWindowVisible, KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW,
-    GA_ROOT, GWLP_USERDATA, WINDOW_STYLE, WM_GETOBJECT, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
-    WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_TABSTOP, WS_VISIBLE,
+    DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, IsWindowVisible,
+    KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
+    WINDOW_STYLE, WM_GETOBJECT, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The host window's class.
@@ -2038,14 +2037,12 @@ fn move_focus_requested(
         return;
     };
     // SAFETY: plain window-manager calls on live windows of this thread;
-    // the dialog manager picks the next tab stop as Tab would.
+    // the next tab stop is the one Tab would go to.
     unsafe {
         let root = GetAncestor(host, GA_ROOT);
-        if let Ok(next) = GetNextDlgTabItem(root, Some(host), previous) {
-            if next != host {
-                let _ = args.SetHandled(true);
-                let _ = SetFocus(Some(next));
-            }
+        if let Some(next) = super::keyboard::next_stop(shared, root, host, previous) {
+            let _ = args.SetHandled(true);
+            let _ = SetFocus(Some(next));
         }
     }
 }

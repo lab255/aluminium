@@ -111,15 +111,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetAncestor,
-    GetClientRect, GetNextDlgTabItem, GetWindowLongW, GetWindowRect, IsWindowVisible, IsZoomed,
-    PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongW,
-    SetWindowPos, ShowWindow, TrackPopupMenuEx, ES_AUTOHSCROLL, GA_ROOT, GWL_STYLE, HMENU,
-    HWND_TOP, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTALIGN,
-    TPM_TOPALIGN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND,
-    WM_GETDLGCODE, WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_UPDATEUISTATE,
-    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
+    GetClientRect, GetWindowLongW, GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW,
+    RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+    ShowWindow, TrackPopupMenuEx, ES_AUTOHSCROLL, GA_ROOT, GWL_STYLE, HMENU, HWND_TOP, MF_CHECKED,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_TOPALIGN,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND, WM_GETDLGCODE,
+    WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_UPDATEUISTATE, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
@@ -3262,14 +3262,9 @@ fn tab_out(shared: &Rc<Shared>, window: WindowId, root: HWND, backwards: bool) -
     let Some(bar_hwnd) = bar_of(&shared.state.borrow(), window).map(|b| b.hwnd) else {
         return KeyRoute::Consumed;
     };
-    // SAFETY: root is a live top-level window of this thread; the walk
-    // only reads window state.
-    unsafe {
-        if let Ok(next) = GetNextDlgTabItem(root, Some(bar_hwnd), backwards) {
-            if !next.0.is_null() && next != bar_hwnd {
-                let _ = SetFocus(Some(next));
-            }
-        }
+    if let Some(next) = super::keyboard::next_stop(shared, root, bar_hwnd, backwards) {
+        // SAFETY: a live window of this thread.
+        let _ = unsafe { SetFocus(Some(next)) };
     }
     KeyRoute::Consumed
 }
@@ -3314,9 +3309,7 @@ fn f6(shared: &Rc<Shared>, window: WindowId, root: HWND, focus: HWND) {
             let target = if usable {
                 Some(back_to)
             } else {
-                GetNextDlgTabItem(root, Some(bar_hwnd), false)
-                    .ok()
-                    .filter(|h| !h.0.is_null() && *h != bar_hwnd)
+                super::keyboard::next_stop(shared, root, bar_hwnd, false)
             };
             match target {
                 Some(target) => {

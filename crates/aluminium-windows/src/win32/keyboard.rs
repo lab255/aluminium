@@ -32,6 +32,7 @@ use super::dispatch::dispatch_event;
 use super::focus::{can_take_focus, focus_owner};
 use super::order::document_children;
 use super::state::{Shared, State};
+use super::util::key;
 use crate::logic::{
     equivalent_button, focused_key, key_from_vk, role_button, FocusedKey, KeyButton,
 };
@@ -39,14 +40,16 @@ use crate::logic::{
 use aluminium_core::theme::ReturnKey;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, SetFocus, MAPVK_VK_TO_CHAR, VK_CONTROL,
     VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetNextDlgTabItem, GetWindowLongW, IsWindowVisible, SendMessageW, BM_SETSTYLE,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, GWL_STYLE, MSG, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
-    WM_SYSKEYDOWN,
+    GetWindow, GetWindowLongW, IsChild, IsWindowVisible, SendMessageW, BM_SETSTYLE,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTTAB, GWL_EXSTYLE,
+    GWL_STYLE, GW_CHILD, GW_HWNDNEXT, MSG, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
+    WM_SYSKEYDOWN, WS_EX_CONTROLPARENT, WS_TABSTOP,
 };
 
 /// What the loop does with a key message after [`before_dispatch`].
@@ -540,38 +543,118 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
     }
 }
 
-/// Tab or Shift+Tab while the top-level window itself has focus (no
-/// control focused): focus the first (last) control in tab order. The
-/// dialog manager does not start from the dialog window. Returns whether
-/// the key was handled.
-pub(super) fn tab_from_window(root: HWND, msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
-        return false;
+/// The windows Tab goes through in `root`, in tab order: the visible, enabled
+/// ones, and which of them stop it. A focusable surface (a themed button, a
+/// list, a table) stops it and then its contents do. The dialog manager looks
+/// for stops only *inside* such a window (`WS_EX_CONTROLPARENT`): it passes
+/// the surface itself by, and never returns where it finds no other stop.
+fn tab_order(shared: &Shared, root: HWND) -> Vec<(HWND, bool)> {
+    let st = shared.state.try_borrow().ok();
+    let behind = |hwnd: HWND| {
+        let widget = st
+            .as_ref()
+            .and_then(|st| Some((st, *st.widget_ids.get(&key(hwnd))?)));
+        widget.is_some_and(|(st, id)| behind_modal(st, id))
+    };
+    // SAFETY: plain window-manager queries on live windows of this thread.
+    unsafe {
+        let first_child = |of: HWND| GetWindow(of, GW_CHILD).ok().filter(|h| !h.0.is_null());
+        let mut found = Vec::new();
+        let mut above = Vec::new();
+        let mut at = first_child(root);
+        while let Some(hwnd) = at.or_else(|| above.pop()) {
+            let next = GetWindow(hwnd, GW_HWNDNEXT);
+            at = next.ok().filter(|h| !h.0.is_null());
+            if !IsWindowVisible(hwnd).as_bool() || !IsWindowEnabled(hwnd).as_bool() {
+                continue;
+            }
+            let stops = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_TABSTOP.0 != 0;
+            found.push((hwnd, stops && !behind(hwnd)));
+            if is_container(hwnd) {
+                if let Some(child) = first_child(hwnd) {
+                    above.extend(at);
+                    at = Some(child);
+                }
+            }
+        }
+        found
     }
-    // SAFETY: plain query.
-    if unsafe { GetFocus() } != root {
+}
+
+fn is_container(hwnd: HWND) -> bool {
+    // SAFETY: a plain query on a live window.
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_CONTROLPARENT.0 != 0 }
+}
+
+/// The stop after `from` (or before it) in `order`, wrapping round; without
+/// `from`, the first (or last). `None` when there is no other.
+fn stop_after(order: &[(HWND, bool)], from: Option<HWND>, backwards: bool) -> Option<HWND> {
+    let n = order.len();
+    // A focus inside a control (a combo box's field) counts as the control.
+    let at = from.and_then(|from| {
+        // SAFETY: plain queries on live windows.
+        let within = |h: HWND| h == from || unsafe { IsChild(h, from) }.as_bool();
+        order.iter().rposition(|(h, _)| within(*h))
+    });
+    let after = |i: usize| match (at, backwards) {
+        (Some(at), false) => (at + 1 + i) % n,
+        (Some(at), true) => (at + n - 1 - i) % n,
+        (None, false) => i,
+        (None, true) => n - 1 - i,
+    };
+    let others = if at.is_some() { n - 1 } else { n };
+    (0..others)
+        .map(|i| order[after(i)])
+        .find(|(_, stops)| *stops)
+        .map(|(h, _)| h)
+}
+
+/// The next tab stop in `root` after `from`, or the one before it: what
+/// `GetNextDlgTabItem` is for a window without focusable surfaces.
+pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool) -> Option<HWND> {
+    stop_after(&tab_order(shared, root), Some(from), backwards)
+}
+
+/// Tab or Shift+Tab, where the dialog manager does not move the focus as it
+/// should: while the top-level window itself has it (no control focused), and
+/// in a window with a focusable surface ([`tab_order`]). Returns whether the
+/// key was handled.
+pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
         return false;
     }
     let modifiers = modifiers_now();
     if !(modifiers.is_empty() || modifiers == Modifiers::SHIFT) {
         return false;
     }
-    let backward = modifiers == Modifiers::SHIFT;
-    // SAFETY: root is a live top-level window of this thread; the
-    // dialog-manager walk only reads window state.
-    unsafe {
-        let Ok(first) = GetNextDlgTabItem(root, None, false) else {
-            return false;
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
+    let order = tab_order(shared, root);
+    if focus != root {
+        let ours = order.iter().any(|(h, stops)| *stops && is_container(*h));
+        // SAFETY: a query of a live window; `msg` outlives it.
+        let wanted = || unsafe {
+            let (vk, at) = (WPARAM(VK_TAB.0.into()), LPARAM(msg as *const MSG as isize));
+            SendMessageW(focus, WM_GETDLGCODE, Some(vk), Some(at)).0 as u32
+                & (DLGC_WANTTAB | DLGC_WANTALLKEYS)
         };
-        let target = if backward {
-            GetNextDlgTabItem(root, Some(first), true).unwrap_or(first)
-        } else {
-            first
-        };
-        if target.0.is_null() || target == root {
+        if !ours || msg.hwnd != focus || wanted() != 0 {
             return false;
         }
+    }
+    let from = (focus != root).then_some(focus);
+    let Some(target) = stop_after(&order, from, modifiers == Modifiers::SHIFT) else {
+        // The only stop keeps the focus.
+        return focus != root;
+    };
+    // SAFETY: a live window of this thread. A field reached by Tab has its
+    // text selected, as the dialog manager does.
+    unsafe {
         let _ = SetFocus(Some(target));
+        let code = SendMessageW(target, WM_GETDLGCODE, None, None).0 as u32;
+        if code & DLGC_HASSETSEL != 0 {
+            SendMessageW(target, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
     }
     true
 }

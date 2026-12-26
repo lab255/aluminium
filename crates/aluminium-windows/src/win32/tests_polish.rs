@@ -11,9 +11,10 @@ use aluminium_core::protocol::{
 };
 
 use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SendMessageW, SetCursorPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL,
+    PostMessageW, SendMessageW, SetCursorPos, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL,
 };
 
 use super::appearance::high_contrast;
@@ -710,5 +711,82 @@ fn a_wide_shadow_has_no_steps() {
         assert!(*high <= 5, "{what}: a step of {high}: {line:?}");
         let depth = line[line.len() - 1] - line[0];
         assert!(depth > 20, "{what}: no shadow: {line:?}");
+    }
+}
+
+/// Press Tab as the keyboard does: a message to the focused window, through
+/// the app's loop.
+fn tab(driver: &mut Win32TestDriver) {
+    // SAFETY: a query, and a post to the focused window of this thread.
+    unsafe {
+        let focus = GetFocus();
+        assert!(!focus.is_invalid(), "nothing has the focus");
+        PostMessageW(Some(focus), WM_KEYDOWN, WPARAM(VK_TAB.0.into()), LPARAM(1)).unwrap();
+    }
+    driver.pump(SETTLE);
+}
+
+/// Tab stops on themed buttons, which are surfaces, one after the other and
+/// round again, whether or not there is a native control among them; and
+/// each has the whole two-tone ring. The dialog manager looks inside them
+/// instead: it went to a button's label, or never came back.
+#[test]
+fn tab_goes_from_one_themed_button_to_the_next() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    for native in [false, true] {
+        let mut driver = super::tests_drawing::start_themed(WindowAppearance::Light, move || {
+            let buttons = Column::new()
+                .padding(20.0)
+                .gap(8.0)
+                .align(Align::Start)
+                .child(Button::new("First"))
+                .child(Button::new("Second"));
+            match native {
+                true => buttons.child(TextInput::new().a11y_label("Name")).into(),
+                false => buttons.into(),
+            }
+        });
+        let shared = driver.session().shared.clone();
+        let root = driver.window_hwnd(W).unwrap();
+        let mut stops = with_role(&driver, AccessibilityRole::Button);
+        assert_eq!(stops.len(), 2);
+        if native {
+            stops.push(nth(&driver, WidgetKind::TextInput, 0));
+        }
+        // SAFETY: a live window of this thread.
+        let _ = unsafe { SetFocus(Some(root)) };
+        for (i, stop) in stops.iter().cycle().take(5).enumerate() {
+            tab(&mut driver);
+            assert_eq!(driver.focused(), Some(*stop), "native {native}, Tab {i}");
+            if i % stops.len() < 2 {
+                let shot = Shot::of(&driver, *stop);
+                let at = |pt: f32| shot.at(shot.w / 2, (pt * shot.scale) as i32);
+                // Dark: over the core's own ring it is darker still (W6).
+                let outer = |pt| apart(at(pt), RING) <= 26;
+                assert!(outer(0.0) && outer(1.5), "the ring's outer stroke");
+                assert!(apart(at(2.5), RING) > 200, "its keyline: {:06x}", at(2.5));
+            }
+            let before = stops[(i + stops.len() - 1) % stops.len()];
+            let hwnd = driver.hwnd(*stop).unwrap();
+            assert_eq!(
+                super::keyboard::next_stop(&shared, root, hwnd, true),
+                driver.hwnd(before),
+                "native {native}, back from {i}"
+            );
+        }
+    }
+}
+
+/// Tab leaves a list that is the window's only stop where it is.
+#[test]
+fn tab_in_a_window_with_one_list_keeps_the_focus() {
+    let _serial = serial();
+    for kind in ROWS {
+        let (mut driver, id) = focused(kind, 3, 1.0);
+        tab(&mut driver);
+        assert_eq!(driver.focused(), Some(id), "{kind:?}");
     }
 }
