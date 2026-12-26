@@ -15,6 +15,8 @@ pub const WIDE: f32 = 1000.0;
 pub const NARROW: f32 = 580.0;
 pub const TINY: f32 = 300.0;
 pub const HEIGHT: f32 = 400.0;
+/// The window's least size, below any the tests ask for.
+const MIN: f32 = 100.0;
 
 /// The toolbar's search fields, by prompt, in order.
 pub const FIELDS: [&str; 2] = ["Filter", "Find"];
@@ -32,6 +34,7 @@ pub fn app(client: bool) -> App {
             NavigationSplit::new(|| Text::new("The sidebar"), || Text::new("Content")).into()
         })
         .size(WIDE, HEIGHT)
+        .min_size(MIN, MIN)
         .toolbar(move || {
             Toolbar::new()
                 .item(search(FIELDS[0]))
@@ -66,6 +69,8 @@ pub fn client_ops() -> Vec<Op> {
         item.placement = Some(ToolbarPlacement::Search);
         item
     };
+    let mut options = WindowOptions::new("Mail").size(WIDE, HEIGHT);
+    (options.min_width, options.min_height) = (MIN, MIN);
     vec![
         create(1, "NavigationSplit"),
         create(2, "Text"),
@@ -76,7 +81,7 @@ pub fn client_ops() -> Vec<Op> {
         slot("content", 3),
         Op::OpenWindow {
             window: WindowId(1),
-            options: WindowOptions::new("Mail").size(WIDE, HEIGHT),
+            options,
             root: NodeId(1),
         },
         Op::SetToolbar {
