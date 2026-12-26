@@ -305,7 +305,7 @@ pub(super) fn scrolled(shared: &Shared, id: WidgetId, dy: i32) {
             return;
         }
         let (_, _, width, height) = super::behind::rect_px(&st, w);
-        let behind = super::behind::behind(&st, id);
+        let behind = super::behind::behind_whole(&st, id);
         (w.hwnd, behind.bands((width, height)))
     };
     for mut band in bands {

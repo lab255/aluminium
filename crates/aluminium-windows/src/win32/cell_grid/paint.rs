@@ -573,7 +573,7 @@ pub(super) fn paint(shared: &Shared, id: WidgetId, hdc: HDC, window: bool) {
     let (palette, behind) = match shared.state.try_borrow() {
         Ok(st) => (
             super::super::procs::palette_at(&st, hwnd),
-            super::super::behind::behind(&st, id),
+            super::super::behind::behind_whole(&st, id),
         ),
         Err(_) => return,
     };

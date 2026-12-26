@@ -645,16 +645,20 @@ fn draw_soft_shadow(target: &ID2D1RenderTarget, s: &ChildShadow, alpha: f32) -> 
         .fold(spread, f32::max)
         .min(w / 2.0)
         .min(h / 2.0);
+    let (left, top) = (s.rect.left + s.offset.0, s.rect.top + s.offset.1);
+    // SAFETY: a plain query.
+    let seen = unsafe { target.GetPixelSize() };
+    let seen = |r: &D2D_RECT_F| {
+        let (w, h) = (seen.width as f32, seen.height as f32);
+        r.left < r.right
+            && r.top < r.bottom
+            && r.left < w
+            && r.top < h
+            && r.right > 0.0
+            && r.bottom > 0.0
+    };
     let ramp = shadow_ramp(radius, spread, alpha);
     let opaque = Rgba { a: 255, ..s.color };
-    let stops: Vec<D2D1_GRADIENT_STOP> = ramp
-        .iter()
-        .map(|&(position, alpha)| D2D1_GRADIENT_STOP {
-            position,
-            color: color(opaque, alpha),
-        })
-        .collect();
-    let (left, top) = (s.rect.left + s.offset.0, s.rect.top + s.offset.1);
     // The arcs' centres, and how far the shadow reaches from them.
     let xs = [left + radius, left + w - radius];
     let ys = [top + radius, top + h - radius];
@@ -665,57 +669,85 @@ fn draw_soft_shadow(target: &ID2D1RenderTarget, s: &ChildShadow, alpha: f32) -> 
         right,
         bottom,
     };
+    let [x0, x1] = xs;
+    let [y0, y1] = ys;
+    // The parts to be seen: most windows on a card have none of its shadow's
+    // edges in them.
+    let mut corners = Vec::new();
+    for (x, sx) in [(x0, -1.0), (x1, 1.0)] {
+        for (y, sy) in [(y0, -1.0), (y1, 1.0)] {
+            let (fx, fy) = (x + sx * reach, y + sy * reach);
+            corners.push((rect(x.min(fx), y.min(fy), x.max(fx), y.max(fy)), (x, y)));
+        }
+    }
+    corners.retain(|(part, _)| seen(part));
+    let mut sides = Vec::new();
+    for (y, far) in [(y0, y0 - reach), (y1, y1 + reach)] {
+        let side = rect(x0, y.min(far), x1, y.max(far));
+        sides.push((side, point(0.0, y), point(0.0, far)));
+    }
+    for (x, far) in [(x0, x0 - reach), (x1, x1 + reach)] {
+        let side = rect(x.min(far), y0, x.max(far), y1);
+        sides.push((side, point(x, 0.0), point(far, 0.0)));
+    }
+    sides.retain(|(part, ..)| seen(part));
     // SAFETY: drawing between BeginDraw and EndDraw on this thread; the
     // stops and the properties outlive the calls that copy them. The parts
     // meet at whole pixels (no antialiasing), so nothing is drawn twice.
     unsafe {
-        let stops =
-            target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-        let parts = || -> Result<()> {
-            for (x, sx) in [(xs[0], -1.0), (xs[1], 1.0)] {
-                for (y, sy) in [(ys[0], -1.0), (ys[1], 1.0)] {
-                    let brush = target.CreateRadialGradientBrush(
-                        &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                            center: point(x, y),
-                            gradientOriginOffset: point(0.0, 0.0),
-                            radiusX: reach,
-                            radiusY: reach,
-                        },
-                        None,
-                        &stops,
-                    )?;
-                    let (fx, fy) = (x + sx * reach, y + sy * reach);
-                    let corner = rect(x.min(fx), y.min(fy), x.max(fx), y.max(fy));
-                    target.FillRectangle(&corner, &brush);
-                }
+        let edges = || -> Result<()> {
+            if corners.is_empty() && sides.is_empty() {
+                return Ok(());
             }
-            let line = |from, to| {
-                target.CreateLinearGradientBrush(
-                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: from,
-                        endPoint: to,
+            let stops: Vec<D2D1_GRADIENT_STOP> = ramp
+                .iter()
+                .map(|&(position, alpha)| D2D1_GRADIENT_STOP {
+                    position,
+                    color: color(opaque, alpha),
+                })
+                .collect();
+            let stops = target.CreateGradientStopCollection(
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            for (part, (x, y)) in &corners {
+                let brush = target.CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: point(*x, *y),
+                        gradientOriginOffset: point(0.0, 0.0),
+                        radiusX: reach,
+                        radiusY: reach,
                     },
                     None,
                     &stops,
-                )
-            };
-            let [x0, x1] = xs;
-            let [y0, y1] = ys;
-            for (y, far) in [(y0, y0 - reach), (y1, y1 + reach)] {
-                let side = rect(x0, y.min(far), x1, y.max(far));
-                target.FillRectangle(&side, &line(point(0.0, y), point(0.0, far))?);
+                )?;
+                target.FillRectangle(part, &brush);
             }
-            for (x, far) in [(x0, x0 - reach), (x1, x1 + reach)] {
-                let side = rect(x.min(far), y0, x.max(far), y1);
-                target.FillRectangle(&side, &line(point(x, 0.0), point(far, 0.0))?);
+            for (part, from, to) in &sides {
+                let brush = target.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: *from,
+                        endPoint: *to,
+                    },
+                    None,
+                    &stops,
+                )?;
+                target.FillRectangle(part, &brush);
             }
-            let middle = ramp.first().map_or(0.0, |(_, alpha)| *alpha);
-            let brush = target.CreateSolidColorBrush(&color(opaque, middle), None)?;
-            target.FillRectangle(&rect(x0, y0, x1, y1), &brush);
             Ok(())
         };
-        let drawn = parts();
+        let middle = || -> Result<()> {
+            let part = rect(x0, y0, x1, y1);
+            if seen(&part) {
+                let alpha = ramp.first().map_or(0.0, |(_, alpha)| *alpha);
+                let brush = target.CreateSolidColorBrush(&color(opaque, alpha), None)?;
+                target.FillRectangle(&part, &brush);
+            }
+            Ok(())
+        };
+        target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        let drawn = edges().and_then(|()| middle());
         target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         drawn
     }
@@ -801,33 +833,47 @@ pub(super) fn paint_shape(
 /// what is behind it there and cut to `behind`'s clips.
 fn compose(shared: &Shared, dc: HDC, all: &RECT, behind: &Behind, pixels: &[u32]) -> bool {
     let (w, h) = (all.right, all.bottom);
-    paint_layers(shared, dc, all, behind)
-        && with_target(shared, dc, all, |factory, target| {
-            let size = D2D_SIZE_U {
-                width: w as u32,
-                height: h as u32,
-            };
-            let properties = D2D1_BITMAP_PROPERTIES {
-                // GDI leaves the alpha of what it draws at 0.
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-            };
-            let bits = Some(pixels.as_ptr().cast());
-            // SAFETY: `pixels` holds h rows of w pixels, copied by the
-            // call; drawing between BeginDraw and EndDraw.
-            unsafe {
-                let bitmap = target.CreateBitmap(size, bits, size.width * 4, &properties)?;
-                clipped(factory, target, &behind.clips, || {
-                    let nearest = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
-                    target.DrawBitmap(&bitmap, None, 1.0, nearest, None);
-                    Ok(())
-                })
-            }
-        })
+    behind.paint_base(dc, all);
+    with_target(shared, dc, all, |factory, target| {
+        draw_layers(factory, target, &behind.layers)?;
+        let size = D2D_SIZE_U {
+            width: w as u32,
+            height: h as u32,
+        };
+        let properties = D2D1_BITMAP_PROPERTIES {
+            // GDI leaves the alpha of what it draws at 0.
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let bits = Some(pixels.as_ptr().cast());
+        // SAFETY: `pixels` holds h rows of w pixels, copied by the
+        // call; drawing between BeginDraw and EndDraw.
+        unsafe {
+            let bitmap = target.CreateBitmap(size, bits, size.width * 4, &properties)?;
+            clipped(factory, target, &behind.clips, || {
+                let nearest = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+                target.DrawBitmap(&bitmap, None, 1.0, nearest, None);
+                Ok(())
+            })
+        }
+    })
+}
+
+/// A window of no more pixels than this is cut in one go, not band by band:
+/// the time goes to each start of Direct2D's drawing, little to pixels.
+const AT_ONCE: i32 = 256 * 1024;
+
+fn whole_px((right, bottom): (i32, i32)) -> RECT {
+    RECT {
+        left: 0,
+        top: 0,
+        right,
+        bottom,
+    }
 }
 
 /// Paint a whole window of `rect`'s size, cut to the inside of the outlines
@@ -859,9 +905,13 @@ pub(super) fn paint_clipped(
         }
     }
     let size = (rect.right - rect.left, rect.bottom - rect.top);
+    let bands = match size.0 * size.1 > AT_ONCE {
+        true => behind.bands(size),
+        false => vec![whole_px(size)],
+    };
     super::behind::buffered_with(hdc, rect, |dc, pixels| {
         paint(dc)
-            && behind.bands(size).iter().all(|band| {
+            && bands.iter().all(|band| {
                 let mut part = RECT::default();
                 // SAFETY: rectangles of our own.
                 if !unsafe { IntersectRect(&mut part, band, &shown) }.as_bool() {
@@ -884,12 +934,7 @@ pub(super) fn paint_clipped(
                 };
                 let mut there = behind.clone();
                 there.shift(-part.left as f32, -part.top as f32);
-                let all = RECT {
-                    left: 0,
-                    top: 0,
-                    right: w,
-                    bottom: h,
-                };
+                let all = whole_px((w, h));
                 super::behind::buffered(dc, &part, |dc| compose(shared, dc, &all, &there, &drawn))
             })
     })

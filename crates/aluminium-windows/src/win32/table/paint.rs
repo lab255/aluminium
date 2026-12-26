@@ -358,7 +358,7 @@ pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
             return;
         };
         (
-            super::super::behind::behind(&st, id),
+            super::super::behind::behind_whole(&st, id),
             super::super::procs::palette_at(&st, hwnd),
         )
     };
@@ -371,8 +371,9 @@ pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
         return;
     };
     let around = ring_at(t, dpi) == Some(RingAt::Table);
+    let under = behind.clone().inside();
     paint_clipped(shared, hdc, &all, &behind, |dc| {
-        super::super::draw::paint_layers(shared, dc, &all, &behind);
+        super::super::draw::paint_layers(shared, dc, &all, &under);
         let mut marks = Vec::new();
         let mut texts = Vec::new();
         table_marks(t, &all, dpi, palette, &mut marks, &mut texts);
@@ -531,7 +532,7 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
     let dpi = super::dpi_of(shared, table_hwnd);
     let (mut behind, palette) = match shared.state.try_borrow() {
         Ok(st) => (
-            super::super::behind::behind(&st, id),
+            super::super::behind::behind_whole(&st, id),
             super::super::procs::palette_at(&st, hwnd),
         ),
         Err(_) => return,
@@ -556,8 +557,9 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
     let at = ring_at(t, dpi);
     let table = client(table_hwnd);
     let whole = rect_f(-x, -y, table.right as f32 - x, table.bottom as f32 - y);
+    let under = behind.clone().inside();
     paint_clipped(shared, hdc, &all, &behind, |dc| {
-        super::super::draw::paint_layers(shared, dc, &all, &behind);
+        super::super::draw::paint_layers(shared, dc, &all, &under);
         let mut marks = Vec::new();
         let mut texts = Vec::new();
         body_marks(t, &all, dpi, palette, &mut marks, &mut texts);

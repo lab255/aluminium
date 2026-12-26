@@ -343,8 +343,15 @@ pub(super) fn border(w: &WidgetData, dpi: u32) -> Option<(Rgba, f32)> {
     })
 }
 
-/// What lies behind widget `id`.
+/// What lies behind widget `id`, for its painter: what the outlines it lies
+/// in leave of it. `clipping.rs` puts the rest ([`behind_whole`]) round that.
 pub(super) fn behind(st: &State, id: WidgetId) -> Behind {
+    gather(st, id, true).inside()
+}
+
+/// What lies behind all of widget `id`'s window, beyond the outlines it lies
+/// in too, with those: for [`super::draw::paint_clipped`].
+pub(super) fn behind_whole(st: &State, id: WidgetId) -> Behind {
     gather(st, id, true)
 }
 
@@ -355,7 +362,7 @@ pub(super) fn behind_cut(st: &State, id: WidgetId, hwnd: HWND) -> Option<Behind>
     if !is_cut(st, id) {
         return None;
     }
-    let mut behind = behind(st, id);
+    let mut behind = behind_whole(st, id);
     let own = st.widgets.get(&id.0)?.hwnd;
     if own != hwnd {
         // Between the windows, frames included: a tall one-line editor has
@@ -544,6 +551,33 @@ impl Behind {
             clips: Vec::new(),
             size: (0, 0),
         }
+    }
+
+    /// What of this shows inside the clips, without them: nothing under a
+    /// layer whose opaque fill is all there is to see there.
+    pub(super) fn inside(mut self) -> Self {
+        let clips = std::mem::take(&mut self.clips);
+        let reaches = |c: &Clip| c.covers(self.size) || clips.contains(c);
+        let hides = |l: &Layer| {
+            l.fill.is_some_and(|fill| fill.a == 255)
+                && reaches(&l.inside())
+                && l.clips.iter().all(reaches)
+        };
+        if let Some(at) = self.layers.iter().rposition(hides) {
+            self.layers.drain(..at);
+            let shows = &mut self.layers[0];
+            if let Some(fill) = shows.fill.take() {
+                self.base = Base::Color(fill);
+            }
+            shows.border = None;
+            if shows.shadows.is_empty() {
+                self.layers.remove(0);
+            }
+        }
+        for l in &mut self.layers {
+            l.clips.retain(|c| !reaches(c));
+        }
+        self
     }
 
     /// The one colour behind the whole window, if it is one.
@@ -1361,4 +1395,93 @@ fn class_name(hwnd: HWND) -> String {
     // SAFETY: the buffer is valid for writes.
     let len = unsafe { GetClassNameW(hwnd, &mut name) }.max(0);
     String::from_utf16_lossy(&name[..len as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FACE: Rgba = Rgba::rgb(240, 240, 240);
+    const CARD: Rgba = Rgba::rgb(255, 250, 245);
+    const WASH: Rgba = Rgba::new(0, 0, 0, 20);
+
+    /// A window of 200 by 100 pixels which fills a round card with a border.
+    fn on_a_card(fill: Rgba) -> Behind {
+        let card = Layer {
+            rect: rect_at((-1, -1), (202, 102)),
+            radii: CornerRadii::all(16.0),
+            clips: Vec::new(),
+            fill: Some(fill),
+            border: Some((Rgba::rgb(90, 90, 90), 1.0)),
+            shadows: Vec::new(),
+        };
+        Behind {
+            base: Base::Color(FACE),
+            clips: vec![card.inside()],
+            layers: vec![card],
+            size: (200, 100),
+        }
+    }
+
+    /// Something in the window's middle, cut by the card too.
+    fn wash(of: &Behind) -> Layer {
+        Layer {
+            rect: rect_at((50, 20), (60, 30)),
+            radii: CornerRadii::all(4.0),
+            clips: of.clips.clone(),
+            fill: Some(WASH),
+            border: None,
+            shadows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_painter_gets_only_what_shows_inside_the_curves_round_it() {
+        // All that shows of an opaque card inside its own outline is its
+        // fill, corners or not.
+        let whole = on_a_card(CARD);
+        assert_eq!(whole.flat(), None);
+        assert_eq!(whole.clone().inside().flat(), Some(CARD));
+
+        // What is on the card stays, uncut: the card's curve cuts it later.
+        let mut more = whole.clone();
+        more.layers.push(wash(&whole));
+        let inside = more.inside();
+        assert_eq!((inside.layers.len(), inside.flat()), (1, None));
+        assert!(inside.layers[0].clips.is_empty());
+        assert!(matches!(inside.base, Base::Color(CARD)));
+
+        // Through a translucent card what is under it shows.
+        let inside = on_a_card(WASH).inside();
+        assert_eq!(inside.layers.len(), 1);
+        assert!(matches!(inside.base, Base::Color(FACE)));
+
+        // One that ends in the window hides nothing beside it.
+        let mut short = on_a_card(CARD);
+        short.layers[0].rect.bottom = 60.0;
+        short.clips.clear();
+        assert_eq!(short.inside().layers.len(), 1);
+    }
+
+    #[test]
+    fn a_shadow_on_an_opaque_layer_outlives_what_is_under_it() {
+        let mut all = on_a_card(CARD);
+        let shadow = ChildShadow {
+            rect: rect_at((20, 20), (40, 40)),
+            radii: CornerRadii::all(4.0),
+            color: WASH,
+            offset: (0.0, 2.0),
+            blur: 8.0,
+        };
+        all.layers[0].shadows.push(shadow.clone());
+        all.layers.insert(0, wash(&on_a_card(CARD)));
+        let inside = all.inside();
+        assert_eq!(inside.layers.len(), 1);
+        let left = &inside.layers[0];
+        assert_eq!(
+            (left.fill, left.border, left.shadows.len()),
+            (None, None, 1)
+        );
+        assert!(matches!(inside.base, Base::Color(CARD)));
+    }
 }
