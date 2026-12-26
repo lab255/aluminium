@@ -108,7 +108,7 @@ impl ReturnTo {
         // The opener, then outwards from it, what follows it first.
         let mut before = before.iter().rev();
         let mut from = from.iter();
-        let nearest = from.next().into_iter().filter(|id| usable(id)).next();
+        let nearest = from.next().filter(|id| usable(id));
         let nearest = nearest.or_else(|| loop {
             let (next, previous) = (from.next(), before.next());
             if next.is_none() && previous.is_none() {
