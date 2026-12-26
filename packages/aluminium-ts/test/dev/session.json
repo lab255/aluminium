@@ -1,0 +1,31 @@
+[
+  { "name": "who is there", "do": [
+    { "request": "hello", "is": { "devProtocol": 1, "rights": ["read", "replace"], "app": "app.ts", "headless": true } }] },
+  { "name": "a change of another version", "do": [
+    { "apply": { "base": "0000", "files": { "text.ts": "export const text = 'no';" } },
+      "is": { "outcome": "failed", "reason": "staleBase", "version": 0 } },
+    { "check": "text", "is": "v0" }] },
+  { "name": "files that are not the app's", "do": [
+    { "apply": { "files": { "../out.ts": "x", "text.ts": "export const text = 'no';" } },
+      "is": { "outcome": "failed", "reason": "outsideRoot", "errors": [{ "at": { "path": "../out.ts" } }] } },
+    { "apply": { "files": { "/etc/passwd": "x" } }, "is": { "outcome": "failed", "reason": "outsideRoot" } },
+    { "apply": { "files": { "data.json": "{}" } }, "is": { "outcome": "needsRestart", "reason": "pinned" } },
+    { "check": "text", "is": "v0" }] },
+  { "name": "forward", "do": [
+    { "apply": { "files": { "text.ts": "export const text = 'v1';" } }, "is": { "outcome": "applied", "version": 1 } },
+    { "apply": { "edit": { "app.ts": [["run({", "Promise.reject(new Error('bad'));\nrun({"]] }, "files": { "text.ts": "export const text = 'v2';" } },
+      "is": { "outcome": "applied", "version": 2, "runtimeErrors": [{ "message": "bad" }] } },
+    { "check": "text", "is": "v2" },
+    { "request": "status", "is": { "version": 2, "lastGood": 1, "state": "error" } }] },
+  { "name": "and back", "do": [
+    { "revert": "lastGood", "is": { "outcome": "applied", "version": 3, "runtimeErrors": [] } },
+    { "check": "text", "is": "v1" },
+    { "revert": "original", "is": { "outcome": "applied", "version": 4 } },
+    { "check": "text", "is": "v0" },
+    { "revert": "previous", "is": { "outcome": "applied", "version": 5 } },
+    { "check": "text", "is": "v1" },
+    { "revert": 2, "is": { "outcome": "applied", "version": 6 } },
+    { "check": "text", "is": "v2" },
+    { "revert": 99, "is": { "outcome": "failed", "reason": "noVersion", "version": 6 } },
+    { "request": "status", "is": { "version": 6 } }] }
+]

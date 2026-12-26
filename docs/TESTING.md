@@ -29,7 +29,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 .github/scripts/run-examples.sh headless target/debug   # after cargo build --workspace --bins
+ALUMINIUM_CONFORMANCE=headless .github/scripts/without-dev.sh
 ```
+
+The last one builds and tests `alu`, `aluminium-js`, `aluminium-capi` and
+`aluminium-node` without the feature `dev`, and checks that neither dev.js nor
+the dev session is in what it built (and that both are in the default build).
 
 Lint the other platforms' backends from a Mac:
 

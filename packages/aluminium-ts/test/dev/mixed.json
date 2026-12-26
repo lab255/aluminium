@@ -1,0 +1,10 @@
+[
+  { "name": "a window that is of two versions is not said to be the one before", "do": [
+    { "apply": { "strict": true, "files": { "app.ts": "import { run, Text, ui } from 'aluminium';\nrun({ title: 'Mixed' }, () => ui.VStack({}, Text(() => 'candidate title'), Text(() => { throw new Error('no body'); })));" } },
+      "is": { "outcome": "needsRestart", "reason": "restoreFailed", "errors": [{ "message": "no body", "at": { "path": "app.ts", "line": 2 } }, { "message": "only once", "at": { "path": "app.ts", "line": 11 } }] } },
+    { "check": "text", "is": "candidate title" },
+    { "check": "text", "is": "original body" },
+    { "event": "restart", "is": { "reason": "commitFailed" } },
+    { "request": "status", "is": { "state": "broken" } },
+    { "apply": { "files": {} }, "is": { "outcome": "needsRestart", "reason": "commitFailed" } }] }
+]

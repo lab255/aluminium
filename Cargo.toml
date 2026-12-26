@@ -19,7 +19,6 @@ aluminium-core = { path = "crates/aluminium-core", version = "0.1.0" }
 aluminium-macos = { path = "crates/aluminium-macos", version = "0.1.0" }
 aluminium-gtk = { path = "crates/aluminium-gtk", version = "0.1.0" }
 aluminium-windows = { path = "crates/aluminium-windows", version = "0.1.0" }
-aluminium-js = { path = "crates/aluminium-js", version = "0.1.0" }
 aluminium = { path = "crates/aluminium", version = "0.1.0" }
 
 # Shared

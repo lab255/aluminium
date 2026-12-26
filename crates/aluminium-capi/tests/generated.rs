@@ -113,18 +113,26 @@ fn the_c_header_compiles() {
     let source = dir.join("probe.c");
     std::fs::write(
         &source,
-        "#include \"aluminium.h\"\nint main(void) { return alu_protocol_version() == 0; }\n",
+        "#include \"aluminium.h\"\n\
+         #ifdef ALUMINIUM_DEV\n\
+         int main(void) { return alu_dev_new(\"{}\") == 0; }\n\
+         #else\n\
+         int main(void) { return alu_protocol_version() == 0; }\n\
+         #endif\n",
     )
     .unwrap();
-    let out = std::process::Command::new(cc)
-        .args(["-std=c99", "-Wall", "-Werror", "-fsyntax-only", "-I"])
-        .arg(root().join("include"))
-        .arg(&source)
-        .output()
-        .expect("run the C compiler");
-    assert!(
-        out.status.success(),
-        "the header does not compile: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    for dev in [&[][..], &["-DALUMINIUM_DEV"]] {
+        let out = std::process::Command::new(cc)
+            .args(dev)
+            .args(["-std=c99", "-Wall", "-Werror", "-fsyntax-only", "-I"])
+            .arg(root().join("include"))
+            .arg(&source)
+            .output()
+            .expect("run the C compiler");
+        assert!(
+            out.status.success(),
+            "the header does not compile: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

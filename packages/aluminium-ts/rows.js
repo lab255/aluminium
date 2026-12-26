@@ -876,7 +876,7 @@ function adapted(name, record) {
       const to = align[0].toUpperCase() + align.slice(1);
       handle._write('scrollTo', { Record: [['key', { Text: String(key) }], ['align', { Text: to }]] });
     };
-    return handle;
+    return I.dev()?.remembers(handle) ?? handle;
   };
   return make;
 }

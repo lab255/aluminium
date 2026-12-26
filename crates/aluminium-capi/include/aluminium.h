@@ -325,6 +325,99 @@ enum AluStatus alu_driver_command(struct AluDriver *driver,
 // `driver` is null or a live driver pointer, not used again.
 enum AluStatus alu_driver_free(struct AluDriver *driver);
 
+#if defined(ALUMINIUM_DEV)
+// Turn dev mode on for one app: its own code can be replaced while it runs
+// (docs/BINDINGS.md, "Dev mode"). `options_json` is `{ rights, root, pinned,
+// loadTimeoutMs, turnTimeoutMs, history, state }`, each optional. Returns the
+// number of the session, for any thread; 0 on an error, which
+// `alu_last_error` explains.
+//
+// # Safety
+// `options_json` is a string that ends with a NUL.
+uint32_t alu_dev_new(const char *options_json);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Free a dev session, once its app is over. Its clients answer
+// `notRunning` from then on. A number that is no session's does nothing.
+void alu_dev_free(uint32_t dev);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Give `app` to the session, before it is run. `link_json` is `{ entry,
+// host, headless }`. The session's messages to the script come through the
+// app's event callback, as the object `{ "dev": … }` where a batch is an
+// array; `*out_json` gets `{ root, entry, loadTimeoutMs }`, whose modules the host loads
+// from the session ([`alu_dev_ask`]).
+//
+// # Safety
+// `app` is live; `link_json` ends with a NUL; `out_json` is valid
+// for writes.
+enum AluStatus alu_dev_bind(uint32_t dev,
+                            const struct AluApp *app,
+                            const char *link_json,
+                            char **out_json);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Answer what the script asks, at once: the text of a module, what an
+// import leads to. Null on an error.
+//
+// # Safety
+// `json` ends with a NUL.
+char *alu_dev_ask(uint32_t dev, const char *json);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Take what the script says: that it started, what became of a load, an
+// error.
+//
+// # Safety
+// `json` ends with a NUL.
+enum AluStatus alu_dev_reply(uint32_t dev, const char *json);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Say that the app ended, once its run has returned.
+enum AluStatus alu_dev_stopped(uint32_t dev);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// A client of the session with those of `rights` (bits: read 1, replace 2,
+// input 4) that the session allows. Returns its number, for any thread; 0 on
+// an error.
+uint32_t alu_dev_client_new(uint32_t dev, uint32_t rights);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Send a request, `{ id, method, params }`, and do not wait. The answer
+// comes from [`alu_dev_client_receive`].
+//
+// # Safety
+// `json` ends with a NUL.
+enum AluStatus alu_dev_client_send(uint32_t client, const char *json);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// The next answer, `{ id, result }` or `{ id, error }`, or event, `{ event,
+// data }`; it waits up to `wait_ms` milliseconds for one. Null if there is
+// none.
+char *alu_dev_client_receive(uint32_t client, uint32_t wait_ms);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Free a client. A number that is no client's does nothing.
+void alu_dev_client_free(uint32_t client);
+#endif
+
+#if defined(ALUMINIUM_DEV)
+// Free a string that one of these functions returned. Null does nothing.
+//
+// # Safety
+// `text` is null or from one of these functions, not used again.
+void alu_dev_string_free(char *text);
+#endif
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

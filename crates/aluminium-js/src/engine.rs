@@ -44,6 +44,8 @@
 //! running (one broken handler must not take the UI down), but the log lets
 //! `alu run` exit non-zero so CI catches it.
 
+#[cfg(feature = "dev")]
+use crate::dev::{self, Dev};
 use crate::sourcemap;
 use crate::transpile::{is_typescript, transpile_mapped};
 use aluminium_capi::platform::CapabilityWatch;
@@ -290,6 +292,10 @@ impl ScriptCore {
     /// the script and its tests write shortcuts for the host they run on.
     pub fn headless_with(self, capabilities: Capabilities) -> ScriptUi {
         self.core.set_keyboard_platform(Platform::current());
+        #[cfg(feature = "dev")]
+        if let Some(dev) = self.engine.dev() {
+            dev.runs_headless();
+        }
         self.open_windows(capabilities);
         let ScriptCore { core, teardown, .. } = self;
         let mut ui = HeadlessUi::from_core(core, capabilities);
@@ -567,6 +573,9 @@ pub(crate) struct Engine {
     entry_dir: RefCell<Option<std::path::PathBuf>>,
     /// What the script knows of the backend.
     told: Cell<Option<Capabilities>>,
+    /// Dev mode, for an app that has it.
+    #[cfg(feature = "dev")]
+    dev: RefCell<Option<Rc<Dev>>>,
 }
 
 /// How much stack a script may use before its call is a `RangeError`: the
@@ -588,7 +597,7 @@ impl Engine {
         let context = Context::full(&runtime)
             .map_err(|e| AluError::Script(format!("failed to create the JS context: {e}")))?;
         runtime.set_max_stack_size(SCRIPT_STACK);
-        runtime.set_loader(AluResolver, AluLoader);
+        runtime.set_loader(AluResolver::default(), AluLoader::default());
 
         // Errors thrown inside `.then` callbacks and async function bodies
         // never fail the job itself — the engine catches them and rejects
@@ -633,6 +642,8 @@ impl Engine {
             timer_reset: RefCell::new(None),
             entry_dir: RefCell::new(None),
             told: Cell::new(None),
+            #[cfg(feature = "dev")]
+            dev: RefCell::new(None),
         });
 
         // Pin the runtime for the life of the thread/process: `Persistent`
@@ -653,8 +664,64 @@ impl Engine {
 
     /// Report an uncaught error: print it and record it in the error log.
     pub(crate) fn report(&self, context: &str, message: &str) {
+        #[cfg(feature = "dev")]
+        if let Some(dev) = self.dev() {
+            // Whoever drives the session shows it.
+            dev.tell(self, context, message);
+            return self.record(context, message);
+        }
         eprintln!("aluminium: {context}: {message}");
+        self.record(context, message);
+    }
+
+    pub(crate) fn record(&self, context: &str, message: &str) {
         self.errors.push(format!("{context}: {message}"));
+    }
+
+    /// Report an error of the app's that reached the host.
+    fn report_thrown<'js>(&self, ctx: &Ctx<'js>, context: &str, error: Value<'js>) {
+        #[cfg(feature = "dev")]
+        if let Some(dev) = self.dev() {
+            self.record(context, &thrown_text(&error));
+            return dev.reported(self, ctx, context, error);
+        }
+        let _ = ctx;
+        self.report(context, &thrown_text(&error));
+    }
+
+    #[cfg(feature = "dev")]
+    pub(crate) fn dev(&self) -> Option<Rc<Dev>> {
+        self.dev.borrow().clone()
+    }
+
+    /// Turn dev mode on, before the app's modules are loaded.
+    #[cfg(feature = "dev")]
+    fn set_dev(&self, dev: Rc<Dev>) {
+        let runtime = &self._runtime;
+        runtime.set_loader(
+            AluResolver {
+                dev: Some(dev.clone()),
+            },
+            AluLoader {
+                dev: Some(dev.clone()),
+            },
+        );
+        let of = Rc::downgrade(&dev);
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            of.upgrade().is_some_and(|dev| dev.interrupt())
+        })));
+        *self.dev.borrow_mut() = Some(dev);
+    }
+
+    /// The error of a load that is returned is not reported as well.
+    #[cfg(feature = "dev")]
+    pub(crate) fn forget_rejection(&self, thrown: &Value<'_>) {
+        let identity = thrown.is_object().then(|| value_identity(thrown));
+        let removed = self
+            .rejections
+            .borrow_mut()
+            .remove_where(|r| identity.is_some() && r.reason == identity);
+        drop(removed);
     }
 
     /// Enter JavaScript. Re-entrant: when called while JS is already active
@@ -679,20 +746,42 @@ impl Engine {
             self.context.with(|ctx| {
                 ACTIVE_CTX.with(|stack| stack.borrow_mut().push(ctx.as_raw()));
                 let _guard = CtxStackGuard;
+                #[cfg(feature = "dev")]
+                let dev = self.dev();
+                #[cfg(feature = "dev")]
+                if let Some(dev) = &dev {
+                    dev.start(None);
+                }
                 let out = f(&ctx);
+                #[cfg(feature = "dev")]
+                if let Some(dev) = &dev {
+                    dev.recover(self, &ctx);
+                }
                 // Drain microtasks (promise jobs) queued by this JS entry.
                 // `drain_jobs` stops at a job that failed at the engine level
                 // (a throwing thenable) and hands back its exception, already
                 // taken off the context so it cannot poison a later call:
                 // surface it, then carry on with the jobs left in the queue.
                 while let Err(failed) = ctx.drain_jobs() {
-                    let text = match failed.into_value(&ctx) {
-                        Ok(value) => thrown_text(&value),
-                        Err(e) => format!("unknown JavaScript exception ({e})"),
-                    };
-                    self.report("uncaught error in promise job", &text);
+                    let context = "uncaught error in promise job";
+                    match failed.into_value(&ctx) {
+                        Ok(value) => self.report_thrown(&ctx, context, value),
+                        Err(e) => {
+                            self.report(context, &format!("unknown JavaScript exception ({e})"))
+                        }
+                    }
+                    #[cfg(feature = "dev")]
+                    if let Some(dev) = &dev {
+                        dev.recover(self, &ctx);
+                    }
                 }
-                self.report_unhandled_rejections();
+                self.report_unhandled_rejections(&ctx);
+                #[cfg(feature = "dev")]
+                if let Some(dev) = &dev {
+                    // A job that was ended says nothing.
+                    dev.recover(self, &ctx);
+                    dev.stop();
+                }
                 out
             })
         }
@@ -711,8 +800,15 @@ impl Engine {
     {
         self.with_js(|ctx| {
             let func = f.clone().restore(ctx).map_err(|e| e.to_string())?;
-            func.call::<A, R>(args)
-                .map_err(|e| js_error_message(ctx, e))
+            func.call::<A, R>(args).map_err(|e| {
+                #[cfg(feature = "dev")]
+                if let (true, Some(dev)) = (e.is_exception(), self.dev()) {
+                    let thrown = ctx.catch();
+                    dev.threw(&thrown);
+                    return thrown_text(&thrown);
+                }
+                js_error_message(ctx, e)
+            })
         })
     }
 
@@ -724,7 +820,7 @@ impl Engine {
             .map_err(|e| AluError::Script(format!("cannot open {}: {e}", path.display())))?;
         let source = std::fs::read_to_string(&canonical)
             .map_err(|e| AluError::Script(format!("cannot read {}: {e}", canonical.display())))?;
-        *self.entry_dir.borrow_mut() = canonical.parent().map(Path::to_path_buf);
+        self.set_entry_dir(&canonical);
         let name = canonical.to_string_lossy().into_owned();
         let code = if is_typescript(&canonical) {
             let (code, map) = transpile_mapped(&source, &canonical)?;
@@ -768,13 +864,19 @@ impl Engine {
     /// until the job queue is empty because a rejection may be handled by
     /// a later job (or synchronously: the tracker fires unhandled-then-
     /// handled for `Promise.reject(e).catch(f)`).
-    fn report_unhandled_rejections(&self) {
+    fn report_unhandled_rejections(&self, ctx: &Ctx<'_>) {
         let survived = self.rejections.borrow_mut().take();
         for rejection in survived {
-            self.report(
-                "uncaught error in promise (async handler?)",
-                &rejection.text,
-            );
+            let context = "uncaught error in promise (async handler?)";
+            #[cfg(feature = "dev")]
+            if self.dev().is_some() {
+                if let Ok(reason) = rejection._reason.restore(ctx) {
+                    self.report_thrown(ctx, context, reason);
+                }
+                continue;
+            }
+            let _ = ctx;
+            self.report(context, &rejection.text);
         }
     }
 
@@ -805,6 +907,10 @@ impl Engine {
         if let Some(handle) = handle {
             let _ = handle.post_ops(ops);
         }
+    }
+
+    pub(crate) fn set_entry_dir(&self, entry: &Path) {
+        *self.entry_dir.borrow_mut() = entry.parent().map(Path::to_path_buf);
     }
 
     /// Make each relative font path in `ops` relative to the entry module,
@@ -877,12 +983,16 @@ impl Engine {
                 }
             }
         }
-        let dispatch = self.runtime.borrow().as_ref().map(|r| r.dispatch.clone());
-        let Some(dispatch) = dispatch else { return };
         // Never drops the batch: an event that cannot be encoded arrives as
         // an `Undeliverable` naming it. The encoder writes JSON, so UTF-8.
         let json = aluminium_capi::encode_events(aluminium_capi::ALU_FORMAT_JSON, &events);
-        let json = String::from_utf8(json).unwrap_or_default();
+        self.dispatch_json(String::from_utf8(json).unwrap_or_default());
+    }
+
+    /// Hand the script events, as JSON.
+    pub(crate) fn dispatch_json(&self, json: String) {
+        let dispatch = self.runtime.borrow().as_ref().map(|r| r.dispatch.clone());
+        let Some(dispatch) = dispatch else { return };
         if let Err(message) = self.call_js::<(String,), ()>(&dispatch, (json,)) {
             self.report("uncaught error while dispatching events", &message);
         }
@@ -938,6 +1048,40 @@ pub fn build_app(path: &Path) -> Result<ScriptCore, AluError> {
 pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     let engine = Engine::new()?;
     let core = UiCore::new(App::new());
+    load(engine, core, path)
+}
+
+/// [`load_app`] with the dev mode that `make` gives for the app's core. The
+/// cell gets the engine's id, for [`on_engine`].
+#[cfg(feature = "dev")]
+pub(crate) fn load_app_with(
+    path: &Path,
+    make: impl FnOnce(
+        &UiCore,
+    ) -> Result<(Rc<Dev>, std::sync::Arc<std::sync::OnceLock<usize>>), AluError>,
+) -> Result<ScriptApp, AluError> {
+    let engine = Engine::new()?;
+    let core = UiCore::new(App::new());
+    let (dev, id) = make(&core)?;
+    let _ = id.set(engine.raw_ctx.as_ptr() as usize);
+    engine.set_dev(dev);
+    load(engine, core, path)
+}
+
+/// Call `f` with the engine that has this id, if it is of this thread.
+#[cfg(feature = "dev")]
+pub(crate) fn on_engine(id: usize, f: impl FnOnce(&Rc<Engine>)) {
+    let found = ENGINES.with(|list| {
+        let list = list.borrow();
+        let mut engines = list.iter().filter_map(Weak::upgrade);
+        engines.find(|e| e.raw_ctx.as_ptr() as usize == id)
+    });
+    if let Some(engine) = found {
+        f(&engine);
+    }
+}
+
+fn load(engine: Rc<Engine>, core: UiCore, path: &Path) -> Result<ScriptApp, AluError> {
     *engine.handle.borrow_mut() = Some(core.handle());
     *engine.loading_core.borrow_mut() = Some(core.clone());
     let weak = Rc::downgrade(&engine);
@@ -968,6 +1112,12 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
 /// Evaluate the entry module, and check that it declared windows with
 /// `run(...)`. They open when the app runs ([`ScriptCore`]).
 fn load_windows(engine: &Rc<Engine>, path: &Path) -> Result<(), AluError> {
+    #[cfg(feature = "dev")]
+    match engine.dev() {
+        Some(dev) => dev::start(engine, &dev)?,
+        None => engine.eval_entry(path)?,
+    }
+    #[cfg(not(feature = "dev"))]
     engine.eval_entry(path)?;
     let never_ran = || {
         AluError::Script(format!(
@@ -1009,6 +1159,10 @@ impl Drop for AppTeardown {
             }
             engine.teardown_timers();
             engine.handle.borrow_mut().take();
+            #[cfg(feature = "dev")]
+            if let Some(dev) = engine.dev() {
+                dev.over();
+            }
         }
     }
 }
@@ -1109,6 +1263,12 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
                     Some(text) => text.to_string()?,
                     None => thrown_text(&error),
                 };
+                #[cfg(feature = "dev")]
+                if engine.dev().is_some() {
+                    // The package told the session itself.
+                    engine.record(&context, &message);
+                    return Ok(());
+                }
                 engine.report(&context, &message);
                 Ok(())
             },
@@ -1223,7 +1383,11 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
 /// Resolves the built-in modules (`"aluminium"`, and the files it imports
 /// relatively) plus relative and absolute file imports. Relative specifiers resolve against the importing module's
 /// directory, trying the name as written, then with `.ts`, then `.js`.
-struct AluResolver;
+#[derive(Default)]
+struct AluResolver {
+    #[cfg(feature = "dev")]
+    dev: Option<Rc<Dev>>,
+}
 
 impl Resolver for AluResolver {
     fn resolve<'js>(
@@ -1235,6 +1399,26 @@ impl Resolver for AluResolver {
     ) -> rquickjs::Result<String> {
         if builtin(name).is_some() {
             return Ok(name.to_string());
+        }
+        #[cfg(feature = "dev")]
+        if let Some(dev) = &self.dev {
+            if let Some(resolved) = dev.resolve(base, name) {
+                return resolved;
+            }
+            let own = |name: &str| dev::BUILTINS.iter().any(|(n, _)| *n == name);
+            if own(name) {
+                return Ok(name.to_string());
+            }
+            // They import each other, and the modules every app has.
+            if own(base) || builtin(base).is_some() {
+                let resolved = name.replacen("./", "aluminium/", 1);
+                if own(&resolved) || builtin(&resolved).is_some() {
+                    return Ok(resolved);
+                }
+                if name == "./index.js" {
+                    return Ok("aluminium".to_string());
+                }
+            }
         }
         // A built-in module's relative imports name other built-ins.
         if builtin(base).is_some() {
@@ -1307,7 +1491,11 @@ fn builtin(name: &str) -> Option<&'static str> {
 
 /// Loads the built-in modules from the embedded source and file
 /// modules from disk, transpiling TypeScript on the way in.
-struct AluLoader;
+#[derive(Default)]
+struct AluLoader {
+    #[cfg(feature = "dev")]
+    dev: Option<Rc<Dev>>,
+}
 
 impl Loader for AluLoader {
     fn load<'js>(
@@ -1318,6 +1506,15 @@ impl Loader for AluLoader {
     ) -> rquickjs::Result<Module<'js, Declared>> {
         if let Some(source) = builtin(name) {
             return Module::declare(ctx.clone(), name, source);
+        }
+        #[cfg(feature = "dev")]
+        if let Some(dev) = &self.dev {
+            if let Some((_, source)) = dev::BUILTINS.iter().find(|(n, _)| *n == name) {
+                return Module::declare(ctx.clone(), name, *source);
+            }
+            if let Some(code) = dev.load(ctx.as_raw().as_ptr() as usize, name) {
+                return Module::declare(ctx.clone(), name, code?);
+            }
         }
         let path = Path::new(name);
         let source = std::fs::read_to_string(path)

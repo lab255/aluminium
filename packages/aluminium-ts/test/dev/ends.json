@@ -1,0 +1,41 @@
+[
+  { "name": "a `dispose` that throws: the change stays, and is told of it", "do": [
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "one root" },
+    { "apply": { "strict": true, "edit": { "app.ts": [["'one'", "'two'"], ["keep('resource'", "keep('other'"]] } },
+      "is": { "outcome": "applied", "version": 1, "runtimeErrors": [{ "kind": "runtime", "version": 0, "message": "one cannot let go", "context": "disposing of keep('resource')", "at": { "path": "app.ts", "line": 9 } }] } },
+    { "request": "errors", "is": [{ "message": "one cannot let go" }] },
+    { "request": "status", "is": { "state": "error", "version": 1, "lastGood": 1 } },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "two root, one ends, one root ends" }] },
+  { "name": "also one of a version that is dropped", "do": [
+    { "apply": { "edit": { "app.ts": [["'one'", "'bad'"], ["// top level", "throw new Error('no');"]] } },
+      "is": { "outcome": "failed", "errors": [{ "message": "no" }, { "message": "bad cannot let go", "version": 2 }] } },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "bad ends" }] },
+  { "name": "a root of another kind runs once, and its handles are the new window's", "do": [
+    { "cmd": "resize", "window": 1, "width": 500, "height": 300 },
+    { "check": "text", "is": "size 500" },
+    { "cmd": "click", "label": "Held" },
+    { "apply": { "edit": { "app.ts": [["keep('resource'", "keep('other'"], ["'one'", "'three'"], ["ui.VStack({}, ...view)", "Column(...view)"], ["import { keep", "import { Column, keep"], ["// root", "win.setTitle('From the root');"]] } },
+      "is": { "outcome": "applied", "runtimeErrors": [], "lost": { "remounted": ["window 2"] } } },
+    { "check": "windows", "is": [[2, "From the root — dev", 300, 200]] },
+    { "check": "text", "is": "size 300" },
+    { "cmd": "click", "label": "Title" },
+    { "check": "titles", "is": ["three title — dev"] },
+    { "cmd": "resize", "window": 2, "width": 420, "height": 300 },
+    { "check": "text", "is": "size 420" },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "three root, two ends, two root ends" }] },
+  { "name": "and back, each time once", "do": [
+    { "apply": { "edit": { "app.ts": [["keep('resource'", "keep('other'"], ["'one'", "'four'"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "click", "label": "Held" },
+    { "remember": "held", "of": [{ "cmd": "texts" }] },
+    { "repeat": 3, "do": [
+      { "apply": { "edit": { "app.ts": [["keep('resource'", "keep('other'"], ["ui.VStack({}, ...view)", "Column(...view)"], ["import { keep", "import { Column, keep"]] } }, "is": { "outcome": "applied" } },
+      { "apply": { "edit": { "app.ts": [["keep('resource'", "keep('other'"], ["'one'", "'four'"]] } }, "is": { "outcome": "applied" } }] },
+    { "cmd": "click", "label": "Held" },
+    { "check": "same", "as": "held" },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "four root, three ends, three root ends, one root, four ends, four root ends, four root, one ends, one root ends, one root, four ends, four root ends, four root, one ends, one root ends, one root, four ends, four root ends, four root, one ends, one root ends" }] }
+]

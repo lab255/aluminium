@@ -1,6 +1,8 @@
 // The worker-model host contract shared by @aluminium/node and
 // @aluminium/bun (runner.js implements it).
 
+import type { DevMode } from './dev-mode.js';
+
 /** A driver command (aluminium-capi's `driver` module lists them). */
 export interface DriverCommand {
   cmd: string;
@@ -20,7 +22,16 @@ export interface RunOptions {
    * return. Default: the platform's native backend.
    */
   headless?: boolean;
+  /**
+   * Dev mode: what `devMode()` of the host's `dev` module returned. The
+   * session then has the app's errors: they are not printed, and do not
+   * count for the exit code. Default: none.
+   */
+  dev?: DevMode;
 }
+
+/** `open` options. */
+export type OpenOptions = Pick<RunOptions, 'dev'>;
 
 /**
  * An app opened on the headless backend for a test (`open`). Once
@@ -53,6 +64,8 @@ export interface Session {
  * value; `handle` is a number any thread may use.
  */
 export interface MainNative<App = unknown> {
+  /** Its name in a dev session: `'node'`, `'bun'`. */
+  host: string;
   workerAdapter: string;
   createApp(): { app: App; handle: number };
   applyOps(app: App, json: string): void;
@@ -69,4 +82,4 @@ export interface MainNative<App = unknown> {
 export function runEntry<App>(native: MainNative<App>, entry: Entry, options?: RunOptions): Promise<number>;
 
 /** Open the app whose entry module is `entry` on the headless backend for a test session. */
-export function openEntry<App>(native: MainNative<App>, entry: Entry): Promise<Session>;
+export function openEntry<App>(native: MainNative<App>, entry: Entry, options?: OpenOptions): Promise<Session>;
