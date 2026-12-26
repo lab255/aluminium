@@ -1,0 +1,765 @@
+//! What is drawn on and round a control (`docs/design/POLISH_CONTRACT.md`,
+//! "GTK"): focus rings, card shadows, the one frame of a themed field, a
+//! number input's buttons, straight separators.
+//!
+//! The expectations are read off GTK's own rendering (a plain GTK widget of
+//! the same class, pixels in a capture) or written out by hand: none calls
+//! the function the backend took its number from.
+
+use crate::harness::Case;
+use aluminium_core::components::content::{Cell, Table, TableColumn};
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::SurfaceRole;
+use aluminium_core::theme::{DesignKit, Theme};
+use aluminium_core::{
+    Appearance, ControlSize, Key, Modifiers, Rect, Rgba, SecureInput, TextInput, WidgetId,
+    WidgetKind, WindowId,
+};
+use aluminium_gtk::{Capture, GtkTestDriver};
+use gtk4::prelude::*;
+use std::time::Duration;
+
+const MAIN: WindowId = WindowId(1);
+const SETTLE: Duration = Duration::from_millis(300);
+
+pub const CASES: &[Case] = &[
+    (
+        "polish_a_cards_whole_shadow_shows_and_takes_no_click",
+        a_cards_whole_shadow_shows_and_takes_no_click,
+    ),
+    (
+        "polish_a_card_clips_its_content_to_its_corners",
+        a_card_clips_its_content_to_its_corners,
+    ),
+    (
+        "polish_a_themed_field_shows_one_frame",
+        a_themed_field_shows_one_frame,
+    ),
+    (
+        "polish_a_number_input_keeps_both_its_buttons",
+        a_number_input_keeps_both_its_buttons,
+    ),
+    (
+        "polish_a_ring_is_as_wide_as_the_theme_says_and_follows_the_corners",
+        a_ring_is_as_wide_as_the_theme_says_and_follows_the_corners,
+    ),
+    (
+        "polish_a_lists_ring_is_round_its_one_selected_row",
+        a_lists_ring_is_round_its_one_selected_row,
+    ),
+    (
+        "polish_small_buttons_are_24_points_tall",
+        small_buttons_are_24_points_tall,
+    ),
+    (
+        "polish_a_kit_tables_separators_are_straight",
+        a_kit_tables_separators_are_straight,
+    ),
+    (
+        "polish_a_table_reads_the_themes_row_inset",
+        a_table_reads_the_themes_row_inset,
+    ),
+    (
+        "polish_a_focused_table_shows_its_lead_row",
+        a_focused_table_shows_its_lead_row,
+    ),
+    (
+        "polish_a_context_menu_says_delete_once",
+        a_context_menu_says_delete_once,
+    ),
+];
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+fn boot(build: impl Fn() -> View + 'static, appearance: Appearance) -> GtkTestDriver {
+    let app = App::new().window(Window::new("Polish", build).size(420.0, 320.0));
+    let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+    driver.simulate_system_appearance(Some(appearance));
+    driver.pump(SETTLE);
+    driver
+}
+
+/// The `n`th widget of `kind`, in document order.
+fn nth(driver: &GtkTestDriver, kind: WidgetKind, n: usize) -> WidgetId {
+    let kinds: std::collections::HashMap<_, _> = driver.widgets().into_iter().collect();
+    let order = driver.document_order(MAIN);
+    let mut of_kind = order.into_iter().filter(|id| kinds.get(id) == Some(&kind));
+    of_kind.nth(n).unwrap_or_else(|| panic!("no {kind:?} #{n}"))
+}
+
+/// `id`'s frame in its window's content.
+fn frame(driver: &GtkTestDriver, id: WidgetId) -> Rect {
+    let widget = driver.native_widget(id).expect("a widget");
+    let root = driver.content_root(MAIN).expect("a content root");
+    let b = widget.compute_bounds(&root).expect("bounds");
+    Rect::new(b.x(), b.y(), b.width(), b.height())
+}
+
+/// A capture, read in points.
+struct Shot {
+    capture: Capture,
+    scale: f32,
+}
+
+impl Shot {
+    fn of(driver: &GtkTestDriver) -> Self {
+        Shot {
+            capture: driver.capture(MAIN).expect("a capture"),
+            scale: driver.scale(MAIN).expect("a scale"),
+        }
+    }
+
+    /// The pixel that holds the point `(x, y)`.
+    fn at(&self, x: f32, y: f32) -> Rgba {
+        self.capture
+            .pixel((x * self.scale) as usize, (y * self.scale) as usize)
+            .unwrap_or_else(|| panic!("({x}, {y}) is in the capture"))
+    }
+}
+
+/// How different two colours are: the largest channel's difference.
+fn apart(a: Rgba, b: Rgba) -> u8 {
+    [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+        .into_iter()
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Premultiplied, so clear pixels of any colour are the same.
+fn apart_as_painted(a: Rgba, b: Rgba) -> u8 {
+    let painted = |c: Rgba| {
+        let by = |v: u8| (u16::from(v) * u16::from(c.a) / 255) as u8;
+        Rgba::new(by(c.r), by(c.g), by(c.b), c.a)
+    };
+    apart(painted(a), painted(b))
+}
+
+/// `build`'s widget at `frame` in a `gtk4::Fixed`, rendered by GTK alone:
+/// nothing of ours clips it.
+fn plain_gtk(class: &str, at: Rect, size: (usize, usize)) -> Capture {
+    let window = gtk4::Window::new();
+    let fixed = gtk4::Fixed::new();
+    let child = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    child.add_css_class(class);
+    child.set_size_request(at.width as i32, at.height as i32);
+    fixed.put(&child, f64::from(at.x), f64::from(at.y));
+    window.set_child(Some(&fixed));
+    window.set_default_size(size.0 as i32, size.1 as i32);
+    window.present();
+    let context = gtk4::glib::MainContext::default();
+    let start = std::time::Instant::now();
+    while start.elapsed() < SETTLE {
+        context.iteration(false);
+    }
+    let snapshot = gtk4::Snapshot::new();
+    fixed.snapshot_child(&child, &snapshot);
+    let node = snapshot.to_node().expect("the card paints");
+    let bounds = gtk4::graphene::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+    let renderer = window.renderer().expect("a renderer");
+    let texture = renderer.render_texture(&node, Some(&bounds));
+    let mut downloader = gtk4::gdk::TextureDownloader::new(&texture);
+    downloader.set_format(gtk4::gdk::MemoryFormat::R8g8b8a8);
+    let (bytes, stride) = downloader.download_bytes();
+    let (width, height) = (texture.width() as usize, texture.height() as usize);
+    let mut pixels = Vec::new();
+    for row in 0..height {
+        pixels.extend_from_slice(&bytes[row * stride..row * stride + width * 4]);
+    }
+    window.destroy();
+    Capture {
+        width,
+        height,
+        pixels,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// G5: a card's shadow
+
+/// A card's shadow is libadwaita's own, all of it (it used to be cut at the
+/// card's frame, which left two ticks in the corners), and it is only paint:
+/// a press on it is a press beside the card.
+fn a_cards_whole_shadow_shows_and_takes_no_click() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    for role in [SurfaceRole::Card, SurfaceRole::Group] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let driver = boot(
+                move || {
+                    VStack::new()
+                        .padding(40.0)
+                        .align(Align::Start)
+                        .child(Surface::new().role(role).width(200.0).height(80.0))
+                        .into()
+                },
+                appearance,
+            );
+            let id = nth(&driver, WidgetKind::Surface, 0);
+            let card = frame(&driver, id);
+            assert_eq!(card, Rect::new(40.0, 40.0, 200.0, 80.0));
+            let ours = driver.capture(MAIN).expect("a capture");
+            let theirs = plain_gtk("card", card, (ours.width, ours.height));
+            let (mut worst, mut outside) = (0, 0);
+            for y in 0..160 {
+                for x in 0..280 {
+                    let (a, b) = (ours.pixel(x, y).unwrap(), theirs.pixel(x, y).unwrap());
+                    worst = worst.max(apart_as_painted(a, b));
+                    let inside = (40..240).contains(&x) && (40..120).contains(&y);
+                    outside += usize::from(!inside && a.a > 0);
+                }
+            }
+            assert!(
+                worst <= 1,
+                "{role:?} {appearance:?}: {worst} from GTK's own card"
+            );
+            // libadwaita's hairline alone is a pixel all round.
+            assert!(outside >= 560, "{role:?} {appearance:?}: {outside} outside");
+            // Not a pixel more takes the pointer.
+            assert_eq!(driver.pick(MAIN, 140.0, 119.5), Some(id));
+            for (x, y) in [
+                (140.0, 120.5),
+                (140.0, 39.5),
+                (39.5, 80.0),
+                (240.5, 80.0),
+                (140.0, 124.0),
+            ] {
+                assert_ne!(driver.pick(MAIN, x, y), Some(id), "({x}, {y})");
+            }
+        }
+    }
+}
+
+/// A child as large as its card does not paint over the card's corners.
+fn a_card_clips_its_content_to_its_corners() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    let red = Rgba::rgb(255, 0, 0);
+    let driver = boot(
+        move || {
+            VStack::new()
+                .padding(40.0)
+                .align(Align::Start)
+                .child(
+                    Surface::new()
+                        .role(SurfaceRole::Card)
+                        .width(200.0)
+                        .height(80.0)
+                        .align(Align::Stretch)
+                        .child(Surface::new().background(red).grow()),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    let shot = Shot::of(&driver);
+    let middle = shot.at(140.5, 80.5);
+    assert_eq!(middle, red, "the child fills the card");
+    for (x, y) in [(41.0, 41.0), (238.5, 41.0), (238.5, 118.5), (41.0, 118.5)] {
+        let c = shot.at(x, y);
+        assert!(apart(c, red) > 100, "({x}, {y}) is {c:?}, over the corner");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// G4: a themed field
+
+/// The kit draws a themed field's frame and fill, so the entry inside draws
+/// neither, focused or not: along the field, between its border and its
+/// text, there is the field's own fill.
+fn a_themed_field_shows_one_frame() {
+    type Build = fn() -> View;
+    let fields: [(&str, Build); 3] = [
+        ("text", || TextInput::new().width(200.0).into()),
+        ("secure", || SecureInput::new().width(200.0).into()),
+        ("number", || {
+            NumberInput::new(0.0, 100.0).width(200.0).into()
+        }),
+    ];
+    for (name, field) in fields {
+        for (kit, theme) in [
+            ("paper", DesignKit::paper().build()),
+            ("sorbet", DesignKit::sorbet().build()),
+        ] {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                let theme = theme.clone();
+                let mut driver = boot(
+                    move || {
+                        ThemeScope::new(
+                            theme.clone(),
+                            VStack::new()
+                                .padding(40.0)
+                                .align(Align::Start)
+                                .child(field()),
+                        )
+                        .into()
+                    },
+                    appearance,
+                );
+                for focused in [false, true] {
+                    if focused {
+                        driver.tab(MAIN, true);
+                        driver.pump(SETTLE);
+                        assert!(driver.focused().is_some(), "{name}: focused by Tab");
+                    }
+                    let id = nth(&driver, WidgetKind::Surface, 0);
+                    let at = frame(&driver, id);
+                    let shot = Shot::of(&driver);
+                    // The columns inside a border of 3 and before the text,
+                    // on every row but those of the corners.
+                    let radius = driver.surface_paint(id).expect("a surface").radii[0]
+                        .min(at.height / 2.0)
+                        .max(4.0);
+                    let fill = driver.surface_paint(id).and_then(|p| p.background);
+                    let fill = fill.expect("the field's fill");
+                    // The field's own empty part: nothing but its fill, from
+                    // its border to where the text and any buttons start.
+                    let (x0, x1) = (at.x + radius.min(8.0), at.x + 12.0);
+                    let mut y = at.y + 4.0;
+                    while y < at.y + at.height - 4.0 {
+                        // Inside the corner's curve.
+                        let dy = (y - at.y).min(at.y + at.height - y);
+                        let clear = dy >= radius || x0 - at.x >= radius;
+                        let mut x = x0;
+                        while clear && x < x1 {
+                            let c = shot.at(x, y);
+                            assert!(
+                                apart(c, fill) <= 2,
+                                "{name} {kit} {appearance:?} focused {focused}: \
+                                 ({x}, {y}) in {at:?} is {c:?}, the field {fill:?}"
+                            );
+                            x += 1.0;
+                        }
+                        y += 1.0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// G3: a number input's buttons
+
+/// However narrow the app asks for it, a number input keeps its value and
+/// both its buttons, which are inside its frame.
+fn a_number_input_keeps_both_its_buttons() {
+    for size in [ControlSize::Small, ControlSize::Regular, ControlSize::Large] {
+        let driver = boot(
+            move || {
+                VStack::new()
+                    .padding(20.0)
+                    .align(Align::Start)
+                    .control_size(size)
+                    .child(NumberInput::new(0.0, 23.0).width(72.0))
+                    .into()
+            },
+            Appearance::Light,
+        );
+        let id = nth(&driver, WidgetKind::NumberInput, 0);
+        let spin = driver.native_widget(id).expect("a spin button");
+        let width = driver.frame(id).expect("a frame").width;
+        // GTK's own answer, on the mounted button.
+        let (least, _, _, _) = spin.measure(gtk4::Orientation::Horizontal, -1);
+        println!("polish {size:?} number input: {width} wide, GTK needs {least}");
+        assert!(
+            width >= least as f32,
+            "{size:?}: {width} wide, GTK needs {least}"
+        );
+        let mut buttons = 0;
+        let mut child = spin.first_child();
+        while let Some(part) = child {
+            child = part.next_sibling();
+            if part.is::<gtk4::Button>() {
+                let b = part.compute_bounds(&spin).expect("bounds");
+                assert!(b.width() >= 16.0, "{size:?}: a button {} wide", b.width());
+                assert!(
+                    b.x() + b.width() <= width + 0.5,
+                    "{size:?}: a button to {} in {width}",
+                    b.x() + b.width()
+                );
+                buttons += 1;
+            }
+        }
+        assert_eq!(buttons, 2, "{size:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// G1, G2: focus rings
+
+/// How deep the ring goes in from the middle of `at`'s top edge, in points:
+/// the rows whose colour is not the one well inside.
+fn ring_depth(shot: &Shot, at: Rect) -> f32 {
+    let x = at.x + at.width / 2.0;
+    let inside = shot.at(x, at.y + at.height / 2.0);
+    let step = 1.0 / shot.scale;
+    let mut depth = 0.0;
+    while apart(shot.at(x, at.y + depth + step / 2.0), inside) > 12 {
+        depth += step;
+        assert!(depth < at.height / 2.0, "the ring fills {at:?}");
+    }
+    depth
+}
+
+/// A surface focused by Tab has the theme's ring, inside its edge, with its
+/// own corners: not a square over a rounded surface.
+fn a_ring_is_as_wide_as_the_theme_says_and_follows_the_corners() {
+    let grey = Rgba::rgb(200, 200, 200);
+    for (what, width, radius) in [
+        ("the preset", 2.0, 0.0),
+        ("the preset", 2.0, 16.0),
+        ("the preset, a capsule", 2.0, 999.0),
+        ("a ring of 5", 5.0, 16.0),
+    ] {
+        let mut driver = boot(
+            move || {
+                ThemeScope::modify(
+                    move |t: &mut Theme| t.metrics.focus_ring_width = width,
+                    VStack::new().padding(40.0).align(Align::Start).child(
+                        Surface::new()
+                            .background(grey)
+                            .corner_radius(radius)
+                            .width(120.0)
+                            .height(40.0)
+                            .on_click(|| {})
+                            .focusable(true),
+                    ),
+                )
+                .into()
+            },
+            Appearance::Light,
+        );
+        let id = nth(&driver, WidgetKind::Surface, 0);
+        let at = frame(&driver, id);
+        let before = Shot::of(&driver);
+        assert_eq!(ring_depth(&before, at), 0.0, "{what}: unfocused");
+        driver.tab(MAIN, true);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(id), "{what}: focused by Tab");
+        let shot = Shot::of(&driver);
+        let depth = ring_depth(&shot, at);
+        assert_eq!(depth, width, "{what}: the ring's width");
+        // The corner: nothing of the ring outside the surface's curve, and
+        // the ring on the curve's own middle, all of its width.
+        let r = f32::min(radius, 20.0);
+        if r > 0.0 {
+            let corner = shot.at(at.x + 0.5, at.y + 0.5);
+            assert_eq!(corner.a, 0, "{what}: {corner:?} in the corner");
+            let on_arc = |d: f32| {
+                let k = r - (r - d) * std::f32::consts::FRAC_1_SQRT_2;
+                shot.at(at.x + k, at.y + k)
+            };
+            let ring = on_arc(width / 2.0);
+            assert!(
+                apart(ring, grey) > 12,
+                "{what}: no ring on the curve, {ring:?}"
+            );
+            let within = on_arc(width + 1.5);
+            assert!(
+                apart(within, grey) <= 12,
+                "{what}: {within:?} inside the ring's curve"
+            );
+        }
+    }
+}
+
+/// A list takes the focus as one control. Its ring is round the selected
+/// row while that is the only one and all of it shows, else round the list.
+fn a_lists_ring_is_round_its_one_selected_row() {
+    let mut driver = boot(
+        || {
+            VStack::new()
+                .padding(20.0)
+                .align(Align::Stretch)
+                .child(
+                    List::new(
+                        || (0..3u32).collect::<Vec<_>>(),
+                        |i: &u32| *i,
+                        |i: &u32| ListRow::new(format!("Row {i}")),
+                    )
+                    .label("Rows")
+                    .selection(signal(None::<u32>)),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    driver.tab(MAIN, true);
+    driver.pump(SETTLE);
+    let list = driver.focused().expect("the list has the focus");
+    let role = |d: &GtkTestDriver, id| d.snapshot(id).and_then(|s| s.a11y_role);
+    assert_eq!(role(&driver, list), Some("list".to_string()));
+    let rows: Vec<WidgetId> = driver
+        .document_order(MAIN)
+        .into_iter()
+        .filter(|id| role(&driver, *id) == Some("list-item".to_string()))
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        driver.focus_ring(),
+        Some(list),
+        "nothing selected: the ring is the list's"
+    );
+    let bare = Shot::of(&driver);
+    driver.key_press(MAIN, Key::ArrowDown, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(list), "the list keeps the focus");
+    assert_eq!(driver.focus_ring(), Some(rows[0]), "round the selected row");
+    // On screen: gone from the list's edge, on the row's.
+    let shot = Shot::of(&driver);
+    let edge = frame(&driver, list);
+    let (x, y) = (edge.x + 0.5, edge.y + edge.height / 2.0);
+    assert!(
+        apart(bare.at(x, y), shot.at(x, y)) > 12,
+        "the list's ring is gone"
+    );
+    let row = frame(&driver, rows[0]);
+    let (edge, middle) = (
+        shot.at(row.x + row.width - 0.5, row.y + row.height / 2.0),
+        shot.at(row.x + row.width - 6.0, row.y + row.height / 2.0),
+    );
+    assert!(apart(edge, middle) > 12, "a ring on the row: {edge:?}");
+    driver.key_press(MAIN, Key::ArrowDown, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focus_ring(), Some(rows[1]), "it follows the lead");
+}
+
+// ---------------------------------------------------------------------------
+// G12: small controls
+
+/// GNOME's small controls are 24 points tall, buttons and drop-downs as
+/// fields are, and the text has room above and below.
+fn small_buttons_are_24_points_tall() {
+    let driver = boot(
+        || {
+            VStack::new()
+                .padding(20.0)
+                .gap(8.0)
+                .align(Align::Start)
+                .control_size(ControlSize::Small)
+                .child(Button::new("Small"))
+                .child(Select::new(vec!["Small".to_string()]))
+                .child(ColorPicker::new(signal(Rgba::rgb(10, 90, 200))))
+                .child(TextInput::new())
+                .into()
+        },
+        Appearance::Light,
+    );
+    for kind in [
+        WidgetKind::Button,
+        WidgetKind::Select,
+        WidgetKind::ColorWell,
+        WidgetKind::TextInput,
+    ] {
+        let id = nth(&driver, kind, 0);
+        assert_eq!(driver.frame(id).expect("a frame").height, 24.0, "{kind:?}");
+        let least = driver.minimum_size(id).expect("a minimum").height;
+        assert!(least <= 24.0, "{kind:?}: GTK needs {least}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tables
+
+fn people(theme: Theme) -> View {
+    ThemeScope::new(
+        theme,
+        VStack::new()
+            .padding(20.0)
+            .align(Align::Stretch)
+            .grow()
+            .child(
+                Table::new(|| (0..6u32).collect::<Vec<_>>(), |i: &u32| *i)
+                    .label("People")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Person {i}"))
+                    }))
+                    .multi_selection(signal(Vec::<u32>::new())),
+            ),
+    )
+    .into()
+}
+
+fn table_row(driver: &GtkTestDriver, index: usize) -> (gtk4::Widget, Rect) {
+    let id = nth(driver, WidgetKind::Table, 0);
+    let view = driver.table_view(id).expect("a view");
+    let list = std::iter::successors(view.first_child(), |w| w.next_sibling())
+        .find(|w| w.css_name() == "listview")
+        .unwrap_or(view);
+    let row = std::iter::successors(list.first_child(), |w| w.next_sibling())
+        .filter(|w| w.css_name() == "row" && w.is_mapped())
+        .nth(index)
+        .expect("a row");
+    let root = driver.content_root(MAIN).expect("a content root");
+    let b = row.compute_bounds(&root).expect("bounds");
+    (row, Rect::new(b.x(), b.y(), b.width(), b.height()))
+}
+
+/// G7. A kit's rows are rounded, but the line between two is straight: it
+/// starts and ends clear of the corners, and only on the row's last pixels.
+fn a_kit_tables_separators_are_straight() {
+    let mut lined = 0;
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+    ] {
+        let theme = kit.build();
+        let name = theme.name.clone();
+        let driver = boot(move || people(theme.clone()), Appearance::Light);
+        let shot = Shot::of(&driver);
+        let (_, at) = table_row(&driver, 1);
+        let bottom = at.y + at.height - 0.5;
+        let x = at.x + at.width / 2.0;
+        let fill = shot.at(x, at.y + 6.0);
+        if apart(shot.at(x, bottom), fill) <= 2 {
+            println!("polish {name}: no line");
+            continue;
+        }
+        lined += 1;
+        // Above the last pixel, there is no line at either end of the row.
+        for up in 1..10 {
+            for end in 0..12 {
+                for x in [at.x + end as f32 + 0.5, at.x + at.width - end as f32 - 0.5] {
+                    let y = bottom - up as f32;
+                    let c = shot.at(x, y);
+                    assert!(
+                        apart(c, fill) <= 2,
+                        "{name}: the line curls up to ({x}, {y}) in {at:?}: {c:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(lined > 0, "a kit draws lines");
+}
+
+/// A theme that pads its list rows pads its tables' cells and header alike.
+fn a_table_reads_the_themes_row_inset() {
+    for (inset, theme) in [(None, Theme::system()), (Some(20.0), Theme::system())] {
+        let mut theme = theme;
+        if let Some(inset) = inset {
+            let rest = theme.components.list_row.rest;
+            theme.components.list_row.rest = rest.padding((inset, 4.0));
+        }
+        let want = inset.unwrap_or(6.0);
+        let driver = boot(move || people(theme.clone()), Appearance::Light);
+        let id = nth(&driver, WidgetKind::Table, 0);
+        let (_, row) = table_row(&driver, 0);
+        let columns = driver.table_text_columns(id).expect("columns");
+        let table = frame(&driver, id);
+        let (title, _) = columns[0].header.expect("a header title");
+        let (_, cell, _) = columns[0].cells[0];
+        for (what, x) in [("the header's title", title), ("a cell's text", cell)] {
+            let inside = x - (row.x - table.x);
+            assert!(
+                (inside - want).abs() <= 1.0,
+                "{what} is {inside} in, wanted {want}"
+            );
+        }
+    }
+}
+
+/// G6. After a real Home and arrows, the row the keyboard is on shows a ring,
+/// apart from the selection: in a table with several rows selected the two
+/// are not the same row.
+fn a_focused_table_shows_its_lead_row() {
+    for (name, theme) in [
+        ("the preset", Theme::system()),
+        ("sorbet", DesignKit::sorbet().build()),
+    ] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let theme = theme.clone();
+            let mut driver = boot(move || people(theme.clone()), appearance);
+            driver.tab(MAIN, true);
+            driver.pump(SETTLE);
+            driver.key_press(MAIN, Key::Home, Modifiers::NONE);
+            driver.pump(SETTLE);
+            driver.key_press(MAIN, Key::ArrowDown, Modifiers::SHIFT);
+            driver.pump(SETTLE);
+            let shot = Shot::of(&driver);
+            let edge = |index: usize| {
+                let (_, at) = table_row(&driver, index);
+                let x = at.x + at.width / 2.0;
+                (0..4)
+                    .map(|d| shot.at(x, at.y + d as f32 + 0.5))
+                    .map(|c| apart(c, shot.at(x, at.y + 6.5)))
+                    .max()
+                    .unwrap_or(0)
+            };
+            // Rows 0 and 1 are selected, 1 is the lead.
+            let (selected, lead) = (edge(0), edge(1));
+            println!("polish {name} {appearance:?}: selected {selected}, lead {lead}");
+            assert!(
+                lead > 12,
+                "{name} {appearance:?}: no ring on the lead row ({lead})"
+            );
+            assert!(
+                lead > selected,
+                "{name} {appearance:?}: the ring is on the lead only"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// G19: context menus
+
+/// "Delete" on the Delete key is written once, not as "Delete Delete".
+/// Other shortcuts are shown, and the key still works.
+fn a_context_menu_says_delete_once() {
+    let deleted = signal(0);
+    let mut driver = boot(
+        move || {
+            VStack::new()
+                .padding(40.0)
+                .child(
+                    Surface::new()
+                        .width(100.0)
+                        .height(60.0)
+                        .focusable(true)
+                        .context_menu(move || {
+                            Menu::new("")
+                                .item(
+                                    MenuItem::new("Rename", || {})
+                                        .shortcut(Shortcut::new(Key::F(2), Modifiers::NONE)),
+                                )
+                                .item(
+                                    MenuItem::new("Delete", move || deleted.update(|n| *n += 1))
+                                        .shortcut(Shortcut::new(Key::Delete, Modifiers::NONE)),
+                                )
+                        }),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    let id = nth(&driver, WidgetKind::Surface, 0);
+    driver.secondary_click(id).unwrap();
+    driver.pump(SETTLE);
+    let popover: gtk4::Widget = driver.context_menu_popover().expect("a menu").upcast();
+    let mut texts = Vec::new();
+    let mut stack = vec![popover];
+    while let Some(widget) = stack.pop() {
+        if let Some(label) = widget
+            .downcast_ref::<gtk4::Label>()
+            .filter(|l| l.is_mapped())
+        {
+            texts.push(label.text().to_string());
+        }
+        stack.extend(std::iter::successors(widget.first_child(), |w| {
+            w.next_sibling()
+        }));
+    }
+    texts.sort();
+    assert_eq!(texts, ["Delete", "F2", "Rename"]);
+    driver.choose_context_menu_item(&["Delete"]).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(deleted.get(), 1);
+}

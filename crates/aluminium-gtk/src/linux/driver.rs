@@ -221,6 +221,12 @@ impl GtkTestDriver {
         key_press_on(&root, key, modifiers);
     }
 
+    /// What the focus ring is drawn round: the widget with the focus, or
+    /// the row of a focused list that has the ring.
+    pub fn focus_ring(&self) -> Option<WidgetId> {
+        self.focused()
+    }
+
     /// Press Tab (Shift-Tab when `forward` is false) in `window`, with real
     /// key events.
     pub fn tab(&mut self, window: WindowId, forward: bool) {
