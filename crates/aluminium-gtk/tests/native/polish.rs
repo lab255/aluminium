@@ -11,11 +11,11 @@ use aluminium_core::components::content::{Cell, Table, TableColumn};
 use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::SurfaceRole;
+use aluminium_core::protocol::{Mutation, Prop, SurfaceRole};
 use aluminium_core::theme::{DesignKit, Theme};
 use aluminium_core::{
     show_alert, AlertButton, AlertOptions, Appearance, ButtonRole, ControlSize, Key, Modifiers,
-    Rect, Rgba, SecureInput, TextInput, WidgetId, WidgetKind, WindowId,
+    Popover, Rect, Rgba, SecureInput, TextInput, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_gtk::{Capture, GtkTestDriver};
 use gtk4::prelude::*;
@@ -1202,15 +1202,13 @@ fn a_kit_control_has_one_ring_round_what_it_paints() {
 /// for them and GTK no rule; and a scroll view that moves under a focused
 /// list does not have the list searched for its row again.
 fn a_ring_costs_no_stylesheet_and_no_search_on_scroll() {
-    let radius = signal(0.0f32);
     let mut driver = boot(
-        move || {
+        || {
             VStack::new()
                 .padding(20.0)
                 .align(Align::Stretch)
                 .child(
                     Surface::new()
-                        .dynamic_corner_radius(move || radius.get())
                         .background(Rgba::rgb(200, 200, 200))
                         .height(40.0)
                         .on_click(|| {})
@@ -1237,8 +1235,10 @@ fn a_ring_costs_no_stylesheet_and_no_search_on_scroll() {
     let surface = driver.focused().expect("the surface");
     let classes = driver.native_widget(surface).unwrap().css_classes().len();
     for step in 0..250 {
-        radius.set(step as f32 * 0.05);
-        driver.flush();
+        driver.apply_mutations(vec![Mutation::SetProp {
+            id: surface,
+            prop: Prop::CornerRadius(step as f32 * 0.05),
+        }]);
     }
     driver.pump(SETTLE);
     let widget = driver.native_widget(surface).unwrap();
