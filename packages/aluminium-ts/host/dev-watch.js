@@ -20,7 +20,8 @@ const digest = (text) => createHash('sha256').update(text).digest('hex');
 /** How long a file has to be gone to count as removed. */
 const MISSING_MS = 500;
 
-/** Which files changed since they were last handed out: by size and time. */
+/** Which files changed since they were last handed out: by size, time and
+ *  inode, as a file that takes the place of another may have the same of both. */
 export class Watcher {
   constructor(dir, { poll, debounce }) {
     Object.assign(this, { dir, poll, quiet: debounce, seen: new Map(), changed: new Set(), last: 0 });
@@ -32,8 +33,9 @@ export class Watcher {
   }
 
   stamp(path) {
-    const found = statSync(join(this.dir, path), { throwIfNoEntry: false });
-    return found?.isFile() ? `${found.size} ${found.mtimeMs}` : null;
+    // Windows has files with numbers that are too big for a `number`.
+    const found = statSync(join(this.dir, path), { throwIfNoEntry: false, bigint: true });
+    return found?.isFile() ? `${found.size} ${found.mtimeNs} ${found.ino}` : null;
   }
 
   /**
@@ -175,7 +177,7 @@ function print(name, client, dir) {
     else if (result.reason === 'revertedAfterErrors') {
       say(`${name} dev: went back to the version before, as the new one reported errors`);
     } else if (result.reason === 'restoreFailed') {
-      say(`${name} dev: the new version reported errors, and the one before did not start again`);
+      say(`${name} dev: the new version reported errors, and the one before did not come back whole`);
     } else if (result.outcome === 'failed') say(`${name} dev: not applied; the version before runs on`);
     for (const error of [...result.errors, ...result.runtimeErrors]) say(errorText(error, dir));
     for (const note of notes(result)) say(`  ${note}`);
