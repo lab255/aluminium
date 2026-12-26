@@ -17,11 +17,11 @@
 // `include` when targeting `alu run` alone.
 
 import type { Key, SystemColor, WebViewFailureReason } from './wire.js';
-import type { Cleanup, Scope, SignalOptions } from './reactive.js';
+import type { Cleanup, NewSignalOptions, Scope, SignalOptions, SignalReload } from './reactive.js';
 import type { Capabilities, ColorTokenName, DesignKitOptions, LengthTokenName } from './kit.js';
 import type { CommandsOptions, MenuEntry, ToolbarItem } from './shell.js';
 
-export type { Cleanup, Scope, SignalOptions };
+export type { Cleanup, NewSignalOptions, Scope, SignalOptions, SignalReload };
 export type * from './kit.js';
 export * from './shell.js';
 export { cellStyle, cellWidth } from './cells.js';
@@ -88,7 +88,7 @@ export interface ReadonlySignal<T> {
  * being built (a `run` root, a `Dyn` builder) belongs to that build and
  * dies with it; using it afterwards throws.
  */
-export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T>;
+export function signal<T>(initial: T, options?: NewSignalOptions<T>): Signal<T>;
 
 /**
  * A derived value that recomputes when its inputs change, with an equality

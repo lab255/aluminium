@@ -76,6 +76,16 @@ function host() {
  */
 let dev = null;
 
+/**
+ * Do `effect`, which something in a window shows. Every handle the app has
+ * goes through here: in dev mode it is up to the version of the app's code
+ * that asks, or else to the one that got the handle (`by`), whether it is done
+ * now, once that version runs, or not at all (`gone` runs then).
+ */
+function act(effect, by, gone) {
+  if (dev === null || dev.acts(effect, by, gone)) effect();
+}
+
 /** An error about a view, reported as its message alone (no stack). */
 class ViewError {
   constructor(message) {
@@ -298,7 +308,7 @@ class Signal {
 
 /** Create a reactive value. A signal holding an object returns that same object. */
 export function signal(initial, options) {
-  if (dev !== null) return dev.signal(initial, (value) => new Signal(value, options));
+  if (dev !== null) return dev.signal(initial, options?.reload, (value) => new Signal(value, options));
   return new Signal(initial, options);
 }
 
@@ -655,35 +665,45 @@ function opened(win) {
 
 /** What an app does with an open window: see {@link useWindow}. */
 class WindowHandle {
-  constructor(win) {
+  constructor(win, by = null) {
     this._win = win;
+    this._by = by; // in dev mode: the version of the code that has it
   }
   /** Whether the window is still open. What follows does nothing once it is not. */
   get isOpen() {
     return this._win.open;
   }
   setTitle(title) {
-    this._send({ SetWindowTitle: { window: this._win.id, title: shownTitle(this._win, String(title)) } });
+    const text = String(title);
+    this._send((window) => ({ SetWindowTitle: { window, title: shownTitle(this._win, text) } }));
   }
   setAppearance(appearance) {
     const wire = wireEnum('WindowAppearance', appearance, 'appearance');
-    this._send({ SetWindowAppearance: { window: this._win.id, appearance: wire } });
+    this._send((window) => ({ SetWindowAppearance: { window, appearance: wire } }));
   }
   /** Bring the window to the front and give it the keyboard. */
   focus() {
-    this._send({ FocusWindow: { window: this._win.id } });
+    this._send((window) => ({ FocusWindow: { window } }));
   }
   /** While its UI is being built the window is not there yet. */
   _send(op) {
-    const { afterOpen } = this._win;
-    if (afterOpen) afterOpen.push(() => this._send(op));
-    else if (this._win.open) emit(op);
+    const win = this._win;
+    const send = () => {
+      if (win.afterOpen) win.afterOpen.push(send);
+      else if (win.open) emit(op(win.id));
+    };
+    act(send, this._by);
   }
 }
 
 /** The window being built. Call it while building UI and keep the handle. */
 export function useWindow() {
-  return needWindow('useWindow').handle;
+  const win = needWindow('useWindow');
+  if (dev !== null) {
+    const by = dev.asking();
+    if (win.handle._by !== by) win.handle = new WindowHandle(win, by);
+  }
+  return win.handle;
 }
 
 /**
@@ -751,6 +771,23 @@ function closeWindow(win) {
     shell.clear();
     host().teardown();
   }
+}
+
+/**
+ * Dev mode: what `win` is for the app goes on as another window of the core,
+ * with the size that `options` give it. Returns the one that is open, for
+ * `closeWindow`.
+ */
+function moveWindow(win, options) {
+  const was = { ...win };
+  windows.set(was.id, was);
+  win.id = nextWindow++;
+  windows.set(win.id, win);
+  const { width, height } = windowOptions(options);
+  win.size.set({ width, height });
+  win.rootNode = null;
+  win.toolbar = undefined;
+  return was;
 }
 
 /** Forget a window and dispose its scope, running its cleanups. */
@@ -850,7 +887,7 @@ export function registerFont(family, source, options = {}) {
     flushOps();
     host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
   };
-  if (dev === null || !dev.defers(send)) send();
+  act(send);
 }
 
 // ---------------------------------------------------------------------------
@@ -1791,11 +1828,16 @@ class Handle {
   /** Give the component's control the keyboard. */
   focus() {
     // One request waits, until its component is mounted in an open window.
-    waitingFocus.delete(this);
-    waitingFocus.add(this);
-    schedule();
+    act(() => {
+      waitingFocus.delete(this);
+      waitingFocus.add(this);
+      schedule();
+    });
   }
   _write(name, value) {
+    act(() => this._set(name, value));
+  }
+  _set(name, value) {
     if (this._node) {
       emit({ SetCompositeProp: { id: this._node.id, name, value } });
       return;
@@ -1805,7 +1847,7 @@ class Handle {
   }
   _attach(m) {
     this._node = m;
-    for (const [name, value] of this._waiting.splice(0)) this._write(name, value);
+    for (const [name, value] of this._waiting.splice(0)) this._set(name, value);
   }
   _detach(m) {
     if (this._node !== m) return;
@@ -2736,6 +2778,7 @@ export const __internals = {
   V,
   ViewError,
   WINDOW_DEFAULT,
+  act,
   alertOptions,
   beforeFlush,
   buildRoot,
@@ -2764,6 +2807,7 @@ export const __internals = {
   isReactive,
   makeWindow,
   mountDetached,
+  moveWindow,
   nodes,
   num,
   onCleanup,

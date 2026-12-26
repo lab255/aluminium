@@ -140,6 +140,7 @@ impl App {
                 .map(|w| json!([w["id"], w["kind"], w["parent"]]))
                 .collect()),
             Some("widgets") => Ok(dump["widgets"].clone()),
+            Some("texts") => Ok(widgets.iter().map(|w| w["text"].clone()).collect()),
             Some("value") => {
                 let found = widgets.iter().find(|w| w["placeholder"] == step["label"]);
                 Ok(found.expect("the input")["text"].clone())
@@ -289,6 +290,12 @@ fn perform(app: &mut App, memory: &mut Memory, step: &Value) {
                 app.windows().to_string().replace(".0", ""),
                 step["is"].to_string()
             ),
+            "titles" => {
+                let windows = app.windows();
+                let titles = windows.as_array().expect("windows").iter();
+                let titles: Value = titles.map(|w| w[1].clone()).collect();
+                assert_eq!(Some(&titles), is);
+            }
             "text" => assert!(has(is), "no {is:?} in {texts:?}"),
             "noText" => assert!(!has(is), "{is:?} is there"),
             other => panic!("unknown check {other}"),
@@ -339,7 +346,7 @@ macro_rules! sessions {
     ($($name:ident)*) => { $(#[test] fn $name() { play(stringify!($name)); })* };
 }
 
-sessions! { state failures signals keep requests windows session leaks }
+sessions! { state failures signals keep requests windows session handles identity ends restore leaks }
 
 fn failures_app(options: Value) -> App {
     let project = Project::new(&[]);

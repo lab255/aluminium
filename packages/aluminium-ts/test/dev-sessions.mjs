@@ -12,11 +12,12 @@
 //   { remember, of } and { check: 'same', as }     the results of commands,
 //       before and after
 //   { check: 'windows', is }                       id, title, width and height of each
+//   { check: 'titles', is }                        only their titles
 //   { repeat: n, do }                              steps, over again
 //   { wait: ms }                                   for the app's timers
 //
 // Further commands: `ids` (each widget's id, kind and parent), `widgets` (all
-// of the dump but the windows), `value` (an input's text); and `scroll` takes
+// of the dump but the windows), `texts` (theirs), `value` (an input's text); and `scroll` takes
 // a `kind`. What a result says beside `is` is not looked at, but every error
 // has a place in a file.
 
@@ -109,6 +110,7 @@ export class DevApp {
     const { widgets } = this.session.command({ cmd: 'dump' });
     if (c.cmd === 'ids') return widgets.map((w) => [w.id, w.kind, w.parent]);
     if (c.cmd === 'widgets') return widgets;
+    if (c.cmd === 'texts') return widgets.map((w) => w.text);
     if (c.cmd === 'value') return widgets.find((w) => w.placeholder === c.label).text;
     return this.session.act(c.kind ? { ...c, id: this.widget(c.kind) } : c);
   }
@@ -151,6 +153,10 @@ export class DevApp {
         const { windows } = this.session.command({ cmd: 'dump' });
         return assert.deepEqual(windows.map((w) => [w.id, w.title, w.width, w.height]), s.is);
       }
+      case 'titles': {
+        const { windows } = this.session.command({ cmd: 'dump' });
+        return assert.deepEqual(windows.map((w) => w.title), s.is);
+      }
       case 'text':
         return assert.ok(texts().includes(s.is), `no ${JSON.stringify(s.is)} in ${JSON.stringify(texts())}`);
       case 'noText':
@@ -172,7 +178,7 @@ export class DevApp {
   }
 }
 
-export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'leaks'];
+export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'leaks'];
 
 /** Play test/dev/<name>.json. */
 export async function playDevSession(host, name) {

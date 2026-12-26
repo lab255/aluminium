@@ -32,6 +32,7 @@ const change = () => {
 
 run({ title: 'Signals' }, () => {
   const local = signal(0);
+  const seen = signal('');
   return ui.VStack(
     {},
     Text(() => `count ${count.get()} ${doubled.get()}`),
@@ -42,6 +43,8 @@ run({ title: 'Signals' }, () => {
     Text(() => `each ${first.get()} ${second.get()}`),
     Text(() => `local ${local.get()}`),
     ui.Button({ label: 'Change', onInvoke: change }),
+    Text(() => `seen ${seen.get()}`),
+    ui.Button({ label: 'Look', onInvoke: () => seen.set(`${JSON.stringify(sizes.get())} ${items.get()[0].id}@${items.get()[0].at.getTime()}`) }),
     ui.Button({ label: 'Local', onInvoke: () => local.set(5) }),
   );
 });

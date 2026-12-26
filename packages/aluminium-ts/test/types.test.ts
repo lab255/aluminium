@@ -477,4 +477,13 @@ connection.close();
 // @ts-expect-error — what `bind` returns lets go of the value.
 keep('n', () => 1, { bind: (n) => n + 1 });
 onReload(() => connection.close());
+signal(0, { reload: 'auto' });
+signal(0, { reload: 'reset', equals: false });
+signal('', { reload: { key: 'draft/1', version: 2, migrate: (old, version) => `${old}${version}` } });
+// @ts-expect-error — no guess by place.
+signal(0, { reload: 'keep' });
+// @ts-expect-error — it makes a value of the signal's type.
+signal(0, { reload: { key: 'n', migrate: () => 'one' } });
+// @ts-expect-error — a derived value has nothing to keep.
+computed(() => 1, { reload: 'reset' });
 run({ title: 'Keyed', key: 'main' }, () => Text('x'));

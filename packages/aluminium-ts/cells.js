@@ -310,14 +310,18 @@ function gridHandle() {
     // All of it or, if it throws, nothing.
     const mine = [];
     write(new CellFrame(mine));
-    for (const edit of mine) edits.push(edit);
-    due();
+    I.act(() => {
+      for (const edit of mine) edits.push(edit);
+      due();
+    });
   };
   handle.requestFrame = (write) => {
     if (typeof write !== 'function') throw new TypeError('requestFrame() expects a function');
-    draw = write;
-    askedIn = I.flushTurn();
-    due();
+    I.act(() => {
+      draw = write;
+      askedIn = I.flushTurn();
+      due();
+    });
   };
   handle._drawn = () => {
     busy = false;

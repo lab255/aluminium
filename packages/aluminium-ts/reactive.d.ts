@@ -35,6 +35,34 @@ export interface SignalOptions<T> {
   equals?: false | ((previous: T, next: T) => boolean);
 }
 
+/**
+ * What a signal's value does over a reload in dev mode (docs/TYPESCRIPT.md,
+ * "What is kept"). In an app that is not in dev mode it does nothing.
+ *
+ * - `'auto'`: the value stays while the lines that led to the signal are
+ *   unchanged, and made no other signal.
+ * - `'reset'`: it starts anew each time.
+ * - `{ key }`: it stays under a name of its own, which no other signal of the
+ *   app has, wherever the line goes. For signals made in a loop:
+ *   `` { key: `draft/${id}` } ``.
+ */
+export type SignalReload<T> =
+  | 'auto'
+  | 'reset'
+  | {
+      key: string;
+      /** Raise it when what the value means changes. Default: 0. */
+      version?: number;
+      /** Makes the value from that of another version. Without it, the signal starts anew. */
+      migrate?: (old: unknown, oldVersion: number) => T;
+    };
+
+/** Options for {@link signal}. */
+export interface NewSignalOptions<T> extends SignalOptions<T> {
+  /** Default: `'auto'`, or `'reset'` in a dev session with `state: 'reset'`. */
+  reload?: SignalReload<T>;
+}
+
 /** A function run on disposal, or before an effect re-runs. */
 export type Cleanup = () => void;
 
@@ -42,7 +70,7 @@ export type Cleanup = () => void;
  * Create a reactive value. Values are stored as-is: a signal holding an
  * object returns that same object on every read.
  */
-export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T>;
+export function signal<T>(initial: T, options?: NewSignalOptions<T>): Signal<T>;
 
 /**
  * A lazy, cached derived value with an equality cutoff. `fn` receives the

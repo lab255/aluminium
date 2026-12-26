@@ -288,6 +288,10 @@ export function declareCommands(win, options) {
 
 /** Run the command `id` as its menu item would. Nothing happens while it is disabled. */
 export function invokeCommand(id) {
+  I.act(() => invokeNow(id));
+}
+
+function invokeNow(id) {
   const item = commands().get(id);
   if (!item) throw new TypeError(`invokeCommand(): there is no command '${id}'`);
   if (!item.enabled) return;
@@ -634,7 +638,8 @@ let nextRequest = 1;
 export function ask(win, make, settle) {
   const id = nextRequest++;
   requests.set(id, { win, settle, by: I.dev()?.asking() });
-  send(win, () => make(id));
+  // Of code that was replaced: it goes away without an answer.
+  send(win, () => make(id), () => answer(id, null));
   return id;
 }
 
@@ -662,15 +667,14 @@ export function dropRequests(gone) {
 
 /** Send `make()` in a batch of its own, after what is already queued, so
  *  nothing else that the core refuses can take it along. */
-function send(win, make) {
+function send(win, make, gone) {
   const show = () => {
     const op = make();
     if (!op) return;
     I.flushOps();
     I.host().send(JSON.stringify([op]));
   };
-  if (win && win.afterOpen) win.afterOpen.push(show);
-  else if (!I.dev()?.defers(show)) show();
+  I.act(() => (win?.afterOpen ? win.afterOpen.push(show) : show()), null, gone);
 }
 
 function answer(id, value) {
@@ -760,8 +764,10 @@ class DialogHandle {
   }
   /** Close it, as if the user had dismissed it. */
   close() {
-    if (this._id !== 0 && this._open) I.emit({ CloseDialog: { id: this._id } });
-    else this._closeEarly = true;
+    I.act(() => {
+      if (this._id !== 0 && this._open) I.emit({ CloseDialog: { id: this._id } });
+      else this._closeEarly = true;
+    });
   }
   _settle(action) {
     if (!this._open) return;
@@ -787,9 +793,12 @@ export function showDialog(options) {
     dialog._settle(null);
     return dialog;
   }
-  const scope = win.scope.run(() => createScope());
+  let scope = null;
   let content = null;
   const make = (id) => {
+    // Now, and not when it was asked for: in dev mode the window has the
+    // scope of the code that asks once that code runs.
+    scope = win.scope.run(() => createScope());
     try {
       content = scope.run(() => I.withWindow(win, () => I.mountDetached(I.slotView(options.content(dialog)), win)));
     } catch (e) {
@@ -808,7 +817,7 @@ export function showDialog(options) {
   ask(win, make, (action) => {
     // The core removes the content with the dialog.
     if (content) I.forget(content);
-    I.dispose(scope, 'a dialog');
+    if (scope) I.dispose(scope, 'a dialog');
     dialog._settle(action);
   });
   return dialog;

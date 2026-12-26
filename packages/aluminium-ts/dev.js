@@ -45,7 +45,7 @@ const MARK_STARTS = ['#g', '?alu-gen=', '.alu-g'];
 const FRAME = /^\s*at (?:(.*?) \()?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(\d+)(\.[cm]?[tj]s)?:(\d+)(?::(\d+))?\)?$/;
 
 /** How deep a stack is looked at. A timer's owner may be far below. */
-const STACK = 50;
+const STACK = 100;
 /** How much of a signal's value is looked at to carry it. */
 const MAX_VALUES = 10_000;
 
@@ -70,17 +70,18 @@ class Generation {
     this.state = 'loading';
     /** Owns what the modules make at their top level. */
     this.scope = __detached(createScope);
-    /** The signals to carry, by where they were made. */
+    /** The signals to carry, by what each is known by: `chainOf`, or its key. */
     this.signals = new Map();
-    /** Its files' lines, for `signal`. */
+    /** Its files' lines, and what the lines of stacks are, for `signal`. */
     this.lines = new Map();
+    this.links = new Map();
     this.reset = [];
     this.cleanups = [];
     /** Running timers: handle to what stops it. */
     this.timers = new Map();
     /** Timers that fired before the generation was live. */
     this.waiting = new Map();
-    /** What its modules asked for that shows: done at the commit. */
+    /** What its code asked for that shows: done at the commit (`acts`). */
     this.deferred = [];
     /** The `keep` slots it asked for: how to bind and dispose of each. */
     this.slots = new Map();
@@ -114,12 +115,19 @@ export function install(host) {
   let opening = [];
   /** The nodes there were before the commit that goes on, or `null`. */
   let before = null;
+  /** The one that is being dropped, and the one whose slots are disposed of. */
+  let dropping = null;
+  let disposing = null;
+  /** The versions whose late code was told of. */
+  const late = new Set();
   let inError = false;
   /** The one whose result is about to be sent, and what sends it. */
   let telling = null;
   let tell = null;
   let broken = false;
   let running = false;
+  /** There has been a generation that no longer runs. */
+  let replacedAny = false;
   let queue = [];
 
   const send = (message) => host.reply(JSON.stringify(message));
@@ -209,9 +217,21 @@ export function install(host) {
     } catch {
       // Described below, as one that cannot be read.
     }
-    const by = generationOf(stack || here());
-    // Of code that was dropped: it failed already.
-    if (by === GONE || by?.state === 'dropped') return;
+    if (!stack) stack = here();
+    const by = generationOf(stack) ?? disposing;
+    if (dropping && by !== live) {
+      dropping.errors.push(describe(error, 'runtime', dropping, context));
+      return;
+    }
+    if (before && by && by !== next) {
+      // The code that is replaced, as it ends: the change is told of it, and
+      // the error stays that of its own version.
+      const number = by === GONE ? markIn(stack).number : by.number;
+      next.errors.push(describe(error, 'runtime', { number }, context));
+      return;
+    }
+    // Of code that ended before: whatever it still does concerns nobody.
+    if (by === GONE || by?.state === 'dropped' || by?.state === 'over') return;
     const generation = by && by === next ? next : before ? next : live;
     const described = describe(error, 'runtime', generation, context);
     if (generation === next || generation === telling || !running) generation.errors.push(described);
@@ -240,37 +260,118 @@ export function install(host) {
 
   /**
    * A signal that is made while its generation starts has the value the one
-   * before it had, if the line that makes it reads as it did.
+   * before it had, if both are known by the same thing, and by nothing that
+   * another signal has too: never by a guess.
    */
-  function signal(initial, make) {
+  function signal(initial, reload, make) {
+    const how = reload === undefined ? {} : howOf(reload);
     const generation = running ? next : live;
     // Made by what runs already, or for a slot, which lives on by itself.
     if (!generation?.starting || keeping > 0) return make(initial);
     const stack = here();
     if (generationOf(stack) !== generation) return make(initial);
-    const at = innermost(stack);
-    const text = at && linesOf(generation, at.path)[at.line - 1]?.trim();
-    if (!text) return make(initial);
-    const name = `${rootOf ?? ''}|${at.path}|${text}`;
-    let n = 0;
-    while (generation.signals.has(`${name}|${n}`)) n++;
-    const key = `${name}|${n}`;
-    const place = `${at.path}:${at.line}`;
-    const entry = { place, root: rootOf, shape: shapeOf(initial), signal: null, from: null, value: undefined };
-    generation.signals.set(key, entry);
+    const chain = chainOf(generation, stack);
+    const key = how.key === undefined ? chain.key : `key ${how.key}`;
+    const entry = { place: chain.place, root: rootOf, how, initial, shape: shapeOf(initial), signal: null, from: null, value: undefined };
+    const made = generation.signals.get(key) ?? [];
+    generation.signals.set(key, made);
+    made.push(entry);
+    if (chain.cut && how.key === undefined) made.cut = true;
     const old = generation === live ? undefined : live.signals.get(key);
-    if (old) {
-      const value = old.signal._s.peek();
-      const reason = whyNot(old, value, initial);
-      if (reason) generation.reset.push({ at: place, reason, root: rootOf });
-      else {
-        entry.from = old.signal;
-        entry.value = value;
-        initial = copyPlain(value, generation.copies);
+    if (old && !startsAnew(how, generation)) {
+      if (isAmbiguous(old, made)) {
+        // The first of them did not know yet.
+        for (const other of made) if (other.from) forgetOld(other);
+      } else {
+        const { reason, value, first } = carried(old[0], entry, generation);
+        if (reason) generation.reset.push({ at: entry.place, reason, root: rootOf });
+        else {
+          entry.from = old[0].signal;
+          entry.value = value;
+          initial = first;
+        }
       }
     }
     entry.signal = make(initial);
     return entry.signal;
+  }
+
+  /** The author, or who runs the app, wants no value to be kept. */
+  const startsAnew = ({ key, reset }, { resets }) => key === undefined && (reset ?? resets ?? false);
+
+  const isAmbiguous = (old, made) => old.length > 1 || made.length > 1 || !!old.cut || !!made.cut;
+
+  function forgetOld(entry) {
+    entry.from = null;
+    entry.value = undefined;
+    entry.signal._s.set(entry.initial);
+  }
+
+  /** What the author said with `signal(…, { reload })`. */
+  function howOf(reload) {
+    if (reload === 'auto') return { reset: false };
+    if (reload === 'reset') return { reset: true };
+    const { key, version = 0, migrate } = reload ?? {};
+    if (typeof key !== 'string' || key === '') {
+      throw new TypeError("signal(): reload is 'auto', 'reset' or { key: 'a name of its own' }");
+    }
+    if (typeof version !== 'number') throw new TypeError('signal(): the version of its key is a number');
+    if (migrate !== undefined && typeof migrate !== 'function') throw new TypeError('signal(): migrate is a function');
+    return { key, version, migrate };
+  }
+
+  /**
+   * What the signal `entry` takes over from `old`: its `value`, and what that
+   * makes the `first` one of the new signal; or the `reason` why it does not.
+   */
+  function carried(old, entry, generation) {
+    const value = old.signal._s.peek();
+    const { version, migrate } = entry.how;
+    if (version !== old.how.version && version !== undefined) {
+      if (!migrate) return { reason: 'version' };
+      const failed = whyNot(old, value, value);
+      if (failed) return { reason: failed };
+      const was = copyPlain(value, generation.copies);
+      return I.guard('error in the migrate of a signal', () => ({ value, first: migrate(was, old.how.version ?? 0) })) ?? { reason: 'version' };
+    }
+    const reason = whyNot(old, value, entry.initial);
+    return reason ? { reason } : { value, first: copyPlain(value, generation.copies) };
+  }
+
+  /**
+   * What a signal is known by that has no key: the app's lines that led to
+   * it, innermost first, each as its text and the column in it. A line's
+   * number is no part of it, as that changes with every line above. `cut`: the
+   * stack does not go back to the beginning, so there may be others like it.
+   */
+  function chainOf(generation, stack) {
+    let place = '';
+    let cut = false;
+    let frames = 0;
+    let key = rootOf ?? '';
+    for (const line of stack.split('\n')) {
+      if (!/^\s*at /.test(line)) continue;
+      frames++;
+      let link = generation.links.get(line);
+      if (link === undefined) generation.links.set(line, (link = linkOf(generation, line)));
+      if (link === null) continue;
+      place ||= link.place;
+      cut ||= link.text === undefined;
+      key += `\n${link.text}`;
+    }
+    return { place, key, cut: cut || frames >= Error.stackTraceLimit };
+  }
+
+  /** What the line of a stack says about the app's code; `null` if nothing. */
+  function linkOf(generation, line) {
+    const at = innermost(line);
+    if (!at) return null;
+    const code = linesOf(generation, at.path)[at.line - 1];
+    const text = code?.trim();
+    return {
+      place: `${at.path}:${at.line}`,
+      text: text ? `${at.path}|${at.column - code.indexOf(text)}|${text}` : undefined,
+    };
   }
 
   /** The lines of a file, which are asked for once while its version starts. */
@@ -293,12 +394,16 @@ export function install(host) {
 
   /** Values the running app changed since a signal took them over. */
   function catchUp(generation) {
-    for (const entry of generation.signals.values()) {
-      if (!entry.from) continue;
-      const now = entry.from._s.peek();
-      if (Object.is(now, entry.value) || !isPlain(now, { count: MAX_VALUES }, new Set())) continue;
-      entry.value = now;
-      entry.signal._s.set(copyPlain(now, generation.copies));
+    for (const [key, made] of generation.signals) {
+      for (const entry of made) {
+        if (!entry.from) continue;
+        const now = entry.from._s.peek();
+        if (Object.is(now, entry.value) || !isPlain(now, { count: MAX_VALUES }, new Set())) continue;
+        const { reason, first } = carried(live.signals.get(key)[0], entry, generation);
+        if (reason) continue;
+        entry.value = now;
+        entry.signal._s.set(first);
+      }
     }
   }
 
@@ -345,6 +450,15 @@ export function install(host) {
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: false });
   }
 
+  /** The timers that were due before the generation was live. */
+  function fireWaiting(generation) {
+    // One of them may stop another.
+    for (const [handle, fire] of generation.waiting) {
+      generation.waiting.delete(handle);
+      I.guard('uncaught error in timer callback', fire);
+    }
+  }
+
   function stopTimers(generation) {
     const n = generation.timers.size;
     for (const [handle, clear] of generation.timers) clear(handle);
@@ -357,11 +471,12 @@ export function install(host) {
   // The steps of a reload.
 
   /** The code of generation `number` replaces the code that runs, or not. */
-  async function reload({ version, timeoutMs }) {
+  async function reload({ version, timeoutMs, state }) {
     const started = host.now();
     if (broken) return refuse(version, 'needsRestart', 'commitFailed', []);
     const generation = (next = new Generation(version));
     generation.copies = new Map();
+    generation.resets = state === 'reset';
     generation.started = started;
     all.set(version, generation);
     I.declared.length = 0;
@@ -402,14 +517,14 @@ export function install(host) {
   /** Where an error is that no line is to blame for. */
   const atEntry = () => ({ path: host.entry, line: 1, column: 1 });
 
-  /** Evaluate the entry module for the first time. */
-  async function first() {
+  /** Evaluate the entry module for the first time, in as much time as later. */
+  async function first(timeoutMs) {
     try {
-      await host.load(0);
+      await inTime(host.load(0), timeoutMs);
       if (I.declared.length === 0) throw null;
     } catch (e) {
-      const error = e === null ? noWindows() : e;
-      const described = describeLoad(error, e === null ? 'noWindows' : 'load', live);
+      const described =
+        e === LATE ? lateLoad(live) : e === null ? describeLoad(noWindows(), 'noWindows', live) : describeLoad(e, 'load', live);
       send({ type: 'failed', error: described });
       throw Object.assign(new Error(shown(described)), { dev: described });
     }
@@ -433,7 +548,7 @@ export function install(host) {
 
   /** `loading`, or LATE after `ms`. By a real timer, where there is one. */
   function inTime(loading, ms) {
-    if (!host.clock) return loading;
+    if (!host.clock || ms === undefined) return loading;
     let timer;
     const late = new Promise((_, reject) => {
       timer = host.clock.set(() => reject(LATE), ms);
@@ -441,13 +556,14 @@ export function install(host) {
     return Promise.race([loading, late]).finally(() => host.clock.clear(timer));
   }
 
+  const lateLoad = ({ number }) => ({ kind: 'timeout', message: LATE_MESSAGE, version: number, at: atEntry() });
+
   function fail(generation, reason, error) {
     drop(generation);
     const kind = { root: 'root', timeout: 'timeout', noWindows: 'noWindows' }[reason] ?? 'load';
     let described;
-    if (error === LATE || error === null) {
-      described = { kind, message: LATE_MESSAGE, version: generation.number, at: atEntry() };
-    } else described = describeLoad(error, kind, generation);
+    if (error === LATE || error === null) described = lateLoad(generation);
+    else described = describeLoad(error, kind, generation);
     refuse(generation.number, 'failed', reason, [described, ...generation.errors], generation);
     showError(true);
     I.flushOps();
@@ -465,7 +581,17 @@ export function install(host) {
 
   /** The generation failed to start: nothing of it stays. */
   function drop(generation) {
+    dropping = generation;
+    try {
+      dropAll(generation);
+    } finally {
+      dropping = null;
+    }
+  }
+
+  function dropAll(generation) {
     generation.state = 'dropped';
+    replacedAny = true;
     next = null;
     all.delete(generation.number);
     I.declared.length = 0;
@@ -473,10 +599,10 @@ export function install(host) {
     generation.calls?.forEach((kept) => warnOf(generation, putBack(kept)));
     for (const plan of generation.plans ?? []) {
       if (plan.scope) I.dispose(plan.scope, 'a window');
-      if (plan.opens) {
+      else {
         I.windows.delete(plan.win.id);
         I.dispose(plan.win.scope, 'a window');
-      } else plan.win.afterOpen = null;
+      }
     }
     I.dispose(generation.scope, 'a version');
     stopTimers(generation);
@@ -519,20 +645,16 @@ export function install(host) {
       if (!win && closedByUser.has(name)) return;
       if (win) {
         open.delete(name);
-        const plan = { win, options, name, opens: false, scope: __detached(createScope), view: null, old: null };
+        const plan = { win, options, name, opens: false, scope: __detached(createScope), view: null };
         plans.push(plan);
-        win.afterOpen = [];
         plan.view = rootView(win, name, plan.scope, root);
-        if (fits(win.rootNode, plan.view)) return;
-        // Its state is the new window's, which calls the root again.
-        plans.pop();
-        win.afterOpen = null;
-        I.dispose(plan.scope, 'a window');
-        for (const [key, entry] of [...generation.signals]) if (entry.root === name) generation.signals.delete(key);
-        generation.reset = generation.reset.filter((r) => r.root !== name);
+        // Of another kind: it is shown in another window, which is this one
+        // for the app, and the root is not called again.
+        plan.opens = !fits(win.rootNode, plan.view);
+        return;
       }
       const fresh = __detached(() => I.makeWindow(options));
-      const plan = { win: fresh, options, name, opens: true, scope: null, view: null, old: win ?? null };
+      const plan = { win: fresh, options, name, opens: true, scope: null, view: null };
       plans.push(plan);
       plan.view = rootView(fresh, name, fresh.scope, root);
     });
@@ -597,23 +719,41 @@ export function install(host) {
   function replace(old, generation, plans) {
     runCleanups(old);
     generation.calls.forEach(putBack);
-    for (const { win, opens } of plans) if (!opens) I.dispose(win.scope, 'a window');
+    for (const { win, scope } of plans) if (scope) I.dispose(win.scope, 'a window');
     I.dispose(old.scope, 'a version');
     const timers = stopTimers(old);
     const { requests, dialogs } = shell.endRequests((by) => by !== generation);
     shell.replaceCallbacks(replaced);
     old.state = 'over';
+    replacedAny = true;
     all.delete(old.number);
     live = generation;
 
-    for (const run of generation.deferred.splice(0)) run();
+    const moved = [];
+    for (const { win, options, opens, scope } of plans) {
+      if (!scope) continue;
+      if (opens) moved.push([win, I.moveWindow(win, options)]);
+      win.scope = scope;
+      // Until the window shows the new code (`opened`).
+      win.afterOpen = [];
+    }
     const ignored = [];
     for (const plan of plans) {
-      const { win, options, opens, scope } = plan;
-      if (!opens) win.scope = scope;
+      const { win, options } = plan;
       win.onCloseRequested = options.onCloseRequested;
       win.name = plan.name;
       I.declareCommands(win, options);
+    }
+    for (const { effect, stack } of generation.deferred.splice(0)) {
+      I.guard('error in what the code asked for as it started', () => {
+        try {
+          effect();
+        } catch (e) {
+          // It says where the app's code asked.
+          if (e instanceof Error) e.stack += `\n${stack}`;
+          throw e;
+        }
+      });
     }
     // The windows that open first: an app with none ends.
     for (const { win, options, view, opens } of plans) {
@@ -622,13 +762,12 @@ export function install(host) {
       shows(win, options);
     }
     for (const plan of plans) if (!plan.opens) ignored.push(...patchWindow(plan));
-    for (const { win, old: was, opens } of plans) {
-      if (!opens || !was) continue;
+    for (const [win, was] of moved) {
       generation.remounted.push(`window ${win.id}`);
       I.closeWindow(was);
     }
     for (const win of generation.gone) I.closeWindow(win);
-    disposeSlots(generation);
+    disposeSlots(old, generation);
     bindSlots(generation);
     return { timers, requests, dialogs, ignored };
   }
@@ -666,6 +805,16 @@ export function install(host) {
       .map((name) => `window ${win.id}: ${name.replace(/_([a-z])/g, (_, c) => c.toUpperCase())}`);
   }
 
+  /** Say once for each version that its code still goes on. */
+  function tellLate(asks, stack) {
+    const number = markIn(stack)?.number ?? asks.number;
+    if (late.has(number)) return;
+    late.add(number);
+    const at = innermost(stack);
+    const where = at ? ` (${at.path}:${at.line})` : '';
+    globalThis.console?.warn(`aluminium: code from before the last reload still runs${where}: what it does to the windows is left out`);
+  }
+
   /** A callback of the old code, in a menu that is still open say. */
   function replaced() {
     globalThis.console?.warn('aluminium: what was chosen belongs to the code before the last reload: nothing was run');
@@ -682,12 +831,13 @@ export function install(host) {
     if (next !== generation) return;
     generation.state = 'live';
     next = null;
-    const changed = [...lineChanged(generation)];
-    for (const fire of [...generation.waiting.values()]) fire();
-    generation.waiting.clear();
+    // Whatever the app's code does from here on is told with the result.
+    telling = generation;
     let kept = 0;
     for (const id of I.nodes.keys()) if (before.has(id)) kept++;
     before = null;
+    const changed = [...lostLines(generation)];
+    fireWaiting(generation);
     const result = {
       type: 'result',
       version: generation.number,
@@ -696,7 +846,7 @@ export function install(host) {
       runtimeErrors: [],
       kept: {
         nodes: kept,
-        signals: [...generation.signals.values()].filter((s) => s.from).length,
+        signals: [...generation.signals.values()].flat().filter((s) => s.from).length,
         slots: [...generation.slots.keys()],
       },
       lost: {
@@ -715,7 +865,6 @@ export function install(host) {
       },
       windows: windowList(),
     };
-    telling = generation;
     tell = () => {
       telling = tell = null;
       result.runtimeErrors = generation.errors.splice(0);
@@ -728,17 +877,40 @@ export function install(host) {
     host.clock?.set(tell, 0);
     // What only the next reload needs stays; what this one needed goes.
     generation.plans = generation.gone = generation.copies = generation.calls = undefined;
-    for (const entry of generation.signals.values()) entry.from = entry.value = undefined;
+    for (const made of generation.signals.values()) for (const entry of made) entry.from = entry.value = undefined;
     generation.lines.clear();
+    generation.links.clear();
     previous = generation.signals;
   }
 
-  /** The signals of the version before whose line is there no more. */
+  /**
+   * The signals of the version before that nothing in this one is known to
+   * be: their line is there no more, or it is that of several. Told once for
+   * each line, however many signals it made.
+   */
   let previous = new Map();
-  function* lineChanged(generation) {
-    for (const [key, { place }] of previous) {
-      if (!generation.signals.has(key)) yield { at: place, reason: 'lineChanged' };
+  function* lostLines(generation) {
+    for (const [key, old] of previous) {
+      const made = generation.signals.get(key);
+      const count = Math.max(old.length, made?.length ?? 0);
+      const several = count > 1 ? { count } : {};
+      if (!made) yield { at: old[0].place, reason: 'lineChanged', ...several };
+      else if (isAmbiguous(old, made) && old.some(hasChanged) && !startsAnew(made[0].how, generation)) {
+        yield { at: made[0].place, reason: 'ambiguous', ...several, advice: adviceOn(made) };
+      }
     }
+  }
+
+  /** Whether starting anew loses anything. Data may have been changed in place. */
+  function hasChanged({ signal, initial }) {
+    const value = signal._s.peek();
+    return !Object.is(value, initial) || (value !== null && typeof value === 'object');
+  }
+
+  function adviceOn(made) {
+    const { key } = made[0].how;
+    if (key !== undefined) return `more than one signal has the key '${key}': give each a key of its own`;
+    return "the same lines make several signals, and nothing tells which is which: signal(…, { reload: { key: '…' } }), with a key for each, keeps them";
   }
 
   const windowList = () =>
@@ -831,12 +1003,14 @@ export function install(host) {
   }
 
   /** What the new code did not ask for goes; the rest is disposed of its way. */
-  function disposeSlots(generation) {
+  function disposeSlots(old, generation) {
+    disposing = old;
     for (const [key, slot] of [...slots]) {
       const asked = generation.slots.get(key);
       if (!asked) disposeSlot(key, slot.dispose);
       else slot.dispose = asked.dispose;
     }
+    disposing = null;
   }
 
   // -------------------------------------------------------------------------
@@ -873,12 +1047,27 @@ export function install(host) {
     /** Whether `run()` may be called now. */
     declares: () => (running ? next !== null && next.state === 'loading' && generationOf(here()) === next : live.state === 'loading'),
     /** Whose request this is. */
-    asking: () => generationOf(here()) ?? (before ? next : live),
-    /** Keep `show` for the commit: a version that is starting shows nothing. */
-    defers(show) {
-      if (!running || !next?.starting || generationOf(here()) !== next) return false;
-      next.deferred.push(show);
-      return true;
+    asking: () => generationOf(here()) ?? (before || next?.state === 'building' ? next : live),
+    /**
+     * Whether to do now what the app asks of a window: the one place that
+     * decides it. A version that is starting shows nothing, so its `effect`
+     * waits for the commit; and one that was replaced, or dropped, changes
+     * nothing any more. `by` is whose handle it is, for a call that has no
+     * code of the app's in its stack (`promise.then(handle.focus)`).
+     */
+    acts(effect, by, gone) {
+      if (!next && !replacedAny) return true;
+      const stack = here();
+      const asks = generationOf(stack) ?? by;
+      if (!asks || asks === live) return true;
+      if (asks === next && next.starting) {
+        next.deferred.push({ effect, stack });
+        return false;
+      }
+      if (asks === next) return true;
+      tellLate(asks, stack);
+      gone?.();
+      return false;
     },
     componentEvent(m, event, payload) {
       if (event === 'CellsResized') m.resized = payload;
@@ -901,10 +1090,12 @@ export function install(host) {
       running = true;
       live.state = 'live';
       for (const win of I.windows.values()) if (win.first) shows(win, win.first.options);
-      for (const fire of [...live.waiting.values()]) fire();
-      live.waiting.clear();
+      telling = live;
+      fireWaiting(live);
+      telling = null;
       previous = live.signals;
       live.lines.clear();
+      live.links.clear();
       const errors = live.errors.splice(0);
       if (errors.length > 0) showError(true);
       I.flushOps();
