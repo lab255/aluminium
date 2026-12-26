@@ -941,10 +941,16 @@ time is given up on every host; `dev` then waits for the next save.
   are data: they are not held back.
 - **A handle belongs to the version that got it** (`useWindow()`,
   `createHandle()`, `ui.<Kind>.handle()`): get it anew in each version, or make
-  it in `keep`. A call that has neither a handle nor code of the app's behind
-  it (a pinned module that shows a toast by itself, on an event of its own)
-  could be anybody's: from the first reload on it is left out, and the console
-  says so once. Pass it the `window`.
+  it in `keep`.
+- **What a pinned module or an npm package asks for by itself** is done after a
+  reload too. What it calls for the app belongs to the version that gave it the
+  function: `() => showToast('New')` and `showToast.bind(null, 'New')` do
+  nothing once that version is over. Only the bare function
+  (`c.onMessage = showToast`) tells nobody whose it is, and goes on until it is
+  taken away: give and take it in `bind`, below.
+- **What a version writes by itself into something that outlives it is not taken
+  back**, not even if the version then fails to start: a field of a kept object,
+  a signal, a row store or a variable of a pinned module. Write it in `bind`.
 
 What has to live longer than the code goes into `keep`:
 
@@ -978,10 +984,9 @@ run({ title: 'Terminal' }, () => ui.CellGrid({ handle: grid, onInput: (input) =>
   Its own code is not replaced, so it belongs in a pinned module.
 - `bind` runs when a version goes live, last of all, and what it returned
   runs before the next version binds. A version that fails to start never
-  binds, so the one that runs keeps its handlers. Do not write to a kept
-  object at the top level of a module: the version before still uses it, and
-  nothing takes the write back. If a field that holds a function changes while
-  a version loads, dev mode says so once; other writes it does not see.
+  binds, so the one that runs keeps its handlers. If a field that
+  holds a function changes on a kept object while a version loads, dev mode says
+  so once; other writes it does not see.
 - `dispose` runs when a version no longer asks for the key.
 - `onReload(cleanup)` runs `cleanup` before the next version goes live, for
   what is not kept: a listener on something of the runtime's own.
@@ -1077,6 +1082,13 @@ look and web views.
 
 - TypeScript whose types cannot be erased (`enum`, parameter properties) runs
   on QuickJS only, as ever.
+- On Bun a program that calls `devMode()` itself has to be started with
+  `BUN_JSC_useTailCalls=0` in its environment, as `alu-bun dev` starts yours.
+  Without it Bun leaves a function that ends in a call out of the stack, and dev
+  mode knows less exactly whose code asks for something: after a reload it may
+  leave out what a pinned module asks for, or do what replaced code does. It says
+  so once on the console and in `status`, as `notes`. No app needs this outside
+  dev mode.
 - On Bun a computed `import(expression)` loads from the disk, and not from the
   change set, and `require()` is left alone. The name of an import has to be written
   without escapes.

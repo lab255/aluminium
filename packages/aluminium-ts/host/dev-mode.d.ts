@@ -170,6 +170,8 @@ export interface DevStatus {
   windows: { id: number; title: string }[];
   errors: DevError[];
   indicator: 'title';
+  /** What dev mode does less exactly in this process, and what helps. */
+  notes: string[];
 }
 
 export interface DevEvents {

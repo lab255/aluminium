@@ -308,6 +308,7 @@ async function startDev() {
     await devHost({
       ...dev,
       aluminium,
+      adapter,
       ask: (message) => JSON.parse(native.devAsk(dev.handle, JSON.stringify(message))),
       reply: (json) => native.devReply(dev.handle, json),
     }),

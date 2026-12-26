@@ -22,7 +22,7 @@
 // has a place in a file.
 
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +56,9 @@ export class DevApp {
   static async open(host, name, options) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'alu dev '))); // spaces, as in many a path
     cpSync(join(dir, name), root, { recursive: true });
+    // As in a project: pinned modules import `aluminium` by themselves.
+    mkdirSync(join(root, 'node_modules'));
+    symlinkSync(fileURLToPath(new URL('../', import.meta.url)), join(root, 'node_modules/aluminium'), 'junction');
     const dev = host.devMode(options);
     const app = new DevApp(root, dev, dev.client());
     try {
@@ -178,7 +181,7 @@ export class DevApp {
   }
 }
 
-export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'leaks'];
+export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'pinned', 'rights', 'leaks'];
 
 /** Play test/dev/<name>.json. */
 export async function playDevSession(host, name) {

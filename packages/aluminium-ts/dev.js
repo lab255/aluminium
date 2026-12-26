@@ -34,9 +34,12 @@
 //     now(): number;                 // milliseconds
 //     clock?: { set, clear };        // real timers, for the time a load has
 //     timers: [start, stop][];       // names of globals, for functions
+//     own?: string[];                // what the files of the package itself
+//                                    // begin with, where they have a path
+//     notes?: string[];              // what is less exact here, for people
 //   }
 
-import { __internals as I } from './index.js';
+import { __internals as I, keep as keepOf, onReload, registerFont, showAlert } from './index.js';
 import { __detached, __owned, __recover, __watchRuns, batch, createScope } from './reactive.js';
 import * as shell from './shell.js';
 
@@ -51,6 +54,9 @@ const FRAME = /^\s*at (?:(.*?) \()?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(
 /** A version may be loaded more than once: its mark says how often, before the version. */
 const LOADS = 1_000_000_000;
 const versionOf = (mark) => mark % LOADS;
+
+/** A frame of a file, which QuickJS and Bun name by its path and Node also by its URL. */
+const FILE = /^\s*at (?:.*? \(|async )?((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/]|\\\\).*):\d+(?::\d+)?\)?$/;
 
 /** How deep a stack is looked at. A timer's owner may be far below. */
 const STACK = 100;
@@ -100,6 +106,8 @@ class Generation {
     this.deferred = [];
     /** The `keep` slots it asked for: how to bind and dispose of each. */
     this.slots = new Map();
+    /** Those that it made: nobody else sees them before the commit. */
+    this.made = new Map();
     /** Whether it went live, and `bind`s ran. */
     this.bound = false;
     this.warnings = [];
@@ -125,6 +133,13 @@ export function install(host) {
   const all = new Map([[0, live]]);
   /** `keep`: what is made once. */
   const slots = new Map();
+  /** The slot that is being made, or disposed of. */
+  let making = null;
+  let disposing = null;
+  /** The version whose clean-ups run. */
+  let cleaning = null;
+  /** The timers that a `keep` factory started: handle to slot. */
+  const keptTimers = new Map();
   /** Whose signals a root makes: the window's name. */
   let rootOf = null;
   let keeping = 0;
@@ -138,6 +153,8 @@ export function install(host) {
   let dropping = null;
   /** Whose code the package calls right now, for what has none on its stack. */
   let acting = null;
+  /** Who made the bound function that runs right now (`ownBinds`). */
+  let binder = null;
   /** What was left out and told of. */
   const told = new Set();
   let inError = false;
@@ -172,25 +189,59 @@ export function install(host) {
   /** There is, or was, code of another version than the first. */
   const several = () => next !== null || replacedAny;
 
+  /** Of generations that all have a part in a call, the one that may do least. */
+  const least = (known) => known.find(isOver) ?? known.find((g) => g.starting) ?? known[0] ?? null;
+
   /**
-   * Whose a call is that was made with the handle of `by`: the handle's, or
-   * else that of the code on the `stack`, or else of the code that the package
-   * is calling, or that gave a promise the callback which runs
-   * (`onInvoke: showToast.bind(…)`). `null`: nobody can tell. Where
-   * the handle and the code are of two versions, the one counts that may do
+   * The mark in `stack` of the app code that a call counts as, or `null`: the
+   * innermost, unless code that is over, or else that is starting, is further
+   * out. That one set it going.
+   */
+  function markOf(stack) {
+    const first = markIn(stack);
+    if (!first || !several()) return first;
+    const marks = [...stack.matchAll(MARKS)].map(({ index, 1: number }) => ({ at: index, number: Number(number) }));
+    const of = marks.map(({ number }) => all.get(number) ?? GONE);
+    return marks[of.indexOf(least(of))];
+  }
+
+  const codeOf = (stack) => {
+    const mark = markOf(stack);
+    return mark && (all.get(mark.number) ?? GONE);
+  };
+
+  /** Whether `stack` has code that is loaded once: a pinned module's, a package's. */
+  const hasPinned = (stack) =>
+    stack.split('\n').some((line) => {
+      const place = FILE.exec(line)?.[1];
+      return place !== undefined && !markIn(line) && !host.own?.some((start) => place.startsWith(start));
+    });
+
+  /**
+   * Whose a call is that was made with the handle of `by`: the handle's; that
+   * of the app's code on the `stack`; that of who bound the function that is
+   * called. Where these are of several versions, the one counts that may do
    * less: neither old code nor a version that starts has the running one's
-   * rights because it found a handle of its.
+   * rights because it found a handle of its. If there is none of them, a
+   * pinned module on the stack asks for itself: `KEPT`. If not that either,
+   * it is the code that the package is calling, or that gave a promise the
+   * callback which runs. `null`: nobody can tell.
    */
   function whose(by, stack) {
-    const known = [by === KEPT ? null : by, generationOf(stack)].filter(Boolean);
-    const is = known.find(isOver) ?? known.find((g) => g.starting) ?? known[0] ?? acting;
-    // What is kept goes on, whoever set it going.
-    return by === KEPT && known.length === 0 && (is === null || isOver(is)) ? live : is;
+    const known = [by, codeOf(stack), binder].filter((g) => g && g !== KEPT);
+    const code = known.length > (by && by !== KEPT ? 1 : 0) || binder === KEPT || hasPinned(stack);
+    // What a version sets going as it starts never shows before the commit.
+    // Else what the package is calling counts only if nothing says more; and
+    // what is kept goes on, whoever set it going.
+    if (acting?.starting || (acting && !code && !(by === KEPT && isOver(acting)))) known.push(acting);
+    return least(known) ?? (code || by === KEPT ? KEPT : null);
   }
 
   /** The generation that asks for `what`, or `null` if it is left out, which is told once. */
   function asker(what, by, stack) {
-    const asks = whose(by, stack) ?? (several() ? null : live);
+    let asks = whose(by, stack) ?? (several() ? null : live);
+    // It is asked for in the name of the session, so of whatever version runs.
+    if (asks === KEPT) asks = live;
     if (asks && !isOver(asks)) return asks;
     if (asks) tellLate(asks, stack);
     else {
@@ -214,9 +265,9 @@ export function install(host) {
     }
   }
 
-  /** The innermost frame of `stack` in the app's own files. A stack is long. */
-  function innermost(stack) {
-    const mark = markIn(stack);
+  /** The frame of `stack` that `markOf` counts. A stack is long. */
+  function frameOf(stack) {
+    const mark = markOf(stack);
     if (!mark) return undefined;
     const end = stack.indexOf('\n', mark.at);
     return frames(stack.slice(stack.lastIndexOf('\n', mark.at) + 1, end < 0 ? undefined : end))[0];
@@ -430,7 +481,7 @@ export function install(host) {
 
   /** What the line of a stack says about the app's code; `null` if nothing. */
   function linkOf(generation, line) {
-    const at = innermost(line);
+    const at = frameOf(line);
     if (!at) return null;
     const code = linesOf(generation, at.path)[at.line - 1];
     const text = code?.trim();
@@ -487,6 +538,16 @@ export function install(host) {
     for (const [start, , set, clear] of originals) {
       const repeats = start === 'setInterval';
       define(start, (callback, ...rest) => {
+        if (making && typeof callback === 'function') {
+          const slot = making;
+          const done = (...args) => {
+            keptTimers.delete(handle);
+            callback(...args);
+          };
+          const handle = set(repeats ? callback : done, ...rest);
+          keptTimers.set(handle, slot);
+          return handle;
+        }
         const generation = keeping > 0 || typeof callback !== 'function' ? null : generationOf(here());
         // A kept thing's own, which goes on.
         if (generation === null) return set(callback, ...rest);
@@ -507,18 +568,23 @@ export function install(host) {
     }
     for (const [, stop, , clear] of originals) {
       define(stop, (given) => {
-        const [of, handle] = timerOf(given);
+        const [of, handle, slot] = timerOf(given);
         const stopNow = () => {
           of?.timers.delete(handle);
           of?.waiting.delete(handle);
+          keptTimers.delete(handle);
           clear(handle);
         };
         if (!several()) return stopNow();
         const stack = here();
         const asks = whose(of, stack);
-        // It has none of its own any more, and stops nobody else's.
-        if (isOver(asks)) return of && tellLate(asks, stack);
-        if (asks?.starting && of !== asks) asks.deferred.push({ effect: stopNow, stack });
+        // That of a slot it made and that no other version has, or that is
+        // being disposed of.
+        const own = slot && (slot === disposing || (slot.by === asks && slots.get(slot.key) !== slot));
+        // It stops nobody else's. One that a pinned module started for it
+        // belongs to nobody that can be told: a clean-up may stop it.
+        if (!own && isOver(asks) && !(cleaning && !of && !slot)) return of && tellLate(asks, stack);
+        if (!own && asks?.starting && of !== asks) asks.deferred.push({ effect: stopNow, stack });
         // With no one to ask for it, it is a pinned module's own.
         else stopNow();
       });
@@ -540,13 +606,54 @@ export function install(host) {
     Object.defineProperty(Promise.prototype, 'then', { value, writable: true, configurable: true, enumerable: false });
   }
 
-  /** Whose timer `handle` is, and its handle: Node also takes a timer's number. */
+  /**
+   * Have the package's functions remember who binds them. A bound function
+   * has no frame, so one that a pinned module calls later looks as if that
+   * module had called the function itself.
+   */
+  function ownBinds() {
+    const { openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand } = shell;
+    const functions = [keepOf, onReload, registerFont, showAlert, openFileDialog, saveFileDialog, showDialog, showToast, invokeCommand];
+    for (const f of [...functions, ...host.timers.flat().map((name) => globalThis[name])]) rememberBinder(f);
+  }
+
+  function rememberBinder(f) {
+    if (Object.hasOwn(f, 'bind')) return;
+    const value = function (...given) {
+      const bound = Function.prototype.bind.apply(f, given);
+      const by = keeping > 0 ? KEPT : whose(null, here());
+      if (by === null) return bound;
+      return (...args) => {
+        const was = binder;
+        binder = by;
+        try {
+          return bound(...args);
+        } finally {
+          binder = was;
+        }
+      };
+    };
+    Object.defineProperty(f, 'bind', { value, configurable: true, writable: true });
+  }
+
+  /** The same for the methods of a handle, which it is. */
+  function remembers(handle) {
+    for (const of of [handle, Object.getPrototypeOf(handle)]) {
+      for (const name of Object.getOwnPropertyNames(of)) {
+        const { value } = Object.getOwnPropertyDescriptor(of, name);
+        if (typeof value === 'function' && name !== 'constructor' && !name.startsWith('_')) rememberBinder(value);
+      }
+    }
+    return handle;
+  }
+
+  /** Whose timer `handle` is, its handle (Node also takes a timer's number), and the slot it belongs to. */
   function timerOf(handle) {
-    for (const generation of [live, next]) {
-      if (!generation) continue;
-      if (generation.timers.has(handle)) return [generation, handle];
-      if (typeof handle !== 'number' && typeof handle !== 'string') continue;
-      for (const known of generation.timers.keys()) if (Number(known) === Number(handle)) return [generation, known];
+    for (const [generation, timers] of [[live, live.timers], [next, next?.timers], [null, keptTimers]]) {
+      if (!timers) continue;
+      const number = typeof handle === 'number' || typeof handle === 'string';
+      const known = timers.has(handle) ? handle : number ? [...timers.keys()].find((k) => Number(k) === Number(handle)) : undefined;
+      if (known !== undefined) return [generation, known, keptTimers.get(known)];
     }
     return [null, handle];
   }
@@ -617,6 +724,16 @@ export function install(host) {
           generation.warnings.push(`a clean-up failed (${at.path}:${at.line}): ${message}`);
         }
         continue;
+      }
+      // The version that runs made a slot that this one made too, and keeps it.
+      const taken = failed ? undefined : [...generation.made.keys()].find((key) => slots.has(key));
+      if (taken !== undefined && load === 0) {
+        drop(generation);
+        continue;
+      }
+      if (taken !== undefined) {
+        const message = `keep('${taken}') was made by the version that runs, each time that this one was loading`;
+        failed = { reason: 'load', error: new Error(message) };
       }
       if (failed) fail(generation, failed.reason, failed.error);
       else commit(generation, plans);
@@ -734,11 +851,9 @@ export function install(host) {
     }
     I.dispose(generation.scope, 'a version');
     stopTimers(generation);
+    // Never sent: it goes away without an answer.
     shell.dropRequests((by) => by === generation);
-    for (const [key, { made }] of generation.slots) {
-      // The code that runs may have asked for it since.
-      if (made && !live.slots.has(key)) disposeSlot(key, generation.slots.get(key).dispose);
-    }
+    for (const [key, slot] of generation.made) as(generation, () => disposeSlot(slot, generation.slots.get(key)?.dispose));
   }
 
   /** Unbind and clean up: every one of them runs, and the first error is thrown. */
@@ -751,7 +866,7 @@ export function install(host) {
     }
     for (const cleanup of [...unbinds, ...generation.cleanups.splice(0)]) {
       try {
-        as(generation, cleanup);
+        cleanUp(generation, () => as(generation, cleanup));
       } catch (e) {
         failed ??= { error: e };
       }
@@ -858,6 +973,8 @@ export function install(host) {
     replacedAny = true;
     all.delete(old.mark);
     live = generation;
+    for (const [key, slot] of generation.made) slots.set(key, slot);
+    generation.made.clear();
 
     const moved = [];
     for (const { win, options, opens, scope } of plans) {
@@ -943,8 +1060,8 @@ export function install(host) {
 
   /** Say once for each version that its code, or what it left behind, still goes on. */
   function tellLate(asks, stack) {
-    const code = generationOf(stack) ?? acting;
-    const at = innermost(stack);
+    const code = codeOf(stack) ?? binder ?? acting;
+    const at = frameOf(stack);
     const where = at ? ` (${at.path}:${at.line})` : '';
     if (code && !isOver(code)) {
       tellOnce(
@@ -953,7 +1070,7 @@ export function install(host) {
       );
       return;
     }
-    const number = versionOf(markIn(stack)?.number ?? asks.number);
+    const number = versionOf(markOf(stack)?.number ?? asks.number);
     tellOnce(number, `aluminium: code from before the last reload still runs${where}: what it does to the windows is left out`);
   }
 
@@ -1067,21 +1184,25 @@ export function install(host) {
 
   function keep(key, create, options) {
     const generation = asker('keep()', null, here());
-    let slot = slots.get(key);
+    let slot = generation?.made.get(key) ?? slots.get(key);
     // Old code makes nothing that a new version would find.
     if (!generation) return slot?.value;
-    const made = !slot;
-    if (made) {
+    if (!slot) {
+      slot = { key, by: generation, value: undefined, dispose: options?.dispose };
+      const was = making;
+      making = slot;
       keeping++;
       try {
-        slot = { value: I.unowned(create), dispose: options?.dispose };
+        slot.value = I.unowned(create);
       } finally {
         keeping--;
+        making = was;
       }
-      slots.set(key, slot);
+      // The version that runs does not see it: this one may fail.
+      (generation.starting && generation !== live ? generation.made : slots).set(key, slot);
     }
     if (!generation.slots.has(key)) {
-      const asked = { made, dispose: options?.dispose, bind: options?.bind };
+      const asked = { dispose: options?.dispose, bind: options?.bind };
       generation.slots.set(key, asked);
       if (generation.bound) bindSlot(generation, key, asked);
     }
@@ -1138,18 +1259,37 @@ export function install(host) {
     generation.fields = undefined;
   }
 
-  function disposeSlot(key, dispose) {
-    const slot = slots.get(key);
-    slots.delete(key);
-    if (dispose) I.guard(`error while disposing of keep('${key}')`, () => dispose(slot.value));
+  function disposeSlot(slot, dispose) {
+    if (!dispose) return;
+    const was = disposing;
+    disposing = slot;
+    try {
+      cleanUp(slot.by, () => I.guard(`error while disposing of keep('${slot.key}')`, () => dispose(slot.value)));
+    } finally {
+      disposing = was;
+    }
+  }
+
+  /** Call `f`, a clean-up of `generation`, which may be over by now. */
+  function cleanUp(generation, f) {
+    const was = cleaning;
+    cleaning = generation;
+    try {
+      return f();
+    } finally {
+      cleaning = was;
+    }
   }
 
   /** What the new code did not ask for goes; the rest is disposed of its way. */
   function disposeSlots(old, generation) {
     for (const [key, slot] of [...slots]) {
       const asked = generation.slots.get(key);
-      if (!asked) as(old, () => disposeSlot(key, slot.dispose));
-      else slot.dispose = asked.dispose;
+      if (asked) slot.dispose = asked.dispose;
+      else {
+        slots.delete(key);
+        as(old, () => disposeSlot(slot, slot.dispose));
+      }
     }
   }
 
@@ -1171,6 +1311,23 @@ export function install(host) {
     }
   }
 
+  /**
+   * What code that is over makes: an effect that never runs, a computed value
+   * that is worked out at each read and follows nothing, and a scope that is
+   * disposed, in which its code still runs and makes no more than that.
+   */
+  function dead(kind, make, f, generation) {
+    if (kind === 'effect') return () => {};
+    if (kind === 'computed') {
+      const get = () => __detached(() => f(undefined));
+      return { get, peek: get };
+    }
+    const scope = make();
+    scope.dispose();
+    scope.run = (g) => __detached(() => as(generation, g));
+    return scope;
+  }
+
   I.setDev({
     soon,
     reported,
@@ -1189,11 +1346,12 @@ export function install(host) {
       }
     },
     /** Make something: code at the top level of a module has an owner here. */
-    owned(make) {
+    owned(kind, make, f) {
       if (keeping > 0 || __owned()) return make();
-      const generation = generationOf(here()) ?? acting;
-      if (generation === null || generation.scope.disposed) return make();
-      return generation.scope.run(make);
+      const generation = whose(null, here());
+      if (generation === null || generation === KEPT) return make();
+      if (!isOver(generation) && !generation.scope.disposed) return generation.scope.run(make);
+      return dead(kind, make, f, generation);
     },
     onReload(cleanup) {
       if (typeof cleanup !== 'function') throw new TypeError('onReload() expects a function');
@@ -1205,7 +1363,11 @@ export function install(host) {
      * Whose a handle is that is made now, or a request that is made with the
      * handle of `by`. What pinned code makes, and `keep`, is no version's.
      */
-    asking: (by) => (keeping > 0 ? KEPT : (whose(by, here()) ?? KEPT)),
+    asking(by, handle) {
+      if (handle) remembers(handle);
+      return keeping > 0 ? KEPT : (whose(by, here()) ?? KEPT);
+    },
+    remembers,
     /**
      * Whether to do `effect` now, which is what the app asks for with `what`
      * and the handle of `by`: the one place that decides it. A version that is
@@ -1251,11 +1413,14 @@ export function install(host) {
       const errors = live.errors.splice(0);
       if (errors.length > 0) showError(true);
       I.flushOps();
-      send({ type: 'started', runtimeErrors: errors, windows: windowList() });
+      const notes = host.notes ?? [];
+      for (const note of notes) globalThis.console?.warn(`aluminium: ${note}`);
+      send({ type: 'started', runtimeErrors: errors, windows: windowList(), notes });
     },
   });
   ownTimers();
   ownPromises();
+  ownBinds();
 
   return {
     /** Handle a message of the session. Resolves when it is done. */
@@ -1282,7 +1447,8 @@ export function install(host) {
       I.recover();
       rootOf = null;
       keeping = 0;
-      acting = null;
+      making = disposing = cleaning = null;
+      acting = binder = null;
       // The engine knows the last call before the loop, or one in it.
       const error = { message: `ended after ${ms} ms: an endless loop, here or a little further on?`, stack };
       if (!running) send({ type: 'failed', error: describeLoad(error, 'timeout', live) });

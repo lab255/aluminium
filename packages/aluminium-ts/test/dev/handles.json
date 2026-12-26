@@ -24,7 +24,7 @@
     { "cmd": "click", "label": "Held" },
     { "check": "same", "as": "before" },
     { "cmd": "click", "label": "Log" },
-    { "check": "text", "is": "nothing" }] },
+    { "check": "text", "is": "bad opens 0; bad dialog null; bad alert null; bad saves null" }] },
   { "name": "one that starts does it once it runs", "do": [
     { "apply": { "edit": { "app.ts": [["'one'", "'three'"], ["// root", "touch(win);"]] } }, "is": { "outcome": "applied", "runtimeErrors": [] } },
     { "check": "titles", "is": ["three was here — dev", "Second — dev"] },

@@ -349,7 +349,7 @@ function gridHandle() {
     edits = [];
     draw = null;
   };
-  return handle;
+  return I.dev()?.remembers(handle) ?? handle;
 }
 
 // ---------------------------------------------------------------------------

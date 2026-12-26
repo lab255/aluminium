@@ -583,7 +583,7 @@ ALUMINIUM_DEV`; the messages are JSON.
    `alu_dev_ask` for `{ type: "resolve", version, from, specifier }` (the
    answer is `{ path }`, `{ file }` for one that is not replaced, or `{ error }`)
    and `{ type: "source", version, path }` (`{ text }`).
-3. Say how it went with `alu_dev_reply`: `{ type: "started", runtimeErrors,
+3. Say how it went with `alu_dev_reply`: `{ type: "started", runtimeErrors, notes?,
    windows }`, or `{ type: "failed", error }`. Version 0 has `loadTimeoutMs`
    as later ones do; a host whose engine cannot end a loop needs another thread to
    say that it is late.

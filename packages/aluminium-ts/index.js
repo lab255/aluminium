@@ -88,7 +88,7 @@ function act(what, by, effect, gone) {
 }
 
 /** In dev mode: whose a handle is that is made now. */
-const maker = () => (dev === null ? null : dev.asking());
+const maker = (handle) => (dev === null ? null : dev.asking(undefined, handle));
 
 /** An error about a view, reported as its message alone (no stack). */
 class ViewError {
@@ -318,7 +318,7 @@ export function signal(initial, options) {
 
 /** A lazy, cached derived value with an equality cutoff (`Object.is`). */
 export function computed(f, options) {
-  if (dev !== null) return dev.owned(() => createComputed(f, options));
+  if (dev !== null) return dev.owned('computed', () => createComputed(f, options), f);
   return createComputed(f, options);
 }
 
@@ -328,7 +328,7 @@ export function computed(f, options) {
  * explicitly.
  */
 export function createScope() {
-  if (dev !== null) return dev.owned(createReactiveScope);
+  if (dev !== null) return dev.owned('scope', createReactiveScope);
   return createReactiveScope();
 }
 
@@ -346,7 +346,7 @@ export function effect(f) {
       return undefined;
     }
   };
-  if (dev !== null) return dev.owned(() => createEffect(guarded));
+  if (dev !== null) return dev.owned('effect', () => createEffect(guarded));
   return createEffect(guarded);
 }
 
@@ -706,7 +706,7 @@ export function useWindow() {
   const win = needWindow('useWindow');
   if (dev !== null) {
     const by = dev.asking();
-    if (win.handle._by !== by) win.handle = new WindowHandle(win, by);
+    if (win.handle._by !== by) win.handle = dev.remembers(new WindowHandle(win, by));
   }
   return win.handle;
 }
@@ -1815,7 +1815,7 @@ export function component(name) {
       const p = spec.props.get(stream);
       handle[stream] = (value = true) => handle._write(stream, wireValue(p, value, `ui.${name} ${stream}`));
     }
-    return handle;
+    return dev === null ? handle : dev.remembers(handle);
   };
   return make;
 }
@@ -1827,7 +1827,7 @@ const MAX_WAITING = 10_000;
 class Handle {
   constructor(kind) {
     this._kind = kind; // the kind whose streams it writes, or null for any
-    this._by = maker();
+    this._by = maker(this);
     this._node = null;
     this._waiting = [];
   }

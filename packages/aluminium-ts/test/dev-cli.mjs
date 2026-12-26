@@ -3,16 +3,20 @@
 // `alu dev`.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 const APP = `import { run, ui } from 'aluminium';
 import { label } from './label.ts';
 run({ title: 'Dev' }, () => ui.Text({ text: label }));
 `;
+
+/** The environment as a user has it: Bun's suite runs with this set. */
+const { BUN_JSC_useTailCalls: _, ...PLAIN } = process.env;
 
 class Dev {
   constructor(cli, label, args, { linked = false } = {}) {
@@ -28,6 +32,7 @@ class Dev {
     }
     this.child = spawn(process.execPath, [cli, 'dev', '--headless', '--poll', '20', ...args, entry], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: PLAIN,
     });
     this.lines = [];
     this.wake = () => {};
@@ -101,6 +106,15 @@ export function devCliTests(test, cli) {
       assert.ok(text.includes('\n     1 | // here\n>    2 | export const label = ;\n'), text);
       dev.save('label.ts', "export const label = 'two';");
       await dev.until('version 3 in ');
+    })),
+    test('dev has whole stacks, and run is left as it is', withDev("export const label = 'one'; console.error(`tail calls: ${process.env.BUN_JSC_useTailCalls}`);", [], async (dev) => {
+      const text = await dev.until('what you save shows at once');
+      assert.ok(text.includes(`tail calls: ${typeof Bun === 'undefined' ? undefined : 0}\n`), text);
+      assert.ok(!text.includes('BUN_JSC_useTailCalls=0'), text);
+      mkdirSync(join(dev.dir, 'node_modules'));
+      symlinkSync(fileURLToPath(new URL('../', import.meta.url)), join(dev.dir, 'node_modules', 'aluminium'), 'junction');
+      const { stdout, stderr } = spawnSync(process.execPath, [cli, 'run', '--headless', join(dev.dir, 'app.ts')], { encoding: 'utf8', env: PLAIN });
+      assert.ok((stdout + stderr).includes('tail calls: undefined\n'), stdout + stderr);
     })),
     test('dev waits for a file that is missing', withDev("export * from './more.ts';", ['--json'], async (dev) => {
       const error = await dev.event('error');

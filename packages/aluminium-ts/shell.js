@@ -661,9 +661,9 @@ export function endRequests(gone) {
   return ended;
 }
 
-/** Dev mode: what the dropped code asked for was never sent. */
+/** Dev mode: what the dropped code asked for was never sent, and has no answer. */
 export function dropRequests(gone) {
-  for (const [id, request] of [...requests]) if (gone(request.by)) requests.delete(id);
+  for (const [id, request] of [...requests]) if (gone(request.by)) answer(id, null);
 }
 
 /** Send `make()` in a batch of its own, after what is already queued, so
@@ -760,7 +760,7 @@ class DialogHandle {
   constructor() {
     this._id = 0;
     this._open = true;
-    this._by = I.maker();
+    this._by = I.maker(this);
     this.closed = new Promise((resolve) => (this._resolve = resolve));
   }
   get isOpen() {

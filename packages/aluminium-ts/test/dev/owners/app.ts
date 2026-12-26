@@ -45,13 +45,16 @@ const withHandle = (window: WindowHandle): Calls => {
   };
 };
 
+/** Bound by nobody that anything knows of: `f.bind` remembers who calls it. */
+const plain = <A extends unknown[]>(f: (...args: A) => unknown, ...args: A) => Function.prototype.bind.call(f, null, ...args) as () => unknown;
+
 /** With none, and nothing else that says whose it is. */
 const withNone: Calls = {
-  'invokeCommand()': invokeCommand.bind(null, 'say'),
-  'registerFont()': registerFont.bind(null, 'Nope', '/no/such/font.ttf'),
-  'showToast()': showToast.bind(null, 'whose?'),
-  'keep()': keep.bind(null, 'whose', () => log.push('made')),
-  'onReload()': onReload.bind(null, () => log.push('ended')),
+  'invokeCommand()': plain(invokeCommand, 'say'),
+  'registerFont()': plain(registerFont, 'Nope', '/no/such/font.ttf'),
+  'showToast()': plain(showToast, 'whose?'),
+  'keep()': plain(keep, 'whose', () => log.push('made')),
+  'onReload()': plain(onReload, () => log.push('ended')),
 };
 
 /** The engine calls each itself: nobody asked for it that anything could tell. */
@@ -82,7 +85,8 @@ run({
       ui.Table({ handle, label: `Rows ${n}`, items: Array.from({ length: 50 }, (_, i) => ({ id: String(i) })), key: (r) => r.id, columns: [{ id: 'id', title: 'Id', cell: (r) => r.id }], height: 60 })),
     ui.Button({ label: 'Wait', onInvoke: () => wait(withHandle(win)) }),
     ui.Button({ label: 'Wait with none', onInvoke: () => wait(withNone) }),
-    ui.Button({ label: 'Wait with a kept one', onInvoke: () => wait({ kept: keptTable.scrollTo.bind(keptTable, '49', 'end') }) }),
+    ui.Button({ label: 'Wait with a kept one', onInvoke: () => wait({ kept: plain(keptTable.scrollTo, '49', 'end') }) }),
+    ui.Button({ label: 'Wait with a bound one', onInvoke: () => wait({ kept: keptTable.scrollTo.bind(keptTable, '49', 'end') }) }),
     ui.Button({ label: 'By the first', onInvoke: () => { shared.win?.setTitle(`by ${version}`); } }),
     ui.Button({ label: 'By nobody', onInvoke: () => byEngine(withNone) }),
     // Bun leaves a function that ends in a call out of the stack.

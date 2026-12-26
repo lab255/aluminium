@@ -2,7 +2,8 @@
 // plays (dev-sessions.mjs), and what only these hosts do.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -337,7 +338,7 @@ run({ title: 'Gate' }, () => ui.VStack({}, ui.Text({ text: shown }),
     await app.step({ check: 'text', is: 'new' });
   }));
   await test('a version that fails takes nothing back that is not its own', withApp({ loadTimeoutMs: 5000 }, async (app) => {
-    const code = "keep('both', () => 'made by what fails', { dispose: () => { kept.status = () => 'disposed'; } }); await kept.wait; throw new Error('no');";
+    const code = "keep('both', () => 'made by what fails'); await kept.wait; throw new Error('no');";
     const { click, result } = await whileItWaits(app, code, []);
     assert.deepEqual([result.outcome, result.errors[0].message], ['failed', 'no']);
     assert.deepEqual(result.warnings, ["keep('kept').status was set while the code loaded, when the version before still ran: if the new code did it, that belongs in keep's `bind`"]);
@@ -345,7 +346,65 @@ run({ title: 'Gate' }, () => ui.VStack({}, ui.Text({ text: shown }),
     await app.step({ check: 'text', is: 'connected' });
   }));
 
+  // What one makes under a key as it loads is its own until it runs. The one
+  // that runs makes the same meanwhile, and keeps it.
+  const MADE = "log.push(keep('both', () => 'made by what loads', { dispose: (s) => log.push(`${s}, disposed`) }));";
+  const LOG = "const log: string[] = ((globalThis as { log?: string[] }).log ??= []);";
+  const logOf = async (app) => {
+    // The next version shows it, and is asked for nothing else.
+    const text = GATE.replace('// module', `${LOG}\nshown.set(log.splice(0).join('; '));`).replace("signal('')", "signal('', { reload: 'reset' })");
+    assert.equal((await app.apply({ files: { 'app.ts': text } })).outcome, 'applied');
+    return app.session.command({ cmd: 'dump' }).widgets.map((w) => JSON.stringify(w)).join();
+  };
+  await test('what a version keeps as it loads is its own until it runs', withApp({ loadTimeoutMs: 5000 }, async (app) => {
+    const { click, result } = await whileItWaits(app, `${LOG} ${MADE} await kept.wait; throw new Error('no');`, []);
+    assert.deepEqual([result.outcome, result.errors[0].message], ['failed', 'no']);
+    await app.step({ check: 'text', is: 'made by what runs' });
+    await click('Show');
+    await app.step({ check: 'text', is: 'connected' });
+    assert.match(await logOf(app), /made by what loads; made by what loads, disposed"/);
+  }));
+  await test('one that runs and made the same key keeps it, and the other loads again', withApp({ loadTimeoutMs: 5000 }, async (app) => {
+    const { result } = await whileItWaits(app, `${LOG} ${MADE} await kept.wait;`, []);
+    assert.equal(result.outcome, 'applied', JSON.stringify(result));
+    assert.match(await logOf(app), /made by what loads; made by what loads, disposed; made by what runs"/);
+  }));
+
   // -- Whose is what the app asks for ---------------------------------------------------
+
+  await test('a package goes on asking after a reload', withApp({ loadTimeoutMs: 5000 }, async (app) => {
+    const lib = join(app.root, 'node_modules', 'lib');
+    mkdirSync(lib);
+    writeFileSync(join(lib, 'package.json'), '{ "name": "lib", "type": "module", "main": "index.js" }');
+    writeFileSync(join(lib, 'index.js'), "import { invokeCommand } from 'aluminium';\nsetInterval(() => invokeCommand('say'), 5);\n");
+    const text = `import 'lib';\nimport { run, signal, Text } from 'aluminium';
+const says = signal('', { reload: 'reset' });
+run({ title: 'Lib', commands: { groups: [{ group: { title: 'Things' }, items: [{ id: 'say', title: 'Say', onInvoke: () => says.set('one says') }] }] } }, () => Text(() => says.get()));`;
+    for (const version of ['one', 'two', 'three']) {
+      assert.equal((await app.apply({ files: { 'app.ts': text.replace('one', version) } })).outcome, 'applied');
+      await new Promise((done) => setTimeout(done, 60));
+      await app.step({ check: 'text', is: `${version} says` });
+    }
+  }));
+
+  // Bun leaves out of its stacks what ends in a call, unless it is told not to.
+  const whole = process.env.BUN_JSC_useTailCalls !== '1';
+  await test('what dev mode knows less exactly is in its status', withApp({}, async (app) => {
+    const { notes } = await app.client.status();
+    assert.equal(notes.length, whole ? 0 : 1);
+    if (!whole) assert.match(notes[0], /BUN_JSC_useTailCalls=0/);
+  }));
+  if (typeof Bun !== 'undefined' && whole) {
+    await test('and is said once', async () => {
+      const { stdout, stderr, status } = spawnSync(process.execPath, [process.argv[1], 'what dev mode knows less exactly'], {
+        encoding: 'utf8',
+        env: { ...process.env, BUN_JSC_useTailCalls: '1' },
+      });
+      assert.equal(status, 0, stdout + stderr);
+      assert.equal((stdout + stderr).split('BUN_JSC_useTailCalls=0').length, 2, stdout + stderr);
+    });
+  }
+
 
   await test('every function has its owner in the design, and those that show something a test', () => {
     const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -384,7 +443,7 @@ run({ title: 'Gate' }, () => ui.VStack({}, ui.Text({ text: shown }),
     assert.deepEqual([...there].filter((name) => !inTable(name)), [], 'functions without a row in DEV_MODE.md, 3.7');
     const known = new Set([...there, ...asks].flatMap((name) => [plain(name), `${plain(name)}()`]));
     assert.deepEqual([...table.keys()].filter((name) => !known.has(name) && !/^(set|clear)\w+\(\)$/.test(name)), [], 'rows without a function');
-    const shows = [...table].filter(([, [reaches]]) => reaches !== 'nothing').map(([name]) => name);
+    const shows = [...table].filter(([, [reaches]]) => !reaches.startsWith('nothing')).map(([name]) => name);
     assert.deepEqual(shows.filter((name) => !tried.has(`${plain(name).replace('shell.', '')}()`) && !/^(set|clear)\w+\(\)$|^run\(\)$/.test(name)), [], 'rows that test/dev/owners does not try');
     assert.deepEqual([...asks].filter((name) => !shows.includes(name)), [], 'what asks, and is said to reach nothing');
   });

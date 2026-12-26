@@ -9,12 +9,25 @@
 // is asked); it knows which files belong to a version, and which are pinned.
 
 import { sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const BUN = typeof Bun !== 'undefined';
 const NODE_MARK = /\?alu-gen=(\d+)$/;
 /** A version may be loaded more than once: the mark also counts that, as in dev.js. */
 const versionOf = (mark) => mark % 1_000_000_000;
+
+const TAIL_CALLS =
+  'Bun leaves a function that ends in a call out of the stack, so dev mode knows less exactly whose code asks for something: ' +
+  'after a reload it may leave out what a pinned module asks for, or do what replaced code does. ' +
+  'Start the process with BUN_JSC_useTailCalls=0 in its environment, as `alu-bun dev` does.';
+
+const stackHere = () => new Error().stack;
+function endsInACall() {
+  return stackHere();
+}
+
+/** Whether a function that ends in a call is missing in the stacks of this process. */
+const losesFrames = () => !endsInACall().includes('endsInACall');
 
 /** An error that says itself what it is: `dev` is part of a `DevError`. */
 function known(dev) {
@@ -28,10 +41,11 @@ function known(dev) {
  *              at the end
  *   entry      the entry module, relative to it, with `/`
  *   aluminium  file URL of the `aluminium` module
+ *   adapter    file URL of the host package's own module
  *   ask        (message) => reply: the session, at once
  *   reply      (json) => void: to the session
  */
-export async function devHost({ root, entry, aluminium, ask, reply }) {
+export async function devHost({ root, entry, aluminium, adapter, ask, reply }) {
   const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
   const base = root.endsWith(sep) ? root : root + sep;
   const source = (version, path) => ask({ type: 'source', version, path }).text ?? null;
@@ -47,6 +61,11 @@ export async function devHost({ root, entry, aluminium, ask, reply }) {
     mapStack,
     failure: (error) => error?.dev ?? (BUN ? bunFailure(error, base, mapStack) : nodeFailure(error, loader)),
     now: () => performance.now(),
+    own: [aluminium, adapter].flatMap((module) => {
+      const url = new URL('.', module);
+      return [url.href, fileURLToPath(url)];
+    }),
+    notes: BUN && losesFrames() ? [TAIL_CALLS] : [],
     clock: { set, clear },
     timers: [
       ['setTimeout', 'clearTimeout'],

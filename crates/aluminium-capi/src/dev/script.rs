@@ -11,8 +11,8 @@
 //! | `notFound` | `version`, `from`, `specifier` | `{ error }`, for a package the host did not find |
 //! | `importOf` | `version`, `name` | `{ at }`, or `{}` |
 //!
-//! It tells ([`DevSession::reply`]): `started` with `windows` and
-//! `runtimeErrors`, or `failed` with `error`, `result` as in [`DevResult`](super::DevResult), `error`
+//! It tells ([`DevSession::reply`]): `started` with `windows`,
+//! `runtimeErrors` and `notes`, or `failed` with `error`, `result` as in [`DevResult`](super::DevResult), `error`
 //! with `error`, `windows` with `windows`. The session tells it, through
 //! [`AppLink::send`], `{ cmd: "load", version, timeoutMs, state }`.
 
@@ -102,6 +102,9 @@ enum Told {
     Started {
         runtime_errors: Vec<DevError>,
         windows: Value,
+        /// What the host cannot do as well as others, for people.
+        #[serde(default)]
+        notes: Vec<String>,
     },
     /// Version 0 did not start.
     Failed {
@@ -135,7 +138,8 @@ impl DevSession {
             Told::Started {
                 runtime_errors,
                 windows,
-            } => self.shared.started(runtime_errors, windows),
+                notes,
+            } => self.shared.started(runtime_errors, windows, notes),
             Told::Failed { error } => self.did_not_start(error),
             Told::Result(loaded) => self.shared.loaded(*loaded),
             Told::Error { error } => self.shared.runtime_error(error),
@@ -185,13 +189,14 @@ impl Shared {
         }
     }
 
-    fn started(&self, runtime_errors: Vec<DevError>, windows: Value) {
+    fn started(&self, runtime_errors: Vec<DevError>, windows: Value, notes: Vec<String>) {
         {
             let mut inner = self.inner();
             if inner.state != State::Starting {
                 return;
             }
             inner.windows = windows;
+            inner.notes = notes;
             inner.start_over(0, String::new());
             inner.errors = runtime_errors.clone();
             inner.mark_errors();

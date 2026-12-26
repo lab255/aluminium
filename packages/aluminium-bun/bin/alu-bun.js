@@ -18,6 +18,8 @@ if (command === 'dev') {
   const { runDev } = await import('aluminium/host/dev-cli.js').catch(() => import('../../aluminium-ts/host/dev-cli.js'));
   process.exitCode = await runDev('alu-bun', rest, {
     script: process.argv[1],
+    // For whole stacks, by which dev mode knows whose code asks for something.
+    env: { BUN_JSC_useTailCalls: '0' },
     client: new URL('../dev.js', import.meta.url).href,
     host: async () => ({ open, run, devMode: (await import('../dev.js')).devMode }),
   });

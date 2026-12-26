@@ -1,0 +1,57 @@
+{
+  "options": {},
+  "parts": [
+    { "name": "a method bound to the handle of the one that runs, and given to a promise", "do": [
+      {"cmd": "click", "label": "Start"},
+      {"apply": {"edit": {"app.ts": [["'one'", "'bad'"], ["// module", "const w = shared.win!;\nvoid Promise.resolve().then(w.setTitle.bind(w, 'bad'));\nvoid Promise.resolve(shared.timer).then(clearTimeout);\nawait null; await null; await null;\nthrow new Error('no');"]]}}, "is": {"outcome": "failed"}},
+      {"check": "titles", "is": ["Rights \u2014 dev \u2014 error"]},
+      {"wait": 70},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "the timer of one"},
+      {"cmd": "click", "label": "Start"},
+      {"apply": {"edit": {"app.ts": [["'one'", "'two'"], ["// module", "const w = shared.win!;\nvoid Promise.resolve().then(w.setTitle.bind(w, 'good'));\nvoid Promise.resolve(shared.timer).then(clearTimeout.bind(null));\nawait null; await null; await null;"]]}}, "is": {"outcome": "applied"}},
+      {"wait": 70},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "nothing"}] },
+    { "name": "a clean-up stops the timers of what it cleans up", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'bad'"], ["// module", "resource('new');\nthrow new Error('no');"]]}}, "is": {"outcome": "failed"}},
+      {"wait": 70},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "bad disposes"},
+      {"apply": {"edit": {"app.ts": [["'one'", "'three'"], ["// module", "resource('gone');"]]}}, "is": {"outcome": "applied"}},
+      {"apply": {"edit": {"app.ts": [["'one'", "'four'"]]}}, "is": {"outcome": "applied"}},
+      {"wait": 70},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "three disposes"}] },
+    { "name": "also in a load that is done again", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'bad'"], ["// module", "resource('again');\nthrow new Error('no');"], ["['Ada']", "['Bob', 'Ada']"]]}}, "is": {"outcome": "failed"}},
+      {"wait": 70},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "bad disposes; bad disposes"}] },
+    { "name": "code that is over follows nothing", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'bad'"], ["// module", "void later().then(follow);\nthrow new Error('no');"]]}}, "is": {"outcome": "failed"}},
+      {"cmd": "click", "label": "Go on"},
+      {"cmd": "click", "label": "Add"},
+      {"cmd": "click", "label": "Add"},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "nothing"},
+      {"apply": {"edit": {"app.ts": [["'one'", "'five'"], ["// module", "void later().then(follow);"]]}}, "is": {"outcome": "applied"}},
+      {"apply": {"edit": {"app.ts": [["'one'", "'six'"]]}}, "is": {"outcome": "applied"}},
+      {"cmd": "click", "label": "Go on"},
+      {"cmd": "click", "label": "Add"},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "nothing"},
+      {"apply": {"edit": {"app.ts": [["'one'", "'seven'"], ["// module", "void later().then(follow);"]]}}, "is": {"outcome": "applied"}},
+      {"cmd": "click", "label": "Go on"},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "effect of seven at 3; scope of seven at 6"},
+      {"cmd": "click", "label": "Add"},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "effect of seven at 4; scope of seven at 8"}] },
+    { "name": "what it asked for has no answer, and it hears so", "do": [
+      {"apply": {"edit": {"app.ts": [["'one'", "'bad'"], ["// module", "void showAlert({ title: 'Sure?', window: shared.win }).then((answer) => log.push(`answer ${answer}`));\nthrow new Error('no');"]]}}, "is": {"outcome": "failed"}},
+      {"cmd": "alerts", "is": []},
+      {"cmd": "click", "label": "Log"},
+      {"check": "text", "is": "answer null"}] }
+  ]
+}

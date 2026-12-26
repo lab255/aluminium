@@ -354,14 +354,21 @@ the session has an owner. It is found in this order:
 1. **the handle** the call was given or is a method of: a `WindowHandle`, a
    component's handle, a dialog, a timer. It belongs to the version whose code
    got it; one made in `keep`, or by a pinned module, belongs to none;
-2. **the code on the stack**: the innermost frame of a reloadable module;
-3. **the code the package is calling**, when that has no frame of its own
-   (`onInvoke: showToast.bind(null, …)`): handlers of events are the running
-   version's, a timer's callback is that of who started it, a clean-up that of
-   who registered it, and a promise's that of who gave it to `then` (Bun leaves
-   a function that ends in a call out of the stack, so
-   `.then(() => showToast('Saved'))` has no frame there);
-4. **nobody.**
+2. **the code on the stack**: a frame of a version that is over wins, wherever
+   it is; then one of a version that is starting; then the innermost frame of a
+   reloadable module;
+3. **who bound the function**: in dev mode `bind` of the package's functions, of
+   the methods of its handles and of the timer functions remembers whose code
+   called it (`c.onMessage = showToast.bind(null, 'New')`), for a bound function
+   has no frame;
+4. **the session**, when none of these says anything and a pinned module or an
+   npm package is on the stack: it asks for itself. That is done, whatever
+   version runs, unless a version that is starting had set it going;
+5. **the code the package is calling**, when nothing of the above is known:
+   handlers of events are the running version's, a timer's callback is that of
+   who started it, a clean-up that of who registered it, and a promise's that of
+   who gave it to `then`. For a version that is starting this counts always;
+6. **nobody.**
 
 | Owner | What happens |
 |---|---|
@@ -369,11 +376,36 @@ the session has an owner. It is found in this order:
 | one that is starting | it waits for the commit; if the version fails, it never happens |
 | one that was replaced or dropped | left out; told once for each version |
 | nobody, while another version is on its way or was there | left out; told once for each function |
-| nobody, in the first version; or a kept handle, used by no reloadable code that can be told | it is done |
+| nobody, in the first version; the session; or a kept handle, used by no reloadable code that can be told | it is done |
 
 Where the handle and the code are of two versions, the one counts that may do
 less. The order alone would let a version that is starting act at once
 through a handle of the running one, and then fail.
+
+**The bare function says nothing.** `c.onMessage = showToast`, called later by
+the pinned object `c`, looks as if `c` had called it for itself, so it is done,
+also when the version that gave it is over or never started. So does a function
+bound in another way (`Function.prototype.bind.call(showToast, …)`). `bind` with
+its clean-up avoids it (§3.6). A bare function given to a promise by a version
+that is starting (`.then(clearTimeout)`) is known: it waits for the commit.
+
+**A clean-up has the rights of its version to its own things**, though that is
+over by then: `dispose` stops the timers that the factory of its slot started,
+and a clean-up those that a pinned module started, which belong to nobody that
+can be told. Not those of the running version, nor of another slot.
+
+**What code that is over makes, does nothing**: its effects never run, its
+computed values follow nothing, and its scopes are disposed from the start.
+
+**Bun needs a setting for this.** JavaScriptCore leaves a function that ends in
+a call out of the stack, and `() => showToast('New')` is one. So `alu-bun dev`
+starts the app's process with `BUN_JSC_useTailCalls=0` (a value that the
+environment has already counts for more); `alu-bun run` does not. An embedder
+that calls `devMode()` in a process without it still has dev mode. It knows less
+exactly whose code asks: after a reload it may leave out what a pinned module
+asks for, or do what replaced code, or code that failed to load, does through a
+kept object. dev.js looks at a stack of its own to know, says so once on the
+console, and `status` has it in `notes`.
 
 A test reads this table (`every function has its owner in the design`, in
 dev-suite.mjs): a function of index.js, shell.js or reactive.js without a row
@@ -388,13 +420,14 @@ without a frame (test/dev/owners).
 | `Handle.focus()`, `Handle.write()`, `CellGridHandle.update()`, `CellGridHandle.requestFrame()` | the component: `Handle.write()` is every method that `ui.<Kind>.handle()` has beside `focus`, such as `scrollTo` | the handle, the code | left out |
 | `invokeCommand()`, `shell.invokeCommand` | the running version's command | the code | left out |
 | `registerFont()` | the core's fonts | the code | left out |
-| `keep()` | the session's slots | the code | gives what there is; makes nothing |
+| `keep()` | the session's slots. One that a starting version makes is its own until the commit; if the running version makes the same key meanwhile, that one stays, and the starting version is loaded again, once; the second time it fails | the code | gives what there is; makes nothing |
 | `onReload()` | the session's clean-ups | the code | left out |
 | `setTimeout()`, `setInterval()`, `setImmediate()` | the session's timers | the code | done: a pinned module's own, which goes on |
 | `clearTimeout()`, `clearInterval()`, `clearImmediate()` | a timer. A version that is starting stops its own at once, any other at the commit | the timer, the code | done: a pinned module's own |
 | `run()` | the declared windows | the code: that of a version whose modules are being evaluated | it throws, as in any app that has started |
-| `signal`, `computed`, `effect`, `createScope`, `Signal.get()`, `Signal.peek()`, `Signal.set()`, `Signal.update()` | nothing | values of the version that made them, and end with it; a kept one is every version's | |
-| `batch`, `untrack`, `onCleanup`, `RowStore`, `cellStyle`, `cellWidth`, `capabilities`, `designKit`, `createHandle` | nothing | | |
+| `signal`, `computed`, `effect`, `createScope`, `Signal.get()`, `Signal.peek()`, `Signal.set()`, `Signal.update()` | nothing by themselves; a write to a signal that a pinned module or `keep` has reaches the running version, and is not taken back (§4) | values of the version that made them, and end with it; a kept one is every version's | |
+| `RowStore` | nothing by itself; a write to one that a pinned module or `keep` has: as for a signal (§4) | as for a signal | |
+| `batch`, `untrack`, `onCleanup`, `cellStyle`, `cellWidth`, `capabilities`, `designKit`, `createHandle` | nothing | | |
 | `useWindow`, `useWindowSize`, `useBreakpoint`, `useAppearance` | nothing | only while a window's UI is built; `useWindow` gives a handle of the version that builds | |
 | `ui`, `component`, `Column`, `Row`, `Surface`, `Text`, `Button`, `TextInput`, `SecureInput`, `TextArea`, `Checkbox`, `Slider`, `Image`, `ProgressBar`, `Select`, `Shape`, `Switch`, `RadioGroup`, `NumberInput`, `Divider`, `Scroll`, `Spacer`, `FixedSpacer`, `Dyn`, `Show`, `List`, `ThemeScope` | nothing | views, which show something once a window has them | |
 | `reactive.signal`, `reactive.computed`, `reactive.effect`, `reactive.createScope`, `reactive.batch`, `reactive.untrack`, `reactive.onCleanup`, `reactive.probe`, `reactive.__countOperations`, `reactive.__watchRuns`, `reactive.__recover`, `reactive.__owned`, `reactive.__detached`, `reactive.__liveScopes` | nothing | the runtime itself: values | |
@@ -404,9 +437,12 @@ without a frame (test/dev/owners).
 ## 4. Failure
 
 The rule: **a version that does not start never replaces one that runs.**
-One thing it can leave behind: a field that its code set, as it loaded, on an
-object that `keep` holds stays set, and the result names it in `keptChanged`
-(§3.6).
+One exception: **what a version writes by itself into something that outlives
+it is not taken back; write it in `bind`.** That is a field of an object that
+`keep` holds, and likewise a signal, a row store or any variable of a pinned
+module. The package cannot tell such a write from the pinned module's own. A
+field with a function that changed on a kept object is named in the result, as
+`keptChanged` (§3.6); the other writes are not seen.
 
 | Failure | Found in step | What happens | Where it shows |
 |---|---|---|---|
@@ -652,7 +688,7 @@ Appliance said; the `files` field takes them when `maps` is added beside it.
 | Method | Right | Does | Result |
 |---|---|---|---|
 | `hello` | any | first message of a transport | `{ devProtocol, rights, app, host: 'quickjs' \| 'node' \| 'bun', headless }` |
-| `status` | read | | `{ state, version, digest, lastGood, modules: [{ path, digest, pinned }], windows, errors, indicator }` |
+| `status` | read | | `{ state, version, digest, lastGood, modules: [{ path, digest, pinned }], windows, errors, indicator, notes }` |
 | `apply` | replace | §3.4 with a change set | a `Result` |
 | `revert` | replace | applies again `'previous'`, `'lastGood'`, `'original'` or a version number, as a new version | a `Result` |
 | `versions` | read | | the last 20 (`DevOptions.history`): `{ version, digest, id, outcome, at }` |

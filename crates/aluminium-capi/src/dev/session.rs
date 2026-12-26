@@ -59,6 +59,7 @@ pub(super) struct Inner {
     pub answer: Option<Loaded>,
     pub errors: Vec<DevError>,
     pub windows: Value,
+    pub notes: Vec<String>,
 }
 
 impl Inner {
@@ -165,6 +166,7 @@ impl Inner {
             "windows": self.windows,
             "errors": self.errors,
             "indicator": "title",
+            "notes": self.notes,
         });
         if let (true, Some((number, version))) = (self.failed, &self.loading) {
             status["failed"] = json!({ "version": number, "modules": files(version) });
@@ -226,6 +228,7 @@ impl DevSession {
                 answer: None,
                 errors: Vec::new(),
                 windows: json!([]),
+                notes: Vec::new(),
             }),
             changed: Condvar::new(),
             listeners: Mutex::default(),

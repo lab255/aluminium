@@ -63,9 +63,10 @@ function parse(args) {
 /**
  * Carry out `<name> dev <args>`; resolves to the exit code. `script` is the
  * command's own file, `client` the URL of the host's `dev` module, and `host`
- * its `run`, `open` and `devMode`.
+ * its `run`, `open` and `devMode`. The app's process has `env` beside its
+ * environment, which counts for more.
  */
-export async function runDev(name, args, { script, client, host }) {
+export async function runDev(name, args, { script, client, host, env }) {
   const child = args[0] === '--child';
   let given;
   try {
@@ -74,11 +75,11 @@ export async function runDev(name, args, { script, client, host }) {
     process.stderr.write(`${name} dev: ${e.message}\n\n${devUsage(name)}`);
     return 2;
   }
-  return child ? runApp(name, given, client, await host()) : supervise(script, args);
+  return child ? runApp(name, given, client, await host()) : supervise(script, args, env);
 }
 
 /** Run the app's process, again whenever it asks for that. */
-async function supervise(script, args) {
+async function supervise(script, args, env) {
   let child;
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   // The terminal sends its own to both; this one ends when the app has.
@@ -86,7 +87,7 @@ async function supervise(script, args) {
   for (const signal of signals) process.on(signal, pass);
   try {
     for (;;) {
-      child = spawn(process.execPath, [...process.execArgv, script, 'dev', '--child', ...args], { stdio: 'inherit' });
+      child = spawn(process.execPath, [...process.execArgv, script, 'dev', '--child', ...args], { stdio: 'inherit', env: { ...env, ...process.env } });
       const code = await new Promise((done) => {
         child.on('exit', (code, signal) => done(code ?? 128 + (signal === 'SIGINT' ? 2 : 15)));
         child.on('error', (e) => {
