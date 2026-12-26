@@ -2608,7 +2608,7 @@ fn a_refused_drag_keeps_the_alpha_of_the_apps_colour() {
         // The app's colour as it is, and as a well without alpha has it.
         for ends_with in [FAINT, Rgba { a: 255, ..FAINT }] {
             let (mut t, color, reports, _) =
-                answering(caps.clone(), ColorPickerStyle::Well, update, |_| FAINT);
+                answering(caps, ColorPickerStyle::Well, update, |_| FAINT);
             color.set(FAINT);
             t.settle();
             let id = t.id("c");
