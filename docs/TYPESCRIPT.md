@@ -91,6 +91,11 @@ returns the app (`ScriptApp::app`: run it with `run()`, `run_with(backend)`
 or drive it with `headless()`) together with an `ErrorLog` to check after
 it runs.
 
+On Windows a program's main thread has 1 MiB of stack, no more than a script
+may use: link an embedding program with more (`alu.exe` has 8 MiB, see
+`crates/alu/build.rs`), or endless recursion in a script ends the process
+instead of being reported.
+
 ## The `aluminium` module
 
 The one import every app uses. The module is **embedded in the `alu`
