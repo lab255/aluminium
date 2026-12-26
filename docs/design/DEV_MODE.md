@@ -349,7 +349,9 @@ The rule: **a version that does not start never replaces one that runs.**
 | No `run()` | 2 | `failed` (`noWindows`) **[P]** | the same |
 | Half-written or empty file | 2 as a syntax error or `noWindows` **[P]**; mostly never seen, because a change set is whole (§7) | `failed` | the same |
 | Throw in a root | 3 | `failed`; nothing was touched **[P]** | the same |
-| Error in a prop closure, a `Dyn` builder, an effect, during or after the commit | 4 or later | `applied`, with `runtimeErrors`; the new version stays, as today's rule for a running app **[R]**. With `strict` in the request: the engine applies the previous version again at once and answers `failed` (`revertedAfterErrors`) | result, terminal, window notice |
+| Error in a prop closure, a `Dyn` builder, an effect, during or after the commit | 4 or later | `applied`, with `runtimeErrors`; the new version stays, as today's rule for a running app **[R]**. With `strict` in the request: the engine applies the previous version again at once and answers `failed` (`revertedAfterErrors`); if that one does not start again, `needsRestart` (`restoreFailed`) with both errors, and the state is `broken` | result, terminal, window notice |
+| The first version never settles, or is in an endless loop | the start | the same deadline: the host gives it up (Node and Bun end the worker), `failed` (`timeout`); a repaired file starts it, in the same process | terminal, events |
+| Late code of a version that was replaced or never started | any | each effect on a window goes through one gate (`acts` in dev.js), which asks whose code it is: what a starting version asks for is done at the commit, and that of a version that is over is left out, and logged once | the console |
 | Endless loop at top level or in a root, QuickJS | 2 or 3 | an interrupt handler with a deadline (`loadTimeoutMs`, default 5,000) ends it: `failed` (`timeout`), old version runs on **[A]** | the same |
 | Endless loop in a handler, QuickJS | later | in dev mode every turn has the deadline (`turnTimeoutMs`, default 10,000): the handler is ended and reported, the app goes on **[A]**. Outside dev mode there is no handler, as today | terminal, events |
 | Endless loop, Node or Bun | any | the worker is stuck, the window still draws **[R]**. The controller, which is not in the worker, sees no answer within the deadline: `needsRestart` (`unresponsive`). It cannot be ended in place: the main thread is blocked in the native loop | result, terminal |
@@ -595,7 +597,7 @@ interface Result {
   id: string;                       // the change set's
   outcome: 'applied' | 'needsRestart' | 'failed';
   reason?: 'staleBase' | 'outsideRoot' | 'pinned' | 'commitFailed' | 'unresponsive'
-         | 'revertedAfterErrors' | 'timeout' | 'load' | 'root' | 'noWindows' | 'rights';
+         | 'revertedAfterErrors' | 'restoreFailed' | 'timeout' | 'load' | 'root' | 'noWindows' | 'rights';
   version: number;                  // the version that runs now
   digest: string;
   errors: DevError[];               // why it failed
@@ -663,13 +665,18 @@ C ABI (in `aluminium.h` under `#ifdef ALUMINIUM_DEV`; the symbols exist only
 with the feature):
 
 ```c
-AluDev *alu_dev_new(const char *options_json);                 /* NULL: see alu_last_error */
-int     alu_dev_bind(AluDev *dev, AluApp *app);                /* before alu_app_run */
-char   *alu_dev_request(AluDev *dev, uint32_t rights, const char *message_json); /* any thread */
-void    alu_dev_set_event_callback(AluDev *dev, uint32_t rights, AluDevEventFn fn, void *user);
-int     alu_dev_reply(AluHandle handle, const char *reply_json);  /* the script host's answers */
-int     alu_dev_listen(AluDev *dev, const char *options_json, char **endpoint_json);
-void    alu_dev_free(AluDev *dev);
+/* A session and a client are numbers, not pointers: 0 is none, and one that
+   was freed is refused, on every thread. */
+uint32_t alu_dev_new(const char *options_json);                 /* 0: see alu_last_error */
+AluStatus alu_dev_bind(uint32_t dev, AluApp *app, const char *link_json, char **out_json); /* before alu_app_run */
+char    *alu_dev_ask(uint32_t dev, const char *json);           /* the script host's questions */
+AluStatus alu_dev_reply(uint32_t dev, const char *json);        /* and its answers */
+AluStatus alu_dev_stopped(uint32_t dev);
+void     alu_dev_free(uint32_t dev);
+uint32_t alu_dev_client_new(uint32_t dev, uint32_t rights);
+AluStatus alu_dev_client_send(uint32_t client, const char *json);          /* any thread */
+char    *alu_dev_client_receive(uint32_t client, uint32_t wait_ms);        /* answers and events */
+void     alu_dev_client_free(uint32_t client);
 ```
 
 TypeScript, host side (`@aluminium/node/dev`, `@aluminium/bun/dev`; a module
@@ -1174,8 +1181,8 @@ three in the first, so the cut is the fallback, not the plan.
 **Does:** `attach` and the built-in local transport with tokens (§6.7, §9);
 rights on every client; `'aluminium/dev'` for an app that changes itself
 (§8); `alu dev --control`, `--no-watch`, and the client commands `status`,
-`apply`, `revert`, `errors`, `stop`; the state overrides (`reload:` option,
-`DevOptions.state`); the notice in the window; `Indicator`.
+`apply`, `revert`, `errors`, `stop` (the state overrides,
+`reload:` and `DevOptions.state`, are in D1 already); the notice in the window; `Indicator`.
 
 **Files:** `crates/aluminium-capi/src/dev/{transport,rights,listen}.rs`;
 `packages/aluminium-ts/dev.js`, `dev.d.ts`, `reactive.d.ts`;

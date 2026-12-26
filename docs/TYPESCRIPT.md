@@ -894,19 +894,35 @@ patched with what the new code draws, as a `Dyn` does.
 | `--bench <n>` | | reload `n` times, print how long each part took, and quit |
 
 Three things end the process and start it again with the same arguments: a
-change to a pinned module, an update that was applied only in part (a
-clean-up of the app's threw), and, on Node and Bun, code in an endless loop,
-which nothing else can end. QuickJS ends the loop itself and goes on.
+change to a pinned module; a version that runs only in part, or that `--strict`
+was to go back from when the one before did not start again; and, on Node and
+Bun, a reload whose code is in an endless loop, which nothing else can end.
+QuickJS ends the loop itself and goes on. A first version that does not start in
+time is given up on every host; `dev` then waits for the next save.
 
 ### What is kept
 
-- **A signal keeps its value while the line that makes it is unchanged.**
-  Edit `signal(0)` to `signal(10)`, and it starts at 10. This is for signals
-  made at the top level of a module or in a window's root; those made later (in
+- **A signal keeps its value while the lines that lead to it are unchanged**:
+  the one with `signal(…)`, the one that calls the function which that is in,
+  and so on. Edit `signal(0)` to `signal(10)`, and it starts at 10; edit the
+  line that calls `field('Ada')`, and the signals `field` makes for it start
+  anew. Lines may move. This is for signals made at the top level of a module or in a window's root; those made later (in
   a `Dyn`, a handler) go, as they do at every rebuild. The value has to be
   plain data (primitives, arrays, plain objects, `Date`, `Map`, `Set`; up to
   10,000 values) and of the shape the new code starts with; if it is not, the
   signal starts anew and the result says so.
+- **Signals that nothing tells apart start anew**, all of them: those made in
+  a loop or a `map`, or by two equal lines. The result calls them `ambiguous`.
+  Give each a key, and they keep their values:
+
+  ```ts
+  const drafts = people.map(({ id }) => signal('', { reload: { key: `draft/${id}` } }));
+  ```
+
+  A key is a name of the whole app; two signals with one key are ambiguous too.
+  `{ key, version: 2, migrate: (old, oldVersion) => … }` makes the new value from
+  that of another version, `reload: 'reset'` always starts anew, and
+  `devMode({ state: 'reset' })` does that for every signal that says nothing.
 - **Widgets** stay by their place in the tree, or by their `key`. One that was
   put before them makes those after it anew.
 - **Windows** are told apart by `run({ key })`, or else by the order of the
@@ -914,6 +930,11 @@ which nothing else can end. QuickJS ends the loop itself and goes on.
   and toolbar, not its size and place: those are the user's.
 - **Timers, pending alerts, open dialogs, and callbacks** of the old code end.
   A promise of a pending alert or file dialog gives `null`.
+- **Code of a version that was replaced, or never started, does nothing to the
+  windows.** After an `await` it may go on, but its titles, dialogs, commands,
+  focus moves and grid updates are left out, and one line on the console says
+  so. What a version asks for while it starts (an alert, a title) is done once it
+  is live. Signals and row stores are data: they are not held back.
 
 What has to live longer than the code goes into `keep`:
 
@@ -993,8 +1014,15 @@ await client.revert('lastGood'); // or 'previous', 'original', a version's numbe
   to load it the first time, and writes none.
 - A **result** is `applied` (with `runtimeErrors`, what was `kept` and
   `lost`, and the times in `ms`), `failed` (with `errors`; nothing changed) or
-  `needsRestart`. An **error** has its `kind`, `message` and place `at` in the
+  `needsRestart`. `strict` gives `failed` with `revertedAfterErrors` once the
+  version before runs again, or `needsRestart` with `restoreFailed` and both
+  errors when it did not start. What the version before throws as it is cleaned
+  up, or a kept value as it is disposed of, is in `errors` of a change that is
+  `applied`. An **error** has its `kind`, `message` and place `at` in the
   original source.
+- **Paths** are relative to the root, and each file has one: links are followed,
+  and letters are in the case that the disk has. A link that leads out of the root
+  is loaded once, as a pinned module is.
 - A client has **rights**: `read` and `replace` (`devMode({ rights })` for the
   most any client gets, `client({ rights })` for one).
 - Until the app runs, `apply` is refused with the code `notRunning`.
@@ -1040,13 +1068,16 @@ look and web views.
 - TypeScript whose types cannot be erased (`enum`, parameter properties) runs
   on QuickJS only, as ever.
 - On Bun a computed `import(expression)` loads from the disk, and not from the
-  change set.
+  change set, and `require()` is left alone. The name of an import has to be written
+  without escapes.
 - The code of old versions stays in memory until the app ends, as no engine can
   unload a module: about 0.6 MB for each save of a file of 1,400 lines.
 - After an endless loop QuickJS names the last call before the loop, or one in
   it, not always the line of the loop.
 - A window whose root is of another kind than before (a `ui.Page` that
-  became a `ui.NavigationSplit`) is closed and opened anew.
+  became a `ui.NavigationSplit`) is closed and opened anew, with the same state.
+- When a new version makes a second signal of a line that made one, the first has
+  its old value until the second is made: only then is it known.
 
 ## Node and Bun
 

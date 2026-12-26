@@ -576,15 +576,19 @@ ALUMINIUM_DEV`; the messages are JSON.
 **The app's side**, in this order:
 
 1. `alu_dev_new(options)`, then `alu_dev_bind(dev, app, { entry, host,
-   headless }, &out)` before the run. `out` is `{ root, entry }`.
+   headless }, &out)` before the run. `out` is `{ root, entry, loadTimeoutMs }`.
+   A session is a number, as is a client: 0 is none, and one that was freed is
+   refused on every thread, and never given out again.
 2. Load version 0 of the entry module. For each module under the root, ask
    `alu_dev_ask` for `{ type: "resolve", version, from, specifier }` (the
    answer is `{ path }`, `{ file }` for one that is not replaced, or `{ error }`)
    and `{ type: "source", version, path }` (`{ text }`).
 3. Say how it went with `alu_dev_reply`: `{ type: "started", runtimeErrors,
-   windows }`, or `{ type: "failed", error }`.
+   windows }`, or `{ type: "failed", error }`. Version 0 has `loadTimeoutMs`
+   as later ones do; a host whose engine cannot end a loop needs another thread to
+   say that it is late.
 4. From then on the event callback may get an object where a batch of events is
-   an array: `{ "dev": { "cmd": "load", version, timeoutMs } }`. Load that
+   an array: `{ "dev": { "cmd": "load", version, timeoutMs, state } }`. Load that
    version, build the new view without sending ops, then send everything as
    one batch; answer `{ type: "result", version, outcome, … }`. A version that
    does not start sends nothing.
