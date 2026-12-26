@@ -40,6 +40,7 @@
 //! allocation, which can reach up to one device pixel past a fractional
 //! frame's far edge.
 
+use super::shape::Shape;
 use aluminium_core::protocol::{CornerRadii, Rect};
 use aluminium_core::theme::Band;
 use gtk4::gdk;
@@ -234,7 +235,9 @@ mod imp {
         pub(super) on_resize: RefCell<Option<ResizeHandler>>,
         pub(super) last_size: Cell<Option<(i32, i32)>>,
         /// The exact (fractional) frame size this canvas was given by its
-        /// parent canvas, which bounds where it takes hits.
+        /// parent canvas, which bounds where it takes hits and what it
+        /// paints: an outline round the whole-pixel allocation would have
+        /// its far edges cut off by the frame.
         pub(super) exact_size: Cell<Option<(f32, f32)>>,
         /// What the `surface.press` action does (a clickable surface).
         pub(super) on_press: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
@@ -482,11 +485,16 @@ mod imp {
                 );
                 // A canvas child takes hits only inside its frame, not in
                 // the rest of its whole-pixel allocation.
+                // Nor does it, or a shape, paint there.
+                let exact = Some((frame.width, frame.height));
                 if let Some(canvas) = widget.downcast_ref::<super::Canvas>() {
-                    canvas
-                        .imp()
-                        .exact_size
-                        .set(Some((frame.width, frame.height)));
+                    if canvas.imp().exact_size.replace(exact) != exact {
+                        // GTK paints again by itself only for another
+                        // allocation.
+                        canvas.queue_draw();
+                    }
+                } else if let Some(shape) = widget.downcast_ref::<Shape>() {
+                    shape.set_exact_size(exact);
                 }
             }
         }
@@ -502,7 +510,9 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let obj = self.obj();
-            let bounds = graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
+            let allocated = (obj.width() as f32, obj.height() as f32);
+            let (width, height) = self.exact_size.get().unwrap_or(allocated);
+            let bounds = graphene::Rect::new(0.0, 0.0, width, height);
             let surface = self.surface.get();
             let outline =
                 surface.map(|s| super::outline(0.0, 0.0, bounds.width(), bounds.height(), s.radii));
@@ -581,8 +591,6 @@ mod imp {
                         .upgrade()
                         .is_some_and(|f| f.state_flags().contains(visible))
                     {
-                        let whole = (bounds.width(), bounds.height());
-                        let (width, height) = self.exact_size.get().unwrap_or(whole);
                         let whole = Rect::new(0.0, 0.0, width, height);
                         ring.draw(snapshot, whole, corners(&obj, &style));
                     }
