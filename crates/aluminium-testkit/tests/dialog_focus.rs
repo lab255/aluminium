@@ -616,3 +616,150 @@ fn return_runs_a_default_action() {
         assert_eq!(chosen.get(), Some(1), "{preset}");
     }
 }
+
+/// Nothing but a destructive action to choose from: the panel has the
+/// focus, not the action, whether it was so at opening or came to be.
+#[test]
+fn a_dialog_with_only_a_destructive_action_opens_on_its_panel() {
+    for preset in Preset::ALL {
+        let field = signal(false);
+        let ran = Rc::new(Cell::new(0));
+        let count = ran.clone();
+        let mut ui = opened(preset, move || {
+            let count = count.clone();
+            Dialog::new("Delete?", move || {
+                Column::new()
+                    .child(Text::new("For good."))
+                    .child(Dyn::new(move || -> View {
+                        match field.get() {
+                            true => TextInput::new().test_id("name").autofocus().into(),
+                            false => Text::new("").into(),
+                        }
+                    }))
+            })
+            .action(AlertAction::destructive("Delete"))
+            .on_action(move |i| count.set(count.get() + usize::from(i.is_some())))
+        });
+        let on_panel = |ui: &HeadlessUi, when: &str| {
+            let w = ui.widget(ui.focused().expect("a focus"));
+            assert_eq!(w.a11y_label.as_deref(), Some("Delete?"), "{preset}: {when}");
+        };
+        on_panel(&ui, "opening");
+        if preset != Preset::MacOS {
+            on_a_control(&ui);
+        }
+        for code in [Key::Enter, Key::Space] {
+            key(&mut ui, code);
+            assert_eq!(ran.get(), 0, "{preset}: {code:?}");
+        }
+        // Tab reaches the action, and there it stays the user's.
+        ui.tab(W, true);
+        assert_eq!(focused(&ui), "Delete", "{preset}");
+        ui.flush();
+        assert_eq!(focused(&ui), "Delete", "{preset}");
+        // A field that comes with the focus and goes: the panel again.
+        field.set(true);
+        ui.flush();
+        assert_eq!(focused(&ui), "name", "{preset}");
+        field.set(false);
+        ui.flush();
+        on_panel(&ui, "after the field");
+    }
+}
+
+/// An alert the platform cannot draw (no checkbox there), so that the core
+/// draws it.
+fn composed_alert(preset: Preset, alert: impl Fn() -> Alert + Clone + 'static) -> HeadlessUi {
+    let window = Window::new("t", move || {
+        let alert = alert.clone();
+        Button::new("Open")
+            .test_id("open")
+            .on_click(move || {
+                alert()
+                    .suppression("Do not ask again", signal(false))
+                    .show()
+            })
+            .into()
+    })
+    .size(500.0, 400.0);
+    let core = UiCore::new(App::new().theme(preset.theme()).window(window));
+    core.set_metrics(PresetMetrics::new(preset));
+    let mut capabilities = aluminium_core::headless::headless_capabilities();
+    capabilities.alert_suppression = false;
+    let mut ui = HeadlessUi::from_core(core, capabilities);
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    press(&mut ui, "open");
+    ui
+}
+
+/// Return on an alert without a default action. Nothing is chosen as it
+/// opens, so Return does nothing; a button the user went to with the
+/// keyboard has been chosen and takes it, as every button does there. One
+/// that destroys never does.
+#[test]
+fn return_on_an_alert_without_a_default_needs_a_choice() {
+    for preset in DRAWN {
+        let chosen = Rc::new(Cell::new(None));
+        let told = chosen.clone();
+        let alert = move || {
+            let told = told.clone();
+            Alert::new("Two copies")
+                .action(AlertAction::destructive("Replace"))
+                .action(AlertAction::new("Review", ActionRole::Alternate))
+                .on_choose(move |i| told.set(Some(i)))
+        };
+        let mut ui = composed_alert(preset, alert);
+        key(&mut ui, Key::Enter);
+        assert_eq!(chosen.get(), None, "{preset}: at opening");
+        assert!(
+            ui.find_by_text("Two copies").is_some(),
+            "{preset}: still up"
+        );
+        for (button, runs) in [("Replace", false), ("Review", true)] {
+            for _ in 0..4 {
+                if focused(&ui) == button {
+                    break;
+                }
+                ui.tab(W, true);
+            }
+            assert_eq!(focused(&ui), button, "{preset}");
+            key(&mut ui, Key::Enter);
+            assert_eq!(chosen.get().is_some(), runs, "{preset}: {button}");
+        }
+        assert!(ui.find_by_text("Two copies").is_none(), "{preset}: closed");
+    }
+}
+
+/// The drawn button refuses it by itself, wherever it is in a modal.
+#[test]
+fn return_never_presses_a_themed_destructive_button() {
+    for preset in DRAWN {
+        let ran = Rc::new(Cell::new(0));
+        let count = ran.clone();
+        let mut ui = on(preset, move || {
+            let count = count.clone();
+            Button::new("Open")
+                .test_id("open")
+                .on_click(move || {
+                    let count = count.clone();
+                    drop(show_modal_overlay(OverlayPlacement::Center, move || {
+                        let count = count.clone();
+                        Button::new("Delete")
+                            .control_style(ControlStyle::Themed)
+                            .role(aluminium_core::protocol::ButtonRole::Destructive)
+                            .on_click(move || count.set(count.get() + 1))
+                            .test_id("delete")
+                            .into()
+                    }))
+                })
+                .into()
+        });
+        press(&mut ui, "open");
+        assert_eq!(focused(&ui), "delete", "{preset}");
+        key(&mut ui, Key::Enter);
+        assert_eq!(ran.get(), 0, "{preset}: Return");
+        key(&mut ui, Key::Space);
+        assert_eq!(ran.get(), 1, "{preset}: Space");
+    }
+}

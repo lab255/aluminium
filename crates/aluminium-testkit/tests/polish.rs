@@ -1609,6 +1609,29 @@ fn a_target_is_as_large_as_the_one_right_behind_it() {
                 .into()
         };
         assert_eq!(found(preset, beside), 1, "{preset}");
+        // What lies behind does something else: a press beside the small
+        // one is not its press.
+        let over = || {
+            let delete = Surface::new()
+                .a11y_label("Delete")
+                .width(12.0)
+                .height(12.0)
+                .margin(Edges {
+                    top: -36.0,
+                    left: 24.0,
+                    ..Edges::default()
+                })
+                .on_click(|| {});
+            let open = Surface::new()
+                .a11y_label("Open")
+                .width(60.0)
+                .height(60.0)
+                .on_click(|| {});
+            Surface::new()
+                .child(Column::new().align(Align::Start).child(open).child(delete))
+                .into()
+        };
+        assert_eq!(found(preset, over), 1, "{preset}: Delete over Open");
     }
 }
 

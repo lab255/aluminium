@@ -61,10 +61,13 @@ This is a state, not something done once at opening:
 * The core never moves the focus into a window the user has left.
 
 A backend does nothing for this, and must not focus the panel itself.
-Return, Escape and key equivalents still go to the modal scope. Return on an
-alert with no default action does nothing. **Return never runs a focused
-destructive button** the author did not make the default, on Windows and GTK;
-Space does. On macOS a focused button does not take Return at all.
+Return, Escape and key equivalents still go to the modal scope. On an alert
+with no default action nothing is chosen as it opens: Return does nothing.
+Once the user has moved the focus with the keyboard to a button that is not
+destructive, that button takes Return on Windows and GNOME. A dialog whose
+only action destroys something opens with the focus on its panel. **Return
+never runs a focused destructive button** the author did not make the default,
+on Windows and GTK; Space does. On macOS a focused button does not take Return at all.
 
 ### 3. Corners come from the box as drawn
 
@@ -98,11 +101,29 @@ with `ScrollMetrics::OVERLAY.with_clearance(..)`; the default is 0. The core
 does the rest. When the content overflows, texts and controls that reach
 under the thumb move in, or get narrower, by what they lack. Nothing else
 does: row fills, backgrounds, pictures and a card round a field keep their
-full width and run on under the thumb. The result depends on the content and
-the viewport only, never on the layout before.
+full width and run on under the thumb. A control's width in percent is one of
+the space that is clear of the thumb, so two halves stay equal, and a half
+alone is as wide as they are. The result depends on the content and the
+viewport only, never on the layout before.
+
+A changed row costs no second layout of the page: the core lays the row out
+alone, with its room, before the page. `cargo bench -p aluminium-testkit
+--bench clearance` holds that to 10% on a page of 10,000 rows.
 
 The author's override is `Scroll::clearance(ScrollClearance::Overlay)`, which
 gives the content the whole width.
+
+### 6. A press area is one target
+
+What a user can hit may be larger than what is drawn: a segment is pressed in
+its track's padding too, a swatch in the gap round its ring. The surface that
+takes such presses and its targets share one press area, and the core routes
+by it: a press on the surface goes to the nearest target, with the position in
+that target's own box, and one that crosses between the two inside the area
+still counts, for what it went down on. `UiCore::press_area(id)` tells whose
+presses a surface takes, and `hit_targets` lets a small target off for nothing
+else. Backends do nothing for it: they report `Up`, then `Clicked` if the
+release is inside what was pressed, as before.
 
 ### One more shared number: the row inset
 
@@ -120,11 +141,11 @@ cell or header**, or tables and lists drift apart.
 | W1, lists and sidebars | Marker starts at the ring's depth (3); row text at 12 on Windows | `a_selected_rows_marker_leaves_the_ring_whole`, `a_rows_text_keeps_clear_of_the_marker`, `a_sidebars_captions_line_up_with_its_rows` |
 | W3 | Rule 5; needs the backend's number | `content_that_overflows_by_a_point_…`, `a_grid_that_stacks_when_narrowed_settles` and the others on the thumb |
 | W4 | A segment fills its track, radius = the track's less the inset | `segments_fill_their_track_and_follow_its_ends` |
-| W2 | Two swatches' rings have 2 points between them, inside the same press area: 1 at each side, and both below, so that the grid starts on the theme's step. The colour keeps the theme's radius (Fluent 2) and the ring is concentric (4). AppKit's are as they were | `a_swatchs_ring_is_clear_of_the_next_one` (core) |
+| W2 | Two swatches' rings have 2 points between them, inside the same press area: 1 at each side, and both below, so that the grid starts on the theme's step. A press anywhere in that area is of the colour it went down on, and a palette that changes meanwhile cancels it. The colour keeps the theme's radius (Fluent 2) and the ring is concentric (4). AppKit's are as they were | `a_swatchs_ring_is_clear_of_the_next_one` (core) |
 | W5, rails and square | The colours end inside the border with round corners of their own | `the_pickers_colours_follow_their_frames_corners` (core) |
 | W6, W7 | On Windows the core no longer draws a focused button, checkbox, radio, switch or slider a border in the ring's colour. Win32 draws the whole ring, and only while the window shows focus cues | `a_windows_controls_focus_is_drawn_once` |
 | W8 | Under a contrast theme every outline and divider is the text's colour | `a_contrast_themes_outlines_are_its_texts_colour` (core) |
-| Segments' press area | The track takes a press in the 2 points round its painted segments for the segment there, so what is pressed is as high as the control: 32 on Windows, 34 on GNOME, and 24, or what its text needs (27 with Fluent's), for `ControlSize::Small`, which an author has to ask for. No new surface | `a_segments_target_is_as_high_as_its_track` |
+| Segments' press area | Rule 6. The track takes a press in the 2 points round its painted segments for the segment there, so what is pressed is as high as the control: 32 on Windows, 34 on GNOME, and 24, or what its text needs (27 with Fluent's), for `ControlSize::Small`, which an author has to ask for. No new surface | `a_segments_target_is_as_high_as_its_track` |
 | Radii | Rule 3, fitted once | `a_surfaces_radii_arrive_fitted_in_proportion` |
 | G3 | A number input is never narrower than the backend's reported minimum, in any layout and even with `.width()`. Only `.min_width()` on the input itself goes below. **Neither backend reports a width yet**, so nothing changes on screen until it does | `a_number_input_…` |
 | W5, banner | Radius from the metrics is capped at half a control's height | `a_tall_banner_is_no_rounder_than_a_control` |

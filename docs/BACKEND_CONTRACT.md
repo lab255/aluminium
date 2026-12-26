@@ -676,8 +676,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
      or the app set stays while its widget is shown, enabled and in the
      dialog (or in an overlay shown over it: a menu, a picker's flyout).
      Otherwise the core sends one `Focus`: to the first control of the
-     dialog's content, else the button Return chooses, else the first
-     button that destroys nothing, else the panel. A request for a hidden
+     dialog's content, else the button Return chooses, else (but not in
+     an alert) the first button that destroys nothing, else the panel: a
+     button that destroys never gets the focus by itself, not even as the
+     only one. A request for a hidden
      or disabled widget, or for one behind the dialog, is dropped. On macOS
      the panel has the focus until the user or the app moves it, as
      `NSAlert`'s has, and gets it back.
@@ -1492,10 +1494,16 @@ empty) and at least one button, in order. Each `AlertButton` has a
 `title` and a `role`:
 
 * `ButtonRole::Default` is the button Return chooses, drawn with emphasis.
-  On an alert with no Default-role button Return does nothing and the
-  alert stays up, on every backend: the platform's own default (the first
-  button on AppKit and Win32, the focused one on GTK) must not take it,
-  not even when it is the Cancel-role button.
+  On an alert with no Default-role button nothing is chosen as it opens,
+  so Return does nothing and the alert stays up, on every backend: the
+  platform's own default (the first button on AppKit and Win32, the
+  focused one on GTK) must not take it, not even when it is the
+  Cancel-role button. Once the user has moved the focus with the keyboard
+  to a button that is not `Destructive`, that button takes Return on
+  Windows and GNOME, as every button there does: that is a deliberate
+  choice, not an accident. On macOS Return is the default button's alone.
+  A `Destructive` button never takes Return, wherever the focus is; Space
+  presses it.
 * `ButtonRole::Cancel` is the button Escape chooses: Escape on an alert
   with a Cancel-role button completes it with that button's index, on
   every backend (AppKit's `\e` key equivalent, `TaskDialog`'s or the

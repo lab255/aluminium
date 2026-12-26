@@ -159,6 +159,7 @@ dependencies = [
  "aluminium-windows",
  "criterion",
  "gtk4",
+ "libc",
  "miniz_oxide",
  "objc2",
  "objc2-app-kit",

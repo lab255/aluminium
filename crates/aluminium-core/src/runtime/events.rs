@@ -335,10 +335,7 @@ impl UiCore {
                 button,
                 suppressed,
             } => self.alert_completed(id, button, suppressed),
-            Event::Pointer(pointer) => {
-                let id = pointer.id;
-                self.call(id, |h| h.on_pointer.clone(), |f| f(pointer))
-            }
+            Event::Pointer(pointer) => self.pointer(pointer),
             Event::EnvironmentChanged(environment) => self.environment_changed(environment),
             // The same as `UiCore::wake`: `dispatch` drains the queue after
             // every event.
@@ -371,8 +368,8 @@ impl UiCore {
             }
             // A picker the core built has a handler, as a drawn control has;
             // any other is its owner's.
-            Event::DateChanged { id, value } if self.handles(id, |h| h.picker.is_some()) => {
-                let date = |h: &Handlers| match &h.picker.as_ref()?.changed {
+            Event::DateChanged { id, value } if self.handles(id, |h| h.picker().is_some()) => {
+                let date = |h: &Handlers| match &h.picker()?.changed {
                     PickerChanged::Date(f) => Some(f.clone()),
                     PickerChanged::Color(_) => None,
                 };
@@ -382,8 +379,8 @@ impl UiCore {
                 id,
                 color,
                 committed,
-            } if self.handles(id, |h| h.picker.is_some()) => {
-                let changed = |h: &Handlers| match &h.picker.as_ref()?.changed {
+            } if self.handles(id, |h| h.picker().is_some()) => {
+                let changed = |h: &Handlers| match &h.picker()?.changed {
                     PickerChanged::Color(f) => Some(f.clone()),
                     PickerChanged::Date(_) => None,
                 };
@@ -486,7 +483,7 @@ impl UiCore {
     }
 
     /// Call one of a widget's handlers, picked by `pick`, inside a batch.
-    fn call<H: ?Sized>(
+    pub(super) fn call<H: ?Sized>(
         &self,
         id: WidgetId,
         pick: impl FnOnce(&Handlers) -> Option<Rc<H>>,

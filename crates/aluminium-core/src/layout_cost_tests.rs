@@ -304,16 +304,19 @@ struct Walked {
     emitted: u64,
     /// Looked at for room beside an overlay scroll thumb.
     cleared: u64,
+    /// Layouts of the whole window.
+    computes: u64,
 }
 
 fn walked() -> Walked {
-    use crate::runtime::tree::layout_pass::{EMIT_VISITS, RELAX_VISITS};
+    use crate::runtime::tree::layout_pass::{COMPUTES, EMIT_VISITS, RELAX_VISITS};
     Walked {
         visits: visits(),
         margins: crate::layout::MARGINS_SET.with(|n| n.get()),
         relaxed: RELAX_VISITS.with(|n| n.get()),
         emitted: EMIT_VISITS.with(|n| n.get()),
         cleared: crate::clearance::CLEAR_VISITS.with(|n| n.get()),
+        computes: COMPUTES.with(|n| n.get()),
     }
 }
 
@@ -325,10 +328,10 @@ fn walked() -> Walked {
 /// walked 505 nodes against 55.)
 #[test]
 fn changing_one_row_of_a_long_list_visits_only_its_path() {
-    let change = change_visits(500, None);
+    let change = change_visits(500, None, false);
     assert_eq!(
         change,
-        change_visits(50, None),
+        change_visits(50, None, false),
         "the walk grows with the list"
     );
     assert_eq!(change.cleared, 0, "no thumb to clear");
@@ -339,14 +342,19 @@ fn changing_one_row_of_a_long_list_visits_only_its_path() {
 /// the changed row is laid out without the room and given it again.
 #[test]
 fn changing_one_row_beside_a_scroll_thumb_visits_only_its_path() {
-    let change = change_visits(500, Some(THUMB));
-    assert_eq!(
-        change,
-        change_visits(50, Some(THUMB)),
-        "the walk grows with the list"
-    );
-    assert!(change.cleared > 0, "the row reaches under the thumb");
-    few(change);
+    for nested in [false, true] {
+        let change = change_visits(500, Some(THUMB), nested);
+        assert_eq!(
+            change,
+            change_visits(50, Some(THUMB), nested),
+            "the walk grows with the list"
+        );
+        assert!(change.cleared > 0, "the row reaches under the thumb");
+        few(change);
+        // The window is laid out no more often than without the room.
+        let without = change_visits(500, None, nested);
+        assert_eq!(change.computes, without.computes, "{change:?}");
+    }
 }
 
 fn few(change: Walked) {
@@ -362,19 +370,24 @@ fn few(change: Walked) {
 }
 
 /// What the change alone in [`one_row_change`] walks.
-fn change_visits(rows: usize, platform: Option<Scroller>) -> Walked {
+/// `nested`: with a scroll view after the rows, so that every node round
+/// them holds one.
+fn change_visits(rows: usize, platform: Option<Scroller>, nested: bool) -> Walked {
     use crate::view::{list_keyed, Scroll};
     let texts = signal((0..rows).map(|i| format!("row {i}")).collect::<Vec<_>>());
     let app = App::new().window(Window::new("t", move || {
-        Scroll::new(Column::new().child(list_keyed(
+        let mut page = Column::new().child(list_keyed(
             move || (0..rows).collect::<Vec<_>>(),
             |i| *i,
             move |_, i| {
                 let i = *i;
                 Text::dynamic(move || texts.with(|t| t[i].clone())).into()
             },
-        )))
-        .into()
+        ));
+        if nested {
+            page = page.child(Scroll::new(Text::new("log")).height(40.0));
+        }
+        Scroll::new(page).into()
     }));
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
@@ -392,6 +405,7 @@ fn change_visits(rows: usize, platform: Option<Scroller>) -> Walked {
         relaxed: end.relaxed - start.relaxed,
         emitted: end.emitted - start.emitted,
         cleared: end.cleared - start.cleared,
+        computes: end.computes - start.computes,
     }
 }
 

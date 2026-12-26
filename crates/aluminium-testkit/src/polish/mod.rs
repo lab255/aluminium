@@ -1120,8 +1120,11 @@ pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
 /// a circle of that diameter at its centre meets no other target's frame
 /// nor another undersized indicator's circle. Where a platform wants a
 /// larger target the row gives it (an Adwaita action row is 50 pt), and
-/// the row is checked as the row. A segmented control's segments are as high
-/// as their track, which takes the presses beside them; in a `Small` one,
+/// the row is checked as the row. A target the core gives the presses on a
+/// larger surface to ([`UiCore::press_area`](aluminium_core::UiCore::press_area))
+/// is as large as that: a swatch with the gap round it, a segment as high as
+/// its track. A larger control right behind a small one does not count, as
+/// a press there is not the small one's. In a `Small` segmented control,
 /// which the author asked for, both sides are held to the theme's small
 /// control height where that is WCAG's target (24 on Windows and GNOME).
 /// `Small` is known by its height: the theme's, or what its text needs.
@@ -1138,13 +1141,10 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
             WidgetKind::Checkbox | WidgetKind::RadioGroup | WidgetKind::Switch
         )
     };
-    let track = |n: &Node| match n.parent {
+    let track = |n: &Node| match n.press_area {
         _ if n.is_track() => Some(n.frame),
-        NativeParent::SurfaceContent(id) => layout
-            .by_id(id)
-            .filter(|t| t.is_track() && n.clickable)
-            .map(|t| t.frame),
-        _ => None,
+        Some(area) => layout.by_id(area).filter(|t| t.is_track()).map(|t| t.frame),
+        None => None,
     };
     // The author asked for `Small`: exactly as high as the theme's small
     // control or, where that is more, as its text with the padding round it.
@@ -1180,33 +1180,24 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
         Some(t) if small >= WCAG_TARGET && is_small(t, n.window) => small.min(min),
         _ => min,
     };
-    // Two targets alone in a surface, one right behind the other, are one:
-    // a colour's gap from the next belongs to the swatch, whose own box is
-    // where its focus ring lies.
-    // A segmented control's track takes the presses above and below its
-    // segments for them, so each is as high as the track.
+    // A surface the core takes presses on for a target makes that target
+    // larger: a colour's gap from the next belongs to the swatch, whose own
+    // box is where its focus ring lies, and a segment is as high as its
+    // track. Only what the core routes counts: a larger control that
+    // happens to lie behind a small one does something else.
     let hit = |n: &Node| {
-        if let Some(track) = track(n) {
-            return Rect {
-                y: track.y,
-                height: track.height,
+        let Some(area) = n.press_area.and_then(|area| layout.by_id(area)) else {
+            return n.frame;
+        };
+        let shared = layout.nodes.iter().filter(|o| o.press_area == n.press_area);
+        match shared.count() {
+            1 => area.frame,
+            // Side by side in it: each its own width.
+            _ => Rect {
+                y: area.frame.y,
+                height: area.frame.height,
                 ..n.frame
-            };
-        }
-        let beside = targets
-            .iter()
-            .filter(|o| o.parent == n.parent && o.window == n.window && o.id != n.id);
-        match (n.parent, &beside.collect::<Vec<_>>()[..]) {
-            (NativeParent::SurfaceContent(_), [o])
-                if o.clickable
-                    && o.frame.x <= n.frame.x
-                    && o.frame.y <= n.frame.y
-                    && o.frame.x + o.frame.width >= n.frame.x + n.frame.width
-                    && o.frame.y + o.frame.height >= n.frame.y + n.frame.height =>
-            {
-                o.frame
-            }
-            _ => n.frame,
+            },
         }
     };
     let undersized =
