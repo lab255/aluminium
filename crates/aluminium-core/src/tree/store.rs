@@ -918,11 +918,11 @@ impl Tree {
         while let Some(key) = next {
             let node = &mut self.nodes[key];
             let frame = node.style.control_kind == Some(WidgetKind::NumberInput);
-            if frame || node.kind == ElementKind::NumberInput {
-                if node.measured_min_width.replace(width) != Some(width) {
-                    self.refresh_layout_style(key);
-                    self.refresh_transparent_parent(key);
-                }
+            if (frame || node.kind == ElementKind::NumberInput)
+                && node.measured_min_width.replace(width) != Some(width)
+            {
+                self.refresh_layout_style(key);
+                self.refresh_transparent_parent(key);
             }
             next = self.nodes[key].parent.filter(|_| !frame);
         }

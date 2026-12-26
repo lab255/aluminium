@@ -255,9 +255,7 @@ fn role_of(button: &gtk4::Button, roles: &[ButtonRole]) -> Option<ButtonRole> {
         .and_then(|r| r.downcast::<gtk4::Dialog>().ok())
     {
         return match dialog.response_for_widget(button) {
-            gtk4::ResponseType::Other(position) => {
-                roles.get(usize::try_from(position).ok()?).copied()
-            }
+            gtk4::ResponseType::Other(position) => roles.get(usize::from(position)).copied(),
             _ => None,
         };
     }
