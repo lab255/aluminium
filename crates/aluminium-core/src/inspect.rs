@@ -87,9 +87,9 @@
 //! `first_baseline` and `alignment_rect`.
 
 use crate::protocol::{
-    Appearance, ButtonStyle, CellCursor, CellPaint, CellSpan, ControlSize, CursorKind, Environment,
-    Key, Modifiers, PointerButton, Rect, RowId, RowRange, StatusItemId, ToolbarItemId, Truncation,
-    WidgetId, WidgetKind, WindowId, WindowInsets,
+    Appearance, ButtonStyle, CellCursor, CellPaint, CellSpan, ControlSize, CursorKind, DateTime,
+    Environment, Key, Modifiers, PointerButton, Rect, Rgba, RowId, RowRange, StatusItemId,
+    ToolbarItemId, Truncation, WidgetId, WidgetKind, WindowId, WindowInsets,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -209,6 +209,12 @@ pub enum NativeAction {
     Hover(bool),
     /// Give the widget keyboard focus.
     Focus,
+    /// Choose a date, a time or both in a date picker, as a click on a day
+    /// or a stepped part does.
+    SetDate(DateTime),
+    /// Choose a colour in a colour well's panel; `committed` once the pick
+    /// ends (a drag was let go of), and not while it goes on.
+    SetColor { color: Rgba, committed: bool },
 }
 
 /// Which optional [`WidgetSnapshot`] fields a driver reads from the native

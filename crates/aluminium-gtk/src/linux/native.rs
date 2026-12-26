@@ -113,6 +113,10 @@ pub(crate) enum Native {
     CellGrid(super::cell_grid::CellGrid),
     /// A list or table of data rows (see `table`).
     Table(Rc<super::table::Table>),
+    /// A calendar in the page (see `pickers`).
+    Calendar(super::pickers::Calendar),
+    /// A colour well and its dialog (see `pickers`).
+    ColorWell(super::pickers::Well),
     /// Stand-in for a widget kind this backend does not implement.
     Placeholder(Canvas),
 }
@@ -144,6 +148,8 @@ impl Native {
             Native::Log(log) => log.scrolled.clone().upcast(),
             Native::CellGrid(grid) => grid.root.clone().upcast(),
             Native::Table(table) => table.root.clone().upcast(),
+            Native::Calendar(calendar) => calendar.view().clone().upcast(),
+            Native::ColorWell(well) => well.root().clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
         }
     }
@@ -564,6 +570,9 @@ fn build(
         WidgetKind::WebView => Native::Web(super::web_view::WebView::new(shared, id)),
         WidgetKind::LogView => Native::Log(super::log_view::LogView::new()),
         WidgetKind::CellGrid => Native::CellGrid(super::cell_grid::create(shared, id)),
+        // The core asks for a calendar only: `date_picker` is off.
+        WidgetKind::DatePicker => Native::Calendar(super::pickers::Calendar::new(shared, id)),
+        WidgetKind::ColorWell => Native::ColorWell(super::pickers::Well::new(shared, id)),
         WidgetKind::Shape => Native::Shape {
             shape: super::shape::Shape::new(),
             paint: super::shape::ShapePaint::default(),

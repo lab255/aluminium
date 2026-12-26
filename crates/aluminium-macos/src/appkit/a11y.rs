@@ -135,6 +135,8 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::CellGrid(grid) => &grid.view,
         // A table is its `NSTableView` (`table/`, W6-G).
         NativeWidget::Table(table) => &table.view,
+        NativeWidget::DatePicker(picker) => picker,
+        NativeWidget::ColorWell(well) => well,
         NativeWidget::SplitView(split) => split,
     }
 }
@@ -284,6 +286,24 @@ impl AxSet for AnyObject {
     fn set_identifier(&self, value: Option<&NSString>) {
         // SAFETY: as above.
         let _: () = unsafe { msg_send![self, setAccessibilityIdentifier: value] };
+    }
+}
+
+/// Have `view` say `words` for its value. A date picker's own value is its
+/// date, which AppKit's role for it asks for; the words describe it.
+pub(super) fn set_value_words(view: &NSControl, words: &str) {
+    let words = optional(words);
+    let is_well = view.downcast_ref::<objc2_app_kit::NSColorWell>().is_some();
+    for target in targets(view) {
+        let value: Option<&AnyObject> = words.as_deref().map(|w| -> &AnyObject { w });
+        if is_well {
+            // SAFETY: an NSAccessibility setter taking a nullable object.
+            let _: () = unsafe { msg_send![&*target, setAccessibilityValue: value] };
+        } else {
+            // SAFETY: an NSAccessibility setter taking a nullable NSString.
+            let _: () =
+                unsafe { msg_send![&*target, setAccessibilityValueDescription: words.as_deref()] };
+        }
     }
 }
 

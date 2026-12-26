@@ -56,7 +56,9 @@ define_class!(
                 return;
             };
             if shared.refuse_action(sender) {
-                shared.restore_control_value(sender);
+                if !super::pickers::put_back(sender) {
+                    shared.restore_control_value(sender);
+                }
                 return;
             }
             let event = {
@@ -97,7 +99,10 @@ define_class!(
                             index: index as usize,
                         }
                     }
-                    _ => return,
+                    widget => match super::pickers::action(widget) {
+                        Some(event) => event,
+                        None => return,
+                    },
                 }
             };
             shared.dispatch(event);

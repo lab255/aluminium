@@ -7,24 +7,29 @@
 //! [`model`], which knows no views; what the parts and the colours are
 //! called is [`names`].
 //!
-//! Every picker is drawn, on every platform: no backend shows a native
-//! well yet (W6-K3). `.control_style(..)` is taken and remembered, so an
-//! app that asks for a native well gets one when there is one.
+//! A well is the platform's own where the backend has one and the app asks
+//! for nothing its panel cannot do ([`native`]); it is drawn otherwise, under
+//! a kit theme and with `.control_style(ControlStyle::Themed)`. The panel in
+//! the page and the swatches are always drawn.
 
 mod model;
 mod names;
+mod native;
 mod panel;
 mod state;
 mod swatches;
 mod well;
 
 #[cfg(test)]
+mod native_tests;
+#[cfg(test)]
 mod tests;
 
 pub use names::{ColorNames, ColorStrings};
 
-use super::dispatch::Common;
+use super::dispatch::{by_tier, current_capabilities, Common};
 use super::state::Model;
+use super::Tier;
 use crate::protocol::{ColorUpdate, ControlSize, Prop, Rgba};
 use crate::reactive::Signal;
 use crate::style::Dim;
@@ -64,6 +69,7 @@ pub enum FlyoutEscape {
 }
 
 /// The props of a [`ColorPicker`].
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct ColorPickerProps {
     pub value: Reactive<Rgba>,
@@ -84,8 +90,8 @@ pub struct ColorPickerProps {
     pub strings: ColorStrings,
     pub size: Reactive<ControlSize>,
     pub enabled: Reactive<bool>,
-    /// The tier asked for. Every picker is drawn until backends have
-    /// native wells (W6-K3), whatever it says.
+    /// The tier asked for: the theme's unless set. A picker the backend has
+    /// no native well for is drawn whatever it says.
     pub control_style: Option<ControlStyle>,
 }
 
@@ -294,8 +300,12 @@ impl ColorPicker {
         self
     }
 
-    /// Which tier draws it. Every picker is drawn by Aluminium until the
-    /// backends have native wells; the choice is kept for then.
+    /// Which tier draws it, instead of the theme's: `Themed` draws it on
+    /// every platform. `Native` (and the default, under a theme without a
+    /// look of its own) is the platform's well and panel on macOS and Linux.
+    /// Setting [`hex_field`](Self::hex_field) or [`escape`](Self::escape)
+    /// draws it there too, as the platform's panel has its own, and so do
+    /// the styles that are not a well.
     pub fn control_style(mut self, style: ControlStyle) -> Self {
         self.props.control_style = Some(style);
         self
@@ -353,7 +363,7 @@ impl From<ColorPicker> for View {
                     let ColorPicker {
                         props,
                         model,
-                        mut el,
+                        el,
                         store,
                         report,
                         on_change,
@@ -362,13 +372,32 @@ impl From<ColorPicker> for View {
                         Prop::AccessibilityIdentifier(id) => Some(id.clone()),
                         _ => None,
                     });
-                    let store = Rc::new(move |color| {
+                    let store: Rc<dyn Fn(Rgba)> = Rc::new(move |color| {
                         store(color);
                         if let Some(f) = &on_change {
                             f(color);
                         }
                     });
-                    state::build(props, model, Common::take(&mut el), test_id, store, report)
+                    let caps = current_capabilities();
+                    let native = native::can_show(&props, &caps);
+                    let explicit = props.control_style;
+                    let build = move |tier: Tier, mut el: Box<Element>| {
+                        state::build(
+                            props.clone(),
+                            native && tier == Tier::Native,
+                            model,
+                            Common::take(&mut el),
+                            test_id.clone(),
+                            store.clone(),
+                            report.clone(),
+                        )
+                    };
+                    match native {
+                        false => build(Tier::Themed, el),
+                        true => by_tier(el, explicit, build, move |theme| {
+                            native::tier(explicit, theme, &caps)
+                        }),
+                    }
                 }),
                 scope: None,
                 control: None,

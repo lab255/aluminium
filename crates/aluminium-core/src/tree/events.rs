@@ -92,6 +92,10 @@ impl Tree {
             Event::Toggled { id, value } => self.user_changed(id, Prop::Checked(value)),
             Event::ValueChanged { id, value } => self.user_changed(id, Prop::Value(value)),
             Event::SelectionChanged { id, index } => self.user_changed(id, Prop::Selected(index)),
+            Event::DateChanged { id, value } => self.user_changed(id, Prop::DateValue(value)),
+            Event::ColorChanged { id, color, .. } => {
+                self.user_changed(id, Prop::WellColor(color));
+            }
             _ => {}
         }
     }

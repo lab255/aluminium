@@ -68,8 +68,18 @@ pub fn app() -> App {
             .gap(8.0)
             .child(slider)
             .child(reading)
-            .child(DatePicker::new(due).test_id("due"))
-            .child(DatePicker::new(locked).enabled(false).test_id("locked"))
+            // The drawn field: a native one has parts of its own.
+            .child(
+                DatePicker::new(due)
+                    .control_style(ControlStyle::Themed)
+                    .test_id("due"),
+            )
+            .child(
+                DatePicker::new(locked)
+                    .control_style(ControlStyle::Themed)
+                    .enabled(false)
+                    .test_id("locked"),
+            )
             .child(Text::dynamic(move || {
                 format!("level {} heard {}", level.get(), heard.get())
             }))

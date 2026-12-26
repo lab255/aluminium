@@ -533,6 +533,8 @@ impl Shared {
             {
                 Focused::Native
             }
+            WidgetKind::ColorWell if key == Key::Space && plain => Focused::Native,
+            WidgetKind::DatePicker => self.date_picker_key(id, key, modifiers),
             // The table's keys (`WAVE6.md` §3.5): moving the selection,
             // typing, Command-A and, while `TableActivates`, Return. The
             // rest go on (Escape, Tab, a default button's Return).
@@ -566,6 +568,43 @@ impl Shared {
                     return Focused::Consumed;
                 }
                 Focused::Continue
+            }
+            _ => Focused::Continue,
+        }
+    }
+
+    /// A native date picker's keys: those that change its value, and with
+    /// its calendar open those that close it. Return in a calendar ends the
+    /// choice, then goes on to the default button.
+    fn date_picker_key(self: &Rc<Self>, id: WidgetId, key: Key, modifiers: Modifiers) -> Focused {
+        let (open, in_page) = {
+            let st = self.state.borrow();
+            match st.widgets.get(&id).map(|e| &e.widget) {
+                Some(NativeWidget::DatePicker(picker)) => (picker.is_open(), picker.is_calendar()),
+                _ => return Focused::Continue,
+            }
+        };
+        match key {
+            Key::Enter | Key::Escape if open => Focused::Native,
+            Key::Enter if in_page && modifiers.is_empty() => {
+                self.dispatch(Event::Submitted { id });
+                Focused::Continue
+            }
+            Key::Character(_)
+            | Key::Space
+            | Key::Backspace
+            | Key::Delete
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+                if !modifiers.has_control_or_meta() =>
+            {
+                Focused::Native
             }
             _ => Focused::Continue,
         }

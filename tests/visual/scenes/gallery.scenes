@@ -53,6 +53,7 @@ scene pickers
   expect-shown "October 2024"
 
 scene pickers-calendar-open
+  headless-only "the field's calendar is AppKit's own window" macos
   menu "View" "Show Pickers"
   click id pickers.date.open
   expect-shown "October 2024"
@@ -80,6 +81,7 @@ scene pickers-color
   expect-shown "Wells and swatches"
 
 scene pickers-color-open
+  headless-only "the well opens the system's colour panel" macos linux
   menu "View" "Show Color Pickers"
   focus id colors.accent
   click id colors.accent

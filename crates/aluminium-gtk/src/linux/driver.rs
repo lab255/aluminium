@@ -348,6 +348,11 @@ impl GtkTestDriver {
         self.shared.metrics.table()
     }
 
+    /// Whether a colour well was measured: only an app with one pays for it.
+    pub fn has_measured_a_color_well(&self) -> bool {
+        self.shared.metrics.has_measured_a_well()
+    }
+
     /// GTK's minimum size for `id`'s native root, as its parent measures
     /// it (width, then height for that width).
     pub fn minimum_size(&self, id: WidgetId) -> Option<Size> {
@@ -756,6 +761,20 @@ impl GtkTestDriver {
                     } else {
                         motion.emit_by_name::<()>("leave", &[]);
                     }
+                }
+            }
+            (NativeAction::SetDate(value), NativeHandles::Calendar(calendar)) => {
+                calendar.choose(&self.shared, value)
+            }
+            // The dialog says nothing before its Select.
+            (NativeAction::SetColor { color, committed }, NativeHandles::ColorWell(well)) => {
+                if committed {
+                    well.choose(color);
+                }
+            }
+            (NativeAction::Click, NativeHandles::ColorWell(well)) => {
+                if let Ok(button) = well.button().downcast::<gtk4::Button>() {
+                    button.emit_clicked();
                 }
             }
             (NativeAction::Focus, _) => {
@@ -1517,6 +1536,8 @@ enum NativeHandles {
     Spin(gtk4::SpinButton),
     Select(gtk4::DropDown),
     Radio(Vec<gtk4::CheckButton>),
+    Calendar(super::pickers::Calendar),
+    ColorWell(super::pickers::Well),
     Surface {
         click: Option<gtk4::GestureClick>,
         motion: Option<gtk4::EventControllerMotion>,
@@ -1539,6 +1560,8 @@ impl NativeHandles {
             Native::Radio { rows, .. } => {
                 Self::Radio(rows.iter().map(|(row, _)| row.clone()).collect())
             }
+            Native::Calendar(calendar) => Self::Calendar(calendar.clone()),
+            Native::ColorWell(well) => Self::ColorWell(well.clone()),
             Native::Surface { click, motion, .. } => Self::Surface {
                 click: click.clone(),
                 motion: motion.clone(),

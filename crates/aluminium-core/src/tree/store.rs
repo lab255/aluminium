@@ -420,6 +420,8 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::LogView => Some(WidgetKind::LogView),
         ElementKind::CellGrid => Some(WidgetKind::CellGrid),
         ElementKind::Table => Some(WidgetKind::Table),
+        ElementKind::DatePicker => Some(WidgetKind::DatePicker),
+        ElementKind::ColorWell => Some(WidgetKind::ColorWell),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }

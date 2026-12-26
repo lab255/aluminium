@@ -137,6 +137,55 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
     }
 }
 
+/// A picker `build` makes at the tier `tier_of` gives for the theme's
+/// control style, decided as it mounts. Where the app fixed the tier that
+/// is for good; else the picker follows the theme as other controls do
+/// ([`swapping`]): it is built again, with the focus it had, when a theme
+/// change moves it to the other tier, and only then.
+pub(super) fn by_tier(
+    el: Box<Element>,
+    explicit: Option<ControlStyle>,
+    build: impl Fn(Tier, Box<Element>) -> View + 'static,
+    tier_of: impl Fn(ControlStyle) -> Tier + 'static,
+) -> View {
+    if explicit.is_some() {
+        return build(tier_of(crate::reactive::untrack(use_control_style)), el);
+    }
+    let theme = crate::theme::use_theme();
+    let tier = crate::reactive::memo(move || tier_of(theme.with(|t| t.control_style)));
+    let mut el = el;
+    let focus = el
+        .interaction
+        .focus_handle
+        .get_or_insert_with(crate::view::FocusHandle::new)
+        .clone();
+    let first = Cell::new(true);
+    View {
+        node: ViewNode::Dyn(DynView {
+            builder: Rc::new(move || {
+                let tier = tier.get();
+                crate::reactive::untrack(|| {
+                    let mut el = clone_control(&el);
+                    if !first.replace(false) {
+                        el.interaction.autofocus = false;
+                        // The handle is the old widget's until the new one is
+                        // mounted.
+                        if focus.is_focused() {
+                            let focus = focus.clone();
+                            crate::runtime::after_batch(move || focus.focus_if_mounted());
+                        }
+                    }
+                    build(tier, Box::new(el))
+                })
+            }),
+            style: Box::new(Style::default()),
+            transparent: true,
+            inline: None,
+            roots: Default::default(),
+        }),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// How many times a tier-swapping control's builder has run on this
@@ -384,6 +433,7 @@ fn clone_control(el: &Element) -> Element {
         on_adjust: h.on_adjust.clone(),
         on_message: h.on_message.clone(),
         on_load_failed: h.on_load_failed.clone(),
+        picker: h.picker.clone(),
         polish_tag: h.polish_tag,
     };
     let i = &el.interaction;

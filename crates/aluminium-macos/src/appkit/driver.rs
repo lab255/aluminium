@@ -1894,6 +1894,10 @@ impl BackendTestDriver for MacosTestDriver {
                 .is_some_and(|(window, focus)| std::ptr::eq(&*window, &**focus))
         };
         snapshot.focused = match &entry.widget {
+            // Also while AppKit's calendar over it has the keyboard.
+            NativeWidget::DatePicker(picker) => {
+                (is_focused(picker) || picker.has_focused_overlay()) && in_focus_window(picker)
+            }
             NativeWidget::RadioGroup { buttons, .. } => {
                 buttons.iter().any(|b| is_focused(b) && in_focus_window(b))
             }
@@ -1999,6 +2003,8 @@ impl BackendTestDriver for MacosTestDriver {
             // What a table holds is read with `table_rows` (W6-G).
             NativeWidget::Table(table) => snapshot.enabled = table.view.isEnabled(),
             NativeWidget::WebView(_) => {}
+            NativeWidget::DatePicker(picker) => snapshot.enabled = picker.isEnabled(),
+            NativeWidget::ColorWell(well) => snapshot.enabled = well.isEnabled(),
         }
         let (baseline, alignment) = super::metrics::readbacks(entry);
         snapshot.first_baseline = baseline;
@@ -2030,6 +2036,8 @@ impl BackendTestDriver for MacosTestDriver {
             Radio(Vec<Retained<objc2_app_kit::NSButton>>),
             Surface(Retained<super::surface::SurfaceView>),
             Grid,
+            Date(Retained<super::pickers::AluDatePicker>),
+            Well(Retained<super::pickers::AluColorWell>),
             Other(Retained<NSView>),
         }
         let target = {
@@ -2047,6 +2055,8 @@ impl BackendTestDriver for MacosTestDriver {
                 NativeWidget::RadioGroup { buttons, .. } => Target::Radio(buttons.clone()),
                 NativeWidget::Surface(view) => Target::Surface(view.clone()),
                 NativeWidget::CellGrid(_) => Target::Grid,
+                NativeWidget::DatePicker(picker) => Target::Date(picker.clone()),
+                NativeWidget::ColorWell(well) => Target::Well(well.clone()),
                 _ => match entry.control() {
                     Some(control) => Target::Control(control.retain()),
                     None => Target::Other(entry.view().retain()),
@@ -2129,6 +2139,20 @@ impl BackendTestDriver for MacosTestDriver {
             }
             (Target::Surface(view), NativeAction::Focus) => {
                 assert!(self.focus(&view), "could not focus {id}");
+            }
+            (Target::Date(picker), NativeAction::SetDate(value)) => picker.choose(value),
+            (Target::Date(picker), NativeAction::Focus) => {
+                assert!(self.focus(&picker), "could not focus {id}");
+            }
+            (Target::Well(well), NativeAction::SetColor { color, committed }) => {
+                well.choose(color, committed);
+            }
+            (Target::Well(well), NativeAction::Click) => {
+                // SAFETY: `performClick:` takes a nullable sender.
+                unsafe { well.performClick(None) };
+            }
+            (Target::Well(well), NativeAction::Focus) => {
+                assert!(self.focus(&well), "could not focus {id}");
             }
             // A grid types through its window's key events and the text
             // system (`cell_grid.rs`).

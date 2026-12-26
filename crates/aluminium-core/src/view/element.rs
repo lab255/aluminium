@@ -1,7 +1,9 @@
 //! The untyped element model the builders fill in and the runtime mounts.
 
 use super::{FocusHandle, IntoReactive, Reactive, View};
-use crate::protocol::{Key, Modifiers, NavigationRequest, PointerEvent, Prop, SplitChange};
+use crate::protocol::{
+    DateTime, Key, Modifiers, NavigationRequest, PointerEvent, Prop, Rgba, SplitChange,
+};
 use crate::style::Style;
 use std::mem::{discriminant, Discriminant};
 use std::rc::Rc;
@@ -38,6 +40,10 @@ pub(crate) enum ElementKind {
     CellGrid,
     /// W6-C: a list or table the rows core drives (`components::content::table`).
     Table,
+    /// W6-K3: a native date picker (`controls::date`).
+    DatePicker,
+    /// W6-K3: a native colour well (`controls::color`).
+    ColorWell,
 }
 
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its
@@ -108,6 +114,8 @@ pub(crate) struct Handlers {
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
+    /// A native picker's. Behind one pointer: few elements are one.
+    pub picker: Option<Rc<PickerHandlers>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
     pub polish_tag: Option<&'static str>,
@@ -179,6 +187,30 @@ pub(crate) struct Interaction {
     /// where the control goes: a themed composition hands it to the part
     /// assistive technology reads as the control.
     pub client: Option<crate::runtime::tree::NodeId>,
+}
+
+/// What a native picker edits, and what hears of the user's changes.
+pub(crate) struct PickerHandlers {
+    /// Its calendar or panel can be open, and a drag going on in it, when a
+    /// rebuild puts a picker of something else in its place: that one gets a
+    /// widget of its own, and what the user goes on with in the old one's
+    /// panel is not written to it.
+    pub model: crate::controls::Model,
+    pub changed: PickerChanged,
+}
+
+pub(crate) enum PickerChanged {
+    /// The user changed a date picker's value.
+    Date(Rc<dyn Fn(DateTime)>),
+    /// The user chose a colour in a well's panel; `true` once it is final.
+    Color(Rc<dyn Fn(Rgba, bool)>),
+}
+
+impl Handlers {
+    /// What the native picker with these handlers edits.
+    pub(crate) fn picker_model(&self) -> Option<crate::controls::Model> {
+        self.picker.as_ref().map(|picker| picker.model)
+    }
 }
 
 /// A web view's navigation policy: `true` allows.
@@ -385,4 +417,16 @@ pub(crate) trait KeyedDriver {
 /// with this trait in scope.
 pub(crate) trait ElementBuilder {
     fn el_mut(&mut self) -> &mut Element;
+}
+
+#[cfg(test)]
+mod tests {
+    /// Each element pays for these, so a control few apps have keeps what it
+    /// needs behind one pointer ([`super::PickerHandlers`]).
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_picker_costs_the_other_elements_one_pointer() {
+        assert!(std::mem::size_of::<super::Handlers>() <= 408);
+        assert!(std::mem::size_of::<super::Interaction>() <= 80);
+    }
 }

@@ -43,6 +43,15 @@ pub enum Reactive<T> {
     Dynamic(Rc<dyn Fn() -> T>),
 }
 
+impl<T: Clone> Clone for Reactive<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Reactive::Static(v) => Reactive::Static(v.clone()),
+            Reactive::Dynamic(f) => Reactive::Dynamic(f.clone()),
+        }
+    }
+}
+
 /// Conversion into a [`Reactive`] builder argument. Implemented for plain
 /// values, for closures returning them, and for [`Signal`] and [`Memo`].
 pub trait IntoReactive<T> {

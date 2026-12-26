@@ -252,6 +252,7 @@ fn focus_target(entry: &WidgetEntry) -> Option<gtk4::Widget> {
         Native::CellGrid(grid) => grid.view.clone().upcast(),
         Native::Table(table) => super::table::view_widget(table),
         Native::Spin(field) => field.widget().clone().upcast(),
+        Native::ColorWell(well) => well.button(),
         Native::Radio { rows, .. } => {
             let row = rows
                 .iter()
@@ -279,6 +280,8 @@ pub(super) fn can_take_focus(entry: &WidgetEntry) -> bool {
         | WidgetKind::RadioGroup
         | WidgetKind::NumberInput
         | WidgetKind::CellGrid
+        | WidgetKind::DatePicker
+        | WidgetKind::ColorWell
         | WidgetKind::Table => true,
         _ => false,
     };

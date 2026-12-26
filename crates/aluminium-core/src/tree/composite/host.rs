@@ -1889,6 +1889,8 @@ fn first_focusable(inner: &CoreInner, key: LKey) -> Option<crate::protocol::Widg
             | K::Select
             | K::RadioGroup
             | K::NumberInput
+            | K::DatePicker
+            | K::ColorWell
     ) || node
         .applied_props
         .contains(&crate::protocol::Prop::Focusable(true));

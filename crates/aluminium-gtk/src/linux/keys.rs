@@ -359,6 +359,15 @@ pub(super) fn on_key(
                     return true;
                 }
             }
+            // GTK's calendar has no Return: it ends the choice, then goes
+            // on to the default button.
+            WidgetKind::DatePicker if key == Key::Enter && plain => {
+                dispatch(shared, Event::Submitted { id });
+                // As for a text input below.
+                if topmost_modal(shared, window) != modal {
+                    return true;
+                }
+            }
             WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
                 return false
             }

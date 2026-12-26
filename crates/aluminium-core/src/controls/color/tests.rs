@@ -2503,3 +2503,184 @@ fn a_rebuild_with_a_picker_of_something_else_drops_what_the_user_was_changing() 
         assert!(told.borrow().is_empty(), "{what}");
     }
 }
+
+// ---- an app that answers, and one that turns the picker off ------------------------
+
+/// Each colour told, and whether it was final.
+type Reports = Rc<RefCell<Vec<(Rgba, bool)>>>;
+
+/// A `caps` picker on an app that stores `answer` of each colour, with what
+/// it reported and a switch.
+fn answering(
+    caps: Capabilities,
+    style: ColorPickerStyle,
+    update: ColorUpdate,
+    answer: fn(Rgba) -> Rgba,
+) -> (T, Signal<Rgba>, Reports, Signal<bool>) {
+    let slot = Rc::new(Cell::new(None));
+    let reports = Reports::default();
+    let (s, log) = (slot.clone(), reports.clone());
+    let t = T::with(System::default(), caps, move || {
+        let (color, on) = (signal(BLUE), signal(true));
+        s.set(Some((color, on)));
+        let log = log.clone();
+        let picker = ColorPicker::with(
+            ColorPickerProps::new(move || color.get()),
+            Model::Signal(color.key()),
+            move |chosen| color.set(answer(chosen)),
+            move |color, committed| log.borrow_mut().push((color, committed)),
+        );
+        picker
+            .style(style)
+            .update(update)
+            .enabled(move || on.get())
+            .test_id("c")
+            .into()
+    });
+    let (color, on) = slot.get().unwrap();
+    (t, color, reports, on)
+}
+
+/// An app that refuses each colour of a drag, or makes it another, hears of
+/// each once, and of one final colour: the one that stands.
+#[test]
+fn a_refused_live_drag_ends_once_with_the_apps_colour() {
+    for (what, answer) in [
+        ("refused", (|_| BLUE) as fn(Rgba) -> Rgba),
+        ("made another", |_| RED),
+    ] {
+        let (mut t, color, reports, _) = answering(
+            headless_capabilities(),
+            ColorPickerStyle::Inline,
+            ColorUpdate::Live,
+            answer,
+        );
+        t.down("c.square", 0.2, 0.5);
+        t.drag("c.square", 0.5, 0.5);
+        t.drag("c.square", 0.7, 0.5);
+        let told = reports.take();
+        assert_eq!(told.len(), 3, "{what}: {told:?}");
+        assert!(told.iter().all(|(_, committed)| !committed), "{told:?}");
+        t.up("c.square", 0.7, 0.5);
+        assert_eq!(reports.take(), [(answer(GREEN), true)], "{what}");
+        assert_eq!(color.get(), answer(GREEN));
+        t.click("c.square");
+        assert_eq!(reports.take().iter().filter(|r| r.1).count(), 1, "{what}");
+    }
+}
+
+/// A pointer that moves past the edge stays on the colour it had there. The
+/// app has answered that one, and does not hear of it again until the next
+/// press.
+#[test]
+fn a_move_past_the_edge_tells_a_refused_colour_once() {
+    let (mut t, color, reports, _) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::Live,
+        |_| BLUE,
+    );
+    for _ in 0..2 {
+        t.down("c.square", 0.5, 0.5);
+        t.drag("c.square", 1.1, 0.5);
+        t.drag("c.square", 1.15, 0.5);
+        t.drag("c.square", 1.2, 0.5);
+        let told = reports.take();
+        assert_eq!(told.len(), 2, "the press and the edge: {told:?}");
+        t.drag("c.square", 0.5, 0.5);
+        t.drag("c.square", 1.1, 0.5);
+        assert_eq!(reports.take(), told, "there and back is a change");
+        t.up("c.square", 1.1, 0.5);
+        assert_eq!(reports.take(), [(BLUE, true)]);
+        assert_eq!(color.get(), BLUE);
+    }
+}
+
+/// A drag the app refuses ends with the colour it had, and the alpha that
+/// colour has, though none can be chosen: only a new colour is opaque. That
+/// is so for a native well, whatever alpha it says, and for the drawn panel.
+#[test]
+fn a_refused_drag_keeps_the_alpha_of_the_apps_colour() {
+    const FAINT: Rgba = Rgba::new(0x33, 0x66, 0x99, 0x40);
+    let mut caps = headless_capabilities();
+    (caps.color_well, caps.color_live) = (true, true);
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        // The app's colour as it is, and as a well without alpha has it.
+        for ends_with in [FAINT, Rgba { a: 255, ..FAINT }] {
+            let (mut t, color, reports, _) =
+                answering(caps, ColorPickerStyle::Well, update, |_| FAINT);
+            color.set(FAINT);
+            t.settle();
+            let id = t.id("c");
+            t.ui.set_color(id, GREEN, false);
+            t.ui.set_color(id, ends_with, true);
+            assert_eq!(reports.take().last(), Some(&(FAINT, true)), "{update:?}");
+            assert_eq!(color.get(), FAINT, "{update:?}");
+            assert_eq!(t.ui.widget(id).wave6.color, Some(FAINT));
+        }
+    }
+    // Where the app takes what it is given, the model says which it was.
+    let (mut t, color, reports, _) =
+        answering(caps, ColorPickerStyle::Well, ColorUpdate::OnCommit, |c| c);
+    color.set(FAINT);
+    t.settle();
+    let id = t.id("c");
+    t.ui.set_color(id, Rgba { a: 255, ..FAINT }, true);
+    assert_eq!(color.get(), FAINT, "the colour it shows is no new one");
+    t.ui.set_color(id, Rgba { a: 0x40, ..GREEN }, true);
+    assert_eq!(color.get(), Rgba { a: 255, ..GREEN });
+    drop(reports);
+    let (mut t, color, reports, _) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::Live,
+        |_| FAINT,
+    );
+    color.set(FAINT);
+    t.settle();
+    t.down("c.square", 0.2, 0.5);
+    t.up("c.square", 0.2, 0.5);
+    assert_eq!(reports.take().last(), Some(&(FAINT, true)), "drawn");
+    assert_eq!(color.get(), FAINT, "drawn");
+}
+
+/// The same from a native well, which says itself when the choice is over.
+#[test]
+fn a_refused_native_choice_ends_once_with_the_apps_colour() {
+    let mut caps = headless_capabilities();
+    (caps.color_well, caps.color_live) = (true, true);
+    let (mut t, color, reports, _) =
+        answering(caps, ColorPickerStyle::Well, ColorUpdate::Live, |_| BLUE);
+    let id = t.id("c");
+    t.ui.set_color(id, RED, false);
+    t.ui.set_color(id, GREEN, false);
+    assert_eq!(t.ui.widget(id).wave6.color, Some(BLUE), "put back");
+    t.ui.set_color(id, BLUE, true);
+    let told = [(RED, false), (GREEN, false), (BLUE, true)];
+    assert_eq!(reports.take(), told);
+    assert_eq!(color.get(), BLUE);
+}
+
+/// A picker turned off in the middle of a drag drops the colour the app has
+/// not heard, and does not finish the drag later.
+#[test]
+fn a_picker_turned_off_drops_what_the_app_has_not_heard() {
+    let (mut t, color, reports, on) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::OnCommit,
+        |chosen| chosen,
+    );
+    t.down("c.square", 0.2, 0.5);
+    t.drag("c.square", 0.5, 0.5);
+    on.set(false);
+    t.settle();
+    t.up("c.square", 0.5, 0.5);
+    on.set(true);
+    t.settle();
+    t.press(Key::Tab);
+    assert_eq!(reports.take(), []);
+    assert_eq!(color.get(), BLUE);
+    assert_eq!(hsv(BLUE).0, 67);
+    assert_eq!(t.says("c.saturation"), "67%", "the app's colour is shown");
+}
