@@ -97,19 +97,37 @@ pub(crate) fn outline(
 /// A focus ring to paint on a surface (`ring` says where and how).
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct RingPaint {
-    /// What it is round: the frame and corners of a part of the surface, or
-    /// `None` for the surface itself, with the corners it has.
-    pub round: Option<(Rect, f32)>,
+    /// Where it is among the children of the canvas, over them all, or
+    /// `None` for round the surface itself, with the corners it has.
+    pub spot: Option<RingSpot>,
     /// The ring, then its keyline.
     pub strokes: Vec<(Band, gdk::RGBA)>,
 }
 
+/// Where the ring of a control in a canvas is, in its coordinates.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct RingSpot {
+    /// The ring's outer edge.
+    pub frame: Rect,
+    /// Its corners, as [`SurfaceStyle::radii`].
+    pub radii: [f32; 4],
+    /// What it is cut to, if that is not all of it.
+    pub room: Option<Rect>,
+}
+
 impl RingPaint {
-    fn draw(&self, snapshot: &gtk4::Snapshot, surface: Rect, radii: [f32; 4]) {
-        let (frame, radii) = match self.round {
-            Some((frame, radius)) => (frame, [radius; 4]),
-            None => (surface, radii),
-        };
+    /// Draw the ring of a control in the canvas.
+    fn draw_spot(&self, snapshot: &gtk4::Snapshot, spot: &RingSpot) {
+        if let Some(r) = spot.room {
+            snapshot.push_clip(&graphene::Rect::new(r.x, r.y, r.width, r.height));
+        }
+        self.draw(snapshot, spot.frame, spot.radii);
+        if spot.room.is_some() {
+            snapshot.pop();
+        }
+    }
+
+    fn draw(&self, snapshot: &gtk4::Snapshot, frame: Rect, radii: [f32; 4]) {
         let [tl, tr, br, bl] = radii;
         let radii = CornerRadii::new(tl, tr, br, bl).fitted(frame.width, frame.height);
         // A box smaller than a band is deep is all ring.
@@ -566,6 +584,18 @@ mod imp {
                 obj.snapshot_child(&widget, snapshot);
                 snapshot.pop();
             }
+            let ring = self.ring.borrow();
+            let shown = |focused: &glib::WeakRef<super::Canvas>| {
+                let visible = gtk4::StateFlags::FOCUS_VISIBLE;
+                focused
+                    .upgrade()
+                    .is_some_and(|f| f.state_flags().contains(visible))
+            };
+            let ring = ring.as_ref().filter(|(_, focused)| shown(focused));
+            // Over the children, and clipped as they are.
+            if let Some((ring, spot)) = ring.and_then(|(r, _)| Some((r, r.spot.as_ref()?))) {
+                ring.draw_spot(snapshot, spot);
+            }
             if let (Some(style), Some(outline)) = (surface, &outline) {
                 snapshot.pop();
                 // The border is drawn on top of the children, inside the
@@ -575,17 +605,11 @@ mod imp {
                     snapshot.append_border(outline, &[w; 4], &[color; 4]);
                 }
                 // The focus ring is over everything.
-                if let Some((ring, focused)) = &*self.ring.borrow() {
-                    let visible = gtk4::StateFlags::FOCUS_VISIBLE;
-                    if focused
-                        .upgrade()
-                        .is_some_and(|f| f.state_flags().contains(visible))
-                    {
-                        let whole = (bounds.width(), bounds.height());
-                        let (width, height) = self.exact_size.get().unwrap_or(whole);
-                        let whole = Rect::new(0.0, 0.0, width, height);
-                        ring.draw(snapshot, whole, corners(&obj, &style));
-                    }
+                if let Some((ring, _)) = ring.filter(|(ring, _)| ring.spot.is_none()) {
+                    let whole = (bounds.width(), bounds.height());
+                    let (width, height) = self.exact_size.get().unwrap_or(whole);
+                    let whole = Rect::new(0.0, 0.0, width, height);
+                    ring.draw(snapshot, whole, corners(&obj, &style));
                 }
             }
         }

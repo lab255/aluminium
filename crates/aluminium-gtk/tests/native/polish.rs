@@ -94,6 +94,18 @@ pub const CASES: &[Case] = &[
         a_kit_control_has_one_ring_round_what_it_paints,
     ),
     (
+        "polish_a_ring_outside_its_control_goes_in_only_where_there_is_no_room",
+        a_ring_outside_its_control_goes_in_only_where_there_is_no_room,
+    ),
+    (
+        "polish_a_ring_is_cut_with_a_control_scrolled_half_away",
+        a_ring_is_cut_with_a_control_scrolled_half_away,
+    ),
+    (
+        "polish_a_ring_in_a_scrolled_table_has_its_cells_room",
+        a_ring_in_a_scrolled_table_has_its_cells_room,
+    ),
+    (
         "polish_a_ring_costs_no_stylesheet_and_no_search_on_scroll",
         a_ring_costs_no_stylesheet_and_no_search_on_scroll,
     ),
@@ -1158,9 +1170,11 @@ fn a_kit_control_has_one_ring_round_what_it_paints() {
             assert_eq!(at.width, 360.0, "{case}: stretched");
             let shot = Shot::of(&driver);
             let middle = at.y + at.height / 2.0;
-            let runs = changed_runs(&before, &shot, |d| (at.x + d, middle), at.width);
+            let runs = changed_runs(&before, &shot, |d| (at.x - 10.0 + d, middle), at.width);
             assert_eq!(runs.len(), 2, "{case}: one ring, {runs:?}");
-            assert!(runs[0].0 < 1.0, "{case}: from its start, {runs:?}");
+            // Two points of air, then the ring.
+            let start = runs[0].0 - 10.0;
+            assert!((start + 2.0 + width).abs() < 0.5, "{case}: {start}");
             for run in &runs {
                 let wide = run.1 - run.0;
                 assert!(
@@ -1168,7 +1182,7 @@ fn a_kit_control_has_one_ring_round_what_it_paints() {
                     "{case}: {wide} wide, {runs:?}"
                 );
             }
-            assert!(runs[1].1 < 120.0, "{case}: ends after its label, {runs:?}");
+            assert!(runs[1].1 < 130.0, "{case}: ends after its label, {runs:?}");
             // Of a button: down from its top edge, the ring and its keyline.
             driver.tab(MAIN, true);
             driver.pump(SETTLE);
@@ -1195,6 +1209,218 @@ fn a_kit_control_has_one_ring_round_what_it_paints() {
                 );
             }
         }
+    }
+}
+
+/// Where the ring of the check box at `at` starts, out from each side of its
+/// frame (inwards is negative): its left, its top and its bottom; `None` for
+/// a side that shows none.
+fn ring_sides(before: &Shot, after: &Shot, at: Rect) -> [Option<f32>; 3] {
+    // Down through the box, clear of the ring's own sides, and across it.
+    let (x, y) = (at.x + 12.0, at.y + at.height / 2.0);
+    let half = at.height / 2.0;
+    let far = |line: &dyn Fn(f32) -> (f32, f32), from: f32| {
+        // From `far` outside to the middle: the first pixel is the edge.
+        let runs = changed_runs(before, after, line, from);
+        runs.first().map(|run| from - run.0)
+    };
+    let out = 8.0;
+    [
+        far(&|d| (at.x - out + d, y), out + 6.0).map(|d| d - 6.0),
+        far(&|d| (x, at.y - out + d), out + half).map(|d| d - half),
+        far(&|d| (x, at.y + at.height + out - d), out + half).map(|d| d - half),
+    ]
+}
+
+/// The ring of a check box is outside it, over what is beside it, and a side
+/// for which a clip leaves no room is on the box's edge instead. A surface
+/// that shows nothing is no such clip.
+fn a_ring_outside_its_control_goes_in_only_where_there_is_no_room() {
+    for (name, kit, out) in [
+        ("paper", DesignKit::paper(), 4.0),
+        ("sorbet", DesignKit::sorbet(), 5.0),
+        ("fluent", DesignKit::fluent(), 4.0),
+    ] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let check = |label: &str| Checkbox::new(label.to_string());
+            let mut driver = boot_with(
+                kit.clone().build(),
+                move || {
+                    let line = Rgba::rgb(150, 150, 150);
+                    VStack::new()
+                        .padding(16.0)
+                        .gap(12.0)
+                        .align(Align::Stretch)
+                        .child(check("In the open"))
+                        .child(
+                            Scroll::new(check("In a scroll view"))
+                                .height(40.0)
+                                .min_height(40.0),
+                        )
+                        .child(
+                            Surface::new()
+                                .border_width(1.0)
+                                .border_color(line)
+                                .child(check("In a card")),
+                        )
+                        .child(Surface::new().child(check("In a plain surface")))
+                        .child(
+                            Column::new()
+                                .child(check("With a neighbour"))
+                                .child(Surface::new().background(line).height(20.0)),
+                        )
+                        .into()
+                },
+                appearance,
+            );
+            let before = Shot::of(&driver);
+            let all = [Some(out); 3];
+            for (place, sides) in [
+                ("in the open", all),
+                ("in a scroll view", [Some(0.0), Some(0.0), Some(out)]),
+                // (On its edge, of which the card's border hides a point.)
+                ("in a card", [Some(-1.0); 3]),
+                ("in a surface that shows nothing", all),
+                ("over a neighbour", all),
+            ] {
+                driver.tab(MAIN, true);
+                driver.pump(SETTLE);
+                let check = driver.focused().expect("a check box");
+                let shot = Shot::of(&driver);
+                let got = ring_sides(&before, &shot, frame(&driver, check));
+                let near = |(a, b): (&Option<f32>, &Option<f32>)| match (a, b) {
+                    (Some(a), Some(b)) => (a - b).abs() < 0.75,
+                    (a, b) => a == b,
+                };
+                assert!(
+                    got.iter().zip(&sides).all(near),
+                    "{name} {appearance:?} {place}: {got:?}, not {sides:?}"
+                );
+            }
+            // It is no part of the control, nor of what paints it.
+            let last = driver.focused().expect("a check box");
+            let at = frame(&driver, last);
+            let root = driver.content_root(MAIN).expect("a content root");
+            let hit = root.pick(
+                f64::from(at.x + 12.0),
+                f64::from(at.y + at.height + 3.0),
+                gtk4::PickFlags::DEFAULT,
+            );
+            let control = driver.native_widget(last).expect("its widget");
+            assert!(
+                hit.is_none_or(|w| w != control && !w.is_ancestor(&control)),
+                "{name}: the ring takes the pointer"
+            );
+        }
+    }
+}
+
+/// A scroll view that moves over a focused check box: its ring stays round
+/// all of it, and what shows is cut with it.
+fn a_ring_is_cut_with_a_control_scrolled_half_away() {
+    let page = |focus: bool| {
+        let mut driver = boot_with(
+            DesignKit::paper().build(),
+            || {
+                Scroll::new(
+                    VStack::new()
+                        .padding(20.0)
+                        .child(Checkbox::new("Half away"))
+                        .child(Surface::new().height(900.0)),
+                )
+                .grow()
+                .into()
+            },
+            Appearance::Light,
+        );
+        if focus {
+            driver.tab(MAIN, true);
+        }
+        driver.pump(SETTLE);
+        driver
+    };
+    let (mut plain, mut ringed) = (page(false), page(true));
+    let check = ringed.focused().expect("the check box");
+    let scroll = nth(&ringed, WidgetKind::Scroll, 0);
+    // Scrolled by: the sides that show.
+    for (by, top) in [(0.0, Some(4.0)), (18.0, Some(2.0)), (30.0, None)] {
+        for driver in [&mut plain, &mut ringed] {
+            let widget = driver.native_widget(scroll).expect("the scroll view");
+            let mut inside = vec![widget];
+            let view = loop {
+                let widget = inside.pop().expect("a scrolled window");
+                if let Some(view) = widget.downcast_ref::<gtk4::ScrolledWindow>() {
+                    break view.clone();
+                }
+                inside.extend(widget.first_child());
+            };
+            view.vadjustment().set_value(by);
+            driver.pump(SETTLE);
+        }
+        let (before, after) = (Shot::of(&plain), Shot::of(&ringed));
+        let at = frame(&ringed, check);
+        assert_eq!(at.y, 20.0 - by as f32, "scrolled by {by}");
+        let x = at.x + 12.0;
+        let runs = changed_runs(&before, &after, |d| (x, d), at.y + at.height + 10.0);
+        let bottom = runs.last().expect("the ring's bottom").1 - at.y - at.height;
+        assert!((bottom - 4.0).abs() < 0.75, "by {by}: {runs:?}");
+        match top {
+            Some(top) => {
+                assert_eq!(runs.len(), 2, "by {by}: {runs:?}");
+                assert!((at.y - runs[0].0 - top).abs() < 0.75, "by {by}: {runs:?}");
+            }
+            None => assert_eq!(runs.len(), 1, "by {by}: the ring shrank, {runs:?}"),
+        }
+    }
+}
+
+/// A check box in a table's cell has the room its cell leaves, however far
+/// the table is scrolled.
+fn a_ring_in_a_scrolled_table_has_its_cells_room() {
+    let page = |focus: bool| {
+        let mut driver = boot_with(
+            DesignKit::paper().build(),
+            || {
+                Table::new(|| (0..200).collect(), |i: &u32| *i)
+                    .label("Tasks")
+                    .column(TableColumn::new("done", "Done", |_: &u32| {
+                        Cell::view(|| VStack::new().padding(6.0).child(Checkbox::new("Done")))
+                    }))
+                    .into()
+            },
+            Appearance::Light,
+        );
+        let table = nth(&driver, WidgetKind::Table, 0);
+        driver.scroll_table(table, 100).expect("a scroll");
+        driver.pump(SETTLE);
+        let window = driver.window(MAIN).expect("the window");
+        if focus {
+            let mut shown: Vec<_> = driver
+                .widgets()
+                .into_iter()
+                .filter(|(id, _)| {
+                    let role = driver.snapshot(*id).and_then(|s| s.a11y_role);
+                    role.as_deref() == Some("Checkbox")
+                })
+                .map(|(id, _)| (frame(&driver, id), id))
+                .filter(|(at, _)| at.y > 80.0)
+                .collect();
+            shown.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y));
+            driver.perform(shown[1].1, NativeAction::Focus);
+            gtk4::prelude::GtkWindowExt::set_focus_visible(&window, true);
+        }
+        driver.pump(SETTLE);
+        driver
+    };
+    let (plain, ringed) = (page(false), page(true));
+    let check = ringed.focused().expect("a check box");
+    let at = frame(&ringed, check);
+    let got = ring_sides(&Shot::of(&plain), &Shot::of(&ringed), at);
+    for side in got {
+        assert!(
+            side.is_some_and(|side| (side - 4.0).abs() < 0.75),
+            "{got:?} round {at:?}"
+        );
     }
 }
 

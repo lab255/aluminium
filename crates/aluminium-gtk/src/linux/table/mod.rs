@@ -1486,6 +1486,13 @@ impl Table {
         host.canvas().clone()
     }
 
+    /// How far the rows are scrolled: down, from the first one's top, and
+    /// sideways.
+    pub(crate) fn scroll_offset(&self) -> (f32, f32) {
+        let state = &self.inner.borrow().state;
+        (state.sideways() as f32, state.offset() as f32)
+    }
+
     /// Place each host at its cell's bounds in the rows' area, or away if
     /// its row is not in view; drop the hosts left empty.
     fn place_hosts(&self) {
@@ -1546,6 +1553,9 @@ impl Table {
             if self.clip.canvas().frame_of(&host) != Some(frame) {
                 self.clip.canvas().set_frame(&host, frame);
             }
+        }
+        if let Some(shared) = self.shared() {
+            super::ring::scrolled(&shared);
         }
     }
 

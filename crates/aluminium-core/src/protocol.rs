@@ -3007,8 +3007,9 @@ pub const CELL_ADVANCE_SLACK: f32 = 0.004;
 /// Installed with [`UiCore::set_native_geometry`](crate::UiCore::set_native_geometry);
 /// without one, every answer is `None` and the core uses its own layout.
 ///
-/// The core calls it only from inside `handle_event` or `flush`, so a
-/// backend must not hold a borrow of its own state across those calls
+/// The core calls it only from inside `handle_event`, `flush` or
+/// [`UiCore::focus_ring`](crate::UiCore::focus_ring), so a backend must not
+/// hold a borrow of its own state across those calls
 /// (the backends here release theirs before dispatching).
 pub trait NativeGeometry {
     /// How far the `Scroll` widget `scroll` is scrolled: the point of its

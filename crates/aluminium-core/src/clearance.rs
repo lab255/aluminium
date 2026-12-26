@@ -14,13 +14,14 @@
 //! part that changed is laid out without its room and given it again; the
 //! others keep theirs. That is done with the part *alone*, at the width its
 //! column gave it, so the window itself is laid out once, as it is without
-//! a thumb; if the part then has another size or place in it, all the
-//! content is looked at again. Whether the content overflows is asked of
+//! a thumb. Whether the content overflows is asked of
 //! the layout without the room too: each part knows how much taller its
 //! room made it, and the scroll view keeps the sum.
 //!
-//! A control's width in percent is one of the space clear of the thumb: a
-//! margin would only push it on, and two halves would no longer be equal.
+//! A control with a width in percent that reaches under the thumb has it of
+//! the space clear of the thumb: a margin would only push it on. So have
+//! the others in its row, for two halves to stay equal. One whose own box is
+//! clear keeps its width.
 
 use crate::layout::{through, unstack_grids, MeasureCtx, NodeMemo, MARGIN_EPSILON};
 use crate::metrics::PlatformMetrics;
@@ -128,9 +129,6 @@ struct Changed {
     parts: Vec<LKey>,
     /// The columns round them.
     columns: Vec<LKey>,
-    /// Those of its changed parts that have their room already, from a
-    /// layout of their own.
-    alone: Vec<Settled>,
 }
 
 /// A changed part that can be laid out alone.
@@ -157,14 +155,6 @@ impl Alone {
     pub(crate) fn available(&self) -> f32 {
         self.around.width
     }
-}
-
-/// A part with the room a layout of its own gave it.
-struct Settled {
-    part: LKey,
-    x: f32,
-    width: f32,
-    height: f32,
 }
 
 /// What [`Clearing::edits`] did, and what is left to do.
@@ -297,8 +287,7 @@ impl Clearing {
     /// `alone` has its room; it was `bare` high without.
     pub(crate) fn settled(&mut self, tree: &mut Tree<'_>, alone: &Alone, bare: f32) {
         let part = alone.part;
-        let size = tree.layout(part).size;
-        let taller = (size.height - bare).max(0.0);
+        let taller = (tree.layout(part).size.height - bare).max(0.0);
         if taller > 0.0 {
             if let Some(memo) = tree.memo.entry(part).map(|e| e.or_default()) {
                 memo.clear.taller = taller;
@@ -310,12 +299,6 @@ impl Clearing {
         }
         if let Some(changed) = self.changed.get_mut(&alone.scroll) {
             changed.parts.retain(|p| *p != part);
-            changed.alone.push(Settled {
-                part,
-                x: alone.x,
-                width: size.width,
-                height: size.height,
-            });
         }
     }
 
@@ -374,10 +357,7 @@ impl Clearing {
         let changed = self.changed.remove(&key).unwrap_or_default();
         let parts = match room {
             Some(room)
-                if !overflows
-                    || room.width != width
-                    || tree.moved(key, &changed.columns)
-                    || !tree.stayed(key, &changed.alone) =>
+                if !overflows || room.width != width || tree.moved(key, &changed.columns) =>
             {
                 // The content may fit now, or lies elsewhere: look at it
                 // without the room.
@@ -469,7 +449,7 @@ impl Clearing {
         given: &mut HashMap<LKey, Lacked>,
     ) -> bool {
         let mut lacking = Lacking::default();
-        tree.lacking(part, x, around, limit, &mut lacking);
+        tree.lacking(part, x, around.map(Basis::of), limit, &mut lacking);
         // What is a share of the thumb's space gets its share of what is
         // clear first: it may lack nothing then.
         for &(target, share) in &lacking.percent {
@@ -614,20 +594,7 @@ impl Tree<'_> {
             around: Inside {
                 x: from,
                 width: inner,
-                grid: false,
             },
-        })
-    }
-
-    /// Whether the parts laid out alone are in scroll view `key` as they
-    /// were by themselves.
-    fn stayed(&self, key: LKey, parts: &[Settled]) -> bool {
-        let same = |a: f32, b: f32| (a - b).abs() <= MARGIN_EPSILON;
-        parts.iter().all(|p| {
-            let size = self.layout(p.part).size;
-            same(size.width, p.width)
-                && same(size.height, p.height)
-                && same(self.left_of(p.part, key), p.x)
         })
     }
 
@@ -801,39 +768,84 @@ impl Tree<'_> {
         self.taffy.set_style(node, style).expect("taffy set_style");
     }
 
-    /// How much of what `key`'s widths are percentages of is clear of the
-    /// thumb, where they are and not all of it is. `around` is the inside
-    /// of what holds it, `x` and `width` its own.
-    fn clear_share(
-        &self,
-        key: LKey,
-        around: Option<Inside>,
-        (x, width): (f32, f32),
-        limit: f32,
-    ) -> Option<f32> {
-        if self.clear(key).is_some_and(|c| c.percent.is_some()) {
+    /// Whether one of `key`'s widths is in percent.
+    fn in_percent(&self, key: LKey) -> bool {
+        let style = self.taffy.style(self.nodes[key].taffy);
+        style.is_ok_and(|s| Percents::of(s).into_iter().any(|d| percent(d).is_some()))
+    }
+
+    /// How much of `basis`, which `key`'s widths are percentages of, is
+    /// clear of the thumb, where `key` reaches under it or stands in a row
+    /// with one like it that does.
+    fn clear_share(&self, key: LKey, basis: Option<Basis>, lacks: f32, limit: f32) -> Option<f32> {
+        let basis = basis.filter(|basis| lacks > MARGIN_EPSILON || basis.together)?;
+        if self.clear(key).is_some_and(|c| c.percent.is_some()) || !self.in_percent(key) {
             return None;
         }
-        let style = self.taffy.style(self.nodes[key].taffy).ok()?;
-        if Percents::of(style)
-            .into_iter()
-            .all(|d| percent(d).is_none())
-        {
-            return None;
-        }
-        let around = around?;
-        let of = match (around.grid, percent(style.size.width)) {
-            // Of its cell, which starts where it does.
-            (true, Some(p)) if p > 0.0 => Inside {
-                x,
-                width: width / p,
-                ..around
-            },
-            (true, _) => return None,
-            (false, _) => around,
+        let Inside { x, width } = basis.of;
+        let under = x + width - limit;
+        (under > MARGIN_EPSILON && width > under).then(|| (width - under) / width)
+    }
+
+    /// What the widths in percent of each of `key`'s children are
+    /// percentages of, in order: `inside`, or, in a grid, the columns of the
+    /// child's cell.
+    fn bases(&self, key: LKey, x: f32, inside: Inside, limit: f32) -> Vec<Basis> {
+        let node = &self.nodes[key];
+        let whole = Basis::of(inside);
+        let Ok(style) = self.taffy.style(node.taffy) else {
+            return vec![whole; node.children.len()];
         };
-        let under = of.x + of.width - limit;
-        (under > MARGIN_EPSILON && of.width > under).then(|| (of.width - under) / of.width)
+        if style.display == taffy::Display::Grid {
+            let taffy::DetailedLayoutInfo::Grid(grid) = self.taffy.detailed_layout_info(node.taffy)
+            else {
+                return vec![whole; node.children.len()];
+            };
+            // Where each column starts and ends: a gap lies before each of
+            // them, and one after the last.
+            let mut at = inside.x;
+            let columns: Vec<(f32, f32)> =
+                std::iter::zip(&grid.columns.gutters, &grid.columns.sizes)
+                    .map(|(gap, size)| {
+                        let from = at + gap;
+                        at = from + size;
+                        (from, at)
+                    })
+                    .collect();
+            let mut cells = grid.items.iter();
+            let in_cell = |&child: &LKey| {
+                let style = self.taffy.style(self.nodes[child].taffy).ok()?;
+                if style.display == taffy::Display::None
+                    || style.position == taffy::Position::Absolute
+                {
+                    return None;
+                }
+                // Lines count from 1.
+                let cell = cells.next()?;
+                let from = columns
+                    .get(usize::from(cell.column_start).checked_sub(1)?)?
+                    .0;
+                let to = columns.get(usize::from(cell.column_end).checked_sub(2)?)?.1;
+                Some(Basis::of(Inside {
+                    x: from,
+                    width: to - from,
+                }))
+            };
+            let bases = node.children.iter().map(in_cell);
+            return bases.map(|basis| basis.unwrap_or(whole)).collect();
+        }
+        let row = matches!(
+            style.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let together = row
+            && node.children.iter().any(|&child| {
+                let layout = self.layout(child);
+                x + layout.location.x + layout.size.width - limit > MARGIN_EPSILON
+                    && self.in_percent(child)
+                    && keeps_clear(&self.nodes[through(self.nodes, child)])
+            });
+        vec![Basis { together, ..whole }; node.children.len()]
     }
 
     /// The inside of `key`, which starts at `x`.
@@ -843,11 +855,9 @@ impl Tree<'_> {
             layout.padding.left + layout.border.left,
             layout.padding.right + layout.border.right,
         );
-        let style = self.taffy.style(self.nodes[key].taffy);
         Inside {
             x: x + left,
             width: layout.size.width - left - right,
-            grid: style.is_ok_and(|s| s.display == taffy::Display::Grid),
         }
     }
 
@@ -904,10 +914,10 @@ impl Tree<'_> {
         }
     }
 
-    /// What in `key`, which starts at `x` in `around`, must keep clear of
-    /// the thumb and reaches past `limit`, and by how much; and what has a
-    /// width in percent of a place that does.
-    fn lacking(&self, key: LKey, x: f32, around: Option<Inside>, limit: f32, out: &mut Lacking) {
+    /// What in `key`, which starts at `x`, must keep clear of the thumb and
+    /// reaches past `limit`, and by how much; and what of it has a width in
+    /// percent, `basis` being what `key`'s own is one of.
+    fn lacking(&self, key: LKey, x: f32, basis: Option<Basis>, limit: f32, out: &mut Lacking) {
         #[cfg(test)]
         CLEAR_VISITS.with(|n| n.set(n.get() + 1));
         let hidden = |s: &taffy::Style| s.display == taffy::Display::None;
@@ -921,20 +931,20 @@ impl Tree<'_> {
         let thumb = node.kind == ElementKind::Scroll
             && layout.content_size.height > layout.size.height + MARGIN_EPSILON;
         if thumb || keeps_clear(node) {
-            let width = layout.size.width;
-            if let Some(share) = self.clear_share(key, around, (x, width), limit) {
+            let lacks = x + layout.size.width - limit;
+            if let Some(share) = self.clear_share(key, basis, lacks, limit) {
                 out.percent.push((key, share));
             }
-            let lacks = x + width - limit;
             if lacks > MARGIN_EPSILON {
                 out.points.push((key, lacks));
             }
             return;
         }
         let inside = self.inside(inner, x);
-        for &child in &node.children {
+        let bases = self.bases(inner, x, inside, limit);
+        for (&child, basis) in node.children.iter().zip(bases) {
             let at = x + self.layout(child).location.x;
-            self.lacking(child, at, Some(inside), limit, out);
+            self.lacking(child, at, Some(basis), limit, out);
         }
     }
 }
@@ -944,6 +954,20 @@ impl Tree<'_> {
 pub(crate) struct Inside {
     x: f32,
     width: f32,
-    /// Its children are in cells.
-    grid: bool,
+}
+
+/// What a width in percent is one of.
+#[derive(Clone, Copy)]
+struct Basis {
+    of: Inside,
+    /// Another in the same row, with a width in percent too, reaches under
+    /// the thumb.
+    together: bool,
+}
+
+impl Basis {
+    fn of(of: Inside) -> Self {
+        let together = false;
+        Basis { of, together }
+    }
 }

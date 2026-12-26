@@ -2057,6 +2057,65 @@ fn the_focus_ring_shows_on_the_chosen_day() {
     assert!(chosen.1 > 0.0, "the chosen day keeps its outline");
 }
 
+/// The backends of Windows and GNOME ring the focused day themselves: the
+/// day's own border is the one it has without the focus. A click on the day
+/// that is chosen already changes nothing there. A theme's border for the
+/// focused day is drawn on every platform.
+#[test]
+fn a_day_has_a_focus_ring_of_its_own_only_where_the_backend_draws_none() {
+    use crate::theme::{ColorToken, StateStyle};
+    for platform in [Platform::Windows, Platform::Linux, Platform::MacOS] {
+        for authored in [false, true] {
+            let what = format!("{platform:?}, a border of the theme's: {authored}");
+            let system = System {
+                platform,
+                ..System::default()
+            };
+            let mut t = T::on(system, move || -> View {
+                ThemeScope::modify_with(
+                    move |t| {
+                        if authored {
+                            let day = &mut t.components.calendar_day;
+                            day.focused = StateStyle::default()
+                                .border(ColorToken::Label, crate::theme::Length::Points(5.0));
+                        }
+                    },
+                    || -> View {
+                        DatePicker::new(signal(date("2026-12-15")))
+                            .style(DatePickerStyle::Calendar)
+                            .test_id("due")
+                            .into()
+                    },
+                )
+                .into()
+            });
+            let border = |t: &T, day: &str| {
+                let w = t.ui.widget(t.id(day));
+                (w.border_width, w.border_color.filter(|c| c.a > 0))
+            };
+            let chosen = border(&t, "due.2026-12-15");
+            let plain = border(&t, "due.2026-12-16");
+            t.click("due.2026-12-15");
+            assert_eq!(t.focused(), "due.2026-12-15", "{what}");
+            let clicked = border(&t, "due.2026-12-15");
+            t.press(Key::ArrowRight);
+            assert_eq!(t.focused(), "due.2026-12-16", "{what}");
+            assert_eq!(border(&t, "due.2026-12-15"), chosen, "{what}: left");
+            let moved = border(&t, "due.2026-12-16");
+            if authored {
+                assert_eq!((clicked.0, moved.0), (5.0, 5.0), "{what}");
+                assert_eq!(clicked.1, moved.1, "{what}");
+            } else if platform == Platform::MacOS {
+                assert_ne!((clicked, moved), (chosen, plain), "{what}");
+                assert_ne!(clicked, chosen, "{what}");
+                assert_eq!(moved.0, 3.0, "{what}");
+            } else {
+                assert_eq!((clicked, moved), (chosen, plain), "{what}");
+            }
+        }
+    }
+}
+
 /// The chosen day of a disabled calendar does not look live: its outline is
 /// not the accent colour.
 #[test]
@@ -2123,11 +2182,10 @@ fn a_days_number_does_not_cover_its_outline() {
     t.click("due.open");
     let cell = t.id("due.2026-12-15");
     let day = t.ui.absolute_frame(cell);
-    let outline = Theme::for_platform(Platform::Windows)
-        .metrics
-        .get(crate::theme::MetricToken::FocusRingWidth);
-    let ring = t.ui.widget(cell).border_width;
-    assert!(ring > outline, "a two-tone ring is wider: {ring}");
+    // The outline, and the two lines of the ring Win32 draws over it.
+    let theme = Theme::for_platform(Platform::Windows);
+    let ring = crate::theme::FocusRingBands::within(&theme.metrics).depth();
+    assert!(ring > t.ui.widget(cell).border_width);
     let number =
         t.ui.widgets
             .iter()
