@@ -663,28 +663,55 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
         .child(struck_out(month, look, painter.clone()));
     let el = surface.el_mut();
     painter.paint(el, false);
+    // The ring: a theme's own focused border, or, where the backend draws
+    // none, one here. A backend's lies on the day's edge, over the outline
+    // the day has for another reason (it is today, or chosen).
+    let rings = super::super::state::rings_itself();
+    let paint = painter.clone();
+    let stroke = memo(move || {
+        let authored = paint
+            .theme
+            .with(|t| (paint.pick)(t).focused.border.is_some());
+        match ring.get() {
+            true if authored => Stroke::Authored,
+            true if rings => Stroke::Ring,
+            _ => Stroke::Style,
+        }
+    });
     let paint = painter.clone();
     crate::theme::push_dynamic_color_prop(
         el,
-        move || match ring.get() {
-            // The chosen day's outline and, on macOS, its fill have the
-            // ring's own colour: there the ring is drawn in the text's,
-            // which reads on both.
-            true if look.get().chosen && look.get().available => paint
-                .style()
-                .foreground
-                .unwrap_or(ColorToken::SelectedLabel.into()),
-            true => ColorToken::FocusRing.into(),
-            false => paint.style().border.unwrap_or(super::super::state::CLEAR),
+        move || {
+            let of_style = || paint.style().border.unwrap_or(super::super::state::CLEAR);
+            match stroke.get() {
+                Stroke::Authored => {
+                    let own = paint.theme.with(|t| (paint.pick)(t).focused.border);
+                    own.unwrap_or_else(of_style)
+                }
+                // The chosen day's outline and, on macOS, its fill have the
+                // ring's own colour: there the ring is drawn in the text's,
+                // which reads on both.
+                Stroke::Ring if look.get().chosen && look.get().available => paint
+                    .style()
+                    .foreground
+                    .unwrap_or(ColorToken::SelectedLabel.into()),
+                Stroke::Ring => ColorToken::FocusRing.into(),
+                Stroke::Style => of_style(),
+            }
         },
         Prop::BorderColor,
     );
     let paint = painter;
     el.push_dynamic(Prop::BorderWidth, move || {
-        paint.theme.with(|t| match ring.get() {
-            true if look.get().chosen => chosen_ring(t),
-            true => t.metrics.get(MetricToken::FocusRingWidth),
-            false => paint.style().border_width.map_or(0.0, |w| w.resolve(t)),
+        let of_style = |t: &Theme| paint.style().border_width.map_or(0.0, |w| w.resolve(t));
+        paint.theme.with(|t| match stroke.get() {
+            Stroke::Authored => {
+                let own = (paint.pick)(t).focused.border_width;
+                own.map_or_else(|| of_style(t), |w| w.resolve(t))
+            }
+            Stroke::Ring if look.get().chosen => chosen_ring(t),
+            Stroke::Ring => t.metrics.get(MetricToken::FocusRingWidth),
+            Stroke::Style => of_style(t),
         })
     });
     // A day that cannot be chosen is disabled to assistive technology, and
@@ -773,6 +800,17 @@ pub(super) const STRUCK_OUT: &str = "calendar.struck-out";
 fn number_width(p: &Picker, side: f32) -> f32 {
     let widest = p.digits_width(2, TextRole::Body) + p.label_chrome();
     (side - 2.0 * p.theme.with(chosen_ring)).max(widest.ceil())
+}
+
+/// Whose border a day shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Stroke {
+    /// Its style's, focused or not.
+    Style,
+    /// What the theme gives a focused day.
+    Authored,
+    /// A focus ring, where the backend draws none.
+    Ring,
 }
 
 /// The width of the chosen day's focus ring. A two-tone ring has its second

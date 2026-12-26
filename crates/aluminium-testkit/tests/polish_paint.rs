@@ -9,8 +9,8 @@ use aluminium_core::controls::{SearchField, Segmented};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::metrics::{ControlMetrics, ScrollMetrics};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{NativeParent, PointerButton, SystemColor, TextStyle};
-use aluminium_core::theme::{self, DesignKit, FocusRingBands, LayoutMetrics, Platform};
+use aluminium_core::protocol::{CornerRadii, NativeParent, PointerButton, SystemColor, TextStyle};
+use aluminium_core::theme::{self, DesignKit, LayoutMetrics, Platform};
 use aluminium_core::{
     App, Appearance, PlatformMetrics, Rect, UiCore, WidgetId, WidgetKind, Window, WindowId,
 };
@@ -848,67 +848,418 @@ fn a_windows_or_gnome_controls_focus_is_drawn_once() {
     }
 }
 
-/// A checkbox, switch or radio group stretched over a wide column has its
-/// ring round its mark and label, with the ring's own room outside them; a
-/// button, painted or borderless, round all of itself.
+/// The sides of `ui`'s focus ring: left, top, right and bottom, from those
+/// of what the control paints, outwards.
+fn ring_sides(ui: &HeadlessUi, control: WidgetId) -> [f32; 4] {
+    let own = ui.absolute_frame(control);
+    let mut painted: Option<[f32; 4]> = None;
+    let mut inside = vec![control];
+    while let Some(id) = inside.pop() {
+        let w = ui.widget(id);
+        let drawn = w.kind != WidgetKind::Surface
+            || w.border_width > 0.0
+            || w.background.is_some_and(|c| c.a > 0);
+        if drawn {
+            let f = ui.absolute_frame(id);
+            let f = [f.x, f.y, f.x + f.width, f.y + f.height];
+            painted = Some(painted.map_or(f, |p| {
+                [
+                    p[0].min(f[0]),
+                    p[1].min(f[1]),
+                    p[2].max(f[2]),
+                    p[3].max(f[3]),
+                ]
+            }));
+        }
+        inside.extend(ui.native_children(NativeParent::SurfaceContent(id)));
+    }
+    let p = painted.expect("it paints something");
+    let ring = ui.focus_ring().expect("a focused control").frame;
+    let (x, y) = (own.x + ring.x, own.y + ring.y);
+    [
+        p[0] - x,
+        p[1] - y,
+        x + ring.width - p[2],
+        y + ring.height - p[3],
+    ]
+}
+
+fn near(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
+}
+
+/// Both platforms whose backend draws the ring, with the ring's own depth:
+/// how far it lies outside a control without any room.
+fn ringed() -> [(Preset, Theme, f32); 2] {
+    [
+        (Preset::Windows, Theme::fluent(), FLUENT_RING),
+        (Preset::Gnome, Theme::adwaita(), ADWAITA_RING),
+    ]
+}
+
+/// The 2 points of air and the 2 of the ring.
+const OUT: f32 = 4.0;
+
+/// `view`'s "control" with the focus, in a 360 × 300 window.
+fn ring_in(preset: Preset, theme: &Theme, view: impl Fn() -> View + 'static) -> HeadlessUi {
+    let view = Rc::new(view);
+    let mut ui = mount(metrics(preset), theme.clone(), (360.0, 300.0), move || {
+        let view = view.clone();
+        ThemeScope::modify_with(|t| t.control_style = ControlStyle::Themed, move || view()).into()
+    });
+    let control = id(&ui, "control");
+    ui.focus(control);
+    ui
+}
+
+/// A checkbox whose shell is no higher than its label.
+fn task() -> Checkbox {
+    Checkbox::new("Task").test_id("control")
+}
+
+/// A checkbox, switch or radio group has its ring outside its mark and
+/// label, with air between, however wide its shell is; a button, painted or
+/// borderless, on its own frame.
 #[test]
 fn a_ring_is_round_what_a_control_paints_and_not_its_empty_width() {
-    for (preset, theme) in [
-        (Preset::Windows, Theme::fluent()),
-        (Preset::Gnome, Theme::adwaita()),
-    ] {
-        let depth = FocusRingBands::within(&theme.metrics).depth();
-        let mut ui = mount(metrics(preset), theme, (360.0, 400.0), || {
-            ThemeScope::modify_with(
-                |t| t.control_style = ControlStyle::Themed,
-                || {
-                    Column::new()
-                        .align(Align::Stretch)
-                        .child(Checkbox::new("Task").test_id("checkbox"))
-                        .child(Switch::new().width(360.0).test_id("switch"))
-                        .child(RadioGroup::new(["A", "B"]).test_id("radio"))
-                        .child(Button::new("Save").test_id("button"))
-                        .child(
-                            Button::new("More")
-                                .button_style(ButtonStyle::Plain)
-                                .test_id("plain"),
-                        )
-                },
-            )
-            .into()
-        });
-        for (name, whole) in [
-            ("checkbox", false),
-            ("switch", false),
-            ("radio", false),
-            ("button", true),
-            ("plain", true),
-        ] {
-            let control = id(&ui, name);
-            ui.focus(control);
+    type Make = fn() -> View;
+    let controls: [(&str, bool, Make); 5] = [
+        ("checkbox", false, || task().into()),
+        ("switch", false, || {
+            Switch::new().width(280.0).test_id("control").into()
+        }),
+        ("radio", false, || {
+            RadioGroup::new(["A", "B"]).test_id("control").into()
+        }),
+        ("button", true, || {
+            Button::new("Save").test_id("control").into()
+        }),
+        ("plain", true, || {
+            let plain = Button::new("More").button_style(ButtonStyle::Plain);
+            plain.test_id("control").into()
+        }),
+    ];
+    for (preset, theme, _) in ringed() {
+        for (name, whole, make) in controls {
+            let ui = ring_in(preset, &theme, move || {
+                Column::new()
+                    .padding(40.0)
+                    .align(Align::Stretch)
+                    .child(make())
+                    .into()
+            });
+            let control = id(&ui, "control");
             let frame = ui.absolute_frame(control);
-            assert_eq!(frame.width, 360.0, "{preset:?} {name}: stretched");
-            let ring = ui.focus_ring_frame(depth).expect("it has the focus");
+            assert_eq!(frame.width, 280.0, "{preset:?} {name}: stretched");
+            let ring = ui.focus_ring().unwrap();
+            assert_eq!(ring.clip, NativeParent::Window(W));
+            if name == "switch" {
+                // Its track is a capsule, and so is the ring round it.
+                let ends = CornerRadii::all(ring.frame.height / 2.0);
+                assert_eq!(ring.radii, ends, "{preset:?}");
+            }
+            assert_eq!(ring.origin, (40.0, 40.0));
             if whole {
-                assert_eq!(ring, frame, "{preset:?} {name}");
+                let own = Rect::new(0.0, 0.0, frame.width, frame.height);
+                assert_eq!(ring.frame, own, "{preset:?} {name}");
                 continue;
             }
-            assert!(ring.width < 180.0, "{preset:?} {name}: {ring:?}");
-            assert!(ring.x >= frame.x && ring.y >= frame.y);
-            assert!(ring.y + ring.height <= frame.y + frame.height);
-            // Its last part ends the ring's depth before the ring does.
-            let mut end = 0.0f32;
-            let mut inside = vec![control];
-            while let Some(id) = inside.pop() {
-                let w = ui.widget(id);
-                if w.kind == WidgetKind::Label || w.border_width > 0.0 {
-                    let f = ui.absolute_frame(id);
-                    end = end.max(f.x + f.width);
-                }
-                inside.extend(ui.native_children(NativeParent::SurfaceContent(id)));
+            assert!(ring.frame.width < 180.0, "{preset:?} {name}: {ring:?}");
+            let sides = ring_sides(&ui, control);
+            assert!(near(&sides, &[OUT; 4]), "{preset:?} {name}: {sides:?}");
+        }
+    }
+}
+
+/// A side without room moves in until it fits, by itself, and at worst to
+/// where the ring lies on the control's edge.
+#[test]
+fn a_rings_side_without_room_moves_in_alone() {
+    let red = Rgba::rgb(200, 0, 0);
+    for (preset, theme, depth) in ringed() {
+        // (what, the control's place, the sides expected)
+        type Place = fn(Rgba) -> View;
+        let places: [(&str, Place, [Option<f32>; 4]); 5] = [
+            (
+                "at the edge of a scroll view",
+                |_| {
+                    let page = Column::new()
+                        .padding(Edges {
+                            top: 20.0,
+                            ..Edges::default()
+                        })
+                        .child(task())
+                        .child(Surface::new().min_height(900.0));
+                    let scroll = Scroll::new(page);
+                    Column::new().padding(30.0).child(scroll.grow()).into()
+                },
+                [Some(0.0), Some(OUT), Some(OUT), Some(OUT)],
+            ),
+            (
+                "at the edge of a card without padding",
+                |red| {
+                    let card = Surface::new().background(red).corner_radius(8.0);
+                    let card = card.child(task()).child(Surface::new().min_height(40.0));
+                    Column::new().padding(30.0).child(card).into()
+                },
+                [Some(0.0), None, Some(OUT), Some(OUT)],
+            ),
+            (
+                "a point inside a card's border",
+                |red| {
+                    let card = Surface::new().border_width(1.0).border_color(red);
+                    let card = card.padding(3.0).child(task());
+                    Column::new().padding(30.0).child(card).into()
+                },
+                [Some(2.0), None, Some(OUT), None],
+            ),
+            (
+                "beside neighbours without a gap",
+                |red| {
+                    let next = || Surface::new().background(red).height(30.0);
+                    let rows = Column::new().child(next()).child(task()).child(next());
+                    Column::new().padding(30.0).child(rows).into()
+                },
+                [Some(OUT); 4],
+            ),
+            (
+                "at the window's edge",
+                |_| Column::new().child(task()).into(),
+                [Some(0.0), None, Some(OUT), Some(OUT)],
+            ),
+        ];
+        for (what, place, expected) in places {
+            let ui = ring_in(preset, &theme, move || place(red));
+            let sides = ring_sides(&ui, id(&ui, "control"));
+            for (at, expected) in sides.into_iter().zip(expected) {
+                let right = match expected {
+                    Some(by) => (at - by).abs() < 0.01,
+                    // As far as the shell and the clip leave: a label is
+                    // not as high as its shell on every platform.
+                    None => (0.0..=OUT).contains(&at) && (at <= depth || at == OUT),
+                };
+                assert!(right, "{preset:?} {what}: {sides:?}, not {expected:?}");
             }
-            let clear = ring.x + ring.width - end;
-            assert!((clear - depth).abs() < 0.01, "{preset:?} {name}: {clear}");
+        }
+    }
+}
+
+/// While the control scrolls out of view its ring goes with it: it comes no
+/// further in than onto the control's edge, and is cut there.
+#[test]
+fn a_ring_is_cut_with_a_control_scrolled_half_away() {
+    for (preset, theme, depth) in ringed() {
+        let mut ui = ring_in(preset, &theme, || {
+            let page = Column::new()
+                .padding(20.0)
+                .child(task())
+                .child(Surface::new().min_height(900.0));
+            Scroll::new(page).test_id("scroll").into()
+        });
+        let (control, scroll) = (id(&ui, "control"), id(&ui, "scroll"));
+        let open = ui.focus_ring().unwrap();
+        assert_eq!(open.clip, NativeParent::ScrollContent(scroll));
+        assert_eq!(open.origin, (20.0, 20.0));
+        assert!(near(&ring_sides(&ui, control), &[OUT; 4]));
+        // What it paints starts this far down in the page.
+        let top = 20.0 + open.frame.y + OUT;
+        // With room for the ring, for 3 points and 1 of it, for none, and
+        // with half of the control gone.
+        for (left, side) in [
+            (4.0f32, 4.0f32),
+            (3.0, 3.0),
+            (1.0, 1.0),
+            (0.0, 0.0),
+            (-10.0, 0.0),
+        ] {
+            ui.scroll_to(scroll, 0.0, top - left);
+            let ring = ui.focus_ring().unwrap();
+            let sides = ring_sides(&ui, control);
+            // The shell may be higher than its parts: the ring then stops
+            // before it comes to them.
+            let inmost = depth.min(-ring.frame.y.min(0.0) + open.frame.y + OUT);
+            assert!(
+                (sides[0], sides[2], sides[3]) == (OUT, OUT, OUT)
+                    && (sides[1] - side.max(inmost)).abs() < 0.01,
+                "{preset:?} {left}: {sides:?}, {inmost}"
+            );
+            // It is cut at the view's edge, and drawn where the control is
+            // in the page.
+            assert!((ring.room.y - (open.frame.y + OUT - left)).abs() < 0.01);
+            assert_eq!(ring.origin, open.origin);
+        }
+        // Scrolled with room on every side it does not change.
+        ui.scroll_to(scroll, 0.0, 0.0);
+        assert_eq!(ui.focus_ring().unwrap(), open);
+        ui.scroll_to(scroll, 0.0, 7.0);
+        assert_eq!(ui.focus_ring().unwrap().frame, open.frame);
+    }
+}
+
+/// Every clip round the control counts, and the nearest is named: not a
+/// surface between that paints nothing.
+#[test]
+fn a_ring_names_the_nearest_clip_and_has_the_room_of_all() {
+    let (preset, theme, _) = ringed()[1].clone();
+    let mut ui = ring_in(preset, &theme, || {
+        let card = Surface::new()
+            .background(Rgba::rgb(240, 240, 240))
+            .padding(3.0)
+            .test_id("card")
+            .child(
+                Surface::new()
+                    .padding(1.0)
+                    .test_id("plain")
+                    .child(Row::new().child(task())),
+            );
+        let page = Column::new()
+            .child(card)
+            .child(Surface::new().min_height(900.0));
+        Column::new()
+            .padding(10.0)
+            .child(Scroll::new(page).test_id("scroll").grow())
+            .into()
+    });
+    let (card, scroll) = (id(&ui, "card"), id(&ui, "scroll"));
+    let ring = ui.focus_ring().unwrap();
+    assert_eq!(ring.clip, NativeParent::SurfaceContent(card));
+    assert_eq!(ring.origin, (4.0, 4.0), "in the card, not in the plain one");
+    assert_eq!(ring_sides(&ui, id(&ui, "control"))[0], OUT);
+    let height = ui.widget(card).frame.height;
+    assert_eq!((ring.room.y, ring.room.height), (-4.0, height));
+    // The scroll view takes the card's top: the room is what both leave.
+    ui.scroll_to(scroll, 0.0, 6.0);
+    let ring = ui.focus_ring().unwrap();
+    assert_eq!(ring.clip, NativeParent::SurfaceContent(card));
+    assert_eq!((ring.room.y, ring.room.height), (2.0, height - 6.0));
+}
+
+/// A pane of a split view and a table's cell cut what is in them, and a
+/// cell goes with its table's rows.
+#[test]
+fn a_ring_stays_in_its_pane_and_its_tables_cell() {
+    use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
+    let (preset, theme, _) = ringed()[1].clone();
+    let ui = ring_in(preset, &theme, || {
+        SplitView::new()
+            .pane(Pane::new(Text::new("Sidebar")).size(120.0))
+            .pane(Pane::new(Column::new().padding(1.0).child(task())))
+            .into()
+    });
+    let ring = ui.focus_ring().unwrap();
+    assert!(matches!(ring.clip, NativeParent::SplitPane { pane: 1, .. }));
+    assert_eq!(ring.origin, (1.0, 1.0));
+    assert_eq!((ring.room.x, ring.room.y), (-1.0, -1.0));
+    assert!(ring.room.width < 360.0 - 120.0 + 0.01, "{ring:?}");
+    assert_eq!(ring_sides(&ui, id(&ui, "control"))[0], 1.0);
+
+    let ui = ring_in(preset, &theme, || {
+        let on = TableColumn::new("on", "On", |i: &u32| {
+            let i = *i;
+            TableCell::view(move || match i {
+                1 => Checkbox::new("").test_id("control"),
+                _ => Checkbox::new(""),
+            })
+        });
+        Table::new(|| vec![0u32, 1, 2], |i: &u32| *i)
+            .column(on)
+            .into()
+    });
+    let ring = ui.focus_ring().unwrap();
+    let NativeParent::TableCell(cell) = ring.clip else {
+        panic!("{ring:?}");
+    };
+    // The cell is no higher than its row, and in the table.
+    let table = ui.absolute_frame(cell.table);
+    let at = ui.absolute_frame(id(&ui, "control"));
+    let (x, y) = (at.x + ring.room.x, at.y + ring.room.y);
+    let inside = |at: f32, long: f32, from: f32, whole: f32| {
+        at >= from - 0.01 && at + long <= from + whole + 0.01
+    };
+    assert!(inside(x, ring.room.width, table.x, table.width), "{ring:?}");
+    assert!(
+        inside(y, ring.room.height, table.y, table.height),
+        "{ring:?}"
+    );
+    assert!(ring.room.height < table.height / 2.0, "{ring:?}");
+    assert!(ring.origin.0 >= 0.0 && ring.origin.1 >= 0.0, "{ring:?}");
+}
+
+/// What else the ring round `control` lies on in part: labels, shapes and
+/// painting surfaces beside it.
+fn under_ring(ui: &HeadlessUi, control: WidgetId) -> Vec<(WidgetId, Rect)> {
+    let own = ui.absolute_frame(control);
+    let ring = ui.focus_ring().unwrap().frame;
+    let (left, top) = (own.x + ring.x, own.y + ring.y);
+    let (right, bottom) = (left + ring.width, top + ring.height);
+    let of_control = |id: WidgetId| {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            if id == control {
+                return true;
+            }
+            at = ui.widget(id).parent.container();
+        }
+        false
+    };
+    let beside = ui.widgets.iter().filter_map(|(&id, w)| {
+        let f = ui.absolute_frame(id);
+        let (r, b) = (f.x + f.width, f.y + f.height);
+        let on = f.x < right && r > left && f.y < bottom && b > top;
+        // What it lies in altogether is its ground.
+        let ground = f.x <= left && r >= right && f.y <= top && b >= bottom;
+        let shows = w.kind != WidgetKind::Surface || w.background.is_some_and(|c| c.a > 0);
+        (shows && !w.hidden && on && !ground && !of_control(id)).then_some((id, f))
+    });
+    beside.collect()
+}
+
+/// The kit's own rows leave the ring its room, and lie clear of it.
+#[test]
+fn the_kits_forms_and_lists_leave_a_ring_its_room() {
+    use aluminium_core::components::content::{Field, Form, List, ListRow, Section};
+    for (preset, theme, _) in ringed() {
+        type Place = fn() -> View;
+        let places: [(&str, Place); 4] = [
+            ("a stack", || {
+                VStack::new()
+                    .padding(Space::Md)
+                    .child(Checkbox::new("Before"))
+                    .child(task())
+                    .child(Checkbox::new("After"))
+                    .into()
+            }),
+            ("a form", || {
+                Form::new()
+                    .field(Field::checkbox("Before", signal(true)))
+                    .field(Field::new("Task", task))
+                    .field(Field::checkbox("After", signal(true)))
+                    .into()
+            }),
+            ("a section", || {
+                let task = || Switch::new().test_id("control");
+                let section = Section::new("Section")
+                    .field(Field::toggle("Before", signal(true)))
+                    .field(Field::new("Task", task))
+                    .field(Field::toggle("After", signal(true)));
+                Form::new().section(section).into()
+            }),
+            ("a list", || {
+                let control = |i: &u32| match i {
+                    1 => Switch::new().test_id("control"),
+                    _ => Switch::new(),
+                };
+                let row = move |i: &u32| ListRow::new(format!("Row {i}")).accessory(control(i));
+                List::new(|| vec![0u32, 1, 2], |i| *i, row).into()
+            }),
+        ];
+        for (what, place) in places {
+            let ui = ring_in(preset, &theme, place);
+            let control = id(&ui, "control");
+            let sides = ring_sides(&ui, control);
+            assert!(near(&sides, &[OUT; 4]), "{preset:?} {what}: {sides:?}");
+            let covered = under_ring(&ui, control);
+            assert!(covered.is_empty(), "{preset:?} {what}: {covered:?}");
         }
     }
 }
@@ -1301,9 +1652,11 @@ fn all_frames(ui: &HeadlessUi) -> Vec<(WidgetKind, Rect)> {
 /// fitting to overflowing and back.
 #[test]
 fn an_edited_page_is_the_page_opened_so() {
-    use aluminium_core::components::{Grid, GridCollapse, GridColumn, GridItem, HStack};
+    use aluminium_core::components::{
+        ColumnWidth, Grid, GridCollapse, GridColumn, GridItem, HStack,
+    };
     const ROWS: usize = 6;
-    const KINDS: u32 = 14;
+    const KINDS: u32 = 16;
     fn words(n: u32) -> String {
         "one two three four five six seven ".repeat(1 + n as usize % 5)
     }
@@ -1351,6 +1704,20 @@ fn an_edited_page_is_the_page_opened_so() {
                 .child(Button::new("Open"))
                 .into(),
             11 => control().hidden(true).into(),
+            13 => Grid::new()
+                .columns([
+                    GridColumn::new(ColumnWidth::Points(375.0)),
+                    GridColumn::fill(),
+                ])
+                .row([
+                    GridItem::new(TextInput::new().width_percent(25.0)).justify(Align::End),
+                    GridItem::new(TextInput::new().width_percent(60.0)).justify(Align::End),
+                ])
+                .into(),
+            14 => Grid::new()
+                .columns([GridColumn::fill()])
+                .row([GridItem::new(TextInput::new().width_percent(50.0)).justify(Align::Center)])
+                .into(),
             12 => control().max_width(495.0).margin(Edges::all(2.0)).into(),
             _ => Text::new("Plain").into(),
         }
@@ -1431,10 +1798,45 @@ fn an_edited_page_is_the_page_opened_so() {
     }
 }
 
-/// A width in percent is one of the space clear of the thumb, whatever
-/// stands beside it, and however the content came to it.
+/// A row whose text wraps, in a column with a height of its own: by itself
+/// it is far higher than the column lets it be, so its frame is the
+/// window's layout to give, not the one of the row alone.
+#[test]
+fn a_row_squeezed_by_its_column_is_as_in_a_page_opened_so() {
+    let page = |long: Signal<bool>, high: f32| {
+        thumbed(move || {
+            let text = move || "one two three four five ".repeat(if long.get() { 90 } else { 2 });
+            let row = Row::new()
+                .child(Text::dynamic(text).wrap().grow().test_id("text"))
+                .child(Button::new("Clear").test_id("clear"));
+            let row = Surface::new().child(row).test_id("row");
+            let column = Column::new()
+                .height(high)
+                .child(row)
+                .child(Surface::new().height(32.0).focusable(true).test_id("after"));
+            Scroll::new(column.child(Surface::new().height(900.0))).into()
+        })
+    };
+    for high in [60.0, 120.0, 300.0, 450.0] {
+        let (long, other) = (signal(false), signal(true));
+        let (mut ui, opened) = (page(long, high), page(other, high));
+        long.set(true);
+        ui.flush();
+        assert_eq!(all_frames(&ui), all_frames(&opened), "{high}: longer");
+        long.set(false);
+        other.set(false);
+        ui.flush();
+        let opened = page(other, high);
+        assert_eq!(all_frames(&ui), all_frames(&opened), "{high}: shorter");
+    }
+}
+
+/// A width in percent that reaches under the thumb is one of the space
+/// clear of it, whatever stands beside it, and however the content came to
+/// it. A field whose own box is clear of the thumb does not change.
 #[test]
 fn a_width_in_percent_is_of_what_the_thumb_leaves() {
+    use aluminium_core::components::{ColumnWidth, Grid, GridColumn, GridItem};
     let field =
         |name: &'static str, percent: f32| TextInput::new().width_percent(percent).test_id(name);
     let page = move |state: u32| -> View {
@@ -1451,14 +1853,45 @@ fn a_width_in_percent_is_of_what_the_thumb_leaves() {
                 .child(Text::new("Name").width(100.0))
                 .child(field("a", 100.0))
                 .into(),
-            // Clear of it by itself, and still half: below a row of two
-            // halves it is as wide as one.
+            // Clear of it by itself.
             3 => field("a", 50.0).into(),
             // In a box as wide as the content.
             4 => Surface::new()
                 .width_percent(100.0)
                 .padding(4.0)
                 .child(field("a", 100.0))
+                .into(),
+            // In a grid's cells: one that ends far from the thumb, one that
+            // ends at the window's edge, both, and one over a gap.
+            7 => Grid::new()
+                .columns([
+                    GridColumn::new(ColumnWidth::Points(375.0)),
+                    GridColumn::fill(),
+                ])
+                .column_gap(0.0)
+                .row([
+                    GridItem::new(field("a", 25.0)).justify(Align::End),
+                    GridItem::new(field("b", 100.0)),
+                ])
+                .into(),
+            8 => Grid::new()
+                .columns([GridColumn::fill()])
+                .row([GridItem::new(field("a", 50.0)).justify(Align::Center)])
+                .row([GridItem::new(field("b", 100.0))])
+                .into(),
+            9 => Grid::new()
+                .columns([
+                    GridColumn::new(ColumnWidth::Points(100.0)),
+                    GridColumn::new(ColumnWidth::Points(180.0)),
+                    GridColumn::fill(),
+                ])
+                .column_gap(20.0)
+                .padding(10.0)
+                .row([GridItem::new(field("a", 100.0)).span(2)])
+                .row([
+                    GridItem::new(Text::new("Name")),
+                    GridItem::new(field("b", 50.0)).span(2).justify(Align::End),
+                ])
                 .into(),
             _ => Text::new("Nothing").into(),
         };
@@ -1468,11 +1901,16 @@ fn a_width_in_percent_is_of_what_the_thumb_leaves() {
             .into()
     };
     let edges = [
+        // The reviewer's.
+        (7, vec![("a", 281.25, 375.0), ("b", 375.0, 491.0)]),
+        (8, vec![("a", 125.0, 375.0), ("b", 0.0, 491.0)]),
         (0, vec![("a", 0.0, 491.0)]),
         (1, vec![("a", 0.0, 245.5), ("b", 245.5, 491.0)]),
         (2, vec![("a", 90.0, 491.0)]),
-        (3, vec![("a", 0.0, 245.5)]),
+        (3, vec![("a", 0.0, 250.0)]),
         (4, vec![("a", 4.0, 491.0)]),
+        // The second starts at 130; its cell ends at 490, clear by itself.
+        (9, vec![("a", 10.0, 310.0), ("b", 310.0, 490.0)]),
     ];
     let at = |ui: &HeadlessUi, name: &str| {
         let f = ui.absolute_frame(id(ui, name));

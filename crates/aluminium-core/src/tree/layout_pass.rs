@@ -490,6 +490,20 @@ pub(crate) struct Emitted {
     children: Option<ChildBoxes>,
 }
 
+impl Emitted {
+    /// The node's box as emitted, in its window's coordinates (its cell's,
+    /// in a table), with nothing scrolled.
+    pub(super) fn frame(&self) -> Rect {
+        let [x, y] = &self.edges;
+        Rect::new(
+            x.snapped_near,
+            y.snapped_near,
+            (x.snapped_far - x.snapped_near).max(0.0),
+            (y.snapped_far - y.snapped_near).max(0.0),
+        )
+    }
+}
+
 /// A parent's children as last snapped: the same content box and raw
 /// boxes snap to the same boxes.
 struct ChildBoxes {

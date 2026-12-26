@@ -1956,32 +1956,15 @@ impl HeadlessUi {
         Some(crate::theme::focused_row(rows).unwrap_or(focused))
     }
 
-    /// The frame of the focus ring round [`focus_visual`](Self::focus_visual),
-    /// in the window's coordinates, for a backend that draws the ring
-    /// itself: the rule of [`ring_frame`](crate::theme::ring_frame), with
-    /// `depth` the ring's.
-    pub fn focus_ring_frame(&self, depth: f32) -> Option<Rect> {
+    /// The focus ring round [`focus_visual`](Self::focus_visual), for a
+    /// backend that draws it itself: [`UiCore::focus_ring`] with the theme
+    /// there. Its `frame` and `room` are in the control's own coordinates;
+    /// [`absolute_frame`](Self::absolute_frame) says where that is.
+    pub fn focus_ring(&self) -> Option<crate::RingPlace> {
         let ringed = self.focus_visual()?;
-        let paints = |w: &FakeWidget| {
-            let seen = |c: Option<Rgba>| c.is_some_and(|c| c.a > 0);
-            seen(w.background) || (w.border_width > 0.0 && seen(w.border_color))
-        };
-        let surface = &self.widgets[&ringed];
-        let whole = paints(surface) || !crate::theme::rings_its_parts(surface.a11y_role);
-        let mut parts = Vec::new();
-        let mut inside = self.native_children(NativeParent::SurfaceContent(ringed));
-        while let Some(id) = inside.pop() {
-            let w = &self.widgets[&id];
-            if w.hidden {
-                continue;
-            }
-            if w.kind != WidgetKind::Surface || paints(w) {
-                parts.push(self.absolute_frame(id));
-            }
-            inside.extend(self.native_children(NativeParent::SurfaceContent(id)));
-        }
-        let frame = self.absolute_frame(ringed);
-        Some(crate::theme::ring_frame(frame, whole, parts, depth))
+        let place = crate::theme::ThemePlace::Widget(ringed);
+        let theme = self.core.theme_at(place)?;
+        self.core.focus_ring(ringed, &theme.theme().metrics)
     }
 
     /// Whether no scroll view, nor the window, cuts any of `id`.
