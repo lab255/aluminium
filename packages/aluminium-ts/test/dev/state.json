@@ -1,0 +1,41 @@
+[
+  { "name": "what the user did", "do": [
+    { "cmd": "click", "label": "Add" },
+    { "cmd": "click", "label": "Add" },
+    { "check": "text", "is": "one 2" },
+    { "cmd": "type", "label": "Unbound", "text": "typed" },
+    { "cmd": "scroll", "kind": "Scroll", "y": 300 },
+    { "cmd": "scrollRows", "of": "Own", "top": 50 },
+    { "cmd": "row", "of": "Own", "index": 52, "do": "click" },
+    { "cmd": "scrollRows", "of": "Bound", "top": 80 },
+    { "cmd": "row", "of": "Bound", "index": 81, "do": "click" },
+    { "cmd": "click", "label": "Print" },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "scrollCells", "line": 4 },
+    { "cmd": "focus", "label": "Unbound" },
+    { "remember": "before", "of": [
+      { "cmd": "ids" },
+      { "cmd": "focused" },
+      { "cmd": "scroll", "kind": "Scroll" },
+      { "cmd": "table", "of": "Own" },
+      { "cmd": "table", "of": "Bound" },
+      { "cmd": "cells" }] },
+    { "cmd": "cells", "is": { "top": 4, "rows": ["old 4", "old 5"] } },
+    { "cmd": "scroll", "kind": "Scroll", "is": 300 }] },
+  { "name": "a change of two files, one of them new, leaves all of it", "do": [
+    { "apply": {
+        "edit": { "app.ts": [["count.get() + 1", "count.get() + 10"], ["typed $", "new $"], ["size $", "now $"]] },
+        "files": { "label.ts": "export { label } from './more.ts';", "more.ts": "export const label = 'two';" } },
+      "is": { "outcome": "applied", "version": 1, "runtimeErrors": [], "ignored": [],
+        "kept": { "nodes": 95, "signals": 5, "slots": ["grid"] },
+        "lost": { "remounted": [], "signals": [], "requests": 0, "timers": 0, "dialogs": 0 } } },
+    { "check": "same", "as": "before" },
+    { "check": "text", "is": "two 2" }] },
+  { "name": "a kept grid says its size once more, to the new code", "do": [
+    { "check": "text", "is": "now 70 by 7" }] },
+  { "name": "the new handlers run", "do": [
+    { "cmd": "click", "label": "Add" },
+    { "check": "text", "is": "two 12" },
+    { "cmd": "typeCells", "text": "ls" },
+    { "check": "text", "is": "new ls" }] }
+]

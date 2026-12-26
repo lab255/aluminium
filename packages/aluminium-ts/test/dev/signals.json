@@ -1,0 +1,41 @@
+[
+  { "name": "the user changes them all", "do": [
+    { "cmd": "click", "label": "Change" },
+    { "cmd": "click", "label": "Local" },
+    { "cmd": "type", "label": "Bound", "text": "Ada" },
+    { "check": "text", "is": "items 1@0,2@5 2 true true" }] },
+  { "name": "they keep their values while their lines are the same, wherever those are", "do": [
+    { "apply": { "edit": { "app.ts": [["class Thing", "// moved\n\nclass Thing"]] } },
+      "is": { "outcome": "applied",
+        "kept": { "signals": 9 },
+        "lost": { "signals": [{ "at": "app.ts:18", "reason": "notPlainData" }] } } },
+    { "check": "text", "is": "count 7 14" },
+    { "cmd": "value", "label": "Bound", "is": "Ada" },
+    { "check": "text", "is": "items 1@0,2@5 2 true true" },
+    { "check": "text", "is": "thing a true" },
+    { "check": "text", "is": "sizes {\"a\":3,\"b\":4}" },
+    { "check": "text", "is": "each 1 two" },
+    { "check": "text", "is": "local 5" }] },
+  { "name": "a changed line starts anew", "do": [
+    { "apply": { "edit": { "app.ts": [["signal(0);\nconst name", "signal(10);\nconst name"]] } },
+      "is": { "outcome": "applied", "lost": { "signals": [
+        { "at": "app.ts:16", "reason": "notPlainData" }, { "at": "app.ts:13", "reason": "lineChanged" }] } } },
+    { "check": "text", "is": "count 10 20" }] },
+  { "name": "so does one whose first value has another shape", "do": [
+    { "apply": { "edit": { "app.ts": [["class Thing", "const start = () => ({ a: 1, b: 2 });\nclass Thing"], ["signal({ a: 1, b: 2 })", "signal(start())"]] } },
+      "is": { "outcome": "applied" } },
+    { "cmd": "click", "label": "Change" },
+    { "apply": { "edit": { "app.ts": [["class Thing", "const start = () => ({ a: 1, c: 2 });\nclass Thing"], ["signal({ a: 1, b: 2 })", "signal(start())"], ["sizes.set({ a: 3, b: 4 })", "sizes.set({ a: 3, c: 4 })"]] } },
+      "is": { "outcome": "applied", "lost": { "signals": [
+        { "at": "app.ts:17", "reason": "notPlainData" }, { "at": "app.ts:18", "reason": "shape" }] } } },
+    { "check": "text", "is": "sizes {\"a\":1,\"c\":2}" }] },
+  { "name": "one that held nothing at first keeps what it has", "do": [
+    { "check": "text", "is": "items 1@0,2@5,2@5 2 true true" }] },
+  { "name": "the same line twice: each has its own", "do": [
+    { "check": "text", "is": "each 1 two" }] },
+  { "name": "after a version that failed the values are those of the one that runs", "do": [
+    { "apply": { "edit": { "app.ts": [["// here", "count.set(99); throw new Error('no');"]] } }, "is": { "outcome": "failed" } },
+    { "check": "text", "is": "count 7 14" },
+    { "apply": { "edit": { "app.ts": [] } }, "is": { "outcome": "applied" } },
+    { "check": "text", "is": "count 7 14" }] }
+]
