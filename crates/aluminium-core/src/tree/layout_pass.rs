@@ -145,6 +145,8 @@ impl Tree {
             );
 
             let compute = |taffy: &mut taffy::TaffyTree<MeasureCtx>| {
+                #[cfg(test)]
+                COMPUTES.with(|n| n.set(n.get() + 1));
                 taffy
                     .compute_layout_with_measure(
                         root_taffy,
@@ -354,6 +356,8 @@ fn relax_scroll_ancestors(
 thread_local! {
     /// Nodes the scroll-ancestor relaxation walked, on this thread.
     pub(crate) static RELAX_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Times a window's tree was laid out, on this thread.
+    pub(crate) static COMPUTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Nodes the frame emission walked, on this thread.
     pub(crate) static EMIT_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

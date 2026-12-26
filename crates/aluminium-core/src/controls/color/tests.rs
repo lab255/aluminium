@@ -2777,6 +2777,67 @@ fn a_swatchs_ring_is_clear_of_the_next_one() {
     }
 }
 
+/// A swatch and the gap round it are one target: a press may cross from one
+/// to the other, and the colour is the one it went down on. A palette that
+/// changes meanwhile cancels it, wherever it went down.
+#[test]
+fn a_press_in_a_swatchs_cell_is_of_the_colour_it_went_down_on() {
+    let system = System {
+        platform: Platform::Windows,
+        body: 14.0,
+    };
+    // From the second swatch's box: in the middle, in its side of the gap,
+    // and in the gap below.
+    let places = [(15.0, 15.0), (-0.5, 5.0), (15.0, 31.0)];
+    for down in places {
+        for up in places {
+            for changes in [false, true] {
+                let palette = Rc::new(Cell::new(None));
+                let made = palette.clone();
+                let (mut t, color, told) =
+                    picker_on(system, headless_capabilities(), BLUE, move |p| {
+                        let palette = signal(vec![RED, GREEN]);
+                        made.set(Some(palette));
+                        p.style(ColorPickerStyle::Swatches).palette(palette)
+                    });
+                let f = t.ui.absolute_frame(t.id("c.swatch.1"));
+                let window = t.window;
+                let at = |(x, y): (f32, f32)| (f.x + x, f.y + y);
+                let (x, y) = at(down);
+                t.ui.pointer_down(window, x, y, PointerButton::Primary);
+                t.settle();
+                if changes {
+                    palette.get().unwrap().set(vec![GREEN, RED]);
+                    t.settle();
+                }
+                let (x, y) = at(up);
+                t.ui.pointer_up(window, x, y, PointerButton::Primary);
+                t.settle();
+                let expected = if changes { (BLUE, 0) } else { (GREEN, 1) };
+                assert_eq!(
+                    (color.get(), told.borrow().len()),
+                    expected,
+                    "{down:?} to {up:?}, changed: {changes}"
+                );
+                // The press is over: the next one counts.
+                t.click("c.swatch.0");
+                assert_eq!(color.get(), if changes { GREEN } else { RED });
+            }
+        }
+    }
+    // Let go on the swatch beside it, it is no click.
+    let (mut t, color, _) = picker_on(system, headless_capabilities(), BLUE, |p| {
+        p.style(ColorPickerStyle::Swatches)
+            .palette(vec![RED, GREEN])
+    });
+    let f = t.ui.absolute_frame(t.id("c.swatch.1"));
+    let window = t.window;
+    t.ui.pointer_down(window, f.x - 0.5, f.y + 5.0, PointerButton::Primary);
+    t.ui.pointer_up(window, f.x - 5.0, f.y + 5.0, PointerButton::Primary);
+    t.settle();
+    assert_eq!(color.get(), BLUE);
+}
+
 /// A press in the gap of a disabled picker's swatch chooses nothing.
 #[test]
 fn a_disabled_swatchs_gap_takes_no_press() {

@@ -456,6 +456,27 @@ fn a_segments_target_is_as_high_as_its_track() {
             for y in [t.y, t.y + 1.0, t.y + t.height / 2.0, t.y + t.height - 1.0] {
                 assert_eq!(press(&mut ui, (x, y), (x, y)), i, "{preset} at {y}");
             }
+            // One target: into the padding from the segment, and back.
+            for (from, to) in [(t.y + 3.0, t.y + 1.0), (t.y + 1.0, t.y + 3.0)] {
+                assert_eq!(
+                    press(&mut ui, (x, from), (x, to)),
+                    i,
+                    "{preset} {from} to {to}"
+                );
+            }
+            // Into the next segment, from either: no click.
+            let next = &chips[(i + 1) % 3];
+            let beside = ui.absolute_frame(*next);
+            for from in [t.y + 1.0, t.y + 3.0] {
+                for to in [t.y + 1.0, t.y + 3.0] {
+                    let to = (beside.x + beside.width / 2.0, to);
+                    assert_eq!(
+                        press(&mut ui, (x, from), to),
+                        (i + 1) % 3,
+                        "{preset}: selected before, and still"
+                    );
+                }
+            }
             // Let go elsewhere, it is no click.
             let other = (i + 1) % 3;
             let below = (x, t.y + t.height + 5.0);
@@ -1176,6 +1197,89 @@ fn the_room_for_the_thumb_depends_on_the_content_only() {
             now.set(contents[from]);
             ui.flush();
         }
+    }
+}
+
+/// A width in percent is one of the space clear of the thumb, whatever
+/// stands beside it, and however the content came to it.
+#[test]
+fn a_width_in_percent_is_of_what_the_thumb_leaves() {
+    let field =
+        |name: &'static str, percent: f32| TextInput::new().width_percent(percent).test_id(name);
+    let page = move |state: u32| -> View {
+        let part: View = match state {
+            // The reviewer's.
+            0 => field("a", 100.0).into(),
+            1 => Row::new()
+                .child(field("a", 50.0))
+                .child(field("b", 50.0))
+                .into(),
+            2 => Row::new()
+                .gap(8.0)
+                .child(Text::new("Name").width(100.0))
+                .child(field("a", 100.0))
+                .into(),
+            // Clear of it already.
+            3 => field("a", 50.0).into(),
+            // In a box as wide as the content.
+            4 => Surface::new()
+                .width_percent(100.0)
+                .padding(4.0)
+                .child(field("a", 100.0))
+                .into(),
+            _ => Text::new("Nothing").into(),
+        };
+        Column::new()
+            .child(part)
+            .child(Surface::new().height(900.0))
+            .into()
+    };
+    let edges = [
+        (0, vec![("a", 0.0, 491.0)]),
+        (1, vec![("a", 0.0, 245.5), ("b", 245.5, 491.0)]),
+        (2, vec![("a", 108.0, 491.0)]),
+        (3, vec![("a", 0.0, 250.0)]),
+        (4, vec![("a", 4.0, 491.0)]),
+    ];
+    let at = |ui: &HeadlessUi, name: &str| {
+        let f = ui.absolute_frame(id(ui, name));
+        (f.x, f.x + f.width)
+    };
+    let near =
+        |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() <= 0.51 && (b - d).abs() <= 0.51;
+    for (state, expected) in edges {
+        let fresh = thumbed(move || Scroll::new(page(state)).test_id("scroll").into());
+        holds("fresh", thumb_is_clear(&fresh, id(&fresh, "scroll"), THUMB));
+        let now = signal(6u32);
+        let mut edited = thumbed(move || {
+            Scroll::new(Dyn::new(move || page(now.get())))
+                .test_id("scroll")
+                .into()
+        });
+        now.set(state);
+        edited.flush();
+        let mut resized = thumbed_at((321.0, 200.0), move || {
+            Scroll::new(page(state)).test_id("scroll").into()
+        });
+        resized.resize(W, 500.0, 400.0);
+        for (name, from, to) in expected {
+            for (how, ui) in [
+                ("fresh", &fresh),
+                ("edited", &edited),
+                ("resized", &resized),
+            ] {
+                let got = at(ui, name);
+                assert!(near(got, (from, to)), "{state} {name} {how}: {got:?}");
+            }
+            assert_eq!(at(&edited, name), at(&fresh, name), "{state}");
+            assert_eq!(at(&resized, name), at(&fresh, name), "{state}");
+        }
+        // The thumb goes, and so does the room.
+        resized.resize(W, 500.0, 2000.0);
+        let tall = thumbed_at((500.0, 2000.0), move || {
+            Scroll::new(page(state)).test_id("scroll").into()
+        });
+        assert_eq!(at(&resized, "a"), at(&tall, "a"), "{state}: no thumb");
     }
 }
 
