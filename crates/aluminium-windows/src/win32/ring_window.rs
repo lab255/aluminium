@@ -70,8 +70,9 @@ struct Look {
     behind: Behind,
 }
 
-/// Whether `w` has its ring in this window: `UiCore::focus_ring` puts it
-/// outside what these show, that of any other control on its own frame.
+/// Whether `w` has its ring in this window: it goes round what these show,
+/// which is in windows of its own (a tab's label), or lies outside it. That of
+/// any other control is on its own frame.
 pub(super) fn has(w: &WidgetData) -> bool {
     w.kind == WidgetKind::Surface && rings_its_parts(w.a11y.role)
 }

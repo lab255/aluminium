@@ -384,6 +384,68 @@ fn the_ring_is_outside_as_far_as_there_is_room() {
     }
 }
 
+/// A colour swatch, a tab and a segmented control stand close to others, and
+/// paint a border of their own when they have the focus: their one ring stays
+/// in their frame.
+#[test]
+fn a_swatch_a_tab_and_a_segmented_control_keep_the_ring_in_their_frame() {
+    use aluminium_core::components::shell::{Tab, Tabs, TabsStyle};
+    use aluminium_core::{controls::Segmented, ColorPicker, ColorPickerStyle};
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let view = || {
+        let picker = ColorPicker::new(signal(BLUE)).style(ColorPickerStyle::Swatches);
+        Column::new()
+            .padding(20.0)
+            .gap(20.0)
+            .align(Align::Start)
+            .child(picker.palette(vec![BLUE, Rgba::rgb(128, 128, 128)]))
+            .child(Segmented::new(["A", "B"]))
+            .child(
+                Tabs::new(signal(0))
+                    .style(TabsStyle::Bar)
+                    .tab(Tab::new(0, "One", || Text::new("1")))
+                    .tab(Tab::new(1, "Two", || Text::new("2"))),
+            )
+            .into()
+    };
+    for scale in [1.0, 2.0] {
+        let mut driver = shown(view);
+        driver.simulate_scale(W, scale).unwrap();
+        driver.pump(SETTLE);
+        let mut seen = 0;
+        for role in [
+            AccessibilityRole::RadioButton,
+            AccessibilityRole::RadioGroup,
+        ] {
+            for id in with_role(&driver, role) {
+                driver.perform(id, NativeAction::Focus);
+                focus_cues(&mut driver, true);
+                driver.pump(SETTLE);
+                if driver.focused() != Some(id) {
+                    continue;
+                }
+                let own = screen_rect(driver.hwnd(id).unwrap());
+                let [ring] = rings(&driver)[..] else {
+                    panic!("{role:?} at {scale}: not one ring");
+                };
+                let ring = screen_rect(ring);
+                assert!(
+                    ring.left >= own.left
+                        && ring.top >= own.top
+                        && ring.right <= own.right
+                        && ring.bottom <= own.bottom,
+                    "{role:?} at {scale}: {ring:?} of {own:?}"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 4, "at {scale}: only {seen} had the focus");
+    }
+}
+
 /// Each step of a scroll view moves the side of the ring that its edge clamps,
 /// leaves the others where they are in the content and nothing of the ring
 /// behind.
