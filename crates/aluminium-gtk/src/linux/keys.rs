@@ -313,7 +313,7 @@ pub(super) fn on_key(
     let return_to_focused =
         key == Key::Enter && plain && shared.core.return_key() == ReturnKey::FocusedControl;
     if let Some((id, kind)) = focused {
-        let (focusable, clickable, disabled, entry_widget) = {
+        let (focusable, clickable, disabled, destructive, entry_widget) = {
             let state = shared.state.borrow();
             let Some(entry) = state.widgets.get(&id) else {
                 return false;
@@ -337,9 +337,13 @@ pub(super) fn on_key(
                 entry.state.focusable,
                 entry.state.clickable,
                 entry.state.disabled,
+                entry.state.button_role == ButtonRole::Destructive,
                 entry_widget,
             )
         };
+        // In a dialog, Return on what destroys something does nothing: the
+        // author made another button the default, or none. Space presses it.
+        let keeps_return = return_to_focused && destructive && modal.is_some();
         let text_entry = matches!(
             kind,
             WidgetKind::TextInput
@@ -400,6 +404,7 @@ pub(super) fn on_key(
                 // GTK clicks or toggles the focused control.
                 return false;
             }
+            WidgetKind::Button if keeps_return => return true,
             WidgetKind::Button if return_to_focused => {
                 // The focused push button owns Return: clicked at once
                 // (`clicked`, as for a key equivalent), and the default
@@ -415,7 +420,10 @@ pub(super) fn on_key(
                 // a click, key equivalent or button role.
                 // Nor does one whose handler showed or closed a modal: it
                 // must not then click this surface behind a new dialog.
-                if shared.core.key_consumed() || topmost_modal(shared, window) != modal {
+                if keeps_return
+                    || shared.core.key_consumed()
+                    || topmost_modal(shared, window) != modal
+                {
                     return true;
                 }
                 // The reply may have hidden, disabled or destroyed the

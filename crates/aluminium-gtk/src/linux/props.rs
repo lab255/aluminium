@@ -586,7 +586,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // `Capabilities::modal_surfaces`: keyboard dispatch stays inside
         // the topmost visible one (see `keys`).
         Prop::Modal(modal) => {
-            if matches!(entry.native, Native::Surface { .. }) {
+            if let Native::Surface { canvas, .. } = &entry.native {
+                canvas.set_modal(modal);
                 entry.state.modal = modal;
                 // The window's default button may now be behind it.
                 super::keys::refresh_default_later(shared, &entry.native.root());

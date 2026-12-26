@@ -27,7 +27,7 @@
 //!   `Default` button last (drawn emphasised; Return chooses it), the
 //!   others between in their given order. The reported index is always
 //!   into the buttons as sent. With no `Default` button Return does
-//!   nothing. Escape, and closing the dialog, choose the
+//!   nothing, nor does it on a focused `Destructive` one. Escape, and closing the dialog, choose the
 //!   `Cancel` button when there is one, otherwise complete with no button.
 //!   libadwaita draws a `Destructive` button with its destructive
 //!   appearance and the `Default` button as suggested; GTK's alert dialog
@@ -190,18 +190,26 @@ pub(super) fn request(shared: &Rc<Shared>, request: AlertRequest) {
     pump_all(shared);
 }
 
-/// Return does nothing in an alert with no `Default` button: GTK would
-/// activate the focused one, which the user never chose as the answer.
-/// Space still presses the focused button, and Escape answers.
-fn ignore_return(dialog: &gtk4::Widget) {
+/// Return does nothing in an alert with no `Default` button, nor on a
+/// `Destructive` one the user moved the focus to: GTK would activate the
+/// focused button. Space still presses it, and Escape answers.
+fn guard_return(dialog: &gtk4::Widget, buttons: &[AlertButton]) {
+    let has_default = buttons.iter().any(|b| b.role == ButtonRole::Default);
+    let destructive = buttons.iter().filter(|b| b.role == ButtonRole::Destructive);
+    let destructive: Vec<String> = destructive.map(|b| b.title.clone()).collect();
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    keys.connect_key_pressed(|_, key, _, _| {
+    keys.connect_key_pressed(move |keys, key, _, _| {
         let enter = matches!(
             key,
             gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter | gtk4::gdk::Key::ISO_Enter
         );
-        if enter {
+        let on_destructive = || {
+            let focus = keys.widget()?.root()?.focus()?;
+            let title = focus.downcast::<gtk4::Button>().ok()?.label()?;
+            Some(destructive.iter().any(|d| *d == title))
+        };
+        if enter && (!has_default || on_destructive() == Some(true)) {
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
@@ -245,7 +253,6 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         // The window closed since: nothing is owed.
         return;
     }
-    let has_default = buttons.iter().any(|b| b.role == ButtonRole::Default);
     match style {
         AlertStyle::Informational | AlertStyle::Warning | AlertStyle::Critical => {}
         other => aluminium_core::unhandled!("gtk", "AlertStyle", &other),
@@ -266,9 +273,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         };
         if fits_inside(build, parent) {
             let dialog = build();
-            if !has_default {
-                ignore_return(dialog.upcast_ref());
-            }
+            guard_return(dialog.upcast_ref(), &buttons);
             present_adw(
                 shared,
                 id,
@@ -302,9 +307,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
             &titles,
             suppression.as_ref(),
         );
-        if !has_default {
-            ignore_return(dialog.upcast_ref());
-        }
+        guard_return(dialog.upcast_ref(), &buttons);
         present_adw_window(
             shared,
             id,
@@ -400,8 +403,8 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         .into_iter()
         .filter_map(|w| w.downcast::<gtk4::Window>().ok())
         .find(|w| !before.contains(w) && w.transient_for() == parent);
-    if let (Some(dialog), false) = (&dialog_window, has_default) {
-        ignore_return(dialog.upcast_ref());
+    if let Some(dialog) = &dialog_window {
+        guard_return(dialog.upcast_ref(), &buttons);
     }
     *keep.borrow_mut() = dialog_window.clone();
     if let (Modality::Sheet(owner), Some(dialog)) = (&modality, &dialog_window) {

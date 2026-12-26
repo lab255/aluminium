@@ -9,7 +9,7 @@
 //! * **how wide** the ring is: the theme's, moved inside the control
 //!   ([`FocusRingBands::within`]);
 //! * **its corners**: a surface is painted by its canvas, so its CSS box is
-//!   square. The box is given the surface's own radii, fitted to its frame.
+//!   square. The box is given the surface's own radii, which arrive fitted.
 //!   One that libadwaita paints (`card`) has its radius from there;
 //! * **its colour**, where a kit's fill would hide the platform's;
 //! * **on which row** a list shows it ([`focused_row`]): a list takes the
@@ -93,7 +93,7 @@ pub(super) fn scrolled(shared: &Shared) {
 }
 
 fn ring(shared: &Shared) -> Option<Ring> {
-    let (focused, round, radii, size, fill) = {
+    let (focused, round, radii, fill) = {
         let state = shared.state.borrow();
         let id = shared.focus_reported.get()?;
         let entry = state.widgets.get(&id)?;
@@ -113,9 +113,7 @@ fn ring(shared: &Shared) -> Option<Ring> {
         };
         let [top_left, top_right, bottom_right, bottom_left] = style.radii;
         let radii = CornerRadii::new(top_left, top_right, bottom_right, bottom_left);
-        let frame = entry.frame.unwrap_or_default();
-        let size = (frame.width, frame.height);
-        (focused, round, radii, size, style.background)
+        (focused, round, radii, style.background)
     };
     let theme = shared
         .core
@@ -123,7 +121,6 @@ fn ring(shared: &Shared) -> Option<Ring> {
         .or_else(|| shared.core.theme_at(ThemePlace::App))?;
     let bands = FocusRingBands::within(&theme.theme().metrics);
     let (width, depth) = (bands.ring.width(), bands.ring.outer);
-    let radii = radii.fitted(size.0, size.1);
     let color = fill.and_then(|fill| color_over(&theme, super::driver_c::rgba(fill)));
     let hundredths = |v: f32| (v * 100.0).round() as i32;
     let mut class = format!(

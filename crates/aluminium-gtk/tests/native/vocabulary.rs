@@ -672,29 +672,29 @@ fn a_modal_overlay_owns_return_escape_and_key_equivalents() {
     );
 }
 
-/// A focused button behind the overlay takes neither Return (GNOME gives
-/// Return to the focused control) nor Space: Return goes to the dialog's
-/// default instead of opening a second dialog.
+/// The button that opened the overlay is behind it and gets no more keys:
+/// the focus went into the dialog (`docs/BACKEND_CONTRACT.md`, "Focus in a
+/// dialog"), so Return or Space chooses there instead of opening a second
+/// one.
 fn a_focused_control_behind_a_modal_overlay_gets_no_key() {
-    let hits = Hits::default();
-    let mut driver = boot(window_with_dialog(&hits));
-    let open = find_text(&driver, "Open dialog");
-    driver.perform(open, NativeAction::Focus);
-    driver.pump(SETTLE);
-    press(&mut driver, Key::Enter, Modifiers::NONE);
-    assert_eq!(*hits.borrow(), ["open"], "Return on the focused button");
-    assert_eq!(
-        driver.focused(),
-        Some(open),
-        "focus stays behind the dialog"
-    );
-    press(&mut driver, Key::Space, Modifiers::NONE);
-    press(&mut driver, Key::Enter, Modifiers::NONE);
-    assert_eq!(
-        *hits.borrow(),
-        ["open", "dialog ok"],
-        "nothing behind the dialog took a key"
-    );
+    for key in [Key::Enter, Key::Space] {
+        let hits = Hits::default();
+        let mut driver = boot(window_with_dialog(&hits));
+        let open = find_text(&driver, "Open dialog");
+        driver.perform(open, NativeAction::Focus);
+        driver.pump(SETTLE);
+        press(&mut driver, Key::Enter, Modifiers::NONE);
+        assert_eq!(*hits.borrow(), ["open"], "Return on the focused button");
+        assert_ne!(driver.focused(), Some(open), "the dialog has the focus");
+        assert!(driver.focused().is_some(), "the dialog has the focus");
+        press(&mut driver, key, Modifiers::NONE);
+        assert_eq!(
+            *hits.borrow(),
+            ["open", "dialog ok"],
+            "nothing behind the dialog took {key:?}"
+        );
+        assert_eq!(driver.focused(), Some(open), "closing it gives it back");
+    }
 }
 
 /// A focused field inside a modal overlay sends Return (after
@@ -826,8 +826,8 @@ fn a_number_commit_that_opens_a_modal_overlay_owns_its_return() {
 }
 
 /// Shift-F10 asks for the focused widget's own context menu, but not for
-/// one behind a modal overlay: a button that keeps focus behind the
-/// dialog asks for nothing.
+/// one behind a modal overlay: the button that opened the dialog asks for
+/// nothing while it is up.
 fn shift_f10_asks_for_no_context_menu_behind_a_modal_overlay() {
     let hits = Hits::default();
     let h = hits.clone();
@@ -851,11 +851,7 @@ fn shift_f10_asks_for_no_context_menu_behind_a_modal_overlay() {
     // GNOME: Return clicks the focused button, which opens the dialog.
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(*hits.borrow(), ["open"]);
-    assert_eq!(
-        driver.focused(),
-        Some(open),
-        "focus stays behind the dialog"
-    );
+    assert_ne!(driver.focused(), Some(open), "the dialog has the focus");
     driver.clear_events();
     press(&mut driver, Key::F(10), Modifiers::SHIFT);
     let asked: Vec<_> = driver
@@ -1443,8 +1439,8 @@ fn borderless_text_editors_draw_no_frame() {
 
 /// Return on a focused header-bar toolbar button activates it; once its
 /// action has opened a modal overlay, the next Return is the overlay's
-/// (its default), not the toolbar button's again, though the button keeps
-/// focus: modal scope comes before native chrome (Astra round 2).
+/// (its default), not the toolbar button's again: the focus is in the
+/// dialog, and modal scope comes before native chrome (Astra round 2).
 fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
     use aluminium_core::view::{Toolbar, ToolbarItem};
     let hits = Hits::default();
@@ -1472,10 +1468,7 @@ fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
     assert!(button.grab_focus());
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(*hits.borrow(), ["toolbar"]);
-    assert!(
-        button.has_focus(),
-        "the toolbar button keeps focus after opening"
-    );
+    assert!(!button.has_focus(), "the dialog has the focus");
     let _dialog = find_text(&driver, "Dialog Cancel");
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(*hits.borrow(), ["toolbar", "dialog ok"]);

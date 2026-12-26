@@ -8,13 +8,14 @@
 
 use crate::harness::Case;
 use aluminium_core::components::content::{Cell, Table, TableColumn};
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::components::shell::{AlertAction, Dialog};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::SurfaceRole;
 use aluminium_core::theme::{DesignKit, Theme};
 use aluminium_core::{
-    Appearance, ControlSize, Key, Modifiers, Rect, Rgba, SecureInput, TextInput, WidgetId,
-    WidgetKind, WindowId,
+    show_alert, AlertButton, AlertOptions, Appearance, ButtonRole, ControlSize, Key, Modifiers,
+    Rect, Rgba, SecureInput, TextInput, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_gtk::{Capture, GtkTestDriver};
 use gtk4::prelude::*;
@@ -67,6 +68,18 @@ pub const CASES: &[Case] = &[
     (
         "polish_a_focused_table_shows_its_lead_row",
         a_focused_table_shows_its_lead_row,
+    ),
+    (
+        "polish_a_dialog_keeps_the_keyboard",
+        a_dialog_keeps_the_keyboard,
+    ),
+    (
+        "polish_a_dialogs_panel_hands_the_focus_to_a_new_field",
+        a_dialogs_panel_hands_the_focus_to_a_new_field,
+    ),
+    (
+        "polish_return_destroys_nothing_in_an_alert",
+        return_destroys_nothing_in_an_alert,
     ),
     (
         "polish_a_context_menu_says_delete_once",
@@ -831,4 +844,158 @@ fn a_context_menu_says_delete_once() {
     driver.choose_context_menu_item(&["Delete"]).unwrap();
     driver.pump(SETTLE);
     assert_eq!(deleted.get(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs, with real keys
+
+/// A window with a button on each side of one that opens `dialog`, pressed.
+fn with_dialog(dialog: impl Fn() -> Dialog + Clone + 'static) -> GtkTestDriver {
+    let mut driver = boot(
+        move || {
+            let dialog = dialog.clone();
+            VStack::new()
+                .child(Button::new("Before"))
+                .child(Button::new("Open").on_click(move || drop(dialog().show())))
+                .child(Button::new("After"))
+                .into()
+        },
+        Appearance::Light,
+    );
+    driver.tab(MAIN, true);
+    driver.tab(MAIN, true);
+    driver.pump(SETTLE);
+    assert_eq!(on(&driver), "Open");
+    driver.key_press(MAIN, Key::Space, Modifiers::NONE);
+    driver.pump(SETTLE);
+    driver
+}
+
+/// What the focus is on: a button's title, or the widget's kind.
+fn on(driver: &GtkTestDriver) -> String {
+    let Some(id) = driver.focused() else {
+        return "nothing".into();
+    };
+    let kinds: std::collections::HashMap<_, _> = driver.widgets().into_iter().collect();
+    let kind = kinds[&id];
+    match driver.snapshot(id).and_then(|s| s.text) {
+        Some(text) if kind == WidgetKind::Button => text,
+        _ => format!("{kind:?}"),
+    }
+}
+
+/// Tab goes round the dialog's own controls and never to the window's
+/// behind it. Return on a destructive button does nothing, Space presses
+/// it, and the focus goes back to what opened the dialog.
+fn a_dialog_keeps_the_keyboard() {
+    let chosen = signal(Vec::<Option<usize>>::new());
+    let mut driver = with_dialog(move || {
+        Dialog::new("Clear", TextInput::new)
+            .action(AlertAction::cancel())
+            .action(AlertAction::destructive("Clear"))
+            .on_action(move |i| chosen.update(|c| c.push(i)))
+    });
+    assert_eq!(on(&driver), "TextInput", "the first control of the content");
+    for forward in [true, false] {
+        let mut round = Vec::new();
+        for _ in 0..6 {
+            driver.tab(MAIN, forward);
+            driver.pump(SETTLE);
+            round.push(on(&driver));
+        }
+        let mut stops = round[..3].to_vec();
+        stops.sort();
+        assert_eq!(stops, ["Cancel", "Clear", "TextInput"], "{round:?}");
+        assert_eq!(round[..3], round[3..], "round and round");
+    }
+    while on(&driver) != "Clear" {
+        driver.tab(MAIN, true);
+        driver.pump(SETTLE);
+    }
+    driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(chosen.get(), [], "Return destroys nothing");
+    assert_eq!(on(&driver), "Clear", "the dialog is still there");
+    driver.key_press(MAIN, Key::Space, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(chosen.get(), [Some(1)], "Space presses it");
+    assert_eq!(on(&driver), "Open", "back to what opened it");
+}
+
+/// With nothing to operate the panel itself has the focus, and gives it up,
+/// no longer focusable, in the batch that brings a field.
+fn a_dialogs_panel_hands_the_focus_to_a_new_field() {
+    let ready = signal(false);
+    let mut driver = with_dialog(move || {
+        Dialog::new("Wait", move || {
+            Dyn::new(move || -> View {
+                match ready.get() {
+                    true => TextInput::new().into(),
+                    false => Text::new("Loading").into(),
+                }
+            })
+        })
+    });
+    assert_eq!(on(&driver), "Surface", "the panel");
+    let panel = driver.focused().expect("the panel");
+    ready.set(true);
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(on(&driver), "TextInput");
+    let native = driver
+        .native_widget(panel)
+        .expect("the panel is still there");
+    assert!(!native.is_focusable(), "the panel is no longer a stop");
+    driver.tab(MAIN, true);
+    driver.pump(SETTLE);
+    assert_eq!(on(&driver), "TextInput", "the only stop");
+}
+
+/// The platform's own alert, in its window and, too big for that, in one of
+/// its own: Return on a focused destructive button does nothing, and does
+/// not choose the default either; Space presses the button.
+fn return_destroys_nothing_in_an_alert() {
+    for size in [(500.0, 420.0), (200.0, 80.0)] {
+        let answers = signal(Vec::<Option<usize>>::new());
+        let app = App::new().window(
+            Window::new("Alerts", move || {
+                Button::new("Ask")
+                    .on_click(move || {
+                        let options = AlertOptions::new("Delete?")
+                            .button(AlertButton::new("Keep").role(ButtonRole::Default))
+                            .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel));
+                        show_alert(options, move |i| answers.update(|a| a.push(i)));
+                    })
+                    .into()
+            })
+            .size(size.0, size.1),
+        );
+        let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+        driver.pump(SETTLE);
+        let ask = nth(&driver, WidgetKind::Button, 0);
+        driver.perform(ask, NativeAction::Click);
+        driver.pump(SETTLE);
+        let id = driver.alerts()[0].0;
+        let dialog = driver.alert_widget(id).expect("the alert");
+        let on_delete = || {
+            let focus = dialog.root().and_then(|root| root.focus());
+            let button = focus.and_then(|w| w.downcast::<gtk4::Button>().ok());
+            button.and_then(|b| b.label()).as_deref() == Some("Delete")
+        };
+        for _ in 0..4 {
+            if !on_delete() {
+                driver.press_alert_key(id, Key::Tab).expect("Tab");
+                driver.pump(SETTLE);
+            }
+        }
+        assert!(on_delete(), "{size:?}: Tab reaches Delete");
+        driver.press_alert_key(id, Key::Enter).expect("Return");
+        driver.pump(SETTLE);
+        assert_eq!(answers.get(), [], "{size:?}: Return destroys nothing");
+        assert_eq!(driver.alerts().len(), 1, "{size:?}: still there");
+        driver.press_alert_key(id, Key::Space).expect("Space");
+        driver.pump(SETTLE);
+        assert_eq!(answers.get(), [Some(1)], "{size:?}: Space presses it");
+    }
 }

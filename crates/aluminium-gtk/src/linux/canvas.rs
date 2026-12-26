@@ -178,6 +178,8 @@ mod imp {
         /// Disabled while it stays sensitive, to keep the keyboard (a
         /// focusable surface: a calendar's day the arrows reach).
         pub(super) disabled: Cell<bool>,
+        /// A modal surface (`Prop::Modal`): Tab goes round inside it.
+        pub(super) modal: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -217,18 +219,10 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for Canvas {
-        fn request_mode(&self) -> gtk4::SizeRequestMode {
-            gtk4::SizeRequestMode::ConstantSize
-        }
-
-        fn focus(&self, direction: gtk4::DirectionType) -> bool {
-            let forward = match direction {
-                gtk4::DirectionType::TabForward => true,
-                gtk4::DirectionType::TabBackward => false,
-                // Arrow-key focus movement keeps GTK's geometric search.
-                _ => return self.parent_focus(direction),
-            };
+    impl Canvas {
+        /// Move the focus on from where it is in this canvas, or into it.
+        /// `false` past its last stop.
+        fn next_stop(&self, direction: gtk4::DirectionType, forward: bool) -> bool {
             let obj = self.obj();
             // A focusable canvas sits in the loop before its children.
             let own_stop = obj.is_focusable() && obj.is_sensitive();
@@ -264,13 +258,7 @@ mod imp {
                 None => &children[..],
             };
             for widget in candidates {
-                // Labels are never Tab stops (a selectable label is
-                // focusable in GTK, but not in the contract's loop), and a
-                // popover is a window of its own.
-                if widget.is::<gtk4::Label>()
-                    || widget.is::<gtk4::Popover>()
-                    || !widget.is_visible()
-                {
+                if skipped(widget) {
                     continue;
                 }
                 if widget.child_focus(direction) {
@@ -282,6 +270,70 @@ mod imp {
                 return obj.grab_focus();
             }
             false
+        }
+    }
+
+    /// Focus the first stop in `widget` (the last one backwards), wherever
+    /// the focus is now.
+    fn enter(widget: &gtk4::Widget, direction: gtk4::DirectionType, forward: bool) -> bool {
+        if skipped(widget) {
+            return false;
+        }
+        let canvas = widget.is::<super::Canvas>();
+        let stop = || canvas && widget.is_focusable() && widget.is_sensitive();
+        if forward && stop() {
+            return widget.grab_focus();
+        }
+        if canvas || holds_a_canvas(widget) {
+            let mut children: Vec<gtk4::Widget> = children(widget).collect();
+            if !forward {
+                children.reverse();
+            }
+            let mut children = children.iter();
+            return children.any(|child| enter(child, direction, forward))
+                || (!forward && stop() && widget.grab_focus());
+        }
+        widget.child_focus(direction)
+    }
+
+    fn children(widget: &gtk4::Widget) -> impl Iterator<Item = gtk4::Widget> {
+        std::iter::successors(widget.first_child(), |w| w.next_sibling())
+    }
+
+    /// GTK's own container of canvases (a scroll view, a split view).
+    fn holds_a_canvas(widget: &gtk4::Widget) -> bool {
+        children(widget).any(|w| w.is::<super::Canvas>() || holds_a_canvas(&w))
+    }
+
+    /// Labels are never Tab stops (a selectable label is focusable in GTK,
+    /// but not in the contract's loop), and a popover is a window of its own.
+    fn skipped(widget: &gtk4::Widget) -> bool {
+        widget.is::<gtk4::Label>() || widget.is::<gtk4::Popover>() || !widget.is_visible()
+    }
+
+    impl WidgetImpl for Canvas {
+        fn request_mode(&self) -> gtk4::SizeRequestMode {
+            gtk4::SizeRequestMode::ConstantSize
+        }
+
+        fn focus(&self, direction: gtk4::DirectionType) -> bool {
+            let forward = match direction {
+                gtk4::DirectionType::TabForward => true,
+                gtk4::DirectionType::TabBackward => false,
+                // Arrow-key focus movement keeps GTK's geometric search.
+                _ => return self.parent_focus(direction),
+            };
+            if self.next_stop(direction, forward) {
+                return true;
+            }
+            // Past a modal surface's last stop comes its first, not what is
+            // behind it. The focus stays where it is if that is the only one.
+            let obj = self.obj();
+            let inside = obj.has_focus() || obj.focus_child().is_some();
+            self.modal.get() && inside && {
+                enter(obj.upcast_ref(), direction, forward);
+                true
+            }
         }
 
         fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
@@ -452,6 +504,11 @@ impl Canvas {
     /// sensitivity ([`super::a11y::sync_disabled`]).
     pub(crate) fn set_disabled(&self, disabled: bool) {
         self.imp().disabled.set(disabled);
+    }
+
+    /// Keep Tab inside the canvas, or let it leave.
+    pub(crate) fn set_modal(&self, modal: bool) {
+        self.imp().modal.set(modal);
     }
 
     pub(crate) fn is_disabled(&self) -> bool {
