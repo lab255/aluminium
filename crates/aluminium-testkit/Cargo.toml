@@ -105,3 +105,9 @@ harness = false
 [[bench]]
 name = "rows"
 harness = false
+
+# The room beside an overlay scroll thumb, one row of 10,000 changed, with
+# it and without (POL-2); at most 10% more. Not in CI's comparison.
+[[bench]]
+name = "clearance"
+harness = false

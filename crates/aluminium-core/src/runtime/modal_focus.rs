@@ -225,7 +225,8 @@ fn settle(inner: &mut CoreInner, window: WindowId) -> Option<Settled> {
     let picked = (modal.focus.pick)(&controls);
     // With a panel, nothing to choose is no choice: a button that destroys
     // is left to the user.
-    let rests = modal.focus.on_panel || controls.is_empty() || (panel.is_some() && picked.is_none());
+    let rests =
+        modal.focus.on_panel || controls.is_empty() || (panel.is_some() && picked.is_none());
     let panel_change = || {
         let signal = panel?.focusable.get()?;
         (signal.try_get()? != rests).then_some((signal, rests))

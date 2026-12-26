@@ -12,9 +12,15 @@
 //! each edit, the content is taken in *parts*: what is in the columns as
 //! wide as the content, whose children do not see each other's widths. A
 //! part that changed is laid out without its room and given it again; the
-//! others keep theirs. Whether the content overflows is asked of the
-//! layout without the room too: each part knows how much taller its room
-//! made it, and the scroll view keeps the sum.
+//! others keep theirs. That is done with the part *alone*, at the width its
+//! column gave it, so the window itself is laid out once, as it is without
+//! a thumb; if the part then has another size or place in it, all the
+//! content is looked at again. Whether the content overflows is asked of
+//! the layout without the room too: each part knows how much taller its
+//! room made it, and the scroll view keeps the sum.
+//!
+//! A control's width in percent is one of the space clear of the thumb: a
+//! margin would only push it on, and two halves would no longer be equal.
 
 use crate::layout::{through, unstack_grids, MeasureCtx, NodeMemo, MARGIN_EPSILON};
 use crate::metrics::PlatformMetrics;
@@ -23,13 +29,13 @@ use crate::runtime::tree::store::{LKey, Node};
 use crate::view::{ElementKind, ScrollClearance};
 use slotmap::{SecondaryMap, SlotMap};
 use std::collections::HashMap;
-use taffy::{AlignItems, FlexDirection, LengthPercentageAuto, TaffyTree};
+use taffy::{AlignItems, CompactLength, Dimension, FlexDirection, LengthPercentageAuto, TaffyTree};
 
 /// The most times one scroll view's room is looked at again after a
 /// layout. A stretched control has it at once; one centred moves half as
 /// far as its margin grows, so it takes a second; a grid that stacked for
 /// it brings others to the edge.
-const ROUNDS: usize = 6;
+pub(crate) const ROUNDS: usize = 6;
 
 #[cfg(test)]
 thread_local! {
@@ -42,12 +48,50 @@ thread_local! {
 pub(crate) struct ClearMemo {
     /// Points added to the node's right margin.
     pub(crate) room: f32,
+    /// The node's widths in percent, now of what the thumb leaves clear.
+    percent: Option<Percents>,
     /// How much taller its room made a part.
     taller: f32,
     /// A column of parts: where its content was when they got their room.
     column: Option<ColumnBox>,
     /// A scroll view whose content has its room.
     scroll: Option<ScrollRoom>,
+    /// A window's root: a scroll view in it has had some.
+    thumbs: bool,
+}
+
+/// A node's width, and the least and most it may be: as its style has them,
+/// and as they are while a part of what they are percentages of lies under
+/// the thumb.
+#[derive(Clone, Copy)]
+struct Percents {
+    own: [Dimension; 4],
+    clear: [Dimension; 4],
+}
+
+impl Percents {
+    fn of(style: &taffy::Style) -> [Dimension; 4] {
+        [
+            style.size.width,
+            style.min_size.width,
+            style.max_size.width,
+            style.flex_basis,
+        ]
+    }
+
+    fn set(style: &mut taffy::Style, to: [Dimension; 4]) {
+        [
+            style.size.width,
+            style.min_size.width,
+            style.max_size.width,
+            style.flex_basis,
+        ] = to;
+    }
+}
+
+fn percent(d: Dimension) -> Option<f32> {
+    let raw = d.into_raw();
+    (raw.tag() == CompactLength::PERCENT_TAG).then(|| raw.value())
 }
 
 #[derive(Clone, Copy)]
@@ -84,12 +128,58 @@ struct Changed {
     parts: Vec<LKey>,
     /// The columns round them.
     columns: Vec<LKey>,
+    /// Those of its changed parts that have their room already, from a
+    /// layout of their own.
+    alone: Vec<Settled>,
+}
+
+/// A changed part that can be laid out alone.
+#[derive(Clone, Copy)]
+pub(crate) struct Alone {
+    scroll: LKey,
+    pub(crate) part: LKey,
+    /// Where it starts in the scroll view.
+    x: f32,
+    /// The width its column has for it, where its style leaves it that.
+    width: Option<f32>,
+    /// The inside of its column.
+    around: Inside,
+}
+
+impl Alone {
+    /// The width its column leaves it now: less the room it has itself.
+    pub(crate) fn width(&self, tree: &Tree<'_>) -> Option<f32> {
+        let room = tree.clear(self.part).map_or(0.0, |c| c.room);
+        self.width.map(|width| width - room)
+    }
+
+    /// How much room its column has for it.
+    pub(crate) fn available(&self) -> f32 {
+        self.around.width
+    }
+}
+
+/// A part with the room a layout of its own gave it.
+struct Settled {
+    part: LKey,
+    x: f32,
+    width: f32,
+    height: f32,
+}
+
+/// What [`Clearing::edits`] did, and what is left to do.
+#[derive(Default)]
+pub(crate) struct Edits {
+    /// Parts it took the room back from: restyled.
+    pub(crate) stripped: Vec<LKey>,
+    /// Parts to lay out alone.
+    pub(crate) alone: Vec<Alone>,
 }
 
 /// How far a control reached under the thumb, and the room it was given
 /// for it, in the round before.
 #[derive(Clone, Copy)]
-struct Lacked {
+pub(crate) struct Lacked {
     lacks: f32,
     given: f32,
 }
@@ -115,8 +205,8 @@ pub(crate) struct Tree<'a> {
 }
 
 impl Clearing {
-    /// Before a layout: take the room back from what changed since the
-    /// last, or from all of it in a window of another width.
+    /// Before a layout: in a window of another width, or without a thumb,
+    /// take all the room back.
     pub(crate) fn start(
         tree: &mut Tree<'_>,
         root: LKey,
@@ -133,35 +223,100 @@ impl Clearing {
         } else {
             asked.max(0.0)
         };
-        let mut clearing = Clearing {
+        if (resized || clearance == 0.0) && tree.clear(root).is_some_and(|c| c.thumbs) {
+            let mut scrolls = Vec::new();
+            tree.scrolls(root, &mut scrolls);
+            for key in scrolls {
+                if tree.clear(key).is_some_and(|c| c.scroll.is_some()) {
+                    tree.strip_scroll(key);
+                }
+            }
+        }
+        Clearing {
             clearance,
             changed: HashMap::new(),
             working: HashMap::new(),
-        };
+        }
+    }
+
+    /// Before a layout: take the room back from what changed since the
+    /// last, which is what `dirty` names, each after what holds it.
+    pub(crate) fn edits(&mut self, tree: &mut Tree<'_>, root: LKey, dirty: &[LKey]) -> Edits {
+        let mut edits = Edits::default();
+        if self.clearance == 0.0 || !tree.clear(root).is_some_and(|c| c.thumbs) {
+            return edits;
+        }
+        let mut below: Below = HashMap::new();
+        for &key in dirty {
+            if let Some(parent) = tree.nodes[key].parent {
+                below.entry(parent).or_default().push(key);
+            }
+        }
         let mut scrolls = Vec::new();
         tree.scrolls(root, &mut scrolls);
         for key in scrolls {
             let Some(room) = tree.clear(key).and_then(|c| c.scroll) else {
                 continue;
             };
-            if resized || clearance == 0.0 {
-                tree.strip_scroll(key);
-            } else if tree.dirty(key) {
-                let mut changed = Changed::default();
-                let mut shorter = 0.0;
-                for &child in &tree.nodes[key].children {
-                    shorter += tree.strip_changed(child, &mut changed);
-                }
-                if let Some(memo) = tree.memo.get_mut(key) {
-                    memo.clear.scroll = Some(ScrollRoom {
-                        taller: (room.taller - shorter).max(0.0),
-                        ..room
-                    });
-                }
-                clearing.changed.insert(key, changed);
+            let Some(children) = below.get(&key) else {
+                continue;
+            };
+            let mut changed = Changed::default();
+            let mut shorter = 0.0;
+            for &child in children {
+                shorter += tree.strip_changed(child, &below, &mut changed, &mut edits.stripped);
+            }
+            if let Some(memo) = tree.memo.get_mut(key) {
+                memo.clear.scroll = Some(ScrollRoom {
+                    taller: (room.taller - shorter).max(0.0),
+                    ..room
+                });
+            }
+            let alone = changed.parts.iter().filter_map(|&p| tree.alone(p, key));
+            edits.alone.extend(alone);
+            self.changed.insert(key, changed);
+        }
+        edits
+    }
+
+    /// One look at a part laid out alone: give it the room it lacks, or
+    /// more of it. Whether it has to be laid out again.
+    pub(crate) fn look(
+        &self,
+        tree: &mut Tree<'_>,
+        alone: &Alone,
+        given: &mut HashMap<LKey, Lacked>,
+    ) -> bool {
+        let Some(room) = tree.clear(alone.scroll).and_then(|c| c.scroll) else {
+            return false;
+        };
+        let limit = room.width - self.clearance;
+        self.give(tree, alone.part, alone.x, Some(alone.around), limit, given)
+    }
+
+    /// `alone` has its room; it was `bare` high without.
+    pub(crate) fn settled(&mut self, tree: &mut Tree<'_>, alone: &Alone, bare: f32) {
+        let part = alone.part;
+        let size = tree.layout(part).size;
+        let taller = (size.height - bare).max(0.0);
+        if taller > 0.0 {
+            if let Some(memo) = tree.memo.entry(part).map(|e| e.or_default()) {
+                memo.clear.taller = taller;
             }
         }
-        clearing
+        let room = tree.memo.get_mut(alone.scroll);
+        if let Some(room) = room.and_then(|m| m.clear.scroll.as_mut()) {
+            room.taller += taller;
+        }
+        if let Some(changed) = self.changed.get_mut(&alone.scroll) {
+            changed.parts.retain(|p| *p != part);
+            changed.alone.push(Settled {
+                part,
+                x: alone.x,
+                width: size.width,
+                height: size.height,
+            });
+        }
     }
 
     /// After a layout: give what needs it its room, or more of it. Whether
@@ -173,6 +328,9 @@ impl Clearing {
         let mut scrolls = Vec::new();
         tree.scrolls(root, &mut scrolls);
         let mut changed = false;
+        if let Some(memo) = tree.memo.entry(root).map(|e| e.or_default()) {
+            memo.clear.thumbs |= !scrolls.is_empty();
+        }
         for key in scrolls {
             // One in another waits for that one's room, which may make it
             // narrower.
@@ -216,7 +374,10 @@ impl Clearing {
         let changed = self.changed.remove(&key).unwrap_or_default();
         let parts = match room {
             Some(room)
-                if !overflows || room.width != width || tree.moved(key, &changed.columns) =>
+                if !overflows
+                    || room.width != width
+                    || tree.moved(key, &changed.columns)
+                    || !tree.stayed(key, &changed.alone) =>
             {
                 // The content may fit now, or lies elsewhere: look at it
                 // without the room.
@@ -264,25 +425,10 @@ impl Clearing {
         let mut changed = false;
         if rounds < ROUNDS {
             for &(part, _) in &parts {
-                let mut lacking = Vec::new();
-                tree.lacking(part, tree.left_of(part, key), limit, &mut lacking);
-                for (target, lacks) in lacking {
-                    let lacks = lacks.min(self.clearance);
-                    let given = match lacked.get(&target) {
-                        None => lacks,
-                        // It moved by less than its margin grew (centred):
-                        // in that proportion.
-                        Some(before) if lacks < before.lacks - MARGIN_EPSILON => {
-                            let share = before.given / (before.lacks - lacks);
-                            (lacks * share).min(2.0 * self.clearance)
-                        }
-                        // It does not move: too wide for its place.
-                        Some(_) => continue,
-                    };
-                    lacked.insert(target, Lacked { lacks, given });
-                    tree.add_room(target, given);
-                    changed = true;
-                }
+                let x = tree.left_of(part, key);
+                let from = x - tree.layout(part).location.x;
+                let around = tree.nodes[part].parent.map(|p| tree.inside(p, from));
+                changed |= self.give(tree, part, x, around, limit, &mut lacked);
             }
         }
         if changed {
@@ -310,6 +456,61 @@ impl Clearing {
         self.working.insert(key, Working::Done);
         false
     }
+
+    /// Give the controls of `part`, which starts at `x` in `around`, what
+    /// they lack still.
+    fn give(
+        &self,
+        tree: &mut Tree<'_>,
+        part: LKey,
+        x: f32,
+        around: Option<Inside>,
+        limit: f32,
+        given: &mut HashMap<LKey, Lacked>,
+    ) -> bool {
+        let mut lacking = Lacking::default();
+        tree.lacking(part, x, around, limit, &mut lacking);
+        // What is a share of the thumb's space gets its share of what is
+        // clear first: it may lack nothing then.
+        for &(target, share) in &lacking.percent {
+            tree.scale(target, share);
+        }
+        let mut changed = !lacking.percent.is_empty();
+        if changed {
+            return changed;
+        }
+        for (target, lacks) in lacking.points {
+            let lacks = lacks.min(self.clearance);
+            let more = match given.get(&target) {
+                None => lacks,
+                // It moved by less than its margin grew (centred): in that
+                // proportion.
+                Some(before) if lacks < before.lacks - MARGIN_EPSILON => {
+                    let share = before.given / (before.lacks - lacks);
+                    (lacks * share).min(2.0 * self.clearance)
+                }
+                // It does not move: too wide for its place.
+                Some(_) => continue,
+            };
+            given.insert(target, Lacked { lacks, given: more });
+            tree.add_room(target, more);
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// The changed nodes of each changed node, in order.
+type Below = HashMap<LKey, Vec<LKey>>;
+
+/// What in a part reaches under the thumb.
+#[derive(Default)]
+struct Lacking {
+    /// By how much.
+    points: Vec<(LKey, f32)>,
+    /// What has a width in percent, and how much of what it is one of is
+    /// clear.
+    percent: Vec<(LKey, f32)>,
 }
 
 /// Whether a scroll thumb must not cover `node` itself: the user reads or
@@ -342,28 +543,92 @@ impl Tree<'_> {
         self.memo.get(key).map(|m| &m.clear)
     }
 
-    fn dirty(&self, key: LKey) -> bool {
-        self.taffy.dirty(self.nodes[key].taffy).unwrap_or(true)
-    }
-
-    fn layout(&self, key: LKey) -> taffy::Layout {
+    pub(crate) fn layout(&self, key: LKey) -> taffy::Layout {
         let node = self.nodes[key].taffy;
         *self.taffy.layout(node).expect("taffy layout")
     }
 
-    /// The scroll views under `key`, outermost first.
+    /// The scroll views under `key`, outermost first. Goes only where there
+    /// are some, and past nothing on the way.
     fn scrolls(&self, key: LKey, out: &mut Vec<LKey>) {
-        let holds = |m: &NodeMemo| m.contains_scroll.is_some_and(|walk| walk.contains);
-        if !self.memo.get(key).is_some_and(holds) {
+        #[cfg(test)]
+        CLEAR_VISITS.with(|n| n.set(n.get() + 1));
+        // Something hidden is not walked by each layout, and may name what
+        // is gone.
+        let (Some(node), Some(memo)) = (self.nodes.get(key), self.memo.get(key)) else {
             return;
-        }
-        let node = &self.nodes[key];
+        };
         if node.kind == ElementKind::Scroll {
             out.push(key);
         }
-        for &child in &node.children {
+        for &child in &memo.with_scroll {
             self.scrolls(child, out);
         }
+    }
+
+    /// `part` of scroll view `scroll` as it can be laid out alone, `None`
+    /// where its size takes more than its column's width: what is beside it
+    /// or the column's height has a say, or a scroll view in it has room of
+    /// its own to find.
+    fn alone(&self, part: LKey, scroll: LKey) -> Option<Alone> {
+        let memo = self.memo.get(part)?;
+        if self.nodes[part].kind == ElementKind::Scroll || !memo.with_scroll.is_empty() {
+            return None;
+        }
+        let column = self.clear(self.nodes[part].parent?)?.column?;
+        let style = self.taffy.style(self.nodes[part].taffy).ok()?;
+        let fixed = |d: Dimension| percent(d).is_none();
+        let plain = style.display != taffy::Display::None
+            && style.position == taffy::Position::Relative
+            && style.box_sizing == taffy::BoxSizing::BorderBox
+            && style.flex_grow == 0.0
+            && style.flex_basis == Dimension::auto()
+            && style.aspect_ratio.is_none()
+            && fixed(style.size.height)
+            && fixed(style.min_size.height)
+            && fixed(style.max_size.height);
+        if !plain {
+            return None;
+        }
+        let points = |l: LengthPercentageAuto| l.resolve_to_option(0.0, |_, _| 0.0);
+        let (left, right) = (points(style.margin.left)?, points(style.margin.right)?);
+        let inner = column.width - column.left - column.right;
+        let from = column.x + column.left;
+        let width = match style.align_self.or(column.align) {
+            None | Some(AlignItems::STRETCH) if style.size.width == Dimension::auto() => {
+                Some(inner - left - right)
+            }
+            // At the start, as wide as its style says.
+            None | Some(AlignItems::STRETCH | AlignItems::FLEX_START)
+                if style.size.width != Dimension::auto() =>
+            {
+                None
+            }
+            _ => return None,
+        };
+        (inner > 0.0 && width.is_none_or(|w| w > 0.0)).then_some(Alone {
+            scroll,
+            part,
+            x: from + left,
+            width,
+            around: Inside {
+                x: from,
+                width: inner,
+                grid: false,
+            },
+        })
+    }
+
+    /// Whether the parts laid out alone are in scroll view `key` as they
+    /// were by themselves.
+    fn stayed(&self, key: LKey, parts: &[Settled]) -> bool {
+        let same = |a: f32, b: f32| (a - b).abs() <= MARGIN_EPSILON;
+        parts.iter().all(|p| {
+            let size = self.layout(p.part).size;
+            same(size.width, p.width)
+                && same(size.height, p.height)
+                && same(self.left_of(p.part, key), p.x)
+        })
     }
 
     /// Whether `key`, in a column whose children do not see each other's
@@ -410,38 +675,46 @@ impl Tree<'_> {
         }
     }
 
-    /// Strip the parts of `key` that changed since the last layout, and
-    /// tell how much taller their room had made them.
-    fn strip_changed(&mut self, key: LKey, out: &mut Changed) -> f32 {
-        if !self.dirty(key) {
-            return 0.0;
-        }
+    /// Strip the parts of `key`, which changed since the last layout as
+    /// what `below` names in it did, and tell how much taller their room
+    /// had made them.
+    fn strip_changed(
+        &mut self,
+        key: LKey,
+        below: &Below,
+        out: &mut Changed,
+        stripped: &mut Vec<LKey>,
+    ) -> f32 {
         #[cfg(test)]
         CLEAR_VISITS.with(|n| n.set(n.get() + 1));
         let nodes = self.nodes;
         if !self.is_column(key) {
             out.parts.push(key);
-            return self.strip(key);
+            return self.strip(key, stripped);
         }
         let column = through(nodes, key);
         if self.clear(column).is_none_or(|c| c.column.is_none()) {
             // New, or no column before: all of it.
             self.parts(key, &mut out.parts);
-            return self.strip(key);
+            return self.strip(key, stripped);
         }
         out.columns.push(column);
-        let children = nodes[column].children.iter();
-        children.map(|&c| self.strip_changed(c, out)).sum()
+        let children = below.get(&column).into_iter().flatten();
+        children
+            .map(|&c| self.strip_changed(c, below, out, stripped))
+            .sum()
     }
 
-    /// Take back the room of everything in `key`, itself too. Tells how
-    /// much taller it had made the parts in it.
-    fn strip(&mut self, key: LKey) -> f32 {
+    /// Take back the room of everything in `key`, itself too, and add it to
+    /// `stripped` if there was any. Tells how much taller it had made the
+    /// parts in it.
+    fn strip(&mut self, key: LKey, stripped: &mut Vec<LKey>) -> f32 {
         let (mut taller, mut any) = (0.0, false);
         self.strip_all(key, &mut taller, &mut any);
         if any {
             // Shapes the grids took for want of what the room took.
             unstack_grids(self.nodes, self.taffy, key);
+            stripped.push(key);
         }
         taller
     }
@@ -450,11 +723,17 @@ impl Tree<'_> {
         #[cfg(test)]
         CLEAR_VISITS.with(|n| n.set(n.get() + 1));
         if let Some(memo) = self.memo.get_mut(key) {
+            let thumbs = memo.clear.thumbs;
             let was = std::mem::take(&mut memo.clear);
+            memo.clear.thumbs = thumbs;
             *taller += was.taller;
             if was.room > 0.0 {
                 *any = true;
                 self.widen_margin(key, -was.room);
+            }
+            if let Some(was) = was.percent {
+                *any = true;
+                self.unscale(key, was);
             }
         }
         for &child in &self.nodes[key].children {
@@ -491,6 +770,84 @@ impl Tree<'_> {
         self.widen_margin(key, room);
         if let Some(memo) = self.memo.entry(key).map(|e| e.or_default()) {
             memo.clear.room += room;
+        }
+    }
+
+    /// Have `key`'s widths in percent be ones of the `share` that is clear
+    /// of what they are percentages of.
+    fn scale(&mut self, key: LKey, share: f32) {
+        let node = self.nodes[key].taffy;
+        let mut style = self.taffy.style(node).expect("taffy style").clone();
+        let own = Percents::of(&style);
+        let clear = own.map(|d| percent(d).map_or(d, |p| Dimension::percent(p * share)));
+        Percents::set(&mut style, clear);
+        self.taffy.set_style(node, style).expect("taffy set_style");
+        if let Some(memo) = self.memo.entry(key).map(|e| e.or_default()) {
+            memo.clear.percent = Some(Percents { own, clear });
+        }
+    }
+
+    fn unscale(&mut self, key: LKey, was: Percents) {
+        let node = self.nodes[key].taffy;
+        let mut style = self.taffy.style(node).expect("taffy style").clone();
+        // One the app has set since is the app's.
+        let mut now = Percents::of(&style);
+        for ((now, clear), own) in now.iter_mut().zip(was.clear).zip(was.own) {
+            if *now == clear {
+                *now = own;
+            }
+        }
+        Percents::set(&mut style, now);
+        self.taffy.set_style(node, style).expect("taffy set_style");
+    }
+
+    /// How much of what `key`'s widths are percentages of is clear of the
+    /// thumb, where they are and not all of it is. `around` is the inside
+    /// of what holds it, `x` and `width` its own.
+    fn clear_share(
+        &self,
+        key: LKey,
+        around: Option<Inside>,
+        (x, width): (f32, f32),
+        limit: f32,
+    ) -> Option<f32> {
+        if self.clear(key).is_some_and(|c| c.percent.is_some()) {
+            return None;
+        }
+        let style = self.taffy.style(self.nodes[key].taffy).ok()?;
+        if Percents::of(style)
+            .into_iter()
+            .all(|d| percent(d).is_none())
+        {
+            return None;
+        }
+        let around = around?;
+        let of = match (around.grid, percent(style.size.width)) {
+            // Of its cell, which starts where it does.
+            (true, Some(p)) if p > 0.0 => Inside {
+                x,
+                width: width / p,
+                ..around
+            },
+            (true, _) => return None,
+            (false, _) => around,
+        };
+        let under = of.x + of.width - limit;
+        (under > MARGIN_EPSILON && of.width > under).then(|| (of.width - under) / of.width)
+    }
+
+    /// The inside of `key`, which starts at `x`.
+    fn inside(&self, key: LKey, x: f32) -> Inside {
+        let layout = self.layout(key);
+        let (left, right) = (
+            layout.padding.left + layout.border.left,
+            layout.padding.right + layout.border.right,
+        );
+        let style = self.taffy.style(self.nodes[key].taffy);
+        Inside {
+            x: x + left,
+            width: layout.size.width - left - right,
+            grid: style.is_ok_and(|s| s.display == taffy::Display::Grid),
         }
     }
 
@@ -547,9 +904,10 @@ impl Tree<'_> {
         }
     }
 
-    /// What in `key`, which starts at `x`, must keep clear of the thumb
-    /// and reaches past `limit`, and by how much.
-    fn lacking(&self, key: LKey, x: f32, limit: f32, out: &mut Vec<(LKey, f32)>) {
+    /// What in `key`, which starts at `x` in `around`, must keep clear of
+    /// the thumb and reaches past `limit`, and by how much; and what has a
+    /// width in percent of a place that does.
+    fn lacking(&self, key: LKey, x: f32, around: Option<Inside>, limit: f32, out: &mut Lacking) {
         #[cfg(test)]
         CLEAR_VISITS.with(|n| n.set(n.get() + 1));
         let hidden = |s: &taffy::Style| s.display == taffy::Display::None;
@@ -563,14 +921,29 @@ impl Tree<'_> {
         let thumb = node.kind == ElementKind::Scroll
             && layout.content_size.height > layout.size.height + MARGIN_EPSILON;
         if thumb || keeps_clear(node) {
-            let lacks = x + layout.size.width - limit;
+            let width = layout.size.width;
+            if let Some(share) = self.clear_share(key, around, (x, width), limit) {
+                out.percent.push((key, share));
+            }
+            let lacks = x + width - limit;
             if lacks > MARGIN_EPSILON {
-                out.push((key, lacks));
+                out.points.push((key, lacks));
             }
             return;
         }
+        let inside = self.inside(inner, x);
         for &child in &node.children {
-            self.lacking(child, x + self.layout(child).location.x, limit, out);
+            let at = x + self.layout(child).location.x;
+            self.lacking(child, at, Some(inside), limit, out);
         }
     }
+}
+
+/// The inside of a node, in its scroll view.
+#[derive(Clone, Copy)]
+pub(crate) struct Inside {
+    x: f32,
+    width: f32,
+    /// Its children are in cells.
+    grid: bool,
 }

@@ -197,7 +197,7 @@ fn build(s: Segmented) -> View {
             let mut mounted = Vec::with_capacity(items.len());
             for (index, item) in items.into_iter().enumerate() {
                 let (mut chip, handle) = segment(&theme, &machine, &choice, index, item, size);
-                chip.el_mut().handlers.press_area = Some(presses.clone());
+                chip.el_mut().handlers.set_press_area(&presses);
                 mounted.push(handle);
                 row = row.child(chip);
             }
@@ -218,7 +218,7 @@ fn build(s: Segmented) -> View {
     };
     let mut surface = shell.build(vec![segments.into()], Some(&track), true);
     choice.expose(surface.el_mut());
-    surface.el_mut().handlers.press_area = Some(presses);
+    surface.el_mut().handlers.set_press_area(&presses);
     surface.el_mut().style.align_items = Some(Align::Stretch);
     control_box(&mut surface, move |t| {
         (

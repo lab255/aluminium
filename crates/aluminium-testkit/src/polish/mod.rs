@@ -1143,10 +1143,7 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
     };
     let track = |n: &Node| match n.press_area {
         _ if n.is_track() => Some(n.frame),
-        Some(area) => layout
-            .by_id(area)
-            .filter(|t| t.is_track())
-            .map(|t| t.frame),
+        Some(area) => layout.by_id(area).filter(|t| t.is_track()).map(|t| t.frame),
         None => None,
     };
     // The author asked for `Small`: exactly as high as the theme's small

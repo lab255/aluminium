@@ -114,13 +114,19 @@ pub(crate) struct Handlers {
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
-    /// A native picker's. Behind one pointer: few elements are one.
-    pub picker: Option<Rc<PickerHandlers>>,
+    /// What only a native picker or a part of a press area has.
+    pub part: Option<Rc<PartHandlers>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
     pub polish_tag: Option<&'static str>,
+}
+
+/// What few elements have, behind the one pointer the others pay for it.
+/// None is both.
+pub(crate) enum PartHandlers {
+    Picker(PickerHandlers),
     /// The press area this is the surface or a target of.
-    pub press_area: Option<Rc<PressArea>>,
+    Press(Rc<PressArea>),
 }
 
 /// One press target made of a surface and what is drawn in it or before it
@@ -240,7 +246,25 @@ pub(crate) enum PickerChanged {
 impl Handlers {
     /// What the native picker with these handlers edits.
     pub(crate) fn picker_model(&self) -> Option<crate::controls::Model> {
-        self.picker.as_ref().map(|picker| picker.model)
+        self.picker().map(|picker| picker.model)
+    }
+
+    pub(crate) fn picker(&self) -> Option<&PickerHandlers> {
+        match self.part.as_deref()? {
+            PartHandlers::Picker(picker) => Some(picker),
+            PartHandlers::Press(_) => None,
+        }
+    }
+
+    pub(crate) fn press_area(&self) -> Option<&Rc<PressArea>> {
+        match self.part.as_deref()? {
+            PartHandlers::Press(area) => Some(area),
+            PartHandlers::Picker(_) => None,
+        }
+    }
+
+    pub(crate) fn set_press_area(&mut self, area: &Rc<PressArea>) {
+        self.part = Some(Rc::new(PartHandlers::Press(area.clone())));
     }
 }
 

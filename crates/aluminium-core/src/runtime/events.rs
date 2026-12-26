@@ -368,8 +368,8 @@ impl UiCore {
             }
             // A picker the core built has a handler, as a drawn control has;
             // any other is its owner's.
-            Event::DateChanged { id, value } if self.handles(id, |h| h.picker.is_some()) => {
-                let date = |h: &Handlers| match &h.picker.as_ref()?.changed {
+            Event::DateChanged { id, value } if self.handles(id, |h| h.picker().is_some()) => {
+                let date = |h: &Handlers| match &h.picker()?.changed {
                     PickerChanged::Date(f) => Some(f.clone()),
                     PickerChanged::Color(_) => None,
                 };
@@ -379,8 +379,8 @@ impl UiCore {
                 id,
                 color,
                 committed,
-            } if self.handles(id, |h| h.picker.is_some()) => {
-                let changed = |h: &Handlers| match &h.picker.as_ref()?.changed {
+            } if self.handles(id, |h| h.picker().is_some()) => {
+                let changed = |h: &Handlers| match &h.picker()?.changed {
                     PickerChanged::Color(f) => Some(f.clone()),
                     PickerChanged::Date(_) => None,
                 };

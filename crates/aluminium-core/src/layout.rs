@@ -778,6 +778,9 @@ pub(crate) struct SemanticState<'a> {
     /// Every node dirty in any round of this layout: what the frame
     /// emission must walk (see [`Self::touched`]).
     touched: HashSet<LKey>,
+    /// What [`apply_static_semantics`] found or made dirty, each after what
+    /// holds it.
+    order: Vec<LKey>,
     /// What the last layout left, kept between layouts.
     memo: &'a mut SecondaryMap<LKey, NodeMemo>,
 }
@@ -794,6 +797,7 @@ impl<'a> SemanticState<'a> {
             gutters_decided: HashSet::new(),
             gutters_redecided: HashSet::new(),
             touched: HashSet::new(),
+            order: Vec::new(),
             memo,
         }
     }
@@ -828,6 +832,16 @@ impl<'a> SemanticState<'a> {
         self.memo
     }
 
+    /// What changed since the last layout, each node after what holds it.
+    pub(crate) fn changed(&mut self) -> Vec<LKey> {
+        std::mem::take(&mut self.order)
+    }
+
+    /// `nodes` were dirty too, in a layout of their own.
+    pub(crate) fn also_touched(&mut self, nodes: HashSet<LKey>) {
+        self.touched.extend(nodes);
+    }
+
     /// The nodes dirty in any round of this layout. A node outside it laid
     /// out from the same style and subtree as before, so if its box is the
     /// same its subtree's frames are too.
@@ -853,6 +867,8 @@ pub(crate) struct NodeMemo {
     /// Whether a `Scroll` lives in the subtree (`None` until known), for
     /// the scroll-ancestor relaxation, and the bound it was walked with.
     pub(crate) contains_scroll: Option<ScrollWalk>,
+    /// The children one lives in.
+    pub(crate) with_scroll: Vec<LKey>,
     /// How a column last placed its children (see [`Placed`]).
     placed: Option<Placed>,
     /// A scroll view's committed gutter decision (see [`ScrollMemo`]).
@@ -1113,6 +1129,7 @@ impl SemanticPass<'_, '_> {
 
     fn mark_dirty(&mut self, key: LKey) {
         self.state.dirty.insert(key);
+        self.state.order.push(key);
         self.state.touched.insert(key);
     }
 
@@ -2391,6 +2408,9 @@ impl SemanticPass<'_, '_> {
         style.margin = want;
         self.taffy.set_style(node, style).expect("taffy set_style");
         self.changed = true;
+        if !self.state.dirty.contains(&key) {
+            self.state.order.push(key);
+        }
     }
 }
 

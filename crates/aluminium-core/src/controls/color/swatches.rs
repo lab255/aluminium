@@ -7,7 +7,9 @@ use super::super::state::{Machine, Painter};
 use super::model::opaque;
 use super::panel::{carrier, closes, over, root};
 use super::state::{Choice, Picker};
-use crate::protocol::{AccessibilityRole, CornerRadii, Key, PointerMask, PointerPhase, Prop, Rgba, Stroke};
+use crate::protocol::{
+    AccessibilityRole, CornerRadii, Key, PointerMask, PointerPhase, Prop, Rgba, Stroke,
+};
 use crate::reactive::{memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::theme::kit::color_space::contrast_ratio;
@@ -279,8 +281,8 @@ impl Group {
             drag: Some(Rc::new(move |event| {
                 // In its cell, whose gap reports its presses here.
                 let (unit, gap) = untrack(|| (sized.unit(), gap(&sized)));
-                let inside = (-gap..=unit - gap).contains(&event.x)
-                    && (0.0..=unit).contains(&event.y);
+                let inside =
+                    (-gap..=unit - gap).contains(&event.x) && (0.0..=unit).contains(&event.y);
                 match event.phase {
                     PointerPhase::Down => {
                         sized.pressed.set(pressed.widget().map(|at| (at, color)));
@@ -336,14 +338,14 @@ impl Group {
         // the swatch, not round it, so that assistive technology finds the
         // swatches right in their group.
         let presses = PressArea::new(FocusHandle::new(), vec![target]);
-        el.handlers.press_area = Some(presses.clone());
+        el.handlers.set_press_area(&presses);
         let mut behind = Surface::new()
             .focusable(false)
             .a11y_hidden(true)
             .on_pointer_events(PointerMask::PRESS, |_| {})
             .focus_handle(&presses.surface);
         let el = behind.el_mut();
-        el.handlers.press_area = Some(presses);
+        el.handlers.set_press_area(&presses);
         over(el);
         let q = p.clone();
         el.push_dynamic(Prop::Enabled, move || q.machine.is_enabled());

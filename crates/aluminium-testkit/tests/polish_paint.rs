@@ -16,6 +16,8 @@ use aluminium_core::{
 };
 use aluminium_testkit::polish::paint::*;
 use aluminium_testkit::polish::{Preset, PresetMetrics, Violation};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const W: WindowId = WindowId(1);
 /// Fluent's ring: a 2-point stroke and a 1-point keyline inside it.
@@ -1200,6 +1202,161 @@ fn the_room_for_the_thumb_depends_on_the_content_only() {
     }
 }
 
+/// Every widget of the window, in order, with its frame.
+fn all_frames(ui: &HeadlessUi) -> Vec<(WidgetKind, Rect)> {
+    fn walk(ui: &HeadlessUi, parent: NativeParent, out: &mut Vec<(WidgetKind, Rect)>) {
+        for id in ui.native_children(parent) {
+            let w = ui.widget(id);
+            // One that is hidden keeps the frame it had.
+            if w.hidden {
+                continue;
+            }
+            out.push((w.kind, w.frame));
+            for inside in [
+                NativeParent::ScrollContent(id),
+                NativeParent::SurfaceContent(id),
+            ] {
+                walk(ui, inside, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(ui, NativeParent::Window(W), &mut out);
+    out
+}
+
+/// A page edited row by row is the page opened with those rows: a changed
+/// row is laid out alone, and nothing tells it from one that was always
+/// there. The rows wrap, stack, scroll, share their width, are hidden, sit
+/// at the end or the middle, and reach the thumb or not; the edits rebuild
+/// a row or change a text in it, some at once, and take the page from
+/// fitting to overflowing and back.
+#[test]
+fn an_edited_page_is_the_page_opened_so() {
+    use aluminium_core::components::{Grid, GridCollapse, GridColumn, GridItem, HStack};
+    const ROWS: usize = 6;
+    const KINDS: u32 = 14;
+    fn words(n: u32) -> String {
+        "one two three four five six seven ".repeat(1 + n as usize % 5)
+    }
+    fn row(kind: u32, text: Signal<u32>) -> View {
+        let control = || Surface::new().height(32.0).focusable(true);
+        match kind {
+            0 => control().into(),
+            1 => control().width(100.0).into(),
+            2 => Text::dynamic(move || words(text.get())).wrap().into(),
+            3 => Grid::new()
+                .collapse(GridCollapse::Stack)
+                .columns([GridColumn::fill(), GridColumn::fill()])
+                .row([
+                    GridItem::new(Slider::new(0.0, 1.0).min_width(246.0)),
+                    GridItem::new(Slider::new(0.0, 1.0).min_width(246.0)),
+                ])
+                .into(),
+            4 => Column::new()
+                .align(Align::End)
+                .child(Button::new("Go"))
+                .into(),
+            5 => Column::new()
+                .align(Align::Center)
+                .child(control().width(490.0))
+                .into(),
+            6 => Scroll::new(Surface::new().min_height(200.0).focusable(true))
+                .height(60.0)
+                .into(),
+            7 => TextInput::new().width_percent(100.0).into(),
+            8 => Row::new()
+                .child(TextInput::new().width_percent(50.0))
+                .child(TextInput::new().width_percent(50.0))
+                .into(),
+            9 => Surface::new()
+                .background(Rgba::rgb(200, 200, 200))
+                .padding(4.0)
+                .child(
+                    Row::new()
+                        .child(Text::dynamic(move || words(text.get())).wrap().grow())
+                        .child(Button::new("Clear")),
+                )
+                .into(),
+            10 => HStack::new()
+                .child(Text::dynamic(move || words(text.get() % 2)).grow())
+                .child(Button::new("Open"))
+                .into(),
+            11 => control().hidden(true).into(),
+            12 => control().max_width(495.0).margin(Edges::all(2.0)).into(),
+            _ => Text::new("Plain").into(),
+        }
+    }
+    #[derive(Clone, Copy)]
+    struct Page {
+        kinds: [Signal<u32>; ROWS],
+        texts: [Signal<u32>; ROWS],
+        height: Signal<f32>,
+    }
+    fn page(p: Page) -> View {
+        let mut column = Column::new();
+        for (kind, text) in p.kinds.into_iter().zip(p.texts) {
+            column = column.child(Dyn::new(move || row(kind.get(), text)));
+        }
+        let filler = Dyn::new(move || Surface::new().height(p.height.get()).into());
+        Scroll::new(column.child(filler)).into()
+    }
+    let open = |kinds: [u32; ROWS], texts: [u32; ROWS], height: f32| {
+        let made = Rc::new(Cell::new(None));
+        let out = made.clone();
+        let ui = thumbed(move || {
+            let p = Page {
+                kinds: kinds.map(signal),
+                texts: texts.map(signal),
+                height: signal(height),
+            };
+            out.set(Some(p));
+            page(p)
+        });
+        (ui, made.get().expect("built"))
+    };
+    let mut seed = 20_261_227u32;
+    let mut next = |below: u32| {
+        // xorshift: the same edits every time.
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    for run in 0..12 {
+        let mut kinds = [0; ROWS].map(|_| next(KINDS));
+        let mut texts = [0; ROWS].map(|_| next(5));
+        let mut height = 900.0;
+        let (mut ui, p) = open(kinds, texts, height);
+        for edit in 0..25 {
+            for _ in 0..1 + next(3) {
+                let at = next(ROWS as u32) as usize;
+                match next(8) {
+                    0 => {
+                        height = [60.0, 120.0, 200.0, 900.0][next(4) as usize];
+                        p.height.set(height);
+                    }
+                    1..=3 => {
+                        texts[at] = next(5);
+                        p.texts[at].set(texts[at]);
+                    }
+                    _ => {
+                        kinds[at] = next(KINDS);
+                        p.kinds[at].set(kinds[at]);
+                    }
+                }
+            }
+            ui.flush();
+            let (fresh, _) = open(kinds, texts, height);
+            assert_eq!(
+                all_frames(&ui),
+                all_frames(&fresh),
+                "run {run}, edit {edit}: {kinds:?} {texts:?} {height}"
+            );
+        }
+    }
+}
+
 /// A width in percent is one of the space clear of the thumb, whatever
 /// stands beside it, and however the content came to it.
 #[test]
@@ -1214,12 +1371,14 @@ fn a_width_in_percent_is_of_what_the_thumb_leaves() {
                 .child(field("a", 50.0))
                 .child(field("b", 50.0))
                 .into(),
+            // The two share what is too much, as they do without a thumb.
             2 => Row::new()
                 .gap(8.0)
                 .child(Text::new("Name").width(100.0))
                 .child(field("a", 100.0))
                 .into(),
-            // Clear of it already.
+            // Clear of it by itself, and still half: below a row of two
+            // halves it is as wide as one.
             3 => field("a", 50.0).into(),
             // In a box as wide as the content.
             4 => Surface::new()
@@ -1237,8 +1396,8 @@ fn a_width_in_percent_is_of_what_the_thumb_leaves() {
     let edges = [
         (0, vec![("a", 0.0, 491.0)]),
         (1, vec![("a", 0.0, 245.5), ("b", 245.5, 491.0)]),
-        (2, vec![("a", 108.0, 491.0)]),
-        (3, vec![("a", 0.0, 250.0)]),
+        (2, vec![("a", 90.0, 491.0)]),
+        (3, vec![("a", 0.0, 245.5)]),
         (4, vec![("a", 4.0, 491.0)]),
     ];
     let at = |ui: &HeadlessUi, name: &str| {

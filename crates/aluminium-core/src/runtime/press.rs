@@ -28,10 +28,19 @@ impl UiCore {
     /// frame, if `id` is a target of one: its hit target is that surface,
     /// or its share of it. For the polish assertions, on any backend.
     pub fn press_area(&self, id: WidgetId) -> Option<WidgetId> {
-        let area = self.inner.borrow().handlers.get(&id)?.press_area.clone()?;
+        let area = self
+            .inner
+            .borrow()
+            .handlers
+            .get(&id)?
+            .press_area()
+            .cloned()?;
         let surface = area.surface.widget()?;
-        let own = self.inner.borrow().handlers.get(&surface)?.press_area.clone();
-        let shared = own.is_some_and(|own| Rc::ptr_eq(&own, &area));
+        let shared = {
+            let inner = self.inner.borrow();
+            let own = inner.handlers.get(&surface)?.press_area();
+            own.is_some_and(|own| Rc::ptr_eq(own, &area))
+        };
         (shared && area.targets().contains(&id)).then_some(surface)
     }
 
@@ -41,7 +50,10 @@ impl UiCore {
         let source = event.id;
         let area = {
             let inner = self.inner.borrow();
-            inner.handlers.get(&source).and_then(|h| h.press_area.clone())
+            inner
+                .handlers
+                .get(&source)
+                .and_then(|h| h.press_area().cloned())
         };
         let Some(area) = area else {
             return self.call(source, |h| h.on_pointer.clone(), |f| f(event));
@@ -95,17 +107,12 @@ impl UiCore {
 
     /// The target of `area` at `at` in widget `source`: the nearest one, in
     /// the area's own frame.
-    fn target_under(
-        &self,
-        area: &PressArea,
-        source: WidgetId,
-        at: (f32, f32),
-    ) -> Option<WidgetId> {
+    fn target_under(&self, area: &PressArea, source: WidgetId, at: (f32, f32)) -> Option<WidgetId> {
         let origin = self.rect_of(source)?;
         let (x, y) = (origin.x + at.0, origin.y + at.1);
         let all = self.rect_of(area.surface.widget()?)?;
-        let inside = (all.x..all.x + all.width).contains(&x)
-            && (all.y..all.y + all.height).contains(&y);
+        let inside =
+            (all.x..all.x + all.width).contains(&x) && (all.y..all.y + all.height).contains(&y);
         if !inside {
             return None;
         }
