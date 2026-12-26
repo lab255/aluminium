@@ -49,6 +49,10 @@ pub const CASES: &[Case] = &[
         a_lists_ring_is_round_its_one_selected_row,
     ),
     (
+        "polish_a_cut_row_gives_the_ring_back_to_its_list",
+        a_cut_row_gives_the_ring_back_to_its_list,
+    ),
+    (
         "polish_small_buttons_are_24_points_tall",
         small_buttons_are_24_points_tall,
     ),
@@ -359,14 +363,18 @@ fn a_themed_field_shows_one_frame() {
 /// However narrow the app asks for it, a number input keeps its value and
 /// both its buttons, which are inside its frame.
 fn a_number_input_keeps_both_its_buttons() {
-    for size in [ControlSize::Small, ControlSize::Regular, ControlSize::Large] {
+    let sizes = [ControlSize::Small, ControlSize::Regular, ControlSize::Large];
+    for (size, max) in sizes
+        .into_iter()
+        .flat_map(|size| [(size, 23.0), (size, 1_000_000.0)])
+    {
         let driver = boot(
             move || {
                 VStack::new()
                     .padding(20.0)
                     .align(Align::Start)
                     .control_size(size)
-                    .child(NumberInput::new(0.0, 23.0).width(72.0))
+                    .child(NumberInput::new(0.0, max).width(72.0))
                     .into()
             },
             Appearance::Light,
@@ -376,7 +384,7 @@ fn a_number_input_keeps_both_its_buttons() {
         let width = driver.frame(id).expect("a frame").width;
         // GTK's own answer, on the mounted button.
         let (least, _, _, _) = spin.measure(gtk4::Orientation::Horizontal, -1);
-        println!("polish {size:?} number input: {width} wide, GTK needs {least}");
+        println!("polish {size:?} number input to {max}: {width} wide, GTK needs {least}");
         assert!(
             width >= least as f32,
             "{size:?}: {width} wide, GTK needs {least}"
@@ -541,6 +549,48 @@ fn a_lists_ring_is_round_its_one_selected_row() {
     driver.key_press(MAIN, Key::ArrowDown, Modifiers::NONE);
     driver.pump(SETTLE);
     assert_eq!(driver.focus_ring(), Some(rows[1]), "it follows the lead");
+}
+
+/// A row that a scroll view cuts would show half a ring: the list's own
+/// then says where the keyboard is, until the row is back.
+fn a_cut_row_gives_the_ring_back_to_its_list() {
+    let mut driver = boot(
+        || {
+            VStack::new()
+                .padding(20.0)
+                .align(Align::Stretch)
+                .child(
+                    Scroll::new(
+                        List::new(
+                            || (0..20u32).collect::<Vec<_>>(),
+                            |i: &u32| *i,
+                            |i: &u32| ListRow::new(format!("Row {i}")),
+                        )
+                        .label("Rows")
+                        .selection(signal(None::<u32>)),
+                    )
+                    .height(100.0),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    driver.tab(MAIN, true);
+    driver.pump(SETTLE);
+    let list = driver.focused().expect("the list has the focus");
+    driver.key_press(MAIN, Key::ArrowDown, Modifiers::NONE);
+    driver.pump(SETTLE);
+    let row = driver.focus_ring().expect("a ring");
+    assert_ne!(row, list, "round the selected row");
+    let at = frame(&driver, row);
+    let over = (at.x + 30.0, at.y + 40.0);
+    driver.wheel(MAIN, over, false, 3).expect("wheel");
+    driver.pump(SETTLE);
+    assert!(frame(&driver, row).y < at.y, "the row went up");
+    assert_eq!(driver.focus_ring(), Some(list), "the row is cut");
+    driver.wheel(MAIN, over, true, 10).expect("wheel");
+    driver.pump(SETTLE);
+    assert_eq!(driver.focus_ring(), Some(row), "the row is back");
 }
 
 // ---------------------------------------------------------------------------

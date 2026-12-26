@@ -36,7 +36,6 @@ button.alu-button, dropdown.alu-select > button { min-width: 0; }
    these very rules (`metrics` measures prototypes carrying the classes). */
 button.alu-size-large, dropdown.alu-size-large > button {
   min-height: 32px; padding-top: 7px; padding-bottom: 7px; }
-entry.alu-size-small, spinbutton.alu-size-small { min-height: 24px; }
 entry.alu-size-large, spinbutton.alu-size-large { min-height: 44px; }
 spinbutton.alu-size-small > button { min-height: 16px; padding-top: 0; padding-bottom: 0; }
 checkbutton.alu-size-small check, .alu-size-small checkbutton radio {
@@ -111,9 +110,9 @@ pub(crate) fn button_chrome_rule() -> String {
     )
 }
 
-/// Small buttons, drop-downs and colour wells, as tall as the platform's
+/// Small buttons, drop-downs, colour wells and fields, as tall as the platform's
 /// small controls are, whatever the theme's border takes of it.
-fn small_button_rule() -> String {
+fn small_control_rule() -> String {
     const PADDING: i32 = 1;
     const WELL_PADDING: i32 = 2;
     let height = aluminium_core::theme::Theme::adwaita()
@@ -128,13 +127,21 @@ fn small_button_rule() -> String {
         let border = widget.map(|w| w.style_context().border());
         border.map_or(0, |b| i32::from(b.top()) + i32::from(b.bottom()))
     };
+    let (entry, spin) = (
+        gtk4::Entry::new(),
+        gtk4::SpinButton::with_range(0.0, 1.0, 1.0),
+    );
     let content = |widget, padding: i32| (height - 2 * padding - borders(widget)).max(0);
     format!(
         "button.{SMALL_CLASS}, dropdown.{SMALL_CLASS} > button {{ min-height: {}px; \
          padding-top: {PADDING}px; padding-bottom: {PADDING}px; }}\n\
-         colorbutton.{SMALL_CLASS} > button {{ min-height: {}px; padding: {WELL_PADDING}px; }}\n",
+         colorbutton.{SMALL_CLASS} > button {{ min-height: {}px; padding: {WELL_PADDING}px; }}\n\
+         entry.{SMALL_CLASS} {{ min-height: {}px; }}\n\
+         spinbutton.{SMALL_CLASS} {{ min-height: {}px; }}\n",
         content(Some(button.upcast()), PADDING),
         content(well.first_child(), WELL_PADDING),
+        content(Some(entry.upcast()), 0),
+        content(Some(spin.upcast()), 0),
     )
 }
 
@@ -198,7 +205,7 @@ impl AppCss {
     /// Recompute the theme-dependent rules (after a theme change). The
     /// sheet is reloaded at the next [`flush`](Self::flush) if they changed.
     pub(crate) fn refresh_theme_rules(&self) {
-        let rules = button_chrome_rule() + &small_button_rule();
+        let rules = button_chrome_rule() + &small_control_rule();
         if *self.theme_rules.borrow() != rules {
             self.theme_rules.replace(rules);
             self.dirty.set(true);

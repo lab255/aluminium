@@ -21,9 +21,10 @@ const BASE: &str = "\
 listview.alu-table > row, columnview.alu-table > listview > row {
   padding: 0; margin: 0; min-height: 0; border-top: none; border-bottom: none; }
 /* GTK's separators are a row's bottom border, which would make each row a
-   pixel taller than the core measured it: drawn inside the row instead. */
-listview.alu-table.separators > row:not(:last-child),
-columnview.alu-table > listview.separators > row:not(:last-child) {
+   pixel taller than the core measured it: drawn inside the row instead.
+   A look draws its own (`look_rules`). */
+listview.alu-table:not(.alu-look).separators > row:not(:last-child),
+columnview.alu-table:not(.alu-look) > listview.separators > row:not(:last-child) {
   box-shadow: inset 0 -1px var(--border-color, alpha(currentColor, 0.15)); }
 columnview.alu-table > listview > row > cell { padding: 0; margin: 0; min-height: 0; }
 columnview.alu-table > header > button { min-height: 0; padding-top: 0; padding-bottom: 0; }
