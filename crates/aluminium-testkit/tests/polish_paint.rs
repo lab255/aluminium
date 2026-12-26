@@ -1292,16 +1292,21 @@ fn an_edited_page_is_the_page_opened_so() {
         kinds: [Signal<u32>; ROWS],
         texts: [Signal<u32>; ROWS],
         height: Signal<f32>,
+        /// The content has a height of its own, and its rows shrink to it.
+        squeezed: bool,
     }
     fn page(p: Page) -> View {
-        let mut column = Column::new();
+        let mut column = match p.squeezed {
+            true => Column::new().height(450.0),
+            false => Column::new(),
+        };
         for (kind, text) in p.kinds.into_iter().zip(p.texts) {
             column = column.child(Dyn::new(move || row(kind.get(), text)));
         }
         let filler = Dyn::new(move || Surface::new().height(p.height.get()).into());
         Scroll::new(column.child(filler)).into()
     }
-    let open = |kinds: [u32; ROWS], texts: [u32; ROWS], height: f32| {
+    let open = |kinds: [u32; ROWS], texts: [u32; ROWS], height: f32, squeezed: bool| {
         let made = Rc::new(Cell::new(None));
         let out = made.clone();
         let ui = thumbed(move || {
@@ -1309,6 +1314,7 @@ fn an_edited_page_is_the_page_opened_so() {
                 kinds: kinds.map(signal),
                 texts: texts.map(signal),
                 height: signal(height),
+                squeezed,
             };
             out.set(Some(p));
             page(p)
@@ -1327,7 +1333,7 @@ fn an_edited_page_is_the_page_opened_so() {
         let mut kinds = [0; ROWS].map(|_| next(KINDS));
         let mut texts = [0; ROWS].map(|_| next(5));
         let mut height = 900.0;
-        let (mut ui, p) = open(kinds, texts, height);
+        let (mut ui, p) = open(kinds, texts, height, run % 3 == 2);
         for edit in 0..25 {
             for _ in 0..1 + next(3) {
                 let at = next(ROWS as u32) as usize;
@@ -1347,7 +1353,7 @@ fn an_edited_page_is_the_page_opened_so() {
                 }
             }
             ui.flush();
-            let (fresh, _) = open(kinds, texts, height);
+            let (fresh, _) = open(kinds, texts, height, run % 3 == 2);
             assert_eq!(
                 all_frames(&ui),
                 all_frames(&fresh),

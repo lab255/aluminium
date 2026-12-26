@@ -67,6 +67,7 @@ impl UiCore {
                 held
             }
             PointerPhase::Move => self.inner.borrow().press,
+            PointerPhase::Cancel => self.inner.borrow_mut().press.take(),
             _ if primary => self.inner.borrow_mut().press.take(),
             _ => None,
         };
@@ -78,7 +79,7 @@ impl UiCore {
                 id: held.target,
                 x: event.x + from.x - to.x,
                 y: event.y + from.y - to.y,
-                ..event.clone()
+                ..event
             })
         });
         // Released where the backend sees no click on what was pressed.
