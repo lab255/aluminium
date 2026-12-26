@@ -478,6 +478,17 @@ impl UiCore {
         self.inner.borrow_mut().tree.geometry = Some(Rc::new(geometry));
     }
 
+    /// The number input `id` on screen needs `width` points for its text and
+    /// both its buttons, as the backend measured that very control: with its
+    /// range, digits, font and the app's stylesheet. Layout uses it for this
+    /// one instead of the metrics' minimum, which is one for all. The next
+    /// [`UiCore::flush`] moves what changed. Ids the core does not know, or
+    /// that are no number input, are ignored.
+    pub fn set_number_input_min_width(&self, id: WidgetId, width: f32) {
+        let mut inner = self.inner.borrow_mut();
+        inner.tree.set_measured_min_width(id, width.max(0.0));
+    }
+
     /// Install the backend's platform metrics (control sizes, body font,
     /// system colours). Until a backend calls this, layout uses
     /// [`DefaultMetrics`](crate::metrics::DefaultMetrics). Nodes that exist

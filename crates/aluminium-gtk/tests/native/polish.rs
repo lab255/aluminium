@@ -89,6 +89,34 @@ pub const CASES: &[Case] = &[
         "polish_a_context_menu_says_delete_once",
         a_context_menu_says_delete_once,
     ),
+    (
+        "polish_a_kit_control_has_one_ring_round_what_it_paints",
+        a_kit_control_has_one_ring_round_what_it_paints,
+    ),
+    (
+        "polish_a_ring_costs_no_stylesheet_and_no_search_on_scroll",
+        a_ring_costs_no_stylesheet_and_no_search_on_scroll,
+    ),
+    (
+        "polish_a_mounted_number_input_is_measured_again",
+        a_mounted_number_input_is_measured_again,
+    ),
+    (
+        "polish_a_popover_over_a_dialog_has_escape_first",
+        a_popover_over_a_dialog_has_escape_first,
+    ),
+    (
+        "polish_an_items_key_chooses_it_in_an_open_menu",
+        an_items_key_chooses_it_in_an_open_menu,
+    ),
+    (
+        "polish_an_alert_knows_its_buttons_by_id",
+        an_alert_knows_its_buttons_by_id,
+    ),
+    (
+        "polish_only_a_key_that_moved_the_focus_frees_return",
+        only_a_key_that_moved_the_focus_frees_return,
+    ),
 ];
 
 // ---------------------------------------------------------------------------
@@ -1066,5 +1094,496 @@ fn without_a_default_return_waits_for_the_keyboard() {
             let expected: Vec<_> = answer.map(Some).into_iter().collect();
             assert_eq!(answers.get(), expected, "{case}: Return");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1: on real kit controls, with real keys
+
+/// The runs of pixels along `line` that differ between two shots, each its
+/// start and end in points from the line's start.
+fn changed_runs(
+    before: &Shot,
+    after: &Shot,
+    line: impl Fn(f32) -> (f32, f32),
+    to: f32,
+) -> Vec<(f32, f32)> {
+    let step = 1.0 / after.scale;
+    let mut runs: Vec<(f32, f32)> = Vec::new();
+    let mut at = 0.0;
+    while at < to {
+        let (x, y) = line(at + step / 2.0);
+        if apart(before.at(x, y), after.at(x, y)) > 12 {
+            match runs.last_mut().filter(|run| run.1 == at) {
+                Some(run) => run.1 = at + step,
+                None => runs.push((at, at + step)),
+            }
+        }
+        at += step;
+    }
+    runs
+}
+
+/// The core draws a kit's control no ring of its own beside GTK's: one ring,
+/// as wide as the theme says, its keyline included, and round what the
+/// control paints, not a stretched check box's empty width.
+fn a_kit_control_has_one_ring_round_what_it_paints() {
+    for (name, kit, width, depth) in [
+        ("paper", DesignKit::paper(), 2.0, 2.0),
+        ("sorbet", DesignKit::sorbet(), 3.0, 3.0),
+        ("fluent", DesignKit::fluent(), 2.0, 3.0),
+    ] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let case = format!("{name} {appearance:?}");
+            let mut driver = boot_with(
+                kit.clone().build(),
+                || {
+                    VStack::new()
+                        .padding(30.0)
+                        .align(Align::Stretch)
+                        .child(Checkbox::new("Task").width(360.0))
+                        .child(Button::new("A button"))
+                        .into()
+                },
+                appearance,
+            );
+            let role = |d: &GtkTestDriver, id| d.snapshot(id).and_then(|s| s.a11y_role);
+            // Of a check box: across its middle, two sides and nothing else.
+            let before = Shot::of(&driver);
+            driver.tab(MAIN, true);
+            driver.pump(SETTLE);
+            let check = driver.focused().expect("the check box");
+            assert_eq!(role(&driver, check), Some("Checkbox".to_string()));
+            let at = frame(&driver, check);
+            assert_eq!(at.width, 360.0, "{case}: stretched");
+            let shot = Shot::of(&driver);
+            let middle = at.y + at.height / 2.0;
+            let runs = changed_runs(&before, &shot, |d| (at.x + d, middle), at.width);
+            assert_eq!(runs.len(), 2, "{case}: one ring, {runs:?}");
+            assert!(runs[0].0 < 1.0, "{case}: from its start, {runs:?}");
+            for run in &runs {
+                let wide = run.1 - run.0;
+                assert!(
+                    (width..=depth).contains(&wide),
+                    "{case}: {wide} wide, {runs:?}"
+                );
+            }
+            assert!(runs[1].1 < 120.0, "{case}: ends after its label, {runs:?}");
+            // Of a button: down from its top edge, the ring and its keyline.
+            driver.tab(MAIN, true);
+            driver.pump(SETTLE);
+            let button = driver.focused().expect("the button");
+            assert_eq!(role(&driver, button), Some("Button".to_string()));
+            let at = frame(&driver, button);
+            let shot = Shot::of(&driver);
+            let x = at.x + 20.0;
+            let runs = changed_runs(&before, &shot, |d| (x, at.y + d), at.height / 2.0);
+            assert_eq!(runs.len(), 1, "{case}: one ring, {runs:?}");
+            assert_eq!(runs[0].0, 0.0, "{case}: from the edge");
+            assert!(
+                (width..=depth).contains(&runs[0].1),
+                "{case}: {runs:?} deep"
+            );
+            let fill = shot.at(x, at.y + depth + 1.5);
+            let ring = shot.at(x, at.y + width / 2.0);
+            assert!(apart(ring, fill) > 40, "{case}: {ring:?} on {fill:?}");
+            if depth > width {
+                let keyline = shot.at(x, at.y + width + 0.5);
+                assert!(
+                    apart(keyline, ring) > 40,
+                    "{case}: the keyline {keyline:?} beside {ring:?}"
+                );
+            }
+        }
+    }
+}
+
+/// However many shapes of ring there have been, the surfaces carry no class
+/// for them and GTK no rule; and a scroll view that moves under a focused
+/// list does not have the list searched for its row again.
+fn a_ring_costs_no_stylesheet_and_no_search_on_scroll() {
+    let radius = signal(0.0f32);
+    let mut driver = boot(
+        move || {
+            VStack::new()
+                .padding(20.0)
+                .align(Align::Stretch)
+                .child(
+                    Surface::new()
+                        .dynamic_corner_radius(move || radius.get())
+                        .background(Rgba::rgb(200, 200, 200))
+                        .height(40.0)
+                        .on_click(|| {})
+                        .focusable(true),
+                )
+                .child(
+                    Scroll::new(
+                        List::new(
+                            || (0..60u32).collect::<Vec<_>>(),
+                            |i: &u32| *i,
+                            |i: &u32| ListRow::new(format!("Row {i}")),
+                        )
+                        .label("Rows")
+                        .selection(signal(None::<u32>)),
+                    )
+                    .height(100.0),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    driver.tab(MAIN, true);
+    driver.pump(SETTLE);
+    let surface = driver.focused().expect("the surface");
+    let classes = driver.native_widget(surface).unwrap().css_classes().len();
+    for step in 0..250 {
+        radius.set(step as f32 * 0.05);
+        driver.flush();
+    }
+    driver.pump(SETTLE);
+    let widget = driver.native_widget(surface).unwrap();
+    assert_eq!(widget.css_classes().len(), classes);
+    let sheet = driver.stylesheet();
+    assert!(!sheet.contains("alu-ring"), "a rule for a ring:\n{sheet}");
+
+    driver.tab(MAIN, true);
+    driver.key_press(MAIN, Key::ArrowDown, Modifiers::NONE);
+    driver.pump(SETTLE);
+    let list = driver.focused().expect("the list");
+    let row = driver.focus_ring().expect("a ring");
+    assert_ne!(row, list);
+    let searches = driver.ring_searches();
+    let at = frame(&driver, row);
+    let over = (at.x + 30.0, at.y + 40.0);
+    driver.wheel(MAIN, over, false, 3).expect("wheel");
+    driver.pump(SETTLE);
+    assert_eq!(driver.focus_ring(), Some(list), "the row is cut");
+    driver.wheel(MAIN, over, true, 10).expect("wheel");
+    driver.pump(SETTLE);
+    assert_eq!(driver.focus_ring(), Some(row), "the row is back");
+    assert_eq!(driver.ring_searches(), searches, "no search on a scroll");
+}
+
+/// A stylesheet of the app's, for as long as it lives.
+struct AppRules(gtk4::gdk::Display, gtk4::CssProvider);
+
+impl AppRules {
+    fn new(css: &str) -> Self {
+        let display = gtk4::gdk::Display::default().expect("a display");
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_string(css);
+        let priority = gtk4::STYLE_PROVIDER_PRIORITY_USER + 1;
+        gtk4::style_context_add_provider_for_display(&display, &provider, priority);
+        AppRules(display, provider)
+    }
+}
+
+impl Drop for AppRules {
+    fn drop(&mut self) {
+        gtk4::style_context_remove_provider_for_display(&self.0, &self.1);
+    }
+}
+
+/// The width a number input needs is its own: with its range and digits, its
+/// font, and whatever the stylesheet says of it now, native or in a kit's
+/// field.
+fn a_mounted_number_input_is_measured_again() {
+    for themed in [false, true] {
+        let max = signal(9.0);
+        let size = signal(14.0f32);
+        let mut driver = boot(
+            move || {
+                ThemeScope::modify_with(
+                    move |t| {
+                        if themed {
+                            t.control_style = ControlStyle::Themed;
+                        }
+                    },
+                    move || {
+                        HStack::new()
+                            .padding(20.0)
+                            .align(Align::Start)
+                            .child(Dyn::new(move || {
+                                let max = max.get();
+                                NumberInput::new(0.0, max)
+                                    .step(if max > 1000.0 { 0.01 } else { 1.0 })
+                                    .font_size(size.get())
+                                    .width(72.0)
+                            }))
+                            .child(NumberInput::new(0.0, 9.0).width(72.0))
+                    },
+                )
+                .into()
+            },
+            Appearance::Light,
+        );
+        let check = |driver: &GtkTestDriver, what: &str| -> [f32; 2] {
+            [0, 1].map(|n| {
+                let id = nth(driver, WidgetKind::NumberInput, n);
+                let spin = driver.native_widget(id).expect("a spin button");
+                let (least, ..) = spin.measure(gtk4::Orientation::Horizontal, -1);
+                let width = driver.frame(id).expect("a frame").width;
+                assert!(
+                    width >= least as f32,
+                    "themed {themed}, {what}, #{n}: {width} wide, GTK needs {least}"
+                );
+                width
+            })
+        };
+        let first = check(&driver, "at first");
+        max.set(1_000_000.0);
+        driver.flush();
+        driver.pump(SETTLE);
+        let digits = check(&driver, "more digits");
+        assert!(digits[0] > first[0] + 20.0, "{digits:?} after {first:?}");
+        assert_eq!(digits[1], first[1], "the other one is as it was");
+        size.set(28.0);
+        driver.flush();
+        driver.pump(SETTLE);
+        let font = check(&driver, "a larger font");
+        assert!(font[0] > digits[0] + 20.0, "{font:?} after {digits:?}");
+        let rules = AppRules::new("spinbutton > button { min-width: 60px; }");
+        driver.pump(SETTLE);
+        let wide = check(&driver, "wide buttons");
+        assert!(wide[1] > first[1] + 40.0, "{wide:?} after {first:?}");
+        drop(rules);
+        driver.pump(SETTLE);
+        assert_eq!(check(&driver, "without them"), font, "and back");
+    }
+}
+
+/// A popover opened from a dialog is above it: Escape in its field closes
+/// it, and the next one the dialog. Tab leaves it for the dialog.
+fn a_popover_over_a_dialog_has_escape_first() {
+    let answers = signal(0);
+    let mut driver = with_dialog(move || {
+        Dialog::new("Edit", || {
+            let anchor = FocusHandle::new();
+            let a = anchor.clone();
+            Button::new("More")
+                .focus_handle(&anchor)
+                .on_click(move || drop(Popover::new(|| TextInput::new().into()).anchor(&a).show()))
+        })
+        .action(AlertAction::cancel())
+        .on_action(move |_| answers.update(|n| *n += 1))
+    });
+    let fields = |d: &GtkTestDriver| {
+        let kinds = d.widgets().into_iter();
+        kinds.filter(|(_, k)| *k == WidgetKind::TextInput).count()
+    };
+    let open = |driver: &mut GtkTestDriver| {
+        while on(driver) != "More" {
+            driver.tab(MAIN, true);
+            driver.pump(SETTLE);
+        }
+        driver.key_press(MAIN, Key::Space, Modifiers::NONE);
+        driver.pump(SETTLE);
+        assert_eq!(fields(driver), 1, "the popover is up");
+        let field = nth(driver, WidgetKind::TextInput, 0);
+        driver.perform(field, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(on(driver), "TextInput");
+    };
+    open(&mut driver);
+    driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(fields(&driver), 0, "Escape closed the popover");
+    assert_eq!(answers.get(), 0, "and not the dialog");
+    for forward in [true, false] {
+        open(&mut driver);
+        driver.tab(MAIN, forward);
+        driver.pump(SETTLE);
+        let to = on(&driver);
+        assert!(["More", "Cancel"].contains(&to.as_str()), "{forward}: {to}");
+        if fields(&driver) > 0 {
+            driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
+            driver.pump(SETTLE);
+        }
+        assert_eq!((fields(&driver), answers.get()), (0, 0));
+    }
+    driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(answers.get(), 1, "then the dialog");
+}
+
+/// The key of an item chooses it while its menu is open, in a submenu too;
+/// a disabled item's does nothing; and the window behind gets neither.
+fn an_items_key_chooses_it_in_an_open_menu() {
+    let chosen = signal(Vec::<&str>::new());
+    let push = move |what| move || chosen.update(|c| c.push(what));
+    let plain = |key| Shortcut::new(key, Modifiers::NONE);
+    let mut driver = boot(
+        move || {
+            VStack::new()
+                .padding(40.0)
+                .child(
+                    Surface::new()
+                        .width(100.0)
+                        .height(60.0)
+                        .focusable(true)
+                        .context_menu(move || {
+                            Menu::new("")
+                                .item(MenuItem::new("Open", push("open")))
+                                .item(
+                                    MenuItem::new("Delete", push("delete"))
+                                        .shortcut(plain(Key::Delete)),
+                                )
+                                .item(
+                                    MenuItem::new("Paste", push("paste"))
+                                        .shortcut(plain(Key::F(6)))
+                                        .enabled(false),
+                                )
+                                .submenu(
+                                    Menu::new("More").item(
+                                        MenuItem::new("Rename", push("rename"))
+                                            .shortcut(plain(Key::F(2))),
+                                    ),
+                                )
+                        }),
+                )
+                .child(
+                    Button::new("Behind")
+                        .key_equivalent(plain(Key::F(6)))
+                        .on_click(push("behind")),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    let id = nth(&driver, WidgetKind::Surface, 0);
+    for (key, expected, open) in [
+        (Key::Delete, vec!["delete"], false),
+        (Key::F(2), vec!["rename"], false),
+        (Key::F(6), vec![], true),
+        (Key::F(9), vec![], true),
+    ] {
+        chosen.set(Vec::new());
+        driver.secondary_click(id).unwrap();
+        driver.pump(SETTLE);
+        assert!(driver.context_menu_popover().is_some(), "{key:?}: a menu");
+        driver.key_press(MAIN, key, Modifiers::NONE);
+        driver.pump(SETTLE);
+        assert_eq!(chosen.get(), expected, "{key:?}");
+        let up = driver.context_menu_popover().is_some();
+        assert_eq!(up, open, "{key:?}: whether the menu is still open");
+        if up {
+            driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
+            driver.pump(SETTLE);
+            assert!(driver.context_menu_popover().is_none(), "{key:?}: Escape");
+        }
+    }
+}
+
+/// A window whose button asks with `buttons`, asked; the answers so far.
+fn asked(
+    size: (f32, f32),
+    buttons: fn() -> Vec<AlertButton>,
+) -> (GtkTestDriver, Signal<Vec<Option<usize>>>, u64) {
+    let answers = signal(Vec::<Option<usize>>::new());
+    let app = App::new().window(
+        Window::new("Alerts", move || {
+            Button::new("Ask")
+                .on_click(move || {
+                    let options = AlertOptions::new("Delete?");
+                    let options = buttons().into_iter().fold(options, |o, b| o.button(b));
+                    show_alert(options, move |i| answers.update(|a| a.push(i)));
+                })
+                .into()
+        })
+        .size(size.0, size.1),
+    );
+    let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+    driver.pump(SETTLE);
+    let ask = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(ask, NativeAction::Click);
+    driver.pump(SETTLE);
+    let id = driver.alerts()[0].0;
+    (driver, answers, id)
+}
+
+/// The focused button of alert `id`.
+fn alert_focus(driver: &GtkTestDriver, id: u64) -> Option<gtk4::Button> {
+    let dialog = driver.alert_widget(id).expect("the alert");
+    let focus = dialog.root().and_then(|root| root.focus());
+    focus.and_then(|w| w.downcast::<gtk4::Button>().ok())
+}
+
+/// Two buttons with one title: Return presses the default one and not the
+/// destructive one, wherever the focus is.
+fn an_alert_knows_its_buttons_by_id() {
+    for size in [(500.0, 420.0), (200.0, 80.0)] {
+        let buttons = || {
+            vec![
+                AlertButton::new("Clear").role(ButtonRole::Destructive),
+                AlertButton::new("Clear").role(ButtonRole::Default),
+                AlertButton::new("Cancel").role(ButtonRole::Cancel),
+            ]
+        };
+        // From each stop: the answer there is Return's.
+        let mut seen = Vec::new();
+        for tabs in 0..3 {
+            let (mut driver, answers, id) = asked(size, buttons);
+            for _ in 0..tabs {
+                driver.press_alert_key(id, Key::Tab).expect("Tab");
+                driver.pump(SETTLE);
+            }
+            let title = alert_focus(&driver, id).and_then(|b| b.label());
+            driver.press_alert_key(id, Key::Enter).expect("Return");
+            driver.pump(SETTLE);
+            seen.push((title.map(String::from), answers.get()));
+        }
+        let of = |title: &str| {
+            let mut of: Vec<_> = seen
+                .iter()
+                .filter(|(t, _)| t.as_deref() == Some(title))
+                .map(|(_, a)| a.clone())
+                .collect();
+            of.sort();
+            of
+        };
+        assert_eq!(of("Clear"), [vec![], vec![Some(1)]], "{size:?}: {seen:?}");
+        assert_eq!(of("Cancel"), [vec![Some(2)]], "{size:?}: {seen:?}");
+    }
+}
+
+/// With no default, Return waits for a key that moved the focus. One that
+/// moved nothing does not count, whatever moves the focus afterwards.
+fn only_a_key_that_moved_the_focus_frees_return() {
+    for size in [(500.0, 420.0), (200.0, 80.0)] {
+        let (mut driver, answers, id) = asked(size, || {
+            vec![AlertButton::new("Keep"), AlertButton::new("Leave")]
+        });
+        let first = alert_focus(&driver, id);
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            driver.press_alert_key(id, key).expect("an arrow");
+            driver.pump(SETTLE);
+        }
+        if alert_focus(&driver, id) != first {
+            panic!("{size:?}: the arrows were to move nothing");
+        }
+        // The app, or the toolkit, moves it.
+        let dialog = driver.alert_widget(id).expect("the alert");
+        let mut stack = vec![dialog];
+        let mut other = None;
+        while let Some(widget) = stack.pop() {
+            if let Some(b) = widget.downcast_ref::<gtk4::Button>() {
+                if b.is_mapped() && b.label().is_some() && Some(b) != first.as_ref() {
+                    other = Some(b.clone());
+                }
+            }
+            stack.extend(std::iter::successors(widget.first_child(), |w| {
+                w.next_sibling()
+            }));
+        }
+        assert!(other.expect("another button").grab_focus());
+        driver.pump(SETTLE);
+        driver.press_alert_key(id, Key::Enter).expect("Return");
+        driver.pump(SETTLE);
+        assert_eq!(answers.get(), [], "{size:?}: no key has moved the focus");
+        driver.press_alert_key(id, Key::Tab).expect("Tab");
+        driver.pump(SETTLE);
+        driver.press_alert_key(id, Key::Enter).expect("Return");
+        driver.pump(SETTLE);
+        assert_eq!(answers.get().len(), 1, "{size:?}: now one has");
     }
 }

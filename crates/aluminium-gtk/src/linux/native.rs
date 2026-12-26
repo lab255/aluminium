@@ -541,6 +541,8 @@ fn build(
                 }
             });
             refuse::guard_text(shared, id, field.widget());
+            field.watch_width(shared, id);
+            super::number::changed(shared, id);
             Native::Spin(field)
         }
         // The orientation is provisional: every `SetFrame` re-infers it

@@ -74,6 +74,16 @@ pub(crate) fn casts_own_shadow(widget: &gtk4::Widget) -> bool {
     widget.has_css_class("card") || widget.has_css_class("alu-role-popover")
 }
 
+/// The corner radius the stylesheet gives `widget` for its role: 12 for
+/// libadwaita's `card`, 14 inside the hairline of a popover's 15.
+pub(crate) fn role_radius(widget: &gtk4::Widget) -> Option<f32> {
+    match () {
+        _ if widget.has_css_class("card") => Some(12.0),
+        _ if widget.has_css_class("alu-role-popover") => Some(14.0),
+        _ => None,
+    }
+}
+
 /// The backend's role rules (libadwaita 1.5+ names every colour used).
 ///
 /// The popover's are libadwaita's own for `popover > contents`, which no

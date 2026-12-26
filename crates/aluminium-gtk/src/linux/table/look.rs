@@ -25,7 +25,7 @@ listview.alu-table > row, columnview.alu-table > listview > row {
    A look draws its own (`look_rules`). */
 listview.alu-table:not(.alu-look).separators > row:not(:last-child),
 columnview.alu-table:not(.alu-look) > listview.separators > row:not(:last-child) {
-  box-shadow: inset 0 -1px var(--border-color, alpha(currentColor, 0.15)); }
+  box-shadow: inset 0 -1px alpha(currentColor, 0.15); }
 columnview.alu-table > listview > row > cell { padding: 0; margin: 0; min-height: 0; }
 columnview.alu-table > header > button { min-height: 0; padding-top: 0; padding-bottom: 0; }
 /* The header is exactly as tall as the core counts it: no border adds to
@@ -203,23 +203,30 @@ pub(super) fn look_rules(class: &str, look: &TableLook) -> String {
 }
 
 /// The focus ring of the row the keyboard is on, in a table with a look:
-/// the theme's width, in a colour that shows on that row's fill.
+/// the theme's, in a colour that shows on that row's fill. The rows are
+/// GTK's, so it is CSS; a keyline is an inset shadow, of which the outline
+/// covers all but the innermost part.
 pub(super) fn ring_rules(class: &str, look: &TableLook, theme: &ThemeSnapshot) -> String {
-    let ring = FocusRingBands::within(&theme.theme().metrics).ring;
+    use super::super::ring;
+    let bands = FocusRingBands::within(&theme.theme().metrics);
     let mut s = String::new();
     for (state, fill) in [
         ("", look.background),
         (":selected", look.selected.background),
     ] {
         let fill = super::super::props::resolve_color(fill);
+        let keyline = bands.keyline.map_or(String::new(), |band| {
+            let color = css(ColorValue::Rgba(ring::keyline(theme)));
+            format!(" box-shadow: inset 0 0 0 {}px {color};", band.inner)
+        });
         let _ = writeln!(
             s,
             "listview.{class} > row{state}:focus:focus-visible, \
              columnview.{class} > listview > row{state}:focus:focus-visible {{ \
-             outline: {}px solid {}; outline-offset: {}px; }}",
-            ring.width(),
-            css(ColorValue::Rgba(super::super::ring::color_on(fill))),
-            -ring.inner,
+             outline: {}px solid {}; outline-offset: {}px;{keyline} }}",
+            bands.ring.width(),
+            css(ColorValue::Rgba(ring::color(theme, Some(fill)))),
+            -bands.ring.inner,
         );
     }
     s

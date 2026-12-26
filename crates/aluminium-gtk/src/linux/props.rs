@@ -65,6 +65,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         return;
     }
     track_system_color(entry, &prop);
+    if matches!(entry.native, Native::Spin(_)) && !matches!(prop, Prop::Value(_)) {
+        super::number::changed(shared, id);
+    }
     if super::cell_grid::apply_prop(entry, &prop) {
         return;
     }
@@ -224,10 +227,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 super::a11y::sync_disabled(canvas.upcast_ref());
                 canvas.set_focusable(on);
                 canvas.set_focus_on_click(on);
-                if on {
-                    canvas.add_css_class("alu-focusable");
-                } else {
-                    canvas.remove_css_class("alu-focusable");
+                if !on {
                     super::focus::clear_inside(canvas.upcast_ref());
                 }
             }

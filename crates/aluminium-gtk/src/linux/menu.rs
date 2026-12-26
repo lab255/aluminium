@@ -102,6 +102,9 @@ pub(crate) struct Context {
     pub(crate) opening: u64,
     window: WindowId,
     popover: gtk4::PopoverMenu,
+    /// Its items, of every submenu, and the actions that choose them.
+    items: Vec<NativeMenuItem>,
+    actions: gio::SimpleActionGroup,
     /// The item chosen, set by its action before the popover reports
     /// `closed`.
     chosen: RefCell<Option<NativeMenuItem>>,
@@ -859,6 +862,8 @@ fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
         opening,
         window,
         popover: popover.clone(),
+        items: items.clone(),
+        actions: actions.clone(),
         chosen: RefCell::new(None),
         retired: Cell::new(false),
         ended: Cell::new(false),
@@ -953,6 +958,53 @@ pub(crate) fn shown_context(shared: &Shared) -> Option<Rc<Context>> {
         .context
         .clone()
         .filter(|c| !c.ended.get())
+}
+
+/// A key pressed while `window`'s context menu is open: `None` when none is,
+/// else whether it is taken. The key of an item, in any submenu, chooses it,
+/// as on macOS; a disabled one's does nothing. The keys that walk a menu
+/// stay GTK's (with Control they do not), and nothing reaches the window
+/// behind.
+pub(super) fn context_key(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<bool> {
+    let context = shown_context(shared).filter(|c| c.window == window)?;
+    if !context.popover.is_visible() {
+        return None;
+    }
+    let walks = matches!(
+        key,
+        Key::Enter
+            | Key::Space
+            | Key::Escape
+            | Key::Tab
+            | Key::F(10)
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+    );
+    if walks && !modifiers.contains(Modifiers::CONTROL) {
+        return Some(false);
+    }
+    let shortcut = Some(Shortcut::new(key, modifiers));
+    let mut items = context.items.iter().filter(|i| i.shortcut == shortcut);
+    let Some(first) = items.next() else {
+        return Some(false);
+    };
+    let enabled = |item: &&NativeMenuItem| context.actions.is_action_enabled(&action_name(item.id));
+    if let Some(item) = std::iter::once(first).chain(items).find(enabled) {
+        context.actions.activate_action(&action_name(item.id), None);
+        context.popover.popdown();
+    }
+    Some(true)
 }
 
 impl Context {

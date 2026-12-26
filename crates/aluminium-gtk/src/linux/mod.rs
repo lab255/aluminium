@@ -177,7 +177,11 @@ pub(crate) struct Shared {
     /// without a matching `false` yet).
     focus_reported: Cell<Option<WidgetId>>,
     /// The focused surface's focus ring.
+    /// Number inputs to measure at the end of the batch.
+    changed_numbers: RefCell<Vec<WidgetId>>,
     ring: RefCell<Option<ring::Ring>>,
+    /// How often a list was searched for the row that has the ring.
+    ring_searches: Cell<usize>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
     /// The tray host's xdg-activation token for the tray click or menu
@@ -613,7 +617,9 @@ impl Shared {
             settings_handlers: RefCell::new(Vec::new()),
             style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
+            changed_numbers: RefCell::default(),
             ring: RefCell::new(None),
+            ring_searches: Cell::new(0),
             syncing_focus: Cell::new(false),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
@@ -837,6 +843,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
 
     run_after_batch(shared);
     table::after_batch(shared);
+    number::measure_changed(shared);
     // Exactly one completion per request, even when its window closed.
     for id in after.cancelled_dialogs {
         dispatch(
@@ -883,11 +890,11 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         focus::request(shared, id);
     }
     focus::sync(shared);
-    ring::sync(shared);
     for id in after.scroll {
         scroll::scroll_to_visible(shared, id);
     }
     sync_appearance(shared);
+    ring::sync(shared);
     sync_scales(shared);
     for request in after.dialogs {
         dialogs::present(shared, request);
@@ -1608,6 +1615,7 @@ fn refresh_palette(shared: &Rc<Shared>) {
     shared.accent.apply(accent, dark);
     if palette::refresh(dark) {
         refresh_system_colors(shared);
+        ring::sync(shared);
     }
 }
 

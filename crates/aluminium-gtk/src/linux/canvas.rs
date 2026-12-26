@@ -41,6 +41,7 @@
 //! frame's far edge.
 
 use aluminium_core::protocol::{CornerRadii, Rect};
+use aluminium_core::theme::Band;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::graphene;
@@ -91,6 +92,60 @@ pub(crate) fn outline(
         corner(fitted.bottom_right),
         corner(fitted.bottom_left),
     )
+}
+
+/// A focus ring to paint on a surface (`ring` says where and how).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct RingPaint {
+    /// What it is round: the frame and corners of a part of the surface, or
+    /// `None` for the surface itself, with the corners it has.
+    pub round: Option<(Rect, f32)>,
+    /// The ring, then its keyline.
+    pub strokes: Vec<(Band, gdk::RGBA)>,
+}
+
+impl RingPaint {
+    fn draw(&self, snapshot: &gtk4::Snapshot, surface: Rect, radii: [f32; 4]) {
+        let (frame, radii) = match self.round {
+            Some((frame, radius)) => (frame, [radius; 4]),
+            None => (surface, radii),
+        };
+        let [tl, tr, br, bl] = radii;
+        let radii = CornerRadii::new(tl, tr, br, bl).fitted(frame.width, frame.height);
+        // A box smaller than a band is deep is all ring.
+        let middle = (frame.width.min(frame.height) / 2.0).max(0.0);
+        for (band, color) in &self.strokes {
+            let depth = band.outer.clamp(0.0, middle);
+            let width = band.width().min(middle - depth);
+            if width <= 0.0 {
+                continue;
+            }
+            let radii = radii.inset(depth);
+            let outline = outline(
+                frame.x + depth,
+                frame.y + depth,
+                frame.width - 2.0 * depth,
+                frame.height - 2.0 * depth,
+                [
+                    radii.top_left,
+                    radii.top_right,
+                    radii.bottom_right,
+                    radii.bottom_left,
+                ],
+            );
+            snapshot.append_border(&outline, &[width; 4], &[*color; 4]);
+        }
+    }
+}
+
+/// The corners of a surface: its style's, or the stylesheet's for a role it
+/// draws (`adw::ROLE_CSS_RULES`; libadwaita's `card`), which no longer has
+/// an API to read them with.
+fn corners(canvas: &Canvas, style: &SurfaceStyle) -> [f32; 4] {
+    match crate::linux::adw::role_radius(canvas.upcast_ref()) {
+        Some(radius) if style.radii == [0.0; 4] => [radius; 4],
+        _ => style.radii,
+    }
 }
 
 type ResizeHandler = std::rc::Rc<dyn Fn(i32, i32)>;
@@ -153,6 +208,14 @@ fn paint_height(widget: &gtk4::Widget, height: f32) -> f32 {
     bottom.clamp(0.0, height)
 }
 
+/// The direction of Tab, or of Shift-Tab.
+pub(crate) fn tab(forward: bool) -> gtk4::DirectionType {
+    match forward {
+        true => gtk4::DirectionType::TabForward,
+        false => gtk4::DirectionType::TabBackward,
+    }
+}
+
 /// The action that presses a clickable surface.
 const PRESS_ACTION: &str = "surface.press";
 
@@ -180,6 +243,13 @@ mod imp {
         pub(super) disabled: Cell<bool>,
         /// A modal surface (`Prop::Modal`): Tab goes round inside it.
         pub(super) modal: Cell<bool>,
+        /// The focus ring on this surface, and the surface with the focus
+        /// (itself, or the list this is a row of): it shows while that one
+        /// has `:focus-visible`, GTK's own answer to whether the keyboard
+        /// or the pointer moved the focus.
+        pub(super) ring: RefCell<Option<(RingPaint, glib::WeakRef<super::Canvas>)>>,
+        /// The surface with this one's ring.
+        pub(super) rung: glib::WeakRef<super::Canvas>,
     }
 
     #[glib::object_subclass]
@@ -275,7 +345,11 @@ mod imp {
 
     /// Focus the first stop in `widget` (the last one backwards), wherever
     /// the focus is now.
-    fn enter(widget: &gtk4::Widget, direction: gtk4::DirectionType, forward: bool) -> bool {
+    pub(super) fn enter(
+        widget: &gtk4::Widget,
+        direction: gtk4::DirectionType,
+        forward: bool,
+    ) -> bool {
         if skipped(widget) {
             return false;
         }
@@ -312,6 +386,16 @@ mod imp {
     }
 
     impl WidgetImpl for Canvas {
+        fn state_flags_changed(&self, old: &gtk4::StateFlags) {
+            self.parent_state_flags_changed(old);
+            let changed = *old ^ self.obj().state_flags();
+            if changed.contains(gtk4::StateFlags::FOCUS_VISIBLE) {
+                if let Some(rung) = self.rung.upgrade() {
+                    rung.queue_draw();
+                }
+            }
+        }
+
         fn request_mode(&self) -> gtk4::SizeRequestMode {
             gtk4::SizeRequestMode::ConstantSize
         }
@@ -382,7 +466,10 @@ mod imp {
                 let frame = frame.unwrap_or_default();
                 // GTK expects a measure before every allocation; the size
                 // request cache makes repeat calls cheap.
-                let _ = widget.measure(gtk4::Orientation::Horizontal, -1);
+                let (least, ..) = widget.measure(gtk4::Orientation::Horizontal, -1);
+                if let Some(spin) = widget.downcast_ref::<gtk4::SpinButton>() {
+                    crate::linux::number::allocated(spin, least);
+                }
                 let _ = widget.measure(gtk4::Orientation::Vertical, -1);
                 let transform =
                     gsk::Transform::new().translate(&graphene::Point::new(frame.x, frame.y));
@@ -487,6 +574,19 @@ mod imp {
                     let w = style.border_width;
                     snapshot.append_border(outline, &[w; 4], &[color; 4]);
                 }
+                // The focus ring is over everything.
+                if let Some((ring, focused)) = &*self.ring.borrow() {
+                    let visible = gtk4::StateFlags::FOCUS_VISIBLE;
+                    if focused
+                        .upgrade()
+                        .is_some_and(|f| f.state_flags().contains(visible))
+                    {
+                        let whole = (bounds.width(), bounds.height());
+                        let (width, height) = self.exact_size.get().unwrap_or(whole);
+                        let whole = Rect::new(0.0, 0.0, width, height);
+                        ring.draw(snapshot, whole, corners(&obj, &style));
+                    }
+                }
             }
         }
     }
@@ -506,6 +606,12 @@ impl Canvas {
         self.imp().disabled.set(disabled);
     }
 
+    /// Focus its first stop, or its last one backwards. `false` with none.
+    pub(crate) fn enter(&self, forward: bool) -> bool {
+        let direction = tab(forward);
+        imp::enter(self.upcast_ref(), direction, forward)
+    }
+
     /// Keep Tab inside the canvas, or let it leave.
     pub(crate) fn set_modal(&self, modal: bool) {
         self.imp().modal.set(modal);
@@ -513,6 +619,22 @@ impl Canvas {
 
     pub(crate) fn is_disabled(&self) -> bool {
         self.imp().disabled.get()
+    }
+
+    /// Show `ring` on this surface while `focused` has the keyboard's focus.
+    pub(crate) fn put_ring(&self, ring: RingPaint, focused: &Canvas) {
+        self.imp()
+            .ring
+            .replace(Some((ring, ObjectExt::downgrade(focused))));
+        focused.imp().rung.set(Some(self));
+        self.queue_draw();
+    }
+
+    /// Take the ring off that [`put_ring`](Self::put_ring) put on.
+    pub(crate) fn take_ring_off(&self, focused: &Canvas) {
+        self.imp().ring.take();
+        focused.imp().rung.set(None);
+        self.queue_draw();
     }
 }
 

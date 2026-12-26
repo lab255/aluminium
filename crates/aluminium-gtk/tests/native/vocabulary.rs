@@ -29,6 +29,10 @@ pub const CASES: &[Case] = &[
         a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it,
     ),
     (
+        "tab_from_the_header_bar_goes_into_the_dialog",
+        tab_from_the_header_bar_goes_into_the_dialog,
+    ),
+    (
         "readbacks_come_from_the_native_controls",
         readbacks_come_from_the_native_controls,
     ),
@@ -1472,6 +1476,65 @@ fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
     let _dialog = find_text(&driver, "Dialog Cancel");
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(*hits.borrow(), ["toolbar", "dialog ok"]);
+}
+
+/// The header bar is behind a dialog too: from either of its buttons, Tab
+/// and Shift-Tab go to the dialog's own stops and never to the other button.
+fn tab_from_the_header_bar_goes_into_the_dialog() {
+    use aluminium_core::view::{Toolbar, ToolbarItem};
+    let hits = Hits::default();
+    let h = hits.clone();
+    let app = App::new().window(
+        Window::new("Review", || Button::new("Content").into())
+            .size(700.0, 380.0)
+            .toolbar(move || {
+                let h = h.clone();
+                Toolbar::new()
+                    .item(ToolbarItem::button("Open").on_action(move || open_dialog(&h)))
+                    .item(ToolbarItem::button("Other").on_action(|| {}))
+            }),
+    );
+    let mut driver = boot(app);
+    let widgets = driver.toolbar_widgets(MAIN).into_iter();
+    let buttons: Vec<_> = widgets.filter_map(|(_, button)| button).collect();
+    assert_eq!(buttons.len(), 2);
+    assert!(buttons[0].grab_focus());
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    let text = |driver: &GtkTestDriver| {
+        let focus = buttons[0].root().and_then(|root| root.focus());
+        let dialog = ["Dialog OK", "Dialog Cancel"].into_iter();
+        let mut dialog = dialog.filter(|t| {
+            // The themed one's text is a label in the surface with the focus.
+            let mut up = driver.native_widget(find_text(driver, t));
+            while let Some(widget) = up {
+                if Some(&widget) == focus.as_ref() {
+                    return true;
+                }
+                up = widget.parent().filter(|w| !w.is::<gtk4::Window>());
+            }
+            false
+        });
+        dialog
+            .next()
+            .map(str::to_owned)
+            .unwrap_or(format!("{focus:?}"))
+    };
+    for from in [None, Some(0), Some(1)] {
+        for (forward, expected) in [(true, "Dialog OK"), (false, "Dialog Cancel")] {
+            match from {
+                Some(i) => assert!(buttons[i].grab_focus()),
+                None => gtk4::prelude::RootExt::set_focus(
+                    &buttons[0].root().unwrap(),
+                    None::<&gtk4::Widget>,
+                ),
+            }
+            driver.pump(std::time::Duration::from_millis(50));
+            driver.tab(MAIN, forward);
+            driver.pump(std::time::Duration::from_millis(100));
+            assert_eq!(text(&driver), expected, "from {from:?}, forward {forward}");
+        }
+    }
+    assert!(hits.borrow().is_empty());
 }
 
 /// `GtkBackend::capabilities` is what the backend declares. Whether the

@@ -503,15 +503,8 @@ fn apply_min_size(
         return;
     };
     let (width, min_width) = if kind == WidgetKind::NumberInput {
-        // In a themed field the editor keeps its minimum inside the frame.
-        let frame = if themed {
-            horizontal_padding(style)
-        } else {
-            0.0
-        };
-        let frame = if min.width > 0.0 { frame } else { 0.0 };
         // Whatever width it asks for, points or a share.
-        (Dim::Auto, min.width + frame)
+        (Dim::Auto, number_input_min(style, themed, min.width))
     } else {
         (s.width, min.width)
     };
@@ -524,6 +517,26 @@ fn apply_min_size(
     }
     if let Some(floor) = floor_for(s.height, s.min_height, min.height) {
         style.min_size.height = length(floor);
+    }
+}
+
+/// The least width of a number input whose native control needs `width`: in
+/// a themed field the editor keeps that inside the frame.
+fn number_input_min(style: &taffy::Style, themed: bool, width: f32) -> f32 {
+    let frame = if themed && width > 0.0 {
+        horizontal_padding(style)
+    } else {
+        0.0
+    };
+    width + frame
+}
+
+/// As [`apply_min_size`] for a number input, with the `width` its backend
+/// measured the control on screen to need.
+pub(crate) fn apply_measured_min_width(style: &mut taffy::Style, s: &Style, width: f32) {
+    let min = number_input_min(style, s.control_kind.is_some(), width);
+    if let Some(floor) = floor_for(Dim::Auto, s.min_width, min) {
+        style.min_size.width = length(floor);
     }
 }
 

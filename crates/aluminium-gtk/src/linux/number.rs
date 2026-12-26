@@ -15,16 +15,71 @@
 //! wheel, a range clamp) is read back as a whole number of steps and
 //! resolved with [`props::step_number`], which removes the noise.
 
-use super::props;
+use super::native::Native;
+use super::{props, Shared};
+use aluminium_core::protocol::WidgetId;
 use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The digits of a value a spin button has room for at its narrowest. A
-/// longer one scrolls in its field, as in any entry: GTK would ask for the
-/// room its range's ends need, which the core, sizing every number input
-/// alike, does not give, and the buttons would not fit.
+/// The characters of a value a spin button has room for at its narrowest,
+/// whatever its range, and at most: a longer one scrolls in its field, as in
+/// any entry (a range without ends would ask for 300).
 pub(crate) const LEAST_CHARS: i32 = 3;
+const MOST_CHARS: i32 = 10;
+
+/// The key the backend's [`Allocated`] is under, on a spin button.
+const ALLOCATED: &str = "alu-number-allocated";
+
+/// What hears a spin button's minimum width each time it is laid out.
+type Allocated = Rc<dyn Fn(i32)>;
+
+/// The canvas lays `spin` out, which needs `least` points of width now: the
+/// theme, the app's stylesheet or the font may have changed that.
+pub(super) fn allocated(spin: &gtk4::SpinButton, least: i32) {
+    // SAFETY: `watch_width` only ever stores an `Allocated` under the key.
+    let heard = unsafe {
+        spin.data::<Allocated>(ALLOCATED)
+            .map(|f| f.as_ref().clone())
+    };
+    if let Some(heard) = heard {
+        heard(least);
+    }
+}
+
+/// Tell the core how wide each number input a batch made or changed has to
+/// be, as the control on screen says itself, and lay out again if that moved
+/// anything.
+pub(super) fn measure_changed(shared: &Rc<Shared>) {
+    let changed = std::mem::take(&mut *shared.changed_numbers.borrow_mut());
+    if changed.is_empty() || !shared.metrics.are_measured() {
+        return;
+    }
+    let mut news = false;
+    for id in changed {
+        let field = match shared.state.borrow().widgets.get(&id).map(|e| &e.native) {
+            Some(Native::Spin(field)) => field.clone(),
+            _ => continue,
+        };
+        let (least, ..) = field.spin.measure(gtk4::Orientation::Horizontal, -1);
+        if field.state.needs.replace(least) != least {
+            shared.core.set_number_input_min_width(id, least as f32);
+            news = true;
+        }
+    }
+    if news {
+        let batch = shared.core.flush();
+        super::apply(shared, batch);
+    }
+}
+
+/// Measure `id` again at the end of the batch.
+pub(super) fn changed(shared: &Shared, id: WidgetId) {
+    let mut changed = shared.changed_numbers.borrow_mut();
+    if !changed.contains(&id) {
+        changed.push(id);
+    }
+}
 
 /// Steps at or above this keep the adjustment in plain units.
 const SCALED_BELOW: f64 = 1e-4;
@@ -47,6 +102,8 @@ struct State {
     last_raw: Cell<f64>,
     /// True while this backend changes the adjustment itself.
     ours: Cell<bool>,
+    /// The minimum width the core was last told.
+    needs: Cell<i32>,
 }
 
 impl NumberField {
@@ -67,6 +124,7 @@ impl NumberField {
             unit: Cell::new(1.0),
             last_raw: Cell::new(0.0),
             ours: Cell::new(false),
+            needs: Cell::new(-1),
         });
         let field = NumberField { spin, state };
         let on_change: Rc<dyn Fn(f64)> = Rc::new(on_change);
@@ -137,6 +195,30 @@ impl NumberField {
             }
         });
         field
+    }
+
+    /// Measure the control again when a layout finds that it needs another
+    /// width: `id` is its widget.
+    pub(super) fn watch_width(&self, shared: &Rc<Shared>, id: WidgetId) {
+        let weak = Rc::downgrade(shared);
+        let state = Rc::downgrade(&self.state);
+        let heard: Allocated = Rc::new(move |least| {
+            let known = state.upgrade().is_none_or(|s| s.needs.get() == least);
+            let Some(shared) = weak.upgrade().filter(|_| !known) else {
+                return;
+            };
+            changed(&shared, id);
+            // Not in the middle of GTK's layout.
+            let weak = weak.clone();
+            gtk4::glib::idle_add_local_full(gtk4::glib::Priority::HIGH, move || {
+                if let Some(shared) = weak.upgrade() {
+                    measure_changed(&shared);
+                }
+                gtk4::glib::ControlFlow::Break
+            });
+        });
+        // SAFETY: `allocated` reads an `Allocated` under the key.
+        unsafe { self.spin.set_data(ALLOCATED, heard) };
     }
 
     pub(crate) fn widget(&self) -> &gtk4::SpinButton {
@@ -223,6 +305,11 @@ impl NumberField {
             step * 10.0,
             0.0,
         );
+        self.spin.set_width_chars(room(
+            state.min.get(),
+            state.max.get(),
+            props::step_digits(state.step.get()),
+        ));
         // Arrow clicks and arrow keys move one step; Page keys ten.
         self.spin.set_climb_rate(step);
         state.ours.set(false);
@@ -233,6 +320,16 @@ impl NumberField {
         }
         self.announce();
     }
+}
+
+/// The characters the longest value of a range needs, with the decimals of
+/// its step, from [`LEAST_CHARS`] to [`MOST_CHARS`].
+fn room(min: f64, max: f64, digits: u32) -> i32 {
+    let whole =
+        |v: f64| props::format_number(v.trunc()).len() as i32 + i32::from(v < 0.0 && v > -1.0);
+    let decimals = if digits > 0 { digits as i32 + 1 } else { 0 };
+    let longest = whole(min).max(whole(max)).saturating_add(decimals);
+    longest.clamp(LEAST_CHARS, MOST_CHARS)
 }
 
 /// The adjustment unit for `step`: 1, or for a step below 1e-4 the power of
@@ -266,6 +363,17 @@ mod tests {
         assert_eq!(unit_for(0.000_000_1), 1e-7);
         assert_eq!(unit_for(0.000_000_000_1), 1e-10);
         assert_eq!(unit_for(0.000_000_25), 1e-7);
+    }
+
+    #[test]
+    fn a_field_has_room_for_its_longest_value() {
+        assert_eq!(room(0.0, 9.0, 0), 3, "never less than three");
+        assert_eq!(room(0.0, 1_000_000.0, 0), 7);
+        assert_eq!(room(-1000.0, 10.0, 0), 5, "the sign counts");
+        assert_eq!(room(0.0, 100.0, 2), 6, "99.75");
+        assert_eq!(room(-0.5, 0.5, 1), 4, "-0.5");
+        assert_eq!(room(f64::MIN, f64::MAX, 0), 10);
+        assert_eq!(room(0.0, f64::INFINITY, 0), 3);
     }
 
     #[test]
