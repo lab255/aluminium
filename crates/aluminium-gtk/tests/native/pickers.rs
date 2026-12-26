@@ -57,6 +57,10 @@ pub const CASES: &[Case] = &[
         the_apps_colour_under_an_open_dialog,
     ),
     (
+        "pickers_an_open_dialog_follows_the_apps_alpha",
+        an_open_dialog_follows_the_apps_alpha,
+    ),
+    (
         "pickers_a_choice_of_transparency_alone_is_reported",
         a_choice_of_transparency_alone_is_reported,
     ),
@@ -205,13 +209,31 @@ fn open_dialog(driver: &mut GtkTestDriver) -> gtk4::Window {
     dialog().expect("the well's dialog")
 }
 
-/// Choose `color` in `dialog` and press Select, or Cancel.
+/// Pick `color` in `dialog`, which stays open.
 #[allow(deprecated)]
-fn answer(driver: &mut GtkTestDriver, dialog: &gtk4::Window, color: Rgba, select: bool) {
+fn pick(dialog: &gtk4::Window, color: Rgba) {
     let part = |v: u8| f32::from(v) / 255.0;
     let rgba = gtk4::gdk::RGBA::new(part(color.r), part(color.g), part(color.b), part(color.a));
     let chooser = dialog.dynamic_cast_ref::<gtk4::ColorChooser>().unwrap();
     chooser.set_rgba(&rgba);
+}
+
+/// The colour `dialog` has.
+fn hex_in(dialog: &gtk4::Window) -> String {
+    let color = chosen_in(dialog);
+    let part = |v: f32| (v * 255.0).round() as u8;
+    hex(Rgba {
+        r: part(color.red()),
+        g: part(color.green()),
+        b: part(color.blue()),
+        a: part(color.alpha()),
+    })
+}
+
+/// Choose `color` in `dialog` and press Select, or Cancel.
+#[allow(deprecated)]
+fn answer(driver: &mut GtkTestDriver, dialog: &gtk4::Window, color: Rgba, select: bool) {
+    pick(dialog, color);
     driver.run_for(Duration::from_millis(100));
     let response = match select {
         true => gtk4::ResponseType::Ok,
@@ -376,6 +398,8 @@ fn color_app(alpha: bool) -> GtkTestDriver {
                 around.set(false);
                 there.set(true);
             }))
+            .child(Button::new("red").on_click(move || color.set(RED)))
+            .child(Button::new("green").on_click(move || color.set(GREEN)))
             .child(Button::new("blue").on_click(move || color.set(BLUE)))
             .into()
     })
@@ -642,6 +666,71 @@ fn the_apps_colour_under_an_open_dialog() {
     select(&mut driver, &open);
     assert_eq!(take_log(), ["00FF00FF"]);
     assert!(with_text(&driver, "00FF00FF").is_some());
+    drop(driver);
+    // Also where the app had that very colour in between, and where the
+    // user went back to the one it opened with.
+    for (picks, says) in [(&[GREEN][..], "00FF00FF"), (&[GREEN, RED], "FF0000FF")] {
+        let mut driver = color_app(false);
+        let open = open_dialog(&mut driver);
+        for &color in picks {
+            pick(&open, color);
+        }
+        for app in ["green", "red", "blue"] {
+            press(&mut driver, app);
+            assert_eq!(hex_in(&open), says, "{app}");
+        }
+        select(&mut driver, &open);
+        assert_eq!(take_log(), [says]);
+        assert!(with_text(&driver, says).is_some());
+        // The next dialog is untouched.
+        let open = open_dialog(&mut driver);
+        press(&mut driver, "blue");
+        assert_eq!(hex_in(&open), "0000FFFF");
+        answer(&mut driver, &open, BLUE, false);
+    }
+}
+
+/// Whether an alpha can be chosen follows the app in an open dialog.
+fn an_open_dialog_follows_the_apps_alpha() {
+    #[allow(deprecated)]
+    fn offers(dialog: &gtk4::Window) -> bool {
+        let chooser = dialog.dynamic_cast_ref::<gtk4::ColorChooser>().unwrap();
+        chooser.uses_alpha()
+    }
+    let mut driver = app(|| {
+        let (color, alpha) = (signal(Rgba { a: 0x40, ..RED }), signal(false));
+        Column::new()
+            .padding(20.0)
+            .align(Align::Start)
+            .child(
+                ColorPicker::new(color)
+                    .alpha(move || alpha.get())
+                    .on_change(|c| log(hex(c))),
+            )
+            .child(Button::new("faint").on_click(move || alpha.set(true)))
+            .child(Button::new("opaque").on_click(move || alpha.set(false)))
+            .into()
+    });
+    let open = open_dialog(&mut driver);
+    assert!(!offers(&open));
+    for (button, alpha, says) in [
+        ("faint", true, "FF000040"),
+        ("opaque", false, "FF0000FF"),
+        ("faint", true, "FF000040"),
+    ] {
+        press(&mut driver, button);
+        assert_eq!(offers(&open), alpha, "{button}");
+        assert_eq!(hex_in(&open), says, "{button}: the app's colour");
+    }
+    select(&mut driver, &open);
+    assert_eq!(take_log(), [""; 0], "the user picked nothing");
+    // A colour picked stays, and is as the app has it on Select.
+    let open = open_dialog(&mut driver);
+    pick(&open, Rgba { a: 0x80, ..GREEN });
+    press(&mut driver, "opaque");
+    press(&mut driver, "faint");
+    select(&mut driver, &open);
+    assert_eq!(take_log(), ["00FF0080"]);
 }
 
 fn a_choice_of_transparency_alone_is_reported() {
@@ -738,7 +827,16 @@ fn a_calendar_marks_the_day_it_is() {
         let labels = today.filter_map(|w| w.downcast::<gtk4::Label>().ok());
         labels.map(|l| l.text().to_string()).collect::<Vec<_>>()
     };
-    let before = std::env::var("TZ").ok();
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(zone) => std::env::set_var("TZ", zone),
+                None => std::env::remove_var("TZ"),
+            }
+        }
+    }
+    let _restore = Restore(std::env::var_os("TZ"));
     let mut numbers = Vec::new();
     // 25 hours apart: never the same day.
     std::env::set_var("TZ", "<+14>-14");
@@ -764,10 +862,6 @@ fn a_calendar_marks_the_day_it_is() {
     std::env::set_var("TZ", "<-11>11");
     press(&mut driver, "show");
     numbers.push(marked(&calendar));
-    match before {
-        Some(zone) => std::env::set_var("TZ", zone),
-        None => std::env::remove_var("TZ"),
-    }
     assert_eq!(numbers[0].len(), 1, "{numbers:?}");
     // On the first of a month the other is not in it.
     assert_ne!(numbers[0], numbers[1]);

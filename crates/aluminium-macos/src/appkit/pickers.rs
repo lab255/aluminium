@@ -20,7 +20,8 @@
 //! the Julian one before 15 October 1582, with other days under the same
 //! names, and has no public way not to. So a picker goes no further back
 //! than that day: it shows it for an earlier date, which the app keeps
-//! until the user chooses another ([`displayed`]).
+//! until the user chooses another ([`displayed`]). The same goes for a date
+//! past the last Foundation has, in the year 506713.
 //!
 //! `NSDatePicker` moves a value outside its limits onto them without
 //! saying so. The app may show such a value: the native limits are widened
@@ -66,7 +67,7 @@ use aluminium_core::protocol::{
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSColorPanel, NSColorWell, NSControl, NSControlSize, NSDatePicker,
@@ -156,6 +157,8 @@ impl AluDatePicker {
         let (min, max) = ivars.limits.get();
         let earliest = DateTime::new(EARLIEST, DateTime::UNIX_EPOCH.time);
         let min = min.map_or(earliest, |min| min.max(earliest));
+        // One past the last date is no limit, and Foundation has none.
+        let max = max.filter(|max| max.date <= LATEST);
         let max = max.map(|max| max.max(earliest));
         let calendar = self.calendar().unwrap_or_else(gregorian);
         let date = |at: Option<DateTime>| at.and_then(|at| ns_date(&calendar, at));
@@ -301,9 +304,16 @@ const EARLIEST: Date = match Date::new(1582, 10, 15) {
     Err(_) => panic!("a date"),
 };
 
-/// What a picker shows for `value`: the first day it can for an earlier one.
+/// The last day `NSCalendar` has whole in every time zone. It ends two days
+/// later, and has a wrong date or none for what comes after.
+const LATEST: Date = match Date::new(506_713, 2, 5) {
+    Ok(date) => date,
+    Err(_) => panic!("a date"),
+};
+
+/// What a picker shows for `value`: the nearest day it can.
 fn displayed(value: DateTime) -> DateTime {
-    DateTime::new(value.date.max(EARLIEST), value.time)
+    DateTime::new(value.date.clamp(EARLIEST, LATEST), value.time)
 }
 
 /// The Gregorian calendar in a zone fixed at the user's offset from UTC now.
@@ -948,6 +958,10 @@ impl Shared {
     pub(super) fn follow_locale(&self) {
         if let Some(metrics) = &self.metrics {
             metrics.clear_dates();
+        }
+        // No date picker was ever made: the class comes with the first.
+        if AnyClass::get(c"AluminiumDatePicker").is_none() {
+            return;
         }
         let pickers: Vec<Retained<AluDatePicker>> = {
             let st = self.state.borrow();

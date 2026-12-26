@@ -30,9 +30,11 @@
 //! the well goes.
 //!
 //! The app may change the colour while the dialog is open. One the user has
-//! not touched follows, so that Select in it changes nothing. A colour they
-//! picked there stays, and wins on Select ([`Well::show`]). One picked that
-//! is the same as the dialog opened with counts as untouched.
+//! not touched follows, so that Select in it changes nothing. From the first
+//! colour they pick there the choice is theirs until it closes, and wins on
+//! Select ([`Well::watch_dialog`]). Picking the very colour it shows for the
+//! app's is no choice yet. Whether it offers an alpha follows the app in
+//! either case.
 
 use super::native::Native;
 use super::{dispatch, Shared, WidgetEntry};
@@ -299,8 +301,11 @@ struct WellState {
     dialog: gtk4::ColorDialog,
     /// The colour the core knows: the app's, or the user's as reported.
     shown: Cell<Rgba>,
-    /// The button's colour is being set from here: no choice of the user's.
+    /// The button's colour, or its dialog's, is being set from here: no
+    /// choice of the user's.
     writing: Cell<bool>,
+    /// The user picked a colour in the dialog that is open.
+    touched: Cell<bool>,
 }
 
 impl Well {
@@ -316,12 +321,21 @@ impl Well {
             dialog,
             shown: Cell::new(black),
             writing: Cell::new(false),
+            touched: Cell::new(false),
         }));
         let (weak, state) = (Rc::downgrade(shared), Rc::downgrade(&well.0));
         well.0.root.connect_rgba_notify(move |_| {
             if let (Some(shared), Some(state)) = (weak.upgrade(), state.upgrade()) {
                 Well(state).report(&shared);
             }
+        });
+        // After GTK's own handler, which opens the dialog.
+        let state = Rc::downgrade(&well.0);
+        well.button().connect_local("clicked", true, move |_| {
+            if let Some(state) = state.upgrade() {
+                Well(state).watch_dialog();
+            }
+            None
         });
         // Hidden, itself or anything around it.
         let state = Rc::downgrade(&well.0);
@@ -385,27 +399,57 @@ impl Well {
     /// The app's colour, or a refused choice's undoing. A dialog that the
     /// user has not touched goes along (see the module docs).
     fn show(&self, color: Rgba) {
-        let was = self.color();
         self.0.shown.set(color);
         if rgba8(self.0.root.rgba()) != color {
             self.0.writing.set(true);
             self.0.root.set_rgba(&super::props::gdk_rgba(color));
             self.0.writing.set(false);
         }
-        if self.color() == was {
-            return;
-        }
         if let Some(dialog) = self.dialog() {
-            let in_dialog = rgba8(dialog.property::<gdk::RGBA>("rgba"));
-            if self.as_offered(in_dialog) == was {
-                let color = self.as_offered(color);
-                dialog.set_property("rgba", super::props::gdk_rgba(color));
-            }
+            self.update_dialog(&dialog);
         }
     }
 
     fn set_alpha(&self, alpha: bool) {
         self.0.dialog.set_with_alpha(alpha);
+        if let Some(dialog) = self.dialog() {
+            self.0.writing.set(true);
+            dialog.set_property("use-alpha", alpha);
+            self.0.writing.set(false);
+            self.update_dialog(&dialog);
+        }
+    }
+
+    /// Have an open dialog show the app's colour, unless the user picked
+    /// one in it.
+    fn update_dialog(&self, dialog: &gtk4::Window) {
+        let color = self.as_offered(self.0.shown.get());
+        if !self.0.touched.get() && self.color_in(dialog) != color {
+            self.0.writing.set(true);
+            dialog.set_property("rgba", super::props::gdk_rgba(color));
+            self.0.writing.set(false);
+        }
+    }
+
+    /// The colour an open dialog has.
+    fn color_in(&self, dialog: &gtk4::Window) -> Rgba {
+        self.as_offered(rgba8(dialog.property("rgba")))
+    }
+
+    /// The dialog opened: look for the user's first choice in it.
+    fn watch_dialog(&self) {
+        self.0.touched.set(false);
+        let Some(dialog) = self.dialog() else { return };
+        let state = Rc::downgrade(&self.0);
+        dialog.connect_notify_local(Some("rgba"), move |dialog, _| {
+            let Some(well) = state.upgrade().map(Well) else {
+                return;
+            };
+            let shown = well.as_offered(well.0.shown.get());
+            if !well.0.writing.get() && well.color_in(dialog) != shown {
+                well.0.touched.set(true);
+            }
+        });
     }
 
     /// Choose `color` as Select in the dialog does, for the test driver.

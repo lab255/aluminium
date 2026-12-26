@@ -2569,6 +2569,81 @@ fn a_refused_live_drag_ends_once_with_the_apps_colour() {
     }
 }
 
+/// A pointer that moves past the edge stays on the colour it had there. The
+/// app has answered that one, and does not hear of it again until the next
+/// press.
+#[test]
+fn a_move_past_the_edge_tells_a_refused_colour_once() {
+    let (mut t, color, reports, _) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::Live,
+        |_| BLUE,
+    );
+    for _ in 0..2 {
+        t.down("c.square", 0.5, 0.5);
+        t.drag("c.square", 1.1, 0.5);
+        t.drag("c.square", 1.15, 0.5);
+        t.drag("c.square", 1.2, 0.5);
+        let told = reports.take();
+        assert_eq!(told.len(), 2, "the press and the edge: {told:?}");
+        t.drag("c.square", 0.5, 0.5);
+        t.drag("c.square", 1.1, 0.5);
+        assert_eq!(reports.take(), told, "there and back is a change");
+        t.up("c.square", 1.1, 0.5);
+        assert_eq!(reports.take(), [(BLUE, true)]);
+        assert_eq!(color.get(), BLUE);
+    }
+}
+
+/// A drag the app refuses ends with the colour it had, and the alpha that
+/// colour has, though none can be chosen: only a new colour is opaque. That
+/// is so for a native well, whatever alpha it says, and for the drawn panel.
+#[test]
+fn a_refused_drag_keeps_the_alpha_of_the_apps_colour() {
+    const FAINT: Rgba = Rgba::new(0x33, 0x66, 0x99, 0x40);
+    let mut caps = headless_capabilities();
+    (caps.color_well, caps.color_live) = (true, true);
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        // The app's colour as it is, and as a well without alpha has it.
+        for ends_with in [FAINT, Rgba { a: 255, ..FAINT }] {
+            let (mut t, color, reports, _) =
+                answering(caps.clone(), ColorPickerStyle::Well, update, |_| FAINT);
+            color.set(FAINT);
+            t.settle();
+            let id = t.id("c");
+            t.ui.set_color(id, GREEN, false);
+            t.ui.set_color(id, ends_with, true);
+            assert_eq!(reports.take().last(), Some(&(FAINT, true)), "{update:?}");
+            assert_eq!(color.get(), FAINT, "{update:?}");
+            assert_eq!(t.ui.widget(id).wave6.color, Some(FAINT));
+        }
+    }
+    // Where the app takes what it is given, the model says which it was.
+    let (mut t, color, reports, _) =
+        answering(caps, ColorPickerStyle::Well, ColorUpdate::OnCommit, |c| c);
+    color.set(FAINT);
+    t.settle();
+    let id = t.id("c");
+    t.ui.set_color(id, Rgba { a: 255, ..FAINT }, true);
+    assert_eq!(color.get(), FAINT, "the colour it shows is no new one");
+    t.ui.set_color(id, Rgba { a: 0x40, ..GREEN }, true);
+    assert_eq!(color.get(), Rgba { a: 255, ..GREEN });
+    drop(reports);
+    let (mut t, color, reports, _) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::Live,
+        |_| FAINT,
+    );
+    color.set(FAINT);
+    t.settle();
+    t.down("c.square", 0.2, 0.5);
+    t.up("c.square", 0.2, 0.5);
+    assert_eq!(reports.take().last(), Some(&(FAINT, true)), "drawn");
+    assert_eq!(color.get(), FAINT, "drawn");
+}
+
 /// The same from a native well, which says itself when the choice is over.
 #[test]
 fn a_refused_native_choice_ends_once_with_the_apps_colour() {

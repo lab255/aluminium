@@ -3,6 +3,7 @@
 //! the app.
 
 use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WindowCapture};
@@ -122,6 +123,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_date_before_the_gregorian_calendar_is_not_another_one",
         a_date_before_the_gregorian_calendar_is_not_another_one,
+    ),
+    (
+        "pickers::a_date_past_foundations_last_is_shown_as_that",
+        a_date_past_foundations_last_is_shown_as_that,
+    ),
+    (
+        "pickers::a_refused_drag_keeps_the_alpha_of_the_apps_colour",
+        a_refused_drag_keeps_the_alpha_of_the_apps_colour,
     ),
     (
         "pickers::fields_line_up_with_text_fields",
@@ -1378,6 +1387,44 @@ fn an_app_that_refuses_a_live_colour_hears_of_one_final_one() {
     }
 }
 
+/// The well is opaque without `.alpha`; the app's colour stays what it is.
+fn a_refused_drag_keeps_the_alpha_of_the_apps_colour() {
+    const FAINT: Rgba = Rgba::new(0x33, 0x66, 0x99, 0x40);
+    let mut driver = app(|| {
+        let color = signal(FAINT);
+        Column::new()
+            .padding(20.0)
+            .child(Text::dynamic(move || hex(color.get())))
+            .child(ColorPicker::new(color).on_change(move |c| {
+                log(hex(c));
+                if c == GREEN {
+                    color.set(FAINT);
+                }
+            }))
+            .into()
+    });
+    let id = only(&driver, WidgetKind::ColorWell);
+    let well = well(&driver, 0);
+    click_well(&mut driver, &well);
+    driver.take_color_reports(id);
+    choose(&mut driver, id, GREEN, false);
+    assert!(shows(&well, FAINT), "the answer is shown");
+    // The pointer lets go where it is.
+    driver.perform(
+        id,
+        NativeAction::SetColor {
+            color: FAINT,
+            committed: true,
+        },
+    );
+    driver.run_for(QUIET);
+    let told = driver.take_color_reports(id);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[1].1, "a final one: {told:?}");
+    assert_eq!(take_log(), ["00FF00FF"], "what the app hears");
+    assert!(has_text(&driver, "33669940"));
+}
+
 fn the_apps_own_panel_is_left_as_it_was() {
     let mut driver = two_wells(ColorUpdate::Live);
     let (a, b) = (well(&driver, 0), well(&driver, 1));
@@ -1421,22 +1468,22 @@ fn today(hours: i64) -> Date {
 /// are shown, and "today" is the new zone's.
 fn the_pickers_follow_the_time_zone_and_the_day() {
     /// Foundation's system zone, which is the user's, is `TZ` where set.
-    fn set_tz(zone: Option<&str>) {
+    fn set_tz(zone: Option<&OsStr>) {
         match zone {
             Some(zone) => std::env::set_var("TZ", zone),
             None => std::env::remove_var("TZ"),
         }
         NSTimeZone::resetSystemTimeZone();
     }
-    struct Restore(Option<String>);
+    struct Restore(Option<OsString>);
     impl Drop for Restore {
         fn drop(&mut self) {
             set_tz(self.0.as_deref());
         }
     }
-    let _restore = Restore(std::env::var("TZ").ok());
+    let _restore = Restore(std::env::var_os("TZ"));
     let set_zone = |driver: &mut MacosTestDriver, name: &str| {
-        set_tz(Some(name));
+        set_tz(Some(name.as_ref()));
         // SAFETY: the name is a constant Foundation exports; no object.
         unsafe {
             NSNotificationCenter::defaultCenter()
@@ -1478,6 +1525,51 @@ fn the_pickers_follow_the_time_zone_and_the_day() {
 
 /// Foundation's calendar is Julian before 15 October 1582, the protocol's is
 /// not: that day is shown for an earlier one, and the date is kept.
+/// Foundation has a wrong date, or none, for later ones.
+fn a_date_past_foundations_last_is_shown_as_that() {
+    let years = [506_713, 506_714, 999_999, i32::MAX];
+    let mut driver = app(move || {
+        let at = signal("2026-03-05T21:05:00".parse::<DateTime>().unwrap());
+        let mut column = Column::new()
+            .padding(20.0)
+            .child(DateTimePicker::new(at).on_change(|d| log(d.date.year.to_string())));
+        for year in years {
+            let far = DateTime::new(
+                Date::new(year, 12, 31).unwrap(),
+                Time::new(23, 58, 0).unwrap(),
+            );
+            column = column.child(Button::new(year.to_string()).on_click(move || at.set(far)));
+        }
+        column
+            .child(
+                Button::new("near")
+                    .on_click(move || at.set("2026-03-05T21:05:00".parse().unwrap())),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    let id = only(&driver, WidgetKind::DatePicker);
+    let click = |driver: &mut MacosTestDriver, button: &str| {
+        let button = find_text(driver, button);
+        driver.perform(button, NativeAction::Click);
+        driver.pump(SETTLE);
+    };
+    for year in years {
+        click(&mut driver, &year.to_string());
+        assert_eq!(text_of(&field), "AD 506713-02-05 23:58:00", "{year}");
+        assert_eq!(take_log(), [""; 0], "{year}: showing it is no choice");
+        click(&mut driver, "near");
+        assert_eq!(text_of(&field), "AD 2026-03-05 21:05:00", "{year}");
+    }
+    // Another time is on the app's day.
+    click(&mut driver, "999999");
+    let day = Date::new(506_713, 2, 5).unwrap();
+    let at = DateTime::new(day, Time::new(23, 57, 0).unwrap());
+    driver.perform(id, NativeAction::SetDate(at));
+    driver.pump(SETTLE);
+    assert_eq!(take_log(), ["999999"]);
+}
+
 fn a_date_before_the_gregorian_calendar_is_not_another_one() {
     let mut driver = app(|| {
         let at = signal("1500-02-28T23:59:00".parse::<DateTime>().unwrap());

@@ -2914,7 +2914,9 @@ opens the platform's own panel. From the backend:
 * While `WellAlpha` is off, an alpha of 255, whatever the panel says.
 * The app may answer a colour with another `WellColor`, from inside the
   event. That is shown and never reported back. The choice still ends with
-  one `committed: true`, with the app's colour.
+  one `committed: true`, with the app's colour. Whether the well had its
+  alpha does not matter: the core takes a colour that is the app's as the
+  well shows it for the app's own, and leaves the model as it is.
 * A panel that several wells share writes to one at a time, always. As
   another takes it, or it closes, the first commits a colour still on its
   way, before the second reports any.
@@ -2926,7 +2928,8 @@ opens the platform's own panel. From the backend:
 * A panel that is the app's too (`NSColorPanel`) is left as it was found:
   open, and with its settings.
 * A dialog that reports on Select only (GTK's) follows `WellColor` until the
-  user picks a colour in it; that one wins.
+  user picks a colour in it. From then on the choice is theirs until the
+  dialog closes. `WellAlpha` reaches an open dialog in either case.
 
 **The drawn colour picker** (W6-K2) is surfaces, shapes and labels, and
 sends no `ColorWell` widget. From a backend it takes:

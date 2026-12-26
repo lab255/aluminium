@@ -1019,8 +1019,9 @@ Column::new()
 
 **Answering a colour.** `on_change` may set the signal to another colour, or
 to the one it had. The picker shows the answer and does not report it back.
-On Linux the system's dialog may be open as your app changes the colour: it
-follows until the user picks one in it, which then wins.
+An answer keeps its alpha, also where none is offered. On Linux the system's
+dialog may be open as your app changes the colour: it follows until the user
+picks one in it. From then on their choice stays until the dialog closes.
 
 Dragging to black or grey and back returns to the same hue: the picker
 remembers what `Rgba` cannot say.

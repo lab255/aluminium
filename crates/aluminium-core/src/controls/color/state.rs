@@ -60,6 +60,7 @@ struct Draft {
     color: Hsva,
     going: bool,
     owed: bool,
+    tried: Option<Rgba>,
     typed: Option<String>,
     dragging: Option<Part>,
 }
@@ -111,6 +112,9 @@ pub(super) struct Picker {
     /// since. It hears of one when the change is over, also where it
     /// answered with a colour of its own: then that is the final one.
     owed: Cell<bool>,
+    /// The colour the app last heard of from the drag going on. A move that
+    /// stays on it says nothing again, whatever the app answered.
+    tried: Cell<Option<Rgba>>,
     /// The hex field took the press of Return that is being handled.
     took_return: Cell<bool>,
     /// The colour this picker last wrote, to tell its own write from the
@@ -197,6 +201,7 @@ pub(super) fn build(
         before: Cell::new(color.get_untracked()),
         going: Cell::new(false),
         owed: Cell::new(false),
+        tried: Cell::new(None),
         took_return: Cell::new(false),
         written: Cell::new(None),
         known: Cell::new(known),
@@ -350,6 +355,10 @@ impl Picker {
     /// The user chose `color` in a native well's panel, or is choosing it
     /// where it is not `committed`. The same as if they had done it in the
     /// drawn one: a well that is disabled or hidden by now changes nothing.
+    ///
+    /// A colour the well shows for the app's own is no choice of another: a
+    /// drag the app refused ends with it. The app's stands as it is, with
+    /// an alpha the well may not have.
     pub fn native_changed(&self, color: Rgba, committed: bool) {
         if self.gone.get() {
             return;
@@ -362,21 +371,41 @@ impl Picker {
             true => Change::Chosen,
             false => Change::Going,
         };
-        self.edit(change, |now| *now = Hsva::of(color, Some(*now)));
+        let color = self.as_offered(color);
+        let known = untrack(|| (self.source)());
+        let color = match color == self.as_offered(known) {
+            true => known,
+            false => color,
+        };
+        self.change(change, |now| *now = Hsva::of(color, Some(*now)));
+    }
+
+    /// `color` as the user can choose it.
+    fn as_offered(&self, color: Rgba) -> Rgba {
+        match self.alpha.get_untracked() {
+            true => color,
+            false => Rgba { a: 255, ..color },
+        }
     }
 
     // ---- editing -------------------------------------------------------------
 
     /// Change the colour as the user does.
     pub fn edit(&self, change: Change, f: impl FnOnce(&mut Hsva)) {
+        self.change(change, |color| {
+            f(color);
+            if !self.alpha.get_untracked() {
+                color.a = 1.0;
+            }
+        });
+    }
+
+    fn change(&self, change: Change, f: impl FnOnce(&mut Hsva)) {
         if !self.is_enabled() {
             return;
         }
         let mut color = self.color.get_untracked();
         f(&mut color);
-        if !self.alpha.get_untracked() {
-            color.a = 1.0;
-        }
         batch(|| {
             self.show(color);
             match change {
@@ -417,6 +446,12 @@ impl Picker {
             return self.adopt(had);
         }
         let color = self.color.get_untracked().rgba();
+        let dragged = !committed && self.dragging.get_untracked().is_some();
+        let tried = self.tried.replace(dragged.then_some(color));
+        if dragged && had != color && tried == Some(color) {
+            // The app has answered this one.
+            return self.adopt(had);
+        }
         if had != color {
             self.written.set(Some(color));
             (self.store)(color);
@@ -523,6 +558,7 @@ impl Picker {
             color: self.color.try_get()?,
             going: self.going.get(),
             owed: self.owed.get(),
+            tried: self.tried.get(),
             typed: self.typed.try_get()?,
             dragging: self.dragging.try_get()?,
         })
@@ -542,6 +578,7 @@ impl Picker {
             self.show(draft.color);
             self.going.set(draft.going);
             self.owed.set(draft.owed);
+            self.tried.set(draft.tried);
             if draft.typed.is_some() && self.hex_field.get_untracked() {
                 self.typed.set(draft.typed.clone());
             }
@@ -619,6 +656,7 @@ impl Picker {
     /// [`Picker::release`], if it may.
     pub fn grab(&self, part: Part) {
         if self.is_enabled() {
+            self.tried.set(None);
             self.dragging.set(Some(part));
         }
     }
