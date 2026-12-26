@@ -1582,6 +1582,36 @@ fn a_grouped_rows_trailing_value_ends_its_control_slot() {
     }
 }
 
+/// A target with a larger one right behind it, the two alone in a surface,
+/// is as large as that: a swatch and the gap around its ring. One that only
+/// lies beside another is as large as it looks.
+#[test]
+fn a_target_is_as_large_as_the_one_right_behind_it() {
+    use aluminium_core::controls::{ColorPicker, ColorPickerStyle};
+    use aluminium_core::prelude::*;
+    let found = |preset, view: fn() -> View| {
+        polish::hit_targets(&mount(preset, (500.0, 300.0), view)).len()
+    };
+    for preset in [Preset::Windows, Preset::Gnome] {
+        let swatches = || {
+            ColorPicker::new(signal(Rgba::rgb(255, 0, 0)))
+                .style(ColorPickerStyle::Swatches)
+                .into()
+        };
+        assert_eq!(found(preset, swatches), 0, "{preset}");
+        let beside = || {
+            Surface::new()
+                .child(
+                    Row::new()
+                        .child(Surface::new().width(30.0).height(30.0).on_click(|| {}))
+                        .child(Surface::new().width(60.0).height(40.0).on_click(|| {})),
+                )
+                .into()
+        };
+        assert_eq!(found(preset, beside), 1, "{preset}");
+    }
+}
+
 /// `hit_targets` (phase 5c ruling): a push button is held to the
 /// platform's minimum (34 on GNOME, 20 on macOS); a check box, radio
 /// group or switch to WCAG 2.5.8's 24 pt, or its spacing exception. A

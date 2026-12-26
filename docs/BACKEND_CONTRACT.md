@@ -549,8 +549,8 @@ so the two can be compared.
   with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists
-  (`hasDestructiveAction`, GTK `destructive-action`) and does not change
-  keyboard behaviour.
+  (`hasDestructiveAction`, GTK `destructive-action`). In an alert or a
+  modal surface it takes no Return either: see "Who owns Return".
 
 ### Keyboard dispatch
 
@@ -656,10 +656,41 @@ consumes it ends dispatch. "Plain" means no modifiers.
    run for the key (a field's `Submitted`, a surface's `KeyDown`) shows or
    closes a modal surface, dispatch of that key ends there, so it neither
    clicks the surface behind the new dialog nor presses the dialog's
-   default button. Menu shortcuts (step 3) still work. Focus is
-   not trapped by the protocol (the app autofocuses the dialog's first
-   control). Without the capability the core sends no `Modal`, and dispatch
-   runs over the whole window.
+   default button. Menu shortcuts (step 3) still work. Without the
+   capability the core sends no `Modal`, and dispatch runs over the whole
+   window.
+
+   **Focus in a dialog.** While a modal overlay is open its focus is a
+   state the core keeps, not a choice made as it opens:
+
+   * **Tab and Shift-Tab stay in it.** A backend's focus chain visits only
+     the widgets inside the topmost modal surface, round and round. Where
+     the focus lands behind it all the same (a platform's own Tab, an
+     assistive app), the core answers the `FocusChanged` with a `Focus`
+     back inside.
+   * **It is on something that can take it.** At the end of each batch the
+     core looks at what has the focus, or was asked for. A focus the user
+     or the app set stays while its widget is shown, enabled and in the
+     dialog (or in an overlay shown over it: a menu, a picker's flyout).
+     Otherwise the core sends one `Focus`: to the first control of the
+     dialog's content, else the button Return chooses, else the first
+     button that destroys nothing, else the panel. A request for a hidden
+     or disabled widget, or for one behind the dialog, is dropped. On macOS
+     the panel has the focus until the user or the app moves it, as
+     `NSAlert`'s has, and gets it back.
+   * **The panel is focusable only while it has to be**: the core switches
+     its `Focusable` as the content gains or loses its controls, in the
+     batch that moves the focus. Apply props before `Focus`.
+   * **Leaving the window is not losing the focus.** A `FocusChanged
+     { focused: false }` of a widget that could keep it, with no gain
+     after it, tells the core the user is elsewhere: it sends no `Focus`,
+     which would bring the window to the front. Give the focus back with
+     the window. A backend that takes the focus off a widget it hides or
+     disables reports that as before; the core has chosen by then.
+   * **Closing it gives the focus back**, on every platform, to what had
+     it when the dialog opened, in the dialog beneath too; if that is gone
+     or cannot take it, to the nearest widget that can, the next in Tab
+     order first. What the app focuses in the same batch wins.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the
@@ -672,6 +703,15 @@ Return (and so does a focused native push button) follows the platform's idiom, 
 | Windows, GNOME | Plain Return emits `Clicked` and is consumed (`ReturnKey::FocusedControl`). |
 | macOS | Return is not taken; it goes to the default button. Space presses the focused control (`ReturnKey::DefaultButton`). |
 
+* **Return runs no destructive action the author did not make the
+  default.** In an alert, and in a modal surface, a focused button (or
+  clickable surface) with `ButtonRole::Destructive` takes plain Return
+  where a focused button does (Windows, GNOME) and does *nothing* with
+  it: no `Clicked`, and no other button fires. Space presses it. The core
+  sees to its themed buttons itself; a backend does for native ones and
+  for the platform's own alerts, where the user can move the focus to
+  such a button with Tab. On macOS no focused button takes Return, so
+  there is nothing to do.
 * The surface still reports `KeyDown` first. As for Space, it is clicked
   only if it still has focus and can take it once the core's reply is
   applied.
@@ -1462,7 +1502,8 @@ empty) and at least one button, in order. Each `AlertButton` has a
   `NSAlert`), the backend handles it. Dismissing an alert in a test driver
   (`AlertResponse::Dismiss`) is pressing Escape.
 * `ButtonRole::Destructive` is drawn as destructive where the platform has
-  a style for it.
+  a style for it. Return never chooses it, also when Tab put the focus on
+  it; Space does ("Who owns Return").
 
 `style` (`Informational`, `Warning`, `Critical`) selects the icon and
 emphasis (AppKit `NSAlertStyle`, GTK `AdwAlertDialog` or
@@ -1753,7 +1794,7 @@ receives no `Pointer` events.
 |------|------------|------------|-------|
 | `Shadow(Option<Shadow>)` | `surface_shadow` | Surface | `Shadow { color, offset_x, offset_y, blur }`: a drop shadow following the surface's rounded shape, offset in logical points (positive y is down), `blur` the blur radius (≥ 0). `None` removes it. The shadow is drawn outside the surface's bounds, so its clipping must not clip the shadow (AppKit: shadow on an unclipped host layer, content clipped on a sublayer). |
 | `Opacity(f32)` | `surface_opacity` | Surface, Shape | 0 to 1, default 1. Applies to the widget and everything inside it, composited as a group (`CALayer.opacity`, `gtk_widget_set_opacity`, a layered or `DirectComposition` visual on Win32). Opacity 0 still takes pointer input and focus; use `Hidden` to remove a widget. |
-| `CornerRadii(CornerRadii)` | `surface_corner_radii` | Surface | Per-corner radii (`top_left`, `top_right`, `bottom_right`, `bottom_left`), each ≥ 0. Replaces `CornerRadius`; a later `CornerRadius(r)` means `CornerRadii::all(r)`. Children are clipped to the same shape. AppKit: `maskedCorners` handles only equal radii, so unequal radii need a `CAShapeLayer` mask. |
+| `CornerRadii(CornerRadii)` | `surface_corner_radii` | Surface | Per-corner radii (`top_left`, `top_right`, `bottom_right`, `bottom_left`), each ≥ 0. Replaces `CornerRadius`; a later `CornerRadius(r)` means `CornerRadii::all(r)`. The radii arrive already fitted to the surface's frame, as `CornerRadius` does: where two on one side add up to more than the side, the core has shrunk all four by one factor (`CornerRadii::fitted`, the CSS rule), and sends them again when the frame changes. Do not cap them once more, corner by corner. Children are clipped to the same shape. AppKit: `maskedCorners` handles only equal radii, so unequal radii need a `CAShapeLayer` mask. |
 
 `Shadow`, `Opacity` and `CornerRadii` are animatable (see
 [Transactions](#transactions)). Colours in `Shadow` follow the

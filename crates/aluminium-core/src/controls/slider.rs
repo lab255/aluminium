@@ -134,7 +134,7 @@ fn build(
             filled_paint(&track, rest.el_mut(), false);
             let mut knob = Surface::new().a11y_hidden(true);
             super::shell::part(knob.el_mut(), |t| t.components.slider_thumb);
-            thumb.paint(knob.el_mut(), true);
+            thumb.paint(knob.el_mut(), super::state::rings_itself());
             Row::new()
                 .align(Align::Center)
                 .child(filled)

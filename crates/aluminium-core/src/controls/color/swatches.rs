@@ -5,9 +5,9 @@ use super::super::glyphs;
 use super::super::shell::{when_focus_kept, Shell};
 use super::super::state::{Machine, Painter};
 use super::model::opaque;
-use super::panel::{carrier, closes, root};
+use super::panel::{carrier, closes, over, root};
 use super::state::{Choice, Picker};
-use crate::protocol::{AccessibilityRole, Key, PointerPhase, Prop, Rgba, Stroke};
+use crate::protocol::{AccessibilityRole, CornerRadii, Key, PointerPhase, Prop, Rgba, Stroke};
 use crate::reactive::{memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::theme::kit::color_space::contrast_ratio;
@@ -31,6 +31,17 @@ pub(super) fn chip(p: &Rc<Picker>, color: Memo<Rgba>) -> Surface {
     let q = p.clone();
     push_dynamic_color_prop(el, move || q.tint(color.get()), Prop::Background);
     chip
+}
+
+/// What a swatch keeps free around its ring, so that two next to each other
+/// have a gap between them: Windows and GTK draw the focus visual at the
+/// edge of what has the focus. AppKit's lies around it, and the ring takes
+/// all of the swatch.
+pub(super) fn gap(p: &Picker) -> f32 {
+    match p.appkit {
+        true => 0.0,
+        false => 1.0,
+    }
 }
 
 /// The swatches by themselves, in the page.
@@ -196,6 +207,17 @@ impl Group {
             name.unwrap_or_else(|| names.spoken(color))
         };
         let (act, handles) = (p.clone(), self.handles.clone());
+        let clicked = self.handles[index].clone();
+        let activate: Rc<dyn Fn()> = Rc::new(move || {
+            let pressed = act.pressed.take();
+            let here = |at| clicked.widget() == Some(at);
+            if pressed.is_some_and(|(at, then)| here(at) && then != color) {
+                return;
+            }
+            at.set(Some(index));
+            act.choose(color);
+            handles[index].focus_if_mounted();
+        });
         let (keys, group_handles, popup) = (p.clone(), self.handles.clone(), self.popup);
         let count = self.handles.len();
         let sized = p.clone();
@@ -203,7 +225,7 @@ impl Group {
         when_focus_kept(&handle, move || {
             let _ = at.try_set(Some(index));
         });
-        let (pressed, clicked) = (handle.clone(), handle.clone());
+        let pressed = handle.clone();
         let mut carrier = carrier(p.id(&format!("swatch.{index}")), handle.clone());
         let q = p.clone();
         carrier.handlers.on_focus = Some(Rc::new(move |focused| {
@@ -216,16 +238,7 @@ impl Group {
             machine,
             common: Common::take(&mut carrier),
             name: Some(Rc::new(move || spoken.clone())),
-            activate: Some(Rc::new(move || {
-                let pressed = act.pressed.take();
-                let here = |at| clicked.widget() == Some(at);
-                if pressed.is_some_and(|(at, then)| here(at) && then != color) {
-                    return;
-                }
-                at.set(Some(index));
-                act.choose(color);
-                handles[index].focus_if_mounted();
-            })),
+            activate: Some(activate.clone()),
             keys: Some(Rc::new(move |key, modifiers| {
                 if closes(&keys, key, modifiers, popup) {
                     return true;
@@ -264,7 +277,7 @@ impl Group {
                 true
             })),
             drag: Some(Rc::new(move |event| {
-                let side = untrack(|| sized.unit());
+                let side = untrack(|| sized.unit() - 2.0 * gap(&sized));
                 let inside = (0.0..=side).contains(&event.x) && (0.0..=side).contains(&event.y);
                 match event.phase {
                     PointerPhase::Down => {
@@ -297,13 +310,53 @@ impl Group {
         });
         let q = p.clone();
         el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-            let side = q.unit();
+            let side = q.unit() - 2.0 * gap(&q);
             style.width = Dim::Px(side);
             style.height = Dim::Px(side);
             style.padding =
                 Edges::all(q.theme.with(|t| t.metrics.get(MetricToken::FocusRingWidth)));
         }));
-        surface.into()
+        if p.appkit {
+            return surface.into();
+        }
+        // Around the colour's corners, about the same centres.
+        let theme = p.theme.clone();
+        el.push_dynamic(Prop::CornerRadius, move || {
+            theme.with(|t| {
+                let radius = t.components.swatch.rest.radius;
+                let radius = CornerRadii::all(radius.map_or(0.0, |r| r.resolve(t)));
+                let ring = t.metrics.get(MetricToken::FocusRingWidth);
+                radius.outset(ring).top_left
+            })
+        });
+        // The gap is the swatch's too: next to each other, they leave no
+        // place where a press does nothing. What takes it there lies behind
+        // the swatch, not round it, so that assistive technology finds the
+        // swatches right in their group.
+        let q = p.clone();
+        let mut behind = Surface::new()
+            .focusable(false)
+            .a11y_hidden(true)
+            .on_click(move || {
+                if untrack(|| q.machine.is_enabled()) {
+                    activate();
+                }
+            });
+        let el = behind.el_mut();
+        over(el);
+        let q = p.clone();
+        el.push_dynamic(Prop::Enabled, move || q.machine.is_enabled());
+        let mut cell = Surface::new()
+            .a11y_role(AccessibilityRole::Group)
+            .focusable(false)
+            .child(behind)
+            .child(surface);
+        let q = p.clone();
+        cell.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+            style.padding = Edges::all(gap(&q));
+            style.flex_shrink = 0.0;
+        }));
+        cell.into()
     }
 }
 

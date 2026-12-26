@@ -1,0 +1,399 @@
+//! The keyboard focus of a modal overlay (a dialog), which is a state and
+//! not a choice made once as it opens (POL-2). `docs/BACKEND_CONTRACT.md`,
+//! "Focus in a dialog", has the rules; [`UiCore::settle_focus`] applies
+//! them at the end of every batch.
+
+use super::context::{release_parked, CurrentCoreGuard, CURRENT_CORE};
+use super::focus::{collect_focusable, FocusHandle};
+use super::overlay::OverlayRecord;
+use super::tree::NodeId;
+use super::{CoreInner, UiCore};
+use crate::protocol::{Mutation, WidgetId, WindowId};
+use crate::reactive::Signal;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// Chooses from a dialog's focusable, enabled and shown widgets, in
+/// document order and without its panel.
+type Pick = Rc<dyn Fn(&[WidgetId]) -> Option<WidgetId>>;
+
+/// How a modal overlay chooses what in it has the focus.
+pub(crate) struct ModalFocus {
+    pub pick: Pick,
+    /// What takes the focus when `pick` finds nothing.
+    pub panel: Option<ModalPanel>,
+    /// The panel has the focus until the app or the user moves it (macOS).
+    pub on_panel: bool,
+}
+
+/// A dialog's panel: focusable only while it has to be, so that it is no
+/// Tab stop beside its controls.
+pub(crate) struct ModalPanel {
+    pub handle: FocusHandle,
+    /// Its `Prop::Focusable`, once built.
+    pub focusable: Rc<Cell<Option<Signal<bool>>>>,
+}
+
+/// A shown modal overlay's focus, in its [`OverlayRecord`].
+pub(crate) struct ModalState {
+    focus: ModalFocus,
+    /// It has chosen once.
+    opened: Cell<bool>,
+    /// What it asked for that the backend has not reported yet.
+    asked: Cell<Option<WidgetId>>,
+    /// The focus was last seen in an overlay shown over it.
+    over: Cell<bool>,
+}
+
+impl ModalState {
+    pub fn new(focus: ModalFocus) -> Self {
+        ModalState {
+            focus,
+            opened: Cell::new(false),
+            asked: Cell::new(None),
+            over: Cell::new(false),
+        }
+    }
+}
+
+/// Where the focus goes when a modal overlay closes: to what had it, else
+/// to the nearest that can take it.
+pub(crate) struct ReturnTo {
+    window: WindowId,
+    /// What could take the focus when it opened, in document order.
+    order: Vec<WidgetId>,
+    /// The place in `order` of what had it.
+    at: usize,
+    /// The modal overlay it was opened from, and where that one returns
+    /// the focus to: for when both are closed at once.
+    outer: Option<(NodeId, Rc<ReturnTo>)>,
+}
+
+impl ReturnTo {
+    /// For a modal overlay about to be shown in `window`. `None` if the
+    /// focus is on nothing there.
+    pub fn now(inner: &CoreInner, window: WindowId) -> Option<Rc<ReturnTo>> {
+        // Shown by what closed another in this batch: in its place.
+        let returning = &inner.presentation.chrome.returning;
+        if let Some(to) = returning.iter().rev().find(|to| to.window == window) {
+            return Some(to.clone());
+        }
+        let opener = inner.tree.focused?;
+        if inner.window_of_widget(opener) != Some(window) {
+            return None;
+        }
+        let modal = topmost(inner, window);
+        let mut order = Vec::new();
+        inside(inner, window, modal, &mut order);
+        let at = order.iter().position(|w| *w == opener).unwrap_or_else(|| {
+            // Focusable to the backend only (a web view's page).
+            order.insert(0, opener);
+            0
+        });
+        let outer = modal.and_then(|m| Some((m.host, m.returns.clone()?)));
+        Some(Rc::new(ReturnTo {
+            window,
+            order,
+            at,
+            outer,
+        }))
+    }
+
+    /// The widget to focus now.
+    fn resolve(&self, inner: &CoreInner) -> Option<WidgetId> {
+        let usable = |id: &WidgetId| {
+            inner.window_of_widget(*id) == Some(self.window) && can_hold(inner, *id)
+        };
+        let (before, from) = self.order.split_at(self.at);
+        // The opener, then outwards from it, what follows it first.
+        let mut before = before.iter().rev();
+        let mut from = from.iter();
+        let nearest = from.next().into_iter().filter(|id| usable(id)).next();
+        let nearest = nearest.or_else(|| loop {
+            let (next, previous) = (from.next(), before.next());
+            if next.is_none() && previous.is_none() {
+                return None;
+            }
+            let mut pair = [next, previous].into_iter().flatten();
+            if let Some(id) = pair.find(|id| usable(id)) {
+                return Some(id);
+            }
+        });
+        if let Some(id) = nearest {
+            return Some(*id);
+        }
+        if let Some((host, to)) = &self.outer {
+            if !shown(inner, *host) {
+                return to.resolve(inner);
+            }
+        }
+        // All of it was built again: what is in the opener's place.
+        let mut now = Vec::new();
+        inside(inner, self.window, topmost(inner, self.window), &mut now);
+        now.get(self.at.min(now.len().saturating_sub(1))).copied()
+    }
+}
+
+/// The topmost open modal overlay of `window`.
+fn topmost(inner: &CoreInner, window: WindowId) -> Option<&OverlayRecord> {
+    let mut overlays = inner.presentation.chrome.overlays.iter().rev();
+    overlays.find(|r| r.window == window && r.modal.is_some() && r.is_open())
+}
+
+fn shown(inner: &CoreInner, host: NodeId) -> bool {
+    let mut overlays = inner.presentation.chrome.overlays.iter();
+    overlays.any(|r| r.host == host && r.is_open())
+}
+
+/// What can take the focus in `modal`, or in all of `window`.
+fn inside(
+    inner: &CoreInner,
+    window: WindowId,
+    modal: Option<&OverlayRecord>,
+    out: &mut Vec<WidgetId>,
+) {
+    let tree = &inner.tree;
+    let key = match modal {
+        Some(modal) => tree.key(modal.host).ok(),
+        None => tree.window(window).map(|w| w.root),
+    };
+    if let Some(key) = key {
+        collect_focusable(tree, key, out);
+    }
+}
+
+/// Whether widget `id` is there, shown and enabled, so that the focus can
+/// be on it. One a component made outside the tree (the editor in a
+/// table's cell) counts as its place in the tree does.
+fn can_hold(inner: &CoreInner, id: WidgetId) -> bool {
+    inner.window_of_widget(id).is_some() && inner.tree.can_hold_focus(id)
+}
+
+/// What [`UiCore::settle_focus`] is to do in one window.
+struct Settled {
+    focus: Option<WidgetId>,
+    /// The panel's `Focusable`, where it changes.
+    panel: Option<(Signal<bool>, bool)>,
+}
+
+/// Apply the rules to `window`, whose topmost modal overlay is open.
+fn settle(inner: &mut CoreInner, window: WindowId) -> Option<Settled> {
+    // What cannot be focused was not asked for: neither what is hidden or
+    // disabled, nor what is behind the dialog.
+    let (asked, host) = {
+        let record = topmost(inner, window)?;
+        let host = record.host;
+        let mut asked = None;
+        let mut kept = inner.tree.pending_focus.clone();
+        kept.retain(|&id| {
+            if inner.window_of_widget(id) != Some(window) {
+                return true;
+            }
+            let keep = can_hold(inner, id) && place(inner, window, host, id) != Place::Behind;
+            if keep {
+                asked = Some(id);
+            }
+            keep
+        });
+        // A component's own request, for a widget it made outside the tree.
+        for mutation in &inner.tree.mutations {
+            if let Mutation::Focus { id } = mutation {
+                let ours = inner.window_of_widget(*id) == Some(window)
+                    && place(inner, window, host, *id) != Place::Behind;
+                asked = asked.or(ours.then_some(*id));
+            }
+        }
+        let host = record.host;
+        inner.tree.pending_focus = kept;
+        (asked, host)
+    };
+    let elsewhere = {
+        let last = inner.tree.pending_focus.last();
+        last.is_some_and(|id| inner.window_of_widget(*id) != Some(window))
+    };
+    let record = topmost(inner, window)?;
+    let modal = record.modal.as_ref()?;
+    let opening = !modal.opened.replace(true);
+    if elsewhere {
+        return None;
+    }
+    let panel = modal.focus.panel.as_ref();
+    let panel_id = panel.and_then(|p| p.handle.widget());
+    let mut controls = Vec::new();
+    inside(inner, window, Some(record), &mut controls);
+    controls.retain(|id| Some(*id) != panel_id);
+    let rests = modal.focus.on_panel || controls.is_empty();
+    let panel_change = || {
+        let signal = panel?.focusable.get()?;
+        (signal.try_get()? != rests).then_some((signal, rests))
+    };
+    let keep = Some(Settled {
+        focus: None,
+        panel: None,
+    });
+    let stays = || {
+        Some(Settled {
+            focus: None,
+            panel: panel_change(),
+        })
+    };
+    if let Some(id) = asked {
+        let over = place(inner, window, host, id) == Place::Over;
+        modal.over.set(over);
+        modal.asked.set((!over).then_some(id));
+        return stays();
+    }
+    match inner.tree.focused {
+        // The user is in another window: leave them there.
+        Some(id) if inner.window_of_widget(id) != Some(window) => {
+            if !opening {
+                return keep;
+            }
+        }
+        Some(id) => match place(inner, window, host, id) {
+            Place::Over => {
+                modal.over.set(true);
+                return stays();
+            }
+            Place::Inside if can_hold(inner, id) && (rests || Some(id) != panel_id) => {
+                modal.over.set(false);
+                modal.asked.set(None);
+                return stays();
+            }
+            _ => {}
+        },
+        None if opening => {}
+        // The backend was asked, and has not said yet.
+        None if modal.asked.get().is_some_and(|id| can_hold(inner, id)) => return keep,
+        // The user left the window. The backend gives the focus back with
+        // the window; asking now would bring the window to the front.
+        None if inner.tree.focus_left => return keep,
+        // What is over the dialog lost it, and sees to it.
+        None if modal.over.get() && over(inner, window, host).next().is_some() => return keep,
+        None => {}
+    }
+    let chosen = match rests {
+        true => panel_id,
+        false => (modal.focus.pick)(&controls).or_else(|| controls.first().copied()),
+    };
+    modal.over.set(false);
+    modal.asked.set(chosen);
+    Some(Settled {
+        focus: chosen,
+        panel: panel_change(),
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// In the modal overlay.
+    Inside,
+    /// In an overlay shown over it.
+    Over,
+    Behind,
+}
+
+/// The open overlays of `window` shown over the one with `host`.
+fn over(inner: &CoreInner, window: WindowId, host: NodeId) -> impl Iterator<Item = &OverlayRecord> {
+    let overlays = inner.presentation.chrome.overlays.iter();
+    let above = overlays.skip_while(move |r| r.host != host).skip(1);
+    above.filter(move |r| r.window == window && r.is_open())
+}
+
+fn place(inner: &CoreInner, window: WindowId, host: NodeId, id: WidgetId) -> Place {
+    if inner.widget_within(id, host) {
+        Place::Inside
+    } else if over(inner, window, host).any(|r| inner.widget_within(id, r.host)) {
+        Place::Over
+    } else {
+        Place::Behind
+    }
+}
+
+impl UiCore {
+    /// Give the focus back that a closed dialog had, and see that each
+    /// window with a dialog open has its focus in it, on something that can
+    /// take it. Runs last in a batch: what the app did in it comes first.
+    pub(super) fn settle_focus(&self) {
+        let settled: Vec<Settled> = {
+            let mut inner = self.inner.borrow_mut();
+            give_back(&mut inner);
+            let mut windows: Vec<WindowId> = Vec::new();
+            for record in &inner.presentation.chrome.overlays {
+                if record.modal.is_some() && record.is_open() && !windows.contains(&record.window) {
+                    windows.push(record.window);
+                }
+            }
+            let settle = |window| settle(&mut inner, window);
+            windows.into_iter().filter_map(settle).collect()
+        };
+        let changes: Vec<_> = settled.iter().filter_map(|s| s.panel).collect();
+        if !changes.is_empty() {
+            let _core = CurrentCoreGuard::enter(&self.inner);
+            crate::reactive::batch(|| {
+                for (focusable, to) in changes {
+                    let _ = focusable.try_set(to);
+                }
+            });
+            release_parked(&self.inner);
+        }
+        for id in settled.into_iter().filter_map(|s| s.focus) {
+            if self.inner.borrow().tree.focused != Some(id) {
+                super::focus::request_focus(&self.inner, id);
+            }
+        }
+    }
+}
+
+/// Whether the focus is in the topmost modal overlay of its window.
+pub(crate) fn focus_is_in_modal() -> bool {
+    let in_modal = |core: Rc<RefCell<CoreInner>>| {
+        let inner = core.try_borrow().ok()?;
+        let focused = inner.tree.focused?;
+        let modal = topmost(&inner, inner.window_of_widget(focused)?)?;
+        Some(inner.widget_within(focused, modal.host))
+    };
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone());
+    let core = core.and_then(|core| core.upgrade());
+    core.and_then(in_modal).unwrap_or(false)
+}
+
+/// Ask for the focus the dialogs closed in this batch had taken, unless
+/// something else was asked for since.
+fn give_back(inner: &mut CoreInner) {
+    let returning = std::mem::take(&mut inner.presentation.chrome.returning);
+    let mut done: Vec<WindowId> = Vec::new();
+    // The last closed knows where those it was opened from return to.
+    for to in returning.into_iter().rev() {
+        let window = to.window;
+        if done.contains(&window) {
+            continue;
+        }
+        done.push(window);
+        let mut asked = inner.tree.pending_focus.iter();
+        let taken = asked.any(|id| can_hold(inner, *id))
+            || inner.tree.focused.is_some_and(|id| can_hold(inner, id));
+        // A dialog shown since has the focus; it has `to` for later.
+        let followed = topmost(inner, window)
+            .and_then(|r| r.returns.as_ref())
+            .is_some_and(|returns| Rc::ptr_eq(returns, &to));
+        if taken || followed {
+            continue;
+        }
+        if let Some(id) = to.resolve(inner) {
+            if !inner.tree.pending_focus.contains(&id) {
+                inner.tree.pending_focus.push(id);
+            }
+        }
+    }
+}
+
+/// `mount`'s overlay closed with the focus in it, or on nothing.
+pub(super) fn closed(core: &Rc<RefCell<CoreInner>>, returns: &Rc<ReturnTo>) {
+    if let Ok(mut inner) = core.try_borrow_mut() {
+        // In a window the user left, that would bring it to the front.
+        if !inner.tree.focus_left {
+            inner.presentation.chrome.returning.push(returns.clone());
+        }
+    }
+}

@@ -21,6 +21,7 @@
 pub mod app;
 pub mod backend;
 pub mod cells;
+mod clearance;
 pub mod components;
 pub mod controls;
 pub mod error;

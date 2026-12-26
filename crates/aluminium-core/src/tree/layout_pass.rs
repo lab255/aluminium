@@ -2,6 +2,7 @@
 
 use super::snapping::{self, Box2};
 use super::store::{LKey, Node, TextPolicy, Tree};
+use crate::clearance::{self, Clearing};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::PlatformMetrics;
 use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
@@ -95,8 +96,9 @@ impl Tree {
 
             // Pin the root to the window's content size (skipped when unchanged:
             // `set_style` would needlessly invalidate the root's taffy cache).
+            let resized = last_layout_size.is_some_and(|(before, _)| before != w);
             if *last_layout_size != Some((w, h)) {
-                if last_layout_size.is_some_and(|(before, _)| before != w) {
+                if resized {
                     layout::unstack_grids(nodes, taffy, root);
                 }
                 *last_layout_size = Some((w, h));
@@ -117,6 +119,19 @@ impl Tree {
             // never activate for nested viewports. Relax auto min-heights to 0
             // on exactly those ancestors (explicit user minimums are kept).
             relax_scroll_ancestors(nodes, taffy, layout_memo, root, true);
+            // POL-2: what changed is laid out without the room its scroll
+            // view's thumb had there, then given it again (below).
+            let mut clearing = Clearing::start(
+                &mut clearance::Tree {
+                    nodes,
+                    taffy,
+                    memo: layout_memo,
+                },
+                root,
+                resized,
+                measurer.as_ref(),
+                metrics.as_ref(),
+            );
             // WS-9 Phase D: margins that need no layout first, so the
             // semantic rounds below only run when a baseline moves.
             let mut semantics = layout::SemanticState::new(text_policies, layout_memo);
@@ -155,34 +170,46 @@ impl Tree {
             // children by margin from the computed frames; lay out again
             // until they stop moving (a fixpoint, normally one or two
             // rounds; see `layout::SEMANTIC_ROUNDS`).
-            let mut settled = false;
-            for _ in 0..layout::SEMANTIC_ROUNDS {
-                if !layout::apply_semantics(
-                    nodes,
-                    taffy,
-                    root,
-                    measurer.as_ref(),
-                    metrics.as_ref(),
-                    &mut semantics,
-                ) {
-                    settled = true;
-                    break;
-                }
-                compute(taffy);
-            }
-            debug_assert!(
-                settled
-                    || !layout::apply_semantics(
+            loop {
+                let mut settled = false;
+                for _ in 0..layout::SEMANTIC_ROUNDS {
+                    if !layout::apply_semantics(
                         nodes,
                         taffy,
                         root,
                         measurer.as_ref(),
                         metrics.as_ref(),
                         &mut semantics,
-                    ),
-                "layout semantics did not settle in {} rounds",
-                layout::SEMANTIC_ROUNDS
-            );
+                    ) {
+                        settled = true;
+                        break;
+                    }
+                    compute(taffy);
+                }
+                debug_assert!(
+                    settled
+                        || !layout::apply_semantics(
+                            nodes,
+                            taffy,
+                            root,
+                            measurer.as_ref(),
+                            metrics.as_ref(),
+                            &mut semantics,
+                        ),
+                    "layout semantics did not settle in {} rounds",
+                    layout::SEMANTIC_ROUNDS
+                );
+                let mut tree = clearance::Tree {
+                    nodes,
+                    taffy,
+                    memo: semantics.memo(),
+                };
+                if !clearing.round(&mut tree, root) {
+                    break;
+                }
+                semantics.record_again(nodes, taffy, root, measurer.as_ref(), metrics.as_ref());
+                compute(taffy);
+            }
 
             let touched = semantics.touched();
             let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
@@ -432,13 +459,13 @@ impl FrameEmitter<'_> {
                     let before = self.frames.insert(id, frame);
                     self.mutations.push(Mutation::SetFrame { id, frame });
                     // The corner radius sent is clamped to the frame
-                    // (`clamp_radius`): re-send it when the clamp moves.
+                    // (`fit_radii`): re-send it when the clamp moves.
                     for prop in &node.applied_props {
                         if !matches!(prop, Prop::CornerRadius(_) | Prop::CornerRadii(_)) {
                             continue;
                         }
-                        let was = super::store::clamp_radius(prop.clone(), before.as_ref());
-                        let now = super::store::clamp_radius(prop.clone(), Some(&frame));
+                        let was = super::store::fit_radii(prop.clone(), before.as_ref());
+                        let now = super::store::fit_radii(prop.clone(), Some(&frame));
                         if was == now {
                             continue;
                         }

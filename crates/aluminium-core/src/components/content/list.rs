@@ -2545,13 +2545,34 @@ const GAP_SHRINK: f32 = 1e6;
 const TEXT_SHRINK: f32 = GAP_SHRINK * GAP_SHRINK;
 
 /// `accessory` free to be narrowed below its content's width, but not
-/// below a minimum the app gave it: the row's surface clips that.
+/// below a minimum the app gave it: the row's surface clips that. Nor one
+/// with a number input in it, whose buttons would be cut off: the
+/// platform's minimum holds there until the app says otherwise.
 fn shrinkable(accessory: View) -> View {
+    if holds_number_input(&accessory) {
+        return accessory;
+    }
     crate::components::layout::edit_style(accessory, |s| {
         if s.min_width == crate::style::Dim::Auto {
             s.min_width = crate::style::Dim::Px(0.0);
         }
     })
+}
+
+fn holds_number_input(view: &View) -> bool {
+    use crate::view::{ElementKind, ScopedControl, ViewNode};
+    match &view.node {
+        ViewNode::Element(el) => {
+            el.kind == ElementKind::NumberInput
+                || el.style.control_kind == Some(crate::protocol::WidgetKind::NumberInput)
+                || el.children.iter().any(holds_number_input)
+        }
+        ViewNode::Scoped(scoped) => scoped
+            .control
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == ScopedControl::Kind(ElementKind::NumberInput)),
+        _ => false,
+    }
 }
 
 /// A row's texts with a [`shrinkable`] `accessory` after them, `gap` apart.

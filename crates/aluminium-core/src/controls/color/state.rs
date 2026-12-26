@@ -9,7 +9,7 @@ use super::names::ColorStrings;
 use super::{native, panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::protocol::{ColorUpdate, ControlSize, Rgba, WidgetId};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
-use crate::theme::{use_theme, ColorToken, TextRole, ThemeHandle};
+use crate::theme::{use_theme, ColorToken, Platform, TextRole, ThemeHandle};
 use crate::view::{FocusHandle, OverlayHandle, Reactive, View};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -68,6 +68,10 @@ struct Draft {
 /// One mounted picker.
 pub(super) struct Picker {
     pub theme: ThemeHandle,
+    /// Whether AppKit shows it: it rings a focused view outside its frame,
+    /// and clips what is in a surface to its corners, under its border.
+    /// Windows and GTK ring it inside, and Win32 clips to rectangles.
+    pub appkit: bool,
     pub machine: Machine,
     pub size: Memo<ControlSize>,
     /// Whether the user can choose an alpha.
@@ -175,6 +179,8 @@ pub(super) fn build(
     };
     let picker = Rc::new(Picker {
         theme: use_theme(),
+        appkit: crate::runtime::with_current_host(|host, _, _| host.platform())
+            .is_none_or(|platform| platform == Platform::MacOS),
         machine: Machine::new(reader(props.enabled)),
         size,
         alpha,

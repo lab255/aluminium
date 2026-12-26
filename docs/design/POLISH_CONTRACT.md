@@ -42,20 +42,38 @@ is the reference answer.
 
 ### 2. A dialog's focus is on something to operate
 
-Off macOS a dialog no longer focuses its panel (G1). The core focuses, in
+Off macOS a dialog no longer focuses its panel (G1). The core chooses, in
 this order: whatever asked with `.autofocus()` or a handle; the first control
 of the content; the button Return chooses; the first button that destroys
 nothing. The panel keeps the focus only if there is nothing else, and is not
 focusable otherwise. On macOS the panel keeps it, unless something asked.
 
+This is a state, not something done once at opening:
+
+* While a modal is the topmost one and its focus is empty, on the panel, or
+  on something hidden, disabled or gone, the core chooses again. A focus the
+  user or the app set stays.
+* The panel's `Focusable` can therefore change while the dialog is open.
+* Tab stays among the topmost modal's controls.
+* Closing gives the focus back to what had it before, through nested dialogs
+  too, or to the nearest control that can take it. This and the first point
+  hold on macOS as well.
+* The core never moves the focus into a window the user has left.
+
 A backend does nothing for this, and must not focus the panel itself.
 Return, Escape and key equivalents still go to the modal scope. Return on an
-alert with no default action does nothing.
+alert with no default action does nothing. **Return never runs a focused
+destructive button** the author did not make the default, on Windows and GTK;
+Space does. On macOS a focused button does not take Return at all.
 
 ### 3. Corners come from the box as drawn
 
 * `CornerRadii::fitted(width, height)` is what a box is drawn with, by the
   CSS rule. A pill of radius 999 in a 39-high box has 19.5.
+* `CornerRadius` and `CornerRadii` **arrive already fitted**. The core does
+  it in one place, before the backend, and sends them again when the box
+  changes. A backend that fits once more with the same rule changes nothing;
+  one that caps each corner at half a side does, so take that out.
 * `radii.fitted(..).inset(by)` is a box `by` inside it with the same centres,
   never below 0. `outset(by)` is the reverse, and a square corner stays
   square.
@@ -77,9 +95,11 @@ its content, or the window cuts it. Hit testing never includes it.
 `ScrollMetrics::clearance` is how far in from the viewport's trailing edge an
 overlay thumb reaches at its **widest**, with the space beside it. Report it
 with `ScrollMetrics::OVERLAY.with_clearance(..)`; the default is 0. The core
-does the rest: when the content overflows, it moves texts and controls in by
-as much as their own trailing space falls short. Row fills and backgrounds
-still run under the thumb.
+does the rest. When the content overflows, texts and controls that reach
+under the thumb move in, or get narrower, by what they lack. Nothing else
+does: row fills, backgrounds, pictures and a card round a field keep their
+full width and run on under the thumb. The result depends on the content and
+the viewport only, never on the layout before.
 
 The author's override is `Scroll::clearance(ScrollClearance::Overlay)`, which
 gives the content the whole width.
@@ -100,7 +120,13 @@ cell or header**, or tables and lists drift apart.
 | W1, lists and sidebars | Marker starts at the ring's depth (3); row text at 12 on Windows | `a_selected_rows_marker_leaves_the_ring_whole`, `a_rows_text_keeps_clear_of_the_marker`, `a_sidebars_captions_line_up_with_its_rows` |
 | W3 | Rule 5; needs the backend's number | `content_that_overflows_by_a_point_…`, `a_grid_that_stacks_when_narrowed_settles` and the others on the thumb |
 | W4 | A segment fills its track, radius = the track's less the inset | `segments_fill_their_track_and_follow_its_ends` |
-| G3 | A number input is never narrower than the backend's reported minimum, even with `.width()`. Only `.min_width()` goes below. **Neither backend reports a width yet**, so nothing changes on screen until it does | `a_number_input_…` |
+| W2 | A swatch's ring has 1 point free on each side, inside the same press area. The colour keeps the theme's radius (Fluent 2) and the ring is concentric (4). AppKit's are as they were | `a_swatchs_ring_is_clear_of_the_next_one` (core) |
+| W5, rails and square | The colours end inside the border with round corners of their own | `the_pickers_colours_follow_their_frames_corners` (core) |
+| W6, W7 | On Windows the core no longer draws a focused button, checkbox, radio, switch or slider a border in the ring's colour. Win32 draws the whole ring, and only while the window shows focus cues | `a_windows_controls_focus_is_drawn_once` |
+| W8 | Under a contrast theme every outline and divider is the text's colour | `a_contrast_themes_outlines_are_its_texts_colour` (core) |
+| Segments' press area | The track takes a press in the 2 points round its painted segments for the segment there, so what is pressed is as high as the control. No new surface | `a_segments_target_is_as_high_as_its_track` |
+| Radii | Rule 3, fitted once | `a_surfaces_radii_arrive_fitted_in_proportion` |
+| G3 | A number input is never narrower than the backend's reported minimum, in any layout and even with `.width()`. Only `.min_width()` on the input itself goes below. **Neither backend reports a width yet**, so nothing changes on screen until it does | `a_number_input_…` |
 | W5, banner | Radius from the metrics is capped at half a control's height | `a_tall_banner_is_no_rounder_than_a_control` |
 
 G2 is **not a backend fault**. With a real Tab, in the container under X11,
@@ -108,9 +134,6 @@ G2 is **not a backend fault**. With a real Tab, in the container under X11,
 round a button, plain button, checkbox, text field, slider and focusable
 surface. The scene focuses its control from code, and GTK shows no ring for
 that. Wayland was not run.
-
-Waiting for the native pickers (K3) to merge: W2 (swatches) and the gradient
-half of W5 (hue and alpha rails). Both will be core fixes.
 
 ## Windows
 
@@ -127,11 +150,12 @@ blessing: the Windows goldens change once, with lists and tables together.
 | `win32/list_focus.rs:142` | Replace the choice in `only_selected_row` with `focused_row`. Same rule, one owner | W1 |
 | `win32/metrics.rs:145–153` | The number input reports a minimum width of 0. Report the width its arrows and a short value need; text and password fields stay at 0 | G3 |
 | `win32/draw.rs:1045–1092` | Take `focus_strokes` and the two insets from `FocusRingBands`, and the outlines from `centreline` | W1, W6 |
-| `logic.rs:475` | `fit_radii` → `CornerRadii::fitted`. Keep its tests, pointed at the core's | – |
+| `logic.rs:475` | `fit_radii` → `CornerRadii::fitted`, or nothing: the radii arrive fitted. Keep its tests, pointed at the core's | – |
 | `win32/draw.rs:5–8`, `win32/order.rs:376–393` | Children are clipped to rectangles, so they paint over a rounded parent's corners and border. Clip decorative children to the parent's inner outline (rule 3). Leave editors' input regions alone | W5 |
 
-Left for the Windows agent, with no new rule: W6 (compare Tab and click on
-the same button first), W7, W8, W9 and W11.
+Left for the Windows agent, with no new rule: W9. W11 (a lighter, secondary
+arrow in a select) is a look the core draws on every platform, so it is not
+part of this work.
 
 ## GTK
 
@@ -144,7 +168,7 @@ Paths are under `crates/aluminium-gtk/src/linux/`.
 | `props.rs:625` | `Prop::FieldChrome` is ignored. Where it is set, flatten the entry or spin button inside (`.flat`, or no frame and background) and drop its own focus outline: the themed field draws both. The core sends the marker on every themed field already (`every_themed_field_marks_the_frame_it_draws`) | G4 |
 | `metrics.rs:391–411` | Report a minimum for the number input: `.with_min_size(w, height)`, with `w` the measured width of a real spin button with both its buttons (about 143). It reports none today, so the core has no floor to apply. Text and password fields need none | G3 |
 | `css.rs:72` | The focus outline is a fixed 2 px at −2, square on a rounded surface that gives no radius. Take the width from `FocusRingBands` and give the outline the surface's fitted radii | G1, G2 |
-| `table/cells.rs:69–70` | `lead` and `pad` → `row_inset(th, false)`. No change to the GNOME preset, but a kit's own row padding now reaches the table | W1 |
+| `table/cells.rs:69–70` | `lead` and `pad` → `row_inset(th, sidebar)`, with the table's own sidebar flag. No change to the GNOME preset, but a kit's own row padding now reaches the table | W1 |
 | `table/look.rs:121–132` | After Home, a selected row shows no separate keyboard lead. Repeat with a real key before changing anything | G6 |
 
 Left for the GTK agent, with no new rule: G7, G12, G14, G18 and G19.
@@ -188,8 +212,14 @@ in the rules above.
 * **`row_inset`** takes the leading padding only.
 * **A popover** with a focusable panel still focuses the panel, as dialogs
   did before G1.
-* **A number input** as a row's accessory may still shrink when the row is
-  narrower than the input.
+* **A number input** keeps its floor as a row's accessory, but not inside a
+  `Dyn` accessory, nor in a grid column of a fixed width narrower than it.
+* **A theme for part of a window.** `UiCore::theme_at(ThemePlace::Widget(..))`
+  answers with the window's theme, not that of a `ThemeScope` round the
+  widget. A table in a scope with its own row padding or ring width gets the
+  window's in the backend and the scope's in the core.
+* **A dialog in a window the user has left** chooses its focus when an event
+  next arrives there. The core is not told that a window became active.
 
 ## How to prove it
 

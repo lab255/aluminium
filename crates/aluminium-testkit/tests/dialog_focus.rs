@@ -1,0 +1,618 @@
+//! POL-2: where the keyboard focus is while a dialog is open. It is a
+//! state the core keeps, not a choice made once as the dialog opens
+//! (`docs/BACKEND_CONTRACT.md`, "Focus in a dialog").
+
+use aluminium_core::components::shell::{ActionRole, Alert, AlertAction, Dialog};
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Key, Modifiers, Mutation};
+use aluminium_core::view::{show_modal_overlay, show_overlay, OverlayPlacement};
+use aluminium_core::{App, FocusHandle, UiCore, WidgetId, Window, WindowId};
+use aluminium_testkit::polish::paint::focus_is_on_a_control;
+use aluminium_testkit::polish::{Preset, PresetMetrics};
+use std::cell::Cell;
+use std::rc::Rc;
+
+const W: WindowId = WindowId(1);
+/// Where a dialog's focus shows, so that it is on a control.
+const DRAWN: [Preset; 2] = [Preset::Windows, Preset::Gnome];
+
+fn on(preset: Preset, view: impl Fn() -> View + 'static) -> HeadlessUi {
+    let window = Window::new("t", view).size(500.0, 400.0);
+    let core = UiCore::new(App::new().theme(preset.theme()).window(window));
+    core.set_metrics(PresetMetrics::new(preset));
+    let mut ui = HeadlessUi::from_core(core, aluminium_core::headless::headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    ui
+}
+
+/// A window with a button that opens `dialog`, focused and pressed.
+fn opened(preset: Preset, dialog: impl Fn() -> Dialog + Clone + 'static) -> HeadlessUi {
+    let mut ui = on(preset, move || {
+        let dialog = dialog.clone();
+        Row::new()
+            .child(Button::new("Before").test_id("before"))
+            .child(
+                Button::new("Open")
+                    .test_id("open")
+                    .on_click(move || drop(dialog().show())),
+            )
+            .child(Button::new("After").test_id("after"))
+            .into()
+    });
+    press(&mut ui, "open");
+    ui
+}
+
+fn id(ui: &HeadlessUi, test_id: &str) -> WidgetId {
+    ui.find_by_test_id(test_id)
+        .unwrap_or_else(|| panic!("no {test_id}"))
+}
+
+/// Focus the button and press it with Space, as a keyboard user does.
+fn press(ui: &mut HeadlessUi, test_id: &str) {
+    let button = id(ui, test_id);
+    ui.focus(button);
+    ui.key_down(button, Key::Space, Modifiers::NONE);
+}
+
+fn key(ui: &mut HeadlessUi, key: Key) {
+    ui.press_key(W, key, Modifiers::NONE);
+}
+
+/// What the focused widget is called: its test id, its text or its label.
+fn focused(ui: &HeadlessUi) -> String {
+    let Some(id) = ui.focused() else {
+        return "nothing".into();
+    };
+    let w = ui.widget(id);
+    let named = w.a11y_identifier.clone().filter(|id| !id.is_empty());
+    named
+        .or_else(|| Some(w.text.clone()).filter(|t| !t.is_empty()))
+        .or_else(|| w.a11y_label.clone())
+        .unwrap_or_else(|| format!("{:?}", w.kind))
+}
+
+#[track_caller]
+fn on_a_control(ui: &HeadlessUi) {
+    let found = focus_is_on_a_control(ui, W);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+fn rename(content: impl Fn() -> View + 'static) -> Dialog {
+    Dialog::new("Rename", content)
+        .action(AlertAction::cancel())
+        .action(AlertAction::default("Rename"))
+}
+
+// ---------------------------------------------------------------------------
+// While it is open
+
+/// `.autofocus()` on what cannot take the focus asks for nothing.
+#[test]
+fn an_autofocus_that_cannot_be_had_leaves_the_choice_to_the_dialog() {
+    for preset in DRAWN {
+        for hidden in [true, false] {
+            let ui = opened(preset, move || {
+                rename(move || {
+                    let field = TextInput::new().autofocus();
+                    let field = match hidden {
+                        true => field.hidden(true),
+                        false => field.enabled(false),
+                    };
+                    Column::new()
+                        .child(field)
+                        .child(TextInput::new().test_id("name"))
+                        .into()
+                })
+            });
+            assert_eq!(focused(&ui), "name", "{preset} hidden: {hidden}");
+            on_a_control(&ui);
+        }
+    }
+}
+
+/// The three ways the focused field can go: removed, hidden, disabled.
+#[test]
+fn losing_the_focused_control_chooses_again() {
+    for preset in DRAWN {
+        for way in ["removed", "hidden", "disabled"] {
+            let gone = signal(false);
+            let mut ui = opened(preset, move || {
+                rename(move || {
+                    Column::new()
+                        .child(Dyn::new(move || -> View {
+                            match way == "removed" && gone.get() {
+                                true => Text::new("Taken").into(),
+                                false => TextInput::new()
+                                    .test_id("first")
+                                    .hidden(move || way == "hidden" && gone.get())
+                                    .enabled(move || !(way == "disabled" && gone.get()))
+                                    .into(),
+                            }
+                        }))
+                        .child(TextInput::new().test_id("second"))
+                        .into()
+                })
+            });
+            assert_eq!(focused(&ui), "first", "{preset}");
+            gone.set(true);
+            ui.flush();
+            assert_eq!(focused(&ui), "second", "{preset} {way}");
+            on_a_control(&ui);
+            // Coming back, it does not take the focus from the second.
+            gone.set(false);
+            ui.flush();
+            assert_eq!(focused(&ui), "second", "{preset} {way}, back");
+        }
+    }
+}
+
+/// A dialog that starts with nothing to operate has the focus on its
+/// panel, and gives it to the first control that comes; the panel is then
+/// no Tab stop.
+#[test]
+fn content_that_arrives_later_gets_the_focus() {
+    for preset in DRAWN {
+        let ready = signal(false);
+        let mut ui = opened(preset, move || {
+            Dialog::new("Profile", move || {
+                Column::new().child(Dyn::new(move || -> View {
+                    match ready.get() {
+                        true => TextInput::new().test_id("name").into(),
+                        false => Text::new("Loading").into(),
+                    }
+                }))
+            })
+        });
+        assert_eq!(focused(&ui), "Profile", "{preset}");
+        on_a_control(&ui);
+        ready.set(true);
+        ui.flush();
+        assert_eq!(focused(&ui), "name", "{preset}");
+        on_a_control(&ui);
+        ui.tab(W, true);
+        assert_eq!(focused(&ui), "name", "{preset}: the only Tab stop");
+        // And back to the panel, which can take it again.
+        ready.set(false);
+        ui.flush();
+        assert_eq!(focused(&ui), "Profile", "{preset}");
+    }
+}
+
+/// What the user or the app chose stays, whatever else changes.
+#[test]
+fn a_chosen_focus_stays() {
+    for preset in DRAWN {
+        let note = signal(String::new());
+        let more = signal(false);
+        let second = FocusHandle::new();
+        let bound = second.clone();
+        let mut ui = opened(preset, move || {
+            let bound = bound.clone();
+            rename(move || {
+                Column::new()
+                    .child(Dyn::new(move || -> View {
+                        match more.get() {
+                            true => TextInput::new().test_id("new first").into(),
+                            false => Text::new("").into(),
+                        }
+                    }))
+                    .child(TextInput::new().test_id("first"))
+                    .child(TextInput::new().test_id("second").focus_handle(&bound))
+                    .child(Text::dynamic(move || note.get()))
+                    .into()
+            })
+        });
+        ui.tab(W, true);
+        assert_eq!(focused(&ui), "second", "{preset}");
+        note.set("Checking".into());
+        more.set(true);
+        ui.flush();
+        assert_eq!(focused(&ui), "second", "{preset}: the user's");
+        let first = id(&ui, "first");
+        ui.focus(first);
+        second.focus();
+        ui.flush();
+        assert_eq!(focused(&ui), "second", "{preset}: the app's");
+    }
+}
+
+/// Leaving the window is not losing the focus: the backend gives it back,
+/// and a request now would bring the window to the front.
+#[test]
+fn a_window_the_user_left_is_not_called_back() {
+    for preset in Preset::ALL {
+        let note = signal(String::new());
+        let mut ui = opened(preset, move || {
+            rename(move || {
+                Column::new()
+                    .child(TextInput::new().test_id("name"))
+                    .child(Text::dynamic(move || note.get()))
+                    .into()
+            })
+        });
+        ui.blur();
+        assert_eq!(focused(&ui), "nothing", "{preset}");
+        note.set("Saved elsewhere".into());
+        let batch = ui.core().flush();
+        assert!(
+            !batch.iter().any(|m| matches!(m, Mutation::Focus { .. })),
+            "{preset}: {batch:?}"
+        );
+        ui.apply_mutations(batch);
+    }
+}
+
+/// Tab and Shift-Tab go round the dialog's controls, never to what is
+/// behind it, and focus that lands there anyway (a backend's own Tab, the
+/// app) comes back.
+#[test]
+fn tab_stays_in_the_dialog() {
+    for preset in Preset::ALL {
+        let mut ui = opened(preset, || {
+            rename(|| TextInput::new().test_id("name").into())
+        });
+        let behind = ["before", "open", "after"].map(|b| id(&ui, b));
+        let mut seen = Vec::new();
+        for forward in [true, true, true, true, true, false, false, false, false] {
+            ui.tab(W, forward);
+            assert!(
+                !behind.contains(&ui.focused().expect("a focus")),
+                "{preset}"
+            );
+            seen.push(focused(&ui));
+        }
+        for control in ["name", "Cancel", "Rename"] {
+            assert!(seen.iter().any(|s| s == control), "{preset}: {seen:?}");
+        }
+        ui.focus(behind[2]);
+        assert!(
+            !behind.contains(&ui.focused().expect("a focus")),
+            "{preset}"
+        );
+        if preset != Preset::MacOS {
+            on_a_control(&ui);
+        }
+    }
+}
+
+/// An overlay shown over the dialog (a menu, a picker's flyout) may have
+/// the focus.
+#[test]
+fn an_overlay_over_the_dialog_may_have_the_focus() {
+    for preset in Preset::ALL {
+        let mut ui = opened(preset, || {
+            rename(|| {
+                Button::new("Pick")
+                    .test_id("pick")
+                    .on_click(|| {
+                        drop(show_overlay(OverlayPlacement::Center, || {
+                            TextInput::new().test_id("filter").autofocus().into()
+                        }))
+                    })
+                    .into()
+            })
+        });
+        press(&mut ui, "pick");
+        assert_eq!(focused(&ui), "filter", "{preset}");
+        ui.flush();
+        assert_eq!(focused(&ui), "filter", "{preset}");
+    }
+}
+
+/// A modal overlay of the app's own keeps the same state.
+#[test]
+fn a_modal_overlay_of_the_apps_keeps_the_focus_too() {
+    for preset in DRAWN {
+        let gone = signal(false);
+        let mut ui = on(preset, move || {
+            Button::new("Open")
+                .test_id("open")
+                .on_click(move || {
+                    drop(show_modal_overlay(OverlayPlacement::Center, move || {
+                        Column::new()
+                            .child(TextInput::new().test_id("a").hidden(move || gone.get()))
+                            .child(TextInput::new().test_id("b"))
+                            .into()
+                    }))
+                })
+                .into()
+        });
+        press(&mut ui, "open");
+        assert_eq!(focused(&ui), "a", "{preset}");
+        gone.set(true);
+        ui.flush();
+        assert_eq!(focused(&ui), "b", "{preset}");
+        ui.tab(W, true);
+        assert_eq!(focused(&ui), "b", "{preset}");
+    }
+}
+
+/// macOS: the panel has it until something asks, and gets it back.
+#[test]
+fn a_macos_dialog_gives_a_lost_focus_to_its_panel() {
+    let gone = signal(false);
+    let mut ui = opened(Preset::MacOS, move || {
+        rename(move || {
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .test_id("a")
+                        .autofocus()
+                        .hidden(move || gone.get()),
+                )
+                .child(TextInput::new().test_id("b"))
+                .into()
+        })
+    });
+    assert_eq!(focused(&ui), "a");
+    gone.set(true);
+    ui.flush();
+    assert_eq!(focused(&ui), "Rename");
+    assert_eq!(
+        ui.widget(ui.focused().unwrap()).a11y_label.as_deref(),
+        Some("Rename"),
+        "the panel, not the button"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Closing it
+
+#[test]
+fn closing_returns_the_focus_to_what_opened_it() {
+    for preset in Preset::ALL {
+        for way in [Key::Escape, Key::Enter] {
+            let mut ui = opened(preset, || {
+                rename(|| TextInput::new().test_id("name").into())
+            });
+            key(&mut ui, way);
+            assert!(ui.find_by_test_id("name").is_none(), "{preset}: closed");
+            assert_eq!(focused(&ui), "open", "{preset} {way:?}");
+        }
+    }
+}
+
+#[test]
+fn closing_a_nested_dialog_returns_the_focus_to_the_outer_one() {
+    for preset in Preset::ALL {
+        let mut ui = opened(preset, || {
+            Dialog::new("Outer", || {
+                Column::new().child(TextInput::new().test_id("name")).child(
+                    Button::new("Next").test_id("next").on_click(|| {
+                        drop(
+                            Dialog::new("Inner", || TextInput::new().test_id("code"))
+                                .action(AlertAction::cancel())
+                                .show(),
+                        )
+                    }),
+                )
+            })
+            .action(AlertAction::cancel())
+        });
+        press(&mut ui, "next");
+        assert!(ui.find_by_test_id("code").is_some(), "{preset}");
+        key(&mut ui, Key::Escape);
+        assert!(ui.find_by_test_id("code").is_none(), "{preset}");
+        assert_eq!(focused(&ui), "next", "{preset}");
+        key(&mut ui, Key::Escape);
+        assert_eq!(focused(&ui), "open", "{preset}");
+    }
+}
+
+/// The opener goes with what the dialog did (a deleted row's button): the
+/// nearest that can take the focus has it, the following one first.
+#[test]
+fn closing_without_the_opener_goes_to_the_nearest_control() {
+    for preset in Preset::ALL {
+        for (left, expected) in [(vec![0, 1, 3], "3"), (vec![0, 1], "1"), (vec![], "Undo")] {
+            let rows = signal(vec![0u32, 1, 2, 3]);
+            let mut ui = on(preset, move || {
+                let left = left.clone();
+                Column::new()
+                    .child(Text::new("Items"))
+                    .child(list_keyed(
+                        move || rows.get(),
+                        |i| *i,
+                        move |_, &i| {
+                            let left = left.clone();
+                            Button::new(format!("Delete {i}"))
+                                .test_id(i.to_string())
+                                .on_click(move || {
+                                    let left = left.clone();
+                                    drop(
+                                        Dialog::new("Delete?", || Text::new("For good."))
+                                            .action(AlertAction::cancel())
+                                            .action(AlertAction::default("Delete"))
+                                            .on_action(move |i| {
+                                                if i == Some(1) {
+                                                    rows.set(left.clone());
+                                                }
+                                            })
+                                            .show(),
+                                    )
+                                })
+                                .into()
+                        },
+                    ))
+                    .child(Button::new("Undo").test_id("Undo"))
+                    .into()
+            });
+            press(&mut ui, "2");
+            key(&mut ui, Key::Enter);
+            assert_eq!(focused(&ui), expected, "{preset}");
+        }
+    }
+}
+
+/// What the app focuses as it closes the dialog wins, and a dialog shown by
+/// a dialog's action returns the focus to what opened the first.
+#[test]
+fn the_app_and_a_following_dialog_come_first() {
+    for preset in Preset::ALL {
+        let after = FocusHandle::new();
+        let mut ui = on(preset, move || {
+            let after = after.clone();
+            let bound = after.clone();
+            Column::new()
+                .child(Button::new("Ask").test_id("ask").on_click(move || {
+                    let after = after.clone();
+                    drop(
+                        rename(|| Text::new("").into())
+                            .on_action(move |_| after.focus())
+                            .show(),
+                    )
+                }))
+                .child(Button::new("Two").test_id("two").on_click(|| {
+                    drop(
+                        rename(|| Text::new("").into())
+                            .on_action(|_| {
+                                drop(rename(|| TextInput::new().test_id("then").into()).show())
+                            })
+                            .show(),
+                    )
+                }))
+                .child(TextInput::new().test_id("after").focus_handle(&bound))
+                .into()
+        });
+        press(&mut ui, "ask");
+        key(&mut ui, Key::Enter);
+        assert_eq!(focused(&ui), "after", "{preset}");
+        press(&mut ui, "two");
+        key(&mut ui, Key::Enter);
+        assert!(ui.find_by_test_id("then").is_some(), "{preset}");
+        key(&mut ui, Key::Escape);
+        assert_eq!(focused(&ui), "two", "{preset}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Return on a destructive action
+
+/// Return never runs a destructive action the author did not make the
+/// default, though Tab put the focus on it; Space does.
+#[test]
+fn return_never_runs_a_focused_destructive_action() {
+    for preset in Preset::ALL {
+        for themed in [true, false] {
+            let ran = Rc::new(Cell::new(0));
+            let count = ran.clone();
+            let mut ui = on(preset, move || {
+                let count = count.clone();
+                Button::new("Open")
+                    .test_id("open")
+                    .on_click(move || {
+                        let count = count.clone();
+                        if themed {
+                            drop(
+                                Dialog::new("Delete?", || Text::new("For good."))
+                                    .action(AlertAction::cancel())
+                                    .action(AlertAction::destructive("Delete"))
+                                    .on_action(move |i| {
+                                        if i == Some(1) {
+                                            count.set(count.get() + 1);
+                                        }
+                                    })
+                                    .show(),
+                            )
+                        } else {
+                            // The native button, in a modal surface.
+                            drop(show_modal_overlay(OverlayPlacement::Center, move || {
+                                let count = count.clone();
+                                Button::new("Delete")
+                                    .control_style(ControlStyle::Native)
+                                    .role(aluminium_core::protocol::ButtonRole::Destructive)
+                                    .on_click(move || count.set(count.get() + 1))
+                                    .into()
+                            }))
+                        }
+                    })
+                    .into()
+            });
+            press(&mut ui, "open");
+            for _ in 0..4 {
+                if focused(&ui) == "Delete" {
+                    break;
+                }
+                ui.tab(W, true);
+            }
+            assert_eq!(focused(&ui), "Delete", "{preset}");
+            key(&mut ui, Key::Enter);
+            assert_eq!(ran.get(), 0, "{preset} themed: {themed}: Return ran it");
+            if themed && ui.find_by_text("For good.").is_none() {
+                // macOS: Return is the default button's, or with none the
+                // cancel action's, wherever the focus is.
+                assert_eq!(preset, Preset::MacOS);
+                continue;
+            }
+            assert_eq!(focused(&ui), "Delete", "{preset}: still open");
+            key(&mut ui, Key::Space);
+            assert_eq!(ran.get(), 1, "{preset} themed: {themed}: Space runs it");
+        }
+    }
+}
+
+/// The reviewer's: an alert the platform draws none of, with a checkbox
+/// and one destructive action.
+#[test]
+fn return_in_a_destructive_alert_with_a_checkbox_does_nothing() {
+    for preset in DRAWN {
+        let ran = Rc::new(Cell::new(0));
+        let count = ran.clone();
+        let window = Window::new("t", move || {
+            let count = count.clone();
+            Button::new("Open")
+                .test_id("open")
+                .on_click(move || {
+                    let count = count.clone();
+                    Alert::new("Delete?")
+                        .action(AlertAction::destructive("Delete"))
+                        .suppression("Do not ask again", signal(false))
+                        .on_choose(move |_| count.set(count.get() + 1))
+                        .show()
+                })
+                .into()
+        })
+        .size(500.0, 400.0);
+        let core = UiCore::new(App::new().theme(preset.theme()).window(window));
+        core.set_metrics(PresetMetrics::new(preset));
+        let mut capabilities = aluminium_core::headless::headless_capabilities();
+        capabilities.alert_suppression = false;
+        let mut ui = HeadlessUi::from_core(core, capabilities);
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        press(&mut ui, "open");
+        assert_ne!(focused(&ui), "Delete", "{preset}: a check comes first");
+        for _ in 0..3 {
+            if focused(&ui) == "Delete" {
+                break;
+            }
+            ui.tab(W, true);
+        }
+        assert_eq!(focused(&ui), "Delete", "{preset}");
+        key(&mut ui, Key::Enter);
+        assert_eq!(ran.get(), 0, "{preset}");
+        key(&mut ui, Key::Space);
+        assert_eq!(ran.get(), 1, "{preset}");
+    }
+}
+
+/// A destructive default is the author's word: Return runs it.
+#[test]
+fn return_runs_a_default_action() {
+    for preset in Preset::ALL {
+        let chosen = Rc::new(Cell::new(None));
+        let told = chosen.clone();
+        let mut ui = opened(preset, move || {
+            let told = told.clone();
+            Dialog::new("Empty the bin?", || Text::new(""))
+                .action(AlertAction::cancel())
+                .action(AlertAction::new("Empty", ActionRole::Default))
+                .on_action(move |i| told.set(i))
+        });
+        key(&mut ui, Key::Enter);
+        assert_eq!(chosen.get(), Some(1), "{preset}");
+    }
+}

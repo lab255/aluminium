@@ -244,7 +244,7 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
     };
     let mut part = Surface::new().a11y_hidden(true);
     super::shell::part(part.el_mut(), pick);
-    indicator.paint(part.el_mut(), true);
+    indicator.paint(part.el_mut(), super::state::rings_itself());
     let part = if switch {
         fn thumb_style(t: &Theme) -> ComponentStyle {
             // The thumb of an on switch takes the track's foreground.
@@ -620,7 +620,7 @@ fn radio_row(
         .align(Align::Center)
         .justify(crate::style::Justify::Center);
     super::shell::part(dot_surface.el_mut(), |t| t.components.radio);
-    circle.paint(dot_surface.el_mut(), true);
+    circle.paint(dot_surface.el_mut(), super::state::rings_itself());
     let dot = {
         let p = circle.clone();
         let on = on.clone();

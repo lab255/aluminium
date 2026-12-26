@@ -114,8 +114,10 @@ impl Tree {
     pub(crate) fn record_focus(&mut self, id: WidgetId, focused: bool) {
         if focused {
             self.focused = Some(id);
+            self.focus_left = false;
         } else if self.focused == Some(id) {
             self.focused = None;
+            self.focus_left = self.can_hold_focus(id);
         }
     }
 

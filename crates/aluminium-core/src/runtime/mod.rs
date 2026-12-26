@@ -340,6 +340,7 @@ mod context;
 mod events;
 mod focus;
 mod interaction;
+pub(crate) mod modal_focus;
 pub(crate) mod mount;
 pub(crate) mod overlay;
 mod panic;
@@ -853,6 +854,7 @@ impl UiCore {
             self.quit_requested();
         }
         context::release_parked(&self.inner);
+        self.settle_focus();
         let mut inner = self.inner.borrow_mut();
         let mut out = inner.tree.finish();
         inner.presentation.chrome.batches += 1;
