@@ -475,6 +475,8 @@ fn collect_focusable(
             | K::RadioGroup
             | K::NumberInput
             | K::CellGrid
+            | K::DatePicker
+            | K::ColorWell
             | K::Table
             | K::DatePicker
             | K::ColorWell

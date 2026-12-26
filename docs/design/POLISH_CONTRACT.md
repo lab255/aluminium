@@ -141,9 +141,9 @@ Paths are under `crates/aluminium-gtk/src/linux/`.
 |---|---|---|
 | `canvas.rs:396–438` | The child clip cuts a native `card`'s CSS shadow at its frame. Widen it for the `card` class as for popovers, by that shadow's own reach, measured. Only widen the clip: the frame and hit area stay | G5 |
 | `canvas.rs:408–425` | Explicit shadows are already painted in the parent. Keep that, and use `Shadow::reach()` for any bounds | G5 |
-| `props.rs:624` | `Prop::FieldChrome` is ignored. Where it is set, flatten the entry or spin button inside (`.flat`, or no frame and background) and drop its own focus outline: the themed field draws both. The core sends the marker on every themed field already (`every_themed_field_marks_the_frame_it_draws`) | G4 |
-| `metrics.rs:371–391` | Report a minimum for the number input: `.with_min_size(w, height)`, with `w` the measured width of a real spin button with both its buttons (about 143). It reports none today, so the core has no floor to apply. Text and password fields need none | G3 |
-| `css.rs:65` | The focus outline is a fixed 2 px at −2, square on a rounded surface that gives no radius. Take the width from `FocusRingBands` and give the outline the surface's fitted radii | G1, G2 |
+| `props.rs:625` | `Prop::FieldChrome` is ignored. Where it is set, flatten the entry or spin button inside (`.flat`, or no frame and background) and drop its own focus outline: the themed field draws both. The core sends the marker on every themed field already (`every_themed_field_marks_the_frame_it_draws`) | G4 |
+| `metrics.rs:391–411` | Report a minimum for the number input: `.with_min_size(w, height)`, with `w` the measured width of a real spin button with both its buttons (about 143). It reports none today, so the core has no floor to apply. Text and password fields need none | G3 |
+| `css.rs:72` | The focus outline is a fixed 2 px at −2, square on a rounded surface that gives no radius. Take the width from `FocusRingBands` and give the outline the surface's fitted radii | G1, G2 |
 | `table/cells.rs:69–70` | `lead` and `pad` → `row_inset(th, false)`. No change to the GNOME preset, but a kit's own row padding now reaches the table | W1 |
 | `table/look.rs:121–132` | After Home, a selected row shows no separate keyboard lead. Repeat with a real key before changing anything | G6 |
 
