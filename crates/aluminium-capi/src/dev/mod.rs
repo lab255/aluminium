@@ -373,7 +373,7 @@ pub enum Reason {
     /// It reported errors while it drew, and `strict` put the version before
     /// back.
     RevertedAfterErrors,
-    /// The same, but the version before did not start again: the errors of
+    /// The same, but the version before did not start again, or drew with errors: those of
     /// both are in the result, and neither is whole.
     RestoreFailed,
     Timeout,

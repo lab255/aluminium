@@ -150,7 +150,7 @@ impl App {
 }
 
 /// What the entry's text says: `throws` as it loads, `fails` as it draws, and
-/// `once` for the second time that it is loaded.
+/// `once` (or, as it draws, `whole`) for the second time that it is loaded.
 fn answer(session: &DevSession, version: u64) {
     let mut error = load(session, version, "app.ts", &mut BTreeSet::new());
     let source = ask(
@@ -166,7 +166,7 @@ fn answer(session: &DevSession, version: u64) {
         error = said("load", "it throws");
     }
     let reply = if error.is_null() {
-        let errors = if text.contains("fails") {
+        let errors = if text.contains("fails") || (text.contains("whole") && version > 0) {
             json!([said("runtime", "it fails")])
         } else {
             json!([])
@@ -341,8 +341,19 @@ fn strict_goes_back_and_says_so_only_when_it_did() {
 
 #[test]
 fn strict_says_when_the_version_before_did_not_start_again() {
+    the_one_before_does_not_come_back("once", 1, "it throws");
+}
+
+/// It starts, but the window shows what the version with the errors drew where
+/// it did not.
+#[test]
+fn strict_says_when_the_version_before_did_not_draw_again() {
+    the_one_before_does_not_come_back("whole", 2, "it fails");
+}
+
+fn the_one_before_does_not_come_back(text: &str, runs: u64, message: &str) {
     let dir = Dir::new();
-    dir.write("app.ts", "once");
+    dir.write("app.ts", text);
     let app = App::open(&dir.0.join("app.ts"), json!({}));
     let before = app.client.digest().unwrap();
     let result = app.apply_with(&[("app.ts", Some("fails"))], true);
@@ -352,14 +363,15 @@ fn strict_says_when_the_version_before_did_not_start_again() {
         "{result:?}"
     );
     let messages: Vec<_> = result.errors.iter().map(|e| e.message.as_str()).collect();
-    assert_eq!(messages, ["it fails", "it throws"]);
-    // The version that failed is the one in the windows.
-    assert_ne!(result.digest, before);
-    assert_eq!(result.version, 1);
+    assert_eq!(messages, ["it fails", message]);
+    assert_eq!(result.runtime_errors.len(), 0);
+    // The one that is in the windows, whole or not.
+    assert_eq!(result.digest == before, runs == 2);
+    assert_eq!(result.version, runs);
     let status = app.status();
     assert_eq!(
         (&status["state"], &status["version"]),
-        (&json!("broken"), &json!(1))
+        (&json!("broken"), &json!(runs))
     );
     assert_eq!(
         *app.restarts.lock().unwrap(),

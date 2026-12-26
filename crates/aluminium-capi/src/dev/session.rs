@@ -566,7 +566,13 @@ impl Shared {
             return result;
         }
         let back = self.attempt(&id, before.unwrap_or_default());
-        if back.outcome == Outcome::Applied {
+        // One that reports errors itself has not drawn what it drew before:
+        // where it failed, the windows still show the version with the errors.
+        let whole = !back
+            .runtime_errors
+            .iter()
+            .any(|e| e.version == back.version);
+        if back.outcome == Outcome::Applied && whole {
             return DevResult {
                 outcome: Outcome::Failed,
                 reason: Some(Reason::RevertedAfterErrors),
@@ -574,7 +580,7 @@ impl Shared {
                 ..back
             };
         }
-        // The version with the errors is still in the windows.
+        // The version with the errors is still in the windows, if in part.
         let reason = match back.reason {
             Some(ended @ (Reason::Unresponsive | Reason::Stopped)) => ended,
             _ => {
@@ -588,7 +594,8 @@ impl Shared {
                 _ => Outcome::NeedsRestart,
             },
             reason: Some(reason),
-            errors: [result.runtime_errors, back.errors].concat(),
+            errors: [result.runtime_errors, back.errors, back.runtime_errors].concat(),
+            runtime_errors: Vec::new(),
             ..back
         }
     }

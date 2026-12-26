@@ -304,7 +304,7 @@ fn print(event: &DevEvent, dir: &Path, started: &AtomicBool) {
                 }
                 Some("needsRestart") if data["reason"] == "restoreFailed" => {
                     eprintln!(
-                        "alu dev: the new version reported errors, and the one before did not start again"
+                        "alu dev: the new version reported errors, and the one before did not come back whole"
                     );
                 }
                 Some("needsRestart") => {}
