@@ -649,7 +649,11 @@ consumes it ends dispatch. "Plain" means no modifiers.
    **Modal surfaces.** With `modal_surfaces`, while a window shows a
    visible `Surface` with `Modal(true)` (an in-window dialog on the overlay
    layer, from `show_modal_overlay`), every step considers only the
-   widgets inside the topmost such surface (the last in document order):
+   topmost such surface (the last in document order) and every visible
+   widget from it on in document order: what is inside it, and what is
+   above it. So a popover opened from a dialog closes on the first Escape
+   and the dialog on the second. Everything before it, and the window's own
+   chrome (a header bar, a toolbar), is behind it:
    the dialog's default and cancel buttons take Return and Escape, and
    the window's buttons, role surfaces and key equivalents beneath it are
    inert until it closes. A control behind the dialog that still has

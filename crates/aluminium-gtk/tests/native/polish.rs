@@ -1244,7 +1244,7 @@ fn a_ring_costs_no_stylesheet_and_no_search_on_scroll() {
     let widget = driver.native_widget(surface).unwrap();
     assert_eq!(widget.css_classes().len(), classes);
     let sheet = driver.stylesheet();
-    assert!(!sheet.contains("alu-ring"), "a rule for a ring:\n{sheet}");
+    assert!(!sheet.contains("alu-ring"), "a rule for a ring");
 
     driver.tab(MAIN, true);
     driver.key_press(MAIN, Key::ArrowDown, Modifiers::NONE);
@@ -1590,8 +1590,14 @@ fn only_a_key_that_moved_the_focus_frees_return() {
         driver.press_alert_key(id, Key::Enter).expect("Return");
         driver.pump(SETTLE);
         assert_eq!(answers.get(), [], "{size:?}: no key has moved the focus");
-        driver.press_alert_key(id, Key::Tab).expect("Tab");
-        driver.pump(SETTLE);
+        // (libadwaita's text is a stop too, where Return has nothing.)
+        for _ in 0..3 {
+            driver.press_alert_key(id, Key::Tab).expect("Tab");
+            driver.pump(SETTLE);
+            if alert_focus(&driver, id).is_some() {
+                break;
+            }
+        }
         driver.press_alert_key(id, Key::Enter).expect("Return");
         driver.pump(SETTLE);
         assert_eq!(answers.get().len(), 1, "{size:?}: now one has");

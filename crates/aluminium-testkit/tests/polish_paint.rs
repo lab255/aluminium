@@ -1467,6 +1467,65 @@ fn an_edited_page_is_the_page_opened_so() {
     }
 }
 
+/// The same for a number input the backend measured: it changes no prop, and
+/// its row is laid out alone, beside a thumb or not, as on a page that was
+/// opened with that minimum.
+#[test]
+fn a_measured_number_input_is_laid_out_as_on_a_page_opened_so() {
+    fn page(height: f32, least: [Option<f32>; 3]) -> View {
+        let input = |i: usize, asks: Dim| {
+            let input = NumberInput::new(0.0, 9.0).test_id(["a", "b", "c"][i]);
+            let input = match asks {
+                Dim::Percent(p) => input.width_percent(p),
+                _ => input.width(72.0),
+            };
+            match least[i] {
+                Some(least) => input.min_width(least),
+                None => input,
+            }
+        };
+        let words = "one two three four five six seven ".repeat(3);
+        Scroll::new(
+            Column::new()
+                .child(input(0, Dim::Px(72.0)))
+                .child(
+                    Row::new()
+                        .child(Text::new(words).wrap().grow())
+                        .child(input(1, Dim::Px(72.0))),
+                )
+                .child(
+                    Surface::new()
+                        .padding(4.0)
+                        .child(input(2, Dim::Percent(100.0))),
+                )
+                .child(Surface::new().height(height)),
+        )
+        .into()
+    }
+    for height in [60.0, 280.0, 900.0] {
+        let mut ui = thumbed(move || page(height, [None; 3]));
+        let ids = ["a", "b", "c"].map(|name| id(&ui, name));
+        let mut least = [None; 3];
+        for (i, width) in [
+            (0, 200.0),
+            (1, 300.0),
+            (2, 495.0),
+            (0, 495.0),
+            (1, 90.0),
+            (0, 520.0),
+            (2, 80.0),
+            (1, 460.0),
+            (0, 60.0),
+        ] {
+            ui.core().set_number_input_min_width(ids[i], width);
+            ui.flush();
+            least[i] = Some(width);
+            let fresh = thumbed(move || page(height, least));
+            assert_eq!(all_frames(&ui), all_frames(&fresh), "{height}: {least:?}");
+        }
+    }
+}
+
 /// A width in percent is one of the space clear of the thumb, whatever
 /// stands beside it, and however the content came to it.
 #[test]
