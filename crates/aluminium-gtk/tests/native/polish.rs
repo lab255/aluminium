@@ -106,6 +106,10 @@ pub const CASES: &[Case] = &[
         a_ring_in_a_scrolled_table_has_its_cells_room,
     ),
     (
+        "polish_round_parts_are_whole_at_every_scale",
+        round_parts_are_whole_at_every_scale,
+    ),
+    (
         "polish_a_ring_costs_no_stylesheet_and_no_search_on_scroll",
         a_ring_costs_no_stylesheet_and_no_search_on_scroll,
     ),
@@ -1836,4 +1840,119 @@ fn only_a_key_that_moved_the_focus_frees_return() {
         driver.pump(SETTLE);
         assert_eq!(answers.get().len(), 1, "{size:?}: now one has");
     }
+}
+
+/// How far in from each end the paint starts in the outermost lines of
+/// pixels of a part: its top, bottom, left and right one. `None` for a part
+/// that shows nothing on one of them.
+fn outer_gaps(shot: &Shot, at: Rect) -> Option<[(i32, i32); 4]> {
+    let px = |v: f32| (v * shot.scale).round() as i32;
+    let (x, y) = (px(at.x), px(at.y));
+    let (w, h) = (px(at.x + at.width) - x, px(at.y + at.height) - y);
+    let at = |x: i32, y: i32| shot.capture.pixel(x as usize, y as usize);
+    let around = at(x - 1, y - 1)?;
+    let corners = [at(x + w, y - 1)?, at(x - 1, y + h)?, at(x + w, y + h)?];
+    // A switch's knob has its track at some corners and the page at others:
+    // there the paint is what looks like the middle of the line.
+    let plain = corners.iter().all(|c| apart(*c, around) <= 24);
+    let gaps = |len: i32, pixel: &dyn Fn(i32) -> Option<Rgba>| {
+        let middle = pixel(len / 2)?;
+        let painted = |i: &i32| {
+            pixel(*i).is_some_and(|c| match plain {
+                true => apart(c, around) > 24,
+                false => apart(c, middle) <= 24,
+            })
+        };
+        let first = (0..len).find(|i| painted(i))?;
+        let last = (0..len).rev().find(|i| painted(i))?;
+        Some((first, len - 1 - last))
+    };
+    Some([
+        gaps(w, &|i| at(x + i, y))?,
+        gaps(w, &|i| at(x + i, y + h - 1))?,
+        gaps(h, &|i| at(x, y + i))?,
+        gaps(h, &|i| at(x + w - 1, y + i))?,
+    ])
+}
+
+/// A frame that ends between two whole points (the core gives a radio
+/// button's circle 20.33 at 3x) is painted to its own edge: its curves are
+/// the same at the top and the bottom, and at the left and the right, to a
+/// device pixel. Run at 1x here and at 2x and 3x by `native_hidpi`.
+fn round_parts_are_whole_at_every_scale() {
+    let ink = Rgba::rgb(20, 60, 160);
+    // (A kit without shadows: one under a knob looks like more of the knob.)
+    let mut driver = boot_with(
+        DesignKit::paper().build(),
+        move || {
+            let circle = |size: f32| {
+                let line = Rgba::rgb(200, 40, 40);
+                Surface::new()
+                    .corner_radius(size / 2.0)
+                    .background(ink)
+                    .border_width(1.0)
+                    .border_color(line)
+                    .width(size)
+                    .height(size)
+            };
+            let dot = PathBuilder::ellipse(10.0, 10.0);
+            let shape = Shape::new(dot).fill(ink).width(20.4).height(20.4);
+            VStack::new()
+                .padding(16.0)
+                .gap(5.3)
+                .child(RadioGroup::new(["Daily", "Weekly"]))
+                .child(
+                    HStack::new()
+                        .gap(5.3)
+                        .child(Checkbox::new("Box").checked(|| true))
+                        .child(Switch::new().checked(|| true))
+                        .child(Switch::new()),
+                )
+                .child(Slider::new(0.0, 1.0).value(|| 0.4).width(180.0))
+                .child(
+                    ColorPicker::new(signal(Rgba::rgb(40, 120, 60)))
+                        .style(ColorPickerStyle::Swatches),
+                )
+                .child(
+                    HStack::new()
+                        .gap(5.3)
+                        .child(circle(20.33))
+                        .child(circle(11.4).width(33.6))
+                        .child(shape),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    driver.pump(SETTLE);
+    let shot = Shot::of(&driver);
+    let mut checked = 0;
+    for (id, kind) in driver.widgets() {
+        let Some(size) = driver.frame(id) else {
+            continue;
+        };
+        let small = |v: f32| (6.0..40.0).contains(&v);
+        let part = matches!(kind, WidgetKind::Surface | WidgetKind::Shape);
+        let square = (size.width - size.height).abs() < 1.5 || size.width == 33.6;
+        if !part || !small(size.width) || !small(size.height) || !square {
+            continue;
+        }
+        let at = frame(&driver, id);
+        let at = Rect::new(at.x, at.y, size.width, size.height);
+        let Some(gaps) = outer_gaps(&shot, at) else {
+            continue;
+        };
+        let same = |a: i32, b: i32| (a - b).abs() <= 1;
+        let [top, bottom, left, right] = gaps;
+        assert!(
+            [(top, bottom), (left, right)].iter().all(|(a, b)| {
+                same(a.0, b.0) && same(a.1, b.1) && same(a.0, a.1) && same(b.0, b.1)
+            }),
+            "{}x: {kind:?} {at:?} is cut: {gaps:?}",
+            shot.scale
+        );
+        checked += 1;
+    }
+    println!("    {checked} parts at {}x", shot.scale);
+    assert!(checked >= 12, "only {checked} parts found");
 }
