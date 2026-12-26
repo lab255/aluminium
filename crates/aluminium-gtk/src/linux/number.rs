@@ -19,7 +19,7 @@ use super::native::Native;
 use super::{props, Shared};
 use aluminium_core::protocol::WidgetId;
 use gtk4::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The characters of a value a spin button has room for at its narrowest,
@@ -104,6 +104,8 @@ struct State {
     ours: Cell<bool>,
     /// The minimum width the core was last told.
     needs: Cell<i32>,
+    /// The font its text is drawn in.
+    font: RefCell<Option<gtk4::pango::AttrList>>,
 }
 
 impl NumberField {
@@ -125,6 +127,7 @@ impl NumberField {
             last_raw: Cell::new(0.0),
             ours: Cell::new(false),
             needs: Cell::new(-1),
+            font: RefCell::default(),
         });
         let field = NumberField { spin, state };
         let on_change: Rc<dyn Fn(f64)> = Rc::new(on_change);
@@ -256,6 +259,30 @@ impl NumberField {
         self.reconfigure();
     }
 
+    pub(crate) fn set_font(&self, font: &gtk4::pango::AttrList) {
+        self.state.font.replace(Some(font.clone()));
+        self.fit();
+    }
+
+    /// Make room for the longest value. GTK counts it in digits of the
+    /// stylesheet's font and does not see the one its text has: a larger one
+    /// is so many more of them.
+    fn fit(&self) {
+        let state = &self.state;
+        let digits = props::step_digits(state.step.get());
+        let chars = room(state.min.get(), state.max.get(), digits);
+        let width = |font: Option<&gtk4::pango::AttrList>| {
+            let digits = "0".repeat(chars as usize);
+            let layout = self.spin.create_pango_layout(Some(&digits));
+            layout.set_attributes(font);
+            layout.size().0.max(1)
+        };
+        let (own, usual) = (width(state.font.borrow().as_ref()), width(None));
+        let more = (f64::from(own) / f64::from(usual)).max(1.0);
+        let chars = (f64::from(chars) * more - 0.01).ceil();
+        self.spin.set_width_chars(chars as i32);
+    }
+
     /// Hold `value` exactly and show it; the adjustment follows in units.
     fn commit(&self, value: f64) {
         let state = &self.state;
@@ -305,11 +332,7 @@ impl NumberField {
             step * 10.0,
             0.0,
         );
-        self.spin.set_width_chars(room(
-            state.min.get(),
-            state.max.get(),
-            props::step_digits(state.step.get()),
-        ));
+        self.fit();
         // Arrow clicks and arrow keys move one step; Page keys ten.
         self.spin.set_climb_rate(step);
         state.ours.set(false);

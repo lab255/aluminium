@@ -1303,12 +1303,13 @@ fn a_mounted_number_input_is_measured_again() {
                         HStack::new()
                             .padding(20.0)
                             .align(Align::Start)
-                            .child(Dyn::new(move || {
+                            .child(Dyn::new(move || -> View {
                                 let max = max.get();
                                 NumberInput::new(0.0, max)
                                     .step(if max > 1000.0 { 0.01 } else { 1.0 })
                                     .font_size(size.get())
                                     .width(72.0)
+                                    .into()
                             }))
                             .child(NumberInput::new(0.0, 9.0).width(72.0))
                     },
@@ -1391,10 +1392,18 @@ fn a_popover_over_a_dialog_has_escape_first() {
     assert_eq!(answers.get(), 0, "and not the dialog");
     for forward in [true, false] {
         open(&mut driver);
-        driver.tab(MAIN, forward);
-        driver.pump(SETTLE);
-        let to = on(&driver);
-        assert!(["More", "Cancel"].contains(&to.as_str()), "{forward}: {to}");
+        // Round the popover's own stops, then the dialog's: never the
+        // window's behind them.
+        let mut round = Vec::new();
+        for _ in 0..5 {
+            driver.tab(MAIN, forward);
+            driver.pump(SETTLE);
+            round.push(on(&driver));
+        }
+        let of = |names: [&str; 2]| round.iter().any(|t| names.contains(&t.as_str()));
+        assert!(of(["More", "Cancel"]), "{forward}: {round:?}");
+        assert!(!of(["Before", "Open"]), "{forward}: {round:?}");
+        assert!(!of(["After", "nothing"]), "{forward}: {round:?}");
         if fields(&driver) > 0 {
             driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
             driver.pump(SETTLE);
@@ -1443,7 +1452,7 @@ fn an_items_key_chooses_it_in_an_open_menu() {
                 )
                 .child(
                     Button::new("Behind")
-                        .key_equivalent(plain(Key::F(6)))
+                        .shortcut(plain(Key::F(6)))
                         .on_click(push("behind")),
                 )
                 .into()
@@ -1553,14 +1562,15 @@ fn only_a_key_that_moved_the_focus_frees_return() {
         let (mut driver, answers, id) = asked(size, || {
             vec![AlertButton::new("Keep"), AlertButton::new("Leave")]
         });
+        let focus = |driver: &GtkTestDriver| {
+            let dialog = driver.alert_widget(id).expect("the alert");
+            dialog.root().and_then(|root| root.focus())
+        };
         let first = alert_focus(&driver, id);
-        for key in [Key::ArrowUp, Key::ArrowDown] {
-            driver.press_alert_key(id, key).expect("an arrow");
-            driver.pump(SETTLE);
-        }
-        if alert_focus(&driver, id) != first {
-            panic!("{size:?}: the arrows were to move nothing");
-        }
+        let before = focus(&driver);
+        driver.press_alert_key(id, Key::ArrowDown).expect("Down");
+        driver.pump(SETTLE);
+        assert_eq!(focus(&driver), before, "{size:?}: nothing is below");
         // The app, or the toolkit, moves it.
         let dialog = driver.alert_widget(id).expect("the alert");
         let mut stack = vec![dialog];

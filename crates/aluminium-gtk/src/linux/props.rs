@@ -1185,7 +1185,10 @@ pub(super) fn refresh_font(shared: &Shared, entry: &mut WidgetEntry) {
         }
         Native::Entry(input) => set_text_attributes(input, &attrs),
         Native::Password(input) => set_text_attributes(input, &attrs),
-        Native::Spin(field) => set_text_attributes(field.widget(), &attrs),
+        Native::Spin(field) => {
+            set_text_attributes(field.widget(), &attrs);
+            field.set_font(&attrs);
+        }
         Native::TextArea {
             view, font_class, ..
         } => set_font_class(shared, view, font_class, &entry.font),

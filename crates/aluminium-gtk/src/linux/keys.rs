@@ -87,14 +87,6 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         let Some((key, modifiers)) = translate(controller, keyval, keycode, state) else {
             return glib::Propagation::Proceed;
         };
-        // An open context menu has the keyboard: the key of one of its
-        // items, or GTK's own keys in a menu.
-        if let Some(taken) = super::menu::context_key(&shared, window, key, modifiers) {
-            return match taken {
-                true => glib::Propagation::Stop,
-                false => glib::Propagation::Proceed,
-            };
-        }
         if on_key(&shared, window, key, modifiers) {
             glib::Propagation::Stop
         } else {
