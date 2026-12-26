@@ -569,6 +569,16 @@ pub(crate) struct Engine {
     told: Cell<Option<Capabilities>>,
 }
 
+/// How much stack a script may use before its call is a `RangeError`: the
+/// engine's own default. Unoptimised it needs far more for the same script:
+/// the gallery takes under 256 KiB in a release build on Windows, and
+/// 1.25 MiB in a debug one. Less than a Rust thread's 2 MiB either way.
+const SCRIPT_STACK: usize = if cfg!(debug_assertions) {
+    1536 * 1024
+} else {
+    1024 * 1024
+};
+
 impl Engine {
     /// Create a runtime + context with the module loader, the host
     /// functions and the prelude installed.
@@ -577,6 +587,7 @@ impl Engine {
             .map_err(|e| AluError::Script(format!("failed to create the JS runtime: {e}")))?;
         let context = Context::full(&runtime)
             .map_err(|e| AluError::Script(format!("failed to create the JS context: {e}")))?;
+        runtime.set_max_stack_size(SCRIPT_STACK);
         runtime.set_loader(AluResolver, AluLoader);
 
         // Errors thrown inside `.then` callbacks and async function bodies
