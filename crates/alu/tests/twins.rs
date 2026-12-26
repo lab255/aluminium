@@ -3,8 +3,8 @@
 //! text, state, looks and accessibility, the same menu bar, toolbar and
 //! alerts, at every window size, and after the same clicks.
 
-use aluminium::headless::HeadlessUi;
-use aluminium::{App, WidgetKind, WindowId};
+use aluminium::headless::{headless_capabilities, HeadlessUi};
+use aluminium::{App, HeuristicMeasurer, Platform, UiCore, WidgetKind, WindowId};
 use aluminium_capi::driver::{command, dump};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -264,6 +264,18 @@ fn compare(name: &str, rust: App, steps: &[Step]) {
     compare_but(name, rust, steps, |rust| rust);
 }
 
+/// `app` on the headless backend with this host's keyboard, which the
+/// script's side has: the reference backend's own is macOS' everywhere.
+fn headless(app: App) -> HeadlessUi {
+    let core = UiCore::new(app);
+    core.set_measurer(HeuristicMeasurer);
+    core.set_keyboard_platform(Platform::current());
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    ui
+}
+
 /// As [`compare`], with the listed difference made to what Rust shows.
 fn compare_but(name: &str, rust: App, steps: &[Step], differs: fn(String) -> String) {
     let spec = &rust.windows[0];
@@ -272,7 +284,7 @@ fn compare_but(name: &str, rust: App, steps: &[Step], differs: fn(String) -> Str
         (1280.0, 900.0),
         (spec.width, spec.height),
     ];
-    let mut rust = HeadlessUi::new(rust);
+    let mut rust = headless(rust);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples")
         .join(name);
