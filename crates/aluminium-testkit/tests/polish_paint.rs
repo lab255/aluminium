@@ -696,7 +696,8 @@ fn a_number_inputs_floor_holds_in_every_layout() {
             )
             .into()
     };
-    let views: [(&str, f32, Box<dyn Fn() -> View>); 5] = [
+    type Case = (&'static str, f32, Box<dyn Fn() -> View>);
+    let views: [Case; 5] = [
         ("share", 600.0, Box::new(share)),
         ("accessory", 600.0, Box::new(one)),
         ("narrow accessory", 200.0, Box::new(one)),

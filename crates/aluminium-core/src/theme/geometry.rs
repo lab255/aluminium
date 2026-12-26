@@ -125,9 +125,11 @@ impl CornerRadii {
     /// by the same factor. So a radius of 999, or an infinite one, is a
     /// capsule's. A negative radius counts as 0.
     pub fn fitted(self, width: f32, height: f32) -> Self {
-        // `max` and `clamp` send NaN to 0. The sums are `f64`'s: two of
-        // the largest `f32` have none.
-        let r = self.map(|r| r.max(0.0).min(f32::MAX));
+        // The sums are `f64`'s: two of the largest `f32` have none.
+        let r = self.map(|r| match r.is_nan() {
+            true => 0.0,
+            false => r.clamp(0.0, f32::MAX),
+        });
         let sides = [
             (r.top_left, r.top_right, width),
             (r.top_right, r.bottom_right, height),
