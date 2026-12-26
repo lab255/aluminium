@@ -53,8 +53,8 @@ pub const CASES: &[Case] = &[
         a_cut_row_gives_the_ring_back_to_its_list,
     ),
     (
-        "polish_small_buttons_are_24_points_tall",
-        small_buttons_are_24_points_tall,
+        "polish_small_controls_are_24_points_tall",
+        small_controls_are_24_points_tall,
     ),
     (
         "polish_a_kit_tables_separators_are_straight",
@@ -598,7 +598,7 @@ fn a_cut_row_gives_the_ring_back_to_its_list() {
 
 /// GNOME's small controls are 24 points tall, buttons and drop-downs as
 /// fields are, and the text has room above and below.
-fn small_buttons_are_24_points_tall() {
+fn small_controls_are_24_points_tall() {
     let driver = boot(
         || {
             VStack::new()
@@ -613,6 +613,7 @@ fn small_buttons_are_24_points_tall() {
                         .control_size(ControlSize::Small),
                 )
                 .child(TextInput::new())
+                .child(NumberInput::new(0.0, 23.0))
                 .into()
         },
         Appearance::Light,
@@ -622,6 +623,7 @@ fn small_buttons_are_24_points_tall() {
         WidgetKind::Select,
         WidgetKind::ColorWell,
         WidgetKind::TextInput,
+        WidgetKind::NumberInput,
     ] {
         let id = nth(&driver, kind, 0);
         assert_eq!(driver.frame(id).expect("a frame").height, 24.0, "{kind:?}");

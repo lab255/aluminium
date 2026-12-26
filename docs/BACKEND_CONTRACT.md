@@ -496,7 +496,10 @@ so the two can be compared.
   items follow the same rule. Input an open menu takes changes nothing
   behind it. A focused list shows it round its selected row when that is the
   only one and wholly in view, and else round the list
-  (`win32/list_focus.rs`).
+  (`win32/list_focus.rs`; GTK `linux/ring.rs`, by the core's
+  `theme::focused_row`). The ring is as wide as the theme's
+  `focus_ring_width` and lies inside the surface's own rounded outline
+  (`theme::FocusRingBands`).
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. AppKit must rebuild the key-view loop from sibling order; Win32
@@ -1101,7 +1104,7 @@ are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 |------------|---------|
 | `id`       | Core-allocated `MenuItemId`, unique across every menu ever sent. |
 | `title`    | The visible title. For a role item the core fills in the role's standard English title (`MenuRole::title`); a backend may substitute the platform's localized title. |
-| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut on the backend's keyboard platform (`UiCore::keyboard_platform`). |
+| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut on the backend's keyboard platform (`UiCore::keyboard_platform`). GTK leaves it out of a context menu's item when it only repeats the title (Delete, Delete); the key still works. |
 | `enabled`  | Whether the item can be chosen. A disabled item is drawn disabled and reports nothing. |
 | `checked`  | `None`: not a checkable item. `Some(state)`: show a check mark when `true`. |
 | `role`     | `Option<MenuRole>`: a standard item. See below. |

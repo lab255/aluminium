@@ -38,6 +38,8 @@ button.alu-size-large, dropdown.alu-size-large > button {
   min-height: 32px; padding-top: 7px; padding-bottom: 7px; }
 entry.alu-size-large, spinbutton.alu-size-large { min-height: 44px; }
 spinbutton.alu-size-small > button { min-height: 16px; padding-top: 0; padding-bottom: 0; }
+/* Its text has room of its own above and below, 28px in all. */
+spinbutton.alu-size-small > text { min-height: 16px; padding-top: 0; padding-bottom: 0; }
 checkbutton.alu-size-small check, .alu-size-small checkbutton radio {
   min-width: 12px; min-height: 12px; }
 checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
