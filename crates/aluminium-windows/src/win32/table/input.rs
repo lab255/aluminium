@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_SIZEWE, SM_CXDOUBLECLK,
     SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETOBJECT,
     WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
+    WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_UPDATEUISTATE,
 };
 
 /// How near a column's edge, in points, the header's pointer resizes it.
@@ -194,6 +194,23 @@ pub(super) fn table_message(
             });
             invalidate_header(shared, id);
             Some(LRESULT(0))
+        }
+        // The window shows its focus visuals again: a key that moves the
+        // focus was used, though this one's stays (Tab, on the only stop).
+        WM_UPDATEUISTATE => {
+            const UIS_CLEAR: usize = 2;
+            const UISF_HIDEFOCUS: usize = 0x1;
+            let (action, what) = (wparam.0 & 0xFFFF, wparam.0 >> 16);
+            if action == UIS_CLEAR && what & UISF_HIDEFOCUS != 0 {
+                let _ = with(shared, id, |t| {
+                    if t.focused && !t.cues {
+                        t.cues = true;
+                        t.state.dirty = true;
+                    }
+                });
+                invalidate(shared, id);
+            }
+            None // the default procedure records it
         }
         WM_GETOBJECT => super::uia::get_object(shared, hwnd, wparam, lparam),
         WM_MOUSEMOVE => {

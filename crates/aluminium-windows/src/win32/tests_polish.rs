@@ -89,7 +89,11 @@ fn rows_app(kind: Rows, count: usize) -> App {
 
 /// The app, light, at `scale`, its list or table focused by the keyboard.
 fn focused(kind: Rows, count: usize, scale: f32) -> (Win32TestDriver, WidgetId) {
-    let mut driver = start(rows_app(kind, count));
+    shown(start(rows_app(kind, count)), kind, scale)
+}
+
+/// The same for a driver of an app like [`rows_app`]'s.
+fn shown(mut driver: Win32TestDriver, kind: Rows, scale: f32) -> (Win32TestDriver, WidgetId) {
     driver.set_system_appearance(Some(Appearance::Light));
     driver.simulate_scale(W, scale).unwrap();
     let id = match kind {
@@ -190,6 +194,22 @@ fn a_rows_marker_and_text_keep_clear_of_its_ring() {
         assert!(alike(&texts), "at {scale}: the texts start at {texts:?}");
         assert!(alike(&markers), "at {scale}: the markers at {markers:?}");
     }
+}
+
+/// The same wherever along its track the thumb is.
+fn heat_at(driver: &Win32TestDriver, kind: Rows, id: WidgetId) {
+    if kind != Rows::Table {
+        return heat(driver, kind, id);
+    }
+    let (body, _) = rows_window(driver, id);
+    let r = client_in(body, Some(body)).unwrap();
+    let (x, y) = (
+        r.right - (6.0 * driver.window_scale(W)) as i32,
+        r.bottom / 2,
+    );
+    let at = LPARAM(((y << 16) | x) as isize);
+    // SAFETY: a plain message to a live window of this thread.
+    unsafe { SendMessageW(body, WM_MOUSEMOVE, Some(WPARAM(0)), Some(at)) };
 }
 
 /// Put the pointer on the thumb of `id`'s scroll bar: it widens.
@@ -455,6 +475,61 @@ fn a_hosted_view_leaves_its_rows_ring_whole() {
         super::table::tests::hide_ring(&driver, id);
         driver.pump(SETTLE);
         assert!(!whole(&driver), "at {scale}: without the ring");
+    }
+}
+
+/// The same of a ring round the whole table, its row out of view: the views
+/// hosted along the table's edges leave it whole.
+#[test]
+fn hosted_views_leave_a_whole_tables_ring_whole() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    for (header, scale) in SCALES.iter().flat_map(|s| [(true, *s), (false, *s)]) {
+        let mut driver = start(
+            App::new().window(
+                Window::new("Hosted", move || {
+                    let fill = |id: &'static str| {
+                        TableColumn::new(id, id, |_: &u32| {
+                            Cell::view(|| Surface::new().grow().background(Rgba::rgb(20, 40, 220)))
+                        })
+                    };
+                    Table::new(|| (0..60).collect(), |i: &u32| *i)
+                        .label("Hosted")
+                        .header(header)
+                        .column(fill("first"))
+                        .column(fill("last"))
+                        .selection(signal(Some(0u32)))
+                        .into()
+                })
+                .size(320.0, 240.0),
+            ),
+        );
+        driver.set_system_appearance(Some(Appearance::Light));
+        driver.simulate_scale(W, scale).unwrap();
+        let id = nth(&driver, WidgetKind::Table, 0);
+        driver.perform(id, NativeAction::Focus);
+        focus_cues(&mut driver, true);
+        driver.scroll_table(id, 30).unwrap();
+        driver.pump(SETTLE);
+        let px = |pt: f32| (pt * scale).round() as i32;
+        let shot = Shot::of(&driver, id);
+        let is = |x: i32, y: i32| apart(shot.at(x, y), RING) <= 26;
+        let (at, clear) = (px(2.0) - 1, px(12.0));
+        let edges = [
+            (clear..shot.w - clear).all(|x| is(x, at)),
+            (clear..shot.w - clear).all(|x| is(x, shot.h - 1 - at)),
+            (clear..shot.h - clear).all(|y| is(at, y)),
+            (clear..shot.h - clear).all(|y| is(shot.w - 1 - at, y)),
+        ];
+        assert_eq!(edges, [true; 4], "at {scale}, header {header}");
+        // The views have their edges back with the ring gone.
+        super::table::tests::hide_ring(&driver, id);
+        driver.pump(SETTLE);
+        let shot = Shot::of(&driver, id);
+        let blue = (clear..shot.h - clear).filter(|y| apart(shot.at(at, *y), 0x1428DC) < 12);
+        assert!(blue.count() > 20, "at {scale}, header {header}: not back");
     }
 }
 
@@ -816,9 +891,23 @@ fn a_click_leaves_no_ring_on_a_button_and_tab_draws_one() {
 /// Tab and Shift+Tab go round the topmost dialog, and nowhere behind it.
 #[test]
 fn tab_stays_in_the_topmost_dialog() {
-    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
     let _serial = serial();
-    let mut driver = super::tests_drawing::start_themed(WindowAppearance::Light, || {
+    for (themed, bar) in [(true, false), (true, true), (false, false), (false, true)] {
+        dialogs_keep_tab(themed, bar);
+    }
+}
+
+/// One dialog over another, of themed buttons or native ones, in a window
+/// with a toolbar or without. The page behind and the toolbar are no stops.
+fn dialogs_keep_tab(themed: bool, bar: bool) {
+    use aluminium_core::protocol::{Key, Modifiers};
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let what = format!("themed {themed}, toolbar {bar}");
+    let style = match themed {
+        true => ControlStyle::Themed,
+        false => ControlStyle::Native,
+    };
+    let page = Window::new("Dialogs", || {
         Column::new()
             .child(Button::new("Open").on_click(|| {
                 for name in ["Lower", "Upper"] {
@@ -833,29 +922,144 @@ fn tab_stays_in_the_topmost_dialog() {
             }))
             .child(TextInput::new().a11y_label("Page"))
             .into()
-    });
-    let open = with_role(&driver, AccessibilityRole::Button)[0];
+    })
+    .size(420.0, 320.0);
+    let page = match bar {
+        true => page.toolbar(|| {
+            let add = ToolbarItem::button("Add").on_action(|| {});
+            Toolbar::new().item(add).item(ToolbarItem::search("Find"))
+        }),
+        false => page,
+    };
+    let theme =
+        ThemeSource::computed(move || use_theme().with(|t| t.clone().with_control_style(style)));
+    let app = App::new().theme(theme).window(page);
+    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    driver.pump(SETTLE);
+    let buttons = |driver: &Win32TestDriver| -> Vec<WidgetId> {
+        match themed {
+            true => with_role(driver, AccessibilityRole::Button),
+            false => {
+                let kind = |id: &WidgetId| driver.snapshot(*id).map(|s| s.kind);
+                let ids = driver.widgets().into_iter();
+                ids.filter(|id| kind(id) == Some(WidgetKind::Button))
+                    .collect()
+            }
+        }
+    };
+    let open = buttons(&driver)[0];
     driver.perform(open, NativeAction::Click);
     driver.pump(SETTLE);
     let shared = driver.session().shared.clone();
     let inside = |id: &WidgetId| !super::keyboard::behind_modal(&shared.state.borrow(), *id);
-    let mut stops = with_role(&driver, AccessibilityRole::Button);
-    assert_eq!(stops.len(), 5, "the page's and two in each dialog");
+    let mut stops = buttons(&driver);
+    assert_eq!(stops.len(), 5, "{what}: the page's and two in each dialog");
     stops.retain(inside);
-    stops.insert(0, driver.focused().expect("a focus"));
     let fields = (0..3).map(|n| nth(&driver, WidgetKind::TextInput, n));
     let fields: Vec<_> = fields.filter(inside).collect();
-    assert_eq!(fields, stops[..1], "the dialog's first control");
-    assert_eq!(stops.len(), 3);
-    for i in 1..=6 {
-        tab(&mut driver);
-        assert_eq!(driver.focused(), Some(stops[i % 3]), "Tab {i}");
+    assert_eq!(fields.len(), 1, "{what}");
+    stops.insert(0, fields[0]);
+    assert_eq!(
+        driver.focused(),
+        Some(stops[0]),
+        "{what}: its first control"
+    );
+    assert_eq!(stops.len(), 3, "{what}");
+    for (modifiers, step) in [(Modifiers::NONE, 1), (Modifiers::SHIFT, 2)] {
+        let mut at = 0;
+        for i in 1..=6 {
+            driver.key_press(W, Key::Tab, modifiers).unwrap();
+            driver.pump(SETTLE);
+            at = (at + step) % 3;
+            let on = driver.focused();
+            assert_eq!(on, Some(stops[at]), "{what}: {modifiers:?} Tab {i}");
+        }
     }
-    let root = driver.window_hwnd(W).unwrap();
-    for i in 0..3 {
-        let from = driver.hwnd(stops[i]).unwrap();
-        let back = super::keyboard::next_stop(&shared, root, from, true);
-        assert_eq!(back, driver.hwnd(stops[(i + 2) % 3]), "back from {i}");
+}
+
+/// A click on a table or list that is the only stop hides its ring; Tab,
+/// which leaves the focus there, shows it. Without a row too.
+#[test]
+fn tab_rings_the_only_stop_after_a_click_on_it() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    for count in [3, 0] {
+        for kind in ROWS {
+            let what = format!("{kind:?} of {count}");
+            let (mut driver, id) = focused(kind, count, 1.0);
+            // Any part of the ring, down its leading or its top edge, which a
+            // list's row has a little in from the list's.
+            let ringed = |driver: &Win32TestDriver| {
+                let shot = Shot::of(driver, id);
+                let down = |x: i32| (0..shot.h).filter(|y| ring(shot.at(x, *y))).count();
+                let along = |y: i32| (0..shot.w).filter(|x| ring(shot.at(*x, y))).count();
+                (0..6).any(|at| down(at) > 12 || along(at) > 12)
+            };
+            let r = screen_rect(driver.hwnd(id).unwrap());
+            let at = RECT {
+                top: r.bottom - 60,
+                ..r
+            };
+            super::tests_buttons::click(&mut driver, at);
+            assert_eq!(driver.focused(), Some(id), "{what}: the click");
+            assert!(!ringed(&driver), "{what}: a ring after a click");
+            tab(&mut driver);
+            assert_eq!(driver.focused(), Some(id), "{what}: the only stop");
+            assert!(ringed(&driver), "{what}: no ring after Tab");
+        }
+    }
+}
+
+/// W3: the thumb stays in the strip that the layout keeps clear for it,
+/// however thick the ring round what it scrolls.
+#[test]
+fn a_thick_ring_does_not_push_the_thumb_over_the_rows() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    for kind in ROWS {
+        for width in [2.0, 8.0] {
+            for scale in SCALES {
+                let theme = ThemeSource::computed(move || {
+                    use_theme().with(|t| {
+                        let mut t = t.clone();
+                        t.metrics.focus_ring_width = width;
+                        t.with_control_style(ControlStyle::Native)
+                    })
+                });
+                // Not `start`, which has a theme of its own.
+                let driver = Win32TestDriver::new(rows_app(kind, 60).theme(theme)).unwrap();
+                let (mut driver, id) = shown(driver, kind, scale);
+                // With its row out of view, the ring is round everything.
+                match kind {
+                    Rows::Table => driver.scroll_table(id, 30).unwrap(),
+                    Rows::List(_) => {
+                        let scroll = nth(&driver, WidgetKind::Scroll, 0);
+                        super::frames::scroll_to(&driver.session().shared, scroll, 900);
+                    }
+                }
+                driver.pump(SETTLE);
+                let view = match kind {
+                    Rows::Table => rows_window(&driver, id).0,
+                    Rows::List(_) => driver.hwnd(nth(&driver, WidgetKind::Scroll, 0)).unwrap(),
+                };
+                heat_at(&driver, kind, id);
+                let shot = Shot::at_screen(&driver, screen_rect(view));
+                let reach = (0..shot.h)
+                    .filter(|y| thumb_width(&shot, *y) >= (5.0 * scale) as i32)
+                    .map(|y| thumb_from_right(&shot, y))
+                    .max();
+                let reach = reach.unwrap_or_else(|| panic!("{kind:?}, {width}: no hot thumb"));
+                let room = super::overlay_scroll::room((96.0 * scale) as u32);
+                assert!(
+                    reach <= room,
+                    "{kind:?} at {scale}, a ring of {width}: the thumb reaches {reach} of {room}"
+                );
+            }
+        }
     }
 }
 
