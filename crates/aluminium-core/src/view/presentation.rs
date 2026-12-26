@@ -861,7 +861,9 @@ pub(crate) fn use_calendar_locale() -> Rc<dyn Fn() -> Rc<CalendarLocale>> {
 }
 
 /// Read the system's calendar locale again, if a mounted date picker
-/// follows it: the pickers follow a different one in place. Call it with the
+/// follows it: the pickers follow a different one in place. The signal is
+/// set in any case: a clock or a time zone that was set comes with the same
+/// report, and a calendar on screen looks at today again. Call it with the
 /// core current and not borrowed.
 pub(crate) fn refresh_calendar_locale() {
     let found = crate::runtime::with_current_host(|host, _, _| {
@@ -873,9 +875,7 @@ pub(crate) fn refresh_calendar_locale() {
         return;
     };
     let now = metrics.calendar_locale();
-    if locale.with_untracked(|old| old.as_deref() != Some(&now)) {
-        batch(|| locale.set(Some(Rc::new(now))));
-    }
+    batch(|| locale.set(Some(Rc::new(now))));
 }
 
 /// An animation for [`with_animation`](crate::with_animation): a duration and a timing curve.

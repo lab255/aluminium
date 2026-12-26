@@ -11,11 +11,12 @@ use crate::protocol::{
     ButtonRole, Prop,
 };
 use crate::reactive::{signal, Signal};
+use crate::runtime::modal_focus::{ModalFocus, ModalPanel};
 use crate::style::{Align, Dim, GridCell, Justify};
 use crate::theme::{use_theme, ColorToken, Idiom, Platform, Space, TextRole};
 use crate::view::{
-    key_surface, show_overlay, Button, Column, Dismissal, ElementBuilder, OverlayHandle,
-    OverlayPlacement, Row, Surface, Text, View,
+    key_surface, Button, Column, Dismissal, ElementBuilder, OverlayHandle, OverlayPlacement, Row,
+    Surface, Text, View,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -641,9 +642,9 @@ impl Dialog {
             roles_cap || (modal && surface_roles && dismissal.escape() && cancel.is_none());
         let title = props.title.clone();
         let focus = crate::runtime::FocusHandle::default();
-        let focus_after = focus.clone();
+        let panel_handle = focus.clone();
         // The buttons, by action, and whether the panel itself takes the
-        // focus: see `focus_first`, below.
+        // focus: see `ModalFocus`, below.
         let handles: Vec<_> = roles
             .iter()
             .map(|_| crate::runtime::FocusHandle::default())
@@ -794,33 +795,31 @@ impl Dialog {
             }
             column.child(panel).into()
         };
-        let handle = if modal {
-            crate::view::show_modal_overlay(OverlayPlacement::Fill, build)
-        } else {
-            show_overlay(OverlayPlacement::Fill, build)
-        };
         // An `.autofocus()` in the content, or a handle's request, wins on
         // every platform. Else the first control of the content, else the
         // button Return chooses, else the first that destroys nothing; the
         // panel only when there is nothing of the kind.
-        let asked = focus_after.asked_inside();
-        if on_panel {
-            if !asked {
-                focus_after.focus();
-            }
-        } else {
-            let found = asked
-                || focus_after.focus_inside(|inside| {
-                    let buttons: Vec<_> = handles.iter().filter_map(|h| h.widget()).collect();
-                    let content = inside.iter().find(|w| !buttons.contains(w)).copied();
-                    content.or_else(|| handles[first_button?].widget())
-                });
-            if !found {
-                focus_after.focus();
-            } else if let Some(focusable) = panel_focusable.get() {
-                focusable.set(false);
-            }
-        }
+        let pick = move |inside: &[crate::protocol::WidgetId]| {
+            let buttons: Vec<_> = handles.iter().filter_map(|h| h.widget()).collect();
+            let content = inside.iter().find(|w| !buttons.contains(w)).copied();
+            content.or_else(|| {
+                let first = handles[first_button?].widget();
+                first.filter(|w| inside.contains(w))
+            })
+        };
+        let handle = crate::view::overlay::show_modal(
+            OverlayPlacement::Fill,
+            build,
+            modal,
+            ModalFocus {
+                pick: Rc::new(pick),
+                panel: Some(ModalPanel {
+                    handle: panel_handle,
+                    focusable: panel_focusable,
+                }),
+                on_panel,
+            },
+        );
         *slot.borrow_mut() = Some(handle.clone());
         DialogHandle(handle)
     }

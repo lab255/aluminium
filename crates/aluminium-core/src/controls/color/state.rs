@@ -6,11 +6,11 @@ use super::super::flyout;
 use super::super::state::{Machine, Model};
 use super::model::{default_palette, hex, parse_hex, Hsva};
 use super::names::ColorStrings;
-use super::{panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
+use super::{native, panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::protocol::{ColorUpdate, ControlSize, Rgba, WidgetId};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
-use crate::theme::{use_theme, ColorToken, TextRole, ThemeHandle};
-use crate::view::{FocusHandle, OverlayHandle, View};
+use crate::theme::{use_theme, ColorToken, Platform, TextRole, ThemeHandle};
+use crate::view::{FocusHandle, OverlayHandle, Reactive, View};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -59,6 +59,8 @@ struct Draft {
     alpha: bool,
     color: Hsva,
     going: bool,
+    owed: bool,
+    tried: Option<Rgba>,
     typed: Option<String>,
     dragging: Option<Part>,
 }
@@ -66,6 +68,10 @@ struct Draft {
 /// One mounted picker.
 pub(super) struct Picker {
     pub theme: ThemeHandle,
+    /// Whether AppKit shows it: it rings a focused view outside its frame,
+    /// and clips what is in a surface to its corners, under its border.
+    /// Windows and GTK ring it inside, and Win32 clips to rectangles.
+    pub appkit: bool,
     pub machine: Machine,
     pub size: Memo<ControlSize>,
     /// Whether the user can choose an alpha.
@@ -90,6 +96,9 @@ pub(super) struct Picker {
     /// The width of the picker, 0 while it or anything around it is hidden.
     pub width: Signal<f32>,
     pub test_id: Option<String>,
+    /// Bumped as a native well reports a colour: it shows that colour, and
+    /// has to hear the picker's again where that is another.
+    heard: Signal<()>,
     model: Model,
     source: Rc<dyn Fn() -> Rgba>,
     /// Sets the app's signal; [`Picker::write`] is what calls it.
@@ -103,6 +112,13 @@ pub(super) struct Picker {
     before: Cell<Hsva>,
     /// A change that is not settled yet.
     going: Cell<bool>,
+    /// The app heard of a colour that was not final, and of no final one
+    /// since. It hears of one when the change is over, also where it
+    /// answered with a colour of its own: then that is the final one.
+    owed: Cell<bool>,
+    /// The colour the app last heard of from the drag going on. A move that
+    /// stays on it says nothing again, whatever the app answered.
+    tried: Cell<Option<Rgba>>,
     /// The hex field took the press of Return that is being handled.
     took_return: Cell<bool>,
     /// The colour this picker last wrote, to tell its own write from the
@@ -118,9 +134,11 @@ pub(super) struct Picker {
     gone: Cell<bool>,
 }
 
-/// Build the picker in the scope being mounted.
+/// Build the picker in the scope being mounted: the platform's own well
+/// where `native`, or drawn.
 pub(super) fn build(
     props: ColorPickerProps,
+    native: bool,
     model: Model,
     mut common: Common,
     test_id: Option<String>,
@@ -139,6 +157,7 @@ pub(super) fn build(
         let alpha = reader(props.alpha);
         memo(move || alpha())
     };
+    let has_palette = !matches!(props.palette, Reactive::Static(None));
     let palette = {
         let (given, style) = (reader(props.palette), props.style);
         memo(move || match given() {
@@ -160,6 +179,8 @@ pub(super) fn build(
     };
     let picker = Rc::new(Picker {
         theme: use_theme(),
+        appkit: crate::runtime::with_current_host(|host, _, _| host.platform())
+            .is_none_or(|platform| platform == Platform::MacOS),
         machine: Machine::new(reader(props.enabled)),
         size,
         alpha,
@@ -175,6 +196,7 @@ pub(super) fn build(
         handle,
         width: signal(f32::INFINITY),
         test_id,
+        heard: signal(()),
         model,
         source,
         store,
@@ -184,6 +206,8 @@ pub(super) fn build(
         popup: RefCell::default(),
         before: Cell::new(color.get_untracked()),
         going: Cell::new(false),
+        owed: Cell::new(false),
+        tried: Cell::new(None),
         took_return: Cell::new(false),
         written: Cell::new(None),
         known: Cell::new(known),
@@ -191,6 +215,9 @@ pub(super) fn build(
         gone: Cell::new(false),
     });
     picker.follow_app();
+    if native {
+        return native::build(&picker, has_palette, common);
+    }
     match props.style {
         ColorPickerStyle::Automatic | ColorPickerStyle::Well => well::build(&picker, common),
         ColorPickerStyle::Inline => panel::in_page(&picker, common),
@@ -314,18 +341,77 @@ impl Picker {
         }
     }
 
+    // ---- a native well -------------------------------------------------------
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    /// When the app hears of a colour (tracked).
+    pub fn update_now(&self) -> ColorUpdate {
+        (self.update)()
+    }
+
+    /// What a native well shows (tracked).
+    pub fn native_color(&self) -> Rgba {
+        self.heard.get();
+        self.rgba.get()
+    }
+
+    /// The user chose `color` in a native well's panel, or is choosing it
+    /// where it is not `committed`. The same as if they had done it in the
+    /// drawn one: a well that is disabled or hidden by now changes nothing.
+    ///
+    /// A colour the well shows for the app's own is no choice of another: a
+    /// drag the app refused ends with it. The app's stands as it is, with
+    /// an alpha the well may not have.
+    pub fn native_changed(&self, color: Rgba, committed: bool) {
+        if self.gone.get() {
+            return;
+        }
+        self.heard.set(());
+        if self.width.get_untracked() <= 0.0 {
+            return;
+        }
+        let change = match committed {
+            true => Change::Chosen,
+            false => Change::Going,
+        };
+        let color = self.as_offered(color);
+        let known = untrack(|| (self.source)());
+        let color = match color == self.as_offered(known) {
+            true => known,
+            false => color,
+        };
+        self.change(change, |now| *now = Hsva::of(color, Some(*now)));
+    }
+
+    /// `color` as the user can choose it.
+    fn as_offered(&self, color: Rgba) -> Rgba {
+        match self.alpha.get_untracked() {
+            true => color,
+            false => Rgba { a: 255, ..color },
+        }
+    }
+
     // ---- editing -------------------------------------------------------------
 
     /// Change the colour as the user does.
     pub fn edit(&self, change: Change, f: impl FnOnce(&mut Hsva)) {
+        self.change(change, |color| {
+            f(color);
+            if !self.alpha.get_untracked() {
+                color.a = 1.0;
+            }
+        });
+    }
+
+    fn change(&self, change: Change, f: impl FnOnce(&mut Hsva)) {
         if !self.is_enabled() {
             return;
         }
         let mut color = self.color.get_untracked();
         f(&mut color);
-        if !self.alpha.get_untracked() {
-            color.a = 1.0;
-        }
         batch(|| {
             self.show(color);
             match change {
@@ -350,7 +436,8 @@ impl Picker {
 
     /// A change is over: the pointer let go, or the focus went on.
     pub fn settle(&self) {
-        if self.going.take() {
+        let owed = self.owed.get();
+        if self.going.take() || owed {
             self.write(true);
         }
     }
@@ -361,14 +448,22 @@ impl Picker {
     fn write(&self, committed: bool) {
         let had = untrack(|| (self.source)());
         if !self.is_enabled() {
+            self.owed.set(false);
             return self.adopt(had);
         }
         let color = self.color.get_untracked().rgba();
+        let dragged = !committed && self.dragging.get_untracked().is_some();
+        let tried = self.tried.replace(dragged.then_some(color));
+        if dragged && had != color && tried == Some(color) {
+            // The app has answered this one.
+            return self.adopt(had);
+        }
         if had != color {
             self.written.set(Some(color));
             (self.store)(color);
         }
         if had != color || committed {
+            self.owed.set(!committed);
             (self.report)(color, committed);
         }
         // The app may have answered with a colour of its own.
@@ -468,6 +563,8 @@ impl Picker {
             alpha: self.alpha.try_get()?,
             color: self.color.try_get()?,
             going: self.going.get(),
+            owed: self.owed.get(),
+            tried: self.tried.get(),
             typed: self.typed.try_get()?,
             dragging: self.dragging.try_get()?,
         })
@@ -486,6 +583,8 @@ impl Picker {
         batch(|| {
             self.show(draft.color);
             self.going.set(draft.going);
+            self.owed.set(draft.owed);
+            self.tried.set(draft.tried);
             if draft.typed.is_some() && self.hex_field.get_untracked() {
                 self.typed.set(draft.typed.clone());
             }
@@ -563,6 +662,7 @@ impl Picker {
     /// [`Picker::release`], if it may.
     pub fn grab(&self, part: Part) {
         if self.is_enabled() {
+            self.tried.set(None);
             self.dragging.set(Some(part));
         }
     }
@@ -666,7 +766,7 @@ impl Picker {
                 self.going.set(false);
                 self.show(self.before.get());
                 self.close_popup();
-                if untrack(|| (self.source)()) != self.before.get().rgba() {
+                if self.owed.get() || untrack(|| (self.source)()) != self.before.get().rgba() {
                     self.write(true);
                 }
             }),
@@ -696,6 +796,7 @@ impl Picker {
         self.end_drag();
         self.close_popup();
         self.forget_typed();
+        self.owed.set(false);
         if self.going.take() {
             self.adopt(untrack(|| (self.source)()));
         }

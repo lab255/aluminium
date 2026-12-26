@@ -2503,3 +2503,361 @@ fn a_rebuild_with_a_picker_of_something_else_drops_what_the_user_was_changing() 
         assert!(told.borrow().is_empty(), "{what}");
     }
 }
+
+// ---- an app that answers, and one that turns the picker off ------------------------
+
+/// Each colour told, and whether it was final.
+type Reports = Rc<RefCell<Vec<(Rgba, bool)>>>;
+
+/// A `caps` picker on an app that stores `answer` of each colour, with what
+/// it reported and a switch.
+fn answering(
+    caps: Capabilities,
+    style: ColorPickerStyle,
+    update: ColorUpdate,
+    answer: fn(Rgba) -> Rgba,
+) -> (T, Signal<Rgba>, Reports, Signal<bool>) {
+    let slot = Rc::new(Cell::new(None));
+    let reports = Reports::default();
+    let (s, log) = (slot.clone(), reports.clone());
+    let t = T::with(System::default(), caps, move || {
+        let (color, on) = (signal(BLUE), signal(true));
+        s.set(Some((color, on)));
+        let log = log.clone();
+        let picker = ColorPicker::with(
+            ColorPickerProps::new(move || color.get()),
+            Model::Signal(color.key()),
+            move |chosen| color.set(answer(chosen)),
+            move |color, committed| log.borrow_mut().push((color, committed)),
+        );
+        picker
+            .style(style)
+            .update(update)
+            .enabled(move || on.get())
+            .test_id("c")
+            .into()
+    });
+    let (color, on) = slot.get().unwrap();
+    (t, color, reports, on)
+}
+
+/// An app that refuses each colour of a drag, or makes it another, hears of
+/// each once, and of one final colour: the one that stands.
+#[test]
+fn a_refused_live_drag_ends_once_with_the_apps_colour() {
+    for (what, answer) in [
+        ("refused", (|_| BLUE) as fn(Rgba) -> Rgba),
+        ("made another", |_| RED),
+    ] {
+        let (mut t, color, reports, _) = answering(
+            headless_capabilities(),
+            ColorPickerStyle::Inline,
+            ColorUpdate::Live,
+            answer,
+        );
+        t.down("c.square", 0.2, 0.5);
+        t.drag("c.square", 0.5, 0.5);
+        t.drag("c.square", 0.7, 0.5);
+        let told = reports.take();
+        assert_eq!(told.len(), 3, "{what}: {told:?}");
+        assert!(told.iter().all(|(_, committed)| !committed), "{told:?}");
+        t.up("c.square", 0.7, 0.5);
+        assert_eq!(reports.take(), [(answer(GREEN), true)], "{what}");
+        assert_eq!(color.get(), answer(GREEN));
+        t.click("c.square");
+        assert_eq!(reports.take().iter().filter(|r| r.1).count(), 1, "{what}");
+    }
+}
+
+/// A pointer that moves past the edge stays on the colour it had there. The
+/// app has answered that one, and does not hear of it again until the next
+/// press.
+#[test]
+fn a_move_past_the_edge_tells_a_refused_colour_once() {
+    let (mut t, color, reports, _) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::Live,
+        |_| BLUE,
+    );
+    for _ in 0..2 {
+        t.down("c.square", 0.5, 0.5);
+        t.drag("c.square", 1.1, 0.5);
+        t.drag("c.square", 1.15, 0.5);
+        t.drag("c.square", 1.2, 0.5);
+        let told = reports.take();
+        assert_eq!(told.len(), 2, "the press and the edge: {told:?}");
+        t.drag("c.square", 0.5, 0.5);
+        t.drag("c.square", 1.1, 0.5);
+        assert_eq!(reports.take(), told, "there and back is a change");
+        t.up("c.square", 1.1, 0.5);
+        assert_eq!(reports.take(), [(BLUE, true)]);
+        assert_eq!(color.get(), BLUE);
+    }
+}
+
+/// A drag the app refuses ends with the colour it had, and the alpha that
+/// colour has, though none can be chosen: only a new colour is opaque. That
+/// is so for a native well, whatever alpha it says, and for the drawn panel.
+#[test]
+fn a_refused_drag_keeps_the_alpha_of_the_apps_colour() {
+    const FAINT: Rgba = Rgba::new(0x33, 0x66, 0x99, 0x40);
+    let mut caps = headless_capabilities();
+    (caps.color_well, caps.color_live) = (true, true);
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        // The app's colour as it is, and as a well without alpha has it.
+        for ends_with in [FAINT, Rgba { a: 255, ..FAINT }] {
+            let (mut t, color, reports, _) =
+                answering(caps, ColorPickerStyle::Well, update, |_| FAINT);
+            color.set(FAINT);
+            t.settle();
+            let id = t.id("c");
+            t.ui.set_color(id, GREEN, false);
+            t.ui.set_color(id, ends_with, true);
+            assert_eq!(reports.take().last(), Some(&(FAINT, true)), "{update:?}");
+            assert_eq!(color.get(), FAINT, "{update:?}");
+            assert_eq!(t.ui.widget(id).wave6.color, Some(FAINT));
+        }
+    }
+    // Where the app takes what it is given, the model says which it was.
+    let (mut t, color, reports, _) =
+        answering(caps, ColorPickerStyle::Well, ColorUpdate::OnCommit, |c| c);
+    color.set(FAINT);
+    t.settle();
+    let id = t.id("c");
+    t.ui.set_color(id, Rgba { a: 255, ..FAINT }, true);
+    assert_eq!(color.get(), FAINT, "the colour it shows is no new one");
+    t.ui.set_color(id, Rgba { a: 0x40, ..GREEN }, true);
+    assert_eq!(color.get(), Rgba { a: 255, ..GREEN });
+    drop(reports);
+    let (mut t, color, reports, _) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::Live,
+        |_| FAINT,
+    );
+    color.set(FAINT);
+    t.settle();
+    t.down("c.square", 0.2, 0.5);
+    t.up("c.square", 0.2, 0.5);
+    assert_eq!(reports.take().last(), Some(&(FAINT, true)), "drawn");
+    assert_eq!(color.get(), FAINT, "drawn");
+}
+
+/// The same from a native well, which says itself when the choice is over.
+#[test]
+fn a_refused_native_choice_ends_once_with_the_apps_colour() {
+    let mut caps = headless_capabilities();
+    (caps.color_well, caps.color_live) = (true, true);
+    let (mut t, color, reports, _) =
+        answering(caps, ColorPickerStyle::Well, ColorUpdate::Live, |_| BLUE);
+    let id = t.id("c");
+    t.ui.set_color(id, RED, false);
+    t.ui.set_color(id, GREEN, false);
+    assert_eq!(t.ui.widget(id).wave6.color, Some(BLUE), "put back");
+    t.ui.set_color(id, BLUE, true);
+    let told = [(RED, false), (GREEN, false), (BLUE, true)];
+    assert_eq!(reports.take(), told);
+    assert_eq!(color.get(), BLUE);
+}
+
+/// A picker turned off in the middle of a drag drops the colour the app has
+/// not heard, and does not finish the drag later.
+#[test]
+fn a_picker_turned_off_drops_what_the_app_has_not_heard() {
+    let (mut t, color, reports, on) = answering(
+        headless_capabilities(),
+        ColorPickerStyle::Inline,
+        ColorUpdate::OnCommit,
+        |chosen| chosen,
+    );
+    t.down("c.square", 0.2, 0.5);
+    t.drag("c.square", 0.5, 0.5);
+    on.set(false);
+    t.settle();
+    t.up("c.square", 0.5, 0.5);
+    on.set(true);
+    t.settle();
+    t.press(Key::Tab);
+    assert_eq!(reports.take(), []);
+    assert_eq!(color.get(), BLUE);
+    assert_eq!(hsv(BLUE).0, 67);
+    assert_eq!(t.says("c.saturation"), "67%", "the app's colour is shown");
+}
+
+// ---- polish (POL-2) ------------------------------------------------------------------------
+
+/// W2: off macOS the ring of a swatch lies clear of the next one's, about
+/// the same centres as the colour it is round, and the swatches still leave
+/// no place between them where a press does nothing. The colours line up
+/// with the square, and AppKit's swatches are as they were.
+#[test]
+fn a_swatchs_ring_is_clear_of_the_next_one() {
+    // The side of a swatch, the gap around its ring, the ring, the radii of
+    // the colour and the ring.
+    for (platform, body, theme, side, gap, ring, radii) in [
+        (
+            Platform::Windows,
+            14.0,
+            Theme::fluent(),
+            32.0,
+            1.0,
+            2.0,
+            (2.0, 4.0),
+        ),
+        (
+            Platform::Linux,
+            14.67,
+            Theme::adwaita(),
+            34.0,
+            1.0,
+            2.0,
+            (6.0, 8.0),
+        ),
+        (
+            Platform::MacOS,
+            13.0,
+            Theme::macos(),
+            20.0,
+            0.0,
+            3.0,
+            (4.0, 4.0),
+        ),
+    ] {
+        let system = System { platform, body };
+        let small = theme.metrics.get(crate::theme::MetricToken::RadiusSmall);
+        let radii = match platform {
+            Platform::Windows => radii,
+            // As the theme has them.
+            Platform::MacOS => (small, small),
+            _ => (small, small + ring),
+        };
+        let build = |p: ColorPicker| inline(p).palette(vec![RED, GREEN, BLUE]);
+        let (mut t, color, _) = picker_on(system, headless_capabilities(), BLUE, build);
+        let frame = |t: &T, id: &str| t.ui.absolute_frame(t.id(id));
+        let (first, second) = (frame(&t, "c.swatch.0"), frame(&t, "c.swatch.1"));
+        assert_eq!(first.width, side - 2.0 * gap, "{platform:?}");
+        assert_eq!(first.height, first.width);
+        assert_eq!(second.x - first.x, side);
+        assert_eq!(second.x - first.x - first.width, 2.0 * gap);
+        let chip =
+            t.ui.native_children(NativeParent::SurfaceContent(t.id("c.swatch.0")))[0];
+        let inner = t.ui.absolute_frame(chip);
+        assert_eq!((inner.x - first.x, inner.y - first.y), (ring, ring));
+        assert_eq!(inner.x, frame(&t, "c.square").x, "{platform:?}");
+        let radius = |id| t.ui.widget(id).corner_radius;
+        assert_eq!(
+            (radius(chip), radius(t.id("c.swatch.0"))),
+            radii,
+            "{platform:?}"
+        );
+
+        // Half a point into the second swatch's side of the gap.
+        let window = t.window;
+        t.ui.pointer_down(
+            window,
+            first.x + side - gap + 0.5,
+            first.y + 5.0,
+            PointerButton::Primary,
+        );
+        t.settle();
+        t.ui.pointer_up(
+            window,
+            first.x + side - gap + 0.5,
+            first.y + 5.0,
+            PointerButton::Primary,
+        );
+        t.settle();
+        assert_eq!(color.get(), GREEN, "{platform:?}");
+        assert!(t.selected("c.swatch.1"));
+    }
+}
+
+/// A press in the gap of a disabled picker's swatch chooses nothing.
+#[test]
+fn a_disabled_swatchs_gap_takes_no_press() {
+    let system = System {
+        platform: Platform::Windows,
+        body: 14.0,
+    };
+    let (mut t, color, told) = picker_on(system, headless_capabilities(), BLUE, |p| {
+        p.style(ColorPickerStyle::Swatches)
+            .palette(vec![RED, GREEN])
+            .enabled(false)
+    });
+    let f = t.ui.absolute_frame(t.id("c.swatch.1"));
+    let window = t.window;
+    t.ui.pointer_down(window, f.x - 0.5, f.y + 5.0, PointerButton::Primary);
+    t.ui.pointer_up(window, f.x - 0.5, f.y + 5.0, PointerButton::Primary);
+    t.settle();
+    assert_eq!((color.get(), told.borrow().len()), (BLUE, 0));
+}
+
+/// The corner radius of a path that is a rectangle with round corners: where
+/// its top edge starts. 0 for one with square corners.
+fn path_radius(path: &crate::protocol::ShapePath) -> f32 {
+    use crate::protocol::PathCommand;
+    match path.commands[0] {
+        PathCommand::MoveTo { x, .. } => x,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+/// W5: Win32 clips what is in a surface to a rectangle, so a colour that
+/// fills the square or a rail ends within its border and follows its
+/// corners itself. AppKit clips to the corners under the border, and gets
+/// what it did.
+#[test]
+fn the_pickers_colours_follow_their_frames_corners() {
+    for (platform, body) in [
+        (Platform::Windows, 14.0),
+        (Platform::Linux, 14.67),
+        (Platform::MacOS, 13.0),
+    ] {
+        let system = System { platform, body };
+        let (t, ..) = picker_on(system, headless_capabilities(), BLUE, |p| {
+            inline(p).alpha(true)
+        });
+        let mut seen = 0;
+        for (id, w) in &t.ui.widgets {
+            let Some(path) = w.path.as_ref().filter(|_| w.kind == WidgetKind::Shape) else {
+                continue;
+            };
+            let f = t.ui.absolute_frame(*id);
+            // The frame round it: the smallest one with a border.
+            let holds = |o: &crate::protocol::Rect| {
+                o.x <= f.x
+                    && o.y <= f.y
+                    && o.x + o.width >= f.x + f.width
+                    && o.y + o.height >= f.y + f.height
+            };
+            let framed = t.ui.widgets.iter().filter(|(_, o)| o.border_width == 1.0);
+            let (outer, around) = framed
+                .map(|(o, w)| (t.ui.absolute_frame(*o), w))
+                .filter(|(o, _)| holds(o))
+                .min_by(|a, b| (a.0.width * a.0.height).total_cmp(&(b.0.width * b.0.height)))
+                .expect("a frame");
+            seen += 1;
+            if platform == Platform::MacOS {
+                assert_eq!(f, outer);
+                assert_eq!(path_radius(path), 0.0);
+                continue;
+            }
+            assert_eq!((f.x - outer.x, f.y - outer.y), (1.0, 1.0), "{platform:?}");
+            assert_eq!(outer.width - f.width, 2.0);
+            // Drawn at its own size, so its corners are circles.
+            assert!((path.view_box.width - f.width).abs() < 0.01, "{platform:?}");
+            assert!((path.view_box.height - f.height).abs() < 0.51);
+            let radius = around.corner_radius.min(outer.height / 2.0) - 1.0;
+            assert!(radius > 0.0);
+            let has = path_radius(path);
+            // The frames are whole points, the theme's sizes are not.
+            assert!(
+                (has - radius).abs() < 0.25,
+                "{platform:?}: {has} in {f:?}, {radius} in {outer:?}"
+            );
+        }
+        // Three in the square, two rails.
+        assert_eq!(seen, 5, "{platform:?}");
+    }
+}

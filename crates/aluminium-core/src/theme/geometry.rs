@@ -30,15 +30,20 @@ impl Band {
 
     /// The outline to stroke for this band round a box: `frame` with
     /// corners `radii`. The stroke's corners share their centres with the
-    /// box's, and a square corner stays square.
+    /// box's, and a square corner stays square. In a box smaller than the
+    /// band is deep, the line is in the middle of it.
     pub fn centreline(&self, frame: Rect, radii: CornerRadii) -> (Rect, CornerRadii) {
         let depth = (self.outer + self.inner) / 2.0;
         let fitted = radii.fitted(frame.width, frame.height);
+        // Outwards a box always has room; inwards the line stops at its
+        // middle, so that a small one's stays in it.
+        let across = depth.min(frame.width.max(0.0) / 2.0);
+        let down = depth.min(frame.height.max(0.0) / 2.0);
         let line = Rect::new(
-            frame.x + depth,
-            frame.y + depth,
-            (frame.width - 2.0 * depth).max(0.0),
-            (frame.height - 2.0 * depth).max(0.0),
+            frame.x + across,
+            frame.y + down,
+            (frame.width - 2.0 * across).max(0.0),
+            (frame.height - 2.0 * down).max(0.0),
         );
         (line, fitted.inset(depth).fitted(line.width, line.height))
     }
@@ -117,21 +122,25 @@ impl CornerRadii {
 
     /// The radii a `width` × `height` box is drawn with, as CSS has it:
     /// where two on one side add up to more than the side, all four shrink
-    /// by the same factor. So a radius of 999 is a capsule's. A negative or
-    /// non-finite radius counts as 0.
+    /// by the same factor. So a radius of 999, or an infinite one, is a
+    /// capsule's. A negative radius counts as 0.
     pub fn fitted(self, width: f32, height: f32) -> Self {
-        let r = self.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
-        let factor = [
-            (r.top_left + r.top_right, width),
-            (r.top_right + r.bottom_right, height),
-            (r.bottom_right + r.bottom_left, width),
-            (r.bottom_left + r.top_left, height),
-        ]
-        .into_iter()
-        .filter(|(sum, _)| *sum > 0.0)
-        .map(|(sum, side)| (side.max(0.0) / sum).min(1.0))
-        .fold(1.0_f32, f32::min);
-        r.map(|r| r * factor)
+        // `max` and `clamp` send NaN to 0. The sums are `f64`'s: two of
+        // the largest `f32` have none.
+        let r = self.map(|r| r.max(0.0).min(f32::MAX));
+        let sides = [
+            (r.top_left, r.top_right, width),
+            (r.top_right, r.bottom_right, height),
+            (r.bottom_right, r.bottom_left, width),
+            (r.bottom_left, r.top_left, height),
+        ];
+        let factor = sides
+            .into_iter()
+            .map(|(a, b, side)| (f64::from(a) + f64::from(b), f64::from(side.max(0.0))))
+            .filter(|(sum, side)| sum > side)
+            .map(|(sum, side)| side / sum)
+            .fold(1.0, f64::min);
+        r.map(|r| (f64::from(r) * factor) as f32)
     }
 
     /// The radii of a box `by` points inside one with these: the same
@@ -245,6 +254,26 @@ mod tests {
         assert_eq!(radii, CornerRadii::all(19.0));
     }
 
+    /// A box smaller than its ring is deep: the line stays in the box.
+    #[test]
+    fn a_tiny_boxs_ring_stays_in_it() {
+        let keyline = Band::new(2.0, 3.0);
+        for (width, height) in [(1.0, 1.0), (0.0, 0.0), (4.0, 100.0), (100.0, 1.0)] {
+            let frame = Rect::new(10.0, 20.0, width, height);
+            let (line, radii) = keyline.centreline(frame, CornerRadii::all(4.0));
+            assert!(
+                line.x >= 10.0
+                    && line.y >= 20.0
+                    && line.x + line.width <= 10.0 + width
+                    && line.y + line.height <= 20.0 + height,
+                "{line:?} in {frame:?}"
+            );
+            assert_eq!(radii, radii.fitted(line.width, line.height));
+        }
+        let (line, _) = keyline.centreline(Rect::new(0.0, 0.0, 1.0, 1.0), CornerRadii::all(0.0));
+        assert_eq!(line, Rect::new(0.5, 0.5, 0.0, 0.0), "its middle");
+    }
+
     #[test]
     fn radii_fit_their_box() {
         let all = CornerRadii::all;
@@ -255,10 +284,14 @@ mod tests {
             CornerRadii::new(30.0, 10.0, 0.0, 0.0).fitted(20.0, 100.0),
             CornerRadii::new(15.0, 5.0, 0.0, 0.0)
         );
+        let odd = CornerRadii::new(f32::NAN, -4.0, f32::INFINITY, 4.0).fitted(20.0, 20.0);
         assert_eq!(
-            CornerRadii::new(f32::NAN, -4.0, f32::INFINITY, 4.0).fitted(20.0, 20.0),
-            CornerRadii::new(0.0, 0.0, 0.0, 4.0)
+            (odd.top_left, odd.top_right, odd.bottom_right),
+            (0.0, 0.0, 20.0)
         );
+        assert!(odd.bottom_left < 1e-30, "nothing left beside a capsule's");
+        assert_eq!(all(f32::MAX).fitted(120.0, 39.0), all(19.5), "no overflow");
+        assert_eq!(all(f32::INFINITY).fitted(120.0, 39.0), all(19.5));
         assert_eq!(all(8.0).fitted(0.0, 10.0), all(0.0));
     }
 

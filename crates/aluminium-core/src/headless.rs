@@ -2118,12 +2118,16 @@ impl HeadlessUi {
     /// Simulate Tab (or Shift-Tab when `forward` is false): focus moves to
     /// the next focusable, visible widget of the focused widget's window in
     /// native sibling order, wrapping around. This is the reference key-view
-    /// loop: native backends must visit controls in document order.
+    /// loop: native backends must visit controls in document order. While a
+    /// modal surface is shown in `window`, only the widgets in the topmost
+    /// one are visited.
     pub fn tab(&mut self, window: WindowId, forward: bool) {
+        let modal = self.topmost_modal(window);
         let mut order: Vec<WidgetId> = self
             .widgets_in_order(window)
             .into_iter()
             .filter(|id| !self.is_hidden(*id) && self.widgets[id].can_focus())
+            .filter(|id| modal.is_none_or(|modal| self.is_inside(*id, modal)))
             .collect();
         if order.is_empty() {
             return;
@@ -2180,7 +2184,9 @@ impl HeadlessUi {
     ///    * plain Space clicks a focused button and toggles a focused
     ///      checkbox or switch; plain Return clicks a focused button too
     ///      where the metrics' platform gives Return to the focused control
-    ///      (Windows, GNOME), and the default button then does not fire;
+    ///      (Windows, GNOME), and the default button then does not fire. In
+    ///      a modal surface a button (or clickable surface) whose role is
+    ///      `Destructive` takes that Return and does nothing;
     ///    * a focusable surface reports every key as `KeyDown`; a key its
     ///      handler consumed ([`UiCore::key_consumed`]) stops there (no
     ///      click, key equivalent or button role). Otherwise plain Space then
@@ -2261,7 +2267,13 @@ impl HeadlessUi {
             if text_entry && is_editing_key(key, modifiers, self.core.keyboard_platform()) {
                 return None;
             }
+            // A dialog's destructive action the author did not make its
+            // default: Return is spent on it and runs nothing.
+            let spared = modal.is_some()
+                && w.button_role == ButtonRole::Destructive
+                && self.core.return_key() == crate::theme::ReturnKey::FocusedControl;
             match kind {
+                WidgetKind::Button if key == Key::Enter && plain && spared => return None,
                 WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
                     return None
                 }
@@ -2305,6 +2317,9 @@ impl HeadlessUi {
                     // Space presses it everywhere; Return only where the
                     // platform gives Return to the focused control, and
                     // then the default button does not also fire.
+                    if key == Key::Enter && plain && spared {
+                        return None;
+                    }
                     let presses = key == Key::Space
                         || (key == Key::Enter
                             && self.core.return_key() == crate::theme::ReturnKey::FocusedControl);
@@ -2549,6 +2564,14 @@ impl HeadlessUi {
                 }
                 self.focus(id);
             }
+            NativeAction::SetDate(value) => {
+                expect(&[K::DatePicker])?;
+                self.set_date(id, *value);
+            }
+            NativeAction::SetColor { color, committed } => {
+                expect(&[K::ColorWell])?;
+                self.set_color(id, *color, *committed);
+            }
             #[allow(unreachable_patterns)]
             other => return Err(format!("headless does not perform {other:?}")),
         }
@@ -2733,8 +2756,11 @@ impl HeadlessUi {
                 WidgetKind::Checkbox | WidgetKind::Switch if w.checked => {
                     let _ = write!(out, " checked");
                 }
-                // A group's value in words (`Prop::Text`).
-                WidgetKind::Surface if !w.text.is_empty() => {
+                // A group's or a native picker's value in words
+                // (`Prop::Text`).
+                WidgetKind::Surface | WidgetKind::DatePicker | WidgetKind::ColorWell
+                    if !w.text.is_empty() =>
+                {
                     let _ = write!(out, " value={:?}", w.text);
                 }
                 WidgetKind::Select | WidgetKind::RadioGroup => {

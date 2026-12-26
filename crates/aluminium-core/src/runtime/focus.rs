@@ -304,48 +304,6 @@ impl FocusHandle {
         (next != id).then_some(next)
     }
 
-    /// Whether something in the bound widget asked for the focus in this
-    /// batch: an `.autofocus()` mounted with it, or a handle's request.
-    pub(crate) fn asked_inside(&self) -> bool {
-        let target = self.slot.target.borrow().clone();
-        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
-            return false;
-        };
-        let Ok(inner) = core.try_borrow() else {
-            return false;
-        };
-        let Some(node) = inner.tree.node_of(id) else {
-            return false;
-        };
-        let mut asked = inner.tree.pending_focus.iter();
-        asked.any(|w| *w != id && inner.widget_within(*w, node))
-    }
-
-    /// Give the focus to one of the focusable, enabled and shown widgets in
-    /// the bound one (itself left out), which `pick` chooses from them in
-    /// document order. Returns whether it chose one.
-    pub(crate) fn focus_inside(&self, pick: impl FnOnce(&[WidgetId]) -> Option<WidgetId>) -> bool {
-        let target = self.slot.target.borrow().clone();
-        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
-            return false;
-        };
-        let mut inside = Vec::new();
-        {
-            let Ok(inner) = core.try_borrow() else {
-                return false;
-            };
-            if let Some(&key) = inner.tree.widget_lookup.get(&id) {
-                collect_focusable(&inner.tree, key, &mut inside);
-            }
-        }
-        inside.retain(|w| *w != id);
-        let Some(chosen) = pick(&inside) else {
-            return false;
-        };
-        request_focus(&core, chosen);
-        true
-    }
-
     /// The widget this handle is bound to, if it is mounted.
     pub fn widget(&self) -> Option<WidgetId> {
         self.slot.target.borrow().as_ref().map(|(id, _)| *id)
@@ -452,7 +410,7 @@ impl FocusHandle {
 
 /// The focusable, enabled and shown widgets of `key`'s subtree, in document
 /// order.
-fn collect_focusable(
+pub(super) fn collect_focusable(
     tree: &crate::tree::store::Tree,
     key: crate::tree::store::LKey,
     out: &mut Vec<WidgetId>,
@@ -475,6 +433,8 @@ fn collect_focusable(
             | K::RadioGroup
             | K::NumberInput
             | K::CellGrid
+            | K::DatePicker
+            | K::ColorWell
             | K::Table
     );
     let focusable = node.explicit_focusable.unwrap_or(kind_focusable)

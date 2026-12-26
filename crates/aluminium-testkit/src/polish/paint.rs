@@ -103,13 +103,25 @@ fn operable(w: &FakeWidget) -> bool {
 
 /// The focus is on one thing the user can act on: on something, and not on
 /// a container of controls (a dialog's panel), whose ring would point at
-/// all of them.
+/// all of them. While a modal surface is shown, it is in the topmost one.
 pub fn focus_is_on_a_control(ui: &HeadlessUi, window: WindowId) -> Vec<Violation> {
     let assertion = "focus_is_on_a_control";
     let Some(focused) = ui.focused() else {
         return vec![violation(assertion, "nothing has the focus".into())];
     };
-    let inside = painted(ui, window)
+    let order = painted(ui, window);
+    let modal = order.iter().rev().find(|id| ui.widget(**id).chrome.modal);
+    if let Some(modal) = modal.filter(|modal| !ancestors(ui, focused).contains(modal)) {
+        return vec![violation(
+            assertion,
+            format!(
+                "the focus is on {}, behind {}",
+                describe(ui, focused),
+                describe(ui, *modal)
+            ),
+        )];
+    }
+    let inside = order
         .into_iter()
         .find(|id| operable(ui.widget(*id)) && ancestors(ui, *id).contains(&focused));
     match inside {
@@ -204,8 +216,8 @@ impl Corner {
     pub const RIGHT: [Corner; 2] = [Corner::TopRight, Corner::BottomRight];
 }
 
-/// Where the arc of `id`'s `corner` has its centre, and its radius as
-/// drawn: never more than half the box's shorter side.
+/// Where the arc of `id`'s `corner` has its centre, and its radius: as the
+/// backend gets it, which draws what it is given ([`radii_fit`]).
 fn arc(ui: &HeadlessUi, id: WidgetId, corner: Corner) -> ((f32, f32), f32) {
     let f = ui.absolute_frame(id);
     let r = ui.widget(id).corner_radii;
@@ -214,9 +226,7 @@ fn arc(ui: &HeadlessUi, id: WidgetId, corner: Corner) -> ((f32, f32), f32) {
         Corner::TopRight => r.top_right,
         Corner::BottomRight => r.bottom_right,
         Corner::BottomLeft => r.bottom_left,
-    }
-    .min(f.width / 2.0)
-    .min(f.height / 2.0);
+    };
     let x = match corner {
         Corner::TopLeft | Corner::BottomLeft => f.x + r,
         _ => f.x + f.width - r,
@@ -226,6 +236,71 @@ fn arc(ui: &HeadlessUi, id: WidgetId, corner: Corner) -> ((f32, f32), f32) {
         _ => f.y + f.height - r,
     };
     ((x, y), r)
+}
+
+/// The shadow of `id` is painted whole: all of [`Shadow::reach`] round it is
+/// inside the window and every scroll view and clipping surface it is in.
+/// What a backend gives it to paint on is that much larger than the
+/// surface; what takes the pointer is not.
+///
+/// [`Shadow::reach`]: aluminium_core::protocol::Shadow::reach
+pub fn shadow_is_whole(ui: &HeadlessUi, window: WindowId, id: WidgetId) -> Vec<Violation> {
+    let assertion = "shadow_is_whole";
+    let Some(shadow) = ui.widget(id).shadow else {
+        return vec![violation(
+            assertion,
+            format!("{} has no shadow", describe(ui, id)),
+        )];
+    };
+    let (f, reach) = (ui.absolute_frame(id), shadow.reach());
+    let painted = Rect::new(
+        f.x - reach.left,
+        f.y - reach.top,
+        f.width + reach.left + reach.right,
+        f.height + reach.top + reach.bottom,
+    );
+    let w = &ui.windows[&window];
+    let content = Rect::new(0.0, 0.0, w.width, w.height);
+    let around = ancestors(ui, id)
+        .into_iter()
+        .filter(|a| ui.widget(*a).kind == WidgetKind::Scroll)
+        .map(|a| (describe(ui, a), ui.absolute_frame(a)));
+    around
+        .chain([("the window".to_string(), content)])
+        .filter(|(_, clip)| !within(*clip, painted))
+        .map(|(what, _)| {
+            violation(
+                assertion,
+                format!("{what} cuts the shadow of {}", describe(ui, id)),
+            )
+        })
+        .collect()
+}
+
+/// Two corners of every box fit beside each other on each of its sides
+/// (CSS's rule), so that a backend draws the radii it is given and cuts
+/// none.
+pub fn radii_fit(ui: &HeadlessUi, window: WindowId) -> Vec<Violation> {
+    painted(ui, window)
+        .into_iter()
+        .filter(|id| {
+            let (f, r) = (ui.absolute_frame(*id), ui.widget(*id).corner_radii);
+            r.top_left + r.top_right > f.width + EPSILON
+                || r.bottom_left + r.bottom_right > f.width + EPSILON
+                || r.top_left + r.bottom_left > f.height + EPSILON
+                || r.top_right + r.bottom_right > f.height + EPSILON
+        })
+        .map(|id| {
+            let r = ui.widget(id).corner_radii;
+            violation(
+                "radii_fit",
+                format!(
+                    "{} has corners larger than its box: {r:?}",
+                    describe(ui, id)
+                ),
+            )
+        })
+        .collect()
 }
 
 /// `inner`, a box attached to `outer`'s outline, follows it at `corners`:

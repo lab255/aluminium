@@ -131,6 +131,8 @@ pub(crate) fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::LogView => WidgetKind::LogView,
         ElementKind::CellGrid => WidgetKind::CellGrid,
         ElementKind::Table => WidgetKind::Table,
+        ElementKind::DatePicker => WidgetKind::DatePicker,
+        ElementKind::ColorWell => WidgetKind::ColorWell,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
 }
@@ -507,12 +509,9 @@ fn apply_min_size(
         } else {
             0.0
         };
-        let width = match s.width {
-            Dim::Px(_) => Dim::Auto,
-            other => other,
-        };
         let frame = if min.width > 0.0 { frame } else { 0.0 };
-        (width, min.width + frame)
+        // Whatever width it asks for, points or a share.
+        (Dim::Auto, min.width + frame)
     } else {
         (s.width, min.width)
     };
@@ -799,6 +798,36 @@ impl<'a> SemanticState<'a> {
         }
     }
 
+    /// Forget what the last pass recorded and record what taffy has marked
+    /// dirty under `root`, for the passes after the coming layout, where
+    /// something else than they restyled it.
+    pub(crate) fn record_again(
+        &mut self,
+        nodes: &SlotMap<LKey, Node>,
+        taffy: &mut TaffyTree<MeasureCtx>,
+        root: LKey,
+        measurer: &dyn TextMeasurer,
+        metrics: &dyn PlatformMetrics,
+    ) {
+        let mut pass = SemanticPass {
+            nodes,
+            taffy,
+            measurer,
+            metrics,
+            state: self,
+            changed: false,
+            floor_width: std::cell::Cell::new(None),
+            stacked: std::cell::Cell::new(false),
+        };
+        pass.state.dirty.clear();
+        pass.state.sizes.clear();
+        pass.record(root);
+    }
+
+    pub(crate) fn memo(&mut self) -> &mut SecondaryMap<LKey, NodeMemo> {
+        self.memo
+    }
+
     /// The nodes dirty in any round of this layout. A node outside it laid
     /// out from the same style and subtree as before, so if its box is the
     /// same its subtree's frames are too.
@@ -828,10 +857,8 @@ pub(crate) struct NodeMemo {
     placed: Option<Placed>,
     /// A scroll view's committed gutter decision (see [`ScrollMemo`]).
     scroll: Option<ScrollMemo>,
-    /// How far right what the thumb must not cover reaches in the node, and
-    /// the node's width then (see [`SemanticPass::content_edge`]); dropped
-    /// when anything in it changes.
-    edge: Option<(f32, f32)>,
+    /// The room for a scroll thumb (`crate::clearance`).
+    pub(crate) clear: crate::clearance::ClearMemo,
     /// What the frame emission last sent for the node and its children.
     pub(crate) emitted: Option<crate::runtime::tree::layout_pass::Emitted>,
 }
@@ -845,42 +872,16 @@ struct Placed {
     children: Vec<LKey>,
 }
 
-/// A scroll view's viewport size, content height and what its thumb would
-/// need when its gutter was last looked at.
+/// A scroll view's viewport size and content height when its gutter was
+/// last looked at.
 #[derive(Clone, Copy)]
 struct ScrollMemo {
     viewport: (f32, f32),
     content_height: f32,
-    /// How much of the clearance the content did not leave by itself.
-    lacking: f32,
-}
-
-/// Whether a scroll thumb must not cover `node` itself (see
-/// [`SemanticPass::content_edge`]).
-fn keeps_clear(node: &Node) -> bool {
-    use crate::protocol::{AccessibilityRole, Prop};
-    match node.kind {
-        ElementKind::Column
-        | ElementKind::Row
-        | ElementKind::Spacer
-        | ElementKind::Scroll
-        | ElementKind::SplitView
-        | ElementKind::Shape
-        | ElementKind::Divider => false,
-        ElementKind::Surface => {
-            let has = |prop: Prop| node.applied_props.contains(&prop);
-            let row = has(Prop::AccessibilityRole(AccessibilityRole::List))
-                || has(Prop::AccessibilityRole(AccessibilityRole::ListItem));
-            !row && (node.style.control_kind.is_some()
-                || node.explicit_focusable == Some(true)
-                || has(Prop::Focusable(true)))
-        }
-        _ => true,
-    }
 }
 
 /// See [`SemanticPass::through`].
-fn through(nodes: &SlotMap<LKey, Node>, mut key: LKey) -> LKey {
+pub(crate) fn through(nodes: &SlotMap<LKey, Node>, mut key: LKey) -> LKey {
     while nodes[key].layout_transparent && nodes[key].children.len() == 1 {
         key = nodes[key].children[0];
     }
@@ -1113,9 +1114,6 @@ impl SemanticPass<'_, '_> {
     fn mark_dirty(&mut self, key: LKey) {
         self.state.dirty.insert(key);
         self.state.touched.insert(key);
-        if let Some(memo) = self.state.memo.get_mut(key) {
-            memo.edge = None;
-        }
     }
 
     /// Whether the grid `node` is laid out stacked: its taffy columns are
@@ -1422,9 +1420,12 @@ impl SemanticPass<'_, '_> {
         if let Some(fixed) = points_dim(style.size.width) {
             // A stacked grid's cells shrink as far as they are let; one
             // that does not shrink keeps its width.
+            // Neither is narrower than its minimum (a number input's holds
+            // over the width it asks for).
+            let least = points_dim(style.min_size.width).unwrap_or(0.0);
             return match self.stacked.get() && style.flex_shrink > 0.0 {
-                true => points_dim(style.min_size.width).map_or(0.0, |least| least.min(fixed)),
-                false => fixed,
+                true => least,
+                false => fixed.max(least),
             };
         }
         let mut floor = points_dim(style.min_size.width).unwrap_or(0.0);
@@ -1501,71 +1502,42 @@ impl SemanticPass<'_, '_> {
     /// nothing out at another width. Content that fits the narrowed
     /// viewport fits the wider one too, so its gutter goes at once.
     ///
-    /// Overlay scroll bars whose platform asks for room
-    /// ([`ScrollMetrics::clearance`]) get a gutter the same way, as wide as
-    /// what the content's own trailing space lacks of it: a page with
-    /// enough padding does not move. If the content at that width lacks
-    /// some still (a grid stacked, and its controls reach the edge now), it
-    /// takes the whole clearance: a layout only ever narrows it from there.
-    ///
     /// [`ScrollMetrics::reserved`]: crate::metrics::ScrollMetrics::reserved
-    /// [`ScrollMetrics::clearance`]: crate::metrics::ScrollMetrics::clearance
     fn scroll_gutter(&mut self, key: LKey, settled: bool) {
         let (permanent, gutter) = self.gutters(key);
-        let clearance = self.clearance(key, gutter);
-        if (gutter <= permanent + MARGIN_EPSILON && clearance <= 0.0) || !settled {
+        if gutter <= permanent + MARGIN_EPSILON || !settled {
             return;
         }
         let taffy_node = self.nodes[key].taffy;
         let current = self.scrollbar_width(taffy_node);
         let layout = self.layout(key);
-        let (viewport, content_height) = (
-            (layout.size.width, layout.size.height),
-            layout.content_size.height,
-        );
-        let overflows = content_height > viewport.1 + MARGIN_EPSILON;
-        let lacking = if overflows && clearance > 0.0 {
-            let nodes = self.nodes;
-            let mut edge = f32::NEG_INFINITY;
-            for &child in &nodes[key].children {
-                edge = edge.max(self.layout(child).location.x + self.content_edge(child));
-            }
-            (clearance - (viewport.0 - edge)).clamp(0.0, clearance)
-        } else {
-            0.0
-        };
         let now = ScrollMemo {
-            viewport,
-            content_height,
-            lacking,
+            viewport: (layout.size.width, layout.size.height),
+            content_height: layout.content_size.height,
         };
         let before = self.state.memo.get(key).and_then(|m| m.scroll);
         if let Some(memo) = self.state.memo.entry(key).map(|e| e.or_default()) {
             memo.scroll = Some(now);
         }
-        let on = current > permanent + MARGIN_EPSILON;
         if self.state.gutters_decided.contains(&key) {
-            if on && lacking > MARGIN_EPSILON && current < clearance - MARGIN_EPSILON {
-                self.set_scrollbar_width(taffy_node, clearance);
-                self.changed = true;
-            }
             return;
         }
+        let overflows = now.content_height > now.viewport.1 + MARGIN_EPSILON;
+        let on = current > permanent + MARGIN_EPSILON;
         let want = if !on {
             // At the full width: exact.
             if !overflows {
                 return;
             }
             self.state.gutters_decided.insert(key);
-            gutter.max(lacking)
+            gutter
         } else if !overflows {
             permanent
         } else {
             let resized = before.is_none_or(|b| b.viewport != now.viewport);
             let shorter =
                 before.is_some_and(|b| now.content_height < b.content_height - MARGIN_EPSILON);
-            let moved = before.is_some_and(|b| (now.lacking - b.lacking).abs() > MARGIN_EPSILON);
-            if !(resized || shorter || moved) || !self.state.gutters_redecided.insert(key) {
+            if !(resized || shorter) || !self.state.gutters_redecided.insert(key) {
                 return;
             }
             permanent
@@ -1588,64 +1560,6 @@ impl SemanticPass<'_, '_> {
             permanent,
             self.metrics.scroll_metrics().reserved().max(permanent),
         )
-    }
-
-    /// The room an overlay scroll bar of scroll view `key` needs over its
-    /// content: none for a bar with a gutter (`gutter` is positive), or
-    /// where the app lets the bar cover it.
-    fn clearance(&self, key: LKey, gutter: f32) -> f32 {
-        use crate::view::ScrollClearance;
-        let node = &self.nodes[key];
-        let own = node.style.semantics().map(|s| s.scroll_clearance);
-        let clearance = self.metrics.scroll_metrics().clearance;
-        if gutter > 0.0 || own == Some(ScrollClearance::Overlay) || !clearance.is_finite() {
-            return 0.0;
-        }
-        clearance.max(0.0)
-    }
-
-    /// How far right, in `key`'s own coordinates, what the user reads or
-    /// operates in it reaches (`-∞` with nothing of the kind): texts,
-    /// images, controls and surfaces that act as one. Fills, shapes,
-    /// dividers, lists and their rows may lie under a scroll thumb; what is
-    /// in them counts. A nested scroll view that overflows has a thumb of
-    /// its own at its edge.
-    fn content_edge(&mut self, key: LKey) -> f32 {
-        let nodes = self.nodes;
-        let node = &nodes[key];
-        if self.is_hidden(node) {
-            return f32::NEG_INFINITY;
-        }
-        let layout = self.layout(key);
-        let (width, height, content) = (
-            layout.size.width,
-            layout.size.height,
-            layout.content_size.height,
-        );
-        if let Some((edge, at)) = self.state.memo.get(key).and_then(|m| m.edge) {
-            if at == width {
-                return edge;
-            }
-        }
-        let mut edge = if keeps_clear(node) {
-            width
-        } else {
-            f32::NEG_INFINITY
-        };
-        if edge < width {
-            for &child in &node.children {
-                let x = self.layout(child).location.x;
-                edge = edge.max(x + self.content_edge(child));
-            }
-        }
-        if node.kind == ElementKind::Scroll && edge.is_finite() {
-            let thumb = content > height + MARGIN_EPSILON;
-            edge = if thumb { width } else { edge.min(width) };
-        }
-        if let Some(memo) = self.state.memo.entry(key).map(|e| e.or_default()) {
-            memo.edge = Some((edge, width));
-        }
-        edge
     }
 
     fn scrollbar_width(&self, node: taffy::NodeId) -> f32 {
@@ -1733,7 +1647,7 @@ impl SemanticPass<'_, '_> {
             |pass, c| Some(pass.layout(c).size.height),
         );
         for (&c, m) in parent.children.iter().zip(margins) {
-            self.set_margin(nodes[c].taffy, m);
+            self.set_margin(c, m);
         }
     }
 
@@ -1847,7 +1761,7 @@ impl SemanticPass<'_, '_> {
         let margins = self.static_margins_where(key, |pass, c| !same || changed(pass, c));
         for (&c, m) in node.children.iter().zip(margins) {
             if let Some(m) = m {
-                self.set_margin(nodes[c].taffy, m);
+                self.set_margin(c, m);
             }
         }
         if !same {
@@ -1967,7 +1881,7 @@ impl SemanticPass<'_, '_> {
         }
         if let Some(margins) = self.predict_tops(key) {
             for (&c, m) in node.children.iter().zip(margins) {
-                self.set_margin(nodes[c].taffy, m);
+                self.set_margin(c, m);
             }
             return;
         }
@@ -1985,7 +1899,7 @@ impl SemanticPass<'_, '_> {
                     m.top = top;
                 }
             }
-            self.set_margin(taffy_node, m);
+            self.set_margin(c, m);
         }
     }
 
@@ -2451,8 +2365,11 @@ impl SemanticPass<'_, '_> {
         m.first_baseline_in(frame_height, natural_height, &font)
     }
 
-    /// Give a taffy node these margins, if it does not have them already.
-    fn set_margin(&mut self, node: taffy::NodeId, m: Edges) {
+    /// Give a node these margins, if it does not have them already, and the
+    /// room it leaves a scroll thumb (`crate::clearance`).
+    fn set_margin(&mut self, key: LKey, mut m: Edges) {
+        let node = self.nodes[key].taffy;
+        m.right += self.state.memo.get(key).map_or(0.0, |m| m.clear.room);
         #[cfg(test)]
         MARGINS_SET.with(|n| n.set(n.get() + 1));
         let style = self.taffy.style(node).expect("taffy style");
@@ -2554,7 +2471,7 @@ pub(crate) fn semantics_differ(old: &Style, new: &Style) -> bool {
 
 /// Margins closer than this are equal, so float noise between two layouts
 /// does not count as a change and force another round.
-const MARGIN_EPSILON: f32 = 1.0 / 1024.0;
+pub(crate) const MARGIN_EPSILON: f32 = 1.0 / 1024.0;
 
 #[cfg(test)]
 #[path = "layout_cost_tests.rs"]

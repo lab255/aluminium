@@ -92,6 +92,10 @@ impl Tree {
             Event::Toggled { id, value } => self.user_changed(id, Prop::Checked(value)),
             Event::ValueChanged { id, value } => self.user_changed(id, Prop::Value(value)),
             Event::SelectionChanged { id, index } => self.user_changed(id, Prop::Selected(index)),
+            Event::DateChanged { id, value } => self.user_changed(id, Prop::DateValue(value)),
+            Event::ColorChanged { id, color, .. } => {
+                self.user_changed(id, Prop::WellColor(color));
+            }
             _ => {}
         }
     }
@@ -110,8 +114,10 @@ impl Tree {
     pub(crate) fn record_focus(&mut self, id: WidgetId, focused: bool) {
         if focused {
             self.focused = Some(id);
+            self.focus_left = false;
         } else if self.focused == Some(id) {
             self.focused = None;
+            self.focus_left = self.can_hold_focus(id);
         }
     }
 

@@ -7,24 +7,30 @@
 //! types is [`model`], which knows no views; what a locale calls things is
 //! [`locale`].
 //!
-//! Every picker is drawn, on every platform: no backend shows a native one
-//! yet (W6-K3). `.control_style(..)` is taken and remembered, so an app
-//! that asks for a native picker gets one when there is one.
+//! A picker is the platform's own control where the backend has one that
+//! does all the app asks for ([`native`]), and drawn where it has not, under
+//! a kit theme and with `.control_style(ControlStyle::Themed)`. Which of the
+//! two is decided as it mounts, from the options it was given; the state
+//! behind both is the same.
 
 mod calendar;
 mod field;
 mod locale;
 mod model;
+mod native;
 mod state;
 
+#[cfg(test)]
+mod native_tests;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use locale::Patterns;
 pub use locale::{CalendarNames, CalendarWords};
 
-use super::dispatch::Common;
+use super::dispatch::{by_tier, current_capabilities, Common};
 use super::state::Model;
+use super::Tier;
 use crate::metrics::{CalendarLocale, Weekday};
 use crate::protocol::{ControlSize, Date, DateParts, DateTime, Prop, Time};
 use crate::reactive::Signal;
@@ -83,6 +89,15 @@ impl Default for DisabledDays {
 }
 
 impl DisabledDays {
+    /// Whether it names no day at all.
+    fn is_empty(&self) -> bool {
+        match self {
+            DisabledDays::Weekdays(days) => days.is_empty(),
+            DisabledDays::Dates(dates) => dates.is_empty(),
+            DisabledDays::AnyOf(all) => all.iter().all(DisabledDays::is_empty),
+        }
+    }
+
     /// Whether `date` is one of them.
     pub fn contains(&self, date: Date) -> bool {
         match self {
@@ -122,6 +137,7 @@ into_reactive_for!(
 );
 
 /// The props [`DatePicker`], [`TimePicker`] and [`DateTimePicker`] share.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct DatePickerProps {
     /// The value; `None` is an [optional](DatePicker::optional) picker's
@@ -152,8 +168,8 @@ pub struct DatePickerProps {
     pub empty_label: Option<Reactive<String>>,
     pub size: ControlSize,
     pub enabled: Reactive<bool>,
-    /// The tier asked for. Every picker is drawn until backends have
-    /// native ones (W6-K3), whatever it says.
+    /// The tier asked for: the theme's unless set. A picker the backend has
+    /// no native control for is drawn whatever it says.
     pub control_style: Option<ControlStyle>,
 }
 
@@ -232,7 +248,7 @@ impl Builder {
                     let Builder {
                         props,
                         model,
-                        mut el,
+                        el,
                         write,
                         on_change,
                     } = self;
@@ -240,14 +256,26 @@ impl Builder {
                         Prop::AccessibilityIdentifier(id) => Some(id.clone()),
                         _ => None,
                     });
-                    state::build(
-                        props,
-                        model,
-                        Common::take(&mut el),
-                        test_id,
-                        write,
-                        on_change,
-                    )
+                    let caps = current_capabilities();
+                    let native = native::style_for(&props, &caps);
+                    let explicit = props.control_style;
+                    let build = move |tier: Tier, mut el: Box<Element>| {
+                        state::build(
+                            props.clone(),
+                            native.filter(|_| tier == Tier::Native),
+                            model,
+                            Common::take(&mut el),
+                            test_id.clone(),
+                            write.clone(),
+                            on_change.clone(),
+                        )
+                    };
+                    match native {
+                        None => build(Tier::Themed, el),
+                        Some(_) => by_tier(el, explicit, build, move |theme| {
+                            native::tier(explicit, theme, &caps)
+                        }),
+                    }
                 }),
                 scope: None,
                 control,
@@ -393,9 +421,16 @@ macro_rules! common_methods {
                 self.inner.props.size = size;
                 self
             }
-            /// Which tier draws it. Every picker is drawn by Aluminium
-            /// until the backends have native ones; the choice is kept
-            /// for then.
+            /// Which tier draws it, instead of the theme's: `Themed`
+            /// draws it on every platform. `Native` (and the default,
+            /// under a theme without a look of its own) is the platform's
+            /// control where that does all the picker's options ask for:
+            /// `NSDatePicker` on macOS, `GtkCalendar` for a calendar in
+            /// the page on Linux. It is drawn with `locale`,
+            /// `first_weekday`, `disabled_days`, `week_numbers`,
+            /// `closes_on_choice`, `commit(DateCommit::OnEnd)` in a field,
+            /// seconds beside a date in a field, and on Linux with a
+            /// range.
             pub fn control_style(mut self, style: ControlStyle) -> Self {
                 self.inner.props.control_style = Some(style);
                 self

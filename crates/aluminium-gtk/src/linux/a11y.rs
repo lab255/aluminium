@@ -99,6 +99,10 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
     }
 }
 
+fn is_picker(kind: WidgetKind) -> bool {
+    matches!(kind, WidgetKind::DatePicker | WidgetKind::ColorWell)
+}
+
 /// Label a drop-down by its displayed item, as GTK's own template does
 /// (`labelled-by`, to the item shown in its button).
 fn label_by_item(drop_down: &gtk4::DropDown) {
@@ -196,6 +200,11 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             node.update_property(&[gtk4::accessible::Property::Required(*required)]);
         }
         prop if entry.kind == WidgetKind::Surface => return apply_control_state(entry, prop),
+        // The value in words of a native picker, as of a drawn one.
+        Prop::Text(text) if is_picker(entry.kind) => {
+            entry.state.control.text.clone_from(text);
+            sync_selected(entry);
+        }
         _ => return false,
     }
     true
@@ -351,7 +360,8 @@ fn sync_checked(node: &gtk4::Widget, control: &super::ControlState) {
 /// help changed.
 fn resync_selected(entry: &mut WidgetEntry) {
     let control = &entry.state.control;
-    if entry.kind == WidgetKind::Surface && !(control.items.is_empty() && control.text.is_empty()) {
+    let of_kind = entry.kind == WidgetKind::Surface || is_picker(entry.kind);
+    if of_kind && !(control.items.is_empty() && control.text.is_empty()) {
         sync_selected(entry);
     }
 }
@@ -772,7 +782,9 @@ pub(crate) mod atspi {
             .filter_map(|id| {
                 let entry = state.widgets.get(&id)?;
                 let control = match &entry.native {
-                    Native::Switch { .. } | Native::Scale { .. } => Control::FirstChild,
+                    Native::Switch { .. } | Native::Scale { .. } | Native::ColorWell(_) => {
+                        Control::FirstChild
+                    }
                     Native::TextArea { .. } => Control::TextBox,
                     Native::Log(_) => Control::Log,
                     Native::CellGrid(_) => Control::Terminal,
@@ -804,7 +816,8 @@ pub(crate) mod atspi {
                     value_kind: value_kind(entry.kind, entry.state.a11y_role),
                     identifier,
                     presentational: super::is_presentational(entry),
-                    group_value: entry.kind == WidgetKind::Surface
+                    group_value: (entry.kind == WidgetKind::Surface
+                        || super::is_picker(entry.kind))
                         && !entry.state.control.text.is_empty(),
                     content,
                 })

@@ -387,6 +387,9 @@ pub(crate) struct Tree {
     /// overlays (popovers, modal overlays: counted as they mount). A cell
     /// grid handing its focus on checks that none went out meanwhile.
     pub focus_moves: u64,
+    /// The focus went from a widget that could keep it, and nothing has it
+    /// since: the user left the window.
+    pub focus_left: bool,
     /// Composite nodes attached to a window since the runtime last looked
     /// (it expands them).
     pub attached_composites: Vec<NodeId>,
@@ -420,6 +423,8 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::LogView => Some(WidgetKind::LogView),
         ElementKind::CellGrid => Some(WidgetKind::CellGrid),
         ElementKind::Table => Some(WidgetKind::Table),
+        ElementKind::DatePicker => Some(WidgetKind::DatePicker),
+        ElementKind::ColorWell => Some(WidgetKind::ColorWell),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }
@@ -734,6 +739,7 @@ impl Tree {
             pending_focus: Vec::new(),
             focused: None,
             focus_moves: 0,
+            focus_left: false,
             attached_composites: Vec::new(),
             fonts_seen: crate::fonts::generation(),
         }
@@ -831,6 +837,35 @@ impl Tree {
     /// last window has closed.
     pub(crate) fn no_lasting_windows(&self) -> bool {
         self.windows.iter().all(|w| w.transient)
+    }
+
+    /// Whether the focus can be on widget `id`: shown, enabled, and, for a
+    /// surface, focusable.
+    pub(crate) fn can_hold_focus(&self, id: WidgetId) -> bool {
+        use crate::protocol::Prop;
+        let Some(&key) = self.widget_lookup.get(&id) else {
+            return true; // a component's own, made outside the tree
+        };
+        let node = &self.nodes[key];
+        let has = |prop: &Prop| node.applied_props.contains(prop);
+        let cell = Prop::AccessibilityRole(crate::protocol::AccessibilityRole::Cell);
+        if has(&Prop::Enabled(false)) && !has(&cell) {
+            return false;
+        }
+        if node.kind == ElementKind::Surface
+            && !node.explicit_focusable.unwrap_or(false)
+            && !has(&Prop::Focusable(true))
+        {
+            return false;
+        }
+        let mut at = Some(key);
+        while let Some(node) = at.and_then(|key| self.nodes.get(key)) {
+            if node.hidden {
+                return false;
+            }
+            at = node.parent;
+        }
+        true
     }
 
     /// Whether the live widget `widget` is `ancestor` or inside it.
@@ -1565,7 +1600,7 @@ impl Tree {
         // A surface is sent at most half its laid-out shorter side as a
         // corner radius (the requested one stays in `applied_props`; the
         // layout pass re-sends it when the frame changes).
-        let prop = clamp_radius(prop, self.frames.get(&id));
+        let prop = fit_radii(prop, self.frames.get(&id));
         // Merge into a pending Create for the same widget if one is in
         // flight (initial mount): backends then see a single
         // fully-specified Create.
@@ -2634,23 +2669,21 @@ fn fill_host(child: &mut taffy::Style) {
     child.grid_column = defaults.grid_column;
 }
 
-/// `prop` with any corner radius it sets clamped to half the shorter side
-/// of `frame` (a radius past that has no shape: a backend that clips to it
-/// draws nothing). Other props, and any prop before the first frame, are
-/// returned as they are.
-pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
+/// `prop` with any corner radii it sets fitted to `frame`
+/// ([`CornerRadii::fitted`](crate::protocol::CornerRadii::fitted)): the one
+/// place that does it, so a backend draws what it is given (one that clips
+/// to a radius past half the box draws nothing). Other props, and any prop
+/// before the first frame, are returned as they are.
+pub(crate) fn fit_radii(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
     let Some(frame) = frame else {
         return prop;
     };
-    let half = (frame.width.min(frame.height) / 2.0).max(0.0);
     match prop {
-        Prop::CornerRadius(r) if r > half => Prop::CornerRadius(half),
-        Prop::CornerRadii(r) => Prop::CornerRadii(crate::protocol::CornerRadii::new(
-            r.top_left.min(half),
-            r.top_right.min(half),
-            r.bottom_right.min(half),
-            r.bottom_left.min(half),
-        )),
+        Prop::CornerRadius(r) => {
+            let all = crate::protocol::CornerRadii::new(r, r, r, r);
+            Prop::CornerRadius(all.fitted(frame.width, frame.height).top_left)
+        }
+        Prop::CornerRadii(r) => Prop::CornerRadii(r.fitted(frame.width, frame.height)),
         prop => prop,
     }
 }

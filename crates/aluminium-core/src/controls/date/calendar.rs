@@ -63,7 +63,7 @@ pub(super) fn in_page(p: &Rc<Picker>, common: Common) -> View {
 }
 
 /// The time's segments in a chrome of their own, under the calendar.
-fn time_field(p: &Rc<Picker>) -> View {
+pub(super) fn time_field(p: &Rc<Picker>) -> View {
     let q = p.clone();
     let mut surface = Surface::new().child(field::body(p, move || field::time_parts(&q), Vec::new));
     field::chrome(p, &mut surface);
@@ -92,8 +92,8 @@ struct Month {
 
 /// Run `f` at each midnight of the core's clock while the calendar is
 /// shown: one timer at a time, for the next midnight, cancelled with the
-/// calendar.
-fn at_midnight(f: impl Fn() + 'static) {
+/// calendar. After `reset`, which it tracks, the next one is another.
+fn at_midnight(reset: impl Fn() + 'static, f: impl Fn() + 'static) {
     type Next = Rc<RefCell<Option<crate::timer::IntervalHandle>>>;
     fn schedule(next: &Next, f: &Rc<dyn Fn()>) {
         let time = now().time;
@@ -123,7 +123,12 @@ fn at_midnight(f: impl Fn() + 'static) {
         *next.borrow_mut() = timer;
     }
     let next: Next = Rc::new(RefCell::new(None));
-    schedule(&next, &(Rc::new(f) as Rc<dyn Fn()>));
+    let f: Rc<dyn Fn()> = Rc::new(f);
+    let of = next.clone();
+    effect(move || {
+        reset();
+        untrack(|| schedule(&of, &f));
+    });
     on_cleanup(move || {
         next.borrow_mut().take();
     });
@@ -158,15 +163,19 @@ pub(super) fn build(p: &Rc<Picker>, popup: bool) -> View {
     let q = p.clone();
     let start = memo(move || week_start(first.get(), q.locale.with(|l| l.first_weekday)));
     // Read again with each key, click and move of the pointer over a day,
-    // and at midnight by the core's clock: a calendar outlives a day.
+    // at midnight by the core's clock, as a calendar outlives a day, and
+    // when the backend reports that the clock was set.
     let looked = signal(());
+    let system = crate::view::presentation::use_calendar_locale();
+    let clock_set = system.clone();
     let q = p.clone();
     let today = memo(move || {
         q.cursor.get();
         looked.get();
+        system();
         now().date
     });
-    at_midnight(move || looked.set(()));
+    at_midnight(move || drop(clock_set()), move || looked.set(()));
     let q = p.clone();
     let chosen = memo(move || (!q.empty.get()).then(|| q.shown().date));
     let limits = p.limits.clone();

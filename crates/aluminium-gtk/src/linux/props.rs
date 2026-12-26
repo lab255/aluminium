@@ -68,6 +68,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
     if super::cell_grid::apply_prop(entry, &prop) {
         return;
     }
+    if super::pickers::apply_prop(entry, &prop) {
+        return;
+    }
     if let Native::Table(table) = &entry.native {
         let table = table.clone();
         if super::table::apply_prop(&table, &prop) {
@@ -676,6 +679,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
 
 /// `Enabled` on the native control.
 fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
+    if super::pickers::set_enabled(&entry.native, enabled) {
+        return;
+    }
     match &entry.native {
         // For `Radio`, the canvas's insensitivity propagates to every
         // row, including rows rebuilt by a later `Items`.

@@ -1479,7 +1479,10 @@ fn picker_samples(state: PickersState) -> View {
                     }))
                     .field(
                         Field::new("Delivery", move || {
+                            // Drawn everywhere: a native field cannot show
+                            // the error on itself.
                             DatePicker::new(state.delivery)
+                                .control_style(ControlStyle::Themed)
                                 .enabled(enabled)
                                 .test_id("pickers.delivery")
                         })

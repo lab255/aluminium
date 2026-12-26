@@ -83,6 +83,7 @@ mod metrics;
 mod native;
 mod number;
 mod palette;
+mod pickers;
 mod pointer;
 mod props;
 mod refuse;
@@ -426,6 +427,11 @@ pub(crate) fn capabilities() -> Capabilities {
     // W6-I: `WidgetKind::Table` is a GtkListView or GtkColumnView (see
     // `table`).
     caps.tables = true;
+    // W6-K3: a `GtkCalendar` in the page and a `GtkColorDialogButton` (see
+    // `pickers`). GTK has no date field, and its calendar no limits; its
+    // colour dialog reports once, on Select.
+    caps.calendar = true;
+    caps.color_well = true;
     caps.file_dialog_multiple = true;
     caps.file_dialog_directories = true;
     caps.pointer_events = true;

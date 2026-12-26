@@ -4,11 +4,14 @@ use super::dispatch::{reader, take_value, Common};
 use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
 use crate::protocol::{
-    AccessibilityRole, ButtonRole, ButtonStyle, ColorValue, ControlSize, Prop, Shortcut,
+    AccessibilityRole, ButtonRole, ButtonStyle, ColorValue, ControlSize, Key, Modifiers, Prop,
+    Shortcut,
 };
 use crate::style::Style;
 use crate::theme::kit::readable;
-use crate::theme::{use_theme, Color, ColorToken, StateStyle, TextRole, Theme, ThemeHandle};
+use crate::theme::{
+    use_theme, Color, ColorToken, ReturnKey, StateStyle, TextRole, Theme, ThemeHandle,
+};
 use crate::view::{Element, ElementBuilder, Reactive, Text, View};
 use std::rc::Rc;
 
@@ -150,6 +153,19 @@ fn destructive_fill(handle: &ThemeHandle, theme: &Theme) -> StateStyle {
     style
 }
 
+/// In a dialog, Return on a focused destructive button does nothing: the
+/// author made another action the default, or none, and Space presses it.
+/// (On macOS no focused button takes Return.)
+fn keeps_return() -> Rc<dyn Fn(Key, Modifiers) -> bool> {
+    let focused_takes_return = crate::runtime::return_key() == ReturnKey::FocusedControl;
+    Rc::new(move |key, modifiers| {
+        focused_takes_return
+            && key == Key::Enter
+            && modifiers.is_empty()
+            && crate::runtime::modal_focus::focus_is_in_modal()
+    })
+}
+
 fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> View {
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
@@ -207,7 +223,7 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         // A button without a handler is still pressable (and announced as
         // a button); pressing it does nothing.
         activate: Some(activate.unwrap_or_else(|| Rc::new(|| {}))),
-        keys: None,
+        keys: destructive.then(keeps_return),
         drag: None,
     };
     let mut surface = shell

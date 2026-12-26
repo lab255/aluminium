@@ -31,12 +31,16 @@ pub(super) fn simulate(identifier: Option<&str>) {
 
 /// The user's locale.
 pub(super) fn current() -> CalendarLocale {
+    read(&system())
+}
+
+/// The user's locale, as Foundation has it.
+pub(super) fn system() -> Retained<NSLocale> {
     let simulated = SIMULATED.with(|s| s.borrow().clone());
-    let locale = match simulated {
+    match simulated {
         Some(identifier) => NSLocale::localeWithLocaleIdentifier(&NSString::from_str(&identifier)),
         None => NSLocale::currentLocale(),
-    };
-    read(&locale)
+    }
 }
 
 /// The wall-clock time in the user's time zone.
