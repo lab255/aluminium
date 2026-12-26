@@ -2412,8 +2412,8 @@ fn confirm_dialog(hits: Hits, name: &'static str, extra: Option<View>) -> Overla
 
 /// Review round 2, major 1 and 3: Return in a field whose submit handler
 /// opens a confirmation does not also confirm it (the handler owns the
-/// key), and with focus left in the field behind the modal, typed keys do
-/// not reach the field.
+/// key), and typed keys do not reach the field behind the modal, which cannot
+/// keep the focus.
 #[test]
 fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_keys() {
     use aluminium_core::protocol::Key;
@@ -2441,11 +2441,11 @@ fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_
         hits.borrow()
     );
     assert!(button_named_opt(&driver, "Confirm"), "the dialog is open");
-    assert_eq!(
-        driver.focused(),
-        Some(field),
-        "focus stayed behind (no autofocus)"
-    );
+    // The dialog has the focus, and takes it back from the field behind it.
+    assert_ne!(driver.focused(), Some(field), "the dialog has the focus");
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_ne!(driver.focused(), Some(field), "the focus stays in it");
     driver
         .key_press(WindowId(1), Key::Character('x'), Modifiers::NONE)
         .unwrap();

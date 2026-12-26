@@ -837,20 +837,20 @@ fn tab_stays_in_the_topmost_dialog() {
     let open = with_role(&driver, AccessibilityRole::Button)[0];
     driver.perform(open, NativeAction::Click);
     driver.pump(SETTLE);
-    // The page's button and the lower dialog's two come first.
-    let buttons = with_role(&driver, AccessibilityRole::Button);
-    assert_eq!(buttons.len(), 5);
-    let stops = [
-        nth(&driver, WidgetKind::TextInput, 2),
-        buttons[3],
-        buttons[4],
-    ];
-    assert_eq!(driver.focused(), Some(stops[0]), "the first control");
+    let shared = driver.session().shared.clone();
+    let inside = |id: &WidgetId| !super::keyboard::behind_modal(&shared.state.borrow(), *id);
+    let mut stops = with_role(&driver, AccessibilityRole::Button);
+    assert_eq!(stops.len(), 5, "the page's and two in each dialog");
+    stops.retain(inside);
+    stops.insert(0, driver.focused().expect("a focus"));
+    let fields = (0..3).map(|n| nth(&driver, WidgetKind::TextInput, n));
+    let fields: Vec<_> = fields.filter(inside).collect();
+    assert_eq!(fields, stops[..1], "the dialog's first control");
+    assert_eq!(stops.len(), 3);
     for i in 1..=6 {
         tab(&mut driver);
         assert_eq!(driver.focused(), Some(stops[i % 3]), "Tab {i}");
     }
-    let shared = driver.session().shared.clone();
     let root = driver.window_hwnd(W).unwrap();
     for i in 0..3 {
         let from = driver.hwnd(stops[i]).unwrap();

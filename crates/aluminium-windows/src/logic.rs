@@ -512,6 +512,7 @@ pub(crate) fn ring_px(metrics: &ThemeMetrics, scale: f32) -> FocusRingBands {
 }
 
 /// `radii` in pixels.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn radii_px(radii: CornerRadii, scale: f32) -> CornerRadii {
     CornerRadii::new(
         radii.top_left * scale,
