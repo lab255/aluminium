@@ -52,7 +52,7 @@ pub(super) const RADIUS: f32 = 4.0;
 
 /// The text's inset from a single-line field's stroke, points: WinUI's
 /// `TextControlThemePadding` (10 leading, 6 trailing).
-const LINE_PADDING: (f32, f32) = (10.0, 6.0);
+pub(super) const LINE_PADDING: (f32, f32) = (10.0, 6.0);
 
 /// A text area's text inset inside its frame, points (leading and
 /// trailing, top and bottom), the frame's own 4 included: 12 at the sides

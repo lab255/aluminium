@@ -632,6 +632,41 @@ fn a_filled_card_that_becomes_rounder_repaints_what_fills_it() {
     assert!(apart(now, 0x1428DC) > 60, "round: {now:06x} in the corner");
 }
 
+/// G3: a number field is never narrower than its spin buttons and a short
+/// value, whatever width it is given; other fields are as narrow as asked.
+#[test]
+fn a_number_field_has_room_for_its_buttons_and_a_value() {
+    let _serial = serial();
+    for scale in SCALES {
+        let value = signal(100.0);
+        let mut driver = start(
+            App::new().window(
+                Window::new("Fields", move || {
+                    Column::new()
+                        .padding(20.0)
+                        .gap(8.0)
+                        .align(Align::Start)
+                        .child(NumberInput::new(0.0, 100.0).bind(value).width(20.0))
+                        .child(TextInput::new().width(20.0))
+                        .into()
+                })
+                .size(320.0, 200.0),
+            ),
+        );
+        driver.simulate_scale(W, scale).unwrap();
+        driver.pump(SETTLE);
+        let width = |kind| {
+            let id = nth(&driver, kind, 0);
+            driver.session().shared.state.borrow().widgets[&id.0]
+                .frame
+                .width
+        };
+        let number = width(WidgetKind::NumberInput);
+        assert!((55.0..=72.0).contains(&number), "at {scale}: {number} wide");
+        assert!((width(WidgetKind::TextInput) - 20.0).abs() < 1.0);
+    }
+}
+
 /// W9: a wide shadow fades evenly, without steps.
 #[test]
 fn a_wide_shadow_has_no_steps() {
