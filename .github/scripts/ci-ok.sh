@@ -6,7 +6,8 @@
 # images is empty (a docs-only pull request), `native` when the plan's
 # `native` is false, and `bench` when its `bench` is false. Anything else
 # (a failure, a cancellation, a job skipped for any other reason, a job
-# missing from `needs`, no plan) fails.
+# missing from `needs`, no plan) fails. So does a captures-only dispatch,
+# whatever its jobs say: they tested nothing.
 set -uo pipefail
 
 REQUIRED=(plan check native bench msrv deny typescript rebaseline)
@@ -32,6 +33,10 @@ may_skip() {
 }
 
 failed=0
+if [[ $(plan captures) == true ]]; then
+  echo "::error::captures only: this run took native captures and tested nothing, so it is no gate. It fails here on purpose; the captures are in its visual-<image> artifacts."
+  failed=1
+fi
 for job in "${REQUIRED[@]}"; do
   have=$(result "$job")
   if [[ $have == success ]]; then

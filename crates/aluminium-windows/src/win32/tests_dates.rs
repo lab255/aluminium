@@ -366,6 +366,8 @@ fn an_unavailable_day_is_disabled_and_reachable() {
 mod adjustable;
 #[path = "../../../../tests/native/own_name.rs"]
 mod own_name;
+#[path = "../../../../tests/native/pressable.rs"]
+mod pressable;
 
 #[path = "../../../../tests/native/color_picker.rs"]
 mod color_picker;
@@ -501,6 +503,19 @@ fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
     let _serial = serial();
     let _com = super::util::ComGuard::init();
     own_name::run(&mut Client::start(own_name::app()));
+}
+
+/// An ops client's `Surface` that can be pressed is called by the text it
+/// shows, whatever kind of text that is, and follows it.
+#[test]
+fn an_ops_clients_pressable_surface_is_named_by_the_text_it_shows() {
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    pressable::run(&mut Client::start(pressable::app()), |client, ops| {
+        client.driver.core().apply_ops(&ops).expect("the ops");
+        let batch = client.driver.core().flush();
+        own_name::Named::apply(client, batch);
+    });
 }
 
 /// A clickable surface the app has not named is called by the text it

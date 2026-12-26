@@ -10,6 +10,8 @@
 //     workerAdapter: string;          // file URL of the worker-side module
 //     createApp(): { app, handle };   // app: opaque, one per launch;
 //                                     // handle: a number any thread can use
+//     capabilities(headless): string; // what the run's backend will
+//                                     // declare, as JSON
 //     applyOps(app, json): void;      // before the run; throws on failure
 //     forward?(app, send): void;      // deliver event batches by calling
 //                                     // send(json) on this thread (Bun);
@@ -20,6 +22,8 @@
 //     delivered(app): number;         // event batches handed out so far
 //     free(app): void;                // an app that never ran
 //     closeHandle(handle): void;      // once the worker can no longer post
+//     stopped?(held): void;           // how much of the app its runtime still
+//                                     // held once stopped (tests)
 //   }
 //
 // The worker may die while the app runs (process.exit in app code). It then
@@ -61,9 +65,9 @@ function fontOf(batch) {
   }
 }
 
-function startWorker(native, entryUrl, handle, state) {
+function startWorker(native, entryUrl, handle, state, headless) {
   const worker = new Worker(new URL(WORKER), {
-    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state },
+    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state, capabilities: native.capabilities(headless) },
   });
   // Messages that arrive while the main thread is blocked in the native
   // loop are read when it returns.
@@ -85,6 +89,11 @@ function startWorker(native, entryUrl, handle, state) {
     worker,
     get exited() {
       return exited;
+    },
+    /** End the worker. Bun never settles `terminate()` for one that has exited. */
+    async end() {
+      if (exited !== null) return;
+      await Promise.race([worker.terminate(), new Promise((done) => worker.once('exit', done))]);
     },
     next(ms) {
       if (inbox.length) return Promise.resolve(inbox.shift());
@@ -108,15 +117,30 @@ function startWorker(native, entryUrl, handle, state) {
 }
 
 /**
+ * Tell the adapter's observer what the stopped app's runtime still holds. It
+ * hears nothing of an app that ends its worker, or is busy for too long,
+ * after the stop; and what it throws is reported and stops nothing.
+ */
+async function observeHeld(native, channel) {
+  const message = await channel.next(STOP_MS);
+  if (message.type !== 'held') return;
+  try {
+    native.stopped(message.held);
+  } catch (e) {
+    process.stderr.write(`aluminium: error in the adapter's stopped(): ${e && e.stack ? e.stack : e}\n`);
+  }
+}
+
+/**
  * Stop the worker: ask it to close the app's windows, wait, then end it.
  * Resolves to `null` when it stopped as asked, or to why it did not (it
  * had exited on its own, or did not answer in time).
  */
-async function stopWorker(channel) {
+async function stopWorker(native, channel) {
   let problem = null;
   if (channel.exited !== null) {
     problem = `the app's worker exited with code ${channel.exited} while the app was running`;
-    await channel.worker.terminate();
+    await channel.end();
     return problem;
   }
   try {
@@ -126,7 +150,10 @@ async function stopWorker(channel) {
   }
   for (;;) {
     const message = await channel.next(STOP_MS);
-    if (message.type === 'stopped') break;
+    if (message.type === 'stopped') {
+      if (native.stopped) await observeHeld(native, channel);
+      break;
+    }
     if (message.type === 'exit') {
       problem = `the app's worker exited with code ${message.code} while the app was running`;
       break;
@@ -136,7 +163,7 @@ async function stopWorker(channel) {
       break;
     }
   }
-  await channel.worker.terminate();
+  await channel.end();
   return problem;
 }
 
@@ -144,13 +171,13 @@ async function stopWorker(channel) {
  * Start the app in `entry` and apply its first frame. Resolves to the
  * running parts, or throws with the reason the app cannot start.
  */
-async function prepare(native, entry) {
+async function prepare(native, entry, headless) {
   const url = entryUrl(entry);
   const state = new Int32Array(new SharedArrayBuffer(8));
   const { app, handle } = native.createApp();
   let channel;
   try {
-    channel = startWorker(native, url, handle, state);
+    channel = startWorker(native, url, handle, state, headless);
   } catch (e) {
     native.free(app);
     native.closeHandle(handle);
@@ -159,7 +186,7 @@ async function prepare(native, entry) {
   const ready = await channel.next();
   if (ready.type !== 'ready') {
     native.free(app);
-    await channel.worker.terminate();
+    await channel.end();
     native.closeHandle(handle);
     const why = ready.type === 'exit' ? `the app's worker exited with code ${ready.code}` : ready.message;
     throw new Error(why);
@@ -181,7 +208,7 @@ async function prepare(native, entry) {
     }
   } catch (e) {
     native.free(app);
-    await stopWorker(channel);
+    await stopWorker(native, channel);
     native.closeHandle(handle);
     throw new Error(`the core rejected the first frame (a bug in aluminium): ${e.message}`);
   }
@@ -201,7 +228,7 @@ async function prepare(native, entry) {
 export async function runEntry(native, entry, { headless = false } = {}) {
   let parts;
   try {
-    parts = await prepare(native, entry);
+    parts = await prepare(native, entry, headless);
   } catch (e) {
     process.stderr.write(`alu: ${e.message}\n`);
     return 1;
@@ -214,7 +241,7 @@ export async function runEntry(native, entry, { headless = false } = {}) {
     process.stderr.write(`alu: ${e.message}\n`);
     failed = true;
   }
-  const problem = await stopWorker(channel);
+  const problem = await stopWorker(native, channel);
   native.closeHandle(handle);
   if (problem) {
     process.stderr.write(`alu: ${problem}\n`);
@@ -237,13 +264,13 @@ export async function runEntry(native, entry, { headless = false } = {}) {
  * app's answers. Once `close()` is called every other method throws.
  */
 export async function openEntry(native, entry) {
-  const { app, handle, channel, state } = await prepare(native, entry);
+  const { app, handle, channel, state } = await prepare(native, entry, true);
   let driver;
   try {
     driver = native.drive(app);
   } catch (e) {
     // Driving consumes the app even when it fails.
-    await stopWorker(channel);
+    await stopWorker(native, channel);
     native.closeHandle(handle);
     throw e;
   }
@@ -312,7 +339,7 @@ export async function openEntry(native, entry) {
         try {
           driver.free();
         } finally {
-          await stopWorker(channel);
+          await stopWorker(native, channel);
           native.closeHandle(handle);
         }
       })();

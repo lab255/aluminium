@@ -43,8 +43,8 @@ cargo run -p todo-rs         # inputs, lists, memos, empty states
 cargo run -p gallery-rs      # every widget + responsive demo (resize it!)
 ```
 
-Each Rust example except the gallery has a TypeScript twin, run through the
-`alu` CLI:
+The Rust examples up to the gallery, and the Notes showcase, have a TypeScript
+twin, run through the `alu` CLI:
 
 ```sh
 cargo run -p alu -- run examples/counter.ts

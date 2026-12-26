@@ -16,12 +16,28 @@
 // Node declarations of the same names; add that file to your tsconfig's
 // `include` when targeting `alu run` alone.
 
-import type { Key, ShapePath, SystemColor, WebViewFailureReason } from './wire.js';
+import type { Key, SystemColor, WebViewFailureReason } from './wire.js';
 import type { Cleanup, Scope, SignalOptions } from './reactive.js';
-import type { ColorTokenName, DesignKitOptions, LengthTokenName } from './kit.js';
+import type { Capabilities, ColorTokenName, DesignKitOptions, LengthTokenName } from './kit.js';
+import type { CommandsOptions, MenuEntry, ToolbarItem } from './shell.js';
 
 export type { Cleanup, Scope, SignalOptions };
 export type * from './kit.js';
+export * from './shell.js';
+export { cellStyle, cellWidth } from './cells.js';
+export type * from './cells.js';
+export { RowStore } from './rows.js';
+export type {
+  Cell,
+  CellLook,
+  ColumnWidth,
+  Items,
+  ListRow,
+  RowKey,
+  RowsHandle,
+  TableColumn,
+  TableSort,
+} from './rows.js';
 
 /**
  * The design-system components: buttons, fields, forms, pages, tabs and
@@ -261,6 +277,8 @@ export function registerFont(
 
 /** Modifier keys held with a key. */
 export interface Modifiers {
+  /** The platform's own for shortcuts: Command on a Mac, Control elsewhere. */
+  primary?: boolean;
   shift?: boolean;
   control?: boolean;
   alt?: boolean;
@@ -302,6 +320,48 @@ export interface CornerRadii {
   topRight?: number;
   bottomRight?: number;
   bottomLeft?: number;
+}
+
+/** An outline, scaled from its `viewBox` to the view's frame. */
+export interface ShapeOutline {
+  viewBox: [width: number, height: number];
+  /** As in SVG, with the commands M, L, H, V, Q, C and Z: `'M 0 0 L 8 8'`. */
+  d: string;
+  /** What is inside. Default: `'nonZero'`. */
+  fillRule?: 'nonZero' | 'evenOdd';
+}
+
+/** A colour that changes along a line through the shape. */
+export interface LinearGradient {
+  /** Where it starts, in parts of the frame. Default: `[0, 0]`. */
+  from?: [x: number, y: number];
+  /** Where it ends. Default: `[0, 1]`, the bottom. */
+  to?: [x: number, y: number];
+  stops: readonly (readonly [offset: number, color: HexColor])[];
+}
+
+/** A pointer over a view, in the view's own points. */
+export interface PointerEvent {
+  phase: 'down' | 'move' | 'up' | 'cancel';
+  x: number;
+  y: number;
+  /** The button of a press or a drag. */
+  button: 'primary' | 'secondary' | 'middle' | null;
+  /** Bits: shift 1, control 2, alt 4, meta 8. */
+  modifiers: number;
+  /** 2 for the second press of a double click. */
+  clickCount: number;
+}
+
+/** What assistive technology reads of a view that has a value, as a slider does. */
+export interface AccessibilityRange {
+  value: number;
+  min: number;
+  max: number;
+  /** How far one step goes. Default: 1. */
+  step?: number;
+  /** The value in words: `'half full'`. */
+  text?: string;
 }
 
 /** Which pointer interactions a view receives. */
@@ -496,8 +556,11 @@ export interface ViewMethods extends View {
   focusable(b?: Reactive<boolean>): this;
   /** Which pointer interactions the view receives. */
   pointerEvents(m: Reactive<PointerEvents>): this;
-  /** Ask for a context menu on secondary click. */
-  contextMenu(b?: Reactive<boolean>): this;
+  /**
+   * The menu a secondary click opens: entries, or a closure or signal of
+   * them. `true` asks for the platform's own, where the view has one.
+   */
+  contextMenu(menu?: boolean | Dynamic<readonly MenuEntry[]>): this;
   /** The name assistive technology announces. */
   accessibilityLabel(s: Reactive<string>): this;
   /** Extra help assistive technology reads after the name. */
@@ -530,13 +593,13 @@ export interface LayoutMethods extends BaseMethods {
   /** Margin on all edges, or `[horizontal, vertical]`. */
   margin(m: Edges): this;
   /** Fixed width. */
-  width(n: number): this;
+  width(n: Size): this;
   /** Fixed height. */
-  height(n: number): this;
-  minWidth(n: number): this;
-  minHeight(n: number): this;
-  maxWidth(n: number): this;
-  maxHeight(n: number): this;
+  height(n: Size): this;
+  minWidth(n: Size): this;
+  minHeight(n: Size): this;
+  maxWidth(n: Size): this;
+  maxHeight(n: Size): this;
   /** Grow to fill available space along the parent's main axis. */
   grow(n?: number): this;
   /** How much the view shrinks when space runs out (default 1). */
@@ -573,8 +636,30 @@ export interface EnabledMethod {
   controlSize(s: Reactive<ControlSize>): this;
 }
 
+/** A drawn outline, what fills it, and the pointer over it. */
+export interface DrawnMethods {
+  /** The pointer pressed, dragged or let go, or what `pointerEvents()` asks for. */
+  onPointer(f: (event: PointerEvent) => void): this;
+  /** A drawn outline in place of the box, in the view's frame. */
+  path(p: Reactive<ShapeOutline>): this;
+  /** Shape fill; see `path`. */
+  fill(c: Reactive<Color | null>): this;
+  /** Shape stroke; see `path`. */
+  stroke(s: Reactive<Stroke | null>): this;
+  /** Shape fill that changes along a line; see `path`. */
+  gradient(g: Reactive<LinearGradient | null>): this;
+}
+
 /** The visual layer of a `Surface`. */
-export interface SurfaceMethods {
+export interface SurfaceMethods extends DrawnMethods {
+  /**
+   * Give a drawn control a value for assistive technology, which reads it
+   * and, with `onAdjust`, sets it; `null` for none. The surface needs the
+   * role `'slider'` or `'spinButton'`, and does its own pointer and keys.
+   */
+  accessibilityRange(r: Reactive<AccessibilityRange | null>): this;
+  /** Assistive technology set the `accessibilityRange` to another value, which is within it. */
+  onAdjust(f: (value: number) => void): this;
   /** Fill colour. */
   background(c: Reactive<Color>): this;
   /** Border colour. */
@@ -587,15 +672,6 @@ export interface SurfaceMethods {
   cornerRadii(r: Reactive<CornerRadii>): this;
   /** A platform material behind the content, or `null` for none. */
   material(m: Reactive<Material | null>): this;
-  /**
-   * Shape outline, fill and stroke. The core has these props but no node
-   * kind draws a shape yet, so they have no visible effect today.
-   */
-  path(p: Reactive<ShapePath>): this;
-  /** Shape fill; see `path`. */
-  fill(c: Reactive<Color | null>): this;
-  /** Shape stroke; see `path`. */
-  stroke(s: Reactive<Stroke | null>): this;
 }
 
 // ---------------------------------------------------------------------------
@@ -616,6 +692,9 @@ export interface SurfaceBuilder extends StackMethods, ViewMethods, SurfaceMethod
   /** Whether the surface reports hover (set by `onHover`). */
   hoverable(b?: Reactive<boolean>): this;
 }
+
+/** A `Shape`: an outline with a fill, a stroke or a gradient. */
+export interface ShapeBuilder extends LayoutMethods, ViewMethods, DrawnMethods {}
 
 /** A `Text` label. */
 export interface TextBuilder extends LayoutMethods, ViewMethods, FontSizeMethod {
@@ -890,6 +969,12 @@ export function SecureInput(): TextInputBuilder;
  * material. Bare strings become `Text`.
  */
 export function Surface(...children: Child[]): SurfaceBuilder;
+/**
+ * An outline drawn in the view's frame:
+ * `Shape({ viewBox: [8, 8], d: 'M 0 0 L 8 8' }).stroke({ color: '#336699', width: 1 })`.
+ * Without a size of its own it is as big as its `viewBox`.
+ */
+export function Shape(path: Reactive<ShapeOutline>): ShapeBuilder;
 /** Vertical scrolling viewport around one content view. */
 export function Scroll(content: Child): ScrollBuilder;
 /** Flexible empty space that expands along the parent's main axis. */
@@ -945,6 +1030,13 @@ export interface WindowHandle {
   focus(): void;
 }
 
+/**
+ * What the platform's backend can do, by name: `capabilities.cellGrid`.
+ * Known from the first render on. One read in a closure is followed: a few
+ * (`statusItems`) are only known once the app has started.
+ */
+export const capabilities: Capabilities;
+
 /** The window being built. Call while building UI and keep the handle. */
 export function useWindow(): WindowHandle;
 
@@ -988,6 +1080,13 @@ export interface RunOptions {
   subtitle?: string;
   /** What the user may do to the window. All are on by default. */
   controls?: { resizable?: boolean; minimizable?: boolean; zoomable?: boolean; closable?: boolean };
+  /**
+   * The app's commands: its menu bar, and what toolbars and context menus
+   * name by id. Those of every window are the app's.
+   */
+  commands?: Dynamic<CommandsOptions>;
+  /** The window's toolbar, leading first. */
+  toolbar?: Dynamic<readonly ToolbarItem[]>;
   /**
    * The window's close button was pressed. Return `false` to keep the
    * window open; anything else closes it.

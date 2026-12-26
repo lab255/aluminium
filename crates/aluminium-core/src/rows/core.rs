@@ -132,6 +132,20 @@ pub enum Pin {
     Popover,
 }
 
+/// What a row whose height follows its hosted views needs.
+struct Grown {
+    /// The height its text needs.
+    own: f32,
+    /// The height each hosted view does.
+    cells: Vec<(ColumnId, f32)>,
+}
+
+impl Grown {
+    fn height(&self) -> f32 {
+        self.cells.iter().fold(self.own, |h, (_, c)| h.max(*c))
+    }
+}
+
 /// The rows core of one table.
 pub struct RowsCore<K> {
     table: Option<WidgetId>,
@@ -178,9 +192,9 @@ pub struct RowsCore<K> {
     /// The model's columns, in order: cell `i` of a row is in column
     /// `columns[i]`.
     columns: Vec<ColumnId>,
-    /// Rows a hosted view made taller than their text: the height it
-    /// needs, kept while the row is built.
-    grown: HashMap<RowId, f32>,
+    /// The rows whose height follows their hosted views, kept while the row
+    /// is built.
+    grown: HashMap<RowId, Grown>,
     /// Widgets hosted in rows, to the row: what pins their row.
     hosted_widgets: HashMap<WidgetId, RowId>,
     /// Whether Return would activate a row now (`TableActivates`), as
@@ -784,19 +798,19 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         row.label = content.label;
         row.help = content.help;
         row.identifier = content.identifier;
+        if let Some(grown) = self.grown.get_mut(&id) {
+            grown.own = row.height;
+            row.height = grown.height();
+        }
         self.stamp_mounts(&mut row);
         row
     }
 
-    /// Give `row`'s hosted cells the mount and size they already have, and
-    /// the row the height its hosted views need, if it has them.
+    /// Give `row`'s hosted cells the mount and size they already have.
     fn stamp_mounts(&self, row: &mut TableRow) {
         let Some(keys) = self.hosts.get(&row.id) else {
             return;
         };
-        if let Some(h) = self.grown.get(&row.id) {
-            row.height = row.height.max(*h);
-        }
         let sent = self.sent.get(&row.id);
         for (i, cell) in row.cells.iter_mut().enumerate() {
             let Some(column) = self.columns.get(i) else {
@@ -816,34 +830,48 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }
     }
 
-    /// Hosted cell `cell`'s content measured `size`: the row is put again
-    /// with it, `grow` (if given) the least height the row then needs.
-    pub fn cell_sized(
+    /// The height row `row` has now that its hosted views need `needs`
+    /// (none where the height does not follow them). [`Self::cells_sized`]
+    /// then puts the row again with it.
+    pub fn height_with(&mut self, row: RowId, needs: Option<&[(ColumnId, f32)]>) -> Option<f32> {
+        let sent = self.sent.get(&row)?;
+        let Some(needs) = needs else {
+            return Some(sent.height);
+        };
+        let grown = self.grown.entry(row).or_insert_with(|| Grown {
+            own: sent.height,
+            cells: Vec::new(),
+        });
+        for (column, need) in needs {
+            match grown.cells.iter_mut().find(|(c, _)| c == column) {
+                Some((_, h)) => *h = *need,
+                None => grown.cells.push((*column, *need)),
+            }
+        }
+        Some(grown.height())
+    }
+
+    /// The hosted cells of row `row` are laid out at `sizes`, in a row
+    /// `height` tall: it is put again, once, unless it was sent so.
+    pub fn cells_sized(
         &mut self,
-        cell: CellKey,
-        size: (f32, f32),
-        grow: Option<f32>,
+        row: RowId,
+        height: f32,
+        sizes: &[(CellKey, (f32, f32))],
         out: &mut Vec<Out>,
     ) {
-        let (Some(&index), Some(sent)) = (self.held.get(&cell.row), self.sent.get(&cell.row))
-        else {
-            return;
-        };
-        let Some(i) = self.columns.iter().position(|c| *c == cell.column) else {
+        let (Some(&index), Some(sent)) = (self.held.get(&row), self.sent.get(&row)) else {
             return;
         };
         let mut row = sent.clone();
         row.index = index;
-        match row.cells.get_mut(i).and_then(|c| c.hosted.as_mut()) {
-            Some(h) if h.mount == cell.mount => {
-                h.width = size.0;
-                h.height = size.1;
+        row.height = height;
+        for (cell, size) in sizes {
+            let i = self.columns.iter().position(|c| *c == cell.column);
+            let hosted = i.and_then(|i| row.cells.get_mut(i)?.hosted.as_mut());
+            if let Some(h) = hosted.filter(|h| h.mount == cell.mount) {
+                (h.width, h.height) = *size;
             }
-            _ => return,
-        }
-        if let Some(least) = grow.filter(|h| *h > row.height) {
-            row.height = least;
-            self.grown.insert(row.id, least);
         }
         if self.sent.get(&row.id) == Some(&row) {
             return;
@@ -852,7 +880,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         self.sent.insert(row.id, row.clone());
         self.stats.put_rows += 1;
         out.push(Out::Mutation(Mutation::PutRows {
-            id: cell.table,
+            id: self.id(),
             rows: vec![row],
         }));
     }
@@ -897,7 +925,20 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             if !fresh && !self.pinned(row.id) {
                 let old = self.hosts.remove(&row.id).unwrap_or_default();
                 if !old.is_empty() {
-                    self.grown.remove(&row.id);
+                    // Its new views are measured as they are mounted: until
+                    // then those still in it need what they did.
+                    if let Some(grown) = self.grown.get_mut(&row.id) {
+                        let columns = &self.columns;
+                        grown.cells.retain(|(column, _)| {
+                            let i = columns.iter().position(|c| c == column);
+                            i.and_then(|i| row.cells.get(i))
+                                .is_some_and(|c| c.hosted.is_some())
+                        });
+                        row.height = grown.height();
+                        if grown.cells.is_empty() {
+                            self.grown.remove(&row.id);
+                        }
+                    }
                     self.hosted_widgets.retain(|_, r| *r != row.id);
                 }
                 out.extend(old.into_iter().map(Out::Unmount));
@@ -1208,12 +1249,12 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }
     }
 
-    /// Where hosted cell `cell` is: its placement and its row's height.
-    pub fn hosted_slot(&self, cell: CellKey) -> Option<(crate::protocol::HostedPlacement, f32)> {
+    /// Where in its cell the content of `cell` goes, if it is still there.
+    pub fn hosted_slot(&self, cell: CellKey) -> Option<crate::protocol::HostedPlacement> {
         let row = self.sent.get(&cell.row)?;
         let i = self.columns.iter().position(|c| *c == cell.column)?;
         let hosted = row.cells.get(i)?.hosted?;
-        (hosted.mount == cell.mount).then_some((hosted.placement, row.height))
+        (hosted.mount == cell.mount).then_some(hosted.placement)
     }
 
     pub fn row_of_widget(&self, widget: WidgetId) -> Option<RowId> {

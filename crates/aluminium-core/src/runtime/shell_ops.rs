@@ -23,17 +23,18 @@
 //! **Hosted cells.** [`HostedCells`] is the ledger of `CellsWanted`
 //! requests: each requested cell gets exactly one `CellsReleased`, whether
 //! its content was attached, came too late or never came, and a factory
-//! retires once after its last cell is released and no row names it. The
-//! rows core (W6-C) feeds it; until then `Op::AttachCell` for a live cell
-//! ends in a stub that keeps the content detached.
+//! retires once after its last cell is released and no row names it. A
+//! `List`'s or `Table`'s row asks for its cells as they are mounted
+//! ([`want_cell`]) and shows what `Op::AttachCell` brings.
 
 use super::tree::{
-    AppEvent, CallbackId, CellRequest, CommandSpec, MenuEntrySpec, NodeEventKind, NodeId, Op,
-    OpError, ToolbarItemRoleSpec, ToolbarItemSpec,
+    AppEvent, CallbackId, CellRequest, CommandGroupSpec, CommandSpec, MenuEntrySpec, NodeEventKind,
+    NodeId, Op, OpError, StandardCommandsSpec, ToolbarItemRoleSpec, ToolbarItemSpec,
 };
 use super::CoreInner;
 use crate::components::shell::{
-    Alert, AlertAction, Command, CommandGroup, Commands, StandardCommands,
+    sidebar_toggle_item, Alert, AlertAction, Command, CommandGroup, Commands, StandardCommands,
+    WindowShell,
 };
 use crate::protocol::{
     AlertAnswer, AlertOptions, ButtonRole, CellFrame, CellKey, Mutation, Prop, WindowId,
@@ -191,6 +192,7 @@ pub(crate) fn forget_window(rc: &Rc<RefCell<CoreInner>>, window: WindowId) {
             ops.toast_holds.remove(&window),
             ops.toasts.remove(&window),
             ops.toolbars.remove(&window),
+            ops.window_shells.remove(&window),
         )
     };
     for dialog in &dropped.0 {
@@ -278,8 +280,29 @@ impl Drop for Revision {
     }
 }
 
-/// A command as registered: the shell command and its state.
-type Registered = (Command, Rc<CommandState>);
+/// A command as registered: the shell command, its state and what the
+/// client declared.
+#[derive(Clone)]
+struct Registered {
+    command: Command,
+    state: Rc<CommandState>,
+    spec: Rc<CommandSpec>,
+}
+
+impl Registered {
+    /// Whether `spec` declares this very command again: the same callback
+    /// and the same look. What [`Op::SetCommandState`] sets may differ, but
+    /// not whether it is a toggle: its items are built as one or the other.
+    fn is(&self, spec: &CommandSpec) -> bool {
+        let state = CommandSpec {
+            enabled: self.spec.enabled,
+            checked: self.spec.checked,
+            ..spec.clone()
+        };
+        *self.spec == state
+            && self.state.checked.get_untracked().is_some() == spec.checked.is_some()
+    }
+}
 
 /// The ops client's commands: the shell they are lowered into, and the
 /// current registration of each.
@@ -290,6 +313,31 @@ struct OpsCommands {
     installed: bool,
     /// The current command of each id, with its state signals.
     by_id: HashMap<String, Registered>,
+    /// What the menu bar was built from, beside the commands.
+    groups: Vec<(CommandGroupSpec, Vec<MenuEntrySpec>)>,
+    standard: StandardCommandsSpec,
+}
+
+impl OpsCommands {
+    /// Every command the menu bar shows.
+    fn in_menu_bar(&self) -> HashSet<&str> {
+        fn add<'a>(entries: &'a [MenuEntrySpec], out: &mut HashSet<&'a str>) {
+            for entry in entries {
+                match entry {
+                    MenuEntrySpec::Command(id) => {
+                        out.insert(id);
+                    }
+                    MenuEntrySpec::Submenu { entries, .. } => add(entries, out),
+                    MenuEntrySpec::Separator => {}
+                }
+            }
+        }
+        let mut out = HashSet::new();
+        for (_, entries) in &self.groups {
+            add(entries, &mut out);
+        }
+        out
+    }
 }
 
 /// The ops client's shell state, kept in the core.
@@ -299,6 +347,9 @@ pub(crate) struct ShellOps {
     requests: HashSet<u64>,
     ledger: Rc<Ledger>,
     commands: Option<OpsCommands>,
+    /// The title of the first window the client opened: the app's name, as
+    /// [`App::name`](crate::App::name) defaults to, when the app has none.
+    name: Option<String>,
     /// Bumped by each `SetCommands`: the menu bar and toolbars rebuild.
     /// Made by whichever is installed first, so a toolbar set before any
     /// command follows them too.
@@ -308,6 +359,9 @@ pub(crate) struct ShellOps {
     before_init: Vec<BeforeInit>,
     /// Each client window's toolbar items, read by its toolbar's builder.
     toolbars: HashMap<WindowId, Signal<Vec<ToolbarItemSpec>>>,
+    /// What each client window keeps for the shell components, made when it
+    /// is first asked for: a Rust window provides its own as a context.
+    window_shells: HashMap<WindowId, Rc<WindowShell>>,
     /// Each node's context menu.
     context_menus: HashMap<NodeId, Vec<MenuEntrySpec>>,
     /// Each client window's toast queue.
@@ -381,6 +435,17 @@ impl ShellOps {
         }
         let outbox = self.outbox();
         for (table, keys) in by_table {
+            if let Some(Outgoing::Event(AppEvent::Node {
+                id,
+                kind: NodeEventKind::CellsReleased(released),
+                ..
+            })) = outbox.0.borrow_mut().last_mut()
+            {
+                if *id == table {
+                    released.extend(keys);
+                    continue;
+                }
+            }
             outbox.event(AppEvent::Node {
                 id: table,
                 seq: 0,
@@ -458,6 +523,7 @@ pub(crate) fn shutdown(rc: &Rc<RefCell<CoreInner>>) {
             ops.commands.take(),
             ops.revision.take(),
             std::mem::take(&mut ops.toolbars),
+            std::mem::take(&mut ops.window_shells),
             std::mem::take(&mut ops.context_menus),
             std::mem::take(&mut ops.toasts),
             std::mem::take(&mut ops.toast_holds),
@@ -562,7 +628,7 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> 
                 .commands
                 .as_ref()
                 .and_then(|c| c.by_id.get(&command))
-                .map(|(_, state)| state.clone());
+                .map(|c| c.state.clone());
             let revision = inner.shell_ops.revision.as_ref().map(|r| r.signal);
             drop(inner);
             let Some(state) = state else {
@@ -913,7 +979,11 @@ fn command(spec: &CommandSpec, ledger: &Rc<Ledger>, outbox: &Outbox) -> Register
             window,
         });
     });
-    (c, state)
+    Registered {
+        command: c,
+        state,
+        spec: Rc::new(spec.clone()),
+    }
 }
 
 /// A command's confirmation, from the alert the client described.
@@ -968,8 +1038,8 @@ fn group_commands(
     for entry in entries {
         match entry {
             MenuEntrySpec::Command(id) => {
-                if let Some((c, ..)) = by_id.get(id) {
-                    out.push(c.clone());
+                if let Some(c) = by_id.get(id) {
+                    out.push(c.command.clone());
                 }
             }
             MenuEntrySpec::Separator => {}
@@ -988,8 +1058,8 @@ fn group_commands(
 fn set_commands(
     rc: &Rc<RefCell<CoreInner>>,
     specs: Vec<CommandSpec>,
-    groups: Vec<(super::tree::CommandGroupSpec, Vec<MenuEntrySpec>)>,
-    standard: super::tree::StandardCommandsSpec,
+    groups: Vec<(CommandGroupSpec, Vec<MenuEntrySpec>)>,
+    standard: StandardCommandsSpec,
 ) -> Result<(), OpError> {
     let mut ids = HashSet::new();
     for spec in &specs {
@@ -1007,9 +1077,26 @@ fn set_commands(
         let inner = rc.borrow();
         (inner.shell_ops.ledger.clone(), inner.shell_ops.outbox())
     };
+    // A command declared again as it was stays registered, so what shows
+    // it need not be built again.
+    let kept: HashMap<String, Registered> = {
+        let inner = rc.borrow();
+        let old = inner.shell_ops.commands.as_ref();
+        specs
+            .iter()
+            .filter_map(|spec| {
+                let known = old?.by_id.get(&spec.id)?;
+                known.is(spec).then(|| (spec.id.clone(), known.clone()))
+            })
+            .collect()
+    };
     let by_id: HashMap<String, Registered> = specs
         .iter()
-        .map(|spec| (spec.id.clone(), command(spec, &ledger, &outbox)))
+        .map(|spec| {
+            let registered = kept.get(&spec.id).cloned();
+            let new = || command(spec, &ledger, &outbox);
+            (spec.id.clone(), registered.unwrap_or_else(new))
+        })
         .collect();
     let mut commands = Commands::new();
     commands.standard = StandardCommands {
@@ -1028,33 +1115,98 @@ fn set_commands(
             .borrow()
             .app
             .upgrade()
-            .and_then(|app| app.shell.0.as_ref().map(|s| s.name()))
-            .filter(|n| !n.is_empty());
+            .and_then(|app| {
+                let named = app.shell.0.as_ref().map(|s| s.name());
+                named
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| app.windows.first().map(|w| w.title.clone()))
+            })
+            .or_else(|| rc.borrow().shell_ops.name.clone());
         let shell = Rc::new(crate::components::shell::OpsShell::new(name));
         shell.replace_commands(commands);
         rc.borrow_mut().shell_ops.commands = Some(OpsCommands {
             shell,
             installed: false,
             by_id,
+            groups,
+            standard,
         });
         install_commands(rc);
     } else {
+        // Commands that only context menus show come and go with the views
+        // that have them, often while the user types: the menu bar and the
+        // toolbars, with the search field in one, are left alone then.
+        let shown_changed = {
+            let inner = rc.borrow();
+            let old = inner.shell_ops.commands.as_ref().expect("just checked");
+            let mut shown: HashSet<String> =
+                old.in_menu_bar().into_iter().map(String::from).collect();
+            for items in inner.shell_ops.toolbars.values() {
+                shown.extend(items.with_untracked(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| match &item.role {
+                            ToolbarItemRoleSpec::Command(id) => Some(id.clone()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+            old.groups != groups
+                || old.standard != standard
+                || shown.iter().any(|id| !kept.contains_key(id))
+        };
         let (shell, old) = {
             let mut inner = rc.borrow_mut();
             let ops = inner.shell_ops.commands.as_mut().expect("just checked");
             let old = std::mem::replace(&mut ops.by_id, by_id);
+            ops.groups = groups;
+            ops.standard = standard;
             (ops.shell.clone(), old)
         };
-        shell.replace_commands(commands);
-        // The menu bar and the toolbars rebuild from the new commands; an
-        // open menu keeps the old ones until it goes.
         let revision = commands_revision(rc);
         let _core = super::context::CurrentCoreGuard::enter(rc);
-        revision.update(|r| *r += 1);
+        if shown_changed {
+            // The menu bar and the toolbars rebuild from the new commands;
+            // an open menu keeps the old ones until it goes.
+            shell.replace_commands(commands);
+            revision.update(|r| *r += 1);
+        }
+        crate::reactive::batch(|| {
+            for spec in specs.iter().filter(|s| kept.contains_key(&s.id)) {
+                let state = &kept[&spec.id].state;
+                if state.enabled.get_untracked() != spec.enabled {
+                    state.enabled.set(spec.enabled);
+                }
+                if state.checked.get_untracked() != spec.checked {
+                    state.checked.set(spec.checked);
+                }
+            }
+        });
         drop(old);
     }
     super::context::release_parked(rc);
     Ok(())
+}
+
+/// The client opened a window called `title`: its first names the app (its
+/// menu, About and Quit), unless the app has a name.
+pub(crate) fn name_app(rc: &Rc<RefCell<CoreInner>>, title: &str) {
+    let named = {
+        let mut inner = rc.borrow_mut();
+        if inner.shell_ops.name.is_some() {
+            return;
+        }
+        inner.shell_ops.name = Some(title.into());
+        let commands = inner.shell_ops.commands.as_ref();
+        commands.is_some_and(|c| c.shell.name_if_none(title))
+    };
+    // A menu bar that is up shows the name.
+    if named {
+        let revision = commands_revision(rc);
+        let _core = super::context::CurrentCoreGuard::enter(rc);
+        revision.update(|r| *r += 1);
+    }
 }
 
 /// The signal each `SetCommands` bumps.
@@ -1101,7 +1253,7 @@ fn current_command(rc: &Rc<RefCell<CoreInner>>, id: &str) -> Option<Command> {
         .as_ref()?
         .by_id
         .get(id)
-        .map(|(c, ..)| c.clone())
+        .map(|c| c.command.clone())
 }
 
 fn is_known(inner: &CoreInner, id: &str) -> bool {
@@ -1135,15 +1287,49 @@ fn set_toolbar(
     Ok(())
 }
 
+/// What the shell components of the client window being built share.
+/// `None` in a Rust window, and outside any.
+pub(crate) fn client_window_shell() -> Option<Rc<WindowShell>> {
+    let (window, rc) = super::context::current_window_in_core().ok()?;
+    window_shell(&rc, window)
+}
+
+/// `window`'s, if the client opened it and it is still open.
+pub(crate) fn window_shell(
+    rc: &Rc<RefCell<CoreInner>>,
+    window: WindowId,
+) -> Option<Rc<WindowShell>> {
+    let scope = {
+        let inner = rc.try_borrow().ok()?;
+        if let Some(shell) = inner.shell_ops.window_shells.get(&window) {
+            return Some(shell.clone());
+        }
+        inner.tree.client_window(window).ok()?;
+        inner.composite.window_scope(window)?
+    };
+    let shell = Rc::new(crate::reactive::run_in_scope(scope, WindowShell::new));
+    let shells = &mut rc.borrow_mut().shell_ops.window_shells;
+    Some(shells.entry(window).or_insert(shell).clone())
+}
+
 /// Show `items` in `window`'s toolbar, unless the window has closed.
 fn install_toolbar(rc: &Rc<RefCell<CoreInner>>, window: WindowId, items: Vec<ToolbarItemSpec>) {
     if rc.borrow().tree.client_window(window).is_err() {
         return;
     }
+    let Some(shell) = window_shell(rc, window) else {
+        return;
+    };
+    // Without items, or on a backend without toolbars, there is none for the
+    // sidebar's toggle to be in.
+    let shown = !items.is_empty() && rc.borrow().capabilities.toolbars;
     let existing = rc.borrow().shell_ops.toolbars.get(&window).copied();
     if let Some(signal) = existing {
         let _core = super::context::CurrentCoreGuard::enter(rc);
-        signal.set(items);
+        crate::reactive::batch(|| {
+            signal.set(items);
+            shell.shell_toolbar.set(shown);
+        });
         super::context::release_parked(rc);
         return;
     }
@@ -1153,13 +1339,19 @@ fn install_toolbar(rc: &Rc<RefCell<CoreInner>>, window: WindowId, items: Vec<Too
     let handle = super::context::host_handle(rc);
     in_window(rc, window, || {
         let items = signal(items);
+        shell.shell_toolbar.set(shown);
         let builder = Rc::new(move || {
             revision.get();
             let mut toolbar = crate::view::Toolbar::new();
             let Some(rc) = weak.upgrade() else {
                 return toolbar;
             };
-            for spec in items.get() {
+            let items = items.get();
+            if !items.is_empty() {
+                let shell = shell.clone();
+                toolbar = toolbar.leading(move || sidebar_toggle_item(&shell));
+            }
+            for spec in items {
                 for item in toolbar_items(&rc, window, spec, &outbox) {
                     toolbar = toolbar.item(item);
                 }
@@ -1264,15 +1456,31 @@ fn set_context_menu(
     {
         let inner = rc.borrow();
         inner.tree.owned(id)?;
+        let composite = inner.composite.composites.get(&id);
+        if composite.is_some_and(|c| !c.spec.context_menu) {
+            return Err(OpError::UnknownProp {
+                id,
+                name: "ContextMenu".into(),
+            });
+        }
         check_entries(&entries, &|c| is_known(&inner, c), true)?;
     }
     let has = !entries.is_empty();
     {
         let mut inner = rc.borrow_mut();
-        if has {
-            inner.shell_ops.context_menus.insert(id, entries);
+        let had = if has {
+            inner.shell_ops.context_menus.insert(id, entries).is_some()
         } else {
-            inner.shell_ops.context_menus.remove(&id);
+            inner.shell_ops.context_menus.remove(&id).is_some()
+        };
+        if inner.composite.composites.contains_key(&id) {
+            drop(inner);
+            // The entries are read when the menu opens; whether there is
+            // one is part of what the kind builds.
+            if had != has {
+                super::tree::composite::host::bump(rc, id);
+            }
+            return Ok(());
         }
         inner.tree.apply_client_op(Op::SetProp {
             id,
@@ -1280,6 +1488,35 @@ fn set_context_menu(
         })?;
     }
     Ok(())
+}
+
+/// The context menu the ops client gave the composite `id`, if any: built
+/// anew from its entries each time it opens.
+pub(crate) fn client_menu(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: NodeId,
+) -> Option<Rc<dyn Fn() -> crate::view::Menu>> {
+    rc.borrow().shell_ops.context_menus.get(&id)?;
+    let weak = Rc::downgrade(rc);
+    Some(Rc::new(move || {
+        let menu = crate::view::Menu::new("");
+        let Some(rc) = weak.upgrade() else {
+            return menu;
+        };
+        let entries = rc.borrow().shell_ops.context_menus.get(&id).cloned();
+        context_entries(&rc, menu, &entries.unwrap_or_default())
+    }))
+}
+
+/// The row menu of composite `id` opens for the rows `keys`. In the order
+/// of the commands it may invoke.
+pub(crate) fn row_menu_shown(rc: &Rc<RefCell<CoreInner>>, id: NodeId, keys: Vec<String>) {
+    let outbox = rc.borrow().shell_ops.outbox();
+    outbox.event(AppEvent::Node {
+        id,
+        seq: 0,
+        kind: NodeEventKind::RowMenuShown(keys),
+    });
 }
 
 /// The context menu the ops client gave the node of `widget`, as the
@@ -1339,13 +1576,15 @@ fn context_entries(
 // Hosted cells
 
 /// One requested cell, until its `CellsReleased`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct LiveCell {
     table: NodeId,
     factory: CallbackId,
-    /// The content the client attached, kept detached by the stub until
-    /// the rows core mounts it (W6-C).
+    /// The content the client attached. A cell with a `shown` mounts it
+    /// from there; without one it stays detached (`UiCore::want_cells`).
     content: Option<NodeId>,
+    /// Told of the content when it is attached.
+    shown: Option<Signal<Option<NodeId>>>,
 }
 
 /// The ledger of hosted cells (`WAVE6.md` §2.5, "Hosted cells").
@@ -1356,6 +1595,8 @@ pub(crate) struct HostedCells {
     named: HashMap<CallbackId, usize>,
     /// Factories with a live registration in the ledger.
     registrations: HashMap<CallbackId, Rc<Registration>>,
+    /// How many cells were mounted, which tells two of them apart.
+    mounts: u32,
 }
 
 impl HostedCells {
@@ -1417,6 +1658,46 @@ fn settle_factory(ops: &mut ShellOps, factory: CallbackId) -> Option<Rc<Registra
 /// `CellsWanted` names each cell and the factory to run. A request for a
 /// cell already live is a bug in the rows core and is skipped.
 pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: Vec<CellRequest>) {
+    want(rc, table, requests, None);
+}
+
+/// A registration of `factory`, held by a row that names it.
+pub(crate) fn keep_factory(rc: &Rc<RefCell<CoreInner>>, factory: CallbackId) -> Rc<Registration> {
+    rc.borrow().shell_ops.ledger.register(factory)
+}
+
+/// Ask the client for one cell of composite `table`, whose content `shown`
+/// is told of. The key is new; it means nothing to the client but which
+/// cell it answers for.
+pub(crate) fn want_cell(
+    rc: &Rc<RefCell<CoreInner>>,
+    table: NodeId,
+    factory: CallbackId,
+    column: crate::protocol::ColumnId,
+    shown: Signal<Option<NodeId>>,
+) -> CellKey {
+    let mount = {
+        let mounts = &mut rc.borrow_mut().shell_ops.cells.mounts;
+        *mounts = mounts.wrapping_add(1);
+        *mounts
+    };
+    let (widget, row) = (crate::protocol::WidgetId(0), crate::protocol::RowId(0));
+    let cell = CellKey::new(widget, row, column, mount);
+    want(
+        rc,
+        table,
+        vec![CellRequest::new(cell, factory)],
+        Some(shown),
+    );
+    cell
+}
+
+fn want(
+    rc: &Rc<RefCell<CoreInner>>,
+    table: NodeId,
+    requests: Vec<CellRequest>,
+    shown: Option<Signal<Option<NodeId>>>,
+) {
     let mut inner = rc.borrow_mut();
     let mut sent = Vec::new();
     for request in requests {
@@ -1430,6 +1711,7 @@ pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: V
                 table,
                 factory: request.factory,
                 content: None,
+                shown,
             },
         );
         if !inner
@@ -1450,7 +1732,19 @@ pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: V
     if sent.is_empty() {
         return;
     }
+    // Rows built together ask together.
     let outbox = inner.shell_ops.outbox();
+    if let Some(Outgoing::Event(AppEvent::Node {
+        id,
+        kind: NodeEventKind::CellsWanted(wanted),
+        ..
+    })) = outbox.0.borrow_mut().last_mut()
+    {
+        if *id == table {
+            wanted.extend(sent);
+            return;
+        }
+    }
     outbox.event(AppEvent::Node {
         id: table,
         seq: 0,
@@ -1505,15 +1799,27 @@ fn attach_cell(rc: &Rc<RefCell<CoreInner>>, cell: CellKey, content: NodeId) -> R
         match inner.shell_ops.cells.live.get_mut(&cell) {
             Some(live) if live.content.is_none() => {
                 live.content = Some(content);
-                true
+                let (shown, table) = (live.shown, live.table);
+                if shown.is_some() {
+                    // Kept, as a slot's child is, when the row that shows
+                    // it is built anew.
+                    let key = inner.tree.key(content)?;
+                    inner.tree.nodes[key].slot_owner = Some(table);
+                }
+                Some(shown)
             }
             // A second attach for the same request replaces nothing: the
             // late content is disposed like one for a dead key.
-            _ => false,
+            _ => None,
         }
     };
-    if !live {
-        dispose(rc, content);
+    match live {
+        Some(Some(shown)) => {
+            let _core = super::context::CurrentCoreGuard::enter(rc);
+            let _ = shown.try_set(Some(content));
+        }
+        Some(None) => {}
+        None => dispose(rc, content),
     }
     Ok(())
 }

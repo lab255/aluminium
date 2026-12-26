@@ -18,15 +18,20 @@
 //                                              // relative to the entry
 //     attach(runtime: Runtime): void;          // called once, on load
 //     teardown(): void;                        // the app's last window closed
+//     platform: 'macos' | 'windows' | 'linux'; // whose keyboard it has
 //   }
 //   interface Runtime {
 //     loaded(): number;   // module evaluation is over: how many windows
 //                         // run() declared (later run() calls throw)
+//     capabilities(json: string): void; // what the backend can do, as JSON:
+//                         // before start(), and again if it changes
 //     start(): void;      // the app runs: build and open those windows
 //     dispatch(events: string | AppEvent[]): void; // an AppEvent[] batch
 //     stop(): void;       // the app ended with windows open (the host
 //                         // dropped it, or its backend returned): dispose
 //                         // them as a close would, sending nothing
+//     held(): object;     // how much of the app is still held, by what it is
+//                         // (tests: all zero once the app has stopped)
 //   }
 //
 // Plain modern JavaScript with no TS syntax: hosts load it unchanged.
@@ -39,14 +44,21 @@ import {
   untrack,
   onCleanup,
   createScope,
+  __liveScopes,
 } from './reactive.js';
 import { schema } from './schema.js';
+import * as shell from './shell.js';
+import { heldCells } from './rows.js';
+import { cellInput, framesDue, isFrameTimer } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
 import * as ui from './ui.js';
 export { ui };
 
 export { batch, untrack, onCleanup, createScope };
+export { RowStore } from './rows.js';
+export { cellStyle, cellWidth } from './cells.js';
+export { invokeCommand, openFileDialog, saveFileDialog, showDialog, showToast } from './shell.js';
 
 const HOST = Symbol.for('aluminium.host');
 const TIMERS = Symbol.for('aluminium.timers');
@@ -153,6 +165,11 @@ function apiName(name) {
   return name[0].toLowerCase() + name.slice(1);
 }
 
+/** The API's name for a wire field: `cell_grid` is `cellGrid`. */
+function camel(name) {
+  return apiName(name.replace(/_([a-z])/g, (_, c) => c.toUpperCase()));
+}
+
 /** A component's colour: a theme token by name, `{ light, dark }`, or any `wireColor`. */
 function themeColor(c) {
   if (typeof c === 'string' && c[0] !== '#') {
@@ -207,6 +224,8 @@ function edges(e) {
 }
 
 const MODIFIER_BITS = { shift: 1, control: 2, alt: 4, meta: 8 };
+/** The bit of the platform's main modifier: Command on a Mac, or Control. */
+const primary = () => (host().platform === 'macos' ? MODIFIER_BITS.meta : MODIFIER_BITS.control);
 
 function wireKey(key) {
   if (typeof key === 'string' && [...key].length === 1) return { Character: key };
@@ -218,6 +237,7 @@ function wireKey(key) {
 function modifierBits(mods) {
   let bits = 0;
   for (const [name, bit] of Object.entries(MODIFIER_BITS)) if (mods && mods[name]) bits |= bit;
+  if (mods && mods.primary) bits |= primary();
   return bits;
 }
 
@@ -303,22 +323,109 @@ let nextWindow = 1;
 
 function emit(op) {
   pending.push(op);
-  if (!flushQueued) {
-    flushQueued = true;
-    // Writes made from promise callbacks (an async handler) are sent at the
-    // end of their microtask.
-    Promise.resolve().then(flushOps);
+  schedule();
+}
+
+/** An op that is written as JSON already. */
+class RawOp {
+  constructor(json) {
+    this.json = json;
   }
 }
 
+/**
+ * Queue the op `json` (long lists and cell frames, written once). `rowsOf`:
+ * the list whose rows it writes.
+ */
+function emitRaw(json, rowsOf) {
+  const op = new RawOp(json);
+  op.rowsOf = rowsOf;
+  emit(op);
+}
+
+/**
+ * Queue the op that selects rows of the list `id`, ahead of the edits of its
+ * rows that are not sent yet. The core drops a selected row that goes, and
+ * says so: it has to know of the new selection by then, or its report would
+ * undo it. A selected row may come later than its selection.
+ */
+function emitSelection(id, op) {
+  const at = pending.findIndex((p) => p.rowsOf === id);
+  if (at < 0) pending.push(op);
+  else pending.splice(at, 0, op);
+  schedule();
+}
+
+/** Ops for a batch of their own, after the one that is queued. */
+let apart = [];
+
+/** Queue `op` where no other op the core refuses can take it along. */
+function emitApart(op) {
+  apart.push(op);
+  schedule();
+}
+
+/** Send what is queued at the end of the turn. */
+function schedule() {
+  if (flushQueued) return;
+  flushQueued = true;
+  // Writes made from promise callbacks (an async handler) are sent at the
+  // end of their microtask.
+  Promise.resolve().then(flushOps);
+}
+
+/** What still has ops to queue before the next batch goes, by who it is. */
+const beforeNextFlush = new Map();
+
+function beforeFlush(who, f) {
+  beforeNextFlush.set(who, f);
+  schedule();
+}
+
+let turns = 0;
+let inTurn = false;
+
+/** The flush that runs what `beforeFlush` queued, by its number; else 0. */
+const flushTurn = () => (inTurn ? turns : 0);
+
 function flushOps() {
   flushQueued = false;
+  // What one of them queues for another waits for the next flush, and so
+  // does the rest if one of them has what is queued sent at once (a toast).
+  if (!inTurn) {
+    inTurn = true;
+    turns++;
+    try {
+      for (const who of [...beforeNextFlush.keys()]) {
+        const f = beforeNextFlush.get(who);
+        beforeNextFlush.delete(who);
+        guard('uncaught error', () => f?.());
+      }
+    } finally {
+      inTurn = false;
+    }
+  }
   sendFocus();
-  if (pending.length === 0) return;
   const ops = pending;
   pending = [];
-  host().send(JSON.stringify(ops));
+  shell.settle(ops);
+  sendBatch(ops);
+  const alone = apart;
+  apart = [];
+  sendBatch(alone);
 }
+
+function sendBatch(ops) {
+  if (ops.length === 0) return;
+  const batch = batchJson(ops);
+  watchSent?.(batch);
+  host().send(batch);
+}
+
+/** Sees each batch before it is sent (tests; `__coverage.watchSent`). */
+let watchSent = null;
+
+const batchJson = (ops) => `[${ops.map((op) => (op instanceof RawOp ? op.json : JSON.stringify(op))).join(',')}]`;
 
 // ---------------------------------------------------------------------------
 // Windows.
@@ -385,7 +492,9 @@ function windowOptions(o) {
   return w;
 }
 
-function openWindow(options, root) {
+/** Make the window of `options`, and declare its commands: those of every
+ *  window are known before the views of any are built. */
+function createWindow(options) {
   const id = nextWindow++;
   const opts = windowOptions(options);
   const win = {
@@ -396,10 +505,16 @@ function openWindow(options, root) {
     appearance: createSignal('light'),
     onCloseRequested: options.onCloseRequested,
     rootNode: null,
-    afterOpen: [], // alerts shown while the window is being built
+    afterOpen: [], // what the window's builder asked of the window itself
   };
   win.handle = new WindowHandle(win);
   windows.set(id, win);
+  win.scope.run(() => withWindow(win, () => shell.declareCommands(win, options.commands)));
+  return win;
+}
+
+function openWindow(win, options, root) {
+  const { id } = win;
   win.scope.run(() =>
     withWindow(win, () => {
       let view = null;
@@ -421,16 +536,16 @@ function openWindow(options, root) {
         win.rootNode = mountDetached(new V('column'), win);
         if (view) reconcile(win.rootNode, [fillWindow(view)], win);
       }
-      emit({ OpenWindow: { window: id, options: opts, root: win.rootNode.id } });
+      emit({ OpenWindow: { window: id, options: windowOptions(options), root: win.rootNode.id } });
       if (options.theme !== undefined) {
         track(options.theme, wireTheme, (theme) => emit({ SetTheme: { target: { Window: id }, theme } }));
       }
+      shell.declareToolbar(win, options.toolbar);
       const { afterOpen } = win;
       win.afterOpen = null;
       for (const show of afterOpen) show();
     }),
   );
-  return win;
 }
 
 /** What an app does with an open window: see {@link useWindow}. */
@@ -443,15 +558,21 @@ class WindowHandle {
     return this._win.open;
   }
   setTitle(title) {
-    if (this._win.open) emit({ SetWindowTitle: { window: this._win.id, title: String(title) } });
+    this._send({ SetWindowTitle: { window: this._win.id, title: String(title) } });
   }
   setAppearance(appearance) {
     const wire = wireEnum('WindowAppearance', appearance, 'appearance');
-    if (this._win.open) emit({ SetWindowAppearance: { window: this._win.id, appearance: wire } });
+    this._send({ SetWindowAppearance: { window: this._win.id, appearance: wire } });
   }
   /** Bring the window to the front and give it the keyboard. */
   focus() {
-    if (this._win.open) emit({ FocusWindow: { window: this._win.id } });
+    this._send({ FocusWindow: { window: this._win.id } });
+  }
+  /** While its UI is being built the window is not there yet. */
+  _send(op) {
+    const { afterOpen } = this._win;
+    if (afterOpen) afterOpen.push(() => this._send(op));
+    else if (this._win.open) emit(op);
   }
 }
 
@@ -486,7 +607,7 @@ function fillWindow(view) {
   }
   // A component that holds others is a column to its parent, as in Rust,
   // except those laid out along a row.
-  if (view instanceof Component && view.spec.slots.length > 0 && !ROW_COMPONENTS.has(view.spec.name)) {
+  if (view instanceof Component && view.spec.slots.some((s) => !s.aside) && !ROW_COMPONENTS.has(view.spec.name)) {
     return filled(view);
   }
   return view;
@@ -520,8 +641,9 @@ function closeWindow(win) {
   disposeWindow(win);
   emit({ CloseWindow: { window: win.id } });
   if (windows.size === 0) {
-    settleAlerts(() => true); // the app's own: it ends here
+    shell.settleRequests(() => true); // the app's own: it ends here
     flushOps();
+    shell.clear();
     host().teardown();
   }
 }
@@ -530,12 +652,16 @@ function closeWindow(win) {
 function disposeWindow(win) {
   win.open = false;
   windows.delete(win.id);
-  settleAlerts((alert) => alert.win === win);
-  forget(win.rootNode);
+  shell.settleRequests((request) => request.win === win);
+  if (win.rootNode) forget(win.rootNode);
+  dispose(win.scope, 'a window');
+}
+
+function dispose(scope, what) {
   try {
-    win.scope.dispose();
+    scope.dispose();
   } catch (e) {
-    report('error while closing a window', e);
+    report(`error while closing ${what}`, e);
   }
 }
 
@@ -549,7 +675,9 @@ function stop() {
   // them whatever they captured.
   declared.length = 0;
   for (const win of [...windows.values()]) disposeWindow(win);
-  settleAlerts(() => true);
+  shell.settleRequests(() => true);
+  shell.clear();
+  beforeNextFlush.clear();
   pending = [];
 }
 
@@ -616,6 +744,44 @@ export function registerFont(family, source, options = {}) {
   host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
 }
 
+// ---------------------------------------------------------------------------
+// What the backend can do.
+
+/** By API name, once the host has said. */
+const backend = createSignal(null);
+let backendJson = '';
+
+function setCapabilities(json) {
+  if (json === backendJson) return;
+  backendJson = json;
+  const wire = JSON.parse(json);
+  backend.set(Object.fromEntries(schema.capabilities.map((name) => [camel(name), !!wire[name]])));
+}
+
+/**
+ * What the platform's backend can do, by name: `capabilities.cellGrid`.
+ * Known from the first render on. Reading one in a closure follows it, in
+ * case the backend finds out more once it has started.
+ */
+export const capabilities = Object.freeze(
+  Object.defineProperties(
+    {},
+    Object.fromEntries(
+      schema.capabilities.map((name) => [
+        camel(name),
+        {
+          enumerable: true,
+          get() {
+            const known = backend.get();
+            if (!known) throw new Error('capabilities: not known yet; read them once the app runs (inside the run() root, say)');
+            return known[camel(name)];
+          },
+        },
+      ]),
+    ),
+  ),
+);
+
 /** The window's appearance ('light' | 'dark'). Call it while building UI. */
 export function useAppearance() {
   const win = needWindow('useAppearance');
@@ -645,6 +811,7 @@ const KINDS = {
   divider: 'Divider',
   surface: 'Surface',
   secureInput: 'SecureInput',
+  shape: 'Shape',
   // Hosts of a reactive subtree: a virtual column, as in the Rust API.
   dyn: 'Column',
   keyed: 'Column',
@@ -675,6 +842,8 @@ const SLOTS = {
   hover: [MASK.HOVER, 'onHover'],
   focus: [MASK.FOCUS, 'onFocus'],
   keyDown: [MASK.KEY_DOWN, 'onKeyDown'],
+  pointer: [MASK.POINTER, 'onPointer'],
+  adjust: [MASK.VALUE, 'onAdjust'],
 };
 
 class V {
@@ -691,6 +860,7 @@ class V {
     this.on = {};
     this._user = {};
     this._writeback = {};
+    this.menu = undefined;
     this.children = [];
   }
 
@@ -852,9 +1022,15 @@ class V {
   pointerEvents(m) {
     return this._set('PointerEvents', m, (v) => (v.press ? 1 : 0) | (v.drag ? 2 : 0) | (v.hover ? 4 : 0));
   }
-  contextMenu(b = true) { return this._set('ContextMenu', b, (v) => !!v); }
-  path(p) { return this._set('Path', p, (v) => v); }
+  contextMenu(menu = true) {
+    if (typeof menu === 'boolean') return this._set('ContextMenu', menu, (v) => !!v);
+    if (NO_TARGET.has(this.kind)) throw noTarget(this, 'contextMenu()');
+    this.menu = menu;
+    return this;
+  }
+  path(p) { return this._set('Path', p, shapePath); }
   fill(c) { return this._set('Fill', c, (v) => (v === null ? null : wireColor(v))); }
+  gradient(g) { return this._set('Gradient', g, (v) => (v === null ? null : linearGradient(v))); }
   stroke(s) {
     return this._set('Stroke', s, (v) =>
       v === null
@@ -879,6 +1055,20 @@ class V {
   accessibilityHidden(b = true) { return this._set('AccessibilityHidden', b, (v) => !!v); }
   testId(s) { return this._set('AccessibilityIdentifier', s, String); }
   accessibilitySelected(b = true) { return this._set('AccessibilitySelected', b, (v) => !!v); }
+  accessibilityRange(r) {
+    if (this.kind !== 'surface') throw new ViewError(`accessibilityRange() is for Surface, not ${this.kind}`);
+    return this._set('AccessibilityRange', r, (v) =>
+      v === null
+        ? null
+        : {
+            value: num(v.value, 'value'),
+            min: num(v.min, 'min'),
+            max: num(v.max, 'max'),
+            step: num(v.step === undefined ? 1 : v.step, 'step'),
+            text: v.text === undefined ? '' : String(v.text),
+          },
+    );
+  }
   accessibilityRequired(b = true) { return this._set('AccessibilityRequired', b, (v) => !!v); }
 
   // ---- text (WS-1 Phase D) ----------------------------------------------
@@ -948,6 +1138,94 @@ class V {
   onHover(f) { this._user.hover = f; this._compose('hover'); return this; }
   onFocus(f) { this._user.focus = f; this._compose('focus'); return this; }
   onKeyDown(f) { this._user.keyDown = f; this._compose('keyDown'); return this; }
+  /** Presses and drags, unless pointerEvents() asks for others. */
+  onPointer(f) {
+    if (this.kind !== 'surface' && this.kind !== 'shape') {
+      throw new ViewError(`onPointer() is for Surface and Shape, not ${this.kind}`);
+    }
+    if (!this.props.has('PointerEvents')) this.pointerEvents({ press: true, drag: true });
+    this._user.pointer = f;
+    this._compose('pointer');
+    return this;
+  }
+  onAdjust(f) { this._user.adjust = f; this._compose('adjust'); return this; }
+}
+
+// ---------------------------------------------------------------------------
+// Shapes.
+
+/** How many numbers each path command takes. */
+const PATH_ARGS = { M: 2, L: 2, H: 1, V: 1, Q: 4, C: 6, Z: 0 };
+
+/** `{ viewBox: [width, height], d, fillRule }` on the wire. */
+function shapePath(p) {
+  if (!p || !Array.isArray(p.viewBox) || p.viewBox.length !== 2 || typeof p.d !== 'string') {
+    throw new ViewError(`invalid path ${JSON.stringify(p)}: expected { viewBox: [width, height], d: 'M 0 0 L 8 8' }`);
+  }
+  const [width, height] = p.viewBox.map((n) => num(n, 'viewBox'));
+  return {
+    view_box: { width, height },
+    commands: pathCommands(p.d),
+    fill_rule: wireEnum('FillRule', p.fillRule === undefined ? 'nonZero' : p.fillRule, 'fill rule'),
+  };
+}
+
+/** The commands of an SVG path: M, L, H, V, Q, C and Z, absolute or not. */
+function pathCommands(d) {
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[^\s,]/g) || [];
+  const out = [];
+  let x = 0;
+  let y = 0;
+  let start = [0, 0];
+  let i = 0;
+  while (i < tokens.length) {
+    let letter = tokens[i++];
+    let command = letter.toUpperCase();
+    if (!(command in PATH_ARGS)) throw new ViewError(`invalid path '${d}': '${letter}' is none of ${Object.keys(PATH_ARGS).join(', ')}`);
+    do {
+      const relative = letter !== command;
+      const n = tokens.slice(i, i + PATH_ARGS[command]).map(Number);
+      if (n.length < PATH_ARGS[command] || n.some(Number.isNaN)) {
+        throw new ViewError(`invalid path '${d}': '${letter}' takes ${PATH_ARGS[command]} numbers`);
+      }
+      i += n.length;
+      if (relative && command === 'V') n[0] += y;
+      else if (relative) for (let k = 0; k < n.length; k++) n[k] += k % 2 === 0 ? x : y;
+      if (command === 'Z') {
+        out.push('Close');
+        [x, y] = start;
+        break;
+      }
+      if (command === 'H') x = n[0];
+      else if (command === 'V') y = n[0];
+      else [x, y] = n.slice(-2);
+      if (command === 'M') {
+        out.push({ MoveTo: { x, y } });
+        start = [x, y];
+        // More pairs after a move are lines.
+        command = 'L';
+        letter = relative ? 'l' : 'L';
+      } else if (command === 'Q') out.push({ QuadTo: { cx: n[0], cy: n[1], x, y } });
+      else if (command === 'C') out.push({ CubicTo: { c1x: n[0], c1y: n[1], c2x: n[2], c2y: n[3], x, y } });
+      else out.push({ LineTo: { x, y } });
+    } while (i < tokens.length && !/[a-zA-Z]/.test(tokens[i]));
+  }
+  return out;
+}
+
+/** `{ from: [x, y], to: [x, y], stops: [[offset, color]] }`, in parts of the shape. */
+function linearGradient(g) {
+  const point = (p, name, normal) => {
+    if (p === undefined) return normal;
+    if (!Array.isArray(p) || p.length !== 2) throw new ViewError(`a gradient's '${name}' is [x, y], from 0 to 1`);
+    return p.map((n) => num(n, name));
+  };
+  if (!g || !Array.isArray(g.stops) || g.stops.length === 0) throw new ViewError("a gradient needs 'stops': [[0, '#ffffff'], [1, '#000000']]");
+  return {
+    from: point(g.from, 'from', [0, 0]),
+    to: point(g.to, 'to', [0, 1]),
+    stops: g.stops.map(([offset, color]) => ({ offset: num(offset, 'offset'), color: rgba(color) })),
+  };
 }
 
 /** A view child: a view, or a bare string (a Text). */
@@ -1007,6 +1285,12 @@ export function ProgressBar() { return new V('progressBar'); }
 
 /** Drop-down of exclusive options (an array or a reactive `() => string[]`). */
 export function Select(items) { return new V('select').items(items); }
+
+/**
+ * An outline drawn in the view's frame, with `fill`, `stroke` or
+ * `gradient`: `Shape({ viewBox: [8, 8], d: 'M0 0L8 8' }).stroke(...)`.
+ */
+export function Shape(path) { return new V('shape').path(path); }
 
 /** Bare on/off toggle switch, with no built-in label. */
 export function Switch() { return new V('switch'); }
@@ -1093,6 +1377,8 @@ export function run(options, root) {
   try {
     windowOptions(options); // validate now, where the stack points at the call
     if (options.theme !== undefined && !isReactive(options.theme)) wireTheme(options.theme);
+    if (options.commands !== undefined && !isReactive(options.commands)) shell.lowerCommands(options.commands);
+    if (options.toolbar !== undefined && !isReactive(options.toolbar)) shell.lowerToolbar(options.toolbar);
   } catch (e) {
     throw e instanceof ViewError ? new TypeError(`run(): ${e.message}`) : e;
   }
@@ -1131,8 +1417,12 @@ function specOf(name) {
     kind.clientProps.map((wire) => [schema.clientProps[wire], wire]).filter(([api]) => !props.has(api)),
   );
   // By handler prop: the event it answers.
+  // Emptied, a picker reports an empty text, which its `onChange` gets.
+  const clears = kind.events.includes('DateChanged') && kind.events.includes('TextChanged');
   const handlers = new Map(
-    kind.events.filter((e) => schema.handlers[e]).map((e) => [schema.handlers[e].handler, e]),
+    kind.events
+      .filter((e) => schema.handlers[e] && !(clears && e === 'TextChanged'))
+      .map((e) => [schema.handlers[e].handler, e]),
   );
   const reported = kind.props.filter((p) => p.reportedBy);
   spec = {
@@ -1142,8 +1432,12 @@ function specOf(name) {
     client,
     handlers,
     slots: kind.slots,
+    /** The one slot given as children; every other is a prop. */
+    main: kind.slots.length === 1 && !kind.slots[0].aside ? kind.slots[0] : null,
     hasView: kind.clientProps.length > 0,
     hasLayout: kind.outerLayout,
+    hasMenu: kind.contextMenu,
+    clears,
     streams: kind.props.filter((p) => p.stream).map((p) => p.name),
     // The two-way prop each event reports.
     reported: new Map(reported.map((p) => [p.reportedBy, p])),
@@ -1154,6 +1448,47 @@ function specOf(name) {
   };
   specs.set(name, spec);
   return spec;
+}
+
+/** The kinds whose `icon` is a symbol of the platform's own, by its name there. */
+const PLATFORM_ICONS = ['EmptyState', 'Banner'];
+
+const DATED = new Set(['value', 'min', 'max']);
+const DAY = /^([+-]\d{4,10}|\d{4})-(\d\d)-(\d\d)$/;
+const CLOCK = /^(\d\d):(\d\d)(?::(\d\d))?$/;
+/** What the pickers of dates take, by their name: the core reads a text it
+ *  does not know as none, which would show today. */
+const PICKERS = {
+  disabledDates: ["'YYYY-MM-DD'", isDay],
+  DatePicker: ["'YYYY-MM-DD'", isDay],
+  TimePicker: ["'HH:MM' or 'HH:MM:SS'", isClock],
+  DateTimePicker: ["'YYYY-MM-DDTHH:MM' or 'YYYY-MM-DDTHH:MM:SS'", isMoment],
+};
+
+function isDay(text) {
+  const [, year, month, day] = (DAY.exec(text) ?? []).map(Number);
+  if (year === undefined || (year | 0) !== year || month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+
+function isClock(text) {
+  const [, hour, minute, second] = CLOCK.exec(text) ?? [];
+  return hour !== undefined && +hour < 24 && +minute < 60 && (second === undefined || +second < 60);
+}
+
+/** A day alone is one too: its start, or for `max` its end. */
+function isMoment(text) {
+  const at = text.indexOf('T');
+  return at < 0 ? isDay(text) : isDay(text.slice(0, at)) && isClock(text.slice(at + 1));
+}
+
+/** Refuse a picker's date that is none. The empty text is no date. */
+function checkDate(v, what) {
+  const [, kind, prop] = /^ui\.(\w+) (\w+)/.exec(what) ?? [];
+  const [form, valid] = PICKERS[prop] ?? PICKERS[kind] ?? [];
+  if (form === undefined || v === '' || valid(String(v))) return;
+  throw new ViewError(`${what} must be a date or time that exists, as ${form} with no time zone, got ${JSON.stringify(v)}`);
 }
 
 /** The wire `Value` of `v` for a prop or field `p` of a kind. */
@@ -1169,9 +1504,10 @@ function wireValue(p, v, what) {
       return { Number: num(v, what) };
     case 'Text':
     case 'OptText':
-      if (p.name === 'icon' && !schema.icons.includes(v)) {
+      if (p.name === 'icon' && !PLATFORM_ICONS.some((kind) => what.startsWith(`ui.${kind} `)) && !schema.icons.includes(v)) {
         throw new ViewError(`${what}: unknown icon ${JSON.stringify(v)} (the names are ui.IconName)`);
       }
+      if (DATED.has(p.name)) checkDate(v, what);
       return { Text: String(v) };
     case 'Enum': {
       const name = p.names.find((n) => apiName(n) === v);
@@ -1187,6 +1523,7 @@ function wireValue(p, v, what) {
     case 'Length':
       return { Length: themeLength(v) };
     case 'TextList':
+      if (p.name === 'disabledDates') for (const day of list(v, what)) checkDate(day, what);
       return { List: list(v, what).map((t) => ({ Text: String(t) })) };
     case 'IntList':
       return { List: list(v, what).map((n) => wireValue({ type: 'Int' }, n, what)) };
@@ -1229,14 +1566,16 @@ class Component {
     this.slots = new Map(); // slot name: views, or a closure giving them
     this.handle = undefined;
     this.key = undefined;
+    this.menu = undefined;
+    /** What a component written by hand does beside this (rows.js, cells.js). */
+    this.adapter = null;
     for (const [name, value] of Object.entries(props)) {
       if (value !== undefined) this._prop(name, value);
     }
     for (const p of spec.props.values()) {
       if (p.required && props[p.name] === undefined) throw new ViewError(`ui.${spec.name}() needs a '${p.name}'`);
     }
-    const [slot] = spec.slots;
-    if (spec.slots.length === 1) this._slot(slot, children);
+    if (spec.main) this._slot(spec.main, children);
     else if (children.length > 0) {
       throw new ViewError(
         spec.slots.length === 0
@@ -1250,7 +1589,9 @@ class Component {
     const { spec } = this;
     const what = `ui.${spec.name} ${name}`;
     const prop = spec.props.get(name);
-    if (prop && !prop.stream) {
+    if (name === 'contextMenu' && spec.hasMenu && typeof value !== 'boolean') {
+      this.menu = value;
+    } else if (prop && !prop.stream) {
       // Check a fixed value now, where the stack points at the call.
       if (!isReactive(value)) wireValue(prop, value, what);
       this.values.set(name, value);
@@ -1262,7 +1603,7 @@ class Component {
     } else if (spec.handlers.has(name)) {
       if (typeof value !== 'function') throw new ViewError(`${what} must be a function`);
       this.user.set(spec.handlers.get(name), value);
-    } else if (spec.slots.length > 1 && spec.slots.some((s) => s.name === name)) {
+    } else if (!spec.main && spec.slots.some((s) => s.name === name)) {
       const slot = spec.slots.find((s) => s.name === name);
       this._slot(slot, Array.isArray(value) ? value : [value]);
     } else if (spec.hasLayout && name in LAYOUT_PROPS) {
@@ -1304,14 +1645,17 @@ function slotView(child) {
   return toView(child);
 }
 
+/** The props a component was given, checked to be some. */
+function propsOf(name, props) {
+  if (props === null || typeof props !== 'object' || props instanceof V || props instanceof Component) {
+    throw new ViewError(`ui.${name}() takes its props first: ui.${name}({}, ...)`);
+  }
+  return props;
+}
+
 /** The component of the composite kind `name` (ui.js). @internal */
 export function component(name) {
-  const make = (props = {}, ...children) => {
-    if (props === null || typeof props !== 'object' || props instanceof V || props instanceof Component) {
-      throw new ViewError(`ui.${name}() takes its props first: ui.${name}({}, ...)`);
-    }
-    return new Component(specOf(name), props, children);
-  };
+  const make = (props = {}, ...children) => new Component(specOf(name), propsOf(name, props), children);
   Object.defineProperty(make, 'name', { value: name });
   make.handle = () => {
     const spec = specOf(name);
@@ -1340,10 +1684,7 @@ class Handle {
     // One request waits, until its component is mounted in an open window.
     waitingFocus.delete(this);
     waitingFocus.add(this);
-    if (!flushQueued) {
-      flushQueued = true;
-      Promise.resolve().then(flushOps);
-    }
+    schedule();
   }
   _write(name, value) {
     if (this._node) {
@@ -1392,6 +1733,9 @@ function unsetClientProp(wire) {
     ? false
     : '';
 }
+
+/** The kinds whose menu is opened for rows, whose keys its handlers get. */
+const ROW_MENUS = new Set(['List', 'Table', 'Sidebar']);
 
 /** Apply the component `view` to the node `m`: see `configure`. */
 function configureComponent(m, view, win, fresh) {
@@ -1452,6 +1796,8 @@ function configureComponent(m, view, win, fresh) {
   for (const event of [...view.user.keys(), ...view.writeback.keys()]) mask |= MASK[schema.handlers[event].mask];
   // The latest edit's number is needed to write the text.
   if (text && view.values.has(text.name)) mask |= MASK.TEXT;
+  if (spec.clears && (view.user.has('DateChanged') || view.writeback.has('DateChanged'))) mask |= MASK.TEXT;
+  if (view.adapter) mask |= view.adapter.mask(view);
   if (mask !== m.mask) {
     emit({ Listen: { id: m.id, events: mask } });
     m.mask = mask;
@@ -1469,6 +1815,9 @@ function configureComponent(m, view, win, fresh) {
     if (typeof views === 'function') startSlot(host, view, slot, views, win);
     else reconcileSlot(host, views || [], win);
   }
+
+  if (view.adapter) view.adapter.configure(m, view, win, fresh);
+  shell.configureMenu(m, view.menu, ROW_MENUS.has(spec.name));
 
   if (m.handle && m.handle !== view.handle) m.handle._detach(m);
   m.handle = view.handle;
@@ -1499,10 +1848,26 @@ function reconcileSlot(host, views, win) {
 }
 
 function componentEvent(m, seq, kind) {
-  const [event, payload] = typeof kind === 'string' ? [kind, undefined] : Object.entries(kind)[0];
+  let [event, payload] = typeof kind === 'string' ? [kind, undefined] : Object.entries(kind)[0];
   const { view } = m;
+  if (event === 'RowMenuShown') {
+    if (m.menu) m.menu.keys = m.rows ? m.rows.raws(payload) : payload;
+    return;
+  }
+  if (view.adapter && view.adapter.event(m, event, payload)) return;
   let value = payload;
-  if (event === 'TextChanged') {
+  let more;
+  if (event === 'TextChanged' && view.spec.clears) {
+    event = 'DateChanged';
+    value = null;
+  } else if (event === 'DateChanged') {
+    value = dateText(view, payload);
+  } else if (event === 'ColorChanged') {
+    value = hexOf(payload.color);
+    more = payload.committed;
+  } else if (event === 'CellInput') {
+    value = cellInput(payload);
+  } else if (event === 'TextChanged') {
     // Record the edit's number first: a write into the text answers it.
     m.seq = seq;
     value = payload.text;
@@ -1517,11 +1882,31 @@ function componentEvent(m, seq, kind) {
   for (const handler of [view.writeback.get(event), view.user.get(event)]) {
     if (!handler) continue;
     try {
-      handler(value);
+      handler(value, more);
     } catch (e) {
       report(`error in ${schema.handlers[event].handler} handler`, e);
     }
   }
+}
+
+/**
+ * A picker's date and time as its `value` is written: with seconds where the
+ * picker edits them, or where the value has some it must not lose.
+ */
+function dateText(view, { date, time }) {
+  const { name } = view.spec;
+  const seconds = view.values.get('seconds');
+  const two = (n) => String(n).padStart(2, '0');
+  const sign = date.year < 0 ? '-' : date.year > 9999 ? '+' : '';
+  const day = `${sign}${String(Math.abs(date.year)).padStart(4, '0')}-${two(date.month)}-${two(date.day)}`;
+  const shown = time.second !== 0 || (isReactive(seconds) ? untrack(() => read(seconds)) : seconds);
+  const clock = `${two(time.hour)}:${two(time.minute)}${shown ? `:${two(time.second)}` : ''}`;
+  return name === 'DatePicker' ? day : name === 'TimePicker' ? clock : `${day}T${clock}`;
+}
+
+/** '#RRGGBB', with the alpha where it is not opaque. */
+function hexOf({ r, g, b, a }) {
+  return `#${[r, g, b, ...(a === 255 ? [] : [a])].map((n) => n.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
 }
 
 // ---------------------------------------------------------------------------
@@ -1549,7 +1934,6 @@ export function designKit(options = {}) {
 }
 
 const snake = (name) => name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
-const camel = (name) => apiName(name.replace(/_([a-z])/g, (_, c) => c.toUpperCase()));
 
 /**
  * The wire form of a kit option, checked against the type the schema gives
@@ -1635,10 +2019,6 @@ export function ThemeScope(props, child) {
 // ---------------------------------------------------------------------------
 // Alerts.
 
-/** The alerts on show, by request id. */
-const alerts = new Map();
-let nextAlert = 1;
-
 /**
  * Show an alert. The promise resolves once: to the index in `buttons` of
  * the button chosen, or to `null` when it went away without one (Escape
@@ -1648,30 +2028,41 @@ export function showAlert(options) {
   return new Promise((resolve) => {
     const wire = alertOptions(options);
     let win = null; // the app's
-    if (options.window === undefined) {
-      win = currentWindow || handlerWindow || onlyWindow();
-    } else if (options.window !== null) {
-      if (!(options.window instanceof WindowHandle)) {
-        throw new TypeError('showAlert(): window must come from useWindow(), or be null');
-      }
-      win = options.window._win;
-    }
+    if (options.window === undefined) win = busyWindow();
+    else if (options.window !== null) win = windowOf(options.window, 'showAlert');
+    const checked = options.suppression && options.suppression.checked;
+    showWireAlert(wire, win, isReactive(checked) ? checked : null).then(resolve);
+  });
+}
+
+/** Show the alert `options`, on the wire already. */
+function showWireAlert(options, win = busyWindow(), checked = null) {
+  return new Promise((resolve) => {
     if (win && !win.open) {
       resolve(null);
       return;
     }
-    const checked = options.suppression && options.suppression.checked;
-    const id = nextAlert++;
-    alerts.set(id, { win, resolve, checked: isReactive(checked) ? checked : null });
-    // A batch of its own, after what is already queued, so nothing else
-    // that the core refuses can take the alert with it.
-    const show = () => {
-      flushOps();
-      host().send(JSON.stringify([{ ShowAlert: { id, window: win ? win.id : null, options: wire } }]));
-    };
-    if (win && win.afterOpen) win.afterOpen.push(show);
-    else show();
+    shell.ask(
+      win,
+      (id) => ({ ShowAlert: { id, window: win ? win.id : null, options } }),
+      (answer) => {
+        try {
+          if (answer && checked) checked.set(answer.suppressed);
+        } catch (e) {
+          report("error in an alert's suppression signal", e);
+        }
+        resolve(answer ? answer.button : null);
+      },
+    );
   });
+}
+
+/** The window the app is busy with, or its only one. */
+const busyWindow = () => currentWindow || handlerWindow || onlyWindow();
+
+function windowOf(handle, what) {
+  if (handle instanceof WindowHandle) return handle._win;
+  throw new TypeError(`${what}(): window must come from useWindow()${what === 'showAlert' ? ', or be null' : ''}`);
 }
 
 /** The app's window, if it has exactly one open. */
@@ -1680,8 +2071,14 @@ function onlyWindow() {
   return only && !another ? only : null;
 }
 
-function alertOptions(o) {
-  if (!o || typeof o.title !== 'string') throw new TypeError('showAlert(): title is required and must be a string');
+const wireButtons = (buttons) =>
+  buttons.map((b) => ({
+    title: String(b.title),
+    role: wireEnum('ButtonRole', b.role === undefined ? 'normal' : b.role, 'button role'),
+  }));
+
+function alertOptions(o, what = 'showAlert()') {
+  if (!o || typeof o.title !== 'string') throw new TypeError(`${what}: title is required and must be a string`);
   const wire = { ...schema.defaults.alertOptions, title: o.title };
   try {
     if (o.message !== undefined) wire.message = String(o.message);
@@ -1690,52 +2087,25 @@ function alertOptions(o) {
     if (o.presentation !== undefined) {
       wire.presentation = wireEnum('AlertPresentation', o.presentation, 'presentation');
     }
-    if (o.buttons !== undefined) {
-      wire.buttons = o.buttons.map((b) => ({
-        title: String(b.title),
-        role: wireEnum('ButtonRole', b.role === undefined ? 'normal' : b.role, 'button role'),
-      }));
-    }
+    if (o.buttons !== undefined) wire.buttons = wireButtons(o.buttons);
     if (o.suppression) {
       const { title, checked } = o.suppression;
       wire.suppression = { title: String(title), checked: !!(isReactive(checked) ? checked.peek() : checked) };
     }
   } catch (e) {
-    throw e instanceof ViewError ? new TypeError(`showAlert(): ${e.message}`) : e;
+    throw e instanceof ViewError ? new TypeError(`${what}: ${e.message}`) : e;
   }
   return wire;
 }
 
-/** The core answered alert `id`; one already settled is ignored. */
-function settleAlert(id, button, suppressed) {
-  const alert = alerts.get(id);
-  if (!alert) return;
-  alerts.delete(id);
-  try {
-    if (alert.checked) alert.checked.set(suppressed);
-  } catch (e) {
-    report("error in an alert's suppression signal", e);
-  }
-  alert.resolve(button);
-}
-
-/** Settle, without a button, the alerts whose window or app is gone. */
-function settleAlerts(gone) {
-  for (const [id, alert] of [...alerts]) {
-    if (!gone(alert)) continue;
-    alerts.delete(id);
-    alert.resolve(null);
-  }
-}
-
-/** The core refused a batch: an alert for a window that is gone, perhaps. */
-function rejectedAlerts(error) {
+/** The core refused a batch: a request for a window that is gone, perhaps. */
+function rejectedRequests(error) {
   if (error === 'Quitting') {
-    settleAlerts(() => true);
+    shell.settleRequests(() => true);
     return;
   }
   const window = error && (error.UnknownWindow ?? error.WindowNotOwned);
-  if (window !== undefined) settleAlerts((alert) => alert.win && alert.win.id === window);
+  if (window !== undefined) shell.settleRequests((request) => request.win && request.win.id === window);
 }
 
 // ---------------------------------------------------------------------------
@@ -1780,7 +2150,10 @@ function mountDetached(view, win) {
   const id = nextNode++;
   const m = new M(id, view, win);
   nodes.set(id, m);
-  emit({ CreateNode: { id, kind: view instanceof Component ? { Composite: view.spec.tag } : KINDS[view.kind] } });
+  let kind = KINDS[view.kind];
+  // A grid made by its own kind takes frames before it is shown.
+  if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : { Composite: view.spec.tag };
+  emit({ CreateNode: { id, kind } });
   configure(m, view, win, true);
   return m;
 }
@@ -1806,6 +2179,12 @@ function isReactive(value) {
   return typeof value === 'function' || (value !== null && typeof value === 'object' && typeof value.get === 'function');
 }
 
+/** `value` now: what a closure gives, or a signal holds. */
+function read(value) {
+  if (!isReactive(value)) return value;
+  return typeof value === 'function' ? value() : value.get();
+}
+
 /**
  * Give `apply` the wire form of `value`, now and, for a signal or closure,
  * whenever it changes. A value that does not convert is reported, and the
@@ -1816,11 +2195,10 @@ function track(value, convert, apply) {
     apply(convert(value));
     return;
   }
-  const read = typeof value === 'function' ? value : () => value.get();
   createEffect(() => {
     let wire;
     try {
-      wire = convert(read());
+      wire = convert(read(value));
     } catch (e) {
       report('error in reactive prop', e);
       return;
@@ -1902,6 +2280,7 @@ function configure(m, view, win, fresh) {
     emit({ Listen: { id: m.id, events: mask } });
     m.mask = mask;
   }
+  shell.configureMenu(m, view.menu, false);
   if (view.kind === 'dyn') {
     startDyn(m, view, win);
   } else if (view.kind === 'keyed') {
@@ -1911,10 +2290,23 @@ function configure(m, view, win, fresh) {
   }
 }
 
+/**
+ * What a component's handlers made of it as it was mounted, which stays: a
+ * surface is a button, a grid takes keys. A view that is to be the other
+ * thing is mounted anew, so an app does not notice.
+ */
+function settledAs(view) {
+  if (view.spec.name === 'Surface') return view.user.has('Invoked');
+  if (view.spec.name === 'CellGrid') return view.values.get('mode') === 'readOnly';
+  return true;
+}
+
 /** Whether `m` can show `view` without being remounted. */
 function patchable(m, view) {
   const old = m.view;
-  if (old instanceof Component || view instanceof Component) return old.spec === view.spec;
+  if (old instanceof Component || view instanceof Component) {
+    return old.spec === view.spec && settledAs(old) === settledAs(view);
+  }
   if (old.kind !== view.kind) return false;
   if (!!old.controlled !== !!view.controlled) return false;
   if (old.props.size !== view.props.size) return false;
@@ -1944,6 +2336,8 @@ function forget(m) {
   nodes.delete(m.id);
   for (const child of m.children) forget(child);
   if (m.slots) for (const slot of m.slots.values()) for (const child of slot.children) forget(child);
+  if (m.view.adapter) m.view.adapter.forget(m);
+  shell.dropMenu(m);
   if (m.handle) m.handle._detach(m);
 }
 
@@ -2103,10 +2497,23 @@ function nodeEvent(id, seq, kind) {
       return call(m, 'focus', value);
     case 'KeyDown':
       return call(m, 'keyDown', { key: value.key, modifiers: value.modifiers });
+    case 'Pointer':
+      return call(m, 'pointer', pointerEvent(value));
+    case 'AccessibilityAdjusted':
+      return call(m, 'adjust', value);
     default:
       return undefined;
   }
 }
+
+const pointerEvent = ({ phase, x, y, button, modifiers, click_count }) => ({
+  phase: apiName(phase),
+  x,
+  y,
+  button: button === null ? null : apiName(button),
+  modifiers,
+  clickCount: click_count,
+});
 
 function windowEvent(id, kind) {
   const win = windows.get(id);
@@ -2137,7 +2544,7 @@ function dispatch(events) {
     batch(() => {
       if (event.Node) nodeEvent(event.Node.id, event.Node.seq, event.Node.kind);
       else if (event.Window) windowEvent(event.Window.window, event.Window.kind);
-      else if (event.Alert) settleAlert(event.Alert.id, event.Alert.button, event.Alert.suppressed);
+      else if (event.Timer && isFrameTimer(event.Timer.id)) framesDue(event.Timer.id);
       else if (event.Timer) {
         const timers = globalThis[TIMERS];
         try {
@@ -2151,8 +2558,10 @@ function dispatch(events) {
       } else if (event.Undeliverable) {
         const { event: name, error } = event.Undeliverable;
         report('an event from the core was lost (a bug in aluminium)', `${name}: ${error}`);
-      } else if (event.Rejected) {
-        rejectedAlerts(event.Rejected.error);
+      } else if (!event.Rejected) {
+        shell.shellEvent(event);
+      } else {
+        rejectedRequests(event.Rejected.error);
         report('the core rejected an op batch (a bug in aluminium)', JSON.stringify(event.Rejected.error));
       }
     });
@@ -2175,11 +2584,76 @@ function loaded() {
 function start() {
   started = true;
   // Roots build when the app runs, as Rust's window builders do.
-  for (const { options, root } of declared.splice(0)) openWindow(options, root);
+  const opening = declared.splice(0).map((w) => ({ ...w, win: createWindow(w.options) }));
+  for (const { win, options, root } of opening) openWindow(win, options, root);
   flushOps();
 }
 
-host().attach({ loaded, start, dispatch, stop });
+/** How many nodes, requests, callbacks, views of cells and scopes the runtime keeps. */
+function held() {
+  const { callbacks, requests } = shell.held();
+  return { nodes: nodes.size, alerts: requests, windows: windows.size, callbacks, cells: heldCells(), scopes: __liveScopes() };
+}
+
+host().attach({ loaded, start, dispatch, stop, held, capabilities: setCapabilities });
+
+function guard(context, f) {
+  try {
+    return f();
+  } catch (e) {
+    report(context, e);
+    return undefined;
+  }
+}
+
+/** Do what follows for the window `id`: its alerts and dialogs are its. */
+function handling(id) {
+  handlerWindow = windows.get(id) ?? null;
+}
+
+/**
+ * What the package's other modules use of this one. They are evaluated
+ * before it, so they read this when they are called.
+ * @internal
+ */
+export const __internals = {
+  ViewError,
+  alertOptions,
+  beforeFlush,
+  busyWindow,
+  component,
+  dispose,
+  emit,
+  emitApart,
+  emitRaw,
+  emitSelection,
+  flushOps,
+  flushTurn,
+  forget,
+  guard,
+  handle: (kind) => new Handle(kind),
+  handling,
+  host,
+  isReactive,
+  mountDetached,
+  nodes,
+  num,
+  onCleanup,
+  primary,
+  propsOf,
+  read,
+  remove,
+  report,
+  schedule,
+  showWireAlert,
+  slotView,
+  wireButtons,
+  wireEnum,
+  wireKey,
+  windowOf,
+  windows,
+  withWindow,
+};
 
 /**
  * Which builder or method covers each node kind, prop and node event of the core's
@@ -2208,6 +2682,7 @@ export const __coverage = {
     Divider: 'Divider',
     Surface: 'Surface',
     SecureInput: 'SecureInput',
+    Shape: 'Shape',
   },
   props: {
     Text: 'text',
@@ -2268,6 +2743,8 @@ export const __coverage = {
     Borderless: 'borderless',
     ScrollBars: 'scrollBars',
     Figures: 'figures',
+    Gradient: 'gradient',
+    AccessibilityRange: 'accessibilityRange',
   },
   events: {
     Clicked: 'onClick',
@@ -2279,6 +2756,8 @@ export const __coverage = {
     HoverChanged: 'onHover',
     FocusChanged: 'onFocus',
     KeyDown: 'onKeyDown',
+    Pointer: 'onPointer',
+    AccessibilityAdjusted: 'onAdjust',
   },
   /** The prototype the prop methods live on. */
   viewPrototype: V.prototype,
@@ -2286,8 +2765,8 @@ export const __coverage = {
   windowOptions,
   alertOptions,
   wireTheme,
-  /** The names of a component's slots. */
-  slotsOf: (name) => specOf(name).slots.map((s) => s.name),
+  /** The name of the slot a component takes as children, if it has one. */
+  mainSlotOf: (name) => (specOf(name).main ? specOf(name).main.name : null),
   /** Every prop and handler some component of `ui` takes. */
   componentNames: () =>
     Object.keys(ui)
@@ -2296,8 +2775,11 @@ export const __coverage = {
         const { props, client, handlers } = specOf(name);
         return [...props.keys(), ...client.keys(), ...handlers.keys()];
       }),
-  /** How many nodes and alerts the runtime keeps. */
-  held: () => ({ nodes: nodes.size, alerts: alerts.size, windows: windows.size }),
+  /** Have `watch` see each batch that is sent, as JSON. */
+  watchSent(watch) {
+    watchSent = watch;
+  },
+  held,
   /**
    * The op batch that mounting `view` would send, captured instead of
    * sent: the parity test checks what each builder and setter emits.
@@ -2315,7 +2797,7 @@ export const __coverage = {
     };
     try {
       win.scope.run(() => withWindow(win, () => forget(mountDetached(toView(view), win))));
-      return pending;
+      return JSON.parse(batchJson(pending));
     } finally {
       pending = saved;
       win.scope.dispose();

@@ -95,7 +95,10 @@ fn window(toolbar: bool) -> Window {
     }
 }
 
-fn launch(of_bar: MenuPresentation, of_help: MenuPresentation) -> (Win32TestDriver, Log) {
+pub(super) fn launch(
+    of_bar: MenuPresentation,
+    of_help: MenuPresentation,
+) -> (Win32TestDriver, Log) {
     let log = Log::default();
     let mut driver = start(app(&log, of_bar, of_help));
     to_front(&mut driver);
@@ -122,7 +125,7 @@ fn highlighted(driver: &Win32TestDriver) -> Option<String> {
     drawn_menu_bar::highlighted(&driver.session().shared, W)
 }
 
-fn strip(driver: &Win32TestDriver) -> Option<HWND> {
+pub(super) fn strip(driver: &Win32TestDriver) -> Option<HWND> {
     drawn_menu_bar::strip(&driver.session().shared, W)
 }
 

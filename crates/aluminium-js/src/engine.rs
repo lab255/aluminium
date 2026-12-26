@@ -46,9 +46,10 @@
 
 use crate::sourcemap;
 use crate::transpile::{is_typescript, transpile_mapped};
+use aluminium_capi::platform::CapabilityWatch;
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::tree::{AppEvent, Op};
-use aluminium_core::{AluError, App, Backend, Platform, UiCore, UiHandle};
+use aluminium_core::{AluError, App, Backend, Capabilities, Platform, UiCore, UiHandle};
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::prelude::Func;
@@ -64,7 +65,7 @@ use std::rc::{Rc, Weak};
 
 /// The built-in modules: the `aluminium` package, served from the embedded
 /// sources. They import each other relatively.
-const BUILTINS: [(&str, &str); 4] = [
+const BUILTINS: [(&str, &str); 7] = [
     (
         "aluminium",
         include_str!("../../../packages/aluminium-ts/index.js"),
@@ -80,6 +81,18 @@ const BUILTINS: [(&str, &str); 4] = [
     (
         "aluminium/ui.js",
         include_str!("../../../packages/aluminium-ts/ui.js"),
+    ),
+    (
+        "aluminium/shell.js",
+        include_str!("../../../packages/aluminium-ts/shell.js"),
+    ),
+    (
+        "aluminium/rows.js",
+        include_str!("../../../packages/aluminium-ts/rows.js"),
+    ),
+    (
+        "aluminium/cells.js",
+        include_str!("../../../packages/aluminium-ts/cells.js"),
     ),
 ];
 
@@ -202,7 +215,8 @@ impl ScriptCore {
     /// Build and open the script's windows, the moment the app starts
     /// running (as a Rust app's window builders run at `init`). Their ops
     /// are applied at once, so the backend's first batch shows them.
-    fn open_windows(&self) {
+    fn open_windows(&self, capabilities: Capabilities) {
+        self.engine.tell_capabilities(capabilities);
         let start = self
             .engine
             .runtime
@@ -218,6 +232,17 @@ impl ScriptCore {
         self.engine.loading_core.borrow_mut().take();
     }
 
+    /// Tell the script what the backend declared once it has started, if
+    /// that is not what was known before. Keep the result for the run.
+    fn watch_capabilities(&self) -> CapabilityWatch {
+        let engine = Rc::downgrade(&self.engine);
+        aluminium_capi::platform::when_started(&self.core, move |capabilities| {
+            if let Some(engine) = engine.upgrade() {
+                engine.tell_capabilities(capabilities);
+            }
+        })
+    }
+
     /// The core the script drives.
     pub fn core(&self) -> &UiCore {
         &self.core
@@ -226,9 +251,11 @@ impl ScriptCore {
     /// Run on the platform's native backend (or the headless one when
     /// `ALUMINIUM_HEADLESS` is set) until the app quits.
     pub fn run(self) -> Result<(), AluError> {
-        self.open_windows();
+        self.open_windows(aluminium_capi::platform::capabilities());
+        let watch = self.watch_capabilities();
         let ScriptCore { core, teardown, .. } = self;
         let result = aluminium_capi::platform::run(core);
+        drop(watch);
         drop(teardown);
         result
     }
@@ -237,9 +264,13 @@ impl ScriptCore {
     /// callbacks are released when this returns, whether or not the
     /// backend closed the windows.
     pub fn run_with(self, backend: impl Backend) -> Result<(), AluError> {
-        self.open_windows();
+        // The first render goes by the platform's backend; what `backend`
+        // declares once it has started counts from then on.
+        self.open_windows(aluminium_capi::platform::capabilities());
+        let watch = self.watch_capabilities();
         let ScriptCore { core, teardown, .. } = self;
         let result = backend.run(core);
+        drop(watch);
         drop(teardown);
         result
     }
@@ -257,9 +288,9 @@ impl ScriptCore {
     ///
     /// The keyboard is this host's, not the reference backend's macOS one:
     /// the script and its tests write shortcuts for the host they run on.
-    pub fn headless_with(self, capabilities: aluminium_core::Capabilities) -> ScriptUi {
+    pub fn headless_with(self, capabilities: Capabilities) -> ScriptUi {
         self.core.set_keyboard_platform(Platform::current());
-        self.open_windows();
+        self.open_windows(capabilities);
         let ScriptCore { core, teardown, .. } = self;
         let mut ui = HeadlessUi::from_core(core, capabilities);
         let batch = ui.core().init();
@@ -534,7 +565,19 @@ pub(crate) struct Engine {
     /// The entry module's directory: a font registered by a relative path
     /// (`registerFont`) is looked up there, not in the working directory.
     entry_dir: RefCell<Option<std::path::PathBuf>>,
+    /// What the script knows of the backend.
+    told: Cell<Option<Capabilities>>,
 }
+
+/// How much stack a script may use before its call is a `RangeError`: the
+/// engine's own default. Unoptimised it needs far more for the same script:
+/// the gallery takes under 256 KiB in a release build on Windows, and
+/// 1.25 MiB in a debug one. Less than a Rust thread's 2 MiB either way.
+const SCRIPT_STACK: usize = if cfg!(debug_assertions) {
+    1536 * 1024
+} else {
+    1024 * 1024
+};
 
 impl Engine {
     /// Create a runtime + context with the module loader, the host
@@ -544,6 +587,7 @@ impl Engine {
             .map_err(|e| AluError::Script(format!("failed to create the JS runtime: {e}")))?;
         let context = Context::full(&runtime)
             .map_err(|e| AluError::Script(format!("failed to create the JS context: {e}")))?;
+        runtime.set_max_stack_size(SCRIPT_STACK);
         runtime.set_loader(AluResolver, AluLoader);
 
         // Errors thrown inside `.then` callbacks and async function bodies
@@ -588,6 +632,7 @@ impl Engine {
             timer_count: RefCell::new(None),
             timer_reset: RefCell::new(None),
             entry_dir: RefCell::new(None),
+            told: Cell::new(None),
         });
 
         // Pin the runtime for the life of the thread/process: `Persistent`
@@ -799,6 +844,23 @@ impl Engine {
         }
     }
 
+    /// Say what the backend can do, unless the script knows.
+    fn tell_capabilities(&self, capabilities: Capabilities) {
+        if self.told.replace(Some(capabilities)) == Some(capabilities) {
+            return;
+        }
+        let tell = self
+            .runtime
+            .borrow()
+            .as_ref()
+            .map(|r| r.capabilities.clone());
+        let Some(tell) = tell else { return };
+        let json = aluminium_capi::platform::capabilities_json(&capabilities);
+        if let Err(message) = self.call_js::<(String,), ()>(&tell, (json,)) {
+            self.report("error while reading the backend's capabilities", &message);
+        }
+    }
+
     /// The core's event sink: hand a batch of app events to the JS
     /// runtime's `dispatch`.
     fn deliver(&self, events: Vec<AppEvent>) {
@@ -850,6 +912,7 @@ struct JsRuntime {
     start: Persistent<Function<'static>>,
     dispatch: Persistent<Function<'static>>,
     stop: Persistent<Function<'static>>,
+    capabilities: Persistent<Function<'static>>,
 }
 
 /// Build an app from a TypeScript or JavaScript entry file.
@@ -1060,7 +1123,8 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
                   loaded: Function<'js>,
                   start: Function<'js>,
                   dispatch: Function<'js>,
-                  stop: Function<'js>|
+                  stop: Function<'js>,
+                  capabilities: Function<'js>|
                   -> rquickjs::Result<()> {
                 let engine = engine_of(&w, &ctx)?;
                 *engine.runtime.borrow_mut() = Some(JsRuntime {
@@ -1068,6 +1132,7 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
                     start: Persistent::save(&ctx, start),
                     dispatch: Persistent::save(&ctx, dispatch),
                     stop: Persistent::save(&ctx, stop),
+                    capabilities: Persistent::save(&ctx, capabilities),
                 });
                 Ok(())
             },
@@ -1081,6 +1146,15 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
             engine_of(&w, &ctx)?.teardown_timers();
             Ok(())
         }),
+    )?;
+
+    globals.set(
+        "__alu_platform",
+        match Platform::current() {
+            Platform::MacOS => "macos",
+            Platform::Windows => "windows",
+            _ => "linux",
+        },
     )?;
 
     globals.set(

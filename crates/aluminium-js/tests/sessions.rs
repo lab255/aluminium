@@ -15,7 +15,9 @@ fn session(file: &str) -> PathBuf {
 
 fn act(ui: &mut ScriptUi, step: &Value) -> Result<Value, String> {
     let result = command(ui.driver(), step);
-    ui.settle();
+    if step["queued"] != true {
+        ui.settle();
+    }
     result
 }
 
@@ -42,11 +44,30 @@ fn check(ui: &mut ScriptUi, step: &Value) {
     }
 }
 
-#[test]
-fn alerts() {
-    let ScriptApp { app, errors, .. } = load_app(&session("alerts.ts")).expect("load");
+/// `value`, cut down to the fields `is` names.
+fn named(value: Value, is: &Value) -> Value {
+    match (value, is) {
+        (Value::Object(mut fields), Value::Object(is)) => {
+            let named = is.iter().map(|(name, is)| {
+                let value = fields.remove(name).unwrap_or(Value::Null);
+                (name.clone(), named(value, is))
+            });
+            Value::Object(named.collect())
+        }
+        (Value::Array(values), Value::Array(is)) => {
+            let values = values.into_iter().enumerate();
+            values
+                .map(|(i, v)| named(v, is.get(i).unwrap_or(&Value::Null)))
+                .collect()
+        }
+        (value, _) => value,
+    }
+}
+
+fn play(name: &str) {
+    let ScriptApp { app, errors, .. } = load_app(&session(&format!("{name}.ts"))).expect("load");
     let mut ui = app.headless();
-    let script = std::fs::read_to_string(session("alerts.json")).expect("the script");
+    let script = std::fs::read_to_string(session(&format!("{name}.json"))).expect("the script");
     let script: Value = serde_json::from_str(&script).expect("JSON");
     for part in script.as_array().expect("parts") {
         println!("{}", part["name"]);
@@ -59,11 +80,50 @@ fn alerts() {
             assert_eq!(
                 result.is_err(),
                 step["refused"] == true,
-                "{step}: {result:?}"
+                "{step}: {result:?}, {:?}",
+                errors.messages()
             );
+            if let (Ok(result), Some(is)) = (result, step.get("is")) {
+                assert_eq!(named(result.clone(), is), *is, "{step}: {result}");
+            }
         }
     }
     assert!(errors.is_empty(), "{:?}", errors.messages());
+}
+
+#[test]
+fn alerts() {
+    play("alerts");
+}
+
+#[test]
+fn commands() {
+    play("commands");
+}
+
+#[test]
+fn rows() {
+    play("rows");
+}
+
+#[test]
+fn cells() {
+    play("cells");
+}
+
+#[test]
+fn lists() {
+    play("lists");
+}
+
+#[test]
+fn races() {
+    play("races");
+}
+
+#[test]
+fn inputs() {
+    play("inputs");
 }
 
 #[test]

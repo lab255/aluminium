@@ -633,6 +633,9 @@ pub struct ListRowProps {
     /// contrast's system Highlight included). Read on its own after the
     /// row, as an accessory is.
     pub detail: Option<String>,
+    /// Whether the title is only the row's name, and not drawn (a composed
+    /// table's row whose first cell is a view).
+    pub(crate) title_hidden: bool,
 }
 
 impl Default for ListRowProps {
@@ -647,6 +650,7 @@ impl Default for ListRowProps {
             disabled: false,
             test_id: None,
             detail: None,
+            title_hidden: false,
         }
     }
 }
@@ -2627,7 +2631,11 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         Rc::new(move || state.row_state(&key))
     };
     let sample = Prop::TextColor(None);
-    let title = limit_lines(Text::new(props.title.clone()), props.title_lines)
+    let drawn = match props.title_hidden {
+        true => String::new(),
+        false => props.title.clone(),
+    };
+    let title = limit_lines(Text::new(drawn), props.title_lines)
         .text_style(TextRole::Body)
         .a11y_hidden(true);
     let mut texts: Vec<View> = vec![row_prop(title, sample.clone(), look, &row_state, |p| {

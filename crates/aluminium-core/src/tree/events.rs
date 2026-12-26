@@ -147,8 +147,13 @@ impl Tree {
             return false;
         }
         w.scale = scale;
-        let root = w.root;
-        invalidate_measurements(self, root);
+        let mut roots = vec![w.root];
+        // And of what its tables' cells hold.
+        let cells = self.cells.iter().filter(|c| c.window == window);
+        roots.extend(cells.map(|c| c.root));
+        for root in roots {
+            invalidate_measurements(self, root);
+        }
         true
     }
 
@@ -187,6 +192,11 @@ impl Tree {
                 pointer.id,
                 EventMask::POINTER,
                 NodeEventKind::Pointer(*pointer),
+            ),
+            Event::AccessibilityAdjusted { id, value } => (
+                *id,
+                EventMask::VALUE,
+                NodeEventKind::AccessibilityAdjusted(*value),
             ),
             Event::TextEdited(edit) => (
                 edit.id,

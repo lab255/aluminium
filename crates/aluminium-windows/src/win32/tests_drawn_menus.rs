@@ -68,7 +68,7 @@ pub(super) fn key_event(vk: VIRTUAL_KEY, up: bool) {
     });
 }
 
-fn mouse_event(flags: MOUSE_EVENT_FLAGS, data: i32) {
+pub(super) fn mouse_event(flags: MOUSE_EVENT_FLAGS, data: i32) {
     send(INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {

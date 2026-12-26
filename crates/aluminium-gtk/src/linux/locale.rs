@@ -119,7 +119,10 @@ fn first_weekday() -> Option<Weekday> {
     let (origin, first) = unsafe {
         let origin = nl_langinfo(gnu::WEEK_1STDAY) as usize as u32;
         let first = nl_langinfo(gnu::FIRST_WEEKDAY);
-        (origin, (!first.is_null()).then(|| *first as u8)?)
+        // `c_char` is `i8` on x86-64 and `u8` on ARM, where the cast does nothing.
+        #[allow(clippy::unnecessary_cast)]
+        let first = (!first.is_null()).then(|| *first as u8)?;
+        (origin, first)
     };
     // The day the week's days are numbered from, as a date: 30 November
     // 1997 was a Sunday, 1 December a Monday.

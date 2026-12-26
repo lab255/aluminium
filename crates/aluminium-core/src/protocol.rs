@@ -2125,8 +2125,13 @@ pub enum Mutation {
         window: WindowId,
         subtitle: String,
     },
-    /// Replace the window's toolbar, or remove it with `None`. Every item
-    /// id in it is new. Destructure with `..`: fields may be added.
+    /// Replace the window's toolbar, or remove it with `None`. An item whose
+    /// id is on the window's current toolbar stays: keep its native item,
+    /// with a search field's text, selection, focus and composition, and
+    /// give it its new properties and order. It is of the same kind (a
+    /// toggle, with `checked` set, is not a plain button) and in the same
+    /// placement. Every other id is new. Destructure with `..`: fields may
+    /// be added.
     SetToolbar {
         window: WindowId,
         toolbar: Option<NativeToolbar>,
@@ -2229,7 +2234,8 @@ pub enum Mutation {
     /// `Mutation::Focus`, it does not activate the window. The field takes
     /// focus from the window's focused widget (one focus owner), which
     /// reports `FocusChanged { focused: false }`. Ignore an id that is not
-    /// a search field of the current toolbar. Needs
+    /// a search field of the current toolbar, and a disabled field: the
+    /// focus stays where it is. Needs
     /// `Capabilities::toolbar_search_control`.
     FocusToolbarItem {
         window: WindowId,
@@ -2509,7 +2515,10 @@ pub enum Event {
         window: WindowId,
         item: ToolbarItemId,
     },
-    /// The user edited the text of the toolbar search item `item`.
+    /// The user edited the text of the toolbar search item `item`. Report
+    /// what the user committed (an input method's result) while the field
+    /// took input also when the item is disabled by then, once; for an item
+    /// that is gone, nothing.
     ToolbarSearchChanged {
         window: WindowId,
         item: ToolbarItemId,
@@ -4262,9 +4271,9 @@ impl WindowInsets {
 }
 
 /// Identifies one item of a toolbar the core sent with
-/// [`Mutation::SetToolbar`]. Allocated by the core and never reused: a
-/// replaced toolbar gets new ids, so a report for an old id is stale and
-/// ignored.
+/// [`Mutation::SetToolbar`]. Allocated by the core and never reused for
+/// another item: a toolbar repeats the ids of the items that stay, and a
+/// report for an id it does not have is stale and ignored.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct ToolbarItemId(pub u64);

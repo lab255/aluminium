@@ -165,12 +165,19 @@ pub(crate) fn provide_window_shell(app: &App) {
     }
     provide_context(ShellContext {
         app: app.shell.0.clone(),
-        window: Rc::new(WindowShell {
+        window: Rc::new(WindowShell::new()),
+    });
+}
+
+impl WindowShell {
+    /// A new window's, whose signals live in the current scope.
+    pub(crate) fn new() -> Self {
+        WindowShell {
             toasts: ToastQueue::default(),
             shell_toolbar: crate::reactive::signal(false),
             sidebar_toggle: crate::reactive::signal(None),
-        }),
-    });
+        }
+    }
 }
 
 /// The shell context of the window being built, if any.
@@ -332,6 +339,14 @@ impl OpsShell {
         let shell = Rc::new(ShellShared::default());
         *shell.name.borrow_mut() = name;
         Self(shell)
+    }
+
+    /// Name the app, if it has no name; whether it had none.
+    pub(crate) fn name_if_none(&self, name: &str) -> bool {
+        let mut own = self.0.name.borrow_mut();
+        let none = own.is_none();
+        own.get_or_insert_with(|| name.into());
+        none
     }
 
     /// Replace the commands; what was built from the old ones keeps them.

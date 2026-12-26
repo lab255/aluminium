@@ -1,128 +1,140 @@
-// Tic-tac-toe — two players, one window, and a running score. A direct port
-// of examples/tictactoe-rs: the whole board in ONE array signal, dynamic
-// button labels and enabled() bindings (the grid is built once, never
-// rebuilt), a computed() for win/draw detection, and game rules kept in
-// plain functions apart from the view.
+// Tic-tac-toe: the twin of examples/tictactoe-rs. A grid of surfaces that are
+// buttons while they can be played, in the theme's colours, and one place
+// that shows whose move it is or how the round ended.
 //
 // Run natively:            cargo run -p alu -- run examples/tictactoe.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/tictactoe.ts --headless
 
-// Layout values are the default macOS theme's, as the Rust twin gets them
-// from tokens (window margin 20, control spacing 8, button spacing 12; text
-// roles as point sizes) until the design kit reaches TypeScript (WS-8
-// Phase D).
-
-import { signal, computed, Column, Row, Text, Button, run } from 'aluminium';
+import { batch, computed, Dyn, run, signal, Spacer, ui } from 'aluminium';
 
 type Player = 'X' | 'O';
-/** One board cell: a mark, or '' while empty. */
-type Cell = Player | '';
+type Board = readonly (Player | null)[];
 
-/** Where a round stands; a win remembers which line won for the status. */
-type Outcome =
-  | { kind: 'playing' }
-  | { kind: 'win'; player: Player; line: string }
-  | { kind: 'draw' };
-
-/** The eight winning lines, each with the name the status line reports. */
-const LINES: [number[], string][] = [
-  [[0, 1, 2], 'top row'],
-  [[3, 4, 5], 'middle row'],
-  [[6, 7, 8], 'bottom row'],
-  [[0, 3, 6], 'left column'],
-  [[1, 4, 7], 'middle column'],
-  [[2, 5, 8], 'right column'],
-  [[0, 4, 8], 'diagonal'],
-  [[2, 4, 6], 'anti-diagonal'],
+/** The lines that win, and what each is called. */
+const LINES: readonly { cells: readonly number[]; name: string }[] = [
+  { cells: [0, 1, 2], name: 'top row' },
+  { cells: [3, 4, 5], name: 'middle row' },
+  { cells: [6, 7, 8], name: 'bottom row' },
+  { cells: [0, 3, 6], name: 'left column' },
+  { cells: [1, 4, 7], name: 'middle column' },
+  { cells: [2, 5, 8], name: 'right column' },
+  { cells: [0, 4, 8], name: 'diagonal' },
+  { cells: [2, 4, 6], name: 'anti-diagonal' },
 ];
 
-/** Pure game rules: scan the eight lines, then check for a full board. */
-function evaluate(board: Cell[]): Outcome {
-  for (const [cells, line] of LINES) {
-    const p = board[cells[0]];
-    if (p !== '' && board[cells[1]] === p && board[cells[2]] === p) {
-      return { kind: 'win', player: p, line };
-    }
-  }
-  return board.every((c: Cell) => c !== '') ? { kind: 'draw' } : { kind: 'playing' };
+/** Where a round stands; a win is the index of its line in `LINES`. */
+function evaluate(board: Board): number | 'playing' | 'draw' {
+  const won = LINES.findIndex(({ cells: [a, b, c] }) => board[a!] && board[a!] === board[b!] && board[a!] === board[c!]);
+  if (won >= 0) return won;
+  return board.includes(null) ? 'playing' : 'draw';
 }
 
+const EMPTY: Board = Array(9).fill(null);
 const other = (p: Player): Player => (p === 'X' ? 'O' : 'X');
 
-run({ title: 'Tic-Tac-Toe', width: 340, height: 460, minWidth: 300, minHeight: 420 }, () => {
-  // ---- State ----------------------------------------------------------
-  // Everything lives in the root scope. The grid uses dynamic props only
-  // (no Dyn), so nothing is ever torn down — scores and the round in
-  // progress survive by construction.
-  const board = signal<Cell[]>(Array(9).fill(''));
-  const turn = signal<Player>('X');
-  const starter = signal<Player>('X'); // who opened the current round
-  const xWins = signal(0);
-  const oWins = signal(0);
-  const draws = signal(0);
+const board = signal<Board>(EMPTY);
+const turn = signal<Player>('X');
+const wins = { X: signal(0), O: signal(0) };
+const draws = signal(0);
+/** Who opened this round. */
+let starter: Player = 'X';
 
-  // One win/draw scan per move, shared by the status line and all nine
-  // enabled() bindings.
-  const outcome = computed(() => evaluate(board.get()));
+/** Read once a move, by everything below. */
+const outcome = computed(() => evaluate(board.get()));
 
-  // ---- Actions --------------------------------------------------------
-  // Placing a mark, shared by all nine cell buttons.
-  const play = (i: number) => {
-    const b = [...board.get()];
-    if (b[i] !== '' || outcome.get().kind !== 'playing') return; // taken or round over
-    const p = turn.get();
-    b[i] = p;
-    board.set(b);
-    // Score the round the moment it ends; otherwise pass the turn.
-    const after = evaluate(b);
-    if (after.kind === 'win') (after.player === 'X' ? xWins : oWins).update((n: number) => n + 1);
-    else if (after.kind === 'draw') draws.update((n: number) => n + 1);
-    else turn.set(other(p));
+function play(i: number) {
+  if (board.peek()[i] || evaluate(board.peek()) !== 'playing') return;
+  const player = turn.peek();
+  batch(() => {
+    board.update((b) => b.map((mark, at) => (at === i ? player : mark)));
+    const now = evaluate(board.peek());
+    if (now === 'playing') turn.set(other(player));
+    else (now === 'draw' ? draws : wins[player]).update((n) => n + 1);
+  });
+}
+
+/** Clear the board and keep the score. The loser opens, or else the other. */
+function newRound() {
+  const last = evaluate(board.peek());
+  starter = other(typeof last === 'number' ? turn.peek() : starter);
+  batch(() => {
+    board.set(EMPTY);
+    turn.set(starter);
+  });
+}
+
+function status() {
+  const now = outcome.get();
+  if (now === 'playing') {
+    return ui.HStack({ justify: 'center' }, ui.Text({ text: () => `${turn.get()} to move`, role: 'title2' }));
+  }
+  const again = { action: 'Play Again', onInvoke: newRound };
+  return now === 'draw'
+    ? ui.Banner({ severity: 'info', title: 'Draw', message: 'Every cell is taken and nobody has a line.', ...again })
+    : ui.Banner({
+        severity: 'success',
+        title: `${turn.peek()} wins`,
+        message: `Three in the ${LINES[now]!.name}.`,
+        ...again,
+      });
+}
+
+/** One cell: a button while it can be played, and then only its mark. */
+function cell(i: number) {
+  const mark = () => board.get()[i];
+  const playable = computed(() => outcome.get() === 'playing' && !mark());
+  const winning = () => {
+    const now = outcome.get();
+    return typeof now === 'number' && LINES[now]!.cells.includes(i);
   };
+  return Dyn(() => ui.Surface({
+    role: 'none',
+    height: 80,
+    align: 'center',
+    justify: 'center',
+    background: () => (winning() ? 'successBackground' : 'controlBackground'),
+    hoverBackground: 'fillHover',
+    borderColor: 'border',
+    borderWidth: 'borderWidth',
+    cornerRadius: 'radiusMedium',
+    a11yLabel: () => `Row ${Math.floor(i / 3) + 1}, column ${(i % 3) + 1}: ${mark() ?? 'empty'}`,
+    testId: `cell-${i}`,
+    onInvoke: playable.get() ? () => play(i) : undefined,
+  },
+    ui.Text({
+      text: () => mark() ?? '',
+      role: 'largeTitle',
+      color: () => (mark() === 'X' ? 'accent' : 'label'),
+      a11yHidden: true,
+    }),
+  ));
+}
 
-  // New round: clear the board, keep the score. The loser opens the next
-  // round; on a draw (or an abandoned round) the opener alternates.
-  const newRound = () => {
-    const end = outcome.get();
-    const next = end.kind === 'win' ? other(end.player) : other(starter.get());
-    board.set(Array(9).fill(''));
-    turn.set(next);
-    starter.set(next);
-  };
-
-  // One cell: a square button whose label mirrors the board and which
-  // disables itself once taken — or once the round is over.
-  const cell = (i: number) =>
-    Button(() => board.get()[i])
-      .controlSize('large')
-      .width(72)
-      .height(72)
-      .onClick(() => play(i))
-      .enabled(() => outcome.get().kind === 'playing' && board.get()[i] === '');
-
-  return Column(
-    Column(
-    Text(() => {
-      const o = outcome.get();
-      if (o.kind === 'win') return `${o.player} wins — ${o.line}`;
-      if (o.kind === 'draw') return 'Draw';
-      return `${turn.get()} to move`;
-    })
-      // The title 2 role: 17 pt.
-      .fontSize(17),
-    Column(
-      Row(cell(0), cell(1), cell(2)).gap(8),
-      Row(cell(3), cell(4), cell(5)).gap(8),
-      Row(cell(6), cell(7), cell(8)).gap(8),
-    ).gap(8),
-    Button('New round').onClick(newRound),
-    Text(() => `X ${xWins.get()} · O ${oWins.get()} · draws ${draws.get()}`).color({ system: 'secondaryLabel' }),
-    )
-      .grow()
-      .gap(8)
-      .align('center')
-      .justify('center'),
-  )
-    .padding(20)
-    .gap(8);
-});
+run({
+  title: 'Tic-Tac-Toe',
+  width: 380,
+  height: 480,
+  minWidth: 340,
+  minHeight: 440,
+  commands: {
+    standard: true,
+    groups: [{
+      group: { title: 'Game' },
+      items: [{ id: 'game.new_round', title: 'New Round', shortcut: 'primary+n', onInvoke: newRound }],
+    }],
+  },
+}, () => ui.Page({ gap: 'group' },
+  Dyn(status),
+  ui.HStack({ justify: 'center' },
+    ui.Grid({ columns: ['80', '80', '80'], align: 'start' }, ...EMPTY.map((_, i) => cell(i))),
+  ),
+  Spacer(),
+  ui.HStack({},
+    ui.Text({
+      text: () => `X ${wins.X.get()} · O ${wins.O.get()} · Draws ${draws.get()}`,
+      color: 'secondaryLabel',
+    }),
+    Spacer(),
+    ui.Button({ label: 'New Round', onInvoke: newRound }),
+  ),
+));

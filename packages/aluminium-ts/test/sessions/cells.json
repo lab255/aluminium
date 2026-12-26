@@ -1,0 +1,56 @@
+[
+  { "name": "the first size brings the first frame", "do": [
+    { "check": "text", "is": "a grid here: true" },
+    { "check": "text", "is": "widths 1 2 0 2" },
+    { "check": "text", "is": "45 by 5" },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "cells", "is": { "cursor": [1, 2], "input": true, "rows": [
+      "$ make", "ok"] } }] },
+  { "name": "typing reaches the program, whose echo is drawn", "do": [
+    { "cmd": "typeCells", "text": "ls" },
+    { "check": "text", "is": "{\"type\":\"text\",\"text\":\"ls\"}" },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "cells", "is": { "rows": [
+      "$ make", "ok", "",
+      "ls"] } }] },
+  { "name": "a program that prints faster than the screen shows draws one frame", "do": [
+    { "cmd": "click", "label": "Flood" },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "click", "label": "Drawn" },
+    { "check": "text", "is": "drawn 1, 1 sizes" },
+    { "cmd": "cells", "is": { "rows": [
+      "$ make", "ok", "flood 999", "ls"] } }] },
+  { "name": "Clear while a partial frame is on its way: both screens are the same after the program's whole one", "do": [
+    { "cmd": "contextMenu", "label": "Terminal", "is": { "items": [{ "title": "Copy" }, { "title": "Paste" }, null, { "title": "Select All" }, { "title": "Clear" }] } },
+    { "cmd": "click", "label": "Print", "queued": true },
+    { "cmd": "choose", "path": ["Clear"] },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "cells", "is": { "cursor": [0, 6], "rows": [
+      "$ (45)"] } },
+    { "cmd": "click", "label": "Print" },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "cells", "is": { "rows": [
+      "$ (45)", "line 1"] } }] },
+  { "name": "another size, and the program draws again", "do": [
+    { "cmd": "resize", "window": 1, "width": 300, "height": 500 },
+    { "cmd": "timers", "ms": 200 },
+    { "check": "text", "is": "32 by 5" },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "cells", "is": { "rows": ["$ (45)", "line 1"] } }] },
+  { "name": "gone and back, it starts empty and is drawn again", "do": [
+    { "cmd": "click", "label": "Held" },
+    { "check": "text", "is": "13 nodes, 0 callbacks, 1 scopes" },
+    { "cmd": "click", "label": "Hide" },
+    { "cmd": "click", "label": "Held" },
+    { "check": "text", "is": "13 nodes, 0 callbacks, 1 scopes" },
+    { "cmd": "cells", "refused": true },
+    { "cmd": "click", "label": "Print" },
+    { "cmd": "click", "label": "Hide" },
+    { "cmd": "timers", "ms": 200 },
+    { "cmd": "timers", "ms": 16 },
+    { "cmd": "cells", "is": { "rows": ["$ (45)", "line 1", "line 2"] } },
+    { "cmd": "click", "label": "Held" },
+    { "check": "text", "is": "13 nodes, 0 callbacks, 1 scopes" }] }
+]

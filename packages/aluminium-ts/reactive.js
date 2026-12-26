@@ -149,6 +149,7 @@ function cleanNode(node) {
       // A cleanup that ran earlier may have disposed it already.
       if (child._disposed) continue;
       child._disposed = true;
+      if (child instanceof Scope) liveScopes--;
       stack.push({ node: child, owned: takeOwned(child), next: 0 });
       continue;
     }
@@ -197,6 +198,7 @@ function unlinkDisposed(node) {
 function dispose(node) {
   if (node._disposed) return;
   node._disposed = true;
+  if (node instanceof Scope) liveScopes--;
   const parent = node._parent;
   node._parent = null;
   if (parent && parent._owned) {
@@ -210,8 +212,22 @@ function dispose(node) {
   }
 }
 
+/** How many scopes there are that are not disposed. */
+let liveScopes = 0;
+
+/**
+ * Test-only: the scopes that are still live. Not part of the public API.
+ * @internal
+ */
+export const __liveScopes = () => liveScopes;
+
 /** An explicit ownership scope. See {@link createScope}. */
 class Scope extends Owner {
+  constructor(parent) {
+    super(parent);
+    liveScopes++;
+  }
+
   /**
    * Run `fn` with this scope as the owner of anything it creates, without
    * tracking its reads.
@@ -632,5 +648,34 @@ export function untrack(fn) {
     return fn();
   } finally {
     currentObserver = prev;
+  }
+}
+
+/** @type {any} */
+let spareProbe = null;
+
+/**
+ * Run `fn` and say whether it read anything that can change: `value` is its
+ * result and `read` is true when it read a signal or a computed value. It
+ * subscribes nothing, and what it creates has no owner. For lists, whose
+ * thousands of rows mostly read no signal and need no effect each.
+ * @internal
+ */
+export function probe(fn) {
+  // One that nothing was read under is as new: the next probe has it.
+  const observer = spareProbe ?? { _sources: new Set(), _disposed: false, _state: DIRTY };
+  spareProbe = null;
+  const prevOwner = currentOwner;
+  const prevObserver = currentObserver;
+  currentOwner = null;
+  currentObserver = observer;
+  try {
+    const value = fn();
+    return { value, read: observer._sources.size > 0 };
+  } finally {
+    currentOwner = prevOwner;
+    currentObserver = prevObserver;
+    if (observer._sources.size === 0) spareProbe = observer;
+    else for (const source of observer._sources) source._observers.delete(observer);
   }
 }

@@ -40,6 +40,11 @@ mod stub {
         pub fn new() -> Self {
             Self { _private: () }
         }
+
+        /// The capabilities the backend declares when it starts: none here.
+        pub fn capabilities() -> aluminium_core::Capabilities {
+            aluminium_core::Capabilities::default()
+        }
     }
 
     impl Default for MacosBackend {

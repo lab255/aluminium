@@ -16,7 +16,8 @@
 //                                    and teardown
 //   __alu_host_send(json)            an Op[] batch, as JSON
 //   __alu_host_report(context, error)
-//   __alu_host_attach(loaded, start, dispatch, stop)
+//   __alu_host_attach(loaded, start, dispatch, stop, capabilities)
+//   __alu_platform                   whose keyboard it has
 //   __alu_host_teardown()            the app's last window closed
 (() => {
   'use strict';
@@ -30,6 +31,7 @@
   const hostReport = g.__alu_host_report;
   const hostAttach = g.__alu_host_attach;
   const hostTeardown = g.__alu_host_teardown;
+  const platform = g.__alu_platform;
   for (const name of [
     '__alu_print',
     '__alu_map_stack',
@@ -40,6 +42,7 @@
     '__alu_host_report',
     '__alu_host_attach',
     '__alu_host_teardown',
+    '__alu_platform',
   ]) {
     delete g[name];
   }
@@ -50,7 +53,8 @@
     value: Object.freeze({
       send: (batch) => hostSend(String(batch)),
       report: (context, error) => hostReport(String(context), error),
-      attach: ({ loaded, start, dispatch, stop }) => hostAttach(loaded, start, dispatch, stop),
+      attach: ({ loaded, start, dispatch, stop, capabilities }) => hostAttach(loaded, start, dispatch, stop, capabilities),
+      platform,
       teardown: () => hostTeardown(),
     }),
     writable: false,

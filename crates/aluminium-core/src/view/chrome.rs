@@ -30,8 +30,12 @@ use std::rc::Rc;
 #[derive(Default)]
 pub struct Toolbar {
     pub(crate) items: Vec<ToolbarItem>,
+    leading: Option<Leading>,
     overflow: crate::protocol::MenuPresentation,
 }
+
+/// What a toolbar's leading item is now, if there is one. Tracked.
+type Leading = Rc<dyn Fn() -> Option<ToolbarItem>>;
 
 impl Toolbar {
     pub fn new() -> Self {
@@ -41,6 +45,15 @@ impl Toolbar {
     /// Append an item.
     pub fn item(mut self, item: ToolbarItem) -> Self {
         self.items.push(item);
+        self
+    }
+
+    /// A button ahead of the others that comes and goes by itself (Show
+    /// Sidebar): `leading` is tracked, and when it changes the toolbar is
+    /// not built again. The other items stay the ones they are, with a
+    /// search field's text and focus.
+    pub(crate) fn leading(mut self, leading: impl Fn() -> Option<ToolbarItem> + 'static) -> Self {
+        self.leading = Some(Rc::new(leading));
         self
     }
 
@@ -359,6 +372,17 @@ impl ChromeState {
         (gone, pinned)
     }
 
+    /// `item` leaves its toolbar, whose other items stay. An open overflow
+    /// menu that shows it may still run it, so it is kept until that closes.
+    fn retire_item(&mut self, window: WindowId, item: ToolbarItemId) -> Option<ToolbarEntry> {
+        if let Some(open) = self.open_overflows.get_mut(&window) {
+            open.replaced = true;
+            self.toolbar_items.get_mut(&item)?.retired = true;
+            return None;
+        }
+        self.toolbar_items.remove(&item)
+    }
+
     /// `window`'s toolbar, built in `scope`, is being replaced. While its
     /// overflow menu is open the first replaced toolbar is the one the
     /// menu shows: it is kept, items and scope, until the menu closes.
@@ -510,6 +534,9 @@ pub(crate) fn install_toolbar(
         return;
     }
     let current: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+    // Counts the toolbars built: the scope of one that was replaced may be
+    // kept for an open overflow menu, and its leading item says no more.
+    let latest = Rc::new(Cell::new(0u64));
     {
         let handle = handle.clone();
         let current = current.clone();
@@ -546,17 +573,29 @@ pub(crate) fn install_toolbar(
         let Some(ids) = ids else {
             return;
         };
+        latest.set(latest.get() + 1);
         let (scope, (native, mut entries, texts)) = create_scope(|| {
-            let toolbar = builder();
+            let mut toolbar = builder();
+            let leading = toolbar.leading.take();
             let mut entries = Vec::new();
             let mut texts = SearchTexts::default();
-            let native = lower_toolbar(
-                toolbar,
-                (window, control),
-                &ids,
-                &handle,
-                (&mut entries, &mut texts),
-            );
+            let into = &mut (&mut entries, &mut texts);
+            let mut native = NativeToolbar::new(Vec::new());
+            native.overflow = toolbar.overflow;
+            for item in toolbar.items {
+                let item = lower_item(item, (window, control), &ids, &handle, into);
+                native.items.push(item);
+            }
+            if let Some(leading) = leading {
+                let (latest, this) = (latest.clone(), latest.get());
+                follow_leading(
+                    leading,
+                    &mut native,
+                    (window, &ids, &handle),
+                    move || latest.get() == this,
+                    &mut entries,
+                );
+            }
             (native, entries, texts)
         });
         *current.borrow_mut() = Some(scope);
@@ -677,94 +716,162 @@ fn read_bool(r: &Reactive<bool>) -> bool {
     }
 }
 
-fn lower_toolbar(
-    toolbar: Toolbar,
+/// Lower one item: what the backend gets, and into `entries` what the core
+/// keeps of it.
+fn lower_item(
+    item: ToolbarItem,
     (window, control): (WindowId, bool),
     ids: &Rc<Cell<u64>>,
     handle: &HostHandle,
-    (entries, texts): (&mut Vec<(ToolbarItemId, ToolbarEntry)>, &mut SearchTexts),
-) -> NativeToolbar {
-    let mut native = NativeToolbar::new(Vec::new());
-    native.overflow = toolbar.overflow;
-    for item in toolbar.items {
-        ids.set(ids.get() + 1);
-        let id = ToolbarItemId(ids.get());
-        let ToolbarItem {
-            title,
-            icon,
-            placement,
-            kind,
-            tooltip,
-            enabled,
-            checked,
-            on_action,
-        } = item;
-        let state = Rc::new(Cell::new((true, None)));
-        let reactive = matches!(enabled, Reactive::Dynamic(_))
-            || matches!(checked, Some(Reactive::Dynamic(_)));
-        let read = move |e: &Reactive<bool>, c: &Option<Reactive<bool>>| {
-            (read_bool(e), c.as_ref().map(read_bool))
-        };
-        if reactive {
-            let state = state.clone();
-            let handle = handle.clone();
-            let first = Cell::new(true);
-            effect(move || {
-                let now = read(&enabled, &checked);
-                let before = state.replace(now);
-                if !first.replace(false) && before != now {
-                    handle(&mut |host| {
-                        host.emit(Mutation::SetToolbarItemState {
-                            window,
-                            item: id,
-                            enabled: now.0,
-                            checked: now.1,
-                        })
-                    });
-                }
-            });
-        } else {
-            state.set(read(&enabled, &checked));
-        }
-        let (now_enabled, now_checked) = state.get();
-        let mut out = NativeToolbarItem::new(id, title);
-        out.icon = icon;
-        out.placement = placement;
-        out.tooltip = tooltip;
-        out.enabled = now_enabled;
-        out.checked = now_checked;
-        let (mut on_change, mut search_text) = (None, None);
-        out.kind = match kind {
-            ToolbarItemKind::Button => crate::protocol::ToolbarItemKind::Button,
-            ToolbarItemKind::Search {
-                placeholder,
-                on_change: change,
-                text,
-                focus,
-            } => {
-                on_change = change;
-                search_text =
-                    control_search_field((window, id), control, handle, (text, focus), texts);
-                crate::protocol::ToolbarItemKind::Search { placeholder }
+    (entries, texts): &mut (&mut Vec<(ToolbarItemId, ToolbarEntry)>, &mut SearchTexts),
+) -> NativeToolbarItem {
+    ids.set(ids.get() + 1);
+    let id = ToolbarItemId(ids.get());
+    let ToolbarItem {
+        title,
+        icon,
+        placement,
+        kind,
+        tooltip,
+        enabled,
+        checked,
+        on_action,
+    } = item;
+    let state = Rc::new(Cell::new((true, None)));
+    let reactive =
+        matches!(enabled, Reactive::Dynamic(_)) || matches!(checked, Some(Reactive::Dynamic(_)));
+    let read = move |e: &Reactive<bool>, c: &Option<Reactive<bool>>| {
+        (read_bool(e), c.as_ref().map(read_bool))
+    };
+    if reactive {
+        let state = state.clone();
+        let handle = handle.clone();
+        let first = Cell::new(true);
+        effect(move || {
+            let now = read(&enabled, &checked);
+            let before = state.replace(now);
+            if !first.replace(false) && before != now {
+                handle(&mut |host| {
+                    host.emit(Mutation::SetToolbarItemState {
+                        window,
+                        item: id,
+                        enabled: now.0,
+                        checked: now.1,
+                    })
+                });
             }
-            ToolbarItemKind::FlexibleSpace => crate::protocol::ToolbarItemKind::FlexibleSpace,
-            ToolbarItemKind::Separator => crate::protocol::ToolbarItemKind::Separator,
-        };
-        native.items.push(out);
-        entries.push((
-            id,
-            ToolbarEntry {
-                window,
-                state,
-                enabled_at_open: false,
-                retired: false,
-                on_action,
-                on_change,
-                search_text,
-            },
-        ));
+        });
+    } else {
+        state.set(read(&enabled, &checked));
     }
-    native
+    let (now_enabled, now_checked) = state.get();
+    let mut out = NativeToolbarItem::new(id, title);
+    out.icon = icon;
+    out.placement = placement;
+    out.tooltip = tooltip;
+    out.enabled = now_enabled;
+    out.checked = now_checked;
+    let (mut on_change, mut search_text) = (None, None);
+    out.kind = match kind {
+        ToolbarItemKind::Button => crate::protocol::ToolbarItemKind::Button,
+        ToolbarItemKind::Search {
+            placeholder,
+            on_change: change,
+            text,
+            focus,
+        } => {
+            on_change = change;
+            search_text = control_search_field((window, id), control, handle, (text, focus), texts);
+            crate::protocol::ToolbarItemKind::Search { placeholder }
+        }
+        ToolbarItemKind::FlexibleSpace => crate::protocol::ToolbarItemKind::FlexibleSpace,
+        ToolbarItemKind::Separator => crate::protocol::ToolbarItemKind::Separator,
+    };
+    entries.push((
+        id,
+        ToolbarEntry {
+            window,
+            state,
+            enabled_at_open: false,
+            retired: false,
+            on_action,
+            on_change,
+            search_text,
+        },
+    ));
+    out
+}
+
+/// Put a toolbar's leading item into `native` and `entries`, the toolbar
+/// about to be sent, and send that again whenever the item alone changes:
+/// with the ids of its other items, which stay the ones they are
+/// (`Mutation::SetToolbar`). An id is so repeated only for a copy of its own
+/// item, whose kind and placement are the same; every item that is lowered,
+/// the leading one each time too, has a new one. `is_latest`: the toolbar is
+/// still the window's.
+fn follow_leading(
+    leading: Leading,
+    native: &mut NativeToolbar,
+    (window, ids, handle): (WindowId, &Rc<Cell<u64>>, &HostHandle),
+    is_latest: impl Fn() -> bool + 'static,
+    entries: &mut Vec<(ToolbarItemId, ToolbarEntry)>,
+) {
+    let lower = {
+        let (ids, handle) = (ids.clone(), handle.clone());
+        move || {
+            let item = leading()?;
+            debug_assert!(matches!(item.enabled, Reactive::Static(_)) && item.checked.is_none());
+            let mut entries = Vec::new();
+            let mut texts = SearchTexts::default();
+            let into = &mut (&mut entries, &mut texts);
+            let item = lower_item(item, (window, false), &ids, &handle, into);
+            Some((item, entries.pop()?.1))
+        }
+    };
+    let others = native.clone();
+    let first = Rc::new(RefCell::new(None));
+    let handle = handle.clone();
+    let starting = RefCell::new(Some(first.clone()));
+    let shown = Cell::new(None);
+    effect(move || {
+        let mut now = lower();
+        let id = now.as_ref().map(|(item, _)| item.id);
+        if let Some(first) = starting.borrow_mut().take() {
+            shown.set(id);
+            first.replace(now);
+            return;
+        }
+        if !is_latest() || (shown.get().is_none() && id.is_none()) {
+            return;
+        }
+        handle(&mut |host| {
+            if !host.window_is_open(window) {
+                return;
+            }
+            let chrome = &mut host.presentation().chrome;
+            let gone = shown.take().and_then(|old| chrome.retire_item(window, old));
+            let mut toolbar = others.clone();
+            for item in &mut toolbar.items {
+                if let Some(entry) = chrome.toolbar_items.get(&item.id) {
+                    (item.enabled, item.checked) = entry.state.get();
+                }
+            }
+            if let Some((item, entry)) = now.take() {
+                shown.set(Some(item.id));
+                chrome.toolbar_items.insert(item.id, entry);
+                toolbar.items.insert(0, item);
+            }
+            host.presentation().park(gone);
+            host.emit(Mutation::SetToolbar {
+                window,
+                toolbar: Some(toolbar),
+            });
+        });
+    });
+    if let Some((item, entry)) = first.take() {
+        entries.push((item.id, entry));
+        native.items.insert(0, item);
+    }
 }
 
 /// A window's open overflow menu (`ToolbarOverflowShown`): a snapshot,
@@ -777,7 +884,7 @@ fn lower_toolbar(
 struct OpenOverflow {
     /// The scope of the toolbar the menu showed, once replaced.
     pinned: Option<Scope>,
-    /// The toolbar the menu showed has been replaced.
+    /// The toolbar the menu showed has been replaced, or its leading item.
     replaced: bool,
 }
 
@@ -845,12 +952,21 @@ pub(crate) fn toolbar_action(handle: &HostHandle, item: ToolbarItemId) {
     }
 }
 
-/// Answer a `ToolbarSearchChanged`: report the text to a live, enabled
-/// search field's handler.
-pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: String) {
+/// Answer a `ToolbarSearchChanged`: report the text to a live search field's
+/// handler, though the item is disabled by now: `enabled` decides whether
+/// the field takes input, not whether what it took is reported (an input
+/// method may finish after the app disabled the item). One that names another
+/// window than the item's is dropped.
+pub(crate) fn toolbar_search(
+    handle: &HostHandle,
+    window: WindowId,
+    item: ToolbarItemId,
+    text: String,
+) {
     let mut run = None;
     handle(&mut |host| {
-        let Some(entry) = host.presentation().chrome.toolbar_items.get(&item) else {
+        let entries = &host.presentation().chrome.toolbar_items;
+        let Some(entry) = entries.get(&item).filter(|e| e.window == window) else {
             return;
         };
         if let Some(shown) = &entry.search_text {
@@ -858,7 +974,7 @@ pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: Str
             // sent again.
             shown.replace(text.clone());
         }
-        if entry.state.get().0 && !entry.retired {
+        if !entry.retired {
             run = entry.on_change.clone();
         }
     });
@@ -883,7 +999,8 @@ pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
             crate::theme::use_theme().with(|t| t.idiom.platform == crate::theme::Platform::Windows);
         let (mut leading, mut main, mut centre, mut trailing, mut search) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for item in toolbar.items {
+        let leads = toolbar.leading.and_then(|leading| leading());
+        for item in leads.into_iter().chain(toolbar.items) {
             let placement = item.placement;
             // Windows draws its command bar's buttons subtle (Fluent):
             // borderless until hovered, like its icon buttons.

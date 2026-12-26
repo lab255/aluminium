@@ -53,6 +53,17 @@ pub(crate) fn create_layer(rc: &Rc<RefCell<CoreInner>>, window: WindowId, root: 
         .insert(window, layer);
 }
 
+/// Create the layer of an ops client's `window`. It stays the last child
+/// of `root`, whose content the client edits, or a composite builds again.
+pub(crate) fn create_client_layer(rc: &Rc<RefCell<CoreInner>>, window: WindowId, root: NodeId) {
+    create_layer(rc, window, root);
+    let mut inner = rc.borrow_mut();
+    let layer = inner.presentation.chrome.overlay_layers[&window];
+    if let Ok(key) = inner.tree.key(layer) {
+        inner.tree.set_overlay_layer(key);
+    }
+}
+
 /// Forget `window`'s layer and overlays (its tree and scope are going).
 pub(crate) fn forget_window(
     presentation: &mut crate::view::presentation::PresentationState,

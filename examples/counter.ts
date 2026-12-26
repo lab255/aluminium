@@ -12,21 +12,43 @@
 
 import { run, signal, ui } from 'aluminium';
 
-run({ title: 'Counter', width: 360, height: 220, minWidth: 340, minHeight: 200 }, () => {
-  // A signal is a reactive value: reading it inside a closure subscribes
-  // that closure, so the text below follows every change.
-  const count = signal(0);
-  const add = (n: number) => () => count.update((c) => c + n);
+// The count is the app's: the window and the menu bar both use it. A signal
+// is a reactive value: reading it inside a closure subscribes that closure,
+// so the text below follows every change.
+const count = signal(0);
+const add = (n: number) => () => count.update((c) => c + n);
+const reset = () => count.set(0);
+const canReset = () => count.get() !== 0;
 
-  return ui.Page({},
+run({
+  title: 'Counter',
+  width: 360,
+  height: 220,
+  minWidth: 340,
+  minHeight: 200,
+  // What the counter can do, declared once: each platform places the
+  // commands (the menu bar on macOS, the app menu elsewhere).
+  commands: {
+    standard: true,
+    groups: [{
+      // Not "Counter": that is the app menu on macOS.
+      group: { title: 'Count' },
+      items: [
+        { id: 'count.increment', title: 'Increment', shortcut: 'primary+=', onInvoke: add(1) },
+        { id: 'count.decrement', title: 'Decrement', shortcut: 'primary+-', onInvoke: add(-1) },
+        { id: 'count.reset', title: 'Reset', shortcut: 'primary+r', enabled: canReset, onInvoke: reset },
+      ],
+    }],
+  },
+}, () =>
+  ui.Page({},
     ui.VStack({ grow: true, align: 'center', justify: 'center', gap: 'group' },
       ui.Text({ text: () => String(count.get()), role: 'largeTitle', a11yLabel: 'Count' }),
       ui.HStack({ gap: 'button' },
         ui.Button({ label: '−1', onInvoke: add(-1) }),
         // Any prop takes a closure too: the button greys out at zero.
-        ui.Button({ label: 'Reset', onInvoke: () => count.set(0), enabled: () => count.get() !== 0 }),
+        ui.Button({ label: 'Reset', onInvoke: reset, enabled: canReset }),
         ui.Button({ label: '+1', onInvoke: add(1) }),
       ),
     ),
-  );
-});
+  ));

@@ -44,7 +44,10 @@ fn every_example_on_disk_is_compiled_in() {
     let mut on_disk: Vec<String> =
         std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))
             .unwrap()
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .map(|e| e.unwrap())
+            // A TypeScript example is a file beside these crates.
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
             .filter(|name| name.ends_with("-rs") || name.starts_with("showcase-"))
             .collect();
     on_disk.sort();

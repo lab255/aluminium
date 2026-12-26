@@ -64,6 +64,7 @@ const COMCTL6_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalon
 type InitCommonControlsExFn = unsafe extern "system" fn(*const INITCOMMONCONTROLSEX) -> BOOL;
 type SetWindowSubclassFn = unsafe extern "system" fn(HWND, SUBCLASSPROC, usize, usize) -> BOOL;
 type RemoveWindowSubclassFn = unsafe extern "system" fn(HWND, SUBCLASSPROC, usize) -> BOOL;
+type GetWindowSubclassFn = unsafe extern "system" fn(HWND, SUBCLASSPROC, usize, *mut usize) -> BOOL;
 type DefSubclassProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 type DllGetVersionFn = unsafe extern "system" fn(*mut DLLVERSIONINFO) -> HRESULT;
 type TaskDialogIndirectFn = unsafe extern "system" fn(
@@ -78,6 +79,7 @@ type TaskDialogIndirectFn = unsafe extern "system" fn(
 pub(super) struct Comctl32 {
     set_window_subclass: SetWindowSubclassFn,
     remove_window_subclass: RemoveWindowSubclassFn,
+    get_window_subclass: GetWindowSubclassFn,
     def_subclass_proc: DefSubclassProcFn,
     dll_get_version: Option<DllGetVersionFn>,
     /// Only comctl32 6.0 exports it.
@@ -124,6 +126,13 @@ impl Comctl32 {
     ) -> bool {
         // SAFETY: forwarded to the caller.
         unsafe { (self.remove_window_subclass)(hwnd, proc_, id) }.as_bool()
+    }
+
+    /// `GetWindowSubclass`: whether `proc_` is installed on `hwnd` as `id`.
+    pub(super) fn has_window_subclass(&self, hwnd: HWND, proc_: SUBCLASSPROC, id: usize) -> bool {
+        let mut data = 0;
+        // SAFETY: a query; `data` is valid for the write.
+        unsafe { (self.get_window_subclass)(hwnd, proc_, id, &mut data) }.as_bool()
     }
 
     /// `DefSubclassProc`.
@@ -383,6 +392,7 @@ fn resolve(module: HMODULE) -> Result<Comctl32, String> {
     Ok(Comctl32 {
         set_window_subclass: proc_address(module, s!("SetWindowSubclass"))?,
         remove_window_subclass: proc_address(module, s!("RemoveWindowSubclass"))?,
+        get_window_subclass: proc_address(module, s!("GetWindowSubclass"))?,
         def_subclass_proc: proc_address(module, s!("DefSubclassProc"))?,
         dll_get_version: proc_address(module, s!("DllGetVersion")).ok(),
         task_dialog_indirect: proc_address(module, s!("TaskDialogIndirect")).ok(),

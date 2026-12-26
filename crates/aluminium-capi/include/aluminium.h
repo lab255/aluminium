@@ -192,6 +192,15 @@ enum AluStatus alu_app_apply(struct AluApp *app, const uint8_t *bytes, size_t le
 // `out_len` is valid for writes.
 enum AluStatus alu_app_capabilities(struct AluApp *app, char *buf, size_t cap, size_t *out_len);
 
+// The capabilities the backend `backend` ([`ALU_BACKEND_PLATFORM`] or
+// [`ALU_BACKEND_HEADLESS`]) will declare, as JSON, known before any app
+// runs: for a host that builds its first frame before the run. Written like
+// [`alu_app_capabilities`]. From any thread.
+//
+// # Safety
+// `buf` is null or valid for `cap` bytes; `out_len` is valid for writes.
+enum AluStatus alu_backend_capabilities(uint32_t backend, char *buf, size_t cap, size_t *out_len);
+
 // A handle to `app`. Take it before [`alu_app_run`]: during the run it is
 // how the callback and other threads reach the app. Free it with
 // [`alu_handle_free`]; it may outlive the app (its calls then fail with

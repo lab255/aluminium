@@ -184,3 +184,129 @@ fn a_fitted_grid_reports_its_size_when_the_window_changes() {
         "the screen's size: the viewport's rows less one"
     );
 }
+
+/// Clear in the standard menu empties the core's screen, which a client
+/// with an emulator of its own would otherwise not learn of. Its partial
+/// frame is on its way while the user picks Clear: after the whole frame it
+/// sends when it hears `CellsCleared`, both screens are the same.
+#[test]
+fn a_clear_is_told_and_a_whole_frame_brings_both_screens_together() {
+    let mut ui = client(
+        vec![
+            prop("columns", Value::Number(10.0)),
+            prop("rows", Value::Number(3.0)),
+        ],
+        true,
+    );
+    let id = ui.only(WidgetKind::CellGrid);
+    let mut mine = vec!["one", "two", "three"];
+    let whole = |screen: &[&str]| {
+        let mut edits = vec![CellEdit::ClearAll, CellEdit::ClearHistory];
+        edits.extend(screen.iter().enumerate().map(|(i, t)| put(i as u16, t)));
+        edits
+    };
+    write(&mut ui, whole(&mine));
+    assert_eq!(rows(&ui)[..3], mine);
+    events(&mut ui);
+
+    // What changed on its screen, sent before it hears of the click.
+    mine[1] = "TWO";
+    assert!(ui.request_context_menu(id, 4.0, 4.0));
+    ui.choose_context_menu_item(&["Clear"]).unwrap();
+    write(&mut ui, vec![put(1, "TWO")]);
+    assert_eq!(rows(&ui)[..3], ["", "TWO", ""], "the rest was cleared");
+
+    assert_eq!(events(&mut ui), [NodeEventKind::CellsCleared]);
+    mine = vec!["", "", "$"];
+    write(&mut ui, whole(&mine));
+    assert_eq!(rows(&ui)[..3], mine);
+    assert_eq!(events(&mut ui), [], "a client's own clear is no news");
+}
+
+/// Each setting of a Rust grid that shows in what the platform gets, from
+/// the client's props.
+#[test]
+fn a_clients_settings_reach_the_grid() {
+    let text = |s: &str| Value::Text(s.into());
+    let list = |items: Vec<String>| Value::List(items.into_iter().map(Value::Text).collect());
+    let grid = |props: Vec<Op>| {
+        let ui = client(props, true);
+        let id = ui.only(WidgetKind::CellGrid);
+        (ui, id)
+    };
+    let line_of = |ui: &HeadlessUi, id| ui.grid(id).metrics.as_ref().unwrap().height;
+
+    // The line's height.
+    let (ui, id) = grid(vec![]);
+    let natural = line_of(&ui, id);
+    let (ui, id) = grid(vec![prop("lineHeight", Value::Number(2.0))]);
+    assert!(line_of(&ui, id) > natural * 1.5);
+
+    // Its colours: the palette's red, and moved to be read.
+    let foreground = |ui: &mut HeadlessUi, id, color: CellColor| {
+        let edit = CellEdit::Put {
+            row: 0,
+            column: 0,
+            text: "x".into(),
+            style: CellStyle::new().foreground(color),
+        };
+        write(ui, vec![edit]);
+        let seen = ui.grid(id).snapshot();
+        let paint = seen.paints[0][0];
+        let (_, paint) = seen.paint_table.iter().find(|(i, _)| *i == paint).unwrap();
+        paint.foreground
+    };
+    let mut colours = vec!["#000000".to_string(); 16];
+    colours[1] = "#010203".into();
+    let (mut ui, id) = grid(vec![prop("palette", list(colours))]);
+    let red = foreground(&mut ui, id, Ansi::Red.into());
+    assert_eq!(red, ColorValue::Rgba(Rgba::rgb(1, 2, 3)));
+    let pale = Rgba::rgb(250, 250, 250);
+    for (least, same) in [(0.0, true), (4.5, false)] {
+        let (mut ui, id) = grid(vec![prop("minimumContrast", Value::Number(least))]);
+        let shown = foreground(&mut ui, id, pale.into());
+        assert_eq!(shown == ColorValue::Rgba(pale), same, "{least}");
+    }
+
+    // The keys the window keeps. (One without Control, which means Command
+    // to a test backend that is a Mac on another host.)
+    let k = (Key::F(5), Modifiers::NONE);
+    for (kept, heard) in [(vec![], 1), (vec!["f5".to_string()], 0)] {
+        let (mut ui, id) = grid(vec![prop("passThrough", list(kept.clone()))]);
+        ui.focus(id);
+        events(&mut ui);
+        ui.press_key(W, k.0, k.1);
+        assert_eq!(events(&mut ui).len(), heard, "{kept:?}");
+    }
+
+    // Its menu: the standard one, none, or the client's.
+    let (mut ui, id) = grid(vec![]);
+    assert!(ui.request_context_menu(id, 4.0, 4.0));
+    let (mut ui, id) = grid(vec![prop("contextMenu", Value::Bool(false))]);
+    assert!(!ui.request_context_menu(id, 4.0, 4.0));
+    let menu = [
+        Op::SetCommands {
+            commands: vec![CommandSpec::new("stop", "Stop", CallbackId(5))],
+            groups: vec![],
+            standard: StandardCommandsSpec::default(),
+        },
+        Op::SetContextMenu {
+            id: GRID,
+            entries: vec![MenuEntrySpec::Command("stop".into())],
+        },
+    ];
+    ui.core().apply_ops(&menu).unwrap();
+    ui.flush();
+    assert!(ui.request_context_menu(id, 4.0, 4.0));
+    assert!(ui.context_menu_item(&["Stop"]).is_some());
+    assert!(ui.context_menu_item(&["Copy"]).is_none());
+
+    // The pointer goes to the program once the client says so, without a
+    // new widget.
+    let (mut ui, id) = grid(vec![prop("cursorBlink", text("never"))]);
+    ui.core()
+        .apply_ops(&[prop("mouseReport", Value::Bool(true))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(ui.only(WidgetKind::CellGrid), id);
+}

@@ -376,7 +376,7 @@ pub(crate) struct ControlState {
 }
 
 /// What this backend supports beyond the base protocol.
-fn capabilities() -> Capabilities {
+pub(crate) fn capabilities() -> Capabilities {
     let mut caps = Capabilities::default();
     caps.window_appearance_reports = true;
     // GTK has one appearance per process; see `appearance`.
@@ -413,8 +413,10 @@ fn capabilities() -> Capabilities {
     caps.window_focus = true;
     // On X11 the window manager is told whether a new window wants the
     // focus. On Wayland the compositor decides alone.
-    caps.window_activation = gtk4::gdk::Display::default()
-        .is_some_and(|display| display.type_().name() == "GdkX11Display");
+    // Before GTK starts there is no display to ask.
+    caps.window_activation = gtk4::is_initialized()
+        && gtk4::gdk::Display::default()
+            .is_some_and(|display| display.type_().name() == "GdkX11Display");
     // Off: no frame is saved, and GTK 4 cannot place a window.
     caps.window_frame_autosave = false;
     // A sheet is a modal dialog transient for its window, the contract's

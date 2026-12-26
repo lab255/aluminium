@@ -359,6 +359,8 @@ impl CellRequest {
 #[non_exhaustive]
 pub struct ColumnLayout {
     pub id: String,
+    /// In points; 0 is the width the column has of its own (the user has
+    /// not resized it).
     pub width: f32,
 }
 

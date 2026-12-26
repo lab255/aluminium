@@ -11,20 +11,32 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Key, Modifiers, WidgetKind};
+use aluminium_core::protocol::{
+    Icon, Key, Modifiers, Mutation, NativeToolbar, NativeToolbarItem, ToolbarItemId,
+    ToolbarItemKind, ToolbarPlacement, WidgetKind, WindowId,
+};
 use aluminium_core::runtime::FocusHandle;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+use aluminium_core::MenuPresentation;
 
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::{actions, bar_app, item, items, search_id, Log, W};
+use super::tests_drawn_menus::{key_event, mouse_event, until};
 use crate::command_bar_logic::Slot;
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetActiveWindow, GetFocus, SetActiveWindow, SetFocus, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    VK_Q,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, WindowFromPoint, GWL_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WS_TABSTOP,
+    GetWindowLongW, GetWindowRect, IsWindowVisible, SendMessageW, SetCursorPos, SetWindowPos,
+    ShowWindow, WindowFromPoint, GWL_STYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_SETTEXT, WS_TABSTOP,
 };
 
 /// Search item `item`'s `EDIT`.
@@ -41,7 +53,13 @@ fn field_hwnd(
         .expect("a search field")
 }
 
-/// The slot search item `item` is shown in.
+/// The search the user opened over the bar.
+fn covering(driver: &Win32TestDriver) -> Option<ToolbarItemId> {
+    let st = driver.session().shared.state.borrow();
+    st.windows[&W.0].bar.as_ref().unwrap().expanded
+}
+
+/// The slot item `item` is shown in.
 fn slot_of(driver: &Win32TestDriver, item: aluminium_core::protocol::ToolbarItemId) -> Slot {
     let st = driver.session().shared.state.borrow();
     let bar = st.windows[&W.0].bar.as_ref().unwrap();
@@ -312,8 +330,9 @@ fn enabling_the_only_command_makes_the_bar_a_tab_stop() {
     );
 }
 
-/// Review round 1, major 6: narrowing the window collapses a focused
-/// search field; the focus goes to its search button.
+/// Review round 1, major 6: a focused search field is the last to collapse
+/// as the window narrows, the commands go first; where 96 points beside "…"
+/// are too many it does, and the focus goes to its search button.
 #[test]
 fn a_focused_search_field_that_collapses_hands_the_focus_to_its_button() {
     let _serial = serial();
@@ -321,6 +340,19 @@ fn a_focused_search_field_that_collapses_hands_the_focus_to_its_button() {
     let search = search_id(&driver);
     driver.focus_search(W, search).unwrap();
     driver.resize_window(W, 300.0, 260.0).unwrap();
+    driver.pump(SETTLE);
+    let slot = slot_of(&driver, search);
+    let open = matches!(
+        slot,
+        Slot::Search {
+            collapsed: false,
+            ..
+        }
+    );
+    assert!(open, "{slot:?}");
+    let focus = driver.toolbar_focus(W);
+    assert_eq!(focus, Some(ToolbarFocus::SearchField(search)));
+    driver.resize_window(W, 150.0, 260.0).unwrap();
     driver.pump(SETTLE);
     assert!(
         matches!(
@@ -360,6 +392,258 @@ fn a_replaced_search_item_gets_a_new_empty_field() {
     assert_ne!(new, old, "a new item");
     assert_eq!(driver.toolbar_search_text(W, new).as_deref(), Some(""));
     assert_eq!(driver.toolbar_search_text(W, old), None);
+}
+
+/// The app focuses a search item while another one the user opened covers
+/// the bar: that one closes, with its text, and the field asked for shows
+/// and has the keyboard, in the bar where it has room and over the bar where
+/// it is a button. The same in an inactive window, once it is active again.
+/// A disabled search item, and the id of a plain button behind the opened
+/// search, change nothing.
+#[test]
+fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
+    let _serial = serial();
+    const NARROW: f32 = 250.0;
+    const ROOMY: f32 = 700.0;
+    let mut driver = start(
+        App::new()
+            .window(
+                Window::new("Two", || Text::new("x").into())
+                    .size(ROOMY, 200.0)
+                    .toolbar(|| {
+                        Toolbar::new()
+                            .item(ToolbarItem::button("Add").icon(Icon::Add))
+                            .item(ToolbarItem::search("Names"))
+                            .item(ToolbarItem::search("Places"))
+                    }),
+            )
+            .window(Window::new("Other", || Text::new("x").into()).size(300.0, 200.0)),
+    );
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    let (add, a, b) = (ids[0], ids[1], ids[2]);
+    let focus = |driver: &mut Win32TestDriver, item| {
+        let batch = vec![Mutation::FocusToolbarItem { window: W, item }];
+        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        driver.pump(SETTLE);
+    };
+    let activate = |driver: &mut Win32TestDriver, window| {
+        let hwnd = driver.window_hwnd(window).expect("a window");
+        // SAFETY: a live window of this thread.
+        unsafe { SetActiveWindow(hwnd) }.unwrap();
+        driver.pump(SETTLE);
+    };
+    let enable = |driver: &mut Win32TestDriver, item, enabled| {
+        let batch = vec![Mutation::SetToolbarItemState {
+            window: W,
+            item,
+            enabled,
+            checked: None,
+        }];
+        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        driver.pump(SETTLE);
+    };
+    // SAFETY: a plain query.
+    let shows = |hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool();
+    for (inactive, width) in [
+        (false, NARROW),
+        (false, ROOMY),
+        (true, NARROW),
+        (true, ROOMY),
+    ] {
+        let what = format!("inactive: {inactive}, {width}");
+        // The user opens Names from its button and types.
+        let input = driver.window_hwnd(W).expect("a window");
+        // SAFETY: a live window of this thread.
+        unsafe { SetFocus(Some(input)) }.unwrap();
+        driver.resize_window(W, NARROW, 200.0).unwrap();
+        driver.type_in_toolbar_search(W, a, "ada").unwrap();
+        assert_eq!(covering(&driver), Some(a), "{what}");
+        driver.resize_window(W, width, 200.0).unwrap();
+        assert_eq!(covering(&driver), Some(a), "{what}: it still covers");
+        // Behind it, and disabled.
+        enable(&mut driver, b, false);
+        for other in [add, b] {
+            if inactive {
+                activate(&mut driver, WindowId(2));
+            }
+            focus(&mut driver, other);
+            if inactive {
+                activate(&mut driver, W);
+            }
+            assert_eq!(covering(&driver), Some(a), "{what}");
+            let has = driver.toolbar_focus(W);
+            assert_eq!(has, Some(ToolbarFocus::SearchField(a)), "{what}");
+        }
+        enable(&mut driver, b, true);
+
+        if inactive {
+            activate(&mut driver, WindowId(2));
+        }
+        focus(&mut driver, b);
+        if inactive {
+            assert_eq!(driver.toolbar_focus(W), None, "{what}: not activated");
+            activate(&mut driver, W);
+        }
+        let has = driver.toolbar_focus(W);
+        assert_eq!(has, Some(ToolbarFocus::SearchField(b)), "{what}");
+        let roomy = width == ROOMY;
+        assert_eq!(covering(&driver), (!roomy).then_some(b), "{what}");
+        assert!(shows(field_hwnd(&driver, b)), "{what}");
+        assert_eq!(shows(field_hwnd(&driver, a)), roomy, "{what}");
+        let text = driver.toolbar_search_text(W, a);
+        assert_eq!(text.as_deref(), Some("ada"), "{what}");
+        // Close it, for the next round.
+        driver.key_press(W, Key::Escape, Modifiers::NONE).unwrap();
+        assert_eq!(covering(&driver), None, "{what}");
+        assert!(driver.take_error().is_none(), "{what}");
+    }
+}
+
+/// The search that covers the bar, with the keyboard in it, is disabled or
+/// removed: the bar shows again, and the keyboard goes to the nearest place
+/// that can have it, else to the window. The same in an inactive window,
+/// once it is active again.
+#[test]
+fn an_opened_search_that_is_disabled_or_removed_gives_the_bar_back() {
+    let _serial = serial();
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Change {
+        State,
+        Toolbar,
+        Removed,
+        NoToolbar,
+    }
+    let button = |id, title: &str| NativeToolbarItem::new(ToolbarItemId(id), title);
+    let search = |id, prompt: &str| {
+        let mut item = button(id, "");
+        item.kind = ToolbarItemKind::Search {
+            placeholder: prompt.into(),
+        };
+        item.placement = ToolbarPlacement::Search;
+        item
+    };
+    let set = |driver: &mut Win32TestDriver, items: Option<Vec<NativeToolbarItem>>| {
+        let toolbar = items.map(|items| {
+            let mut toolbar = NativeToolbar::new(items);
+            toolbar.overflow = MenuPresentation::Native;
+            toolbar
+        });
+        let batch = vec![Mutation::SetToolbar { window: W, toolbar }];
+        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        driver.pump(SETTLE);
+    };
+    let activate = |driver: &mut Win32TestDriver, window| {
+        let hwnd = driver.window_hwnd(window).expect("a window");
+        // SAFETY: a live window of this thread.
+        unsafe { SetActiveWindow(hwnd) }.unwrap();
+        driver.pump(SETTLE);
+    };
+    let mut id = 900;
+    for change in [
+        Change::State,
+        Change::Toolbar,
+        Change::Removed,
+        Change::NoToolbar,
+    ] {
+        for inactive in [false, true] {
+            for usable in [true, false] {
+                let what = format!("{change:?}, inactive: {inactive}, usable: {usable}");
+                let x = |title| Window::new(title, || Text::new("x").into());
+                let app = App::new()
+                    .window(x("One").size(250.0, 200.0))
+                    .window(x("Two").size(300.0, 200.0));
+                let mut driver = start(app);
+                let ids = [id, id + 1, id + 2].map(ToolbarItemId);
+                id += 3;
+                let mut items = vec![
+                    button(ids[0].0, "Add"),
+                    search(ids[1].0, "Names"),
+                    search(ids[2].0, "Places"),
+                ];
+                items[0].enabled = usable;
+                items[1].enabled = false;
+                set(&mut driver, Some(items.clone()));
+                driver.type_in_toolbar_search(W, ids[2], "ada").unwrap();
+                assert_eq!(covering(&driver), Some(ids[2]), "{what}");
+                if inactive {
+                    activate(&mut driver, WindowId(2));
+                }
+                items[2].enabled = false;
+                match change {
+                    Change::State => {
+                        let batch = vec![Mutation::SetToolbarItemState {
+                            window: W,
+                            item: ids[2],
+                            enabled: false,
+                            checked: None,
+                        }];
+                        let shared = &driver.session().shared;
+                        super::dispatch::apply_batch(shared, batch).expect("apply");
+                        driver.pump(SETTLE);
+                    }
+                    Change::Toolbar => set(&mut driver, Some(items)),
+                    Change::Removed => {
+                        items.pop();
+                        set(&mut driver, Some(items));
+                    }
+                    Change::NoToolbar => set(&mut driver, None),
+                }
+                if inactive {
+                    activate(&mut driver, W);
+                }
+                // SAFETY: a plain query.
+                let native = unsafe { GetFocus() };
+                let root = driver.window_hwnd(W).expect("a window");
+                if change == Change::NoToolbar {
+                    assert_eq!(native, root, "{what}");
+                } else {
+                    assert_eq!(covering(&driver), None, "{what}");
+                    let shown = slot_of(&driver, ids[0]);
+                    assert_eq!(shown, Slot::Item(0), "{what}: the bar is back");
+                    let has = driver.toolbar_focus(W);
+                    let add = Some(ToolbarFocus::Item(ids[0]));
+                    assert_eq!(has, add.filter(|_| usable), "{what}");
+                    assert_eq!(native == root, !usable, "{what}");
+                }
+                assert!(driver.take_error().is_none(), "{what}");
+            }
+        }
+    }
+}
+
+/// A control hidden while its window is inactive does not get the keyboard
+/// back with the window: the user would type where nobody sees it.
+#[test]
+fn a_hidden_control_gets_no_focus_back_with_the_window() {
+    let _serial = serial();
+    let one = Window::new("One", || TextInput::new().a11y_label("Name").into());
+    let two = Window::new("Two", || Text::new("x").into());
+    let mut driver = start(
+        App::new()
+            .window(one.size(300.0, 200.0))
+            .window(two.size(300.0, 200.0)),
+    );
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    let edit = driver.hwnd(input).expect("an EDIT");
+    // SAFETY: a plain query.
+    let focused = || unsafe { GetFocus() } == edit;
+    for hide in [false, true] {
+        driver.perform(input, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert!(focused());
+        for window in [WindowId(2), W] {
+            let hwnd = driver.window_hwnd(window).expect("a window");
+            // SAFETY: live windows of this thread.
+            unsafe {
+                SetActiveWindow(hwnd).unwrap();
+                if hide {
+                    let _ = ShowWindow(edit, SW_HIDE);
+                }
+            }
+            driver.pump(SETTLE);
+        }
+        assert_eq!(focused(), !hide, "hidden: {hide}");
+    }
 }
 
 /// Review round 1, major 7: two search items each have their own field:
@@ -532,4 +816,290 @@ fn the_bar_takes_nothing_when_it_cannot_check_for_a_modal() {
     super::command_bar::activate(&shared, W, Slot::Item(0), false);
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["add"]);
+}
+
+/// Search item `item`'s field ends its composition as it loses the focus,
+/// as an input method does: with `result` committed or, for `None`, the
+/// result it had delivered before.
+fn commits_on_leaving(driver: &Win32TestDriver, item: ToolbarItemId, result: Option<&str>) {
+    unsafe extern "system" fn proc_(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        data: usize,
+    ) -> LRESULT {
+        let comctl = super::comctl::comctl32();
+        // SAFETY: messages to the live control this proc is installed on, and
+        // `data` is the text leaked below.
+        unsafe {
+            if msg == WM_KILLFOCUS {
+                comctl.remove_window_subclass(hwnd, Some(proc_), id);
+                if data != 0 {
+                    let text = &*(data as *const Vec<u16>);
+                    let flags = LPARAM(GCS_RESULTSTR.0 as isize);
+                    SendMessageW(hwnd, WM_IME_COMPOSITION, Some(WPARAM(0)), Some(flags));
+                    let text = LPARAM(text.as_ptr() as isize);
+                    SendMessageW(hwnd, WM_SETTEXT, Some(WPARAM(0)), Some(text));
+                }
+                SendMessageW(
+                    hwnd,
+                    WM_IME_ENDCOMPOSITION,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(0)),
+                );
+            }
+            comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
+        }
+    }
+    let data = result.map_or(0, |text| {
+        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        Box::into_raw(Box::new(text)) as usize
+    });
+    let edit = field_hwnd(driver, item);
+    // SAFETY: a live control of this thread; the proc removes itself.
+    let set = unsafe { super::comctl::comctl32().set_window_subclass(edit, Some(proc_), 77, data) };
+    assert!(set);
+}
+
+/// The window narrows while the user composes in A of four searches. A
+/// commits as the layout takes the focus from it, and the app answers by
+/// focusing B, inside that layout: B shows and has the keyboard, and does so
+/// however often it is asked for again.
+#[test]
+fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
+    let _serial = serial();
+    let handle = FocusHandle::new();
+    let log = Log::default();
+    let (l, h) = (log.clone(), handle.clone());
+    let mut driver = start(
+        App::new().window(
+            Window::new("Four", || Text::new("x").into())
+                .size(1200.0, 200.0)
+                .toolbar(move || {
+                    let (l, h2) = (l.clone(), h.clone());
+                    let a = ToolbarItem::search("A").on_change(move |t| {
+                        l.borrow_mut().push(t);
+                        h2.focus();
+                    });
+                    Toolbar::new()
+                        .item(a)
+                        .item(ToolbarItem::search("B").focus_handle(&h))
+                        .item(ToolbarItem::search("C"))
+                        .item(ToolbarItem::search("D"))
+                }),
+        ),
+    );
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    driver.compose_in_toolbar_search(W, ids[0], "ka").unwrap();
+    commits_on_leaving(&driver, ids[0], Some("か"));
+    driver.resize_window(W, 220.0, 200.0).unwrap();
+    assert_eq!(*log.borrow(), ["か"]);
+    let b = Some(ToolbarFocus::SearchField(ids[1]));
+    for again in [false, true] {
+        if again {
+            let batch = vec![Mutation::FocusToolbarItem {
+                window: W,
+                item: ids[1],
+            }];
+            super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+            driver.pump(SETTLE);
+        }
+        assert_eq!(driver.toolbar_focus(W), b, "again: {again}");
+        // SAFETY: a plain query.
+        let shows = |item| unsafe { IsWindowVisible(field_hwnd(&driver, item)) }.as_bool();
+        assert!(shows(ids[1]), "again: {again}");
+        assert!(![0, 2, 3].iter().any(|i| shows(ids[*i])), "again: {again}");
+        assert!(driver.take_error().is_none(), "again: {again}");
+    }
+}
+
+/// The user composes in A and clicks the button of B. A commits as it loses
+/// the keyboard, and the app answers by focusing a text input of the content:
+/// there it stays, and with every other field however the bar was asked to
+/// take it.
+#[test]
+fn the_keyboard_stays_where_the_app_put_it_while_a_search_opens() {
+    let _serial = serial();
+    for by_app in [false, true] {
+        let content = FocusHandle::new();
+        let log = Log::default();
+        let (l, h, c) = (log.clone(), content.clone(), content.clone());
+        let mut driver = start(
+            App::new().window(
+                Window::new("Two", move || TextInput::new().focus_handle(&c).into())
+                    .size(700.0, 200.0)
+                    .toolbar(move || {
+                        let (l, h) = (l.clone(), h.clone());
+                        let a = ToolbarItem::search("A").on_change(move |t| {
+                            l.borrow_mut().push(t);
+                            h.focus();
+                        });
+                        Toolbar::new().item(a).item(ToolbarItem::search("B"))
+                    }),
+            ),
+        );
+        let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+        driver.compose_in_toolbar_search(W, ids[0], "ka").unwrap();
+        commits_on_leaving(&driver, ids[0], Some("か"));
+        // A stays open, with the keyboard in it.
+        driver.resize_window(W, 260.0, 200.0).unwrap();
+        let b = slot_of(&driver, ids[1]);
+        let collapsed = matches!(
+            b,
+            Slot::Search {
+                collapsed: true,
+                ..
+            }
+        );
+        assert!(collapsed, "B is a button: {b:?}");
+        let shared = driver.session().shared.clone();
+        if by_app {
+            let batch = vec![Mutation::FocusToolbarItem {
+                window: W,
+                item: ids[1],
+            }];
+            super::dispatch::apply_batch(&shared, batch).expect("apply");
+        } else {
+            driver.click_slot(W, b).unwrap();
+        }
+        driver.pump(SETTLE);
+        assert_eq!(*log.borrow(), ["か"], "by_app: {by_app}");
+        assert_eq!(driver.toolbar_focus(W), None, "by_app: {by_app}");
+        let input = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+        // SAFETY: a plain query.
+        assert_eq!(unsafe { GetFocus() }, input, "by_app: {by_app}");
+        assert!(driver.take_error().is_none(), "by_app: {by_app}");
+    }
+}
+
+/// The window is inactive, with the keyboard last in an editor of its content.
+/// The user clicks a collapsed search and types at once: the first character
+/// is in the search already. Real input, sent before any of it is handled.
+#[test]
+fn a_search_clicked_in_an_inactive_window_gets_the_first_character() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new()
+            .window(
+                Window::new("One", || TextArea::new().height(80.0).into())
+                    .size(260.0, 200.0)
+                    .toolbar(|| {
+                        Toolbar::new()
+                            .item(ToolbarItem::search("A"))
+                            .item(ToolbarItem::search("B"))
+                    }),
+            )
+            .window(Window::new("Other", || Text::new("x").into()).size(300.0, 200.0)),
+    );
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    let area = nth(&driver, WidgetKind::TextArea, 0);
+    driver.perform(area, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let (one, other) = (
+        driver.window_hwnd(W).unwrap(),
+        driver.window_hwnd(WindowId(2)).unwrap(),
+    );
+    let mut rect = RECT::default();
+    // SAFETY: live windows of this thread. Side by side, above what else is
+    // on the screen.
+    unsafe {
+        GetWindowRect(one, &mut rect).unwrap();
+        let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        SetWindowPos(one, Some(HWND_TOPMOST), 0, 0, 0, 0, keep).unwrap();
+        let beside = SWP_NOACTIVATE | SWP_NOSIZE;
+        let x = rect.right + 20;
+        SetWindowPos(other, Some(HWND_TOPMOST), x, rect.top, 0, 0, beside).unwrap();
+    }
+    super::driver_front::bring_to_front(other);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetActiveWindow() }, other);
+    let b = slot_of(&driver, ids[1]);
+    let collapsed = matches!(
+        b,
+        Slot::Search {
+            collapsed: true,
+            ..
+        }
+    );
+    assert!(collapsed, "B is a button: {b:?}");
+    let at = super::command_bar::slot_screen_centre(&driver.session().shared, W, b).unwrap();
+    // SAFETY: a plain cursor call.
+    unsafe { SetCursorPos(at.x, at.y) }.unwrap();
+    mouse_event(MOUSEEVENTF_LEFTDOWN, 0);
+    mouse_event(MOUSEEVENTF_LEFTUP, 0);
+    for up in [false, true] {
+        key_event(VK_Q, up);
+    }
+    until(&mut driver, "a character in a field", |driver| {
+        let text = |item| driver.toolbar_search_text(W, item).unwrap_or_default();
+        let content = driver
+            .snapshot(area)
+            .expect("the editor")
+            .text
+            .unwrap_or_default();
+        !(text(ids[0]) + &text(ids[1]) + &content).is_empty()
+    });
+    let text = driver.toolbar_search_text(W, ids[1]).unwrap_or_default();
+    assert_eq!(text.to_lowercase(), "q");
+    let has = driver.toolbar_focus(W);
+    assert_eq!(has, Some(ToolbarFocus::SearchField(ids[1])));
+    assert!(driver.take_error().is_none());
+}
+
+/// What the input method committed is reported once, though the app disabled
+/// the item before the composition ended. An item that is gone reports
+/// nothing.
+#[test]
+fn text_committed_before_a_search_was_disabled_is_reported_once() {
+    let _serial = serial();
+    for removed in [false, true] {
+        let (enabled, there) = (signal(true), signal(true));
+        let log = Log::default();
+        let l = log.clone();
+        let mut driver = start(
+            App::new().window(
+                Window::new("Ime", || Text::new("x").into())
+                    .size(600.0, 200.0)
+                    .toolbar(move || {
+                        let l = l.clone();
+                        let find = ToolbarItem::search("Find")
+                            .enabled(enabled)
+                            .on_change(move |t| l.borrow_mut().push(t));
+                        let bar = Toolbar::new().item(ToolbarItem::button("Add"));
+                        if there.get() {
+                            bar.item(find)
+                        } else {
+                            bar
+                        }
+                    }),
+            ),
+        );
+        let find = search_id(&driver);
+        driver.compose_in_toolbar_search(W, find, "か").unwrap();
+        let edit = field_hwnd(&driver, find);
+        // SAFETY: a message to a live control of this thread.
+        unsafe {
+            let flags = LPARAM(GCS_RESULTSTR.0 as isize);
+            SendMessageW(edit, WM_IME_COMPOSITION, Some(WPARAM(0)), Some(flags));
+        }
+        assert!(log.borrow().is_empty(), "not before the composition ends");
+        commits_on_leaving(&driver, find, None);
+        let core = driver.core().handle();
+        if removed {
+            core.setter(&there).set(false);
+        } else {
+            core.setter(&enabled).set(false);
+        }
+        driver.pump(SETTLE);
+        if removed {
+            assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        } else {
+            assert_eq!(*log.borrow(), ["か"]);
+            assert_eq!(driver.toolbar_search_text(W, find).as_deref(), Some("か"));
+        }
+        assert!(driver.take_error().is_none(), "removed: {removed}");
+    }
 }

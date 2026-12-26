@@ -21,6 +21,10 @@ const MAIN: WindowId = WindowId(1);
 
 pub const CASES: &[Case] = &[
     (
+        "the_capabilities_known_before_the_start_are_those_declared",
+        the_capabilities_known_before_the_start_are_those_declared,
+    ),
+    (
         "a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it",
         a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it,
     ),
@@ -1475,4 +1479,19 @@ fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
     let _dialog = find_text(&driver, "Dialog Cancel");
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(*hits.borrow(), ["toolbar", "dialog ok"]);
+}
+
+/// `GtkBackend::capabilities` is what the backend declares. Whether the
+/// desktop has status items is found out at the start.
+fn the_capabilities_known_before_the_start_are_those_declared() {
+    let app = App::new().window(Window::new("Caps", || Text::new("x").into()));
+    let driver = GtkTestDriver::new(app).expect("GTK starts");
+    let declared = driver.core().capabilities();
+    let known = aluminium_gtk::GtkBackend::capabilities();
+    assert!(!known.status_items, "not known before the start");
+    assert_eq!(declared.status_items, driver.status_items_supported());
+    // Everything else was right all along.
+    let mut rest = declared;
+    rest.status_items = false;
+    assert_eq!(rest, known);
 }

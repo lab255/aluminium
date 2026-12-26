@@ -170,6 +170,165 @@ fn the_toolbar_reaches_the_backend_as_plain_data() {
     assert_eq!(ids.len(), 3);
 }
 
+#[path = "common/split_toolbar.rs"]
+mod split_toolbar;
+
+/// The window the backends' native tests of the items that stay are of.
+#[test]
+fn the_toolbar_of_the_native_tests_keeps_its_items() {
+    use split_toolbar::{app, client_ops, FIELDS, HEIGHT, NARROW, SHOW_SIDEBAR, TINY, WIDE};
+    const W: WindowId = WindowId(1);
+    for client in [false, true] {
+        let mut ui = HeadlessUi::new(app(client));
+        if client {
+            ui.core().apply_ops(&client_ops()).expect("the ops");
+            ui.flush();
+        }
+        let ids = |ui: &HeadlessUi| {
+            let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+            toolbar.items.iter().map(|i| i.id).collect::<Vec<_>>()
+        };
+        let wide = ids(&ui);
+        assert_eq!(wide.len(), 2);
+        ui.search_toolbar(W, wide[1], "unsent draft");
+        for width in [NARROW, TINY] {
+            ui.resize(W, width, HEIGHT);
+            assert_eq!(ids(&ui)[1..], wide[..]);
+            assert_eq!(ids(&ui)[0], ui.toolbar_item(W, SHOW_SIDEBAR).unwrap().id);
+        }
+        ui.resize(W, WIDE, HEIGHT);
+        assert_eq!(ids(&ui), wide);
+        assert_eq!(ui.toolbar_search_text(W, FIELDS[1]), Some("unsent draft"));
+    }
+}
+
+/// Which ids a `SetToolbar` may have (docs/BACKEND_CONTRACT.md, "Toolbars").
+/// An item that stays has its text and focus.
+#[test]
+fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
+    use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind, ToolbarPlacement};
+    let window = |title| Window::new(title, || Text::new("x").into());
+    let two = || HeadlessUi::new(App::new().window(window("One")).window(window("Two")));
+    let button = |id| NativeToolbarItem::new(ToolbarItemId(id), format!("Button {id}"));
+    let search = |id, prompt: &str| {
+        let mut item = NativeToolbarItem::new(ToolbarItemId(id), "");
+        item.kind = ToolbarItemKind::Search {
+            placeholder: prompt.into(),
+        };
+        item
+    };
+    let set = |ui: &mut HeadlessUi, window, items: Option<Vec<NativeToolbarItem>>| {
+        let toolbar = items.map(|items| {
+            let mut toolbar = NativeToolbar::new(items);
+            toolbar.overflow = aluminium_core::MenuPresentation::Native;
+            toolbar
+        });
+        let window = WindowId(window);
+        ui.apply_mutations(vec![Mutation::SetToolbar { window, toolbar }]);
+    };
+
+    let mut ui = two();
+    set(&mut ui, 1, Some(vec![button(101), search(102, "Find")]));
+    ui.search_toolbar(WindowId(1), ToolbarItemId(102), "typed");
+    let focus = Mutation::FocusToolbarItem {
+        window: WindowId(1),
+        item: ToolbarItemId(102),
+    };
+    ui.apply_mutations(vec![focus]);
+    // Another order, other properties, a new item before it.
+    set(&mut ui, 1, Some(vec![button(103), search(102, "Search")]));
+    assert_eq!(ui.toolbar_search_text(WindowId(1), "Search"), Some("typed"));
+    let focused = |ui: &HeadlessUi| ui.windows[&WindowId(1)].focused_toolbar_item;
+    assert_eq!(focused(&ui), Some(ToolbarItemId(102)));
+    // Left out: gone, with what it had.
+    set(&mut ui, 1, Some(vec![button(103)]));
+    assert_eq!(focused(&ui), None);
+
+    type Case = (&'static str, u32, Vec<NativeToolbarItem>);
+    let mut moved = button(103);
+    moved.placement = ToolbarPlacement::Navigation;
+    let mut toggle = button(103);
+    toggle.checked = Some(false);
+    let refused: [Case; 7] = [
+        ("a button that is a toggle now", 1, vec![toggle]),
+        ("twice in one toolbar", 1, vec![button(110), button(110)]),
+        ("from another window", 2, vec![button(103)]),
+        ("from an older toolbar", 1, vec![button(103), button(101)]),
+        ("of another kind", 1, vec![search(103, "Find")]),
+        ("in another placement", 1, vec![moved]),
+        ("since the toolbar went", 1, vec![button(103)]),
+    ];
+    for (what, window, items) in refused {
+        let refused = std::panic::catch_unwind(|| {
+            let mut ui = two();
+            set(&mut ui, 1, Some(vec![button(101), button(103)]));
+            set(&mut ui, 1, Some(vec![button(103)]));
+            if what == "since the toolbar went" {
+                set(&mut ui, 1, None);
+            }
+            set(&mut ui, window, Some(items));
+        });
+        let message = refused.expect_err(what);
+        let message = message.downcast_ref::<String>().expect("a message");
+        assert!(message.contains("toolbar item id"), "{what}: {message}");
+    }
+}
+
+/// A disabled search field takes no focus, and what has it keeps it. What a
+/// field took before it was disabled still reaches the app (an input method
+/// that finished after); of one that is gone, nothing does.
+#[test]
+fn a_disabled_toolbar_search_takes_no_focus_and_reports_what_it_had_taken() {
+    let (enabled, there) = (signal(true), signal(true));
+    let log = log();
+    let l = log.clone();
+    let mut ui = HeadlessUi::new(App::new().window(
+        Window::new("Main", || TextInput::new().a11y_label("Name").into()).toolbar(move || {
+            let l = l.clone();
+            let find = ToolbarItem::search("Find")
+                .enabled(enabled)
+                .on_change(move |t| l.borrow_mut().push(t));
+            match there.get() {
+                true => Toolbar::new().item(find),
+                false => Toolbar::new().item(ToolbarItem::button("Add")),
+            }
+        }),
+    ));
+    let window = WindowId(1);
+    let item = ui.windows[&window].toolbar.as_ref().unwrap().items[0].id;
+    let input = *ui.widgets.keys().next().expect("the input");
+    let focus = |ui: &mut HeadlessUi| {
+        ui.apply_mutations(vec![Mutation::FocusToolbarItem { window, item }]);
+        (ui.focused(), ui.windows[&window].focused_toolbar_item)
+    };
+    ui.apply_mutations(vec![Mutation::Focus { id: input }]);
+    enabled.set(false);
+    ui.flush();
+    assert_eq!(focus(&mut ui), (Some(input), None), "disabled");
+    let commit = |ui: &mut HeadlessUi, text: &str| {
+        ui.deliver(Event::ToolbarSearchChanged {
+            window,
+            item,
+            text: text.into(),
+        });
+    };
+    commit(&mut ui, "taken");
+    assert_eq!(*log.borrow(), ["taken"]);
+    ui.deliver(Event::ToolbarSearchChanged {
+        window: WindowId(2),
+        item,
+        text: "elsewhere".into(),
+    });
+    assert_eq!(*log.borrow(), ["taken"], "another window's id");
+    enabled.set(true);
+    ui.flush();
+    assert_eq!(focus(&mut ui), (None, Some(item)), "enabled");
+    there.set(false);
+    ui.flush();
+    commit(&mut ui, "late");
+    assert_eq!(*log.borrow(), ["taken"], "its item is gone");
+}
+
 #[cfg(feature = "wire")]
 #[test]
 fn the_toolbar_model_round_trips_through_the_wire() {

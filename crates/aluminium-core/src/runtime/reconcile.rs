@@ -262,7 +262,7 @@ fn move_adopted_into_place(
         let Some(from) = children.iter().position(|c| *c == key) else {
             continue;
         };
-        if from != to && to < children.len() {
+        if from != to && to < inner.tree.content_len(host_key) {
             inner.tree.move_child(host_key, from, to);
         }
     }

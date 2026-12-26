@@ -1,9 +1,12 @@
 //! `SetToolbar` on `NSToolbar`: the window's toolbar from the core's model.
 //!
-//! Every `SetToolbar` builds a new `NSToolbar` (item ids are new each
-//! time, as for menus) under an identifier of its own, so AppKit never
-//! shares or restores a configuration between them, and the user cannot
-//! customise it: the model is the app's.
+//! A `SetToolbar` with new items builds a new `NSToolbar` under an
+//! identifier of its own, so AppKit never shares or restores a
+//! configuration between them, and the user cannot customise it: the model
+//! is the app's. One that repeats ids of the current toolbar changes that
+//! in place (`ToolbarDelegate::update`): the items that stay keep their
+//! native item, a search field with its text and focus, and are not taken
+//! out of the toolbar.
 //!
 //! Placements map to AppKit's regions (`DESIGN_SYSTEM.md` §5.2), in this
 //! order:
@@ -42,14 +45,15 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSButton, NSButtonType, NSControl, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType, NSMenuItem, NSResponder,
-    NSSearchField, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView, NSTextField,
-    NSTextFieldDelegate, NSTextInputClient, NSTextView, NSToolbar, NSToolbarDelegate,
-    NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSAccessibility, NSApplication, NSButton, NSButtonType, NSCellImagePosition, NSControl,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType,
+    NSImage, NSMenuItem, NSResponder, NSSearchField, NSSearchFieldDelegate, NSSearchToolbarItem,
+    NSSplitView, NSTextField, NSTextFieldDelegate, NSTextInputClient, NSTextView, NSToolbar,
+    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
     NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow,
-    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier,
-    NSTrackingSeparatorToolbarItem, NSView, NSWindow, NSWindowTitleVisibility,
+    NSToolbarItemVisibilityPriorityStandard, NSToolbarSidebarTrackingSeparatorItemIdentifier,
+    NSToolbarSpaceItemIdentifier, NSTrackingSeparatorToolbarItem, NSView, NSWindow,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSArray, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
@@ -82,11 +86,17 @@ pub(super) struct ToolbarIvars {
     /// The identifiers in display order: the declared one, unless a search
     /// is revealed (`arranged`).
     order: RefCell<Vec<Retained<NSString>>>,
-    /// The search fields' text as last reported, by item.
+    /// The search fields' text as last reported or written, by item: never
+    /// a write that is still `held`.
     search_text: RefCell<HashMap<u64, String>>,
     /// The text the app wrote into a search field during a composition in
     /// it, by item, held until that ends (`input_call_ended`).
     held: RefCell<HashMap<u64, String>>,
+    /// The search items whose composition ended while a batch was applied,
+    /// and whether it was cancelled: settled after it (`aluSettleSearch:`).
+    /// The field had taken the text by then, so it is delivered whatever
+    /// the batch did since, also when an alert blocks new input now.
+    settling: RefCell<HashMap<u64, bool>>,
     /// The search items brought out of the overflow menu (`reveal`), the
     /// one on screen last. Those before it hold a query: they come back
     /// when its search is over.
@@ -190,7 +200,10 @@ define_class!(
         /// See [`ToolbarDelegate::input_call_ended`].
         #[unsafe(method(aluSettleSearch:))]
         fn alu_settle_search(&self, id: &NSNumber) {
-            self.input_call_ended(ToolbarItemId(id.as_u64()), false);
+            let cancelled = self.ivars().settling.borrow_mut().remove(&id.as_u64());
+            if let Some(cancelled) = cancelled {
+                self.settle_search(ToolbarItemId(id.as_u64()), cancelled, true);
+            }
         }
 
         /// The search field's action: Return, or the clear button.
@@ -313,6 +326,95 @@ fn toolbar_identifier(window: WindowId) -> Retained<NSString> {
     NSString::from_str(&format!("aluminium.toolbar.{}.{n}", window.0))
 }
 
+/// The identifiers of `model`'s items in the order the app's placements put
+/// them, `separator` (the tracking separator's) after the sidebar toggles.
+fn declared_order(
+    model: &[NativeToolbarItem],
+    separator: Option<Retained<NSString>>,
+) -> Vec<Retained<NSString>> {
+    // SAFETY: AppKit's item identifier constants.
+    let (flexible, space) = unsafe {
+        (
+            NSToolbarFlexibleSpaceItemIdentifier,
+            NSToolbarSpaceItemIdentifier,
+        )
+    };
+    let mut groups: [Vec<Retained<NSString>>; 6] = Default::default();
+    for item in model {
+        let group = match item.placement {
+            ToolbarPlacement::Navigation if item.icon == Some(Icon::Sidebar) => 0,
+            ToolbarPlacement::Navigation => 1,
+            ToolbarPlacement::Principal => 2,
+            ToolbarPlacement::Primary => 3,
+            ToolbarPlacement::Secondary => 4,
+            ToolbarPlacement::Search => 5,
+            _ => 3,
+        };
+        groups[group].push(match &item.kind {
+            ToolbarItemKind::FlexibleSpace => flexible.retain(),
+            ToolbarItemKind::Separator => space.retain(),
+            _ => NSString::from_str(&identifier(item.id)),
+        });
+    }
+    let [toggles, navigation, principal, primary, secondary, search] = groups;
+    let mut order = toggles;
+    order.extend(separator);
+    order.extend(navigation);
+    if !principal.is_empty() {
+        order.push(flexible.retain());
+        order.extend(principal);
+    }
+    order.push(flexible.retain());
+    order.extend(primary);
+    order.extend(secondary);
+    order.extend(search);
+    order
+}
+
+/// Set `native`'s labels, tooltip and priority from `item`; its title.
+fn label(native: &NSToolbarItem, item: &NativeToolbarItem) -> Retained<NSString> {
+    let title = NSString::from_str(&item.title);
+    native.setLabel(&title);
+    native.setPaletteLabel(&title);
+    native.setToolTip(
+        (!item.tooltip.is_empty())
+            .then(|| NSString::from_str(&item.tooltip))
+            .as_deref(),
+    );
+    let button = matches!(item.kind, ToolbarItemKind::Button);
+    native.setVisibilityPriority(if button && item.placement == ToolbarPlacement::Secondary {
+        NSToolbarItemVisibilityPriorityLow
+    } else {
+        NSToolbarItemVisibilityPriorityStandard
+    });
+    title
+}
+
+fn show_checked(native: &NSToolbarItem, checked: bool) {
+    let state = if checked {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    };
+    if let Some(button) = native.view().and_then(|v| v.downcast::<NSButton>().ok()) {
+        button.setState(state);
+    }
+    if let Some(menu_item) = native.menuFormRepresentation() {
+        menu_item.setState(state);
+        native.setMenuFormRepresentation(Some(&menu_item));
+    }
+}
+
+/// The symbol a button shows, described by its title.
+fn item_image(item: &NativeToolbarItem, title: &NSString) -> Option<Retained<NSImage>> {
+    let image = item
+        .icon
+        .and_then(super::icons::sf_symbol)
+        .and_then(|name| super::icons::symbol_image(name, None, None))?;
+    image.setAccessibilityDescription(Some(title));
+    Some(image)
+}
+
 impl ToolbarDelegate {
     fn new(mtm: MainThreadMarker, shared: Weak<Shared>, window: WindowId) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ToolbarIvars {
@@ -324,6 +426,7 @@ impl ToolbarDelegate {
             order: RefCell::new(Vec::new()),
             search_text: RefCell::new(HashMap::new()),
             held: RefCell::new(HashMap::new()),
+            settling: RefCell::new(HashMap::new()),
             revealed: RefCell::new(Vec::new()),
             quiet: Cell::new(false),
             tracked: Cell::new(0),
@@ -399,22 +502,38 @@ impl ToolbarDelegate {
 
     /// Report a search field's text when it differs from the last report.
     fn search_edited(&self, id: ToolbarItemId, text: &str) {
-        if self.ivars().quiet.get() || self.model_item(id).is_none_or(|i| !i.enabled) {
+        if self.model_item(id).is_some_and(|i| i.enabled) {
+            self.report_search(id, text, false);
+        }
+    }
+
+    /// [`search_edited`](Self::search_edited), also of a disabled item: it
+    /// takes no new input, but what its field took before is reported. While
+    /// an alert blocks the window, only text that was `accepted` before is.
+    fn report_search(&self, id: ToolbarItemId, text: &str, accepted: bool) {
+        if self.ivars().quiet.get() || self.model_item(id).is_none() {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if shared.is_some_and(|shared| self.refused(&shared)) {
-            let last = self.ivars().search_text.borrow().get(&id.0).cloned();
+        if !accepted && shared.is_some_and(|shared| self.refused(&shared)) {
+            let last = self.ivars().held.borrow_mut().remove(&id.0);
+            let last = last.or_else(|| self.ivars().search_text.borrow().get(&id.0).cloned());
             self.set_search_text(id, &last.unwrap_or_default());
             return;
         }
+        // The app knows the user's text from here on: what it writes now is
+        // its answer, and lands at once.
+        self.ivars().settling.borrow_mut().remove(&id.0);
+        let dropped = self.ivars().held.borrow_mut().remove(&id.0).is_some();
         let changed = self
             .ivars()
             .search_text
             .borrow_mut()
             .insert(id.0, text.to_string())
             .is_none_or(|old| old != text);
-        if changed {
+        // The app wrote something else meanwhile and has to hear that the
+        // user's text won, also where the field's is what it was.
+        if changed || dropped {
             if let Some(shared) = self.ivars().shared.upgrade() {
                 shared.dispatch(Event::ToolbarSearchChanged {
                     window: self.ivars().window,
@@ -450,76 +569,196 @@ impl ToolbarDelegate {
     fn build(&self, model: Vec<NativeToolbarItem>, tracking: Tracking<'_>) {
         let mtm = self.mtm();
         let mut items = HashMap::new();
-        let mut groups: HashMap<u8, Vec<Retained<NSString>>> = HashMap::new();
-        // SAFETY: AppKit's item identifier constants.
-        let (flexible, space) = unsafe {
-            (
-                NSToolbarFlexibleSpaceItemIdentifier,
-                NSToolbarSpaceItemIdentifier,
-            )
-        };
         let mut search_text = HashMap::new();
         for item in &model {
-            let group = match item.placement {
-                ToolbarPlacement::Navigation if item.icon == Some(Icon::Sidebar) => 0,
-                ToolbarPlacement::Navigation => 1,
-                ToolbarPlacement::Principal => 2,
-                ToolbarPlacement::Primary => 3,
-                ToolbarPlacement::Secondary => 4,
-                ToolbarPlacement::Search => 5,
-                _ => 3,
-            };
-            let id = match &item.kind {
-                ToolbarItemKind::FlexibleSpace => flexible.retain(),
-                ToolbarItemKind::Separator => space.retain(),
-                ToolbarItemKind::Search { placeholder } => {
-                    let native = self.search_item(item, placeholder);
-                    search_text.insert(item.id.0, String::new());
-                    let id = NSString::from_str(&identifier(item.id));
-                    items.insert(id.to_string(), native);
-                    id
-                }
-                ToolbarItemKind::Button | _ => {
-                    let native = self.button_item(mtm, item);
-                    let id = NSString::from_str(&identifier(item.id));
-                    items.insert(id.to_string(), native);
-                    id
-                }
-            };
-            groups.entry(group).or_default().push(id);
+            if let Some(native) = self.native_for(mtm, item) {
+                items.insert(identifier(item.id), native);
+            }
+            if matches!(item.kind, ToolbarItemKind::Search { .. }) {
+                search_text.insert(item.id.0, String::new());
+            }
         }
-        let mut take = |g: u8| groups.remove(&g).unwrap_or_default();
-        let mut order: Vec<Retained<NSString>> = take(0);
         let (tracked, system) = tracking.key();
         self.ivars().tracked.set(tracked);
         self.ivars().system.set(system);
-        match tracking {
+        let separator = match tracking {
             Tracking::Split(split) => {
                 let (id, separator) = tracking_separator(split);
                 items.insert(id.to_string(), separator);
-                order.push(id);
+                Some(id)
             }
             // SAFETY: AppKit's item identifier constant.
             Tracking::Sidebar(_) => {
-                order.push(unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier }.retain())
+                Some(unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier }.retain())
             }
-            Tracking::None => {}
-        }
-        order.extend(take(1));
-        let principal = take(2);
-        if !principal.is_empty() {
-            order.push(flexible.retain());
-            order.extend(principal.iter().cloned());
-        }
-        order.push(flexible.retain());
-        order.extend(take(3));
-        order.extend(take(4));
-        order.extend(take(5));
+            Tracking::None => None,
+        };
+        let order = declared_order(&model, separator);
         *self.ivars().model.borrow_mut() = model;
         *self.ivars().items.borrow_mut() = items;
         *self.ivars().declared.borrow_mut() = order.clone();
         *self.ivars().order.borrow_mut() = order;
         *self.ivars().search_text.borrow_mut() = search_text;
+    }
+
+    /// A native item for `item`; `None` for the kinds AppKit builds itself.
+    fn native_for(
+        &self,
+        mtm: MainThreadMarker,
+        item: &NativeToolbarItem,
+    ) -> Option<Retained<NSToolbarItem>> {
+        match &item.kind {
+            ToolbarItemKind::FlexibleSpace | ToolbarItemKind::Separator => None,
+            ToolbarItemKind::Search { placeholder } => Some(self.search_item(item, placeholder)),
+            ToolbarItemKind::Button | _ => Some(self.button_item(mtm, item)),
+        }
+    }
+
+    /// Whether `model` has an item of this toolbar.
+    fn repeats(&self, model: &[NativeToolbarItem]) -> bool {
+        let now = self.ivars().model.borrow();
+        model.iter().any(|new| now.iter().any(|i| i.id == new.id))
+    }
+
+    /// Show `model` in this toolbar: the items it has already keep their
+    /// native item, which takes the new properties and place; the others
+    /// are built, and those left out go. A search field being edited is not
+    /// taken out of the toolbar for it ([`rearrange`](Self::rearrange)), as
+    /// that would end the editing and a composition in it.
+    fn update(&self, toolbar: &NSToolbar, model: Vec<NativeToolbarItem>) {
+        let mtm = self.mtm();
+        let editing = self.edited_search().and_then(|(_, field)| {
+            let range = field.currentEditor()?.selectedRange();
+            Some((field, range))
+        });
+        let old = self.model();
+        let mut items = HashMap::new();
+        let mut replaced = Vec::new();
+        for item in &model {
+            let id = identifier(item.id);
+            let before = old.iter().find(|o| o.id == item.id);
+            let native = self.native_item(item.id);
+            let native = match (before, native) {
+                (Some(before), Some(native)) => {
+                    if before.checked.is_some() == item.checked.is_some() {
+                        if before != item {
+                            self.dress(&native, item);
+                        }
+                        Some(native)
+                    } else {
+                        // A button and a toggle are different items.
+                        replaced.push(id.clone());
+                        self.native_for(mtm, item)
+                    }
+                }
+                _ => self.native_for(mtm, item),
+            };
+            if let Some(native) = native {
+                items.insert(id, native);
+            }
+        }
+        let ivars = self.ivars();
+        // The tracking separator stays as it is (`retrack` follows the
+        // window's split view).
+        let custom = ivars.items.borrow_mut().remove(TRACKING_IDENTIFIER);
+        // SAFETY: AppKit's item identifier constant.
+        let sidebar = unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier };
+        let separator = ivars
+            .declared
+            .borrow()
+            .iter()
+            .find(|i| ***i == *sidebar || i.to_string() == TRACKING_IDENTIFIER)
+            .cloned();
+        items.extend(custom.map(|item| (TRACKING_IDENTIFIER.to_string(), item)));
+        let is_search = |id: &u64| {
+            let mut searches = model
+                .iter()
+                .filter(|i| matches!(i.kind, ToolbarItemKind::Search { .. }));
+            searches.any(|i| i.id.0 == *id)
+        };
+        {
+            let mut texts = ivars.search_text.borrow_mut();
+            texts.retain(|id, _| is_search(id));
+            for item in &model {
+                if is_search(&item.id.0) {
+                    texts.entry(item.id.0).or_default();
+                }
+            }
+        }
+        ivars.held.borrow_mut().retain(|id, _| is_search(id));
+        ivars.revealed.borrow_mut().retain(|id| is_search(id));
+        let order = declared_order(&model, separator);
+        *ivars.model.borrow_mut() = model;
+        if !replaced.is_empty() {
+            // Out first: AppKit asks for an item only as it goes in. Nothing
+            // goes in yet, as the new items are not known to it.
+            let now = ivars.order.borrow().clone();
+            for at in (0..now.len()).rev() {
+                if replaced.contains(&now[at].to_string()) {
+                    self.take_out(toolbar, at);
+                }
+            }
+        }
+        *ivars.items.borrow_mut() = items;
+        *ivars.declared.borrow_mut() = order;
+        self.rearrange(toolbar);
+        // It had to be moved after all (a revealed search goes to the end).
+        if let Some((field, range)) = editing {
+            if field.currentEditor().is_none() && field.isEnabled() {
+                if let Some(window) = field.window() {
+                    window.makeFirstResponder(Some(&field));
+                    if let Some(editor) = field.currentEditor() {
+                        editor.setSelectedRange(range);
+                    }
+                }
+            }
+        }
+        self.conceal();
+    }
+
+    /// The search item being edited, and its field.
+    fn edited_search(&self) -> Option<(ToolbarItemId, Retained<NSSearchField>)> {
+        self.model().iter().find_map(|i| {
+            let field = self.search_item_of(i.id)?.searchField();
+            field.currentEditor().is_some().then_some((i.id, field))
+        })
+    }
+
+    /// Give a native item that stays `item`'s properties and state.
+    fn dress(&self, native: &NSToolbarItem, item: &NativeToolbarItem) {
+        let title = label(native, item);
+        let image = item_image(item, &title);
+        if let Some(search) = native.downcast_ref::<NSSearchToolbarItem>() {
+            let field = search.searchField();
+            if let ToolbarItemKind::Search { placeholder } = &item.kind {
+                field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
+            }
+            field.setAccessibilityLabel(Some(&title));
+        } else {
+            let shown = match image {
+                Some(_) => NSString::new(),
+                None => title.clone(),
+            };
+            match native.view().and_then(|v| v.downcast::<NSButton>().ok()) {
+                Some(button) => {
+                    button.setImage(image.as_deref());
+                    button.setTitle(&shown);
+                    button.setImagePosition(match image {
+                        Some(_) => NSCellImagePosition::ImageOnly,
+                        None => NSCellImagePosition::NoImage,
+                    });
+                    button.setAccessibilityLabel(Some(&title));
+                    if let Some(menu_item) = native.menuFormRepresentation() {
+                        menu_item.setTitle(&title);
+                    }
+                }
+                None => {
+                    native.setImage(image.as_deref());
+                    native.setTitle(&shown);
+                }
+            }
+        }
+        self.show_state(native, item.enabled, item.checked);
     }
 
     /// Whether the toolbar has a sidebar toggle (a navigation item with the
@@ -641,26 +880,10 @@ impl ToolbarDelegate {
     ) -> Retained<NSToolbarItem> {
         let id = NSString::from_str(&identifier(item.id));
         let native = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), &id);
-        let title = NSString::from_str(&item.title);
-        native.setLabel(&title);
-        native.setPaletteLabel(&title);
+        let title = label(&native, item);
         native.setTag(item.id.0 as isize);
-        native.setToolTip(
-            (!item.tooltip.is_empty())
-                .then(|| NSString::from_str(&item.tooltip))
-                .as_deref(),
-        );
         native.setAutovalidates(false);
-        if item.placement == ToolbarPlacement::Secondary {
-            native.setVisibilityPriority(NSToolbarItemVisibilityPriorityLow);
-        }
-        let image = item
-            .icon
-            .and_then(super::icons::sf_symbol)
-            .and_then(|name| super::icons::symbol_image(name, None, None));
-        if let Some(image) = &image {
-            image.setAccessibilityDescription(Some(&title));
-        }
+        let image = item_image(item, &title);
         let target: &AnyObject = self.as_ref();
         match item.checked {
             None => {
@@ -736,9 +959,7 @@ impl ToolbarDelegate {
         let id = NSString::from_str(&identifier(item.id));
         let native =
             NSSearchToolbarItem::initWithItemIdentifier(NSSearchToolbarItem::alloc(mtm), &id);
-        let title = NSString::from_str(&item.title);
-        native.setLabel(&title);
-        native.setPaletteLabel(&title);
+        let title = label(&native, item);
         native.setTag(item.id.0 as isize);
         let field = ToolbarSearchField::new(mtm);
         native.setSearchField(&field);
@@ -759,30 +980,13 @@ impl ToolbarDelegate {
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
         field.setEnabled(item.enabled);
         native.setEnabled(item.enabled);
-        native.setToolTip(
-            (!item.tooltip.is_empty())
-                .then(|| NSString::from_str(&item.tooltip))
-                .as_deref(),
-        );
         native.into_super()
     }
 
     /// Show a toggle's checked state on its button and menu item.
     fn show_checked(&self, id: ToolbarItemId, checked: bool) {
-        let Some(native) = self.native_item(id) else {
-            return;
-        };
-        let state = if checked {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        };
-        if let Some(button) = native.view().and_then(|v| v.downcast::<NSButton>().ok()) {
-            button.setState(state);
-        }
-        if let Some(menu_item) = native.menuFormRepresentation() {
-            menu_item.setState(state);
-            native.setMenuFormRepresentation(Some(&menu_item));
+        if let Some(native) = self.native_item(id) {
+            show_checked(&native, checked);
         }
     }
 
@@ -807,13 +1011,12 @@ impl ToolbarDelegate {
             return;
         };
         let field = item.searchField();
-        if marked_editor(&field).is_some() || super::text::in_search_call(self, id) {
+        if marked_editor(&field).is_some()
+            || super::text::in_search_call(self, id)
+            || self.ivars().settling.borrow().contains_key(&id.0)
+        {
             self.ivars()
                 .held
-                .borrow_mut()
-                .insert(id.0, text.to_string());
-            self.ivars()
-                .search_text
                 .borrow_mut()
                 .insert(id.0, text.to_string());
             return;
@@ -841,19 +1044,22 @@ impl ToolbarDelegate {
     /// meanwhile settles when the composition ends, as a text input's does
     /// (the contract's "Text input and IME composition"). Committed, the
     /// user's text wins and is reported, and the held write is dropped;
-    /// `cancelled`, the app's write stands and the field shows it.
+    /// `cancelled`, the app's write stands and the field shows it. The item
+    /// may be disabled by now, which itself ends a composition.
     pub(super) fn input_call_ended(&self, id: ToolbarItemId, cancelled: bool) {
         let (Some(item), Some(shared)) = (self.search_item_of(id), self.ivars().shared.upgrade())
         else {
             return;
         };
-        let field = item.searchField();
-        if marked_editor(&field).is_some() {
+        if marked_editor(&item.searchField()).is_some() {
             return;
         }
         // The core hears nothing while a batch is applied (one that moves
-        // the focus ends a composition): settle after it.
+        // the focus, or disables the field, ends a composition): settle after
+        // it. A write until then waits, as the app does not know the user's
+        // text yet.
         if shared.state.try_borrow().map_or(true, |st| st.applying) {
+            self.ivars().settling.borrow_mut().insert(id.0, cancelled);
             // SAFETY: the method is defined on this class and takes an
             // object; the run loop retains both until then.
             unsafe {
@@ -866,11 +1072,32 @@ impl ToolbarDelegate {
             }
             return;
         }
-        let held = self.ivars().held.borrow_mut().remove(&id.0);
-        match held.filter(|_| cancelled) {
-            Some(text) => self.set_search_text(id, &text),
-            None => self.search_edited(id, &field.stringValue().to_string()),
+        self.settle_search(id, cancelled, false);
+    }
+
+    /// Search item `id`'s composition is over: see
+    /// [`input_call_ended`](Self::input_call_ended).
+    fn settle_search(&self, id: ToolbarItemId, cancelled: bool, accepted: bool) {
+        let Some(item) = self.search_item_of(id) else {
+            return;
+        };
+        let field = item.searchField();
+        if marked_editor(&field).is_some() {
+            return; // composing again: that one's end settles both
         }
+        let held = cancelled.then(|| self.ivars().held.borrow_mut().remove(&id.0));
+        match held.flatten() {
+            Some(text) => self.set_search_text(id, &text),
+            None => self.report_search(id, &field.stringValue().to_string(), accepted),
+        }
+    }
+
+    /// The window's toolbar goes, and with it whatever its fields still had
+    /// to say: nothing is reported from here on.
+    fn retire(&self) {
+        self.ivars().model.borrow_mut().clear();
+        self.ivars().settling.borrow_mut().clear();
+        self.ivars().held.borrow_mut().clear();
     }
 
     /// The order to show the items in. While no search is revealed, the
@@ -911,15 +1138,11 @@ impl ToolbarDelegate {
 
     /// Move the native items into the order they should be in now
     /// ([`arranged`](Self::arranged)), touching no item that need not move.
+    /// The search being edited stays where it is, and the others move
+    /// around it: taking an item out ends the editing in its field.
     fn rearrange(&self, toolbar: &NSToolbar) {
-        // No borrow held over a call to AppKit, which calls back.
-        let order = || self.ivars().order.borrow().clone();
-        let remove = |at: usize| {
-            self.ivars().order.borrow_mut().remove(at);
-            toolbar.removeItemAtIndex(at as isize);
-        };
         let target = self.arranged();
-        if order() == target {
+        if *self.ivars().order.borrow() == target {
             return;
         }
         // An item leaving the centre leaves the centred items first; one
@@ -927,29 +1150,86 @@ impl ToolbarDelegate {
         if !self.ivars().revealed.borrow().is_empty() {
             self.centre(toolbar);
         }
+        let pinned = self.edited_search().and_then(|(id, _)| {
+            let id = identifier(id);
+            let place = |of: &[Retained<NSString>]| of.iter().position(|i| i.to_string() == id);
+            let from = place(&self.ivars().order.borrow())?;
+            Some((from, place(&target)?))
+        });
+        match pinned {
+            Some((from, to)) => {
+                let (before, after) = (&target[..to], &target[to + 1..]);
+                // What goes to the other side leaves this one first.
+                let now = self.ivars().order.borrow().clone();
+                let mut from = from;
+                for at in (0..now.len()).rev().filter(|&at| at != from) {
+                    let side = if at < from { before } else { after };
+                    if !side.contains(&now[at]) {
+                        self.take_out(toolbar, at);
+                    }
+                }
+                from -= now[..from].iter().filter(|i| !before.contains(i)).count();
+                let after = self.arrange(toolbar, from + 1, 0, after);
+                self.arrange(toolbar, 0, after + 1, before);
+            }
+            None => {
+                self.arrange(toolbar, 0, 0, &target);
+            }
+        }
+        self.centre(toolbar);
+    }
+
+    fn take_out(&self, toolbar: &NSToolbar, at: usize) {
+        // No borrow held over a call to AppKit, which calls back.
+        self.ivars().order.borrow_mut().remove(at);
+        toolbar.removeItemAtIndex(at as isize);
+    }
+
+    /// Make the items from `start` on, but the last `rest`, `target`, and
+    /// return how many they are now: `order` never has one that AppKit did
+    /// not take, which the next change tries again.
+    fn arrange(
+        &self,
+        toolbar: &NSToolbar,
+        start: usize,
+        rest: usize,
+        target: &[Retained<NSString>],
+    ) -> usize {
+        let mut target = target.to_vec();
+        let part = || {
+            let order = self.ivars().order.borrow();
+            order[start..order.len() - rest].to_vec()
+        };
         let mut at = 0;
         while at < target.len() {
-            let now = order();
+            let now = part();
             if now.get(at) == Some(&target[at]) {
                 at += 1;
             } else if at + 1 < now.len() && now[at + 1] == target[at] {
-                remove(at); // it goes, or goes further on
+                self.take_out(toolbar, start + at); // it goes, or goes further on
             } else {
                 if let Some(from) = now.iter().skip(at).position(|i| *i == target[at]) {
-                    remove(at + from);
+                    self.take_out(toolbar, start + at + from);
                 }
+                let to = start + at;
                 self.ivars()
                     .order
                     .borrow_mut()
-                    .insert(at, target[at].clone());
-                toolbar.insertItemWithItemIdentifier_atIndex(&target[at], at as isize);
-                at += 1;
+                    .insert(to, target[at].clone());
+                toolbar.insertItemWithItemIdentifier_atIndex(&target[at], to as isize);
+                let items = toolbar.items();
+                if to < items.count() && *items.objectAtIndex(to).itemIdentifier() == *target[at] {
+                    at += 1;
+                } else {
+                    self.ivars().order.borrow_mut().remove(to);
+                    target.remove(at);
+                }
             }
         }
-        while order().len() > target.len() {
-            remove(target.len());
+        while part().len() > target.len() {
+            self.take_out(toolbar, start + target.len());
         }
-        self.centre(toolbar);
+        target.len()
     }
 
     /// Whether search item `id`'s field has text.
@@ -1099,10 +1379,23 @@ impl ToolbarDelegate {
                 item.checked = checked;
             }
         }
-        let Some(native) = self.native_item(id) else {
-            return;
-        };
-        self.ivars().quiet.set(true);
+        if let Some(native) = self.native_item(id) {
+            self.show_state(&native, enabled, checked);
+        }
+    }
+
+    /// Show a native item's enabled and checked state.
+    fn show_state(&self, native: &NSToolbarItem, enabled: bool, checked: Option<bool>) {
+        let search = native
+            .downcast_ref::<NSSearchToolbarItem>()
+            .map(|search| search.searchField());
+        if let Some(field) = search.filter(|_| !enabled) {
+            if let Some(editor) = marked_editor(&field) {
+                let this = (self.retain(), ToolbarItemId(field.tag() as u64));
+                super::text::while_disabling(&editor, this, || field.setEnabled(false));
+            }
+        }
+        let quiet = self.ivars().quiet.replace(true);
         native.setEnabled(enabled);
         if let Some(control) = native
             .view()
@@ -1116,9 +1409,9 @@ impl ToolbarDelegate {
             self.conceal();
         }
         if let Some(checked) = checked {
-            self.show_checked(id, checked);
+            show_checked(native, checked);
         }
-        self.ivars().quiet.set(false);
+        self.ivars().quiet.set(quiet);
     }
 }
 
@@ -1131,18 +1424,33 @@ type WindowToolbar = (
 );
 
 impl Shared {
-    /// `SetToolbar`: replace `window`'s toolbar, or remove it.
+    /// `SetToolbar`: replace `window`'s toolbar, change it in place if it
+    /// keeps an item, or remove it.
     pub(super) fn set_toolbar(self: &Rc<Self>, window: WindowId, toolbar: Option<NativeToolbar>) {
         let Some(native) = self.native_window(window) else {
             super::violation(format_args!("SetToolbar for unknown {window:?}"));
             return;
         };
+        if let (Some(model), Some(delegate), Some(current)) = (
+            &toolbar,
+            self.toolbar_delegate(window),
+            self.native_toolbar(window),
+        ) {
+            if delegate.repeats(&model.items) {
+                delegate.update(&current, model.items.clone());
+                native.setTitleVisibility(title_visibility(delegate.hides_title()));
+                return;
+            }
+        }
         let old = self
             .state
             .borrow_mut()
             .windows
             .get_mut(&window)
             .and_then(|entry| entry.toolbar.take());
+        if let Some(old) = &old {
+            old.delegate.retire();
+        }
         let Some(model) = toolbar else {
             // As when a toolbar goes on: the content keeps its size, and the
             // frame gives up the toolbar's height.

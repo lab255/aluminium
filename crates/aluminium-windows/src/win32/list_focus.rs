@@ -1,0 +1,233 @@
+//! Where a focused list's focus visual goes. A list takes the focus as one
+//! control and its rows never do, so the visual says which row the keyboard
+//! moves from, as WinUI's does: it is round the selected row when that is
+//! the only one and all of it can be seen.
+//!
+//! Otherwise it is round the list, so that the focus always shows: with no
+//! row selected, with several (nothing says which of them the keyboard
+//! moves from), and with the row scrolled or cut off, where its own visual
+//! would be cut too. The scroll view of a list that scrolls covers the list,
+//! so it leaves the visual's strip to it (`order::apply_region`).
+//!
+//! When it shows at all is `cues.rs`'s.
+
+use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
+
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetClientRect, GetWindowRect, IsWindowVisible, GA_PARENT, GA_ROOT,
+};
+
+use super::state::{Shared, State};
+use super::util::key;
+use crate::logic::to_px;
+
+/// The focused list, while the focus shows, and where.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct ListFocus {
+    list: WidgetId,
+    at: At,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum At {
+    /// Round `row`, but for `clear` pixels at its trailing edge, which a
+    /// scroll bar lies over.
+    Row { row: WidgetId, clear: i32 },
+    /// Round the list, `width` pixels wide; `under` is the scroll view that
+    /// fills it, and the list's rectangle in its pixels.
+    List {
+        width: i32,
+        under: Option<(WidgetId, (i32, i32, i32, i32))>,
+    },
+}
+
+/// The list and the row its focus visual is round, and what that keeps
+/// clear at the row's trailing edge.
+pub(super) fn row(shared: &Shared) -> Option<(WidgetId, WidgetId, i32)> {
+    let ListFocus { list, at } = shared.list_focus.get()?;
+    match at {
+        At::Row { row, clear } => Some((list, row, clear)),
+        At::List { .. } => None,
+    }
+}
+
+/// The strips of widget `id`'s window, left, top, width and height, that the
+/// focus visual of the list under it needs.
+pub(super) fn strips_over(shared: &Shared, id: WidgetId) -> Vec<(i32, i32, i32, i32)> {
+    match shared.list_focus.get().map(|f| f.at) {
+        Some(At::List {
+            width,
+            under: Some((scroll, (x, y, w, h))),
+        }) if scroll == id => vec![
+            (x, y, w, width),
+            (x, y + h - width, w, width),
+            (x, y, width, h),
+            (x + w - width, y, width, h),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// The selection, the focus, whether it shows, or what can be seen of a
+/// list may have changed: move the focus visual to where it goes now.
+pub(super) fn update(shared: &Shared) {
+    // SAFETY: a plain query.
+    set(shared, unsafe { GetFocus() });
+}
+
+/// As [`update`], with the focus on `focus`: during `WM_SETFOCUS` and
+/// `WM_KILLFOCUS`, whose windows it is passing between.
+pub(super) fn set(shared: &Shared, focus: HWND) {
+    let now = list_focus(&shared.state.borrow(), focus);
+    let was = shared.list_focus.replace(now);
+    if was == now {
+        return;
+    }
+    let window = |id: WidgetId| shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
+    for ListFocus { list, at } in [was, now].into_iter().flatten() {
+        let on = match at {
+            At::Row { row, .. } => Some(row),
+            At::List { under, .. } => {
+                let scroll = under.map(|(scroll, _)| scroll);
+                if let Some((id, hwnd)) = scroll.and_then(|id| Some((id, window(id)?))) {
+                    super::order::apply_region(shared, id, hwnd);
+                }
+                None
+            }
+        };
+        for hwnd in [Some(list), on].into_iter().flatten().filter_map(window) {
+            // SAFETY: a live window of this thread.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        }
+    }
+}
+
+fn list_focus(st: &State, focus: HWND) -> Option<ListFocus> {
+    let list = *st.widget_ids.get(&key(focus))?;
+    let w = st.widgets.get(&list.0)?;
+    let is_list = w.kind == WidgetKind::Surface
+        && w.focusable
+        && w.a11y.role == Some(AccessibilityRole::List);
+    if !is_list || !super::procs::focus_cues_shown(focus) {
+        return None;
+    }
+    let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+    let on_row = only_selected_row(st, list).and_then(|row| {
+        let clear = clear_of_bars(st, st.widgets.get(&row.0)?.hwnd, dpi)?;
+        Some(At::Row { row, clear })
+    });
+    let at = on_row.unwrap_or_else(|| {
+        let (outer, inner) = super::draw::focus_strokes(dpi);
+        let inside = st.top_order.get(&NativeParent::SurfaceContent(list));
+        let under = inside.into_iter().flatten().find_map(|id| {
+            let scroll = st.widgets.get(&id.0)?;
+            let shown = scroll.kind == WidgetKind::Scroll && !scroll.hidden;
+            shown.then_some((*id, client_in(focus, Some(scroll.hwnd))?))
+        });
+        At::List {
+            width: (outer + inner) as i32,
+            under: under.map(|(id, r)| (id, (r.left, r.top, r.right - r.left, r.bottom - r.top))),
+        }
+    });
+    Some(ListFocus { list, at })
+}
+
+/// The selected row of `list`, if it has exactly one. A disabled row is
+/// drawn as such and the keyboard never moves from it.
+fn only_selected_row(st: &State, list: WidgetId) -> Option<WidgetId> {
+    let mut only = None;
+    let mut inside = vec![list];
+    while let Some(id) = inside.pop() {
+        let children = [
+            NativeParent::SurfaceContent(id),
+            NativeParent::ScrollContent(id),
+        ];
+        for child in children
+            .iter()
+            .filter_map(|p| st.top_order.get(p))
+            .flatten()
+        {
+            let Some(w) = st.widgets.get(&child.0) else {
+                continue;
+            };
+            match w.a11y.role {
+                Some(AccessibilityRole::ListItem) => {
+                    let selected = w.a11y.selected && w.a11y.themed.enabled;
+                    if selected && only.replace(*child).is_some() {
+                        return None;
+                    }
+                }
+                // A list inside this one has a selection of its own.
+                Some(AccessibilityRole::List) => {}
+                _ => inside.push(*child),
+            }
+        }
+    }
+    only
+}
+
+/// `None` if anything `hwnd` is inside cuts part of it off, else how much of
+/// its trailing edge the scroll bars of the views it is in may cover.
+fn clear_of_bars(st: &State, hwnd: HWND, dpi: u32) -> Option<i32> {
+    let mut rect = RECT::default();
+    // SAFETY: plain queries on live windows of this thread.
+    let root = unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || GetWindowRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        GetAncestor(hwnd, GA_ROOT)
+    };
+    let mut clear = 0;
+    let mut inside = hwnd;
+    while inside != root {
+        // SAFETY: a plain query.
+        inside = unsafe { GetAncestor(inside, GA_PARENT) };
+        let r = client_in(inside, None)?;
+        if rect.left < r.left || rect.top < r.top || rect.right > r.right || rect.bottom > r.bottom
+        {
+            return None;
+        }
+        let widget = st.widget_ids.get(&key(inside));
+        let overflows = widget
+            .and_then(|id| st.widgets.get(&id.0))
+            .is_some_and(|w| {
+                let content = w.scroll.as_ref().map_or(0.0, |s| s.content.height);
+                !w.classic_bars && to_px(content, dpi) > to_px(w.frame.height, dpi)
+            });
+        if overflows {
+            clear = clear.max(rect.right - (r.right - super::overlay_scroll::room(dpi)));
+        }
+    }
+    Some(clear)
+}
+
+/// `hwnd`'s client area in `other`'s pixels, or the screen's.
+pub(super) fn client_in(hwnd: HWND, other: Option<HWND>) -> Option<RECT> {
+    let mut r = RECT::default();
+    // SAFETY: plain queries on live windows of this thread.
+    unsafe { GetClientRect(hwnd, &mut r) }.ok()?;
+    let mut corners = [
+        POINT {
+            x: r.left,
+            y: r.top,
+        },
+        POINT {
+            x: r.right,
+            y: r.bottom,
+        },
+    ];
+    // SAFETY: as above.
+    unsafe { MapWindowPoints(Some(hwnd), other, &mut corners) };
+    let [from, to] = corners;
+    Some(RECT {
+        left: from.x,
+        top: from.y,
+        right: to.x,
+        bottom: to.y,
+    })
+}

@@ -1,0 +1,35 @@
+[
+  { "name": "500 rows are no long list", "do": [
+    { "check": "text", "is": "500 rows" },
+    { "check": "count", "of": "warnings", "is": 0 },
+    { "check": "count", "of": "row ", "is": 500 }] },
+  { "name": "501 are: the warning comes once, and every row is built", "do": [
+    { "cmd": "click", "label": "One more" },
+    { "check": "text", "is": "1 warnings, the last: aluminium: the list \"Rows\" builds all of its 501 rows, which is slow." },
+    { "check": "count", "of": "row ", "is": 501 },
+    { "cmd": "click", "label": "One more" },
+    { "check": "count", "of": "1 warnings", "is": 1 }] },
+  { "name": "with buildRows set nothing is said", "do": [
+    { "cmd": "click", "label": "List, all" },
+    { "check": "count", "of": "row ", "is": 502 },
+    { "check": "count", "of": "1 warnings", "is": 1 },
+    { "cmd": "click", "label": "List, visible" },
+    { "cmd": "table", "is": { "count": 502, "built": 15 } },
+    { "check": "count", "of": "1 warnings", "is": 1 }] },
+  { "name": "a table builds the visible rows unless told otherwise, and says nothing", "do": [
+    { "cmd": "click", "label": "Table" },
+    { "cmd": "table", "is": { "count": 502, "built": 13 } },
+    { "cmd": "click", "label": "Table, visible" },
+    { "cmd": "table", "is": { "count": 502, "built": 13 } },
+    { "cmd": "click", "label": "Table, all" },
+    { "cmd": "table", "is": { "count": 502, "built": 502 } },
+    { "check": "count", "of": "1 warnings", "is": 1 }] },
+  { "name": "another long list has a warning of its own, but not in production", "do": [
+    { "cmd": "click", "label": "List" },
+    { "check": "count", "of": "2 warnings", "is": 1 },
+    { "cmd": "click", "label": "In production" },
+    { "cmd": "click", "label": "Table" },
+    { "cmd": "click", "label": "List" },
+    { "check": "count", "of": "row ", "is": 502 },
+    { "check": "count", "of": "2 warnings", "is": 1 }] }
+]

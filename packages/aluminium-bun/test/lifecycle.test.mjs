@@ -18,4 +18,19 @@ capi.handleFree = (handle) => {
   handleFree(handle);
   live--;
 };
-await runLifecycleSuite(mainNative, `bun ${Bun.version}`, { liveHandles: () => live });
+// How each app's worker is sent to.
+const senders = new WeakMap();
+const native = {
+  ...mainNative,
+  forward(app, send) {
+    senders.set(app, send);
+    mainNative.forward(app, send);
+  },
+};
+await runLifecycleSuite(native, `bun ${Bun.version}`, {
+  liveHandles: () => live,
+  sendTo(app, batch) {
+    app.delivered += 1;
+    senders.get(app)(batch);
+  },
+});

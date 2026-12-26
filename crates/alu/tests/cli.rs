@@ -55,6 +55,24 @@ fn line_of(source: &str, marker: &str) -> usize {
         + 1
 }
 
+/// A script that recurses without end is an error with its place, not the
+/// end of the process: the main thread has more stack than a script may use.
+#[test]
+fn endless_recursion_is_reported() {
+    let path = script(
+        "endless-recursion",
+        "function deeper(n: number): number {\n  return deeper(n + 1) + 1;\n}\ndeeper(0);\n",
+    );
+    let out = run_headless(&path);
+    let error = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    assert!(
+        error.contains("Maximum call stack size exceeded"),
+        "{error}"
+    );
+    assert!(error.contains("app.ts:2"), "{error}");
+}
+
 #[test]
 fn a_healthy_script_exits_zero() {
     let path = script(

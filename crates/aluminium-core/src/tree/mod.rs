@@ -177,7 +177,14 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 19 (wave 6, W6-M1 part 2): `Mutation::SetMenuBar` ends with
 /// `presentation`, the bar's own resolved presentation, by which a backend
 /// that draws its menu bar draws the strip of titles.
-pub const PROTOCOL_VERSION: u32 = 19;
+///
+/// Version 20 (wave 6, W6-L2): `NodeEventKind::CellsCleared`,
+/// `NodeEventKind::AccessibilityAdjusted` and `NodeEventKind::RowMenuShown`
+/// are new. In the backend protocol a `Mutation::SetToolbar` may repeat the
+/// ids of items that stay, and a backend keeps those items with their text
+/// and focus. Its encoding is unchanged, so a backend outside this
+/// repository has to be changed by hand.
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -338,8 +345,9 @@ impl EventMask {
     /// `CellsReleased` are always reported: every wanted cell is released
     /// exactly once.
     pub const ROWS: EventMask = EventMask(1 << 14);
-    /// A cell grid's [`NodeEventKind::CellInput`] and
-    /// [`NodeEventKind::CellsResized`] (version 16).
+    /// A cell grid's [`NodeEventKind::CellInput`],
+    /// [`NodeEventKind::CellsResized`] (version 16) and
+    /// [`NodeEventKind::CellsCleared`] (version 20).
     pub const CELLS: EventMask = EventMask(1 << 15);
     /// Every event.
     pub const ALL: EventMask = EventMask((1 << 16) - 1);
@@ -903,6 +911,20 @@ pub enum NodeEventKind {
         columns: u16,
         rows: u16,
     },
+    /// The user chose Clear in a cell grid's standard menu: its screen and
+    /// history are empty now. A client that keeps a screen of its own
+    /// empties it and sends a whole frame, since what it had sent before
+    /// it heard of this is written over an empty screen.
+    CellsCleared,
+    /// An assistive client set the adjustable value of a surface with an
+    /// [`Prop::AccessibilityRange`] to this, within the range and on its
+    /// step. The client applies it and sends the new range. Listened for
+    /// with [`EventMask::VALUE`].
+    AccessibilityAdjusted(f64),
+    /// The context menu of a list, a table or a sidebar
+    /// ([`Op::SetContextMenu`]) opens for the rows with these keys, in row
+    /// order. Always sent, before any [`AppEvent::Command`] of that menu.
+    RowMenuShown(Vec<String>),
 }
 
 /// What happened to a window. See the matching [`Event`] variants.

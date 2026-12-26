@@ -7,4 +7,7 @@ import { loadNative } from '../native.js';
 
 // The addon's own count: its handle is the app, held until the app ends.
 const addon = loadNative();
-await runLifecycleSuite(mainNative, `node ${process.version}`, { liveHandles: () => addon.__liveApps() });
+await runLifecycleSuite(mainNative, `node ${process.version}`, {
+  liveHandles: () => addon.__liveApps(),
+  sendTo: (app, batch) => addon.__send(app, batch),
+});

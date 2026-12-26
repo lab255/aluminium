@@ -363,10 +363,19 @@ fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
         if cut.is_empty() {
             st.cuts.remove(&id.0);
         } else {
-            st.cuts.insert(id.0, cut.clone());
+            st.cuts.insert(id.0, cut);
         }
         hwnd
     };
+    apply_region(shared, id, hwnd);
+}
+
+/// Give `id`'s window the region it should have now: without what it leaves
+/// to siblings over it (`cuts`), nor its list's focus visual
+/// (`list_focus.rs`).
+pub(super) fn apply_region(shared: &Shared, id: WidgetId, hwnd: HWND) {
+    let mut cut = super::list_focus::strips_over(shared, id);
+    cut.extend(shared.state.borrow().cuts.get(&id.0).into_iter().flatten());
     // SAFETY: regions of our own, handed to the system (which owns one
     // once SetWindowRgn succeeds) or deleted; live windows of this thread.
     unsafe {

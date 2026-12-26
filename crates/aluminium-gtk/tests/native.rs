@@ -72,6 +72,9 @@ mod review_c;
 #[path = "native/review_d.rs"]
 mod review_d;
 #[cfg(target_os = "linux")]
+#[path = "../../aluminium-core/tests/common/split_toolbar.rs"]
+mod split_toolbar;
+#[cfg(target_os = "linux")]
 #[path = "native/status_popover.rs"]
 mod status_popover;
 #[cfg(target_os = "linux")]
@@ -80,6 +83,9 @@ mod table;
 #[cfg(target_os = "linux")]
 #[path = "native/themed_d.rs"]
 mod themed_d;
+#[cfg(target_os = "linux")]
+#[path = "native/toolbar.rs"]
+mod toolbar;
 #[cfg(target_os = "linux")]
 #[path = "native/tray.rs"]
 mod tray;
@@ -116,6 +122,7 @@ fn main() {
             fonts::CASES,
             cell_grid::CASES,
             table::CASES,
+            toolbar::CASES,
         ]
         .concat(),
     ));

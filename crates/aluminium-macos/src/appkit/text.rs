@@ -457,6 +457,26 @@ type SearchField = (Retained<ToolbarDelegate>, ToolbarItemId);
 
 thread_local! {
     static CALL: RefCell<Option<InputCall>> = const { RefCell::new(None) };
+    /// The search field being disabled ([`while_disabling`]), and the editor
+    /// that composes in it.
+    static DISABLING: RefCell<Option<(*const (), SearchField)>> = const { RefCell::new(None) };
+}
+
+/// Run `f`, which disables the toolbar search field `field` while `editor`
+/// composes in it. AppKit commits the composition then, but only once it has
+/// taken the editor from the field, and posts no edit notification of the
+/// field's: the editor alone cannot tell whose text the commit is.
+pub(super) fn while_disabling(editor: &NSTextView, field: SearchField, f: impl FnOnce()) {
+    /// Puts back what an outer call had noted.
+    struct Reset(Option<(*const (), SearchField)>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DISABLING.with(|d| *d.borrow_mut() = self.0.take());
+        }
+    }
+    let editor: *const NSTextView = editor;
+    let _reset = Reset(DISABLING.with(|d| d.borrow_mut().replace((editor.cast(), field))));
+    f();
 }
 
 /// For the delegate's edit notification for widget `id`: inside an
@@ -681,6 +701,15 @@ impl AluTextView {
 
     /// The toolbar search field this view, as the field editor, edits.
     fn search_field(&self) -> Option<SearchField> {
+        let me: *const Self = self;
+        let disabling = DISABLING.with(|d| {
+            let disabling = d.borrow();
+            let (_, field) = disabling.as_ref().filter(|(of, _)| *of == me.cast())?;
+            Some(field.clone())
+        });
+        if disabling.is_some() {
+            return disabling;
+        }
         // SAFETY: `delegate` returns the text view's delegate or nil.
         let field: Option<Retained<AnyObject>> = unsafe { msg_send![self, delegate] };
         let field = field?.downcast::<NSSearchField>().ok()?;

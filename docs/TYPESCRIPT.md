@@ -91,6 +91,11 @@ returns the app (`ScriptApp::app`: run it with `run()`, `run_with(backend)`
 or drive it with `headless()`) together with an `ErrorLog` to check after
 it runs.
 
+On Windows a program's main thread has 1 MiB of stack, no more than a script
+may use: link an embedding program with more (`alu.exe` has 8 MiB, see
+`crates/alu/build.rs`), or endless recursion in a script ends the process
+instead of being reported.
+
 ## The `aluminium` module
 
 The one import every app uses. The module is **embedded in the `alu`
@@ -141,7 +146,7 @@ Switch()              Slider(min, max)      NumberInput(min, max)
 ProgressBar()         Select(items | () => items)
 RadioGroup(items | () => items)             Image(src | () => src)
 Divider()             Spacer()              FixedSpacer(size)
-Surface(...children)  SecureInput()
+Surface(...children)  SecureInput()         Shape(outline)
 Dyn(builder)          Show(cond, view)      List(items, render, key?)
 ```
 
@@ -269,10 +274,10 @@ run({ title: 'Profile', autosave: 'profile' }, () => {
 
 | Kind | Components |
 |---|---|
-| Controls | `Button`, `TextInput`, `SecureInput`, `SearchField`, `Checkbox`, `Switch`, `Select`, `RadioGroup`, `Segmented`, `Slider`, `NumberInput`, `ProgressBar` |
+| Controls | `Button`, `TextInput`, `SecureInput`, `SearchField`, `Checkbox`, `Switch`, `Select`, `RadioGroup`, `Segmented`, `Slider`, `NumberInput`, `ProgressBar`, `DatePicker`, `TimePicker`, `DateTimePicker`, `ColorPicker` |
 | Layout | `Page`, `VStack`, `HStack`, `Grid`, `Inset`, `Divider`, `Surface`, `ControlSizeScope`, `ThemeScope` |
-| Content | `Text`, `Icon`, `Form`, `Section`, `Field`, `LabeledContent`, `NavigableRow`, `Group`, `EmptyState`, `Banner`, `ProgressView` |
-| Panes and views | `NavigationSplit`, `Sidebar`, `Tabs`, `SplitView`, `Pane`, `StatusBar`, `WebView`, `LogView` |
+| Content | `Text`, `Icon`, `Form`, `Section`, `Field`, `LabeledContent`, `NavigableRow`, `Group`, `EmptyState`, `Banner`, `ProgressView`, `List`, `Table` |
+| Panes and views | `NavigationSplit`, `Sidebar`, `Tabs`, `SplitView`, `Pane`, `StatusBar`, `WebView`, `LogView`, `CellGrid` |
 
 **Props.** One object, first; `{}` when there is nothing to say. Any prop
 takes a value, a signal, or a closure to follow. A prop documented as
@@ -319,6 +324,291 @@ closure runs again.
 `handle: createHandle()` for any, with `focus()`; `ui.LogView.handle()`
 adds `append` and `clear`, and `ui.WebView.handle()` adds `postMessage`
 and `reload`.
+
+**A surface that can be pressed** is a `ui.Surface` with `onInvoke`. It is
+a button if it has that handler when it is first shown, and stays what it
+was then; `enabled` turns pressing off and on. Assistive technology names
+the button from its visible text, or from `a11yLabel` where that is given.
+
+### Lists and tables
+
+```ts
+import { RowStore, run, signal, ui } from 'aluminium';
+
+interface Song { id: number; title: string; artist: string }
+
+run({ title: 'Songs' }, () => {
+  const songs = new RowStore<Song>([
+    { id: 1, title: 'So What', artist: 'Miles Davis' },
+    { id: 2, title: 'Naima', artist: 'John Coltrane' },
+  ]);
+  const selected = signal<number | null>(null);
+  return ui.List({
+    items: songs,
+    key: (song) => song.id,
+    row: (song) => ({ title: song.title, subtitle: song.artist }),
+    buildRows: 'visible', // a long list builds only the rows on screen
+    selection: selected,
+    label: 'Songs',
+    grow: 1,
+  });
+});
+```
+
+`items` is an array, a signal or closure of one, or a `RowStore`. `key`
+names a row: the selection holds keys, and a row that keeps its key keeps
+its place in the selection when it moves. A key made from the index names
+the place and not the row: use one of the item's own. Over a `RowStore` a
+`key` that does take the index says so by a plain second parameter:
+JavaScript does not count one with a default (`(_, index = 0) => index`),
+so it never gets the index, and the console reports two rows with one key.
+`onSelect` gets the
+key or `null`, and with `multiSelection` or `selectionMode: 'multiple'` the
+keys.
+
+**Change a row by replacing its object.** `row` and `cell` are called again
+only for an object that is new, or when a signal they read changes. A
+`RowStore` also knows which rows an edit touched (`update`, `splice`,
+`moveRow`, …), so an edit costs what it changed and not what the store
+holds; an array is compared as a whole, by key and by object. One changed
+row of three text cells is one op: 89 bytes in the compact wire encoding and
+248 as the JSON that the package sends.
+
+**A store may change while it is shown**, by a `cell` closure for example:
+the rows are shown as they were, and the change follows, once, in every view
+of the store. In `store.update(index, f)`, a row that `f` moves is replaced
+where it is then, and one that `f` removes stays gone.
+
+**`buildRows`** is which rows exist as widgets: `'all'`, the default of a
+list, or `'visible'`, the default of a table. A list that builds more than
+500 rows says so once in the console, unless `buildRows` is set or
+`NODE_ENV` is `production`. The text of every row is sent either way, so
+selecting and type-to-select reach the rows that are not built.
+
+```ts
+import { run, signal, ui } from 'aluminium';
+import type { TableSort } from 'aluminium';
+
+interface Machine { name: string; cpu: number; running: boolean }
+
+run({ title: 'Machines', width: 640 }, () => {
+  const machines = signal<Machine[]>([
+    { name: 'build-1', cpu: 82, running: true },
+    { name: 'build-2', cpu: 7, running: false },
+  ]);
+  const chosen = signal<string[]>([]);
+  const sort = signal<TableSort | null>({ column: 'name', direction: 'ascending' });
+  const remove = (names: string[]) =>
+    machines.update((all) => all.filter((m) => !names.includes(m.name)));
+  return ui.Table({
+    items: machines,
+    key: (m) => m.name,
+    label: 'Machines',
+    multiSelection: chosen,
+    sort,
+    columns: [
+      { id: 'name', title: 'Name', cell: (m) => m.name, sortBy: (a, b) => (a.name < b.name ? -1 : 1) },
+      { id: 'cpu', title: 'CPU', cell: (m) => ({ number: `${m.cpu}%` }), sortBy: (a, b) => a.cpu - b.cpu },
+      { id: 'on', title: 'Running', width: 'fit', cell: (m) => ({ view: () => ui.Switch({ on: m.running, a11yLabel: m.name }) }) },
+    ],
+    contextMenu: [{ title: 'Remove', role: 'destructive', onInvoke: remove }],
+    empty: ui.EmptyState({ title: 'No machines' }),
+    grow: 1,
+  });
+});
+```
+
+A column needs a `cell`: text, a number (which trails, in tabular digits),
+or a record of either with an icon, a second text or a `view`. A column with
+`sortBy` is sorted by the table, in JavaScript; one that is only `sortable`
+reports `onSort`, and the app orders its items. `layout` is a signal of the
+columns' order and widths, to save. A handle (`ui.Table.handle()`) scrolls
+to a key.
+
+**Views in rows** (a cell's `view`, a list row's `accessory`) are built when
+the row comes on screen and disposed when it leaves. The core asks the app's
+JavaScript for each, so a view can appear a moment after its row's text;
+in Rust it comes with it. Replacing a row's object builds its views again:
+where one holds state that must survive (a focused editor), let it read a
+signal and leave the object as it is.
+
+The handlers of a row menu get the keys of the rows it was opened for: the
+selection when the row is in it, and otherwise that row.
+
+### Cell grids
+
+`ui.CellGrid` is the screen of a terminal: cells of text, a history above
+them, a cursor, selection and copying. The app writes frames through a
+handle, and gets what the user typed as `onInput`.
+
+```ts
+import { capabilities, cellStyle, run, ui } from 'aluminium';
+
+const grid = ui.CellGrid.handle();
+const prompt = cellStyle({ foreground: 'green', bold: true });
+let typed = '';
+
+/** Write the program's whole screen. */
+const redraw = () =>
+  grid.update((frame) => {
+    frame.clearAll().put(0, 0, '$ ', prompt).put(0, 2, typed);
+    frame.cursor({ row: 0, column: 2 + typed.length });
+  });
+
+run({ title: 'Terminal' }, () =>
+  capabilities.cellGrid
+    ? ui.CellGrid({
+        label: 'Terminal',
+        handle: grid,
+        grow: 1,
+        onResize: redraw,
+        onClear: redraw,
+        onInput: (input) => {
+          if (input.type === 'text') typed += input.text;
+          redraw();
+        },
+      })
+    : ui.EmptyState({ title: 'No terminal on this platform' }),
+);
+```
+
+* **A grid takes keys if it has `onInput` when it is first shown**, and
+  stays what it was then; `mode: 'interactive'` makes it take them for a
+  handler that comes later, and `'readOnly'` never.
+* **Write the screen again in `onResize`.** It says how many cells fit: once
+  when the grid has its place, and at each change.
+* **Write the screen again in `onClear`.** The user chose Clear, and the
+  grid is empty. What was written or asked for before that, and is not drawn
+  yet, is dropped, so a program that writes only what changed must send a
+  whole frame. What `onClear` writes or asks for is drawn. A `resize` or a
+  `title` that waits is not drawing but the app's own state, and stays, as
+  in Rust: a frame that `onClear` writes is cut off at the new size.
+* `update` writes now; while the UI still draws the last frame, what is
+  written goes with the next one. A program that prints faster than the
+  screen shows keeps its own screen and uses `requestFrame`, which calls it
+  when the UI is ready, for the last request only. A callback that asks
+  again is called for the next frame, at the display's pace, also when it
+  wrote nothing. A callback never runs in the flush it was asked for in,
+  whichever grid's callback asked.
+* `cellWidth(text)` is how many cells the grid gives one grapheme (`'é'`,
+  `'❤️'`, a flag), by the grid's own rule. Lay out with it, and the columns
+  agree. A number is a code point.
+* `contextMenu` replaces the standard menu; `false` shows none.
+* What is written before the grid is on screen waits for it. Whether the
+  platform has a grid at all is `capabilities.cellGrid`.
+
+### Pickers, pointers and shapes
+
+`ui.DatePicker`, `ui.TimePicker` and `ui.DateTimePicker` take and report
+text: `'2026-12-24'`, `'18:30'`, `'2026-12-24T18:30'`. A date that does not
+exist, or has a time zone, is an error that names the prop. `ui.ColorPicker`
+reports the hex code, and whether the change is final: a drag reports each
+step before the user lets go.
+
+```ts
+import { run, Shape, signal, Surface, Text, ui } from 'aluminium';
+
+run({ title: 'Pick' }, () => {
+  const day = signal<string | null>('2026-12-24');
+  const colour = signal('#3366CC');
+  const at = signal('');
+  return ui.Page({},
+    ui.DatePicker({ value: day, optional: true, min: '2026-01-01', a11yLabel: 'Day' }),
+    ui.ColorPicker({
+      value: colour,
+      a11yLabel: 'Colour',
+      onChange: (hex, final) => { if (final) console.log(`chose ${hex}`); },
+    }),
+    Shape({ viewBox: [8, 8], d: 'M 0 0 L 8 8' }).stroke({ color: '#336699', width: 1 }),
+    Surface(Text(() => at.get()))
+      .width(200)
+      .height(80)
+      .pointerEvents({ press: true, drag: true })
+      .onPointer((e) => at.set(`${e.phase} ${Math.round(e.x)}, ${Math.round(e.y)}`)),
+  );
+});
+```
+
+A view that is dragged like a slider gives assistive technology its value
+and takes its changes with `accessibilityRange` and `onAdjust`.
+
+### Commands, menus and dialogs
+
+```ts
+import { invokeCommand, run, saveFileDialog, showDialog, showToast, signal, TextArea, ui } from 'aluminium';
+
+const text = signal('');
+const query = signal('');
+const wide = signal(false);
+
+const save = async () => {
+  const path = await saveFileDialog({ defaultFilename: 'note.txt' });
+  if (path !== null) showToast('Saved');
+};
+const rename = () => {
+  const name = signal('Note');
+  showDialog({
+    title: 'Rename',
+    content: () => ui.TextInput({ text: name, a11yLabel: 'Name' }),
+    actions: [{ title: 'Cancel', role: 'cancel' }, { title: 'Rename', role: 'default' }],
+  });
+};
+
+run({
+  title: 'Note',
+  commands: {
+    standard: true,
+    groups: [
+      { group: 'file', items: [
+        { id: 'save', title: 'Save', icon: 'save', shortcut: 'primary+s', enabled: () => text.get() !== '', onInvoke: save },
+        { id: 'rename', title: 'Rename…', onInvoke: rename },
+      ] },
+      { group: 'view', items: [
+        { id: 'wide', title: 'Wide', checked: wide, onInvoke: () => wide.update((w) => !w) },
+      ] },
+    ],
+  },
+  toolbar: [{ command: 'save' }, { flexibleSpace: true }, { search: query, prompt: 'Find' }],
+}, () =>
+  ui.Page({},
+    TextArea().bind(text).accessibilityLabel('Text'),
+    ui.Surface({ contextMenu: ['save', { separator: true }, { title: 'Clear', onInvoke: () => text.set('') }] },
+      'Note'),
+    ui.Button({ label: 'Save', onInvoke: () => invokeCommand('save') })));
+```
+
+* A **command** is written once, in the menu bar, and named by its `id`
+  elsewhere: in the toolbar, in a context menu, or by `invokeCommand`. Its
+  `title`, `enabled`, `checked` and `icon` may follow signals. `confirm`
+  asks first, wherever it was chosen.
+* `standard` adds the platform's Edit and Window menus and Quit.
+* **What the user types in a toolbar, or chooses in it, goes to the item that
+  was shown.** An item stays the same while it has the same `id` and writes
+  the same signal, and shows the same prompt or options or has the same
+  handler. Input for an item that has been replaced meanwhile is dropped.
+  A field of which only `onSearch` or `onChoose` is another one is the same
+  field, and its latest handler runs: an inline closure is a new one at each
+  render, and the user keeps what they typed. An app that means another
+  field gives it another `id`.
+  Two fields without signals that look alike are told apart by `id`.
+* **A menu that is open is a snapshot.** Choosing an item runs the handler
+  it was shown with, even if the app has replaced or disabled it since. The
+  package lets go of old handlers when no menu can call them any more.
+* A handler cannot refuse what caused it, as the UI thread does not wait for
+  it. What the UI thread must know before it acts is a prop: `enabled`,
+  `confirm`.
+* `showDialog` builds `content` in a scope of its own, disposed when the
+  dialog goes; `closed` resolves once, to the action's index or `null`. A
+  dialog, file dialog or toast belongs to a window by the same rule as an
+  alert, below.
+
+### What the platform can do
+
+`capabilities` says it by name, and is right from the first render on:
+`capabilities.cellGrid`, `capabilities.toolbars`. Everything works without
+asking wherever Aluminium has a fallback of its own; ask where the app
+wants to show something else. A few (`statusItems`) are only known once the
+app has started, so read them in a closure, which follows the change.
 
 ### Themes
 
@@ -780,14 +1070,27 @@ The core has these, and its ops do not, so TypeScript cannot reach them:
 * a web view's navigation decisions: it opens links in place and denies new
   windows;
 * panic hooks and the panic policy;
-* a node kind that draws shapes on its own: the `path`, `fill` and `stroke`
-  props exist and are accepted, but nothing draws them.
+* the clipboard: there is no writing to it, nor a Share menu;
+* what a theme or a split works out: the theme's own values as numbers, and
+  a pane's width, as Rust reads with `use_theme` and `use_pane`;
+* an app's name of its own: it is that of its first window's title;
+* closing a toast before its time, and the rows a list shows now
+  (`RowsHandle::visible_rows`).
 
-These have ops, and no TypeScript yet (W6-L2): commands and keyboard
-shortcuts, the toolbar, context-menu contents, file dialogs, `Dialog`,
-toasts, `List` and `Table` with their row stores, the date, time and colour
-pickers, `CellGrid`, `Shape`, and pointer events. A parity test holds that
-list and fails when it is wrong either way.
+What that means where an example is a port of a Rust one:
+
+* `gallery.ts` opens a dialog where the Rust gallery has a popover, and
+  gives fixed sizes where that one reads the theme's.
+* `showcase-notes.ts` has no Settings window and no Share command.
+
+In lists, tables and grids:
+
+* A row menu has the same entries for every row. The handlers know the rows;
+  the entries cannot differ by them.
+* A view in a row comes one step after the row's text, and is built again
+  when the row's object is replaced (see
+  [Lists and tables](#lists-and-tables)).
+* The pickers and `ui.CellGrid` take no `testId`; find them by their name.
 
 Within `ui`:
 
@@ -814,4 +1117,6 @@ Within `ui`:
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
   the widget props.
 * The parts of `ui.Select`'s and the pickers' popups have no `testId`.
-* `ui.TextInput` has no `borderless`, and `ui.Button` no shortcut.
+* `ui.TextInput` has no `borderless`, and `ui.Button` no shortcut. A button
+  for a command is a `ui.Button` that calls `invokeCommand`: its title, icon
+  and `enabled` are the app's to keep the same.

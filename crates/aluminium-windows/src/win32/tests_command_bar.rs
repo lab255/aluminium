@@ -36,6 +36,7 @@ pub(super) fn bar_app(log: Log, can_delete: Signal<bool>, bold: Signal<bool>, wi
         })
         .style(WindowStyle::Unified)
         .size(width, 260.0)
+        .min_size(100.0, 100.0)
         .toolbar(move || {
             let l = log.clone();
             let (add, delete, share, b, more, find) = (

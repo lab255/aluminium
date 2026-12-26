@@ -346,6 +346,47 @@ impl GtkTestDriver {
         }
     }
 
+    /// Set the input method's marked (preedit) text at the caret of search
+    /// item `item` of `window`, which must have had focus; it starts a
+    /// composition or changes the open one. Empty: cancel it.
+    pub fn compose_in_toolbar_search(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+        preedit: &str,
+    ) -> DriverResult {
+        let im = self.toolbar_input_method(window, item)?;
+        match preedit.is_empty() {
+            true => im.cancel(),
+            false => im.set_preedit(preedit),
+        }
+        self.pump(std::time::Duration::from_millis(50));
+        Ok(())
+    }
+
+    /// The marked text of search item `item` of `window`, while a
+    /// composition is open.
+    pub fn toolbar_marked_text(&self, window: WindowId, item: ToolbarItemId) -> Option<String> {
+        let im = self.toolbar_input_method(window, item).ok()?;
+        let preedit = im.preedit();
+        (!preedit.is_empty()).then_some(preedit)
+    }
+
+    fn toolbar_input_method(
+        &self,
+        window: WindowId,
+        item: ToolbarItemId,
+    ) -> Result<super::test_im::TestIm, String> {
+        let state = self.shared.state.borrow();
+        let entry = state.windows.get(&window);
+        let Some((_, ItemWidget::Search(entry))) = entry.and_then(|w| w.chrome.item(item)) else {
+            return Err(format!("{item:?} is not a search item of {window:?}"));
+        };
+        let text = entry.delegate().expect("a search entry's text widget");
+        super::test_im::TestIm::for_widget(text.upcast_ref())
+            .ok_or_else(|| format!("{item:?} has no input method: it never had focus"))
+    }
+
     /// `window`'s content: the root canvas its widgets are placed in, and
     /// what [`capture`](Self::capture) paints (the header bar and menu bar
     /// are outside it).
@@ -426,7 +467,6 @@ impl GtkTestDriver {
             .chrome
             .items()
             .into_iter()
-            .filter(|(item, _)| item.id != ToolbarItemId(u64::MAX))
             .map(|(item, widget)| {
                 let shown = match widget {
                     ItemWidget::Button(b) => Some(b.upcast()),

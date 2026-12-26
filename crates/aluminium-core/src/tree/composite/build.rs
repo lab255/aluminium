@@ -2,13 +2,14 @@
 //! event emitters.
 
 use super::{values, ColorSpec, CompositeSpec, Value};
-use crate::protocol::Prop;
-use crate::reactive::{effect, signal, untrack, Scope, Signal};
-use crate::runtime::tree::{NodeEventKind, NodeId};
+use crate::protocol::{CellKey, ColumnId, Prop};
+use crate::reactive::{create_scope, effect, signal, untrack, Scope, Signal};
+use crate::rows::RowStore;
+use crate::runtime::tree::{CallbackId, NodeEventKind, NodeId};
 use crate::runtime::CoreInner;
 use crate::style::Style;
 use crate::theme::{Color, Length};
-use crate::view::View;
+use crate::view::{Menu, View};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -375,9 +376,78 @@ impl Composite {
                 return t.clone();
             }
         }
-        let t = make();
+        // Its signals live as long as the node, not as this render.
+        let t = crate::reactive::run_in_scope(self.state.scope, make);
         self.state.kept.borrow_mut().insert(id, Rc::new(t.clone()));
         t
+    }
+
+    /// The rows of a kind whose `rows` prop edits its `items`
+    /// ([`super::CompositeSpec::rows`]). They are made as the client writes
+    /// them ([`Composite::write_rows`]), shown or not, and kept across
+    /// renders: an edit outlives a change of any other prop, and what a row
+    /// names (a cell factory) is held from the write until the row goes.
+    pub(crate) fn row_store<T: Clone + 'static>(&self) -> RowStore<T> {
+        self.keep(|| RowStore::new(Vec::new()))
+    }
+
+    /// Carry a write to `items` or `rows` out on the kind's row store,
+    /// making each new row with `make(composite, index, record)`. `false`
+    /// refuses the write: an edit in it names rows that are not there.
+    pub(crate) fn write_rows<T: Clone + 'static>(
+        &self,
+        write: RowsWrite,
+        make: fn(&Composite, usize, &Record) -> T,
+    ) -> bool {
+        let store = self.row_store::<T>();
+        let make = |i: usize, record: &Record| make(self, i, record);
+        match write {
+            RowsWrite::Items(items) => {
+                let records = Record::list(items).unwrap_or_default();
+                let rows = records.iter().enumerate().map(|(i, r)| make(i, r));
+                store.set_all(rows.collect());
+                true
+            }
+            RowsWrite::Edits(edits) => {
+                crate::components::content::table::apply_row_edits(&store, edits, &make)
+            }
+        }
+    }
+
+    /// The menu the client gave this node (`Op::SetContextMenu`), built
+    /// from its entries as they are each time it opens. A kind that shows
+    /// it says so ([`super::CompositeSpec::takes_context_menu`]).
+    pub(crate) fn client_menu(&self) -> Option<Rc<dyn Fn() -> Menu>> {
+        crate::runtime::shell_ops::client_menu(&self.core.upgrade()?, self.id())
+    }
+
+    /// [`Composite::client_menu`] for rows: `RowMenuShown` names the rows it
+    /// opens for before any command of it is invoked.
+    pub(crate) fn row_menu(&self) -> Option<impl Fn(Vec<String>) -> Menu + Clone + 'static> {
+        let menu = self.client_menu()?;
+        let (core, id) = (self.core.clone(), self.id());
+        Some(move |keys: Vec<String>| {
+            let menu = menu();
+            if let Some(rc) = core.upgrade().filter(|_| !menu.is_empty()) {
+                crate::runtime::shell_ops::row_menu_shown(&rc, id, keys);
+            }
+            menu
+        })
+    }
+
+    /// The cell factory `id`, kept by each row that names it: it retires
+    /// when the last row has gone and its last cell with it.
+    pub(crate) fn cell_factory(&self, id: u64) -> Option<CellFactory> {
+        let factory = CallbackId(id);
+        let kept = crate::runtime::shell_ops::keep_factory(&self.core.upgrade()?, factory);
+        Some(CellFactory(Rc::new(FactoryState {
+            table: self.id(),
+            factory,
+            core: self.core.clone(),
+            _kept: kept,
+            cell: RefCell::new(None),
+            views: Cell::new(0),
+        })))
     }
 
     /// The nodes in slot `name`.
@@ -432,6 +502,79 @@ impl Composite {
     /// Whether the client listens for any of the events in `mask`.
     pub fn listens(&self, mask: crate::runtime::tree::EventMask) -> bool {
         super::host::listens(&self.core, self.state.id, mask)
+    }
+
+    /// Whether the client listened for any of `mask` when the node was first
+    /// shown, for a kind that is something else for a listener (a button, a
+    /// grid that takes keys). It stays what it is from then on, as a native
+    /// role does. Ask on every build, also while the answer makes no
+    /// difference (`matters`), so that it is known when it does: `instead`
+    /// then tells a client that listens later what to do.
+    pub(crate) fn mounted_listening(
+        &self,
+        mask: crate::runtime::tree::EventMask,
+        matters: bool,
+        instead: &'static str,
+    ) -> bool {
+        let mounted = self.keep(|| MountedListening {
+            mask,
+            listening: Rc::new(self.listens(mask).into()),
+            batch: self
+                .core
+                .upgrade()
+                .map(|rc| rc.borrow().presentation.chrome.batches),
+            matters: Rc::default(),
+            instead,
+        });
+        mounted.matters.set(matters);
+        mounted.listening.get()
+    }
+}
+
+/// What [`Composite::mounted_listening`] found, kept with the node.
+#[derive(Clone)]
+struct MountedListening {
+    mask: crate::runtime::tree::EventMask,
+    listening: Rc<std::cell::Cell<bool>>,
+    /// The batch it was mounted in: until that is sent nothing is shown, and
+    /// the order of the ops in it does not matter.
+    batch: Option<u64>,
+    /// Whether the last build was one thing or the other for it.
+    matters: Rc<std::cell::Cell<bool>>,
+    instead: &'static str,
+}
+
+/// What a change of a composite's listeners means for it.
+pub(crate) enum Listened {
+    /// Nothing: it is what it is.
+    Same,
+    /// It is not shown yet, and is to be built as the other thing.
+    Rebuild,
+    /// It is shown and the listener comes too late: what to do instead.
+    TooLate(&'static str),
+}
+
+impl CompositeState {
+    /// The client now listens for `events`, in `batch`.
+    pub(crate) fn listened(&self, events: crate::runtime::tree::EventMask, batch: u64) -> Listened {
+        let kept = self.kept.borrow();
+        let mounted = kept
+            .get(&std::any::TypeId::of::<MountedListening>())
+            .and_then(|kept| kept.downcast_ref::<MountedListening>());
+        let Some(mounted) = mounted else {
+            return Listened::Same;
+        };
+        let now = events.0 & mounted.mask.0 != 0;
+        if now == mounted.listening.get() {
+            Listened::Same
+        } else if mounted.batch == Some(batch) {
+            mounted.listening.set(now);
+            Listened::Rebuild
+        } else if now && mounted.matters.get() {
+            Listened::TooLate(mounted.instead)
+        } else {
+            Listened::Same
+        }
     }
 }
 
@@ -502,6 +645,123 @@ impl CompositeState {
     pub(crate) fn is_hidden(&self) -> bool {
         self.client_props.borrow().contains(&Prop::Hidden(true))
     }
+}
+
+/// A client callback that builds a view for a row (a table's cell, a list
+/// row's accessory; `WAVE6.md` §2.5), as the row's record keeps it: its
+/// clones are the same one.
+///
+/// The cell belongs to the record, not to one mount of it. A row built
+/// again from the same record (a composed list builds every row again when
+/// one changes, and any list does when another of its props changes) shows
+/// the content it has; a cell nothing shows once the update has settled
+/// ends.
+#[derive(Clone)]
+pub(crate) struct CellFactory(Rc<FactoryState>);
+
+struct FactoryState {
+    table: NodeId,
+    factory: CallbackId,
+    core: Weak<RefCell<CoreInner>>,
+    _kept: Rc<crate::runtime::shell_ops::Registration>,
+    cell: RefCell<Option<RecordedCell>>,
+    /// How many views show the cell: 1, or 2 while one replaces another.
+    views: Cell<u32>,
+}
+
+/// A cell that was asked for and not ended.
+struct RecordedCell {
+    key: CellKey,
+    content: Signal<Option<NodeId>>,
+    /// Owns `content`.
+    scope: Scope,
+}
+
+impl FactoryState {
+    /// The content of the record's cell, which is asked for if it is not
+    /// live. `column` tells the client's log which cell it is.
+    fn show(&self, column: ColumnId) -> Signal<Option<NodeId>> {
+        self.views.set(self.views.get() + 1);
+        if let Some(cell) = &*self.cell.borrow() {
+            return cell.content;
+        }
+        let (scope, content) = crate::reactive::without_scope(|| create_scope(|| signal(None)));
+        if let Some(rc) = self.core.upgrade() {
+            use crate::runtime::shell_ops::want_cell;
+            let key = want_cell(&rc, self.table, self.factory, column, content);
+            *self.cell.borrow_mut() = Some(RecordedCell {
+                key,
+                content,
+                scope,
+            });
+        }
+        content
+    }
+
+    /// End the cell, unless a view shows it again.
+    fn settle(&self) {
+        if self.views.get() == 0 {
+            self.end();
+        }
+    }
+
+    fn end(&self) {
+        let Some(cell) = self.cell.borrow_mut().take() else {
+            return;
+        };
+        // With the core busy its table is being removed, and that ends the
+        // cells still live (`ShellOps::forget_node`).
+        if let Some(rc) = self.core.upgrade().filter(|rc| rc.try_borrow().is_ok()) {
+            crate::runtime::shell_ops::release_cells(&rc, vec![cell.key]);
+        }
+        if crate::reactive::runtime_available() {
+            crate::reactive::dispose_scope(cell.scope);
+        }
+    }
+}
+
+impl CellFactory {
+    /// The view of the cell. Mounted, it asks the client for its content
+    /// (`CellsWanted`) and shows it once it is attached; unmounted, it ends
+    /// the cell (`CellsReleased`), whose content is disposed then, or when
+    /// it arrives.
+    pub(crate) fn view(&self, column: ColumnId) -> View {
+        let state = self.0.clone();
+        let build = move || -> View {
+            let content = state.show(column);
+            crate::reactive::on_cleanup(move || {
+                state.views.set(state.views.get() - 1);
+                let later = state.clone();
+                let settled = async move { later.settle() };
+                if let Err(_no_core) = crate::runtime::spawn_local(settled) {
+                    state.settle();
+                }
+            });
+            crate::view::Dyn::new(move || match content.get() {
+                Some(node) => View {
+                    node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(node)),
+                },
+                None => crate::view::Column::new().into(),
+            })
+            .into()
+        };
+        View {
+            node: crate::view::ViewNode::Scoped(crate::view::ScopedView {
+                build: Box::new(build),
+                scope: None,
+                control: None,
+                inline: None,
+            }),
+        }
+    }
+}
+
+/// A client's write to the rows of a kind that has them.
+pub enum RowsWrite {
+    /// To `items`: every row.
+    Items(Value),
+    /// To the prop that edits them: a list of edits.
+    Edits(Value),
 }
 
 /// One node in a composite's slot.

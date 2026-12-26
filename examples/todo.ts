@@ -1,116 +1,148 @@
-// Todos — a full-API Aluminium example in TypeScript. A direct port of
-// examples/todo-rs: two-way input binding, reactive list rendering, derived
-// counts, an empty-state message, a scrolling list, and enabled() bindings.
+// Todos: the twin of examples/todo-rs. A list with a selection, a context
+// menu, a checkbox in each row and an empty state; commands with shortcuts;
+// and a toast that offers Undo.
 //
 // Run natively:            cargo run -p alu -- run examples/todo.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/todo.ts --headless
 
-// Layout values are the default macOS theme's, as the Rust twin gets them
-// from tokens (window margin 20, control spacing 8, button spacing 12; text
-// roles as point sizes) until the design kit reaches TypeScript (WS-8
-// Phase D).
+import { computed, effect, run, showToast, signal, Spacer, ui, untrack } from 'aluminium';
 
-import {
-  signal,
-  computed,
-  Column,
-  Row,
-  Text,
-  Button,
-  TextInput,
-  Checkbox,
-  Scroll,
-  Spacer,
-  Show,
-  List,
-  run,
-} from 'aluminium';
-
-/** One todo item. Plain data — the UI re-renders from the array signal. */
+/** One todo. A changed one is a new object: that is how its row is found. */
 interface Todo {
   id: number;
   title: string;
   done: boolean;
 }
 
-run({ title: 'Todos', width: 380, height: 520, minWidth: 300, minHeight: 360 }, () => {
-  // ---- State ----------------------------------------------------------
-  const todos = signal<Todo[]>([]);
+/** The state is made once, so the window and the menu bar share it. */
+const todos = signal<Todo[]>([]);
+const selected = signal<number | null>(null);
+/** What the last Clear Completed removed, and the order there was before it. */
+const cleared = signal<{ order: number[]; removed: Todo[] } | null>(null);
+let nextId = 1;
+
+const remaining = computed(() => todos.get().filter((t) => !t.done).length);
+const completed = computed(() => todos.get().filter((t) => t.done).length);
+
+const plural = (n: number) => (n === 1 ? 'todo' : 'todos');
+
+function setDone(id: number, done: boolean) {
+  todos.update((all) => all.map((t) => (t.id === id ? { ...t, done } : t)));
+}
+
+function toggle(ids: number[]) {
+  todos.update((all) => all.map((t) => (ids.includes(t.id) ? { ...t, done: !t.done } : t)));
+}
+
+function remove(ids: number[]) {
+  todos.update((all) => all.filter((t) => !ids.includes(t.id)));
+}
+
+function clearCompleted() {
+  const before = todos.peek();
+  const removed = before.filter((t) => t.done);
+  if (removed.length === 0) return;
+  todos.set(before.filter((t) => !t.done));
+  cleared.set({ order: before.map((t) => t.id), removed });
+}
+
+/** Put the cleared todos back where they were; ones added since stay last. */
+function undoClear() {
+  const last = cleared.peek();
+  if (!last) return;
+  todos.update((now) => {
+    const known = [...now, ...last.removed];
+    const back = last.order.flatMap((id) => known.find((t) => t.id === id) ?? []);
+    return [...back, ...now.filter((t) => !last.order.includes(t.id))];
+  });
+  cleared.set(null);
+}
+
+run({
+  title: 'Todos',
+  width: 400,
+  height: 520,
+  minWidth: 320,
+  minHeight: 380,
+  // Declared once: each platform puts them where its menus have them.
+  commands: {
+    standard: true,
+    groups: [{
+      group: 'edit',
+      items: [
+        {
+          id: 'todo.delete',
+          title: 'Delete Todo',
+          shortcut: 'primary+backspace',
+          role: 'destructive',
+          enabled: () => selected.get() !== null,
+          onInvoke: () => remove([selected.peek()!]),
+        },
+        {
+          id: 'todo.clear_completed',
+          title: 'Clear Completed',
+          shortcut: 'primary+shift+k',
+          enabled: () => completed.get() > 0,
+          onInvoke: clearCompleted,
+        },
+      ],
+    }],
+  },
+}, () => {
+  // Undo, each time todos are cleared, by the button or the command.
+  effect(() => {
+    const n = cleared.get()?.removed.length;
+    if (n === undefined) return;
+    untrack(() => showToast({
+      message: `Cleared ${n} completed ${plural(n)}`,
+      action: { title: 'Undo', onInvoke: undoClear },
+    }));
+  });
+
   const draft = signal('');
-  let nextId = 1;
-
-  // ---- Derived values (recompute only when their inputs change) -------
-  const remaining = computed(() => todos.get().filter((t: Todo) => !t.done).length);
-  const completed = computed(() => todos.get().filter((t: Todo) => t.done).length);
-
-  // ---- Actions --------------------------------------------------------
-  // Shared by the Add button and Enter-in-the-input.
   const add = () => {
-    const title = draft.get().trim();
-    if (title === '') return;
-    todos.set([...todos.get(), { id: nextId++, title, done: false }]);
-    draft.set(''); // clears the input through the binding
+    const title = draft.peek().trim();
+    if (!title) return;
+    todos.update((all) => [...all, { id: nextId++, title, done: false }]);
+    draft.set(''); // the field follows the signal
   };
-  const setDone = (id: number, done: boolean) =>
-    todos.set(todos.get().map((t: Todo) => (t.id === id ? { ...t, done } : t)));
-  const remove = (id: number) => todos.set(todos.get().filter((t: Todo) => t.id !== id));
 
-  return Column(
-    // Entry row: input two-way bound to `draft`, button enabled only while
-    // there is something to add.
-    Row(
-      TextInput().placeholder('What needs doing?').bind(draft).onSubmit(add).grow(),
-      Button('Add')
-        .onClick(add)
-        .enabled(() => draft.get().trim() !== ''),
-    )
-      .gap(8)
-      .align('center'),
-
-    // Empty state: mounted while the list is empty, torn down otherwise.
-    Show(
-      () => todos.get().length === 0,
-      () =>
-        Text('Nothing to do yet — type above and press Enter.')
-          .color({ system: 'secondaryLabel' })
-          .wrap(),
+  return ui.Page({},
+    ui.HStack({},
+      ui.TextInput({ placeholder: 'What needs doing?', text: draft, onSubmit: add, grow: true }),
+      ui.Button({ label: 'Add', onInvoke: add, enabled: () => draft.get().trim() !== '' }),
     ),
-
-    // The list lives in a scroll viewport and re-renders when `todos`
-    // changes. Each row: a checkbox carrying the title plus a delete button.
-    Scroll(
-      List(
-        () => todos.get(),
-        (todo: Todo) =>
-          Row(
-            Checkbox(todo.title)
-              .checked(() => todo.done)
-              .onToggle((done: boolean) => setDone(todo.id, done)),
-            Spacer(),
-            Button('✕').onClick(() => remove(todo.id)),
-          )
-            .gap(8)
-            // 2 pt above and below each row space the rows of the list.
-            .padding([0, 2])
-            .align('center'),
-        // Keyed by id: a row keeps its widgets when others come and go.
-        (todo: Todo) => todo.id,
-      ),
-    ),
-
-    // Footer: live counts plus a bulk action that enables itself only when
-    // it would do something.
-    Row(
-      Text(() => `${remaining.get()} left · ${completed.get()} done`),
+    ui.List({
+      label: 'Todos',
+      items: todos,
+      key: (todo) => todo.id,
+      row: (todo) => ({
+        title: todo.title,
+        accessory: () => ui.Checkbox({
+          label: 'Done',
+          checked: todo.done,
+          onToggle: (on) => setDone(todo.id, on),
+          a11yLabel: `${todo.title} done`,
+        }),
+      }),
+      selection: selected,
+      // Return or a double click checks the todo off, or back on.
+      onActivate: toggle,
+      contextMenu: [
+        { title: 'Mark as Done', onInvoke: (ids) => ids.forEach((id) => setDone(id, true)) },
+        { separator: true },
+        { title: 'Delete', onInvoke: remove },
+      ],
+      empty: ui.EmptyState({
+        title: 'Nothing to Do',
+        icon: 'checklist',
+        message: 'Add a task above to get started.',
+      }),
+    }),
+    ui.HStack({},
+      ui.Text({ text: () => `${remaining.get()} ${plural(remaining.get())} left`, color: 'secondaryLabel' }),
       Spacer(),
-      Button('Clear completed')
-        .onClick(() => todos.set(todos.get().filter((t: Todo) => !t.done)))
-        .enabled(() => completed.get() > 0),
-    )
-      .gap(8)
-      .align('center'),
-  )
-    // The page margin is the large spacing step (16 pt) here, as in Rust.
-    .padding(16)
-    .gap(8);
+      ui.Button({ label: 'Clear Completed', onInvoke: clearCompleted, enabled: () => completed.get() > 0 }),
+    ),
+  );
 });

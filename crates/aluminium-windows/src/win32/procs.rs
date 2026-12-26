@@ -45,20 +45,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetPropW, GetScrollInfo, GetWindowLongPtrW,
-    GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW, SetPropW,
-    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK,
-    BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE,
-    EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, HTCLIENT, MINMAXINFO, MSGF_MENU, SB_BOTTOM, SB_LINEDOWN,
-    SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT,
-    SCROLLBAR_COMMAND, SCROLLINFO, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE,
-    SIF_TRACKPOS, SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
-    WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
-    WM_MENUSELECT, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
-    WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOMMAND, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
+    GetWindowLongW, GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
+    SendMessageW, SetPropW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW,
+    WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL,
+    CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_PARENT, GA_ROOT, GWLP_USERDATA,
+    GWL_STYLE, HTCLIENT, MINMAXINFO, MSGF_MENU, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN,
+    SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO,
+    SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIF_TRACKPOS, SIZE_MINIMIZED,
+    SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MENUSELECT, WM_MOUSEHWHEEL,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT,
+    WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
+    WM_UPDATEUISTATE, WM_VSCROLL, WS_VISIBLE,
 };
 
 // ---------------------------------------------------------------------------
@@ -471,7 +472,18 @@ pub(super) fn handle_surface_message(
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
-            None
+            // A list's goes where it can be seen. The default procedure
+            // first: it records whether the focus shows.
+            // SAFETY: standard forwarding.
+            let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            match msg {
+                WM_KILLFOCUS => super::list_focus::set(shared, HWND::default()),
+                WM_SETFOCUS => super::list_focus::set(shared, hwnd),
+                // SAFETY: a plain query.
+                _ if unsafe { GetFocus() } == hwnd => super::list_focus::set(shared, hwnd),
+                _ => {}
+            }
+            Some(result)
         }
         // WM_PAINT fills the whole client area, so erasing first would only
         // paint it twice (flicker).
@@ -619,7 +631,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
         opacity: f32,
     }
-    let (job, shape, corners, dpi, palette) = {
+    let (job, shape, corners, dpi, palette, focus_visual) = {
         let st = shared.state.borrow();
         let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
             return;
@@ -655,7 +667,18 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
             opacity: w.opacity,
         });
-        (job, shape, w.radii, dpi, palette)
+        // Windows gives a container the focus of a focused control removed
+        // from it. Only a surface the app made focusable shows it.
+        // SAFETY: a plain query.
+        let focused = w.focusable && unsafe { GetFocus() } == hwnd;
+        // How much of its trailing edge the focus visual keeps clear, if it
+        // has one.
+        let focus_visual = match super::list_focus::row(shared) {
+            Some((_, row, clear)) if row == id => Some(clear),
+            Some((list, ..)) if list == id => None,
+            _ => focused.then_some(0),
+        };
+        (job, shape, w.radii, dpi, palette, focus_visual)
     };
     let flat = job.behind.flat();
     let plain = shape.is_none()
@@ -705,9 +728,12 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             }
         }
     }
-    // SAFETY: a plain query.
-    if shape.is_none() && unsafe { GetFocus() } == hwnd && focus_cues_shown(hwnd) {
-        super::draw::paint_focus_visual(shared, hdc, rect, palette, corners, dpi);
+    if let Some(clear) = focus_visual.filter(|_| shape.is_none() && focus_cues_shown(hwnd)) {
+        let rect = RECT {
+            right: rect.right - clear,
+            ..*rect
+        };
+        super::draw::paint_focus_visual(shared, hdc, &rect, palette, corners, dpi);
     }
 }
 
@@ -1014,9 +1040,28 @@ fn is_live_child(window: HWND, child: HWND) -> bool {
         && unsafe { IsChild(window, child) }.as_bool()
 }
 
+/// Whether `child`, a descendant of `window`, shows as far as the window
+/// does: neither it nor what it is in is hidden. (`IsWindowVisible` also
+/// says no while the window itself is hidden.)
+pub(super) fn is_shown_in(window: HWND, child: HWND) -> bool {
+    let mut at = child;
+    while !at.0.is_null() && at != window {
+        // SAFETY: plain window-manager queries.
+        unsafe {
+            if GetWindowLongW(at, GWL_STYLE) as u32 & WS_VISIBLE.0 == 0 {
+                return false;
+            }
+            at = GetAncestor(at, GA_PARENT);
+        }
+    }
+    true
+}
+
 /// Remember the focused control when the window is deactivated, and give
 /// it focus back on reactivation (what dialogs do; the default procedure
-/// would focus the window itself and lose the user's place).
+/// would focus the window itself and lose the user's place). A control
+/// that is hidden is neither remembered nor given the focus: what the user
+/// types would go where nobody sees it.
 fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
     let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
     if loword_w(wparam) == WA_INACTIVE {
@@ -1028,7 +1073,11 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {
             if let Some(w) = shared.state.borrow_mut().windows.get_mut(&id.0) {
-                w.last_focus = focus;
+                w.last_focus = if is_shown_in(hwnd, focus) {
+                    focus
+                } else {
+                    HWND::default()
+                };
             }
         }
         return None;
@@ -1039,7 +1088,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         .windows
         .get(&id.0)
         .map(|w| w.last_focus)?;
-    if is_live_child(hwnd, saved) {
+    if is_live_child(hwnd, saved) && is_shown_in(hwnd, saved) {
         // SAFETY: saved is a live child of this thread's window.
         unsafe {
             let _ = SetFocus(Some(saved));
