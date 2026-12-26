@@ -91,6 +91,9 @@ pub(super) struct ToolbarIvars {
     /// The text the app wrote into a search field during a composition in
     /// it, by item, held until that ends (`input_call_ended`).
     held: RefCell<HashMap<u64, String>>,
+    /// The search items whose composition ended while a batch was applied,
+    /// and whether it was cancelled: settled after it (`aluSettleSearch:`).
+    settling: RefCell<HashMap<u64, bool>>,
     /// The search items brought out of the overflow menu (`reveal`), the
     /// one on screen last. Those before it hold a query: they come back
     /// when its search is over.
@@ -194,7 +197,10 @@ define_class!(
         /// See [`ToolbarDelegate::input_call_ended`].
         #[unsafe(method(aluSettleSearch:))]
         fn alu_settle_search(&self, id: &NSNumber) {
-            self.input_call_ended(ToolbarItemId(id.as_u64()), false);
+            let cancelled = self.ivars().settling.borrow_mut().remove(&id.as_u64());
+            if let Some(cancelled) = cancelled {
+                self.input_call_ended(ToolbarItemId(id.as_u64()), cancelled);
+            }
         }
 
         /// The search field's action: Return, or the clear button.
@@ -417,6 +423,7 @@ impl ToolbarDelegate {
             order: RefCell::new(Vec::new()),
             search_text: RefCell::new(HashMap::new()),
             held: RefCell::new(HashMap::new()),
+            settling: RefCell::new(HashMap::new()),
             revealed: RefCell::new(Vec::new()),
             quiet: Cell::new(false),
             tracked: Cell::new(0),
@@ -492,7 +499,15 @@ impl ToolbarDelegate {
 
     /// Report a search field's text when it differs from the last report.
     fn search_edited(&self, id: ToolbarItemId, text: &str) {
-        if self.ivars().quiet.get() || self.model_item(id).is_none_or(|i| !i.enabled) {
+        if self.model_item(id).is_some_and(|i| i.enabled) {
+            self.report_search(id, text);
+        }
+    }
+
+    /// [`search_edited`](Self::search_edited), also of a disabled item: it
+    /// takes no new input, but what its field took before is reported.
+    fn report_search(&self, id: ToolbarItemId, text: &str) {
+        if self.ivars().quiet.get() || self.model_item(id).is_none() {
             return;
         }
         let shared = self.ivars().shared.upgrade();
@@ -501,6 +516,10 @@ impl ToolbarDelegate {
             self.set_search_text(id, &last.unwrap_or_default());
             return;
         }
+        // The app knows the user's text from here on: what it writes now is
+        // its answer, and lands at once.
+        self.ivars().settling.borrow_mut().remove(&id.0);
+        self.ivars().held.borrow_mut().remove(&id.0);
         let changed = self
             .ivars()
             .search_text
@@ -985,7 +1004,10 @@ impl ToolbarDelegate {
             return;
         };
         let field = item.searchField();
-        if marked_editor(&field).is_some() || super::text::in_search_call(self, id) {
+        if marked_editor(&field).is_some()
+            || super::text::in_search_call(self, id)
+            || self.ivars().settling.borrow().contains_key(&id.0)
+        {
             self.ivars()
                 .held
                 .borrow_mut()
@@ -1019,7 +1041,8 @@ impl ToolbarDelegate {
     /// meanwhile settles when the composition ends, as a text input's does
     /// (the contract's "Text input and IME composition"). Committed, the
     /// user's text wins and is reported, and the held write is dropped;
-    /// `cancelled`, the app's write stands and the field shows it.
+    /// `cancelled`, the app's write stands and the field shows it. The item
+    /// may be disabled by now, which itself ends a composition.
     pub(super) fn input_call_ended(&self, id: ToolbarItemId, cancelled: bool) {
         let (Some(item), Some(shared)) = (self.search_item_of(id), self.ivars().shared.upgrade())
         else {
@@ -1030,8 +1053,11 @@ impl ToolbarDelegate {
             return;
         }
         // The core hears nothing while a batch is applied (one that moves
-        // the focus ends a composition): settle after it.
+        // the focus, or disables the field, ends a composition): settle after
+        // it. A write until then waits, as the app does not know the user's
+        // text yet.
         if shared.state.try_borrow().map_or(true, |st| st.applying) {
+            self.ivars().settling.borrow_mut().insert(id.0, cancelled);
             // SAFETY: the method is defined on this class and takes an
             // object; the run loop retains both until then.
             unsafe {
@@ -1047,7 +1073,7 @@ impl ToolbarDelegate {
         let held = self.ivars().held.borrow_mut().remove(&id.0);
         match held.filter(|_| cancelled) {
             Some(text) => self.set_search_text(id, &text),
-            None => self.search_edited(id, &field.stringValue().to_string()),
+            None => self.report_search(id, &field.stringValue().to_string()),
         }
     }
 
@@ -1337,6 +1363,15 @@ impl ToolbarDelegate {
 
     /// Show a native item's enabled and checked state.
     fn show_state(&self, native: &NSToolbarItem, enabled: bool, checked: Option<bool>) {
+        let search = native
+            .downcast_ref::<NSSearchToolbarItem>()
+            .map(|search| search.searchField());
+        if let Some(field) = search.filter(|_| !enabled) {
+            if let Some(editor) = marked_editor(&field) {
+                let this = (self.retain(), ToolbarItemId(field.tag() as u64));
+                super::text::while_disabling(&editor, this, || field.setEnabled(false));
+            }
+        }
         let quiet = self.ivars().quiet.replace(true);
         native.setEnabled(enabled);
         if let Some(control) = native

@@ -20,11 +20,16 @@ use objc2::runtime::NSObjectProtocol;
 use objc2::{msg_send, ClassType};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::NSStandardKeyBindingResponding;
+use objc2_app_kit::NSTextDidEndEditingNotification;
+use objc2_app_kit::NSTextInputClient;
 use objc2_app_kit::{
-    NSGridView, NSImage, NSLayoutConstraint, NSLayoutFormatOptions, NSScrollView,
-    NSSearchToolbarItem, NSStackView, NSView, NSWindow, NSWindowStyleMask,
+    NSGridView, NSImage, NSLayoutConstraint, NSLayoutFormatOptions, NSScrollView, NSSearchField,
+    NSSearchToolbarItem, NSStackView, NSTextView, NSView, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{ns_string, NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    ns_string, NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSPoint, NSRect,
+    NSSize, NSString,
+};
 
 use super::common::{driver, make_key, only, QUIET, SETTLE};
 
@@ -52,6 +57,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::an_app_write_waits_for_the_composition_in_a_toolbar_search",
         an_app_write_waits_for_the_composition_in_a_toolbar_search,
+    ),
+    (
+        "chrome::a_composition_that_disabling_a_toolbar_search_ends_is_reported_once",
+        a_composition_that_disabling_a_toolbar_search_ends_is_reported_once,
+    ),
+    (
+        "chrome::how_a_composition_ends_inside_a_batch_is_the_input_methods_word",
+        how_a_composition_ends_inside_a_batch_is_the_input_methods_word,
     ),
     (
         "chrome::a_composition_the_app_ends_by_moving_the_focus_is_reported",
@@ -953,6 +966,155 @@ fn a_composition_the_app_ends_by_moving_the_focus_is_reported() {
     assert!(field.currentEditor().is_none(), "the body has the focus");
     assert_eq!(field.stringValue().to_string(), "に");
     assert_eq!(query.get(), "に", "the app agrees with the field");
+}
+
+/// A search app whose field has the focus and shows `before`, typed, and
+/// then "に", composed. The log is empty.
+fn composing_search(
+    before: &str,
+) -> (
+    MacosTestDriver,
+    Retained<NSSearchField>,
+    Retained<NSTextView>,
+) {
+    let mut driver = driver(search_control_app(700.0, 1));
+    make_key(&mut driver, WindowId(1));
+    let field = search_field(&driver);
+    QUERY.with(|q| q.borrow().unwrap()).set(String::new());
+    FIND.with(|f| f.borrow().clone().unwrap()).focus();
+    flush(&mut driver);
+    let editor = field.currentEditor().unwrap();
+    let editor = editor.downcast::<NSTextView>().unwrap();
+    if !before.is_empty() {
+        // SAFETY: the editor implements NSTextInputClient.
+        let _: () = unsafe {
+            msg_send![&*editor, insertText: &*NSString::from_str(before),
+                replacementRange: NO_RANGE]
+        };
+    }
+    mark(&editor, "に");
+    driver.pump(SETTLE);
+    assert_eq!(field.stringValue().to_string(), format!("{before}に"));
+    assert!(editor.hasMarkedText());
+    take_log();
+    (driver, field, editor)
+}
+
+/// "The marked text, or the selection."
+const NO_RANGE: objc2_foundation::NSRange = objc2_foundation::NSRange::new(isize::MAX as usize, 0);
+
+/// Compose `text` in `editor`, as an input method does.
+fn mark(editor: &NSTextView, text: &str) {
+    let end = objc2_foundation::NSRange::new(text.encode_utf16().count(), 0);
+    // SAFETY: the editor implements NSTextInputClient.
+    let _: () = unsafe {
+        msg_send![editor, setMarkedText: &*NSString::from_str(text),
+            selectedRange: end, replacementRange: NO_RANGE]
+    };
+}
+
+/// The app disables a toolbar search while the user composes in it. AppKit
+/// commits the text then, with no word from the field. The field took it
+/// while it was enabled: it is reported once, and wins over what the app
+/// wrote into the field in the same batch, before or after.
+fn a_composition_that_disabling_a_toolbar_search_ends_is_reported_once() {
+    for before in ["", "ab"] {
+        // The app's writes, before and after the item is disabled.
+        for writes in [[None, None], [Some("server"), None], [None, Some("server")]] {
+            let what = format!("{before:?}, {writes:?}");
+            let (mut driver, field, _) = composing_search(before);
+            let query = QUERY.with(|q| q.borrow().unwrap());
+            assert_eq!(query.get(), before, "{what}: provisional");
+            let (window, item) = (WindowId(1), item_id(&driver, "Search"));
+            let write = |text: &str| Mutation::SetToolbarSearchText {
+                window,
+                item,
+                text: text.into(),
+            };
+            let mut batch: Vec<Mutation> = writes[0].iter().map(|t| write(t)).collect();
+            batch.push(Mutation::SetToolbarItemState {
+                window,
+                item,
+                enabled: false,
+                checked: None,
+            });
+            batch.extend(writes[1].iter().map(|t| write(t)));
+            driver.apply(batch);
+            driver.run_for(QUIET);
+            let text = format!("{before}に");
+            assert!(field.currentEditor().is_none(), "{what}: takes no input");
+            assert_eq!(field.stringValue().to_string(), text, "{what}");
+            assert_eq!(take_log(), [format!("search {text}")], "{what}");
+            assert_eq!(query.get(), text, "{what}: the app agrees");
+            // Nothing is left over: the next write lands at once.
+            query.set("later".into());
+            flush(&mut driver);
+            assert_eq!(field.stringValue().to_string(), "later", "{what}");
+        }
+    }
+}
+
+/// Commit and cancellation are told apart by what the input method did, not
+/// by the texts: here it answers the app disabling the field, in the middle
+/// of a batch, by taking its text out or by committing another. After the first
+/// the app's write stands. After the second the user's text wins, as much of
+/// it as the field, which AppKit has read by then, shows.
+fn how_a_composition_ends_inside_a_batch_is_the_input_methods_word() {
+    for (last, expected, reported) in [("", "server", None), ("日本", "に", Some("に"))] {
+        for after in [false, true] {
+            let what = format!("{last:?}, written after: {after}");
+            let (mut driver, field, editor) = composing_search("");
+            let query = QUERY.with(|q| q.borrow().unwrap());
+            let (window, item) = (WindowId(1), item_id(&driver, "Search"));
+            if !after {
+                query.set("server".into());
+                flush(&mut driver);
+                assert_eq!(field.stringValue().to_string(), "に", "{what}: it waits");
+            }
+            // What disabling the field does first.
+            let center = NSNotificationCenter::defaultCenter();
+            let done = std::cell::Cell::new(false);
+            let answer = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+                if done.replace(true) {
+                    return;
+                }
+                if last.is_empty() {
+                    mark(&editor, "");
+                } else {
+                    // SAFETY: the editor implements NSTextInputClient.
+                    let _: () = unsafe {
+                        msg_send![&*editor, insertText: &*NSString::from_str(last),
+                            replacementRange: NO_RANGE]
+                    };
+                }
+            });
+            // SAFETY: AppKit's constant; posted and run on this thread.
+            let observer = unsafe {
+                let name = Some(NSTextDidEndEditingNotification);
+                center.addObserverForName_object_queue_usingBlock(name, None, None, &answer)
+            };
+            let mut batch = vec![Mutation::SetToolbarItemState {
+                window,
+                item,
+                enabled: false,
+                checked: None,
+            }];
+            if after {
+                batch.push(Mutation::SetToolbarSearchText {
+                    window,
+                    item,
+                    text: "server".into(),
+                });
+            }
+            driver.apply(batch);
+            driver.run_for(QUIET);
+            // SAFETY: the token the center returned.
+            unsafe { center.removeObserver((*observer).as_ref()) };
+            assert_eq!(field.stringValue().to_string(), expected, "{what}");
+            let reported: Vec<_> = reported.iter().map(|t| format!("search {t}")).collect();
+            assert_eq!(take_log(), reported, "{what}");
+        }
+    }
 }
 
 /// `FocusToolbarItem` for a field AppKit has moved into the overflow menu,
