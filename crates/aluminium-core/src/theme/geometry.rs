@@ -209,7 +209,15 @@ pub fn rings_its_parts(role: Option<AccessibilityRole>) -> bool {
     )
 }
 
-/// The air between what a checkbox, switch or radio button paints and its
+/// Which of those have it outside, where there is room: checkboxes,
+/// switches and radio groups. A single surface with the role of a radio
+/// button is a tab, or a colour to pick: those stand side by side, and keep
+/// their ring in their own frame.
+pub fn rings_outside(role: Option<AccessibilityRole>) -> bool {
+    rings_its_parts(role) && role != Some(AccessibilityRole::RadioButton)
+}
+
+/// The air between what a checkbox, switch or radio group paints and its
 /// focus ring, in points, where there is room for it ([`ring_frame`]). A
 /// theme's keyline lies in it.
 pub const RING_AIR: f32 = 2.0;
@@ -218,8 +226,8 @@ fn edges(r: Rect) -> [f32; 4] {
     [r.x, r.y, r.x + r.width, r.y + r.height]
 }
 
-/// The outer edge of the focus ring of a control that has it round its
-/// parts ([`rings_its_parts`]). `frame` is the control's own, `painted` is
+/// The outer edge of the focus ring of a control that has it outside its
+/// parts ([`rings_outside`]). `frame` is the control's own, `painted` is
 /// round everything it shows, and `room` is what all the clips it is in
 /// leave: all three in the same coordinates.
 ///

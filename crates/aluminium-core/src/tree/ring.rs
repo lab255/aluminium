@@ -4,7 +4,7 @@
 use super::store::{LKey, Node};
 use super::Tree;
 use crate::protocol::{ColorValue, CornerRadii, NativeParent, Prop, Rect, WidgetId};
-use crate::theme::rings_its_parts;
+use crate::theme::{rings_its_parts, rings_outside};
 use crate::view::ElementKind;
 
 /// What [`Tree::ring_ground`] finds. Rectangles are in the widget's own
@@ -12,11 +12,12 @@ use crate::view::ElementKind;
 pub(crate) struct Ground {
     pub frame: Rect,
     pub radii: CornerRadii,
-    /// The control has its ring outside what it paints
-    /// ([`rings_its_parts`]).
+    /// The control has its ring outside what it shows ([`rings_outside`]):
+    /// not one with a background or border of its own.
     pub outside: bool,
-    /// Round what such a control shows, if that is not all of its frame, and
-    /// its corners, if one part is as large as all of them.
+    /// Round what a control shows whose ring is round its parts
+    /// ([`rings_its_parts`]), and its corners, if one part is as large as
+    /// all of them.
     pub painted: Option<(Rect, Option<CornerRadii>)>,
     /// What all the clips it is in leave.
     pub room: Rect,
@@ -206,7 +207,7 @@ impl Tree {
         Some(Ground {
             frame: Rect::new(0.0, 0.0, own.width, own.height),
             radii: radii(node, own),
-            outside: rings_its_parts(role),
+            outside: rings_outside(role) && !paints(node),
             painted: (rings_its_parts(role) && !paints(node))
                 .then(|| self.painted(start, own))
                 .flatten(),
