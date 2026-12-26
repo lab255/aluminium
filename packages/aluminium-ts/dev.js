@@ -103,6 +103,10 @@ class Generation {
     /** Whether it went live, and `bind`s ran. */
     this.bound = false;
     this.warnings = [];
+    /** The fields of kept objects that were set while it loaded: see `tellFields`. */
+    this.keptChanged = new Set();
+    /** The last load there is: no signal has a value from before. */
+    this.afresh = false;
     this.errors = [];
     this.remounted = [];
   }
@@ -350,7 +354,7 @@ export function install(host) {
         // The first of them has a value that it may have no right to, and its
         // code may have read it: the version is loaded again.
         if (made.some((other) => other.from)) generation.seenTwice.add(key);
-      } else if (!startsAnew(how, generation)) {
+      } else if (!generation.afresh && !startsAnew(how, generation)) {
         const { reason, value, first } = carried(old[0], entry, generation);
         if (reason) generation.reset.push({ at: entry.place, reason, root: rootOf });
         else {
@@ -579,7 +583,8 @@ export function install(host) {
     let generation = null;
     // Once; and again when signals turn out to be several that seemed to be
     // the only one of theirs. From then on it is known which: none has had a
-    // value that is not its own. Each time there are more of them.
+    // value that is not its own. The third time, none has one from before at
+    // all: then nothing can turn out to be wrong, so there is no fourth.
     for (let load = 0; ; load++) {
       const before = generation;
       generation = next = new Generation(version, load);
@@ -589,6 +594,8 @@ export function install(host) {
       if (before) {
         generation.repeats = new Set([...before.repeats, ...before.seenTwice]);
         generation.warnings = before.warnings;
+        generation.keptChanged = before.keptChanged;
+        generation.afresh = load === 2;
       }
       all.set(generation.mark, generation);
       I.declared.length = 0;
@@ -697,7 +704,7 @@ export function install(host) {
       ms.load = (generation.loaded ?? now) - generation.started;
       if (generation.loaded) ms.build = now - generation.loaded;
     }
-    send({ type: 'result', version, outcome, reason, errors, warnings: generation?.warnings ?? [], ms });
+    send({ type: 'result', version, outcome, reason, errors, warnings: generation?.warnings ?? [], keptChanged: [...(generation?.keptChanged ?? [])], ms });
   }
 
   /** The generation failed to start: nothing of it stays. */
@@ -993,6 +1000,7 @@ export function install(host) {
       },
       ignored: lost.ignored,
       warnings: generation.warnings,
+      keptChanged: [...generation.keptChanged],
       ms: {
         load: generation.loaded - generation.started,
         build: generation.built - generation.loaded,
@@ -1030,11 +1038,14 @@ export function install(host) {
       const count = Math.max(old.length, made?.length ?? 0);
       const several = count > 1 ? { count } : {};
       if (!made) yield { at: old[0].place, reason: 'lineChanged', ...several };
-      else if (isAmbiguous(old, made) && old.some(hasChanged) && !startsAnew(made[0].how, generation)) {
-        yield { at: made[0].place, reason: 'ambiguous', ...several, advice: adviceOn(made) };
+      else if ((generation.afresh || isAmbiguous(old, made)) && old.some(hasChanged) && !startsAnew(made[0].how, generation)) {
+        yield { at: made[0].place, reason: 'ambiguous', ...several, advice: isAmbiguous(old, made) ? adviceOn(made) : ALL_AFRESH };
       }
     }
   }
+
+  const ALL_AFRESH =
+    'other signals turned out to be several, twice in a row, so this version starts with none of the old values: a key for each of those keeps the rest';
 
   /** Whether starting anew loses anything. Data may have been changed in place. */
   function hasChanged({ signal, initial }) {
@@ -1107,8 +1118,8 @@ export function install(host) {
   }
 
   /**
-   * Tell, once for each field, that one with a function was set while the
-   * version loaded. That is for `bind` to do: the version before still runs,
+   * Tell that a field with a function was set while the version loaded: in
+   * the result each time, in words once. That is for `bind` to do: the version before still runs,
    * and may go on. Nothing tells who set it, the new code or what is kept
    * itself, so it stays as it is.
    */
@@ -1117,7 +1128,9 @@ export function install(host) {
       for (const [name, was] of fields) {
         const now = value[name];
         const field = `keep('${key}').${name}`;
-        if (now === was || (typeof now !== 'function' && typeof was !== 'function') || told.has(field)) continue;
+        if (now === was || (typeof now !== 'function' && typeof was !== 'function')) continue;
+        generation.keptChanged.add(`${key}.${name}`);
+        if (told.has(field)) continue;
         told.add(field);
         generation.warnings.push(`${field} was set while the code loaded, when the version before still ran: if the new code did it, that belongs in keep's \`bind\``);
       }

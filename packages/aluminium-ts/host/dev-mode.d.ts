@@ -138,6 +138,12 @@ export interface DevResult {
   ignored: string[];
   /** Advice on code that a reload had to work around. */
   warnings: string[];
+  /**
+   * The fields of `keep`'s objects that were set while the code loaded, when
+   * the version before still ran: `'connection.onData'`. They stay as they
+   * are, also when the load failed. Set them in `bind`.
+   */
+  keptChanged: string[];
   ms: { load: number; build: number; commit: number; applied?: number };
 }
 

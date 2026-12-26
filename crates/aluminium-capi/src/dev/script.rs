@@ -88,6 +88,8 @@ pub(super) struct Loaded {
     #[serde(default)]
     pub warnings: Vec<String>,
     #[serde(default)]
+    pub kept_changed: Vec<String>,
+    #[serde(default)]
     pub ms: Times,
     #[serde(default)]
     pub windows: Option<Value>,

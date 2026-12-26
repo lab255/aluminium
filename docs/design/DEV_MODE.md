@@ -191,7 +191,8 @@ module when nothing refers to it **[A]**.
 
 ### 3.4 The reload, step by step
 
-One reload is five steps. The first three touch nothing of the running app.
+One reload is five steps. The first three touch nothing of the running app,
+with the one exception of §4: a field that code sets on a kept object.
 
 1. **Check.** The change set's base digest is the current version's, the
    paths are inside the root, no pinned module is touched. Else: `failed`
@@ -325,7 +326,8 @@ Rules that follow:
   waited, and nothing tells its function from one that the new code made
   (the coordinator's ruling in D1's second review; the draft before restored
   such fields, and so undid a transport's own update). `bind` is the
-  contract.
+  contract. The words come once; the data come each time: the result of that
+  load, `applied` or `failed`, has `keptChanged: ['connection.onTick']`.
 - **The grid keeps its history only while its node is patched.** If an edit
   moves the grid to another place in the tree without a key, it is mounted
   again, empty. The emulator then writes its screen in `onResize`, which a
@@ -334,12 +336,10 @@ Rules that follow:
   wave 6; it is noted for D7's list, not promised.)
 - **After a reload a kept grid reports its size once more** to the new
   `onResize`, so that the new code can draw without waiting for the user.
-- **Timers of a kept resource.** On Node and Bun a pinned library may hold
-  timers of its own (a reconnect). The package runs `keep`'s factory, and
-  every callback that descends from it, in an async context marked as kept
-  (`AsyncLocalStorage`); a timer made there belongs to the resource and is
-  stopped with it, not with the generation **[A]**. QuickJS has no I/O and
-  needs none of this.
+- **Timers of a kept resource** (a reconnect, say) belong to no version
+  when `keep`'s factory starts them, or later the pinned library itself, with
+  no code of the app on the stack: no reload stops them. The slot's `dispose`
+  does.
 
 For a restart Appliance needs the process outside the app's worker. That is
 its design to make; decision 11 says what Aluminium would add then.
@@ -404,6 +404,9 @@ without a frame (test/dev/owners).
 ## 4. Failure
 
 The rule: **a version that does not start never replaces one that runs.**
+One thing it can leave behind: a field that its code set, as it loaded, on an
+object that `keep` holds stays set, and the result names it in `keptChanged`
+(§3.6).
 
 | Failure | Found in step | What happens | Where it shows |
 |---|---|---|---|
@@ -488,8 +491,10 @@ no such provisional value (the second review's ruling): the load is dropped
 as one that failed, clean-ups and all, and the same version is loaded once
 more, with those keys known from the start. That second load is paid only in
 this case, and inside the same time limit; each of the two runs its roots
-once. (Only if the second one, now that other values differ, repeats a further
-key, is there a third.)
+once. If the second one, now that other values differ, repeats a further key,
+there is a third, and in that one every signal starts fresh, listed as
+`ambiguous` too: none has an old value, so none can turn out to have a wrong
+one. Three loads at most.
 
 ```ts
 const count = signal(0);      // shows 7: stays 7 after an edit anywhere else
@@ -679,6 +684,8 @@ interface Result {
   lost:   { remounted: string[]; signals: { at: string; reason: string }[];
             requests: number; timers: number; dialogs: number };
   ignored: string[];                // "window 1: width"
+  warnings: string[];               // advice, in words, once each
+  keptChanged: string[];            // fields of kept objects set during the load
   ms: { load: number; build: number; commit: number; applied?: number; presented?: number };
 }
 ```
@@ -1118,14 +1125,14 @@ baselines in D1 and may be 2× these.
 | A change that fails: `apply` → result | 20 ms | 50 ms | not timed; the failing probes sent nothing **[P]** |
 | counter, `apply` → picture | 20 ms | 40 ms | 0.7 ms of JavaScript **[P]** |
 | A restart (`needsRestart`), to first frame | 400 ms | 800 ms | 190 ms for a debug `alu`, headless **[P]** |
-| 200 reloads of the gallery: memory | **not met**: 110 MB on QuickJS, 125 MB on Node, 143 MB on Bun (20 MB was the target) | | not measured **[A]** |
+| 200 reloads of the gallery: memory | **not met**: 110 MB on QuickJS, 125 MB on Node, 143 MB on Bun (20 MB was the target; withdrawn, see below) | | measured in D1 |
 
 **The memory target cannot be met on these engines.** Measured in D1: a heap
 snapshot on Node before and after 20 reloads shows no node, view or
 subscription of an old version, only its module: the text, the compiled code
 and what its top-level variables hold. None of the three engines can unload a
 module. It is 0.5 to 0.7 MB for a save of a file as long as the gallery, and
-goes with the process.
+goes with the process. The target of 20 MB is withdrawn.
 
 **How they are measured.** Every `Result` carries `ms`: `load`, `build`,
 `commit` from the package's clock; `applied` when the core has drained the
@@ -1348,9 +1355,10 @@ D2, its tree in D3 and its screenshots on macOS in D4.
    the Node suite on 24.)
 4. How much of each native test driver assumes that it owns the windows?
    (§6.6; D4.)
-5. Does `AsyncLocalStorage` mark the timers of a kept resource well enough
-   on Node and Bun, or is `keep`'s `dispose` alone the rule? (§3.6.)
-6. Memory per reload on Node, where old modules cannot be freed. (§3.3.)
+
+Settled in D1: timers of a kept resource are its `dispose`'s to stop (§3.6),
+and memory per reload is what the engines keep of a module (§13's table, 0.5
+to 0.7 MB for a file as long as the gallery).
 
 ## Appendix A. The probes
 

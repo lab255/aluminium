@@ -433,6 +433,7 @@ impl Shared {
             lost: Lost::default(),
             ignored: Vec::new(),
             warnings: Vec::new(),
+            kept_changed: Vec::new(),
             ms: Times::default(),
         }
     }
@@ -735,6 +736,7 @@ impl Shared {
             lost: loaded.lost,
             ignored: loaded.ignored,
             warnings: loaded.warnings,
+            kept_changed: loaded.kept_changed,
             ms,
         }
     }

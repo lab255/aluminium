@@ -52,5 +52,16 @@
     {"cmd": "click", "label": "Write"},
     {"apply": {"files": {"names.ts": "export const names = ['Bob', 'Ada'];"}, "edit": {"app.ts": [["const same = { equals: () => true };", "const same = { equals: () => true, reload: { key: 'draft' } };"]]}}, "is": {"outcome": "applied", "lost": {"signals": [{"at": "app.ts:14", "reason": "ambiguous", "count": 2}]}}},
     {"check": "text", "is": "Bob reads empty"},
-    {"check": "text", "is": "Ada reads empty"}] }
+    {"check": "text", "is": "Ada reads empty"}] },
+  { "name": "three loads at most: in the third nothing has its old value, so nothing is found to have the wrong one", "do": [
+    {"apply": {"files": {"names.ts": "export const names = ['Ada'];"}, "edit": {"app.ts": [["// module", "const many = (name: string) => names.length > 1 && rows.find((r) => r.name === name)?.read === 'empty';\nfor (const x of many(names[0]) ? ['X', 'x'] : ['X']) row(x);\nfor (const y of many('X') ? ['Y', 'y'] : ['Y']) row(y);\nfor (const z of many('Y') ? ['Z', 'z'] : ['Z']) row(z);\nrow('K');"]]}}, "is": {"outcome": "applied"}},
+    {"cmd": "click", "label": "Write"},
+    {"cmd": "click", "label": "Log"},
+    {"apply": {"files": {"names.ts": "export const names = ['Bob', 'Ada'];"}, "edit": {"app.ts": [["// module", "const many = (name: string) => names.length > 1 && rows.find((r) => r.name === name)?.read === 'empty';\nfor (const x of many(names[0]) ? ['X', 'x'] : ['X']) row(x);\nfor (const y of many('X') ? ['Y', 'y'] : ['Y']) row(y);\nfor (const z of many('Y') ? ['Z', 'z'] : ['Z']) row(z);\nrow('K');"]]}}, "is": {"outcome": "applied", "lost": {"signals": [{"at": "app.ts:7", "reason": "ambiguous"}, {"at": "app.ts:14", "reason": "ambiguous", "count": 2}, {"at": "app.ts:14", "reason": "ambiguous", "count": 2}, {"at": "app.ts:14", "reason": "ambiguous", "count": 2}, {"at": "app.ts:14", "reason": "ambiguous", "count": 2}, {"at": "app.ts:14", "reason": "ambiguous"}]}}},
+    {"check": "text", "is": "Bob reads empty"},
+    {"check": "text", "is": "x reads empty"},
+    {"check": "text", "is": "z reads empty"},
+    {"check": "text", "is": "K reads empty"},
+    {"cmd": "click", "label": "Log"},
+    {"check": "text", "is": "loads, root, ends, loads, root, ends, loads, root, ends"}] }
 ]

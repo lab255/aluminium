@@ -464,6 +464,10 @@ pub struct DevResult {
     pub ignored: Vec<String>,
     /// Advice on code that a reload had to work around.
     pub warnings: Vec<String>,
+    /// The fields of `keep`'s objects that were set while the code loaded,
+    /// when the version before still ran: `connection.onData`. They stay as
+    /// they are, also when the load failed.
+    pub kept_changed: Vec<String>,
     pub ms: Times,
 }
 
