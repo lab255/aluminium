@@ -1261,6 +1261,9 @@ fn keyboard(shared: &Rc<Shared>, msg: &MSG) -> bool {
         return true;
     }
     let repeated = msg.lParam.0 & REPEATED != 0;
+    if !repeated && press_shortcut(shared, vk, msg) {
+        return true;
+    }
     match vk {
         VK_DOWN => move_highlight(shared, Move::Next),
         VK_UP => move_highlight(shared, Move::Previous),
@@ -1405,6 +1408,44 @@ pub(super) fn character(msg: &MSG) -> Option<char> {
     let typed = typed.get(..usize::try_from(n).ok()?)?;
     let c = char::decode_utf16(typed.iter().copied()).next()?.ok()?;
     (!c.is_control()).then_some(c)
+}
+
+/// The key an item of the open menu carries (Delete, Ctrl+C) chooses it, at
+/// any depth, as in a menu of macOS; a disabled one's does nothing. Whether
+/// there is such an item. Without Ctrl, the keys that walk a menu do that.
+fn press_shortcut(shared: &Rc<Shared>, vk: VIRTUAL_KEY, msg: &MSG) -> bool {
+    use aluminium_core::protocol::Modifiers;
+    let Some(shortcut) = super::keyboard::message_shortcut(msg) else {
+        return false;
+    };
+    let walks = [
+        VK_DOWN, VK_UP, VK_HOME, VK_PRIOR, VK_END, VK_NEXT, VK_RETURN, VK_SPACE, VK_RIGHT, VK_LEFT,
+        VK_ESCAPE, VK_F10,
+    ];
+    if walks.contains(&vk) && !shortcut.modifiers.contains(Modifiers::CONTROL) {
+        return false;
+    }
+    let item = {
+        let menus = shared.drawn_menus.borrow();
+        let root = menus.open.as_ref().and_then(|o| o.levels.first());
+        let Some(root) = root else { return false };
+        let menu = std::slice::from_ref(&root.menu);
+        let chosen = crate::menu_logic::find_shortcut(menu, shortcut).cloned();
+        if chosen.is_none()
+            && !root
+                .menu
+                .items()
+                .iter()
+                .any(|i| i.shortcut == Some(shortcut))
+        {
+            return false;
+        }
+        chosen
+    };
+    if let Some(item) = item {
+        close(shared, End::Chosen(item));
+    }
+    true
 }
 
 fn typed(shared: &Rc<Shared>, c: char) {

@@ -99,6 +99,15 @@ fn message_key(msg: &MSG) -> Option<Key> {
     key_from_vk(vk, mapped)
 }
 
+/// The shortcut that key message `msg` is.
+pub(super) fn message_shortcut(msg: &MSG) -> Option<aluminium_core::protocol::Shortcut> {
+    let key = message_key(msg)?;
+    Some(aluminium_core::protocol::Shortcut::new(
+        key,
+        modifiers_now(),
+    ))
+}
+
 /// Whether the control with keyboard focus belongs to an input that is
 /// composing (between `WM_IME_STARTCOMPOSITION` and its end).
 pub(super) fn composing_focus(shared: &Shared) -> bool {
