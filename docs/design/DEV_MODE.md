@@ -958,8 +958,8 @@ measured, not argued.
 
 | What | How it is kept at zero | The test |
 |---|---|---|
-| Binary without the feature | the code is behind `#[cfg(feature = "dev")]` | `nm` on `libaluminium_capi` and `alu` shows no `alu_dev_` and no `dev::` symbol; the size is the same to the byte as before D1 |
-| Binary with the feature, no session | no thread, no socket, no interrupt handler, no timer wrap | a test starts the counter under `alu run`, counts threads and open descriptors, and compares with a build without the feature; size grows by less than 200 KB (reported, with `sha2`) |
+| Binary without the feature | the code is behind `#[cfg(feature = "dev")]` | `nm` on `libaluminium_capi` and `alu` shows no `alu_dev_` and no `dev::` symbol; `.github/scripts/without-dev.sh`, part of the gate, builds and tests without it and looks for both. The size is not that of before D1 to the byte, as the hooks in `index.js`, `shell.js` and `reactive.js` and four commands of the headless driver are in it: `alu` and `libaluminium_capi` are both 16 KB larger |
+| Binary with the feature, no session | no thread, no socket, no interrupt handler, no timer wrap | a test starts the counter under `alu run`, counts threads and open descriptors, and compares with a build without the feature; size grows by less than 1 MB for `alu` and 550 KB for `libaluminium_capi`. Measured in D1 (release, stripped, macOS arm64): 918 KB and 498 KB. **The 200 KB first written here was not met**: that was a guess at `sha2` and little else, and `sha2` is 8 KB of it. The rest is the session (versions, results, and their JSON), the watcher, printer and options of `alu dev`, and 40 KB of `dev.js`. If size ever matters, the next step is a crate of its own for the session, built for size |
 | The package | `dev.js` is not imported by `index.js`; `index.js` holds one module variable, `dev`, which is `null` | on QuickJS the engine counts the built-in modules it evaluated: `aluminium/dev.js` is not among them. On Node `process.moduleLoadList`-style tracing of the worker's imports shows the same |
 | Hot paths | the only added work is `if (dev !== null)` in `signal()`, in a view's constructor, in `run()`, and at the commit of a flush | `test/bench/table.mjs` and `flood.ts` stay within their noise (±2 %, ten runs, thread CPU time as in W6-P); a new microbench makes a million signals with and without the test |
 | Behaviour | nothing changes without a session | the first-frame dumps of every example are the same bytes as before D1 (`example-sessions.mjs` already compares them **[R]**) |
@@ -1021,7 +1021,14 @@ baselines in D1 and may be 2× these.
 | A change that fails: `apply` → result | 20 ms | 50 ms | not timed; the failing probes sent nothing **[P]** |
 | counter, `apply` → picture | 20 ms | 40 ms | 0.7 ms of JavaScript **[P]** |
 | A restart (`needsRestart`), to first frame | 400 ms | 800 ms | 190 ms for a debug `alu`, headless **[P]** |
-| 200 reloads of the gallery: memory | grows by less than 20 MB | | not measured **[A]** |
+| 200 reloads of the gallery: memory | **not met**: 110 MB on QuickJS, 125 MB on Node, 143 MB on Bun (20 MB was the target) | | not measured **[A]** |
+
+**The memory target cannot be met on these engines.** Measured in D1: a heap
+snapshot on Node before and after 20 reloads shows no node, view or
+subscription of an old version, only its module: the text, the compiled code
+and what its top-level variables hold. None of the three engines can unload a
+module. It is 0.5 to 0.7 MB for a save of a file as long as the gallery, and
+goes with the process.
 
 **How they are measured.** Every `Result` carries `ms`: `load`, `build`,
 `commit` from the package's clock; `applied` when the core has drained the

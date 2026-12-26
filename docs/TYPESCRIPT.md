@@ -862,6 +862,192 @@ on any platform, display or not. The `ALUMINIUM_HEADLESS` environment
 variable (any value) forces the same backend for both `alu run` and Rust
 examples.
 
+## Dev mode
+
+```sh
+alu dev app.ts          # on QuickJS
+alu-node dev app.ts     # on Node.js
+alu-bun dev app.ts      # on Bun
+```
+
+runs the app and watches the files it is made of. Save one, and the open
+windows show it, with their size, the keyboard focus, scroll positions, typed
+text, selections and the state in signals. A version that does not start
+changes nothing: the one before runs on, and the error is printed with its
+place and the lines around it. The title says ` — dev`, and ` — error` while
+there is one to look at.
+
+What is run again is all of the app's own code: every module under the
+entry file's directory (`--root` for another one). The window's nodes are then
+patched with what the new code draws, as a `Dyn` does.
+
+| Option | Default | |
+|---|---|---|
+| `--root <dir>` | the entry's directory | the files that are reloaded |
+| `--pin <glob>` | none | modules that are loaded once ("What is kept", below); repeat it for more |
+| `--strict` | off | go back at once from a version that reports an error while it draws; without it, that version stays |
+| `--poll <ms>`, `--debounce <ms>` | 100, 30 | how often to look, and how long nothing may change before a save counts, so that "save all" is one change |
+| `--load-timeout <ms>` | 5000 | how long a version may take to load |
+| `--turn-timeout <ms>` | 10000 | `alu dev` only: how long one event may keep the code busy; 0 for no limit |
+| `--json` | off | one JSON object for each event, on stdout |
+| `--headless` | off | run without a window |
+| `--bench <n>` | | reload `n` times, print how long each part took, and quit |
+
+Three things end the process and start it again with the same arguments: a
+change to a pinned module, an update that was applied only in part (a
+clean-up of the app's threw), and, on Node and Bun, code in an endless loop,
+which nothing else can end. QuickJS ends the loop itself and goes on.
+
+### What is kept
+
+- **A signal keeps its value while the line that makes it is unchanged.**
+  Edit `signal(0)` to `signal(10)`, and it starts at 10. This is for signals
+  made at the top level of a module or in a window's root; those made later (in
+  a `Dyn`, a handler) go, as they do at every rebuild. The value has to be
+  plain data (primitives, arrays, plain objects, `Date`, `Map`, `Set`; up to
+  10,000 values) and of the shape the new code starts with; if it is not, the
+  signal starts anew and the result says so.
+- **Widgets** stay by their place in the tree, or by their `key`. One that was
+  put before them makes those after it anew.
+- **Windows** are told apart by `run({ key })`, or else by the order of the
+  `run` calls. An open window follows its title, appearance, theme, commands
+  and toolbar, not its size and place: those are the user's.
+- **Timers, pending alerts, open dialogs, and callbacks** of the old code end.
+  A promise of a pending alert or file dialog gives `null`.
+
+What has to live longer than the code goes into `keep`:
+
+```ts
+import { type CellFrame, type CellInput, keep, run, ui } from 'aluminium';
+
+/** Of './terminal/session', which is pinned: --pin 'terminal/**'. */
+declare class Session {
+  onOutput: ((draw: (frame: CellFrame) => void) => void) | null;
+  write(input: CellInput): void;
+  kill(): void;
+}
+
+const grid = keep('term:1:grid', () => ui.CellGrid.handle());
+const session = keep('term:1', () => new Session(), {
+  dispose: (s) => s.kill(),
+  // Connect it to this version's code. What this returns is how this
+  // version lets go.
+  bind: (s) => {
+    s.onOutput = (draw) => grid.update(draw);
+    return () => {
+      s.onOutput = null;
+    };
+  },
+});
+
+run({ title: 'Terminal' }, () => ui.CellGrid({ handle: grid, onInput: (input) => session.write(input) }));
+```
+
+- `create` runs once for each key; every later version gets the same object.
+  Its own code is not replaced, so it belongs in a pinned module.
+- `bind` runs when a version goes live, last of all, and what it returned
+  runs before the next version binds. A version that fails to start never
+  binds, so the one that runs keeps its handlers. Do not write to a kept
+  object at the top level of a module: the version before still uses it. If
+  that is done to a field that holds a function, dev mode puts it right and
+  says so once; other writes it does not see.
+- `dispose` runs when a version no longer asks for the key.
+- `onReload(cleanup)` runs `cleanup` before the next version goes live, for
+  what is not kept: a listener on something of the runtime's own.
+
+In an app that is not in dev mode `keep` makes the value and binds it when the
+app starts, and `onReload` does nothing.
+
+### Driving it from a program
+
+Watching is one client of the app's **dev session**; there is nothing in
+`alu dev` that a program could not do. On Node and Bun:
+
+```js
+import { run } from '@aluminium/node'; // or '@aluminium/bun'
+import { devMode } from '@aluminium/node/dev';
+import { Worker } from 'node:worker_threads';
+
+const dev = devMode({ pinned: ['src/terminal/**'] });
+// `run` keeps this thread for the native event loop: drive it from another.
+new Worker(new URL('./driver.js', import.meta.url), { workerData: dev.handle });
+process.exitCode = await run('app.ts', { dev });
+```
+
+```js
+// driver.js
+import { devClient } from '@aluminium/node/dev';
+import { workerData } from 'node:worker_threads';
+
+const client = devClient(workerData);
+client.on('error', (e) => console.error(e.at, e.message));
+const { digest } = await client.status(); // once `state` is 'running'
+const result = await client.apply({ id: 'c1', base: digest, files: { 'app.ts': text, 'old.ts': null } });
+if (result.outcome === 'failed') show(result.errors);
+await client.revert('lastGood'); // or 'previous', 'original', a version's number
+```
+
+- **`apply`** takes files as text, all of them or none. `base` is the digest
+  of the version they were made from: if another one runs by now, the answer is
+  `staleBase` and nothing changed. The engine reads no file of a version but
+  to load it the first time, and writes none.
+- A **result** is `applied` (with `runtimeErrors`, what was `kept` and
+  `lost`, and the times in `ms`), `failed` (with `errors`; nothing changed) or
+  `needsRestart`. An **error** has its `kind`, `message` and place `at` in the
+  original source.
+- A client has **rights**: `read` and `replace` (`devMode({ rights })` for the
+  most any client gets, `client({ rights })` for one).
+- Until the app runs, `apply` is refused with the code `notRunning`.
+- A client hears `restart` when the app has to start again. Doing that is up to
+  the program.
+- `open(entry, { dev })` does the same on the headless backend, for tests.
+
+In Rust it is `aluminium_capi::dev` with `aluminium_js::load_app_dev`; for
+other languages see [BINDINGS.md](BINDINGS.md#dev-mode).
+
+**It is off unless the app's own process turns it on**, by one of these calls or
+commands. No environment variable, argument of `run` or file does. It is also a
+Cargo feature, `dev`, on by default.
+
+### Shipping without dev mode
+
+A build without the feature `dev` has none of the code. That makes `alu` 0.9 MB
+smaller, and the C library 0.5 MB (release builds on macOS). Nothing runs faster:
+dev mode costs nothing where it is not turned on.
+
+```sh
+cargo build --release -p alu --no-default-features              # or aluminium-capi, aluminium-node
+```
+
+```toml
+aluminium-js = { version = "0.1", default-features = false }    # in a program of your own
+```
+
+`--no-default-features` switches off every default feature of the package it
+names. For `alu`, `aluminium-js`, `aluminium-capi` and `aluminium-node` that is
+`dev` and nothing else, so these commands drop only dev mode: `alu dev`, `load_app_dev`,
+the `alu_dev_*` functions and `devMode()` of the Node or Bun package that loads
+the library. Cargo has no way to switch off one feature by name; should one of these
+packages get a second default feature, name that one again with `--features`.
+
+Always name the package with `-p`. `libadwaita` and `webkit`, which `aluminium`
+and `aluminium-gtk` have on by default for Linux, stay on in the commands above. With
+`--workspace --no-default-features` those would go too, and with them the GNOME
+look and web views.
+
+### Limits
+
+- TypeScript whose types cannot be erased (`enum`, parameter properties) runs
+  on QuickJS only, as ever.
+- On Bun a computed `import(expression)` loads from the disk, and not from the
+  change set.
+- The code of old versions stays in memory until the app ends, as no engine can
+  unload a module: about 0.6 MB for each save of a file of 1,400 lines.
+- After an endless loop QuickJS names the last call before the loop, or one in
+  it, not always the line of the loop.
+- A window whose root is of another kind than before (a `ui.Page` that
+  became a `ui.NavigationSplit`) is closed and opened anew.
+
 ## Node and Bun
 
 The same app file runs on Node.js and Bun, through the same `aluminium`

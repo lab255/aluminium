@@ -264,6 +264,13 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         run: cargo test -p aluminium-core --features wire --locked
 
+      # Dev mode is a default feature; a build without it has none of it.
+      - name: Build and test without dev mode (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
+        env:
+          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
+        run: dbus-run-session -- .github/scripts/without-dev.sh
+
       # The conformance, visual and polish runners are self-contained
       # (scenarios, expected-failure lists and examples are compiled in; the
       # visual baselines and scene files are read from the checkout), so the
