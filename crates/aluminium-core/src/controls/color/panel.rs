@@ -120,9 +120,9 @@ struct Spacing {
     slider: f32,
     /// What a ring takes, which the parts keep from the panel's edges.
     ring: f32,
-    /// What a swatch has around its colour: its ring, and what keeps that
-    /// from the next one's.
-    around: f32,
+    /// What a swatch has at each side of its colour: its ring, and what
+    /// keeps that from the next one's. Above it there is the ring alone.
+    beside: f32,
     /// The theme's steps.
     steps: [f32; Space::ALL.len()],
 }
@@ -142,7 +142,7 @@ fn spacing(p: &Picker) -> Spacing {
         gap: (related + slider).max(2.0 * slider),
         slider,
         ring,
-        around: ring + swatches::gap(p),
+        beside: ring + swatches::gap(p),
         steps,
     }
 }
@@ -188,13 +188,13 @@ impl Spacing {
 
     /// Above the swatches: the field keeps a ring's room below it.
     fn above_swatches(&self) -> f32 {
-        (self.step(self.gap - self.ring) - self.around).max(0.0)
+        (self.step(self.gap - self.ring) - self.ring).max(0.0)
     }
 
     fn under(&self, above: f32) -> Edges {
         Edges {
             top: above,
-            left: self.around,
+            left: self.beside,
             right: self.trailing(),
             bottom: 0.0,
         }
@@ -219,7 +219,7 @@ pub(super) fn popup_size(p: &Picker) -> (f32, f32) {
         0 => 0.0,
         rows => rows as f32 * unit + s.above_swatches(),
     };
-    let square = square_height(width - s.around - s.trailing());
+    let square = square_height(width - s.beside - s.trailing());
     let height = square + sliders + 2.0 * s.by_slider() + field + 2.0 * s.ring + swatches;
     (width, height)
 }
