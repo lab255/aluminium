@@ -399,6 +399,12 @@ impl Win32TestDriver {
         super::tooltip::tooltip_text(&self.session.shared, id)
     }
 
+    /// The window widget `id` is in.
+    pub fn window_of(&self, id: WidgetId) -> Option<WindowId> {
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0).map(|w| w.window)
+    }
+
     pub(super) fn hwnd(&self, id: WidgetId) -> Option<HWND> {
         self.session
             .shared
