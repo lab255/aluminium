@@ -193,21 +193,22 @@ One reload is five steps. The first three touch nothing of the running app.
 2. **Load.** The new generation's modules are linked and evaluated. ECMAScript
    parses the whole graph before it evaluates any of it, so a syntax error
    anywhere means no line ran. `run()` only declares windows. Timers the
-   evaluation starts are held back. `keep()` returns what is kept. Clean-ups
-   the new code registers with `onReload` are collected. A throw, or no
+   evaluation starts are held back. `keep()` returns what is kept, and its `bind` waits
+   for the commit. Clean-ups the new code registers with `onReload` are
+   collected. A throw, or no
    `run()`: the generation is dropped, its own clean-ups run, `failed`.
 3. **Build.** State is carried over (§5). Each declared window is matched to
    an open one (by `key` in its options, else by the order of the `run()`
    calls), and its `root()` is called in a new reactive scope. This gives the
    new view tree as data; no op is sent. A throw: dropped as in step 2,
    `failed`.
-4. **Commit**, in one turn, no event between: the old generation's `onReload`
-   clean-ups run; its window scopes are disposed; its timers are stopped; its
+4. **Commit**, in one turn, no event between: the old generation's kept values are
+   unbound and its `onReload` clean-ups run; its window scopes are disposed; its timers are stopped; its
    pending requests are settled with `null`; its dialogs get `CloseDialog`.
    Then each window's old root node is patched with the new view by the same
    `patch` that `Dyn` uses, commands and toolbar are declared again, windows
-   that are no longer declared are closed and new ones opened. All ops go out
-   as one batch.
+   that are no longer declared are closed and new ones opened. Last, the new
+   generation's `bind`s run. All ops go out as one batch.
 5. **Report.** The result (§6.3) with what was kept and what was not, and the
    times.
 
@@ -284,10 +285,15 @@ import { keep, onReload, ui } from 'aluminium';
 import { Session } from './terminal/session.ts';   // pinned: never reloaded
 
 const grid = keep('term:1:grid', () => ui.CellGrid.handle());
-const session = keep('term:1', () => new Session(), { dispose: (s) => s.kill() });
-
-session.onOutput = (frame) => grid.update(frame);  // new code, bound again
-onReload(() => { session.onOutput = null; });       // the old code lets go
+const session = keep('term:1', () => new Session(), {
+  dispose: (s) => s.kill(),
+  // Runs at the commit, after the old version let go; what it returns is
+  // how this version lets go.
+  bind: (s) => {
+    s.onOutput = (frame) => grid.update(frame);
+    return () => { s.onOutput = null; };
+  },
+});
 ```
 
 Rules that follow:
@@ -296,8 +302,23 @@ Rules that follow:
   for ever. `Session` above is in a pinned module. Changing a pinned module is
   "needs a restart", which is the honest answer: its live objects cannot take
   new code.
-- **Kept objects call into the app only through fields the app sets again**
-  at each load. The old closure is dropped in `onReload`.
+- **Kept objects call into the app only through what `bind` sets.** A load
+  (step 2) may not change a kept object: it is the running version's until
+  the commit. `bind` runs in step 4, after the old version's unbinding and
+  clean-ups, and at the first start when the app starts; a version that
+  fails to start never binds, so the old one keeps its handlers. (The first
+  draft of this section set the field at module level and cleared it in
+  `onReload`. That is wrong both ways: the old clean-up cleared the new
+  handler at the commit, and a failed load cleared the old one. Found in
+  D1.)
+- **The net under that rule.** Code will still write to a kept object at
+  module level. In dev mode the package notes each kept object's own
+  function-valued fields when a load starts. One that the load changed is
+  put back for as long as the old version runs, for good if the load fails,
+  and set to the new function at the commit after the old clean-ups; each
+  such field is reported once, by name, with the advice to use `bind`. The
+  net covers own fields that hold functions and nothing else (no setters,
+  no nested objects, no `on()` registries): it is a help, not the contract.
 - **The grid keeps its history only while its node is patched.** If an edit
   moves the grid to another place in the tree without a key, it is mounted
   again, empty. The emulator then writes its screen in `onResize`, which a
@@ -440,7 +461,14 @@ signal(initial, {
 
 /** A value that is made once and survives reloads by identity. In an app
  *  that is not in dev mode: `create()`, once. */
-function keep<T>(key: string, create: () => T, options?: { dispose?: (value: T) => void }): T;
+function keep<T>(key: string, create: () => T, options?: {
+  dispose?: (value: T) => void;
+  /** Connect the kept value to this version's code: runs when this version
+   *  goes live (the commit; the app's start), never for a version that
+   *  fails to start. The function it returns runs before the next
+   *  version's `bind`, and before `dispose`. */
+  bind?: (value: T) => void | (() => void);
+}): T;
 
 /** Run `cleanup` before the next version starts, or when this one is
  *  dropped because it failed to start. Not at exit. */
