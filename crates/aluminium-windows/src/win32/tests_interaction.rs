@@ -2141,6 +2141,54 @@ fn escape_dismisses_a_popover_through_its_scrim_before_the_cancel_button() {
     assert_eq!(cancelled.get(), 1, "with the popover gone, Escape cancels");
 }
 
+/// A popover opened from a dialog lies above it: Escape closes the popover
+/// first and the dialog second, whatever has the focus, and a button in the
+/// popover takes the key that it is for.
+#[test]
+fn escape_closes_a_popover_over_a_dialog_before_the_dialog() {
+    use aluminium_core::components::shell::{Dialog, DialogHandle};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let _serial = serial();
+    let dialog: Rc<RefCell<Option<DialogHandle>>> = Rc::default();
+    let popover: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let said = Rc::new(Cell::new(0));
+    let (d, p, yes) = (dialog.clone(), popover.clone(), said.clone());
+    let mut driver = start(window(move || {
+        let yes = yes.clone();
+        if d.borrow().is_none() {
+            let shown = Dialog::new("Sure?", TextInput::new).show();
+            *d.borrow_mut() = Some(shown);
+            let shown = Popover::new(move || {
+                let yes = yes.clone();
+                Button::new("Yes")
+                    .role(ButtonRole::Default)
+                    .on_click(move || yes.set(yes.get() + 1))
+                    .into()
+            });
+            *p.borrow_mut() = Some(shown.show());
+        }
+        Text::new("Behind both").into()
+    }));
+    let dialog = || dialog.borrow().as_ref().unwrap().is_open();
+    let popover = || popover.borrow().as_ref().unwrap().is_open();
+    let press = |driver: &mut Win32TestDriver, key| {
+        let plain = Modifiers::default();
+        BackendTestDriver::send_key(driver, WindowId(1), key, plain).unwrap();
+        driver.pump(SETTLE);
+    };
+    driver.pump(SETTLE);
+    assert!(dialog() && popover());
+    press(&mut driver, Key::Enter);
+    assert_eq!(said.get(), 1, "the popover's default button");
+    assert!(dialog() && popover(), "nothing closed");
+    press(&mut driver, Key::Escape);
+    assert!(!popover(), "the first Escape");
+    assert!(dialog(), "leaves the dialog");
+    press(&mut driver, Key::Escape);
+    assert!(!dialog(), "the second");
+}
+
 /// Review finding 1: a popover's panel and scrim lie above the content.
 /// A click on the panel's button reaches it, not the button behind; a
 /// click beside the panel lands on the scrim (which dismisses), not on the

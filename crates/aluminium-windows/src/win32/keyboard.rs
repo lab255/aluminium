@@ -22,6 +22,7 @@
 //! * Plain Return that nothing takes is dropped: the dialog manager would
 //!   otherwise click the focused push button, which the contract forbids.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
@@ -168,7 +169,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         behind_modal = owner.is_some_and(|id| {
             st.widgets.get(&id.0).is_some_and(|w| {
                 root_matches(&st, w.window, root)
-                    && topmost_modal(&st, w.window).is_some_and(|m| !is_inside(&st, id, m))
+                    && reach(&st, w.window).is_some_and(|r| !r.has(&st, id))
             })
         });
         owner
@@ -177,7 +178,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                     // A focused control behind a modal surface gets no key:
                     // it goes on to the modal's roles.
                     root_matches(&st, w.window, root)
-                        && topmost_modal(&st, w.window).is_none_or(|m| is_inside(&st, *id, m))
+                        && reach(&st, w.window).is_none_or(|r| r.has(&st, *id))
                 })
             })
             .and_then(|id| {
@@ -344,10 +345,17 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
             return false;
         };
         let mut keyed = KeyTargets::default();
-        // While a modal surface is shown, only its subtree counts.
-        let scope = topmost_modal(&st, window)
-            .map_or(NativeParent::Window(window), NativeParent::SurfaceContent);
-        collect_key_targets(&st, scope, &mut keyed);
+        collect_key_targets(&st, NativeParent::Window(window), &mut keyed);
+        // While a modal surface is shown, only what is in reach counts.
+        if let Some(reach) = reach(&st, window) {
+            for found in [
+                &mut keyed.buttons,
+                &mut keyed.equivalents,
+                &mut keyed.surfaces,
+            ] {
+                found.retain(|b| reach.has(&st, b.id));
+            }
+        }
         keyed
     };
     // Role surfaces (a popover's scrim) come before any button, the
@@ -467,27 +475,52 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
     found
 }
 
+/// What the keys and the pointer reach in `window` while a modal surface is
+/// shown there: the topmost one and every widget from it on in document order,
+/// which are what is in it and what is above it (a popover opened from a
+/// dialog). `None` without one: everything.
+fn reach(st: &State, window: WindowId) -> Option<Reach> {
+    fn walk(st: &State, parent: NativeParent, all: &mut Vec<u64>) {
+        for id in document_children(st, parent) {
+            all.push(id.0);
+            walk(st, NativeParent::SurfaceContent(id), all);
+            walk(st, NativeParent::ScrollContent(id), all);
+        }
+    }
+    let modal = topmost_modal(st, window)?;
+    let mut all = Vec::new();
+    walk(st, NativeParent::Window(window), &mut all);
+    let from_it = all.into_iter().skip_while(|id| *id != modal.0);
+    Some(Reach(from_it.collect()))
+}
+
+/// See [`reach`].
+struct Reach(HashSet<u64>);
+
+impl Reach {
+    /// Whether widget `id` is one of them, or in a table's cell in one.
+    fn has(&self, st: &State, id: WidgetId) -> bool {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            if self.0.contains(&id.0) {
+                return true;
+            }
+            at = st.widgets.get(&id.0).and_then(|w| match w.parent {
+                NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
+                NativeParent::TableCell(cell) => Some(cell.table),
+                _ => None,
+            });
+        }
+        false
+    }
+}
+
 /// Whether widget `id` lies behind its window's topmost modal surface
-/// (outside it): covered, it takes no input.
+/// ([`reach`]): covered, it takes no input.
 pub(super) fn behind_modal(st: &State, id: WidgetId) -> bool {
     st.widgets
         .get(&id.0)
-        .is_some_and(|w| topmost_modal(st, w.window).is_some_and(|m| !is_inside(st, id, m)))
-}
-
-/// Whether widget `id` is `ancestor` or inside it.
-fn is_inside(st: &State, id: WidgetId, ancestor: WidgetId) -> bool {
-    let mut at = Some(id);
-    while let Some(cur) = at {
-        if cur == ancestor {
-            return true;
-        }
-        at = st.widgets.get(&cur.0).and_then(|w| match w.parent {
-            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
-            _ => None,
-        });
-    }
-    false
+        .is_some_and(|w| reach(st, w.window).is_some_and(|r| !r.has(st, id)))
 }
 
 /// Whether `role` makes a push button the window's default (drawn with
@@ -512,7 +545,7 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
             .and_then(|id| st.widgets.get(&id.0).map(|w| (id, w.kind, w.window)))
             .filter(|(_, kind, _)| *kind == WidgetKind::Button);
         // Behind a modal surface no default is emphasised.
-        let mut modals: std::collections::HashMap<u32, Option<WidgetId>> = Default::default();
+        let mut reaches: HashMap<u32, Option<Reach>> = Default::default();
         st.widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Button)
@@ -522,10 +555,11 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
                     Some((focused, _, window)) if window == w.window => *id == focused.0,
                     _ => {
                         is_default(w.button_role)
-                            && modals
+                            && reaches
                                 .entry(w.window.0)
-                                .or_insert_with(|| topmost_modal(&st, w.window))
-                                .is_none_or(|m| is_inside(&st, WidgetId(*id), m))
+                                .or_insert_with(|| reach(&st, w.window))
+                                .as_ref()
+                                .is_none_or(|r| r.has(&st, WidgetId(*id)))
                     }
                 };
                 // SAFETY: plain query on a live button.
