@@ -178,13 +178,6 @@ unsafe extern "system" fn clip_proc(
             .then(|| shared.state.try_borrow().ok())
             .flatten()
             .and_then(|st| super::behind::behind_cut(&st, id, hwnd));
-        let (frame, client) = frame(hwnd);
-        if msg == WM_NCPAINT {
-            return match behind {
-                Some(behind) if frame != client => cut_frame(&shared, hwnd, &behind, frame, client),
-                _ => forward(),
-            };
-        }
         if msg == WM_PAINT {
             let mut cut = shared.cut.borrow_mut();
             match behind {
@@ -195,6 +188,13 @@ unsafe extern "system" fn clip_proc(
         let Some(mut behind) = behind else {
             return forward();
         };
+        let (frame, client) = frame(hwnd);
+        if msg == WM_NCPAINT {
+            return match frame == client {
+                true => forward(),
+                false => cut_frame(&shared, hwnd, &behind, frame, client),
+            };
+        }
         // What is behind was found for the whole window, its frame included.
         behind.shift(-client.left as f32, -client.top as f32);
         // All of the widget into `dc`, whose origin is its own.

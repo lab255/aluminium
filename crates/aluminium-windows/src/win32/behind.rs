@@ -573,8 +573,7 @@ impl Behind {
     }
 
     /// The parts of the window, or of one in it that this was shifted for, of
-    /// `size` pixels, that the clips may cut, none over another: along the top
-    /// and the bottom, then the sides between those.
+    /// `size` pixels, that the clips may cut, none over another.
     pub(super) fn bands(&self, size: (i32, i32)) -> Vec<RECT> {
         bands(&self.clips, size)
     }
@@ -695,43 +694,55 @@ impl Behind {
 
 /// See [`Behind::bands`].
 fn bands(clips: &[Clip], (w, h): (i32, i32)) -> Vec<RECT> {
-    // How deep each edge's band is: to the end of the arcs there, or of what
-    // lies beyond the edge, and a pixel for the smoothing.
-    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
-    for Clip { rect, radii } in clips {
-        let deep = |past: f32| {
-            if past > 0.0 {
-                past.ceil() as i32 + 1
-            } else {
-                0
-            }
-        };
-        let (tl, tr) = (radii.top_left, radii.top_right);
-        let (bl, br) = (radii.bottom_left, radii.bottom_right);
-        top = top.max(deep(rect.top + tl.max(tr)));
-        bottom = bottom.max(deep(h as f32 - rect.bottom + bl.max(br)));
-        left = left.max(deep(rect.left));
-        right = right.max(deep(w as f32 - rect.right));
+    // To the end of what lies beyond an edge, or of the arcs there, and a
+    // pixel for the smoothing.
+    let deep = |past: f32| match past > 0.0 {
+        true => past.ceil() as i32 + 1,
+        false => 0,
+    };
+    // The deepest of all the clips at each edge, past `radius` too.
+    let most = |past: &dyn Fn(&Clip) -> f32| {
+        let past = clips.iter().map(|c| deep(past(c)));
+        past.max().unwrap_or(0)
+    };
+    let edge = (
+        most(&|c| c.rect.left),
+        most(&|c| c.rect.top),
+        most(&|c| w as f32 - c.rect.right),
+        most(&|c| h as f32 - c.rect.bottom),
+    );
+    let arc = (
+        most(&|c| c.rect.left + c.radii.top_left.max(c.radii.bottom_left)),
+        most(&|c| c.rect.top + c.radii.top_left.max(c.radii.top_right)),
+        most(&|c| w as f32 - c.rect.right + c.radii.top_right.max(c.radii.bottom_right)),
+        most(&|c| h as f32 - c.rect.bottom + c.radii.bottom_left.max(c.radii.bottom_right)),
+    );
+    let top = arc.1.min(h);
+    let bottom = (h - arc.3).max(top);
+    let left = edge.0.min(w);
+    let right = (w - edge.2).max(left);
+    let mut bands = vec![(0, top, left, bottom), (right, top, w, bottom)];
+    // The corners alone, where they are little of the width.
+    let (from, to) = (arc.0, w - arc.2);
+    let apart = to - from > w / 2;
+    for (y0, y1, over) in [(0, top, (0, edge.1)), (bottom, h, (h - edge.3, h))] {
+        if apart {
+            bands.extend([(0, y0, from, y1), (to, y0, w, y1)]);
+            bands.push((from, over.0.max(y0), to, over.1.min(y1)));
+        } else {
+            bands.push((0, y0, w, y1));
+        }
     }
-    let top = top.min(h);
-    let bottom = (h - bottom).max(top);
-    let left = left.min(w);
-    let right = (w - right).max(left);
-    let band = |left, top, right, bottom| RECT {
+    let rect = |(left, top, right, bottom)| RECT {
         left,
         top,
         right,
         bottom,
     };
-    [
-        band(0, 0, w, top),
-        band(0, bottom, w, h),
-        band(0, top, left, bottom),
-        band(right, top, w, bottom),
-    ]
-    .into_iter()
-    .filter(|r| r.left < r.right && r.top < r.bottom)
-    .collect()
+    let bands = bands.into_iter().map(rect);
+    bands
+        .filter(|r| r.left < r.right && r.top < r.bottom)
+        .collect()
 }
 
 /// The colour behind widget `id` (see [`Behind::color`]).

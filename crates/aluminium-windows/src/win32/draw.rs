@@ -872,11 +872,15 @@ pub(super) fn paint_clipped(
                 // `size.0` pixels long; the part is inside it.
                 let drawn: Vec<u32> = unsafe {
                     let _ = GdiFlush();
-                    let row = |y: i32| {
+                    let mut drawn = Vec::with_capacity((w * h) as usize);
+                    for y in part.top..part.bottom {
                         let from = (y * size.0) as usize + part.left as usize;
-                        std::slice::from_raw_parts(pixels.add(from), w as usize)
-                    };
-                    (part.top..part.bottom).flat_map(row).copied().collect()
+                        drawn.extend_from_slice(std::slice::from_raw_parts(
+                            pixels.add(from),
+                            w as usize,
+                        ));
+                    }
+                    drawn
                 };
                 let mut there = behind.clone();
                 there.shift(-part.left as f32, -part.top as f32);
