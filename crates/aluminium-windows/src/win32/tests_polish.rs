@@ -1073,3 +1073,60 @@ fn tab_in_a_window_with_one_list_keeps_the_focus() {
         assert_eq!(driver.focused(), Some(id), "{kind:?}");
     }
 }
+
+/// The ring of a themed check box stretched over a wide column is round its
+/// box and its label, whole on every side: over the box too, a window of its
+/// own at the edge of the control. It leaves the box
+/// whole when it goes.
+#[test]
+fn a_stretched_check_boxs_ring_is_round_what_it_paints() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    for scale in SCALES {
+        let app = App::new().window(
+            Window::new("Check", move || {
+                Column::new()
+                    .padding(12.0)
+                    .align(Align::Stretch)
+                    .child(Checkbox::new("Task").width(260.0))
+                    .into()
+            })
+            .size(320.0, 120.0),
+        );
+        // Not `start`, which asks for native controls.
+        let mut driver = Win32TestDriver::new(app).unwrap();
+        driver.set_system_appearance(Some(Appearance::Light));
+        driver.simulate_scale(W, scale).unwrap();
+        driver.pump(SETTLE);
+        let id = with_role(&driver, AccessibilityRole::Checkbox)[0];
+        let area = screen_rect(driver.hwnd(id).unwrap());
+        let plain = Shot::at_screen(&driver, area);
+        driver.perform(id, NativeAction::Focus);
+        focus_cues(&mut driver, true);
+        driver.pump(SETTLE);
+        // The columns and rows with a long run of the ring: its sides.
+        let sides = |driver: &Win32TestDriver| {
+            let shot = Shot::at_screen(driver, area);
+            let long = |n: usize| n as f32 > 12.0 * scale;
+            let down = |x: &i32| long((0..shot.h).filter(|y| ring(shot.at(*x, *y))).count());
+            let columns: Vec<i32> = (0..shot.w).filter(down).collect();
+            (columns[0], *columns.last().unwrap(), shot.w)
+        };
+        let (left, right, width) = sides(&driver);
+        assert_eq!(left, 0, "at {scale}: over the box, at the control's edge");
+        assert!(right < width / 2, "at {scale}: {right} of {width}");
+        focus_cues(&mut driver, false);
+        driver.pump(SETTLE);
+        let after = Shot::at_screen(&driver, area);
+        for y in 0..plain.h {
+            for x in 0..plain.w {
+                assert!(
+                    apart(plain.at(x, y), after.at(x, y)) <= 6,
+                    "at {scale}: ({x}, {y}) differs once the ring is gone"
+                );
+            }
+        }
+    }
+}
