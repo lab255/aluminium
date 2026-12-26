@@ -14,6 +14,7 @@ use crate::protocol::{
     Appearance, ControlSize, Date, DateTime, FontMetrics, Rgba, Size, SystemColor, TextStyle, Time,
     WidgetKind,
 };
+use crate::protocol::{DateParts, DateStyle};
 use crate::style::{Edges, DEFAULT_FONT_SIZE};
 use crate::theme::{LayoutMetrics, Platform};
 
@@ -323,6 +324,22 @@ pub trait PlatformMetrics {
         CalendarLocale::default()
     }
 
+    /// The natural size of a native date picker (wave 6): what it takes to
+    /// show any date, as the user's language writes it, at `size`. Asked for
+    /// only where `Capabilities::date_picker` or `calendar` is on, and again
+    /// when [`calendar_locale`](Self::calendar_locale) changes.
+    fn date_picker_size(&self, parts: DateParts, style: DateStyle, size: ControlSize) -> Size {
+        let _ = size;
+        // AppKit's, at its regular size.
+        match (style, parts) {
+            (DateStyle::Calendar, _) => Size::new(139.0, 148.0),
+            (_, DateParts::Time) => Size::new(72.0, 24.0),
+            (_, DateParts::TimeWithSeconds) => Size::new(87.0, 24.0),
+            (_, DateParts::DateAndTime) => Size::new(167.0, 24.0),
+            _ => Size::new(102.0, 24.0),
+        }
+    }
+
     /// The wall-clock time now, for "today" in a calendar (wave 6).
     /// Defaults to the host's clock in UTC; a backend that knows the
     /// user's time zone reports local time. [`DefaultMetrics`] (headless)
@@ -526,12 +543,12 @@ impl PlatformMetrics for DefaultMetrics {
             | WidgetKind::Surface
             | WidgetKind::Shape
             | WidgetKind::SplitView => ControlMetrics::default(),
-            // Wave 6's kinds (protocol version 16): no backend shows them
-            // yet; each widget's phase gives its metrics.
-            WidgetKind::Table
-            | WidgetKind::DatePicker
-            | WidgetKind::ColorWell
-            | WidgetKind::CellGrid => ControlMetrics::default(),
+            WidgetKind::Table | WidgetKind::CellGrid => ControlMetrics::default(),
+            // As wide as its parts: `date_picker_size`.
+            WidgetKind::DatePicker => ControlMetrics::default()
+                .with_text_inset(4.0)
+                .with_content_placement(ContentPlacement::Center),
+            WidgetKind::ColorWell => ControlMetrics::fixed(48.0, 24.0).with_min_size(24.0, 24.0),
             // Content-sized by the app, like a text area: a reasonable
             // default footprint when it sets none (WS-1 Phase D).
             WidgetKind::WebView => ControlMetrics::fixed(320.0, 240.0),

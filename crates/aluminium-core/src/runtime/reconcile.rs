@@ -574,8 +574,14 @@ fn patch_element(
                 .tree
                 .key(key)
                 .is_ok_and(|k| inner.tree.nodes[k].text_from_build);
+            let edited = inner
+                .tree
+                .widget(key)
+                .and_then(|id| inner.handlers.get(&id));
+            let model_changed = edited.and_then(|h| h.picker_model()) != el.handlers.picker_model();
             missing
                 || panes_changed
+                || model_changed
                 || (is_editable(el.kind)
                     && text_set_by_build
                     && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))

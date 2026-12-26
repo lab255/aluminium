@@ -55,6 +55,7 @@ fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
         ("AXSplitter", _) => "separator",
         ("AXSplitGroup", _) => "split-group",
         ("AXList", _) => "list",
+        ("AXDateTimeArea", _) => "calendar",
         _ => return None,
     })
 }
@@ -320,6 +321,12 @@ impl Shared {
             }
             "pop-up-button" => {
                 let _ = write!(out, " selected={:?}", string(value).unwrap_or_default());
+            }
+            // Its value is the date itself.
+            "calendar" => {
+                if let Some(words) = ns_string_attr(element, sel!(accessibilityValueDescription)) {
+                    let _ = write!(out, " value={words:?}");
+                }
             }
             // A group's value, a date picker's date in words, and a colour
             // well's, its colour.

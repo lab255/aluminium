@@ -74,6 +74,12 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
             field.retain().into_super().into_super(),
             stepper.retain().into_super().into_super(),
         ],
+        NativeWidget::DatePicker(picker) => vec![Retained::into_super(Retained::into_super(
+            Retained::into_super(picker.clone()),
+        ))],
+        NativeWidget::ColorWell(well) => vec![Retained::into_super(Retained::into_super(
+            Retained::into_super(well.clone()),
+        ))],
         NativeWidget::Surface(surface) => vec![surface.retain().into_super()],
         NativeWidget::CellGrid(grid) => vec![grid.view.retain().into_super()],
         // A table is one tab stop; its hosted cells are their own
@@ -225,7 +231,11 @@ impl Shared {
             }
             // SAFETY: `superview` is a plain property read on the main
             // thread.
-            view = unsafe { view.superview() }?;
+            view = match unsafe { view.superview() } {
+                Some(parent) => parent,
+                // Perhaps in the calendar over a date field.
+                None => return super::pickers::field_under(&*view.window()?, &st.widgets),
+            };
         }
     }
 

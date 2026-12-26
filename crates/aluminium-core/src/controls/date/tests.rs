@@ -1689,6 +1689,27 @@ fn today_moves_at_midnight_in_an_idle_calendar() {
     );
 }
 
+/// The clock set, or the time zone changed, while a calendar is open: Today
+/// is the new day at once and the next midnight another; the date chosen is
+/// the same.
+#[test]
+fn today_follows_a_clock_that_was_set() {
+    let system = System::default();
+    let now = system.now.clone();
+    let (mut t, due) = due_on(system, |p| p);
+    due.set(date("2026-12-21"));
+    t.settle();
+    t.click("due.open");
+    assert_eq!(t.help("due.2026-12-21"), "Today");
+    now.set(at("2026-12-22T01:00:00"));
+    t.ui.deliver(Event::EnvironmentChanged(Environment::default()));
+    t.settle();
+    assert_eq!(t.help("due.2026-12-22"), "Today");
+    assert_eq!(t.help("due.2026-12-21"), "");
+    assert_eq!(due.get(), date("2026-12-21"));
+    assert_eq!(t.ui.next_timer_due(), Some(23 * 3600 * 1000));
+}
+
 /// While the user asks for more contrast, a day that cannot be chosen is
 /// struck out: its colour is not all that says so.
 #[test]

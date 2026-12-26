@@ -63,6 +63,7 @@ mod log_view;
 mod menu;
 mod menu_tracking;
 mod metrics;
+mod pickers;
 mod pointer;
 mod range;
 mod row_step;

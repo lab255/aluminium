@@ -37,6 +37,7 @@ mod macos {
     mod menu_choice;
     mod metrics;
     mod order;
+    mod pickers;
     mod pointer;
     mod popover;
     mod primitives;
@@ -86,6 +87,7 @@ mod macos {
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
+        tests.extend_from_slice(pickers::TESTS);
         tests.extend_from_slice(pointer::TESTS);
         tests.extend_from_slice(popover::TESTS);
         tests.extend_from_slice(primitives::TESTS);

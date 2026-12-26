@@ -2490,6 +2490,14 @@ impl HeadlessUi {
                 }
                 self.focus(id);
             }
+            NativeAction::SetDate(value) => {
+                expect(&[K::DatePicker])?;
+                self.set_date(id, *value);
+            }
+            NativeAction::SetColor { color, committed } => {
+                expect(&[K::ColorWell])?;
+                self.set_color(id, *color, *committed);
+            }
             #[allow(unreachable_patterns)]
             other => return Err(format!("headless does not perform {other:?}")),
         }
@@ -2674,8 +2682,11 @@ impl HeadlessUi {
                 WidgetKind::Checkbox | WidgetKind::Switch if w.checked => {
                     let _ = write!(out, " checked");
                 }
-                // A group's value in words (`Prop::Text`).
-                WidgetKind::Surface if !w.text.is_empty() => {
+                // A group's or a native picker's value in words
+                // (`Prop::Text`).
+                WidgetKind::Surface | WidgetKind::DatePicker | WidgetKind::ColorWell
+                    if !w.text.is_empty() =>
+                {
                     let _ = write!(out, " value={:?}", w.text);
                 }
                 WidgetKind::Select | WidgetKind::RadioGroup => {

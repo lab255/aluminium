@@ -97,7 +97,9 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::ContextMenuRequested { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }
         | Event::ValueChanged { id, .. }
-        | Event::SelectionChanged { id, .. } => {
+        | Event::SelectionChanged { id, .. }
+        | Event::DateChanged { id, .. }
+        | Event::ColorChanged { id, .. } => {
             let refused = widget_refused(shared, id);
             if refused {
                 restore(shared, id);
@@ -151,6 +153,8 @@ fn value(entry: &WidgetEntry) -> Option<Prop> {
         Native::Radio { rows, .. } => {
             Prop::Selected(rows.iter().position(|(row, _)| row.is_active())?)
         }
+        Native::Calendar(calendar) => Prop::DateValue(calendar.shown()),
+        Native::ColorWell(well) => Prop::WellColor(well.shown()),
         _ => return None,
     })
 }

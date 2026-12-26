@@ -57,6 +57,9 @@ mod overrides;
 #[path = "native/phase_d.rs"]
 mod phase_d;
 #[cfg(target_os = "linux")]
+#[path = "native/pickers.rs"]
+mod pickers;
+#[cfg(target_os = "linux")]
 #[path = "native/primitives.rs"]
 mod primitives;
 #[cfg(target_os = "linux")]
@@ -113,6 +116,7 @@ fn main() {
             visible_edges::CASES,
             overrides::CASES,
             dates::CASES,
+            pickers::CASES,
             status_popover::CASES,
             list_rows::CASES,
             fonts::CASES,
