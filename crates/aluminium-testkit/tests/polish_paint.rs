@@ -971,6 +971,65 @@ fn a_ring_is_round_what_a_control_paints_and_not_its_empty_width() {
     }
 }
 
+/// Nothing else has its ring past its own frame, whatever its role: a
+/// colour to pick and a tab are radio buttons to a screen reader, and a
+/// segmented control a radio group.
+#[test]
+fn only_a_checkbox_a_switch_and_a_radio_group_have_their_ring_outside() {
+    use aluminium_core::components::shell::{Tab, Tabs, TabsStyle};
+    let red = Rgba::rgb(200, 0, 0);
+    let grey = Rgba::rgb(128, 128, 128);
+    for (preset, theme, _) in ringed() {
+        let mut ui = ring_in(preset, &theme, move || {
+            let picker = ColorPicker::new(signal(red)).style(ColorPickerStyle::Inline);
+            let own = |role| Surface::new().a11y_role(role).on_click(|| ()).padding(3.0);
+            Column::new()
+                .padding(20.0)
+                .gap(20.0)
+                .child(picker.palette(vec![red, grey]))
+                .child(
+                    Tabs::new(signal(0))
+                        .style(TabsStyle::Bar)
+                        .tab(Tab::new(0, "One", || Text::new("1")))
+                        .tab(Tab::new(1, "Two", || Text::new("2"))),
+                )
+                .child(Segmented::new(["A", "B"]))
+                .child(Button::new("Save").test_id("control"))
+                .child(TextInput::new())
+                .child(
+                    own(AccessibilityRole::Checkbox)
+                        .background(grey)
+                        .child(Text::new("Own")),
+                )
+                .child(own(AccessibilityRole::RadioButton).child(Text::new("Own")))
+                .into()
+        });
+        let mut seen = Vec::new();
+        let all: Vec<WidgetId> = ui.widgets.keys().copied().collect();
+        for control in all {
+            ui.focus(control);
+            if ui.focused() != Some(control) {
+                continue;
+            }
+            let (ring, own) = (ui.focus_ring().unwrap().frame, ui.widget(control).frame);
+            let role = ui.widget(control).a11y_role;
+            assert!(
+                ring.x >= 0.0
+                    && ring.y >= 0.0
+                    && ring.x + ring.width <= own.width + 0.01
+                    && ring.y + ring.height <= own.height + 0.01,
+                "{preset:?} {role:?}: {ring:?} of {own:?}"
+            );
+            seen.push(role);
+        }
+        // The palette's one Tab stop, both tabs and the app's own.
+        let count = |role| seen.iter().filter(|r| **r == Some(role)).count();
+        assert_eq!(count(AccessibilityRole::RadioButton), 4, "{seen:?}");
+        assert_eq!(count(AccessibilityRole::RadioGroup), 1, "{seen:?}");
+        assert_eq!(count(AccessibilityRole::Checkbox), 1, "{seen:?}");
+    }
+}
+
 /// A side without room moves in until it fits, by itself, and at worst to
 /// where the ring lies on the control's edge.
 #[test]

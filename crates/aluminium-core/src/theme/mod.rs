@@ -57,8 +57,8 @@ pub use components::{
     TerminalStyle,
 };
 pub use geometry::{
-    focused_row, ring_corners, ring_frame, rings_its_parts, Band, FocusRingBands, FocusRow,
-    RING_AIR,
+    focused_row, ring_corners, ring_frame, rings_its_parts, rings_outside, Band, FocusRingBands,
+    FocusRow, RING_AIR,
 };
 pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,
