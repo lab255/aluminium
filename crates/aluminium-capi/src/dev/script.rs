@@ -14,7 +14,7 @@
 //! It tells ([`DevSession::reply`]): `started` with `windows` and
 //! `runtimeErrors`, or `failed` with `error`, `result` as in [`DevResult`](super::DevResult), `error`
 //! with `error`, `windows` with `windows`. The session tells it, through
-//! [`AppLink::send`], `{ cmd: "load", version, timeoutMs }`.
+//! [`AppLink::send`], `{ cmd: "load", version, timeoutMs, state }`.
 
 use super::session::{DevSession, Shared, State};
 use super::versions::{self, Found};

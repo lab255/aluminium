@@ -23,6 +23,7 @@ const native = {
     return addon.devNew(options);
   },
   bind: (handle, app, link) => loadNative().devBind(handle, app, link),
+  reply: (handle, json) => loadNative().devReply(handle, json),
   stopped: (handle) => loadNative().devStopped(handle),
   free: (handle) => loadNative().devFree(handle),
   client(handle, rights, receive) {

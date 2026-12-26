@@ -105,6 +105,18 @@ pub enum RestartReason {
     Unresponsive,
 }
 
+/// What a reload does with the values of the app's signals.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum State {
+    /// A signal keeps its value while the lines that make it are the same.
+    #[default]
+    Auto,
+    /// Each starts with its first value.
+    Reset,
+}
+
 /// Called with each reason to restart, on a thread of the session's.
 pub type OnRestart = Box<dyn Fn(RestartReason) + Send + Sync>;
 
@@ -128,6 +140,9 @@ pub struct DevOptions {
     /// How many versions stay, to go back to. Default: 20. The original and
     /// the last good one always do.
     pub history: usize,
+    /// What becomes of a signal that says nothing itself
+    /// (`signal(…, { reload })`). Default: it keeps its value.
+    pub state: State,
     /// Restarts the app. Without it a client is told, and nothing else
     /// happens.
     pub on_restart: Option<OnRestart>,
@@ -142,6 +157,7 @@ impl Default for DevOptions {
             load_timeout: Duration::from_secs(5),
             turn_timeout: Some(Duration::from_secs(10)),
             history: 20,
+            state: State::Auto,
             on_restart: None,
         }
     }
@@ -157,6 +173,7 @@ struct WireOptions {
     load_timeout_ms: u64,
     turn_timeout_ms: Option<u64>,
     history: usize,
+    state: State,
 }
 
 impl Default for WireOptions {
@@ -170,12 +187,13 @@ impl Default for WireOptions {
             load_timeout_ms: ms(options.load_timeout),
             turn_timeout_ms: options.turn_timeout.map(ms),
             history: options.history,
+            state: options.state,
         }
     }
 }
 
 impl DevOptions {
-    /// Read `{ rights, root, pinned, loadTimeoutMs, turnTimeoutMs, history }`;
+    /// Read `{ rights, root, pinned, loadTimeoutMs, turnTimeoutMs, history, state }`;
     /// what is left out has its default, and a name that is not one of these
     /// is an error.
     pub fn from_json(json: &str) -> Result<DevOptions, String> {
@@ -188,6 +206,7 @@ impl DevOptions {
             load_timeout: Duration::from_millis(wire.load_timeout_ms),
             turn_timeout: wire.turn_timeout_ms.map(Duration::from_millis),
             history: wire.history,
+            state: wire.state,
             on_restart: None,
         })
     }
@@ -351,7 +370,12 @@ pub enum Reason {
     Pinned,
     CommitFailed,
     Unresponsive,
+    /// It reported errors while it drew, and `strict` put the version before
+    /// back.
     RevertedAfterErrors,
+    /// The same, but the version before did not start again: the errors of
+    /// both are in the result, and neither is whole.
+    RestoreFailed,
     Timeout,
     /// A module did not load: a syntax error, an import, a throw.
     Load,
@@ -378,8 +402,15 @@ pub struct Kept {
 pub struct LostSignal {
     /// `path:line`.
     pub at: String,
-    /// `lineChanged`, `shape`, `notPlainData` or `tooLarge`.
+    /// `lineChanged`, `ambiguous`, `shape`, `notPlainData`, `tooLarge` or
+    /// `version`.
     pub reason: String,
+    /// How many signals were made there, if it was more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// What the author can do to keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<String>,
 }
 
 /// What did not stay.

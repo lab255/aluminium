@@ -1,29 +1,81 @@
 //! The C side of dev mode, for hosts that are not Rust (Bun's). Messages are
 //! JSON text that ends with a NUL; what a function returns is freed with
 //! [`alu_dev_string_free`].
+//!
+//! Sessions and clients are numbers, and not pointers: a program hands them
+//! from thread to thread, some of which outlive them. A number is never used
+//! again, so one of a session that was freed is an error and nothing worse.
 
 use super::{AppLink, DevClient, DevOptions, DevSession, Rights};
 use crate::{app_ref, guard, null, set_error, AluApp, AluStatus, Failure};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// An app's dev mode: [`alu_dev_new`], [`alu_dev_free`]. Any thread.
-pub struct AluDev {
-    session: DevSession,
-}
-
-/// Who drives a dev session: [`alu_dev_client_new`],
-/// [`alu_dev_client_free`]. Any thread, one at a time.
-pub struct AluDevClient {
+struct Client {
     client: DevClient,
     tell: Sender<String>,
     told: Mutex<Receiver<String>>,
+}
+
+/// What the numbers stand for.
+#[derive(Default)]
+struct Registry {
+    last: u32,
+    sessions: HashMap<u32, DevSession>,
+    clients: HashMap<u32, Arc<Client>>,
+}
+
+impl Registry {
+    fn next(&mut self) -> Result<u32, Failure> {
+        self.last = self.last.checked_add(1).ok_or_else(|| {
+            Failure(
+                AluStatus::InvalidArgument,
+                "too many dev sessions and clients".into(),
+            )
+        })?;
+        Ok(self.last)
+    }
+}
+
+fn registry() -> MutexGuard<'static, Registry> {
+    static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
+    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What `id` stands for: a clone, so nothing is done under the lock, and what
+/// is freed meanwhile lives until the call is over.
+fn session(id: u32) -> Result<DevSession, Failure> {
+    let found = registry().sessions.get(&id).cloned();
+    found.ok_or_else(|| gone("session", id))
+}
+
+fn client(id: u32) -> Result<Arc<Client>, Failure> {
+    let found = registry().clients.get(&id).cloned();
+    found.ok_or_else(|| gone("client", id))
+}
+
+fn gone(what: &str, id: u32) -> Failure {
+    Failure(
+        AluStatus::InvalidArgument,
+        format!("there is no dev {what} {id} (any more)"),
+    )
+}
+
+/// Run `f`; a failure is 0, and [`alu_last_error`](crate::alu_last_error)
+/// says why.
+fn or_zero(f: impl FnOnce() -> Result<u32, Failure>) -> u32 {
+    let mut out = 0;
+    guard(|| {
+        out = f()?;
+        Ok(())
+    });
+    out
 }
 
 /// # Safety
@@ -56,38 +108,38 @@ fn or_null<T>(f: impl FnOnce() -> Result<*mut T, Failure>) -> *mut T {
 
 /// Turn dev mode on for one app: its own code can be replaced while it runs
 /// (docs/BINDINGS.md, "Dev mode"). `options_json` is `{ rights, root, pinned,
-/// loadTimeoutMs, turnTimeoutMs, history }`, each optional. Null on an error,
-/// which `alu_last_error` explains.
+/// loadTimeoutMs, turnTimeoutMs, history, state }`, each optional. Returns the
+/// number of the session, for any thread; 0 on an error, which
+/// `alu_last_error` explains.
 ///
 /// # Safety
 /// `options_json` is a string that ends with a NUL.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_new(options_json: *const c_char) -> *mut AluDev {
-    or_null(|| {
+pub unsafe extern "C" fn alu_dev_new(options_json: *const c_char) -> u32 {
+    or_zero(|| {
         // SAFETY: the caller's contract.
         let json = unsafe { text(options_json, "options_json")? };
         let options =
             DevOptions::from_json(json).map_err(|e| Failure(AluStatus::InvalidArgument, e))?;
-        Ok(Box::into_raw(Box::new(AluDev {
-            session: DevSession::new(options),
-        })))
+        let session = DevSession::new(options);
+        let mut registry = registry();
+        let id = registry.next()?;
+        registry.sessions.insert(id, session);
+        Ok(id)
     })
 }
 
 /// Free a dev session, once its app is over. Its clients answer
-/// `notRunning` from then on. Null does nothing.
-///
-/// # Safety
-/// `dev` is null or from [`alu_dev_new`], not used again.
+/// `notRunning` from then on. A number that is no session's does nothing.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_free(dev: *mut AluDev) {
-    if !dev.is_null() {
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: the caller's contract.
-            let dev = unsafe { Box::from_raw(dev) };
-            dev.session.stopped();
-        }));
-    }
+pub extern "C" fn alu_dev_free(dev: u32) {
+    guard(|| {
+        let session = registry().sessions.remove(&dev);
+        if let Some(session) = session {
+            session.stopped();
+        }
+        Ok(())
+    });
 }
 
 #[derive(Deserialize)]
@@ -101,22 +153,22 @@ struct Link {
 /// Give `app` to the session, before it is run. `link_json` is `{ entry,
 /// host, headless }`. The session's messages to the script come through the
 /// app's event callback, as the object `{ "dev": … }` where a batch is an
-/// array; `*out_json` gets `{ root, entry }`, whose modules the host loads
+/// array; `*out_json` gets `{ root, entry, loadTimeoutMs }`, whose modules the host loads
 /// from the session ([`alu_dev_ask`]).
 ///
 /// # Safety
-/// `dev` and `app` are live; `link_json` ends with a NUL; `out_json` is valid
+/// `app` is live; `link_json` ends with a NUL; `out_json` is valid
 /// for writes.
 #[no_mangle]
 pub unsafe extern "C" fn alu_dev_bind(
-    dev: *const AluDev,
+    dev: u32,
     app: *const AluApp,
     link_json: *const c_char,
     out_json: *mut *mut c_char,
 ) -> AluStatus {
     guard(|| {
+        let session = session(dev)?;
         // SAFETY: the caller's contract.
-        let dev = unsafe { dev.as_ref() }.ok_or_else(|| null("dev"))?;
         let app = unsafe { app_ref(app)? };
         let json = unsafe { text(link_json, "link_json")? };
         if out_json.is_null() {
@@ -127,8 +179,8 @@ pub unsafe extern "C" fn alu_dev_bind(
             serde_json::from_str(json).map_err(|e| invalid(format!("link_json: {e}")))?;
         let id = app.id;
         let [send, quit, settled] = [(); 3].map(|()| app.core.handle());
-        let (root, entry) = dev
-            .session
+        let load = session.timeouts().0.as_millis() as u64;
+        let (root, entry) = session
             .bind(AppLink {
                 host: link.host,
                 headless: link.headless,
@@ -148,7 +200,10 @@ pub unsafe extern "C" fn alu_dev_bind(
             })
             .map_err(invalid)?;
         // SAFETY: checked non-null.
-        unsafe { *out_json = give(json!({ "root": root, "entry": entry }).to_string()) };
+        unsafe {
+            *out_json =
+                give(json!({ "root": root, "entry": entry, "loadTimeoutMs": load }).to_string())
+        };
         Ok(())
     })
 }
@@ -157,13 +212,13 @@ pub unsafe extern "C" fn alu_dev_bind(
 /// import leads to. Null on an error.
 ///
 /// # Safety
-/// `dev` is live; `json` ends with a NUL.
+/// `json` ends with a NUL.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_ask(dev: *const AluDev, json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn alu_dev_ask(dev: u32, json: *const c_char) -> *mut c_char {
     or_null(|| {
+        let session = session(dev)?;
         // SAFETY: the caller's contract.
-        let dev = unsafe { dev.as_ref() }.ok_or_else(|| null("dev"))?;
-        Ok(give(dev.session.ask(unsafe { text(json, "json")? })))
+        Ok(give(session.ask(unsafe { text(json, "json")? })))
     })
 }
 
@@ -171,55 +226,50 @@ pub unsafe extern "C" fn alu_dev_ask(dev: *const AluDev, json: *const c_char) ->
 /// error.
 ///
 /// # Safety
-/// `dev` is live; `json` ends with a NUL.
+/// `json` ends with a NUL.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_reply(dev: *const AluDev, json: *const c_char) -> AluStatus {
+pub unsafe extern "C" fn alu_dev_reply(dev: u32, json: *const c_char) -> AluStatus {
     guard(|| {
+        let session = session(dev)?;
         // SAFETY: the caller's contract.
-        let dev = unsafe { dev.as_ref() }.ok_or_else(|| null("dev"))?;
         let json = unsafe { text(json, "json")? };
-        dev.session
+        session
             .reply(json)
             .map_err(|e| Failure(AluStatus::Decode, e))
     })
 }
 
 /// Say that the app ended, once its run has returned.
-///
-/// # Safety
-/// `dev` is live.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_stopped(dev: *const AluDev) -> AluStatus {
+pub extern "C" fn alu_dev_stopped(dev: u32) -> AluStatus {
     guard(|| {
-        // SAFETY: the caller's contract.
-        let dev = unsafe { dev.as_ref() }.ok_or_else(|| null("dev"))?;
-        dev.session.stopped();
+        session(dev)?.stopped();
         Ok(())
     })
 }
 
 /// A client of the session with those of `rights` (bits: read 1, replace 2,
-/// input 4) that the session allows. Null on an error.
-///
-/// # Safety
-/// `dev` is live.
+/// input 4) that the session allows. Returns its number, for any thread; 0 on
+/// an error.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_client_new(dev: *const AluDev, rights: u32) -> *mut AluDevClient {
-    or_null(|| {
-        // SAFETY: the caller's contract.
-        let dev = unsafe { dev.as_ref() }.ok_or_else(|| null("dev"))?;
-        let client = dev.session.client(Rights::from_bits(rights));
+pub extern "C" fn alu_dev_client_new(dev: u32, rights: u32) -> u32 {
+    or_zero(|| {
+        let client = session(dev)?.client(Rights::from_bits(rights));
         let (tell, told) = channel();
         let events = Mutex::new(tell.clone());
         client.on_event(move |event| {
             let events = events.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = events.send(json!(event).to_string());
         });
-        Ok(Box::into_raw(Box::new(AluDevClient {
+        let client = Arc::new(Client {
             client,
             tell,
             told: Mutex::new(told),
-        })))
+        });
+        let mut registry = registry();
+        let id = registry.next()?;
+        registry.clients.insert(id, client);
+        Ok(id)
     })
 }
 
@@ -227,15 +277,12 @@ pub unsafe extern "C" fn alu_dev_client_new(dev: *const AluDev, rights: u32) -> 
 /// comes from [`alu_dev_client_receive`].
 ///
 /// # Safety
-/// `client` is live; `json` ends with a NUL.
+/// `json` ends with a NUL.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_client_send(
-    client: *const AluDevClient,
-    json: *const c_char,
-) -> AluStatus {
+pub unsafe extern "C" fn alu_dev_client_send(client: u32, json: *const c_char) -> AluStatus {
     guard(|| {
+        let client = self::client(client)?;
         // SAFETY: the caller's contract.
-        let client = unsafe { client.as_ref() }.ok_or_else(|| null("client"))?;
         let json = unsafe { text(json, "json")? };
         let tell = client.tell.clone();
         client.client.start_json(
@@ -251,17 +298,10 @@ pub unsafe extern "C" fn alu_dev_client_send(
 /// The next answer, `{ id, result }` or `{ id, error }`, or event, `{ event,
 /// data }`; it waits up to `wait_ms` milliseconds for one. Null if there is
 /// none.
-///
-/// # Safety
-/// `client` is live.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_client_receive(
-    client: *const AluDevClient,
-    wait_ms: u32,
-) -> *mut c_char {
+pub extern "C" fn alu_dev_client_receive(client: u32, wait_ms: u32) -> *mut c_char {
     or_null(|| {
-        // SAFETY: the caller's contract.
-        let client = unsafe { client.as_ref() }.ok_or_else(|| null("client"))?;
+        let client = self::client(client)?;
         let told = client.told.lock().unwrap_or_else(PoisonError::into_inner);
         let message = match wait_ms {
             0 => told.try_recv().ok(),
@@ -274,16 +314,15 @@ pub unsafe extern "C" fn alu_dev_client_receive(
     })
 }
 
-/// Free a client. Null does nothing.
-///
-/// # Safety
-/// `client` is null or from [`alu_dev_client_new`], not used again.
+/// Free a client. A number that is no client's does nothing.
 #[no_mangle]
-pub unsafe extern "C" fn alu_dev_client_free(client: *mut AluDevClient) {
-    if !client.is_null() {
-        // SAFETY: the caller's contract.
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(client) })));
-    }
+pub extern "C" fn alu_dev_client_free(client: u32) {
+    guard(|| {
+        // Outside the lock: it ends its listeners.
+        let client = registry().clients.remove(&client);
+        drop(client);
+        Ok(())
+    });
 }
 
 /// Free a string that one of these functions returned. Null does nothing.

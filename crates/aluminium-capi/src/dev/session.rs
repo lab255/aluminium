@@ -2,7 +2,7 @@
 //! other, and its clients.
 
 use super::script::{AppLink, Loaded};
-use super::versions::{self, is_module, text_digest, Root, Version};
+use super::versions::{is_module, text_digest, Root, Version};
 use super::{
     ChangeSet, DevError, DevEvent, DevOptions, DevRefusal, DevResult, ErrorKind, Kept, Lost,
     Outcome, Place, Reason, RestartReason, Rights, Target, Times, DEV_PROTOCOL,
@@ -81,7 +81,8 @@ impl Inner {
 
     /// The version that was loading runs now.
     pub fn start_over(&mut self, number: u64, id: String) {
-        let version = self.loading.take().map(|(_, v)| v).unwrap_or_default();
+        let mut version = self.loading.take().map(|(_, v)| v).unwrap_or_default();
+        version.settle();
         self.applied.push(Applied {
             number,
             id,
@@ -95,8 +96,11 @@ impl Inner {
 
     /// The version that runs is not a good one, if there are errors.
     pub fn mark_errors(&mut self) {
-        let any = self.errors.iter().any(|e| e.kind != ErrorKind::Load);
-        if let (true, Some(current)) = (any, self.applied.last_mut()) {
+        let Some(current) = self.applied.last_mut() else {
+            return;
+        };
+        let own = |e: &DevError| e.version == current.number && e.kind != ErrorKind::Load;
+        if self.errors.iter().any(own) {
             current.good = false;
         }
     }
@@ -129,7 +133,7 @@ impl Inner {
         let running = self.current().map(|a| &a.version);
         let versions = running.into_iter().chain(loading.map(|(_, v)| v));
         let mut paths: BTreeSet<String> = versions
-            .flat_map(|v| v.files.keys().chain(v.pinned.keys()).chain(&v.removed))
+            .flat_map(|v| v.reached.iter().chain(v.pinned.keys()))
             .cloned()
             .collect();
         paths.extend(self.errors.iter().flat_map(|e| e.tried.iter().cloned()));
@@ -204,6 +208,7 @@ impl DevSession {
         let root = Root {
             dir: options.root.clone().unwrap_or_default(),
             pinned: options.pinned.clone(),
+            ignores_case: false,
         };
         let shared = Arc::new(Shared {
             options,
@@ -298,6 +303,13 @@ impl DevSession {
         if inner.root.is_pinned(&name) {
             return Err(format!("the entry module {name} cannot be pinned"));
         }
+        // The entry module is there, so its name says what the disk makes of
+        // another case.
+        let swapped: String = name.chars().map(swap_case).collect();
+        inner.root.ignores_case = dir
+            .join(&swapped)
+            .canonicalize()
+            .is_ok_and(|same| same == entry);
         inner.root.dir = dir.clone();
         inner.entry = name.clone();
         inner.headless = link.headless;
@@ -471,7 +483,7 @@ impl Shared {
             let inner = self.inner();
             let current = inner
                 .current()
-                .map(|a| a.version.clone())
+                .map(|a| a.version.next())
                 .unwrap_or_default();
             if current.digest() != base {
                 drop(inner);
@@ -479,28 +491,32 @@ impl Shared {
             }
             current
         };
+        let root = self.inner().root.clone();
         let mut wrong: Option<(Reason, DevError)> = None;
+        let mut set: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
         for (path, text) in files {
-            let known = versions::inside(&path);
-            let (reason, why) = match &known {
-                None => (Reason::OutsideRoot, "is not under the root"),
-                Some(p) if self.inner().root.is_pinned(p) => (Reason::Pinned, "is pinned"),
-                Some(p) if !is_module(p) => {
-                    (Reason::Pinned, "is not a module that can be replaced")
-                }
-                Some(p) => {
-                    match text {
-                        Some(text) => {
-                            version.removed.remove(p);
-                            version.files.insert(p.clone(), text.into());
-                        }
-                        None => {
-                            version.files.remove(p);
-                            version.removed.insert(p.clone());
-                        }
+            let (reason, why) = match root.canonical(&version, &path) {
+                None => (Reason::OutsideRoot, "is not under the root".into()),
+                Some(is) if is.outside => (
+                    Reason::Pinned,
+                    "is a link that leads out of the root: the app loads it once".into(),
+                ),
+                Some(is) if root.is_pinned(&is.path) => (Reason::Pinned, "is pinned".into()),
+                Some(is) if !is_module(&is.path) => (
+                    Reason::Pinned,
+                    "is not a module that can be replaced".into(),
+                ),
+                Some(is) => match set.get(&is.path) {
+                    Some((other, given)) if *given != text => (
+                        Reason::Load,
+                        format!("is the same file as {other}, with another text"),
+                    ),
+                    _ => {
+                        version.set(&is.path, text.as_deref());
+                        set.insert(is.path, (path, text));
+                        continue;
                     }
-                    continue;
-                }
+                },
             };
             let mut error =
                 DevError::new(ErrorKind::Load, format!("{path} {why}"), self.inner().next);
@@ -517,7 +533,6 @@ impl Shared {
         if let Some((reason, error)) = wrong {
             return self.refused(&id, reason, vec![error]);
         }
-        version.pinned.clear();
         self.load(id, version, strict)
     }
 
@@ -531,7 +546,7 @@ impl Shared {
                 Target::Original => all.first(),
                 Target::Version(number) => all.iter().find(|a| a.number == number),
             };
-            found.map(|a| a.version.clone())
+            found.map(|a| a.version.next())
         };
         match version {
             Some(version) => self.load(id, version, false),
@@ -542,22 +557,38 @@ impl Shared {
     /// Have the script load `version`. With `strict`, one that reports an
     /// error while it draws is followed by the one that ran before it.
     fn load(&self, id: String, version: Version, strict: bool) -> DevResult {
-        let before = self.inner().current().map(|a| a.version.clone());
+        let before = self.inner().current().map(|a| a.version.next());
         let result = self.attempt(&id, version);
-        if !strict || result.outcome != Outcome::Applied || result.runtime_errors.is_empty() {
+        // One of the code that was replaced, as it ended, is no fault of the
+        // new version, and going back would not undo it.
+        let own = |e: &DevError| e.version == result.version;
+        if !strict || result.outcome != Outcome::Applied || !result.runtime_errors.iter().any(own) {
             return result;
         }
         let back = self.attempt(&id, before.unwrap_or_default());
+        if back.outcome == Outcome::Applied {
+            return DevResult {
+                outcome: Outcome::Failed,
+                reason: Some(Reason::RevertedAfterErrors),
+                errors: result.runtime_errors,
+                ..back
+            };
+        }
+        // The version with the errors is still in the windows.
+        let reason = match back.reason {
+            Some(ended @ (Reason::Unresponsive | Reason::Stopped)) => ended,
+            _ => {
+                self.inner().state = State::Broken;
+                Reason::RestoreFailed
+            }
+        };
         DevResult {
-            outcome: match back.outcome {
-                Outcome::NeedsRestart => Outcome::NeedsRestart,
-                _ => Outcome::Failed,
+            outcome: match reason {
+                Reason::Stopped => Outcome::Failed,
+                _ => Outcome::NeedsRestart,
             },
-            reason: match back.outcome {
-                Outcome::NeedsRestart => back.reason,
-                _ => Some(Reason::RevertedAfterErrors),
-            },
-            errors: result.runtime_errors,
+            reason: Some(reason),
+            errors: [result.runtime_errors, back.errors].concat(),
             ..back
         }
     }
@@ -584,7 +615,10 @@ impl Shared {
             number
         };
         let timeout = self.options.load_timeout.as_millis() as u64;
-        let load = json!({ "cmd": "load", "version": number, "timeoutMs": timeout }).to_string();
+        let state = self.options.state;
+        let load =
+            json!({ "cmd": "load", "version": number, "timeoutMs": timeout, "state": state })
+                .to_string();
         let sent = self.link().is_some_and(|link| (link.send)(load));
         let loaded = if sent {
             self.wait_for_answer(number)
@@ -708,6 +742,13 @@ impl Shared {
         }));
         let at = runs.then(|| told.recv_timeout(SETTLE).ok()).flatten()?;
         Some(at.duration_since(started).as_secs_f64() * 1000.0)
+    }
+}
+
+fn swap_case(c: char) -> char {
+    match c {
+        'a'..='z' => c.to_ascii_uppercase(),
+        c => c.to_ascii_lowercase(),
     }
 }
 

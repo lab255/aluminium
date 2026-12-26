@@ -97,16 +97,16 @@ function openDev() {
   if (devLib) return devLib;
   open();
   const functions = {
-    alu_dev_new: { args: ['ptr'], returns: 'ptr' },
-    alu_dev_free: { args: ['ptr'], returns: 'void' },
-    alu_dev_bind: { args: ['ptr', 'ptr', 'ptr', 'ptr'], returns: 'i32' },
-    alu_dev_ask: { args: ['ptr', 'ptr'], returns: 'ptr' },
-    alu_dev_reply: { args: ['ptr', 'ptr'], returns: 'i32' },
-    alu_dev_stopped: { args: ['ptr'], returns: 'i32' },
-    alu_dev_client_new: { args: ['ptr', 'u32'], returns: 'ptr' },
-    alu_dev_client_send: { args: ['ptr', 'ptr'], returns: 'i32' },
-    alu_dev_client_receive: { args: ['ptr', 'u32'], returns: 'ptr' },
-    alu_dev_client_free: { args: ['ptr'], returns: 'void' },
+    alu_dev_new: { args: ['ptr'], returns: 'u32' },
+    alu_dev_free: { args: ['u32'], returns: 'void' },
+    alu_dev_bind: { args: ['u32', 'ptr', 'ptr', 'ptr'], returns: 'i32' },
+    alu_dev_ask: { args: ['u32', 'ptr'], returns: 'ptr' },
+    alu_dev_reply: { args: ['u32', 'ptr'], returns: 'i32' },
+    alu_dev_stopped: { args: ['u32'], returns: 'i32' },
+    alu_dev_client_new: { args: ['u32', 'u32'], returns: 'u32' },
+    alu_dev_client_send: { args: ['u32', 'ptr'], returns: 'i32' },
+    alu_dev_client_receive: { args: ['u32', 'u32'], returns: 'ptr' },
+    alu_dev_client_free: { args: ['u32'], returns: 'void' },
     alu_dev_string_free: { args: ['ptr'], returns: 'void' },
   };
   try {
@@ -191,7 +191,7 @@ export const capi = {
     check(status, 'alu_handle_quit');
     return true;
   },
-  devNew: (options) => Number(found(openDev().alu_dev_new(cstring(options)), 'alu_dev_new')),
+  devNew: (options) => found(openDev().alu_dev_new(cstring(options)), 'alu_dev_new'),
   devFree: (dev) => openDev().alu_dev_free(dev),
   devBind(dev, app, link) {
     const c = openDev();
@@ -203,7 +203,7 @@ export const capi = {
   devAsk: (dev, json) => taken(found(openDev().alu_dev_ask(dev, cstring(json)), 'alu_dev_ask')),
   devReply: (dev, json) => check(openDev().alu_dev_reply(dev, cstring(json)), 'alu_dev_reply'),
   devStopped: (dev) => check(openDev().alu_dev_stopped(dev), 'alu_dev_stopped'),
-  devClientNew: (dev, rights) => Number(found(openDev().alu_dev_client_new(dev, rights), 'alu_dev_client_new')),
+  devClientNew: (dev, rights) => found(openDev().alu_dev_client_new(dev, rights), 'alu_dev_client_new'),
   devClientSend: (client, json) => check(openDev().alu_dev_client_send(client, cstring(json)), 'alu_dev_client_send'),
   /** The next message, or null; it does not wait. */
   devClientReceive(client) {

@@ -98,17 +98,6 @@ typedef enum AluStatus {
 // thread that created it.
 typedef struct AluApp AluApp;
 
-#if defined(ALUMINIUM_DEV)
-// An app's dev mode: [`alu_dev_new`], [`alu_dev_free`]. Any thread.
-typedef struct AluDev AluDev;
-#endif
-
-#if defined(ALUMINIUM_DEV)
-// Who drives a dev session: [`alu_dev_client_new`],
-// [`alu_dev_client_free`]. Any thread, one at a time.
-typedef struct AluDevClient AluDevClient;
-#endif
-
 // An app running on the headless backend under a host's test
 // ([`alu_app_drive_headless`]), driven by JSON commands
 // ([`alu_driver_command`]; the commands are listed in [`driver`]).
@@ -339,34 +328,32 @@ enum AluStatus alu_driver_free(struct AluDriver *driver);
 #if defined(ALUMINIUM_DEV)
 // Turn dev mode on for one app: its own code can be replaced while it runs
 // (docs/BINDINGS.md, "Dev mode"). `options_json` is `{ rights, root, pinned,
-// loadTimeoutMs, turnTimeoutMs, history }`, each optional. Null on an error,
-// which `alu_last_error` explains.
+// loadTimeoutMs, turnTimeoutMs, history, state }`, each optional. Returns the
+// number of the session, for any thread; 0 on an error, which
+// `alu_last_error` explains.
 //
 // # Safety
 // `options_json` is a string that ends with a NUL.
-struct AluDev *alu_dev_new(const char *options_json);
+uint32_t alu_dev_new(const char *options_json);
 #endif
 
 #if defined(ALUMINIUM_DEV)
 // Free a dev session, once its app is over. Its clients answer
-// `notRunning` from then on. Null does nothing.
-//
-// # Safety
-// `dev` is null or from [`alu_dev_new`], not used again.
-void alu_dev_free(struct AluDev *dev);
+// `notRunning` from then on. A number that is no session's does nothing.
+void alu_dev_free(uint32_t dev);
 #endif
 
 #if defined(ALUMINIUM_DEV)
 // Give `app` to the session, before it is run. `link_json` is `{ entry,
 // host, headless }`. The session's messages to the script come through the
 // app's event callback, as the object `{ "dev": … }` where a batch is an
-// array; `*out_json` gets `{ root, entry }`, whose modules the host loads
+// array; `*out_json` gets `{ root, entry, loadTimeoutMs }`, whose modules the host loads
 // from the session ([`alu_dev_ask`]).
 //
 // # Safety
-// `dev` and `app` are live; `link_json` ends with a NUL; `out_json` is valid
+// `app` is live; `link_json` ends with a NUL; `out_json` is valid
 // for writes.
-enum AluStatus alu_dev_bind(const struct AluDev *dev,
+enum AluStatus alu_dev_bind(uint32_t dev,
                             const struct AluApp *app,
                             const char *link_json,
                             char **out_json);
@@ -377,8 +364,8 @@ enum AluStatus alu_dev_bind(const struct AluDev *dev,
 // import leads to. Null on an error.
 //
 // # Safety
-// `dev` is live; `json` ends with a NUL.
-char *alu_dev_ask(const struct AluDev *dev, const char *json);
+// `json` ends with a NUL.
+char *alu_dev_ask(uint32_t dev, const char *json);
 #endif
 
 #if defined(ALUMINIUM_DEV)
@@ -386,25 +373,20 @@ char *alu_dev_ask(const struct AluDev *dev, const char *json);
 // error.
 //
 // # Safety
-// `dev` is live; `json` ends with a NUL.
-enum AluStatus alu_dev_reply(const struct AluDev *dev, const char *json);
+// `json` ends with a NUL.
+enum AluStatus alu_dev_reply(uint32_t dev, const char *json);
 #endif
 
 #if defined(ALUMINIUM_DEV)
 // Say that the app ended, once its run has returned.
-//
-// # Safety
-// `dev` is live.
-enum AluStatus alu_dev_stopped(const struct AluDev *dev);
+enum AluStatus alu_dev_stopped(uint32_t dev);
 #endif
 
 #if defined(ALUMINIUM_DEV)
 // A client of the session with those of `rights` (bits: read 1, replace 2,
-// input 4) that the session allows. Null on an error.
-//
-// # Safety
-// `dev` is live.
-struct AluDevClient *alu_dev_client_new(const struct AluDev *dev, uint32_t rights);
+// input 4) that the session allows. Returns its number, for any thread; 0 on
+// an error.
+uint32_t alu_dev_client_new(uint32_t dev, uint32_t rights);
 #endif
 
 #if defined(ALUMINIUM_DEV)
@@ -412,26 +394,20 @@ struct AluDevClient *alu_dev_client_new(const struct AluDev *dev, uint32_t right
 // comes from [`alu_dev_client_receive`].
 //
 // # Safety
-// `client` is live; `json` ends with a NUL.
-enum AluStatus alu_dev_client_send(const struct AluDevClient *client, const char *json);
+// `json` ends with a NUL.
+enum AluStatus alu_dev_client_send(uint32_t client, const char *json);
 #endif
 
 #if defined(ALUMINIUM_DEV)
 // The next answer, `{ id, result }` or `{ id, error }`, or event, `{ event,
 // data }`; it waits up to `wait_ms` milliseconds for one. Null if there is
 // none.
-//
-// # Safety
-// `client` is live.
-char *alu_dev_client_receive(const struct AluDevClient *client, uint32_t wait_ms);
+char *alu_dev_client_receive(uint32_t client, uint32_t wait_ms);
 #endif
 
 #if defined(ALUMINIUM_DEV)
-// Free a client. Null does nothing.
-//
-// # Safety
-// `client` is null or from [`alu_dev_client_new`], not used again.
-void alu_dev_client_free(struct AluDevClient *client);
+// Free a client. A number that is no client's does nothing.
+void alu_dev_client_free(uint32_t client);
 #endif
 
 #if defined(ALUMINIUM_DEV)

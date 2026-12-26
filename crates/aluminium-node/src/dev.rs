@@ -67,8 +67,8 @@ struct Link {
 }
 
 /// Give `app` to the session, before it is run; on the app's thread. Its
-/// messages to the script go to the app's listener. Returns `{ root, entry }`
-/// as JSON.
+/// messages to the script go to the app's listener. Returns `{ root, entry,
+/// loadTimeoutMs }` as JSON.
 #[napi]
 pub fn dev_bind(dev: u32, app: u32, link: String) -> Result<String> {
     guard(|| {
@@ -77,7 +77,9 @@ pub fn dev_bind(dev: u32, app: u32, link: String) -> Result<String> {
         let core =
             core.ok_or_else(|| failure(format!("aluminium: no app {app} on this thread")))?;
         let quit = core.clone();
-        let (root, entry) = session(dev)?
+        let session = session(dev)?;
+        let load = session.timeouts().0.as_millis() as u64;
+        let (root, entry) = session
             .bind(AppLink {
                 host: link.host,
                 headless: link.headless,
@@ -98,7 +100,7 @@ pub fn dev_bind(dev: u32, app: u32, link: String) -> Result<String> {
                 }),
             })
             .map_err(|e| failure(format!("aluminium: {e}")))?;
-        Ok(serde_json::json!({ "root": root, "entry": entry }).to_string())
+        Ok(serde_json::json!({ "root": root, "entry": entry, "loadTimeoutMs": load }).to_string())
     })
 }
 

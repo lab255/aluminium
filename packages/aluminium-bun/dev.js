@@ -22,6 +22,7 @@ const LOOK_MS = 4;
 const native = {
   create: (options) => capi.devNew(options),
   bind: (handle, app, link) => capi.devBind(handle, app.pointer, link),
+  reply: (handle, json) => capi.devReply(handle, json),
   stopped: (handle) => capi.devStopped(handle),
   free: (handle) => capi.devFree(handle),
   // A callback of another thread's would need this one's event loop, which

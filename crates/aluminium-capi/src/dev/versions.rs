@@ -19,9 +19,51 @@ pub(crate) struct Version {
     pub removed: BTreeSet<String>,
     /// The pinned modules it imported, with the digest they had.
     pub pinned: BTreeMap<String, String>,
+    /// The files whose text a client gave, and which the disk may not have.
+    pub given: BTreeSet<String>,
+    /// What its imports led to so far, or would have if it were not removed.
+    pub reached: BTreeSet<String>,
 }
 
 impl Version {
+    /// The files as they are for the next version, which nothing imports yet.
+    pub fn next(&self) -> Version {
+        Version {
+            pinned: BTreeMap::new(),
+            reached: BTreeSet::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Give the file `path`, a canonical one, a text, or remove it.
+    pub fn set(&mut self, path: &str, text: Option<&str>) {
+        match text {
+            Some(text) => {
+                self.removed.remove(path);
+                self.files.insert(path.into(), text.into());
+                self.given.insert(path.into());
+            }
+            None => {
+                self.files.remove(path);
+                self.given.remove(path);
+                self.removed.insert(path.into());
+            }
+        }
+    }
+
+    /// It has loaded: forget the files that it no longer imports. Those that
+    /// a client gave stay: an `import()` may ask for them later, and the disk
+    /// may not have them.
+    pub fn settle(&mut self) {
+        let Version {
+            files,
+            given,
+            reached,
+            ..
+        } = self;
+        files.retain(|path, _| reached.contains(path) || given.contains(path));
+    }
+
     /// The version's name: SHA-256, in hex, of its files in path order, each
     /// as `path NUL sha256(text) LF`.
     pub fn digest(&self) -> String {
@@ -108,6 +150,18 @@ pub(crate) fn glob(pattern: &str, path: &str) -> bool {
 pub(crate) struct Root {
     pub dir: PathBuf,
     pub pinned: Vec<String>,
+    /// The disk takes `App.ts` and `app.ts` for one file.
+    pub ignores_case: bool,
+}
+
+/// The one name of a file, however it was spelled.
+pub(crate) struct Canonical {
+    /// Relative to the root: links are followed, and letters are in the case
+    /// that the disk has them in.
+    pub path: String,
+    /// It is behind a link that leads out of the root (`path` is the link's):
+    /// the host loads it once.
+    pub outside: bool,
 }
 
 /// What an import leads to.
@@ -130,22 +184,67 @@ impl Root {
             .fold(self.dir.clone(), |dir, part| dir.join(part))
     }
 
-    /// The text of `path` in `version`. A file on the disk that the version
+    /// The one name of the file `path`; `None` if `path` leads out of the
+    /// root. Everything that names a file is compared by this. Of a file that
+    /// is not there, the directory that is counts.
+    pub fn canonical(&self, version: &Version, path: &str) -> Option<Canonical> {
+        let given = inside(path)?;
+        let mut there: Vec<&str> = given.split('/').collect();
+        let mut missing = Vec::new();
+        let found = loop {
+            let at = there.iter().fold(self.dir.clone(), |dir, p| dir.join(p));
+            if let Ok(real) = at.canonicalize() {
+                break real;
+            }
+            // A link to something that is not there may lead anywhere.
+            if at.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+                return Some(Canonical {
+                    path: given,
+                    outside: true,
+                });
+            }
+            match there.pop() {
+                Some(part) => missing.insert(0, part.to_string()),
+                None => break self.dir.clone(),
+            }
+        };
+        let Ok(found) = found.strip_prefix(&self.dir) else {
+            return Some(Canonical {
+                path: given,
+                outside: true,
+            });
+        };
+        let is_there = missing.is_empty();
+        let parts = found.iter().map(|p| p.to_string_lossy().into_owned());
+        let mut path = parts.chain(missing).collect::<Vec<_>>().join("/");
+        // No disk says how this one is written, but the version may know.
+        if !is_there && self.ignores_case {
+            let mut known = version.files.keys().chain(&version.removed);
+            if let Some(known) = known.find(|k| k.to_lowercase() == path.to_lowercase()) {
+                path.clone_from(known);
+            }
+        }
+        Some(Canonical {
+            path,
+            outside: false,
+        })
+    }
+
+    /// The text of `path`, a canonical one, in `version`. A file on the disk that the version
     /// does not know joins it.
     pub fn read(&self, version: &mut Version, path: &str) -> Option<Arc<str>> {
-        if let Some(text) = version.files.get(path) {
-            return Some(text.clone());
-        }
-        if version.removed.contains(path) {
-            return None;
+        if version.files.contains_key(path) || version.removed.contains(path) {
+            version.reached.insert(path.into());
+            return version.files.get(path).cloned();
         }
         // A link that leads out of the root is no file of the app.
-        let file = self.file(path).canonicalize().ok()?;
-        if !file.starts_with(&self.dir) {
+        let is = self.canonical(version, path)?;
+        if is.outside || is.path != path {
             return None;
         }
-        let text: Arc<str> = std::fs::read_to_string(file).ok()?.into();
+        let text: Arc<str> = std::fs::read_to_string(self.file(path)).ok()?.into();
         version.files.insert(path.into(), text.clone());
+        version.reached.insert(path.into());
         Some(text)
     }
 
@@ -179,26 +278,31 @@ impl Root {
         } else if let Some(stem) = base.strip_suffix(".js") {
             tried.push(format!("{stem}.ts"));
         }
-        for path in &tried {
-            if self.is_pinned(path) {
-                if let Ok(text) = std::fs::read_to_string(self.file(path)) {
+        for path in &mut tried {
+            let Some(is) = self.canonical(version, path) else {
+                continue;
+            };
+            path.clone_from(&is.path);
+            let file = self.file(path);
+            // What the app does not replace: pinned, or behind a link that
+            // leads out of the root.
+            let stays = is.outside || self.is_pinned(path);
+            if stays && !version.removed.contains(path) && file.is_file() {
+                if is_module(path) {
+                    let text = std::fs::read_to_string(&file).unwrap_or_default();
                     version.pinned.insert(path.clone(), text_digest(&text));
-                    return Found::File(self.file(path));
                 }
-            } else if is_module(path) {
+                return Found::File(file);
+            }
+            if stays {
+                continue;
+            }
+            if is_module(path) {
                 if self.read(version, path).is_some() {
                     return Found::Module(path.clone());
                 }
-                // Behind a link that leads out of the root: it is there, and
-                // it is not the app's to replace.
-                let file = self.file(path);
-                if file.is_file() && !version.removed.contains(path) {
-                    let text = std::fs::read_to_string(&file).unwrap_or_default();
-                    version.pinned.insert(path.clone(), text_digest(&text));
-                    return Found::File(file);
-                }
-            } else if self.file(path).is_file() {
-                return Found::File(self.file(path));
+            } else if file.is_file() {
+                return Found::File(file);
             }
         }
         Found::Nothing(tried)
