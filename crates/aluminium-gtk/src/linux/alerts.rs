@@ -262,11 +262,17 @@ fn role_of(button: &gtk4::Button, roles: &[ButtonRole]) -> Option<ButtonRole> {
     // libadwaita says a button's response only by the appearance the
     // response was given (`build_dialog`).
     match () {
-        _ if button.has_css_class("destructive-action") => Some(ButtonRole::Destructive),
-        _ if button.has_css_class("suggested-action") => Some(ButtonRole::Default),
+        _ if drawn_as(button, "destructive") => Some(ButtonRole::Destructive),
+        _ if drawn_as(button, "suggested") => Some(ButtonRole::Default),
         _ if button.ancestor(gtk4::CheckButton::static_type()).is_some() => None,
         _ => Some(ButtonRole::Normal),
     }
+}
+
+/// Whether libadwaita gave `button` the class of an `appearance`:
+/// `suggested` in libadwaita 1.5 (Ubuntu 24.04), `suggested-action` since.
+fn drawn_as(button: &gtk4::Button, appearance: &str) -> bool {
+    button.has_css_class(appearance) || button.has_css_class(&format!("{appearance}-action"))
 }
 
 /// Whether GTK may move the focus on `key`.
@@ -675,7 +681,7 @@ fn default_button(dialog: &gtk4::Widget) -> Option<gtk4::Button> {
     children.into_iter().find_map(|widget| {
         let button = widget.downcast_ref::<gtk4::Button>();
         button
-            .filter(|b| b.has_css_class("suggested-action"))
+            .filter(|b| drawn_as(b, "suggested"))
             .cloned()
             .or_else(|| default_button(&widget))
     })

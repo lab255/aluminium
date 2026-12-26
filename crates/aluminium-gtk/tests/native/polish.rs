@@ -1528,9 +1528,10 @@ fn an_alert_knows_its_buttons_by_id() {
                 AlertButton::new("Cancel").role(ButtonRole::Cancel),
             ]
         };
-        // From each stop: the answer there is Return's.
+        // From each stop: the answer there is Return's. (libadwaita's text
+        // may be one of them.)
         let mut seen = Vec::new();
-        for tabs in 0..3 {
+        for tabs in 0..4 {
             let (mut driver, answers, id) = asked(size, buttons);
             for _ in 0..tabs {
                 driver.press_alert_key(id, Key::Tab).expect("Tab");
@@ -1548,6 +1549,7 @@ fn an_alert_knows_its_buttons_by_id() {
                 .map(|(_, a)| a.clone())
                 .collect();
             of.sort();
+            of.dedup();
             of
         };
         assert_eq!(of("Clear"), [vec![], vec![Some(1)]], "{size:?}: {seen:?}");
@@ -1568,9 +1570,15 @@ fn only_a_key_that_moved_the_focus_frees_return() {
         };
         let first = alert_focus(&driver, id);
         let before = focus(&driver);
-        driver.press_alert_key(id, Key::ArrowDown).expect("Down");
+        // On a button at the bottom, or (libadwaita 1.5) on the text at the
+        // top: one of the arrows has nowhere to go.
+        let arrow = match &first {
+            Some(_) => Key::ArrowDown,
+            None => Key::ArrowUp,
+        };
+        driver.press_alert_key(id, arrow).expect("an arrow");
         driver.pump(SETTLE);
-        assert_eq!(focus(&driver), before, "{size:?}: nothing is below");
+        assert_eq!(focus(&driver), before, "{size:?}: nothing is there");
         // The app, or the toolkit, moves it.
         let dialog = driver.alert_widget(id).expect("the alert");
         let mut stack = vec![dialog];
