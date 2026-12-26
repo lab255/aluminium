@@ -1,0 +1,34 @@
+[
+  { "name": "an alert is open", "do": [
+    { "cmd": "click", "label": "Ask" },
+    { "cmd": "alerts" },
+    { "apply": { "edit": { "app.ts": [["'one'", "'two'"]] } },
+      "is": { "outcome": "applied", "runtimeErrors": [], "lost": { "requests": 1 } } },
+    { "cmd": "alert", "title": "Sure?", "button": 0 },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "one answered null" },
+    { "event": "error", "none": true }] },
+  { "name": "a dialog is open: it closes", "do": [
+    { "cmd": "click", "label": "Dialog" },
+    { "check": "text", "is": "in two" },
+    { "apply": { "edit": { "app.ts": [["'one'", "'three'"]] } },
+      "is": { "outcome": "applied", "lost": { "dialogs": 1, "requests": 0 } } },
+    { "check": "noText", "is": "in two" },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "two closed null" }] },
+  { "name": "the menus are open: the old items do nothing", "do": [
+    { "cmd": "openMenus" },
+    { "cmd": "contextMenu", "label": "menu", "is": { "items": [{ "title": "Old" }] } },
+    { "apply": { "edit": { "app.ts": [["'one'", "'four'"]] } }, "is": { "outcome": "applied" } },
+    { "cmd": "menu", "path": ["Things", "Say"] },
+    { "cmd": "choose", "path": ["Old"] },
+    { "cmd": "closeMenus" },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "nothing" }] },
+  { "name": "opened again they are the new ones", "do": [
+    { "cmd": "menu", "path": ["Things", "Say"] },
+    { "cmd": "contextMenu", "label": "menu" },
+    { "cmd": "choose", "path": ["Old"] },
+    { "cmd": "click", "label": "Log" },
+    { "check": "text", "is": "four says, four chosen" }] }
+]

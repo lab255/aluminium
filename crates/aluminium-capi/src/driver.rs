@@ -58,11 +58,13 @@
 //! | `toolbarSearch` | `window`, `prompt`, `text` | types in a toolbar's search field | `null` |
 //! | `files` | | | the file dialogs not answered: `[{ kind, window, options }]` |
 //! | `file` | `paths` | answers the oldest one | `null` |
-//! | `table` | `id`, or `of` (its label), or the only table | | `{ columns, count, built, rows: [{ index, cells, height, enabled }], selected }`: the rows it has, and how many are built |
+//! | `table` | `id`, or `of` (its label), or the only table | | `{ columns, count, built, top, rows: [{ index, cells, height, enabled }], selected }`: the rows it has, how many are built, and how far it is scrolled |
 //! | `row` | as for `table`, `index`, `do` (`click`, `doubleClick`, `menu`, `return`), `modifiers` (as for `key`, or `"primary"`) | the user acts on a row | for `menu` the menu, else `null` |
 //! | `header` | as for `table`, `column` (an index) | clicks a column's header | `null` |
 //! | `scrollRows` | as for `table`, `top` | scrolls a table to a row | `null` |
-//! | `cells` | `id`, or `of` (its label), or the only cell grid | | its `size`, the `rows` on screen as text (without the blanks at the end), `cursor` (`[row, column]` or `null`), and whether it takes `input` |
+//! | `cells` | `id`, or `of` (its label), or the only cell grid | | its `size`, the line at the `top` (lines count from the start of the history), the `rows` on screen as text (without the blanks at the end), `cursor` (`[row, column]` or `null`), and whether it takes `input` |
+//! | `scrollCells` | as for `cells`, `line` | scrolls a cell grid to a line | `null` |
+//! | `scroll` | `label` or `id`, `y` (optional) | scrolls a scroll view to `y` | how far it is scrolled |
 //! | `typeCells` | as for `cells`, `text` | focuses a cell grid and types in it | `null` |
 //! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
 //! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |

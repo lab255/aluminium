@@ -121,6 +121,12 @@ fn races() {
     play("races");
 }
 
+/// `keep` binds once, at the start, and never lets go.
+#[test]
+fn kept() {
+    play("kept");
+}
+
 #[test]
 fn inputs() {
     play("inputs");

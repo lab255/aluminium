@@ -30,6 +30,7 @@ const STARTED_TIMER = 2 ** 41;
  */
 export function createMainNative(capi) {
   return {
+    host: 'bun',
     workerAdapter: new URL('./worker-native.js', import.meta.url).href,
     createApp() {
       const { app, handle } = capi.newApp();

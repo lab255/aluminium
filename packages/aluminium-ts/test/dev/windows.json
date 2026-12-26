@@ -1,0 +1,41 @@
+[
+  { "name": "two windows", "do": [
+    { "check": "windows", "is": [[1, "Main — dev", 400, 300], [2, "Second — dev", 300, 200]] },
+    { "cmd": "resize", "window": 1, "width": 500, "height": 350 },
+    { "cmd": "toolbarSearch", "window": 1, "prompt": "Find", "text": "abc" },
+    { "cmd": "type", "label": "Second", "text": "typed" },
+    { "check": "text", "is": "find abc" }] },
+  { "name": "they keep their ids and frames, also in another order; the title follows", "do": [
+    { "remember": "before", "of": [{ "cmd": "ids" }, { "cmd": "value", "label": "Second" }, { "cmd": "toolbar", "window": 1 }] },
+    { "apply": { "edit": { "app.ts": [
+        ["run({\n  title: 'Main'", "const main = () => run({\n  title: 'Changed'"],
+        ["'Second' })));", "'Second' })));\nmain();"]] } },
+      "is": { "outcome": "applied", "ignored": [], "lost": { "remounted": [] } } },
+    { "check": "same", "as": "before" },
+    { "check": "text", "is": "find abc" },
+    { "check": "windows", "is": [[1, "Changed — dev", 500, 350], [2, "Second — dev", 300, 200]] }] },
+  { "name": "a size in the code does not move an open window", "do": [
+    { "apply": { "edit": { "app.ts": [["width: 300", "width: 900"]] } },
+      "is": { "outcome": "applied", "ignored": ["window 2: width"] } },
+    { "check": "windows", "is": [[1, "Main — dev", 500, 350], [2, "Second — dev", 300, 200]] }] },
+  { "name": "a new window opens, one that is gone closes", "do": [
+    { "apply": { "edit": { "app.ts": [["key: 'second'", "key: 'third'"], ["'Second', key", "'Third', key"]] } },
+      "is": { "outcome": "applied" } },
+    { "check": "windows", "is": [[1, "Main — dev", 500, 350], [3, "Third — dev", 300, 200]] }] },
+  { "name": "a version that fails opens and closes none", "do": [
+    { "apply": { "edit": { "app.ts": [["ui.VStack({}, ui.Text({ text: 'second' })", "ui.VStack({}, (() => { throw new Error('root'); })()"]] } },
+      "is": { "outcome": "failed", "reason": "root" } },
+    { "check": "windows", "is": [[1, "Main — dev — error", 500, 350], [3, "Third — dev — error", 300, 200]] }] },
+  { "name": "a root of another kind gets a new window", "do": [
+    { "apply": { "edit": { "app.ts": [
+        ["key: 'second'", "key: 'third'"],
+        ["ui.VStack({}, ui.Text({ text: 'second' }), ui.TextInput({ placeholder: 'Second' }))",
+         "ui.NavigationSplit({ sidebar: ui.Text({ text: 'side' }), content: ui.Text({ text: 'content' }) })"]] } },
+      "is": { "outcome": "applied", "lost": { "remounted": ["window 5"] } } },
+    { "check": "text", "is": "content" },
+    { "check": "windows", "is": [[1, "Main — dev", 500, 350], [5, "Second — dev", 300, 200]] }] },
+  { "name": "what the user closed stays closed", "do": [
+    { "cmd": "close", "window": 5 },
+    { "apply": { "edit": { "app.ts": [["key: 'second'", "key: 'third'"]] } }, "is": { "outcome": "applied" } },
+    { "check": "windows", "is": [[1, "Main — dev", 500, 350]] }] }
+]

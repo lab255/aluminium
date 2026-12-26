@@ -41,10 +41,9 @@ in, as depths in from the ring's outer edge:
 `UiCore::focus_ring(id, &theme.metrics)` returns a `RingPlace`. A backend
 paints `within()`'s bands in its `frame` and works out no geometry of its own.
 
-* A checkbox, switch, radio button or radio group (`rings_its_parts(role)`)
-  has its ring **outside** what it paints: its marks and labels, not the empty
-  width beside them. If it shows a background or border of its own, that is
-  its whole frame. There are 2 points of air (`RING_AIR`) and then the ring,
+* A checkbox, switch or radio group (`rings_outside(role)`) has its ring
+  **outside** what it shows: its marks and labels, not the empty width beside
+  them. There are 2 points of air (`RING_AIR`) and then the ring,
   so its outer edge is 4 points out. Fluent's keyline lies in the air.
 * **Each side is clamped to the room by itself.** The room is what all the
   clips round the control leave together: every scroll view, split view pane,
@@ -65,8 +64,12 @@ paints `within()`'s bands in its `frame` and works out no geometry of its own.
   box alone), or are the theme's `RadiusSmall` round a mark and its label.
   They grow by the smaller distance of the two sides that meet. The room is
   that of the straight edges: a card's rounding may cut a corner of a ring.
-* Every other control has the ring on its own frame with its own corners, as
-  before: borderless buttons, calendar days and lists too. `room`, `clip` and
+* Every other control has the ring in its own frame, as before. It follows
+  that frame and its corners: borderless buttons, calendar days and lists,
+  and whatever paints a background or border of its own, such as a segmented
+  control's track or a focused swatch. A tab or other single surface with the
+  role of a radio button that paints nothing has it round its label, `depth()`
+  outside that and inside the frame. `room`, `clip` and
   `origin` are answered for those as well.
 
 | `RingPlace` | What it is |

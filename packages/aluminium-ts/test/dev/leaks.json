@@ -1,0 +1,21 @@
+[
+  { "name": "nothing piles up", "do": [
+    { "repeat": 3, "do": [
+      { "cmd": "click", "label": "Ask" },
+      { "apply": { "edit": { "app.ts": [["'one'", "'two'"]] } }, "is": { "outcome": "applied", "runtimeErrors": [] } },
+      { "cmd": "alert", "title": "Sure?", "button": 0 },
+      { "cmd": "click", "label": "Dialog" },
+      { "apply": { "edit": { "app.ts": [["run({", "throw new Error('no');\nrun({"]] } }, "is": { "outcome": "failed" } },
+      { "apply": { "edit": { "app.ts": [["'one'", "'three'"]] } }, "is": { "outcome": "applied", "runtimeErrors": [] } },
+      { "cmd": "click", "label": "Held" }] },
+    { "remember": "early", "of": [{ "cmd": "widgets" }] },
+    { "repeat": 66, "do": [
+      { "cmd": "click", "label": "Ask" },
+      { "apply": { "edit": { "app.ts": [["'one'", "'two'"]] } }, "is": { "outcome": "applied", "runtimeErrors": [] } },
+      { "cmd": "alert", "title": "Sure?", "button": 0 },
+      { "cmd": "click", "label": "Dialog" },
+      { "apply": { "edit": { "app.ts": [["run({", "throw new Error('no');\nrun({"]] } }, "is": { "outcome": "failed" } },
+      { "apply": { "edit": { "app.ts": [["'one'", "'three'"]] } }, "is": { "outcome": "applied", "runtimeErrors": [] } },
+      { "cmd": "click", "label": "Held" }] },
+    { "check": "same", "as": "early" }] }
+]

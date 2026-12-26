@@ -29,6 +29,8 @@ try {
     join(dir, 'consumer.ts'),
     `import { run, open, protocolVersion, type Session, type RunOptions } from '@aluminium/node';
 import * as bun from '@aluminium/bun';
+import { devClient, devMode, changeSetFromFiles, DevRefusal, type DevResult } from '@aluminium/node/dev';
+import * as bunDev from '@aluminium/bun/dev';
 import type { MainNative } from 'aluminium/host/runner.js';
 
 const options: RunOptions = { headless: true };
@@ -43,6 +45,26 @@ async function session(): Promise<boolean> {
   return quit && errors === 0;
 }
 const fromBun: Promise<bun.Session> = bun.open('app.ts');
+async function reload(): Promise<boolean> {
+  const dev = devMode({ pinned: ['src/terminal/**'], loadTimeoutMs: 1000 });
+  void run('app.ts', { dev });
+  const s: Session = await open('app.ts', { dev: bunDev.devMode() });
+  const client = devClient(dev.handle, { rights: ['read', 'replace'] });
+  client.on('error', (e) => e.at?.line.toFixed());
+  const { digest } = await client.status();
+  const result: DevResult = await client.apply(changeSetFromFiles('.', ['app.ts'], { base: digest! }));
+  try {
+    await client.revert('lastGood');
+    // @ts-expect-error there is no such version
+    await client.revert('newest');
+  } catch (e) {
+    if (e instanceof DevRefusal) return e.code === 'notRunning';
+  }
+  return result.outcome === 'applied' && s.errors === 0;
+}
+void reload;
+// @ts-expect-error a right has a name
+devMode({ rights: ['write'] });
 // @ts-expect-error run takes a path or URL
 run(42);
 // @ts-expect-error a driver command needs its cmd

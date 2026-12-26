@@ -205,7 +205,7 @@ pub(crate) fn mount_overlay(
             // An ops client's window (W6-A2).
             None => inner.composite.window_scope(window)?,
         };
-        let returns = modal.as_ref().and_then(|_| ReturnTo::now(&inner, window));
+        let returns = modal.as_ref().map(|_| ReturnTo::now(&inner, window));
         (layer, scope, inner.tree.focused, returns)
     };
     // A popover or modal overlay may take the focus: a cell grid handing

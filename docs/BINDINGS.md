@@ -563,6 +563,48 @@ refused.
 Version 20 (W6-L2) added `NodeEventKind::{CellsCleared,
 AccessibilityAdjusted, RowMenuShown}`.
 
+## Dev mode
+
+A host whose language can load code into a running app can replace the app's
+code while it runs ([TYPESCRIPT.md](TYPESCRIPT.md#dev-mode) is the user's
+side). The session is `aluminium_capi::dev`, behind the Cargo feature `dev`: it
+has the versions, their digests, the results and the errors, and answers its
+clients on any thread, whatever the app's code does. The host loads modules and
+patches the tree. In C the functions are in `aluminium.h` under `#ifdef
+ALUMINIUM_DEV`; the messages are JSON.
+
+**The app's side**, in this order:
+
+1. `alu_dev_new(options)`, then `alu_dev_bind(dev, app, { entry, host,
+   headless }, &out)` before the run. `out` is `{ root, entry, loadTimeoutMs }`.
+   A session is a number, as is a client: 0 is none, and one that was freed is
+   refused on every thread, and never given out again.
+2. Load version 0 of the entry module. For each module under the root, ask
+   `alu_dev_ask` for `{ type: "resolve", version, from, specifier }` (the
+   answer is `{ path }`, `{ file }` for one that is not replaced, or `{ error }`)
+   and `{ type: "source", version, path }` (`{ text }`).
+3. Say how it went with `alu_dev_reply`: `{ type: "started", runtimeErrors, notes?,
+   windows }`, or `{ type: "failed", error }`. Version 0 has `loadTimeoutMs`
+   as later ones do; a host whose engine cannot end a loop needs another thread to
+   say that it is late.
+4. From then on the event callback may get an object where a batch of events is
+   an array: `{ "dev": { "cmd": "load", version, timeoutMs, state } }`. Load that
+   version, build the new view without sending ops, then send everything as
+   one batch; answer `{ type: "result", version, outcome, … }`. A version that
+   does not start sends nothing.
+5. An error later on is `{ type: "error", error }`. After the run,
+   `alu_dev_stopped`, and `alu_dev_free` once.
+
+`packages/aluminium-ts/dev.js` is the host-independent part for JavaScript.
+
+**A client** is `alu_dev_client_new(dev, rights)`. `alu_dev_client_send` takes
+`{ id, method, params }` and returns at once; `alu_dev_client_receive` gives the
+answers (`{ id, result }`, or `{ id, error: { code, message } }`) and the
+events (`{ event, data }`), and can wait for one. The methods are `hello`,
+`status`, `errors`, `subscribe` (`{ events }`: only those), `apply`, `revert`
+(`{ to }`), `restart` and `stop`. `hello` gives `devProtocol`, which grows by
+adding fields and methods.
+
 ## Checklist for a binding
 
 * Allocate node ids below `NodeId::RESERVED`; never reuse a removed id.

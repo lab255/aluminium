@@ -32,11 +32,11 @@ pub struct RingPlace {
 
 impl UiCore {
     /// Where the ring of the focused widget `id` goes, or of the row of a
-    /// focused list that shows it. A checkbox, switch, radio button or radio
-    /// group ([`rings_its_parts`](crate::theme::rings_its_parts)) has it
-    /// outside what it paints, as far as there is room
-    /// ([`ring_frame`](crate::theme::ring_frame)); any other widget on its
-    /// own frame. `metrics` are those of the theme at the widget
+    /// focused list that shows it. A checkbox, switch or radio group
+    /// ([`rings_outside`](crate::theme::rings_outside)) has it outside what
+    /// it shows, as far as there is room
+    /// ([`ring_frame`](crate::theme::ring_frame)); any other widget, and one
+    /// that paints a background or border of its own, in its own frame. `metrics` are those of the theme at the widget
     /// ([`UiCore::theme_at`]).
     ///
     /// Ask again after a batch, a move of the focus, and each step a scroll
@@ -49,17 +49,16 @@ impl UiCore {
     /// there is until the batch that follows.
     pub fn focus_ring(&self, id: WidgetId, metrics: &ThemeMetrics) -> Option<RingPlace> {
         let ground = self.inner.try_borrow().ok()?.tree.ring_ground(id)?;
-        let (frame, radii) = if ground.outside {
-            let small = CornerRadii::all(metrics.get(MetricToken::RadiusSmall));
-            let (painted, radii) = match ground.painted {
-                Some((painted, radii)) => (painted, radii.unwrap_or(small)),
-                None => (ground.frame, ground.radii),
-            };
-            let bands = FocusRingBands::within(metrics);
-            let ring = ring_frame(ground.frame, painted, ground.room, &bands);
-            (ring, ring_corners(ring, painted, radii))
-        } else {
-            (ground.frame, ground.radii)
+        let small = CornerRadii::all(metrics.get(MetricToken::RadiusSmall));
+        let bands = FocusRingBands::within(metrics);
+        let (frame, radii) = match ground.painted {
+            Some((painted, radii)) if ground.outside => {
+                let ring = ring_frame(ground.frame, painted, ground.room, &bands);
+                (ring, ring_corners(ring, painted, radii.unwrap_or(small)))
+            }
+            // As with no room at all.
+            Some((painted, _)) => (ring_frame(ground.frame, painted, painted, &bands), small),
+            None => (ground.frame, ground.radii),
         };
         Some(RingPlace {
             frame,
