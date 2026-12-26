@@ -514,6 +514,31 @@ fn a_native_value_is_kept_within_the_limits() {
     assert_eq!(ui.widget(id).wave6.date, Some(at("2026-12-20T00:00:00")));
 }
 
+/// No picker lets the user choose a year outside 1 to 9999, limits or none.
+/// A native control may: it is put back, also from a year the app set.
+#[test]
+fn a_native_year_no_picker_takes_is_put_back() {
+    let day = |year| DateTime::new(Date::new(year, 12, 31).unwrap(), Time::default());
+    let heard: Rc<RefCell<Vec<Date>>> = Rc::default();
+    for (app, chosen) in [(9999, 10_000), (1, 0), (999_999, 506_713)] {
+        let value = signal(day(app).date);
+        let h = heard.clone();
+        let mut ui = ui(appkit(), move || {
+            let h = h.clone();
+            DatePicker::new(value)
+                .on_change(move |d| h.borrow_mut().extend(d))
+                .into()
+        });
+        let id = pickers(&ui)[0];
+        ui.set_date(id, day(chosen));
+        assert_eq!(ui.widget(id).wave6.date, Some(day(app)), "{chosen}");
+        assert_eq!(value.get_untracked(), day(app).date);
+        assert_eq!(heard.take(), []);
+        ui.set_date(id, at("2026-12-28T00:00:00"));
+        assert_eq!(heard.take(), [date("2026-12-28")]);
+    }
+}
+
 /// One the app sets past them is shown as it is.
 #[test]
 fn the_apps_own_value_is_shown_past_the_limits() {

@@ -1561,13 +1561,24 @@ fn a_date_past_foundations_last_is_shown_as_that() {
         click(&mut driver, "near");
         assert_eq!(text_of(&field), "AD 2026-03-05 21:05:00", "{year}");
     }
-    // Another time is on the app's day.
+    // No picker lets the user choose in such a year: it is put back.
     click(&mut driver, "999999");
-    let day = Date::new(506_713, 2, 5).unwrap();
-    let at = DateTime::new(day, Time::new(23, 57, 0).unwrap());
-    driver.perform(id, NativeAction::SetDate(at));
+    let choose = |driver: &mut MacosTestDriver, at: &str| {
+        driver.perform(id, NativeAction::SetDate(at.parse().unwrap()));
+        driver.pump(SETTLE);
+        take_log()
+    };
+    let refused = DateTime::new(
+        Date::new(506_713, 2, 5).unwrap(),
+        Time::new(23, 57, 0).unwrap(),
+    );
+    driver.perform(id, NativeAction::SetDate(refused));
     driver.pump(SETTLE);
-    assert_eq!(take_log(), ["999999"]);
+    assert_eq!(take_log(), [""; 0]);
+    assert_eq!(text_of(&field), "AD 506713-02-05 23:58:00");
+    // From there to one they may.
+    assert_eq!(choose(&mut driver, "2026-03-06T10:00:00"), ["2026"]);
+    assert_eq!(text_of(&field), "AD 2026-03-06 10:00:00");
 }
 
 fn a_date_before_the_gregorian_calendar_is_not_another_one() {

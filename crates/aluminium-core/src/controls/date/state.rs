@@ -429,9 +429,11 @@ impl Picker {
                 ..value.time
             };
         }
-        let at = self.limits_now().clamp(at);
-        // A click on what is chosen already.
-        if at == was {
+        let limits = self.limits_now();
+        let at = limits.clamp(at);
+        // A click on what is chosen already, or a year no picker takes: the
+        // control has it, and is given `was` again.
+        if at == was || !limits.allows(at) {
             return;
         }
         self.edit(|e| {
