@@ -98,7 +98,7 @@ pub(super) struct ImageData {
     pub(super) size_px: (i32, i32),
     /// The colour `hbitmap` was composed over: what lies behind changing
     /// (a card's fill) triggers a re-render too.
-    pub(super) behind: Option<(aluminium_core::protocol::Rgba, Option<u64>)>,
+    pub(super) behind: Option<aluminium_core::protocol::Rgba>,
     /// A symbol name (`Prop::Symbol`), drawn in place of a file.
     pub(super) symbol: Option<String>,
     /// The symbol's colour (`Prop::ImageTint`); the label colour if unset.
@@ -454,6 +454,9 @@ pub(super) struct Shared {
     /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
     /// synchronous `EN_CHANGE` echo is not reported back to the core.
     pub(super) suppress: Cell<u32>,
+    /// The widgets, and the windows of theirs, that a curve cut when they last
+    /// painted (`clipping.rs`).
+    pub(super) cut: RefCell<std::collections::HashSet<(u64, isize)>>,
     /// Windows are being printed into a snapshot (`behind.rs`).
     pub(super) printing: Cell<bool>,
     /// True while an event is being handled / a batch applied; events raised
@@ -504,6 +507,9 @@ pub(super) struct Shared {
     /// The strips of hosted cells' windows that the ring of their row needs
     /// (`list_focus::set_host_strips`), by widget.
     pub(super) host_strips: RefCell<HashMap<u64, Vec<super::list_focus::Px>>>,
+    /// What the curves they lie in cut from the windows of the editors
+    /// (`clipping::cut_editors`), by widget and window.
+    pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
     /// The focus ring last painted from a theme (`draw::Ring::of`).
     pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
     /// A pointer press is being delivered (`focus::PointerPress`): the

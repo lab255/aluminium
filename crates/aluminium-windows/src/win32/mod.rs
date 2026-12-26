@@ -53,6 +53,7 @@ mod button;
 mod capture;
 mod cell_grid;
 mod chrome;
+mod clipping;
 mod comctl;
 mod command_bar;
 mod command_bar_uia;
@@ -115,6 +116,8 @@ mod tests_appearance;
 mod tests_buttons;
 #[cfg(test)]
 mod tests_chrome;
+#[cfg(test)]
+mod tests_clipping;
 #[cfg(test)]
 mod tests_colours;
 #[cfg(test)]
@@ -370,6 +373,7 @@ impl Session {
                 cell_fills: HashMap::new(),
             }),
             suppress: Cell::new(0),
+            cut: Default::default(),
             printing: Cell::new(false),
             dispatching: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
@@ -389,6 +393,7 @@ impl Session {
             reported_focus: Cell::new(None),
             list_focus: Cell::new(None),
             host_strips: Default::default(),
+            curves: Default::default(),
             last_ring: Cell::new(None),
             pointer_press: Cell::new(false),
             body_size,

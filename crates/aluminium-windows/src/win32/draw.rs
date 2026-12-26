@@ -422,21 +422,19 @@ pub(super) fn paint_surface(shared: &Shared, hdc: HDC, rect: &RECT, paint: &Surf
     with_target(shared, hdc, rect, |factory, target| {
         draw_layers(factory, target, &paint.behind.layers)?;
         let all = whole(rect);
-        clipped(factory, target, &paint.behind.clips, || {
-            draw_surface(
-                factory,
-                target,
-                all,
-                paint.radii,
-                paint.fill,
-                paint.border,
-                &paint.shadows,
-            )?;
-            match paint.underline {
-                Some(line) => draw_underline(factory, target, all, fitted(paint.radii, &all), line),
-                None => Ok(()),
-            }
-        })
+        draw_surface(
+            factory,
+            target,
+            all,
+            paint.radii,
+            paint.fill,
+            paint.border,
+            &paint.shadows,
+        )?;
+        match paint.underline {
+            Some(line) => draw_underline(factory, target, all, fitted(paint.radii, &all), line),
+            None => Ok(()),
+        }
     })
 }
 
@@ -564,6 +562,7 @@ pub(super) fn paint_field_strokes(
 }
 
 /// One surface's shadow, resolved for painting by what it falls on.
+#[derive(Clone)]
 pub(super) struct ChildShadow {
     /// The surface's rectangle in the client pixels of the window painted.
     pub(super) rect: D2D_RECT_F,
@@ -756,7 +755,7 @@ pub(super) fn paint_shape(
                 (rect.bottom - rect.top) as f32,
             );
             let geometry = shape_geometry(factory, path, w, h)?;
-            clipped(factory, target, behind.map_or(&[], |b| &b.clips), || {
+            {
                 let layer = target.CreateLayer(None)?;
                 target.PushLayer(
                     &D2D1_LAYER_PARAMETERS {
@@ -792,14 +791,14 @@ pub(super) fn paint_shape(
                     }
                 }
                 target.PopLayer();
-                Ok(())
-            })
+            }
         }
+        Ok(())
     })
 }
 
-/// `pixels`, one picture of a whole window as [`painted`](super::behind::painted)
-/// gives it, over what is behind the window and cut to `behind`'s clips.
+/// `pixels`, what a window painted (all of it, or a part `all` large), over
+/// what is behind it there and cut to `behind`'s clips.
 fn compose(shared: &Shared, dc: HDC, all: &RECT, behind: &Behind, pixels: &[u32]) -> bool {
     let (w, h) = (all.right, all.bottom);
     paint_layers(shared, dc, all, behind)
@@ -831,45 +830,10 @@ fn compose(shared: &Shared, dc: HDC, all: &RECT, behind: &Behind, pixels: &[u32]
         })
 }
 
-/// A picture `(w, h)` pixels large (blue, green, red and an unused byte),
-/// cut to the outlines its window lies in: what is behind that shows where
-/// they leave it out. As it was without any.
-pub(super) fn clip_pixels(
-    shared: &Shared,
-    behind: &Behind,
-    (w, h): (i32, i32),
-    pixels: Vec<u8>,
-) -> Vec<u8> {
-    if behind.clips.is_empty() || w <= 0 || h <= 0 {
-        return pixels;
-    }
-    let words: Vec<u32> = pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| u32::from_le_bytes(*p))
-        .collect();
-    let all = RECT {
-        left: 0,
-        top: 0,
-        right: w,
-        bottom: h,
-    };
-    let cut = super::behind::painted(HDC::default(), w, h, |dc| {
-        compose(shared, dc, &all, behind, &words)
-    });
-    cut.map_or(pixels, |cut| {
-        // An image's pixels are all opaque.
-        cut.iter()
-            .flat_map(|p| (p | 0xFF00_0000).to_le_bytes())
-            .collect()
-    })
-}
-
-/// Paint with GDI or whatever else knows no clip, cut to the inside of the
-/// outlines `behind` found the window to lie in: `paint` draws into a bitmap,
-/// which goes over what is behind. Without any it draws into the one bitmap
-/// ([`buffered`](super::behind::buffered)).
+/// Paint a whole window of `rect`'s size, cut to the inside of the outlines
+/// `behind` found it to lie in: `paint` draws all of it into a bitmap, as if
+/// there were none, and where they leave some out ([`Behind::bands`]) what is
+/// behind the window goes over it.
 pub(super) fn paint_clipped(
     shared: &Shared,
     hdc: HDC,
@@ -877,21 +841,53 @@ pub(super) fn paint_clipped(
     behind: &Behind,
     paint: impl FnOnce(HDC) -> bool,
 ) -> bool {
+    use windows::Win32::Graphics::Gdi::{
+        GdiFlush, GetClipBox, IntersectRect, OffsetRect, NULLREGION,
+    };
     if behind.clips.is_empty() {
         return super::behind::buffered(hdc, rect, paint);
     }
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    super::behind::buffered(hdc, rect, |dc| {
-        let Some(pixels) = super::behind::painted(dc, w, h, paint) else {
-            return false;
-        };
-        let all = RECT {
-            left: 0,
-            top: 0,
-            right: w,
-            bottom: h,
-        };
-        compose(shared, dc, &all, behind, &pixels)
+    // What of the window shows: no more is worth cutting.
+    let mut shown = RECT::default();
+    // SAFETY: a plain query on a live DC, and a rectangle of our own.
+    unsafe {
+        match GetClipBox(hdc, &mut shown) {
+            NULLREGION => return true,
+            _ => {
+                let _ = OffsetRect(&mut shown, -rect.left, -rect.top);
+            }
+        }
+    }
+    let size = (rect.right - rect.left, rect.bottom - rect.top);
+    super::behind::buffered_with(hdc, rect, |dc, pixels| {
+        paint(dc)
+            && behind.bands(size).iter().all(|band| {
+                let mut part = RECT::default();
+                // SAFETY: rectangles of our own.
+                if !unsafe { IntersectRect(&mut part, band, &shown) }.as_bool() {
+                    return true;
+                }
+                let (w, h) = (part.right - part.left, part.bottom - part.top);
+                // SAFETY: GDI has finished with the bitmap, whose rows are
+                // `size.0` pixels long; the part is inside it.
+                let drawn: Vec<u32> = unsafe {
+                    let _ = GdiFlush();
+                    let row = |y: i32| {
+                        let from = (y * size.0) as usize + part.left as usize;
+                        std::slice::from_raw_parts(pixels.add(from), w as usize)
+                    };
+                    (part.top..part.bottom).flat_map(row).copied().collect()
+                };
+                let mut there = behind.clone();
+                there.shift(-part.left as f32, -part.top as f32);
+                let all = RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                };
+                super::behind::buffered(dc, &part, |dc| compose(shared, dc, &all, &there, &drawn))
+            })
     })
 }
 

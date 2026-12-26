@@ -131,6 +131,15 @@ pub(super) fn room(dpi: u32) -> i32 {
     px(INSET) + px(WIDE).max(2) + px(BESIDE)
 }
 
+/// The gap beside the thumb, pixels, with a ring `ring` pixels deep round what
+/// it scrolls: past the ring, as far as the thumb at its widest still stays in
+/// [`room`], which the layout keeps clear. A ring thicker than Fluent's runs
+/// on under it.
+pub(super) fn beside(ring: i32, dpi: u32) -> i32 {
+    let px = |pt: f32| (pt * dpi as f32 / 96.0).round() as i32;
+    px(INSET).max(ring).min(room(dpi) - px(WIDE).max(2))
+}
+
 /// Where the thumb runs in target `id`, `size` pixels large: the track's top
 /// and length, and the gap beside the thumb, all inside the focus ring of a
 /// list it scrolls while that is round the list.
@@ -143,7 +152,7 @@ fn track(shared: &Shared, id: WidgetId, kind: WidgetKind, s: f32, size: (i32, i3
     Along {
         top,
         length: (size.1 - top - ends - past(ring.bottom)).max(0),
-        beside: inset.max(ring.right),
+        beside: beside(ring.right, (s * 96.0).round() as u32),
     }
 }
 
@@ -481,16 +490,28 @@ fn indicator_message(
         // the pointer passes through it to what the scrim does with it.
         WM_NCHITTEST if covered(shared, id) => Some(LRESULT(HTTRANSPARENT as isize)),
         WM_PAINT => {
-            let palette = super::procs::palette_at(&shared.state.borrow(), hwnd);
+            // The curves that cut what it scrolls cut it too.
+            let (palette, behind) = {
+                let st = shared.state.borrow();
+                let palette = super::procs::palette_at(&st, hwnd);
+                let behind = super::behind::behind_cut(&st, id, hwnd);
+                (
+                    palette,
+                    behind.unwrap_or_else(|| super::behind::Behind::face(palette.face())),
+                )
+            };
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: this window's WM_PAINT; the brush is deleted here.
             unsafe {
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut r = RECT::default();
                 let _ = GetClientRect(hwnd, &mut r);
-                let brush = CreateSolidBrush(colorref(color(palette)));
-                FillRect(hdc, &r, brush);
-                let _ = DeleteObject(brush.into());
+                super::draw::paint_clipped(shared, hdc, &r, &behind, |dc| {
+                    let brush = CreateSolidBrush(colorref(color(palette)));
+                    FillRect(dc, &r, brush);
+                    let _ = DeleteObject(brush.into());
+                    true
+                });
                 let _ = EndPaint(hwnd, &ps);
             }
             Some(LRESULT(0))

@@ -563,6 +563,9 @@ pub(super) fn create_widget(
         _ => {}
     }
 
+    // Outside every subclass above that paints.
+    super::clipping::install(shared, hwnd, id, kind);
+
     // Document order among its siblings (z-order; see `order.rs`), with a
     // NumberInput's up-down kept directly below its EDIT.
     place(shared, id, before);
@@ -1831,6 +1834,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
         let Ok(button) = created else {
             continue; // a missing row degrades the group but breaks nothing
         };
+        super::clipping::install(shared, button, id, WidgetKind::RadioGroup);
         // SAFETY: button is live; EnableWindow raises no core-visible
         // events.
         unsafe {
@@ -2171,6 +2175,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 }
                 super::order::forget(&mut st, w.parent, id);
                 shared.host_strips.borrow_mut().remove(&id.0);
+                shared.curves.borrow_mut().retain(|(of, _), _| *of != id.0);
                 super::behind::set_shadowed(&mut st, w.parent, id, false);
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {

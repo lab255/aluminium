@@ -515,7 +515,7 @@ fn ringed(driver: &Win32TestDriver, id: WidgetId) -> bool {
 
 /// Press and release the primary button in the middle of `rect`, in screen
 /// pixels.
-fn click(driver: &mut Win32TestDriver, rect: RECT) {
+pub(super) fn click(driver: &mut Win32TestDriver, rect: RECT) {
     let mut origin = POINT::default();
     // SAFETY: a plain query on a live window.
     let _ = unsafe { ClientToScreen(driver.window_hwnd(W).unwrap(), &mut origin) };
@@ -822,6 +822,14 @@ fn left_blank(hwnd: HWND) -> usize {
 fn repaint(hwnd: HWND) {
     // SAFETY: a live window of this thread.
     let _ = unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
+}
+
+/// Paint `hwnd` and everything in it again, now.
+pub(super) fn repaint_all(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE};
+    let all = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+    // SAFETY: a live window of this thread.
+    let _ = unsafe { RedrawWindow(Some(hwnd), None, None, all) };
 }
 
 /// When Direct2D or the copy to the window fails in a paint, the button is

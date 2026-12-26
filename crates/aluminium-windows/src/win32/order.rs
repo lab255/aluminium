@@ -371,11 +371,20 @@ fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
 }
 
 /// Give `id`'s window the region it should have now: without what it leaves
-/// to siblings over it (`cuts`), nor its list's focus visual
-/// (`list_focus.rs`).
+/// to siblings over it (`cuts`), its list's focus visual (`list_focus.rs`)
+/// and what the curves it lies in cut (`clipping.rs`). A window that is not
+/// the widget's own has the last alone.
 pub(super) fn apply_region(shared: &Shared, id: WidgetId, hwnd: HWND) {
-    let mut cut = super::list_focus::strips_over(shared, id);
-    cut.extend(shared.state.borrow().cuts.get(&id.0).into_iter().flatten());
+    let mut cut = Vec::new();
+    {
+        let st = shared.state.borrow();
+        if st.widgets.get(&id.0).is_none_or(|w| w.hwnd == hwnd) {
+            cut = super::list_focus::strips_over(shared, id);
+            cut.extend(st.cuts.get(&id.0).into_iter().flatten());
+        }
+        let curves = shared.curves.borrow();
+        cut.extend(curves.get(&(id.0, key(hwnd))).into_iter().flatten());
+    }
     // SAFETY: regions of our own, handed to the system (which owns one
     // once SetWindowRgn succeeds) or deleted; live windows of this thread.
     unsafe {

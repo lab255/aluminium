@@ -555,6 +555,7 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
     };
     let at = ring_at(t, dpi);
     let table = client(table_hwnd);
+    let whole = rect_f(-x, -y, table.right as f32 - x, table.bottom as f32 - y);
     paint_clipped(shared, hdc, &all, &behind, |dc| {
         super::super::draw::paint_layers(shared, dc, &all, &behind);
         let mut marks = Vec::new();
@@ -570,8 +571,7 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
         match at {
             Some(RingAt::Row(index)) => bars.push(row_ring(t, index, &all, dpi, ring)),
             Some(RingAt::Table) => {
-                let edge = rect_f(-x, -y, table.right as f32 - x, table.bottom as f32 - y);
-                bars.push(table_ring(t, edge, dpi, ring));
+                bars.push(table_ring(t, whole, dpi, ring));
             }
             None => {}
         }
@@ -587,7 +587,7 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
         }
     }
     record_fills(shared, t, palette);
-    let strips = host_strips(t, at, &all, dpi, ring);
+    let strips = host_strips(t, at, &all, whole, dpi, ring);
     drop(tables);
     super::super::list_focus::set_host_strips(shared, id, strips);
 }
@@ -679,17 +679,21 @@ pub(super) fn row_ring(t: &Table, index: u32, all: &RECT, dpi: u32, ring: Ring) 
 
 /// The strips the ring needs of the body, in its pixels, which the hosted
 /// cells over them leave to it. They are the ring's box: its corners too.
+/// `whole` is the table in the body's pixels.
 fn host_strips(
     t: &Table,
     at: Option<RingAt>,
     all: &RECT,
+    whole: D2D_RECT_F,
     dpi: u32,
     ring: Ring,
 ) -> Vec<(i32, i32, i32, i32)> {
-    let Some(RingAt::Row(index)) = at else {
-        return Vec::new();
+    let mark = match at {
+        Some(RingAt::Row(index)) => row_ring(t, index, all, dpi, ring),
+        Some(RingAt::Table) => table_ring(t, whole, dpi, ring),
+        None => return Vec::new(),
     };
-    let Mark::Focus { rect, .. } = row_ring(t, index, all, dpi, ring) else {
+    let Mark::Focus { rect, .. } = mark else {
         return Vec::new();
     };
     let (x, y) = (rect.left as i32, rect.top as i32);
@@ -1025,22 +1029,26 @@ pub(super) fn tracks(t: &Table, (w, h): (i32, i32), dpi: u32) -> (Track, Track) 
         (Some(RingAt::Table), Some(l)) => f64::from(l.ring),
         _ => 0.0,
     };
-    // What the ring takes beyond the indicators' own inset.
-    let inset = (ring - (crate::scroll_indicator::INSET * scale).round()).max(0.0);
+    // What the ring takes beyond the indicators' own inset, at the ends of a
+    // track and beside it: there no further than the clearance.
+    let own = (crate::scroll_indicator::INSET * scale).round();
+    let inset = (ring - own).max(0.0);
+    let beside = super::super::overlay_scroll::beside(ring as i32, dpi);
+    let beside = (f64::from(beside) - own).max(0.0);
     // Under a header the ring's top is on that.
     let top = if header_height_px(t, dpi) > 0 {
         0.0
     } else {
         inset
     };
-    let track = Track {
+    let track = |right: f64, bottom: f64| Track {
         x: inset,
         y: top,
-        width: (f64::from(w) - 2.0 * inset).max(0.0),
-        height: (f64::from(h) - top - inset).max(0.0),
+        width: (f64::from(w) - inset - right).max(0.0),
+        height: (f64::from(h) - top - bottom).max(0.0),
         scale,
     };
-    (track, track)
+    (track(beside, inset), track(inset, beside))
 }
 
 /// The vertical and horizontal extents of table `t`, points.

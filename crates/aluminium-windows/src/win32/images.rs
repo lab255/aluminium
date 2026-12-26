@@ -117,7 +117,7 @@ pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
 /// unchanged pixel size (Source/Fit changes); SetFrame passes `false` so
 /// pure moves keep the bitmap. A source that fails to load renders empty.
 pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
-    let (hwnd, source, fit, w_px, h_px, bg, behind, symbol) = {
+    let (hwnd, source, fit, w_px, h_px, bg, symbol) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -128,10 +128,8 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
         let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
         let palette = super::appearance::Palette::of(&st, w.window);
-        let behind = super::behind::behind(&st, id);
-        let bg = behind.color(palette.face());
-        let over = (bg, behind.cut());
-        if !force && (w_px, h_px) == img.size_px && img.behind == Some(over) {
+        let bg = super::behind::behind(&st, id).color(palette.face());
+        if !force && (w_px, h_px) == img.size_px && img.behind == Some(bg) {
             return;
         }
         let symbol = img.symbol.clone().map(|name| {
@@ -141,26 +139,15 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
             );
             (name, composite(tint, bg))
         });
-        (
-            w.hwnd,
-            img.source.clone(),
-            img.fit,
-            w_px,
-            h_px,
-            bg,
-            behind,
-            symbol,
-        )
+        (w.hwnd, img.source.clone(), img.fit, w_px, h_px, bg, symbol)
     };
     let hbitmap = if let Some((name, tint)) = symbol.filter(|_| w_px > 0 && h_px > 0) {
         render_symbol(shared, &name, tint, w_px, h_px, bg)
-            .map(|pixels| super::draw::clip_pixels(shared, &behind, (w_px, h_px), pixels))
             .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
             .unwrap_or_default()
     } else if !source.is_empty() && w_px > 0 && h_px > 0 {
         wic_factory(shared)
             .and_then(|factory| render_image_pixels(shared, &factory, &source, fit, w_px, h_px, bg))
-            .map(|pixels| super::draw::clip_pixels(shared, &behind, (w_px, h_px), pixels))
             .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
             .unwrap_or_default()
     } else {
@@ -172,7 +159,7 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
             return;
         };
         img.size_px = (w_px, h_px);
-        img.behind = Some((bg, behind.cut()));
+        img.behind = Some(bg);
         std::mem::replace(&mut img.hbitmap, hbitmap)
     };
     // SAFETY: STM_SETIMAGE swaps the displayed bitmap and raises no

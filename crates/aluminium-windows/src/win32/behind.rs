@@ -35,7 +35,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-    FillRect, GdiFlush, IntersectClipRect, MapWindowPoints, OffsetViewportOrgEx, RedrawWindow,
+    FillRect, IntersectClipRect, MapWindowPoints, OffsetRect, OffsetViewportOrgEx, RedrawWindow,
     RestoreDC, SaveDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
     HBRUSH, HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SRCCOPY,
 };
@@ -46,6 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// What is at the bottom, behind every layer.
+#[derive(Clone, Copy)]
 pub(super) enum Base {
     Color(Rgba),
     /// A snapshot (`Snapshot`), and where the window being painted is in
@@ -54,6 +55,7 @@ pub(super) enum Base {
 }
 
 /// One painted surface behind a window, in that window's client pixels.
+#[derive(Clone)]
 pub(super) struct Layer {
     pub(super) rect: D2D_RECT_F,
     pub(super) radii: CornerRadii,
@@ -68,11 +70,12 @@ pub(super) struct Layer {
 }
 
 /// Everything behind a window, bottom first.
+#[derive(Clone)]
 pub(super) struct Behind {
     pub(super) base: Base,
     pub(super) layers: Vec<Layer>,
     /// The insides of the outlines the window lies in, those that cut some
-    /// of it: its own drawing stays inside them.
+    /// of what can be seen of it: its own drawing stays inside them.
     pub(super) clips: Vec<Clip>,
     /// The window's size, pixels.
     size: (i32, i32),
@@ -237,18 +240,97 @@ fn layer(
     let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
     let shadows = moved(shadows_on(st, id, Some(except)), (x, y), size);
     Some(Layer {
-        rect: D2D_RECT_F {
-            left: x as f32,
-            top: y as f32,
-            right: (x + width) as f32,
-            bottom: (y + height) as f32,
-        },
+        rect: rect_at((x, y), (width, height)),
         radii: radii_px(w.radii, dpi).fitted(width as f32, height as f32),
         clips: Vec::new(),
         fill: w.background,
         border: border(w, dpi),
         shadows,
     })
+}
+
+fn rect_at((x, y): (i32, i32), (width, height): (i32, i32)) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: x as f32,
+        top: y as f32,
+        right: (x + width) as f32,
+        bottom: (y + height) as f32,
+    }
+}
+
+/// Whether `w` is a surface whose outline can cut what lies in it: it is
+/// rounded, or has a border. A plain one ends where its window does.
+pub(super) fn has_outline(w: &WidgetData) -> bool {
+    w.kind == WidgetKind::Surface && (super::draw::has_radius(w.radii) || w.border_width > 0.0)
+}
+
+/// Where a point at `inside` in hosted widget `w` is in its table's client
+/// area: a host's frame is in its cell, and the rows scroll under it.
+fn in_table(w: &WidgetData, table: &WidgetData, inside: (i32, i32)) -> (i32, i32) {
+    let mut at = [POINT {
+        x: inside.0,
+        y: inside.1,
+    }];
+    // SAFETY: windows of this thread; the point is valid for writes.
+    unsafe {
+        MapWindowPoints(Some(w.hwnd), Some(table.hwnd), &mut at);
+    }
+    (at[0].x, at[0].y)
+}
+
+/// The insides of the outlines that cut widget `id`, in its client pixels:
+/// of what it lies in, and only where some of it can be seen, which the
+/// windows round it decide.
+fn clips(st: &State, id: WidgetId) -> Vec<Clip> {
+    let mut clips = Vec::new();
+    let Some(w) = st.widgets.get(&id.0) else {
+        return clips;
+    };
+    let (_, _, width, height) = rect_px(st, w);
+    let mut seen = rect_at((0, 0), (width, height));
+    let mut current = w;
+    let (mut dx, mut dy) = (0, 0);
+    loop {
+        let inside = (dx, dy);
+        let (x, y, ..) = rect_px(st, current);
+        dx += x;
+        dy += y;
+        let within = match current.parent {
+            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
+            NativeParent::TableCell(cell) => cell.table,
+            _ => break,
+        };
+        let Some(p) = st.widgets.get(&within.0) else {
+            break;
+        };
+        if matches!(current.parent, NativeParent::TableCell(_)) {
+            (dx, dy) = in_table(current, p, inside);
+        }
+        let (_, _, width, height) = rect_px(st, p);
+        let rect = rect_at((-dx, -dy), (width, height));
+        seen.left = seen.left.max(rect.left);
+        seen.top = seen.top.max(rect.top);
+        seen.right = seen.right.min(rect.right);
+        seen.bottom = seen.bottom.min(rect.bottom);
+        if has_outline(p) {
+            let dpi = st.windows.get(&p.window.0).map_or(96, |d| d.dpi);
+            let radii = radii_px(p.radii, dpi).fitted(width as f32, height as f32);
+            let border = border(p, dpi).map_or(0.0, |(_, width)| width);
+            let (rect, radii) = inset(rect, radii, border);
+            clips.push(Clip { rect, radii });
+        }
+        current = p;
+    }
+    if seen.left >= seen.right || seen.top >= seen.bottom {
+        return Vec::new();
+    }
+    clips.retain(|c| !c.holds(&seen));
+    clips
+}
+
+/// Whether an outline cuts some of what can be seen of widget `id`.
+pub(super) fn is_cut(st: &State, id: WidgetId) -> bool {
+    !clips(st, id).is_empty()
 }
 
 /// A surface's border: its colour as given, and its width in pixels.
@@ -266,10 +348,35 @@ pub(super) fn behind(st: &State, id: WidgetId) -> Behind {
     gather(st, id, true)
 }
 
+/// What lies behind `hwnd`, a window of widget `id`'s: its own, one in it (a
+/// radio button), or one over it (a scroll indicator). `None` where no outline
+/// cuts it.
+pub(super) fn behind_cut(st: &State, id: WidgetId, hwnd: HWND) -> Option<Behind> {
+    if !is_cut(st, id) {
+        return None;
+    }
+    let mut behind = behind(st, id);
+    let own = st.widgets.get(&id.0)?.hwnd;
+    if own != hwnd {
+        // Between the windows, frames included: a tall one-line editor has
+        // its client area in the middle.
+        let (mut at, mut from) = (RECT::default(), RECT::default());
+        // SAFETY: plain queries on live windows, and a rectangle of our own.
+        unsafe {
+            GetWindowRect(hwnd, &mut at).ok()?;
+            GetWindowRect(own, &mut from).ok()?;
+            let _ = OffsetRect(&mut at, -from.left, -from.top);
+        }
+        behind.shift(-at.left as f32, -at.top as f32);
+        let whole = rect_at((0, 0), (at.right - at.left, at.bottom - at.top));
+        behind.clips.retain(|c| !c.holds(&whole));
+    }
+    (!behind.clips.is_empty()).then_some(behind)
+}
+
 /// `behind`, with the snapshot of `id` itself only if `own`.
 fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
     let mut layers: Vec<Layer> = Vec::new(); // topmost first, until the end
-    let mut clips: Vec<Clip> = Vec::new();
     let mut size = (0, 0);
     let mut palette = Palette::Light;
     if let Some(w) = st.widgets.get(&id.0) {
@@ -313,7 +420,6 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
                     let clip = l.inside();
                     if !clip.covers(size) {
                         layers.iter_mut().for_each(|l| l.clips.push(clip));
-                        clips.push(clip);
                     }
                     layers.push(l);
                 }
@@ -348,19 +454,7 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
                         layers.push(fill(background));
                     }
                 }
-                // Where the target is in the table's client area: a host's
-                // frame is in its cell, and the rows scroll under it.
-                let mut at = [POINT {
-                    x: inside.0,
-                    y: inside.1,
-                }];
-                // SAFETY: windows of this thread; the point is valid for
-                // writes.
-                unsafe {
-                    MapWindowPoints(Some(w.hwnd), Some(table.hwnd), &mut at);
-                }
-                dx = at[0].x;
-                dy = at[0].y;
+                (dx, dy) = in_table(w, table, inside);
                 current = cell.table;
             }
             // The window's face, with the shadows of what is on it.
@@ -389,29 +483,36 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
     Behind {
         base,
         layers,
-        clips,
+        clips: clips(st, id),
         size,
     }
 }
 
 impl Clip {
     /// Whether the whole of a window of `(w, h)` is inside, corners and all.
-    fn covers(&self, (w, h): (i32, i32)) -> bool {
-        let (l, t) = (self.rect.left, self.rect.top);
-        let (r, b) = (self.rect.right, self.rect.bottom);
-        let (w, h) = (w as f32, h as f32);
-        if l > 0.0 || t > 0.0 || r < w || b < h {
+    fn covers(&self, size: (i32, i32)) -> bool {
+        self.holds(&rect_at((0, 0), size))
+    }
+
+    /// Whether the whole of `part` is inside, corners and all.
+    fn holds(&self, part: &D2D_RECT_F) -> bool {
+        // How far inside each edge it stays.
+        let l = part.left - self.rect.left;
+        let t = part.top - self.rect.top;
+        let r = self.rect.right - part.right;
+        let b = self.rect.bottom - part.bottom;
+        if l < 0.0 || t < 0.0 || r < 0.0 || b < 0.0 {
             return false;
         }
-        // Each corner of the window against the arc nearest to it: `x` and
-        // `y` are its distances from the layer's two edges there.
+        // Each corner of it against the arc nearest to it: `x` and `y` are
+        // its distances from the layer's two edges there.
         let clear = |x: f32, y: f32, radius: f32| {
             x >= radius || y >= radius || (radius - x).hypot(radius - y) <= radius
         };
-        clear(-l, -t, self.radii.top_left)
-            && clear(r - w, -t, self.radii.top_right)
-            && clear(r - w, b - h, self.radii.bottom_right)
-            && clear(-l, b - h, self.radii.bottom_left)
+        clear(l, t, self.radii.top_left)
+            && clear(r, t, self.radii.top_right)
+            && clear(r, b, self.radii.bottom_right)
+            && clear(l, b, self.radii.bottom_left)
     }
 }
 
@@ -471,10 +572,51 @@ impl Behind {
         !self.clips.is_empty() || self.layers.iter().any(crosses)
     }
 
-    /// A fingerprint of everything found, if an outline cuts the window:
-    /// what a picture kept of it was cut to, and shows beyond.
-    pub(super) fn cut(&self) -> Option<u64> {
-        (!self.clips.is_empty()).then(|| fingerprint(self))
+    /// The parts of the window, or of one in it that this was shifted for, of
+    /// `size` pixels, that the clips may cut, none over another: along the top
+    /// and the bottom, then the sides between those.
+    pub(super) fn bands(&self, size: (i32, i32)) -> Vec<RECT> {
+        bands(&self.clips, size)
+    }
+
+    /// The pixels of a window of `size` that the clips cut, even in part, as
+    /// left, top, width and height, by runs of rows: what a window region
+    /// takes from a control that paints as it likes.
+    pub(super) fn holes(&self, (w, h): (i32, i32)) -> Vec<super::list_focus::Px> {
+        // The columns of row `y` that are inside, all of each pixel.
+        let inside = |y: i32| {
+            let (mut from, mut to) = (0, w);
+            for Clip { rect, radii } in &self.clips {
+                let (above, below) = (y as f32 - rect.top, rect.bottom - (y + 1) as f32);
+                if above < 0.0 || below < 0.0 {
+                    return (w, w);
+                }
+                // How far in the arc of a corner is, `off` from its edge.
+                let arc = |radius: f32, off: f32| match radius - off {
+                    dy if dy > 0.0 => radius - (radius * radius - dy * dy).max(0.0).sqrt(),
+                    _ => 0.0,
+                };
+                let left = arc(radii.top_left, above).max(arc(radii.bottom_left, below));
+                let right = arc(radii.top_right, above).max(arc(radii.bottom_right, below));
+                from = from.max((rect.left + left - 0.01).ceil() as i32);
+                to = to.min((rect.right - right + 0.01).floor() as i32);
+            }
+            if from < to {
+                (from, to)
+            } else {
+                (w, w)
+            }
+        };
+        let mut holes = Vec::new();
+        let mut y = 0;
+        while y < h && !self.clips.is_empty() {
+            let (from, to) = inside(y);
+            let rows = (y..h).take_while(|y| inside(*y) == (from, to)).count() as i32;
+            let run = [(0, y, from, rows), (to, y, w - to, rows)];
+            holes.extend(run.into_iter().filter(|hole| hole.2 > 0));
+            y += rows;
+        }
+        holes
     }
 
     /// Move everything found by `(x, y)`: for a child window at `(-x, -y)`.
@@ -549,6 +691,47 @@ impl Behind {
             },
         }
     }
+}
+
+/// See [`Behind::bands`].
+fn bands(clips: &[Clip], (w, h): (i32, i32)) -> Vec<RECT> {
+    // How deep each edge's band is: to the end of the arcs there, or of what
+    // lies beyond the edge, and a pixel for the smoothing.
+    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
+    for Clip { rect, radii } in clips {
+        let deep = |past: f32| {
+            if past > 0.0 {
+                past.ceil() as i32 + 1
+            } else {
+                0
+            }
+        };
+        let (tl, tr) = (radii.top_left, radii.top_right);
+        let (bl, br) = (radii.bottom_left, radii.bottom_right);
+        top = top.max(deep(rect.top + tl.max(tr)));
+        bottom = bottom.max(deep(h as f32 - rect.bottom + bl.max(br)));
+        left = left.max(deep(rect.left));
+        right = right.max(deep(w as f32 - rect.right));
+    }
+    let top = top.min(h);
+    let bottom = (h - bottom).max(top);
+    let left = left.min(w);
+    let right = (w - right).max(left);
+    let band = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    [
+        band(0, 0, w, top),
+        band(0, bottom, w, h),
+        band(0, top, left, bottom),
+        band(right, top, w, bottom),
+    ]
+    .into_iter()
+    .filter(|r| r.left < r.right && r.top < r.bottom)
+    .collect()
 }
 
 /// The colour behind widget `id` (see [`Behind::color`]).
@@ -953,31 +1136,20 @@ impl Drop for Buffer {
     }
 }
 
-/// What `paint` draws in a window of `w` by `h` pixels, top row first (blue
-/// in each pixel's low byte; the high one means nothing).
-pub(super) fn painted(
-    like: HDC,
-    w: i32,
-    h: i32,
-    paint: impl FnOnce(HDC) -> bool,
-) -> Option<Vec<u32>> {
-    let buffer = Buffer::new(like, w, h)?;
-    if !paint(buffer.dc) {
-        return None;
-    }
-    // SAFETY: GDI has finished with the section's `w * h` pixels, which
-    // live as long as the buffer.
-    unsafe {
-        let _ = GdiFlush();
-        let pixels = std::slice::from_raw_parts(buffer.bits.cast::<u32>(), (w * h) as usize);
-        Some(pixels.to_vec())
-    }
-}
-
 /// Draw with `paint` into a bitmap of `rect`'s size, then copy it to `hdc`.
 /// Direct2D ignores a DC's origin and clipping, which a DC handed over with
 /// `WM_PRINTCLIENT` has. False when `paint` fails or `hdc` got nothing.
 pub(super) fn buffered(hdc: HDC, rect: &RECT, paint: impl FnOnce(HDC) -> bool) -> bool {
+    buffered_with(hdc, rect, |dc, _| paint(dc))
+}
+
+/// [`buffered`], for a painter that reads what it drew: the bitmap's pixels
+/// come with its DC, top row first (blue in the low byte of each).
+pub(super) fn buffered_with(
+    hdc: HDC,
+    rect: &RECT,
+    paint: impl FnOnce(HDC, *const u32) -> bool,
+) -> bool {
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     if w <= 0 || h <= 0 {
         return true;
@@ -985,7 +1157,7 @@ pub(super) fn buffered(hdc: HDC, rect: &RECT, paint: impl FnOnce(HDC) -> bool) -
     let Some(buffer) = Buffer::new(hdc, w, h) else {
         return false;
     };
-    if !paint(buffer.dc) {
+    if !paint(buffer.dc, buffer.bits.cast()) {
         return false;
     }
     #[cfg(test)]
