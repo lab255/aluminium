@@ -1040,9 +1040,11 @@ pub fn pane_view(p: Prefs, pane: Pane) -> View {
     page.child(untrack(move || content())).into()
 }
 
-/// The current pane's content, in a page.
+/// The current pane's content, in a page. The key makes another pane another
+/// view, which starts with nothing typed and scrolled to its top.
 fn content(p: Prefs) -> View {
-    Dyn::new(move || pane_view(p, p.pane.get().unwrap_or(Pane::General)))
+    let shown = move || p.pane.get().unwrap_or(Pane::General);
+    Dyn::new(move || pane_view(p, shown()).key(shown().title()))
         .grow()
         .into()
 }

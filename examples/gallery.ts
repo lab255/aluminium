@@ -1197,7 +1197,8 @@ function content(): View {
     const [name, title, body] = page(id);
     // The state matrices use the whole width; the rest keep a readable column.
     const full = id === 'controls' || id === 'kit' || id === 'navigation';
-    return ui.Page({ contentWidth: full ? 'full' : 'readable', gap: 'group' },
+    // Another page is another view, however alike their controls are.
+    return ui.Page({ key: name, contentWidth: full ? 'full' : 'readable', gap: 'group' },
       ui.Text({ text: title, role: 'title1', testId: `nav.${name}` }), ...body);
   }).grow();
 }
