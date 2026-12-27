@@ -350,6 +350,7 @@ impl From<CellGrid> for View {
         View {
             place: None,
             node: ViewNode::Scoped(ScopedView {
+                told: None,
                 shape: crate::view::ViewShape::Unknown,
                 build: Box::new(move || {
                     let core = grid.handle.0.clone();

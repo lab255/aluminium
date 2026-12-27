@@ -361,11 +361,11 @@ About keys:
 
 What is open over a view goes with it. The calendar or colour panel of a
 picker stays open, with what the user has done in it, where the view that takes
-over the widget edits the same signal (in TypeScript: is the same component; give
-it another `key` where it is for something else). The menu of a row or of a
-drawn select stays open while it reads the same
-([Menus](WIDGETS.md#menus)). To close one with the change, give the view
-another key.
+over the widget edits the same signal (in TypeScript also where it is given a
+plain value; give it another `key` where it is for something else). The menu of a row or of a
+drawn select stays open while it reads the same, that of a row only in a list of
+the same collection ([Menus](WIDGETS.md#menus)). To close one with the change,
+give the view another key.
 
 A view whose child was found is patched onto it, unless the old node has a
 prop applied that the new build does not give and that has no default (a

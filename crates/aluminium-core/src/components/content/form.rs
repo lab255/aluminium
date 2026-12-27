@@ -774,6 +774,14 @@ fn label_column_fits(width: f32, theme: &Theme) -> bool {
 /// A view built at mount inside a reactive scope of its own, where the
 /// theme in scope can be looked up and kept.
 pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
+    scoped_for(None, build)
+}
+
+/// [`scoped`], where `told` hears the key the app gives the view.
+pub(crate) fn scoped_for(
+    told: Option<crate::view::presentation::Collection>,
+    build: impl FnOnce() -> View + 'static,
+) -> View {
     View {
         place: None,
         node: ViewNode::Scoped(ScopedView {
@@ -782,6 +790,7 @@ pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
             scope: None,
             control: None,
             inline: None,
+            told,
         }),
     }
 }

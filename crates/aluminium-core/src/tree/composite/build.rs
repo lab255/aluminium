@@ -732,6 +732,7 @@ impl CellFactory {
         View {
             place: None,
             node: crate::view::ViewNode::Scoped(crate::view::ScopedView {
+                told: None,
                 shape: crate::view::ViewShape::Unknown,
                 build: Box::new(build),
                 scope: None,

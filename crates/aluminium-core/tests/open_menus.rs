@@ -6,8 +6,11 @@
 
 mod common;
 use aluminium_core::components::content::{
-    BuildRows, Cell, List as Rows, ListRow, Table, TableColumn,
+    BuildRows, Cell, List as Rows, ListItem, ListRow, Table, TableColumn, TableColumnProps,
+    TableItem,
 };
+use aluminium_core::components::layout::ControlSizeScope;
+use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
 use aluminium_core::headless::headless_capabilities;
 use aluminium_core::reactive::on_cleanup;
 use aluminium_core::rows::RowStore;
@@ -99,6 +102,11 @@ impl Rowed {
 /// `kind` of rows: ada, bea and cyd, in a view that is built again with
 /// `around`, on a backend without tables.
 fn rows(kind: &'static str) -> (HeadlessUi, Rowed) {
+    rows_on(kind, false)
+}
+
+/// [`rows`], on a backend with or without tables.
+fn rows_on(kind: &'static str, tables: bool) -> (HeadlessUi, Rowed) {
     let slot = Rc::new(RefCell::new(None));
     let to = slot.clone();
     let window = Window::new("Rows", move || {
@@ -122,7 +130,7 @@ fn rows(kind: &'static str) -> (HeadlessUi, Rowed) {
         .into()
     });
     let mut caps = headless_capabilities();
-    caps.tables = false;
+    caps.tables = tables;
     let app = App::new().window(window.size(480.0, 400.0));
     let mut ui = HeadlessUi::with_capabilities(app, caps);
     ui.flush();
@@ -318,7 +326,7 @@ fn the_handlers_of_a_menu_go_once_with_the_build_they_are_of() {
         };
         Rows::new(|| vec!["ada"], |t| *t, |t| ListRow::new(*t))
             .context_menu(menu)
-            .into()
+            .key("people")
     });
     let (row, first) = open_on(&mut ui, "ada");
     for now in 1..3 {
@@ -377,10 +385,10 @@ fn a_menu_goes_with_its_widget() {
         }
         let rows = Rows::new(|| vec!["ada"], |t| *t, |t| ListRow::new(*t));
         if now == 2 {
-            return rows.into();
+            return rows.key("people");
         }
         let menu = |_| Menu::new("").item(MenuItem::new("Go", || {}));
-        rows.context_menu(menu).into()
+        rows.context_menu(menu).key("people")
     });
     // To another widget, and to the same rows without a menu.
     for next in [1, 2] {
@@ -446,3 +454,380 @@ fn the_menu_of_a_drawn_select_stays_open_while_its_items_stay() {
         assert_eq!(opening(&ui), None, "{what}");
     }
 }
+
+// ---- which collection ----------------------------------------------------------
+
+/// Where a list has its rows from, and what tells one from another.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    Store,
+    Signal,
+    /// A closure, or the items of a sidebar: nothing tells.
+    Closure,
+    /// The same, with a key of the app's.
+    Key,
+}
+
+type Names = Vec<String>;
+
+/// Two teams with the same row keys, one of them shown.
+#[derive(Clone)]
+struct Teams {
+    stores: [RowStore<String>; 2],
+    names: [Signal<Names>; 2],
+    listed: [Signal<Vec<ListItem<String>>>; 2],
+    tabled: [Signal<Vec<TableItem<String>>>; 2],
+    team: Signal<usize>,
+    around: Signal<usize>,
+    log: Log,
+}
+
+fn list_items(names: &[String]) -> Vec<ListItem<String>> {
+    let item = |name: &String| ListItem::new(name.clone(), ListRow::new(name.clone()).props);
+    names.iter().map(item).collect()
+}
+
+fn table_items(names: &[String]) -> Vec<TableItem<String>> {
+    let item = |name: &String| TableItem::new(name.clone(), vec![Cell::text(name.clone()).props]);
+    names.iter().map(item).collect()
+}
+
+impl Teams {
+    fn new() -> Self {
+        let names: Names = ["ada", "bea"].map(String::from).to_vec();
+        let two = [names.clone(), names];
+        Teams {
+            stores: two.clone().map(RowStore::new),
+            listed: two.clone().map(|names| signal(list_items(&names))),
+            tabled: two.clone().map(|names| signal(table_items(&names))),
+            names: two.map(signal),
+            team: signal(0),
+            around: signal(0),
+            log: Log::default(),
+        }
+    }
+
+    /// A row more in front of the team shown.
+    fn joined(&self) {
+        let team = self.team.get();
+        self.stores[team].splice(0..0, ["cyd".to_string()]);
+        self.names[team].update(|names| names.insert(0, "cyd".into()));
+        let names = self.names[team].get();
+        self.listed[team].set(list_items(&names));
+        self.tabled[team].set(table_items(&names));
+    }
+
+    fn view(&self, kind: &'static str, source: Source) -> View {
+        let (team, build) = (self.team.get(), self.around.get());
+        let log = self.log.clone();
+        let menu = move |rows: Names| {
+            let log = log.clone();
+            let run = move || {
+                let rows = rows.join("+");
+                log.borrow_mut().push(format!("{team}: {rows} {build}"));
+            };
+            Menu::new("").item(MenuItem::new("Remove", run))
+        };
+        let names = self.names[team];
+        let key = |name: &String| name.clone();
+        let view: View = match kind {
+            "Sidebar" => {
+                let item = |name: &String| SidebarItem::new(name.clone(), name.clone());
+                let section = SidebarSection::new("Team");
+                let section = names.with(|names| {
+                    let items = names.iter().map(item);
+                    items.fold(section, |section, item| section.item(item))
+                });
+                Sidebar::new(signal(None))
+                    .section(section)
+                    .context_menu(move |name| menu(vec![name]))
+                    .into()
+            }
+            "Table" => {
+                let name = |t: &String| Cell::text(t.clone());
+                let name = TableColumn::new("name", "Name", name);
+                match source {
+                    Source::Store => Table::from_store(&self.stores[team], key)
+                        .column(name)
+                        .context_menu(menu)
+                        .into(),
+                    Source::Signal => {
+                        let columns = vec![TableColumnProps::new("name", "Name")];
+                        Table::from_items(columns, self.tabled[team])
+                            .context_menu(menu)
+                            .into()
+                    }
+                    _ => Table::new(move || names.get(), key)
+                        .column(name)
+                        .context_menu(menu)
+                        .into(),
+                }
+            }
+            _ => {
+                let rows = match kind {
+                    "List of all" => BuildRows::All,
+                    _ => BuildRows::Visible,
+                };
+                let row = |name: &String| ListRow::new(name.clone());
+                match source {
+                    Source::Store => Rows::from_store(&self.stores[team], key, row)
+                        .build_rows(rows)
+                        .context_menu(menu)
+                        .into(),
+                    Source::Signal => Rows::from_items(self.listed[team])
+                        .build_rows(rows)
+                        .context_menu(menu)
+                        .into(),
+                    _ => Rows::new(move || names.get(), key, row)
+                        .build_rows(rows)
+                        .context_menu(menu)
+                        .into(),
+                }
+            }
+        };
+        match source {
+            Source::Key => view.key(format!("team {team}")),
+            _ => view,
+        }
+    }
+}
+
+/// Every kind of rows, on a backend with tables (`true`) and without, from
+/// every source it takes.
+fn collections() -> Vec<(&'static str, bool, Source)> {
+    let mut all = Vec::new();
+    for tables in [false, true] {
+        for kind in ["List of all", "List of visible", "Table", "Sidebar"] {
+            for source in [Source::Store, Source::Signal, Source::Closure, Source::Key] {
+                let own = matches!(source, Source::Closure | Source::Key);
+                if kind != "Sidebar" || own {
+                    all.push((kind, tables, source));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The team in a view that is built again with it and with what is around.
+fn teams(kind: &'static str, tables: bool, source: Source) -> (HeadlessUi, Teams) {
+    let slot = Rc::new(RefCell::new(None));
+    let to = slot.clone();
+    let window = Window::new("Teams", move || {
+        let app = Teams::new();
+        *to.borrow_mut() = Some(app.clone());
+        Dyn::new(move || app.view(kind, source)).into()
+    });
+    let mut caps = headless_capabilities();
+    caps.tables = tables;
+    let app = App::new().window(window.size(480.0, 400.0));
+    let mut ui = HeadlessUi::with_capabilities(app, caps);
+    ui.flush();
+    let app = slot.borrow_mut().take().expect("built");
+    (ui, app)
+}
+
+/// The native tables on screen.
+fn native_tables(ui: &HeadlessUi) -> Vec<WidgetId> {
+    let tables = ui.widgets.iter();
+    let tables = tables.filter(|(_, w)| w.kind == WidgetKind::Table);
+    tables.map(|(id, _)| *id).collect()
+}
+
+/// [`open_on`], where the row may be one of a native table.
+fn open_row(ui: &mut HeadlessUi, title: &str) -> u64 {
+    for table in native_tables(ui) {
+        let at = (0..ui.table(table).count).find(|at| {
+            let row = ui.table(table).row(*at);
+            row.is_some_and(|row| row.cells[0].text == title)
+        });
+        if at.is_some() {
+            assert!(ui.context_click_row(table, at));
+            return opening(ui).expect("a menu");
+        }
+    }
+    open_on(ui, title).1
+}
+
+/// "Remove" never goes to another team's row of the same key, though the menu
+/// reads the same there: a menu goes on only with what is certainly the same
+/// collection.
+#[test]
+fn a_menu_does_not_go_to_another_collection() {
+    for (kind, tables, source) in collections() {
+        let at = format!("{kind}, tables {tables}, {source:?}");
+        // The same team in a new build: only a closure cannot tell.
+        let (mut ui, app) = teams(kind, tables, source);
+        let first = open_row(&mut ui, "ada");
+        for build in 1..3 {
+            app.around.set(build);
+            ui.flush();
+        }
+        if source == Source::Closure {
+            assert_eq!(opening(&ui), None, "{at}");
+        } else {
+            assert_eq!(opening(&ui), Some(first), "{at}");
+            ui.choose_context_menu_item(&["Remove"]).unwrap();
+            assert_eq!(*app.log.borrow(), ["0: ada 2"], "{at}");
+        }
+
+        // The other team.
+        let (mut ui, app) = teams(kind, tables, source);
+        open_row(&mut ui, "ada");
+        let item = ui.context_menu_item(&["Remove"]).unwrap().id;
+        app.team.set(1);
+        ui.flush();
+        assert_eq!(opening(&ui), None, "{at}");
+        let window = ui.windows.keys().next().copied();
+        ui.deliver(Event::MenuAction { item, window });
+        assert!(app.log.borrow().is_empty(), "{at}");
+        // Whose own menu is as ever.
+        open_row(&mut ui, "ada");
+        ui.choose_context_menu_item(&["Remove"]).unwrap();
+        assert_eq!(*app.log.borrow(), ["1: ada 0"], "{at}");
+
+        // A row more in the list that stays mounted: also from a closure.
+        // The items of a sidebar are of what is around it.
+        if kind != "Sidebar" {
+            let (mut ui, app) = teams(kind, tables, source);
+            let first = open_row(&mut ui, "ada");
+            app.joined();
+            ui.flush();
+            assert_eq!(opening(&ui), Some(first), "{at}");
+            ui.choose_context_menu_item(&["Remove"]).unwrap();
+            assert_eq!(*app.log.borrow(), ["0: ada 0"], "{at}");
+        }
+    }
+}
+
+/// The key of a scope that stands for the list is the list's.
+#[test]
+fn a_key_of_a_scope_around_a_list_is_its_own() {
+    let (mut ui, turn) = built_again(|now| {
+        let menu = |_| Menu::new("").item(MenuItem::new("Go", || {}));
+        let rows = Rows::new(|| vec!["ada"], |t| *t, |t| ListRow::new(*t));
+        let small = ControlSizeScope::new(ControlSize::Small, rows.context_menu(menu));
+        small.key(format!("team {}", now / 10))
+    });
+    let (_, first) = open_on(&mut ui, "ada");
+    for now in [1, 2] {
+        turn.set(now);
+        ui.flush();
+        assert_eq!(opening(&ui), Some(first), "{now}");
+    }
+    turn.set(10);
+    ui.flush();
+    assert_eq!(opening(&ui), None);
+}
+
+/// The key is the list's own. One further up says which of its siblings that
+/// view is, and nothing of where a list in it has its rows from.
+#[test]
+fn a_key_further_up_does_not_tell_the_collection() {
+    let (mut ui, turn) = built_again(|_| {
+        let menu = |_| Menu::new("").item(MenuItem::new("Go", || {}));
+        let rows = Rows::new(|| vec!["ada"], |t| *t, |t| ListRow::new(*t));
+        Column::new().child(rows.context_menu(menu)).key("people")
+    });
+    let (row, _) = open_on(&mut ui, "ada");
+    turn.set(1);
+    ui.flush();
+    assert!(ui.widgets.contains_key(&row));
+    assert_eq!(opening(&ui), None);
+}
+
+// ---- the menu of the rows' surface ---------------------------------------------
+
+/// Ask for the menu of all that is selected: with the Menu key, or by a click
+/// below the rows.
+fn open_below(ui: &mut HeadlessUi, below: bool) -> u64 {
+    if let Some(table) = native_tables(ui).first().copied() {
+        assert!(match below {
+            true => ui.context_click_row(table, None),
+            false => ui.request_context_menu(table, 4.0, 4.0),
+        });
+        return opening(ui).expect("a menu");
+    }
+    let mut id = ui.find_by_text("ada").expect("the row");
+    let mut menus = 0;
+    while menus < 2 {
+        id = match ui.widget(id).parent {
+            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
+            other => panic!("no menu round it: {other:?}"),
+        };
+        menus += usize::from(ui.widget(id).context_menu);
+    }
+    assert!(ui.request_context_menu(id, 4.0, 4.0));
+    opening(ui).expect("a menu")
+}
+
+/// The menu of the selection belongs to no row. It closes with each of the
+/// rows it acts on all the same, and only with those.
+#[test]
+fn a_menu_opened_below_the_rows_closes_with_one_of_its_rows() {
+    let changes: [(&str, bool, fn(&Rowed)); 7] = [
+        ("a row goes", false, |a| {
+            a.store.splice(0..1, []);
+        }),
+        ("the other row goes", false, |a| {
+            a.store.splice(1..2, []);
+        }),
+        ("a row is disabled", false, |a| a.disabled.set(Some("bea"))),
+        ("all rows are others", false, |a| {
+            a.store.splice(0..3, ["dan".to_string()]);
+        }),
+        ("a row of none of its own goes", true, |a| {
+            a.store.splice(2..3, []);
+        }),
+        ("another is disabled", true, |a| a.disabled.set(Some("cyd"))),
+        ("one more", true, |a| a.store.splice(0..0, ["new".into()])),
+    ];
+    for kind in COMPOSED {
+        for (tables, below) in [(false, false), (true, false), (true, true)] {
+            for (what, stays, change) in changes {
+                let at = format!("{kind}, tables {tables}, below {below}: {what}");
+                let (mut ui, app) = rows_on(kind, tables);
+                app.selected.set(vec!["ada".into(), "bea".into()]);
+                ui.flush();
+                let first = open_below(&mut ui, below);
+                change(&app);
+                ui.flush();
+                assert_eq!(opening(&ui), stays.then_some(first), "{at}");
+                if stays {
+                    assert_eq!(choose(&mut ui, &app), "ada+bea 0", "{at}");
+                }
+                assert!(app.log.borrow().is_empty(), "{at}");
+            }
+        }
+    }
+}
+
+/// So does the menu of a row of a native table, which no build of a view
+/// tells of its rows.
+#[test]
+fn a_menu_of_a_native_row_closes_with_one_of_its_rows() {
+    let changes: [Change; 3] = [
+        ("its row goes", |a| {
+            a.store.splice(0..1, []);
+        }),
+        ("the other of its rows goes", |a| {
+            a.store.splice(1..2, []);
+        }),
+        ("the other of its rows is disabled", |a| {
+            a.disabled.set(Some("bea"))
+        }),
+    ];
+    for kind in ["List of visible", "Table"] {
+        for (what, change) in changes {
+            let (mut ui, app) = rows_on(kind, true);
+            app.selected.set(vec!["ada".into(), "bea".into()]);
+            ui.flush();
+            open_row(&mut ui, "ada");
+            change(&app);
+            ui.flush();
+            assert_eq!(opening(&ui), None, "{kind}: {what}");
+        }
+    }
+}
+
+// ---- what is on screen ------------------------------------------------------------------

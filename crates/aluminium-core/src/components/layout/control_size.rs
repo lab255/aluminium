@@ -106,6 +106,7 @@ impl From<ControlSizeScope> for View {
         View {
             place,
             node: ViewNode::Scoped(ScopedView {
+                told: None,
                 shape,
                 build: Box::new(move || {
                     provide_context(InheritedControlSize(size));

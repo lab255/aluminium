@@ -11,6 +11,7 @@ use super::{CoreInner, Host, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
+use crate::view::presentation::Collection;
 use crate::view::{
     Element, ElementKind, KeyedDriver, Place, ScopedView, StandsFor, View, ViewNode, ViewShape,
 };
@@ -63,11 +64,13 @@ pub(super) fn mount_view_at(
             host
         }
         ViewNode::Scoped(sv) => {
+            let told = sv.told.clone();
             let node = in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?;
             if let ViewShape::Control(kind) = shape {
                 rc.borrow_mut().controls.insert(node, kind);
             }
             note_inline(rc, node, stands_for);
+            tell_place(told, place.as_deref());
             note_place(rc, node, place);
             return Some(node);
         }
@@ -97,7 +100,7 @@ pub(crate) fn resolved(view: View) -> View {
         let node = ViewNode::Scoped(sv);
         return View { node, ..view };
     }
-    let known = sv.inline;
+    let (known, told) = (sv.inline, sv.told.clone());
     let (scope, mut child) = in_view_scope(sv, resolved);
     let inline = match child.stands_for() {
         found @ Some(StandsFor::Adopted(_)) => found,
@@ -107,11 +110,20 @@ pub(crate) fn resolved(view: View) -> View {
         place: Place::of_scope(view.place, child.place.take()),
         node: ViewNode::Scoped(ScopedView {
             shape: child.shape(),
+            told: told.or(child.told()),
             build: Box::new(move || child),
             scope: Some(scope),
             control: None,
             inline,
         }),
+    }
+}
+
+/// Tell a list the key the app gave it, if any: the outermost scope around
+/// it, which is told last, knows the whole of it.
+pub(super) fn tell_place(told: Option<Collection>, place: Option<&Place>) {
+    if let Some(told) = told {
+        told.is_at(place);
     }
 }
 

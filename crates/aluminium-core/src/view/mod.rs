@@ -150,6 +150,14 @@ impl View {
         }
     }
 
+    /// See [`ScopedView::told`].
+    pub(crate) fn told(&self) -> Option<presentation::Collection> {
+        match &self.node {
+            ViewNode::Scoped(sv) => sv.told.clone(),
+            _ => None,
+        }
+    }
+
     /// Make this view stand for the composite `id`. An adopted node stands
     /// for itself, whatever is around it, and a keyed list keeps its place.
     pub(crate) fn inlined(mut self, id: crate::runtime::tree::NodeId) -> View {
@@ -228,6 +236,7 @@ impl View {
                 View {
                     place: self.place.take(),
                     node: ViewNode::Scoped(ScopedView {
+                        told: None,
                         shape: ViewShape::Unknown,
                         control: Some((ScopedControl::Kind(el.kind), GivenWidth::Client(style))),
                         inline: self.stands_for(),

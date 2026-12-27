@@ -213,10 +213,12 @@ fn list_fills_the_rest(child: View) -> View {
             scope,
             control,
             inline,
+            told,
         }) => {
             return View {
                 place,
                 node: ViewNode::Scoped(ScopedView {
+                    told,
                     shape,
                     build: Box::new(move || list_fills_the_rest(build())),
                     scope,
@@ -287,6 +289,7 @@ fn title_view(title: std::rc::Rc<dyn Fn() -> String>, test_id: Option<&str>) -> 
     View {
         place: None,
         node: ViewNode::Scoped(ScopedView {
+            told: None,
             shape: crate::view::ViewShape::Unknown,
             build: Box::new(move || {
                 let theme = crate::theme::use_theme();

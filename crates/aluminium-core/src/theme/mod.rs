@@ -918,6 +918,7 @@ impl From<ThemeScope> for View {
         View {
             place,
             node: ViewNode::Scoped(ScopedView {
+                told: None,
                 shape,
                 // Runs at mount, in the scope's own reactive scope.
                 build: Box::new(move || {

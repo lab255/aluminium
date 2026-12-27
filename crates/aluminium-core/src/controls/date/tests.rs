@@ -2796,6 +2796,7 @@ fn only_a_picker_is_a_pickers_field_to_a_form() {
             let segmented = || View {
                 place: None,
                 node: crate::view::ViewNode::Scoped(crate::view::ScopedView {
+                    told: None,
                     shape: crate::view::ViewShape::Unknown,
                     scope: None,
                     control: Some((

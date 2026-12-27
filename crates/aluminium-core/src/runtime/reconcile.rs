@@ -5,7 +5,7 @@ use super::interaction;
 use super::matching::{self, Item};
 use super::mount::{
     host_role, in_view_scope, mount_view, mount_view_at, note_inline, note_place, resolved,
-    spawn_dyn_effect, spawn_keyed_effect, surface_props, unmount_tail,
+    spawn_dyn_effect, spawn_keyed_effect, surface_props, tell_place, unmount_tail,
 };
 use super::props::set_prop;
 use super::tree::store::{is_editable, prop_default};
@@ -316,13 +316,14 @@ fn try_patch_within(
     }
     let scope = matches!(view.node, ViewNode::Scoped(_));
     let roots = view.roots();
-    let place = view.place.take();
+    let (place, told) = (view.place.take(), view.told());
     if let Err(mut view) = patch(rc, key, view) {
         view.place = place;
         return Err(view);
     }
     // As a mount does (`mount_view_at`).
     note_inline(rc, key, stands_for);
+    tell_place(told, place.as_deref());
     note_place(rc, key, place);
     if !scope {
         super::tree::composite::host::lay_client_style(rc, roots.ids());
@@ -377,6 +378,7 @@ fn patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(), Box
                     place: None,
                     node: ViewNode::Scoped(ScopedView {
                         shape: child.shape(),
+                        told: child.told(),
                         build: Box::new(move || *child),
                         scope: Some(scope),
                         control: None,

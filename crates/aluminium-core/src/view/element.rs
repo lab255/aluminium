@@ -423,6 +423,9 @@ pub(crate) struct ScopedView {
     pub inline: Option<StandsFor>,
     /// What it builds, as far as that is known before `build` runs.
     pub shape: super::ViewShape,
+    /// A list, a table or a sidebar with a row menu, which goes by the key
+    /// the app gives it: told as it is mounted.
+    pub told: Option<super::presentation::Collection>,
 }
 
 /// The ops client's node a view stands for (see [`View::stands_for`]).

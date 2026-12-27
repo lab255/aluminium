@@ -35,6 +35,7 @@ pub(crate) fn dispatch(
     View {
         place: None,
         node: ViewNode::Scoped(ScopedView {
+            told: None,
             shape: crate::view::ViewShape::Unknown,
             control,
             build: Box::new(move || {

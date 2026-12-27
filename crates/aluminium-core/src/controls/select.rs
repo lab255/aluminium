@@ -9,7 +9,7 @@ use super::state::{Machine, Model, Painter};
 use crate::protocol::{AccessibilityRole, ControlSize, Prop};
 use crate::style::Align;
 use crate::theme::{use_theme, Space, Theme};
-use crate::view::presentation::{ContextMenuSource, MenuKind, MenuSubject};
+use crate::view::presentation::{AskedMenu, ContextMenuSource, MenuKind};
 use crate::view::{Element, Menu, MenuItem, Reactive, Row, Text, View};
 use std::rc::Rc;
 
@@ -97,7 +97,7 @@ fn build(
                 if let Some(open) = open {
                     let same = model.is_some() && open.downcast_ref() == Some(&model);
                     if !same || !crate::reactive::untrack(|| enabled()) {
-                        return (Menu::new(""), open.clone());
+                        return AskedMenu::none();
                     }
                 }
                 let items = (choice.items)();
@@ -120,7 +120,11 @@ fn build(
                     };
                     menu = menu.item(MenuItem::new(item, commit).checked(index == current));
                 }
-                (menu, Rc::new(model) as MenuSubject)
+                AskedMenu {
+                    menu,
+                    subject: Rc::new(model),
+                    holds: None,
+                }
             }),
             // An open menu goes with this build of the control, unless the
             // one that takes over the widget is of the same model and items.

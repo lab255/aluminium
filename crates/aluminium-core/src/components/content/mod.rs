@@ -34,7 +34,7 @@ pub use crate::rows::{Overscan, RowStore};
 pub use feedback::{
     Banner, BannerProps, EmptyState, EmptyStateProps, ProgressView, ProgressViewProps, Severity,
 };
-pub(crate) use form::scoped;
+pub(crate) use form::{scoped, scoped_for};
 pub use form::{
     Field, FieldProps, Form, FormProps, FormRow, IconColumn, KeyedRows, LabeledContent,
     NavigableRow, Section, SectionProps,

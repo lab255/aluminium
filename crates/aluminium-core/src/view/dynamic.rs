@@ -177,6 +177,7 @@ where
     View {
         place: None,
         node: ViewNode::Scoped(ScopedView {
+            told: None,
             shape: crate::view::ViewShape::Unknown,
             // Runs at mount, in the list's own reactive scope: the row
             // state lives there, outside the keyed host's rebuild scope,

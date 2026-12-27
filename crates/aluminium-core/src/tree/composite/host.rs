@@ -1453,6 +1453,7 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
         place: crate::view::Place::of_scope(view.place, child.place.take()),
         node: ViewNode::Scoped(ScopedView {
             shape: child.shape(),
+            told: child.told(),
             inline: child.stands_for(),
             build: Box::new(move || child),
             scope: Some(scope),

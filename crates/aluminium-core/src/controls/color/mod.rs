@@ -360,6 +360,7 @@ impl From<ColorPicker> for View {
         View {
             place: None,
             node: ViewNode::Scoped(ScopedView {
+                told: None,
                 shape: crate::view::ViewShape::Unknown,
                 build: Box::new(move || {
                     let ColorPicker {

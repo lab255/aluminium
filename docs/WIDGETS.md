@@ -234,15 +234,29 @@ widget's own signals.
 
 An open menu is a snapshot. When a `Dyn` around it builds its view again:
 
-* the menu of rows (`List`, `Table`, `Sidebar`) stays open while the new menu
-  for the rows it was opened on reads the same: entries, titles, enabled and
-  checked. A choice runs the new handler, for those rows, wherever they are now
-  and whatever is selected by then;
+* the menu of rows (`List`, `Table`, `Sidebar`) stays open where the list is
+  certainly of the same collection, and the new menu for the rows it was opened
+  on reads the same: entries, titles, enabled and checked. A choice runs the
+  new handler, for those rows, wherever they are now and whatever is selected
+  by then;
 * the menu of a drawn `Select` stays open for the same signal (`bind`), with
   the same items and choice;
 * any other closes, and so does one of a row that is gone or disabled. A menu
   on a plain widget is among them: only the app knows what it acts on, and the
   widget may show something else now. Keep it outside the `Dyn`, or use a list.
+
+The keys of rows say which row only within one collection: two accounts may
+both have a record 7. So a list goes on with an open menu only if it reads the
+same store or signal (`from_store`, `from_items` with a signal), or if you gave
+the list itself a key and it is the same. A list from a closure without a key
+closes its menu when it is built again; so does a `Sidebar`, whose items are
+always plain values. **Give a list that switches its source another key for
+each** (`.key(account_id)`), also where the switch is inside the closure and
+builds nothing again: then nothing at all is carried from one to the other.
+
+The menu closes as soon as one of the rows it acts on goes or is disabled,
+wherever it was opened: on a row, with the Menu key or below the rows. In doubt
+it closes, since that costs a click and a wrong choice may cost more.
 
 ## Kind → native control
 
@@ -1025,9 +1039,9 @@ that rebuild, the app's colour stands.
 An open panel stays open through such a rebuild, in the middle of a drag too,
 for the picker of the same signal that takes over the widget; Escape still
 goes back to the colour from before it opened. It closes where there is none,
-as an open calendar does. So with `ColorUpdate::Live` the `Dyn` around the
-picker may read its colour. Each change then builds all that is in it, so
-where that is much, keep the picker outside.
+as an open calendar does. So with
+`ColorUpdate::Live` the `Dyn` around the picker may read its colour. Each change
+then builds all that is in it, so where that is much, keep the picker outside.
 
 **Answering a colour.** `on_change` may set the signal to another colour, or
 to the one it had. The picker shows the answer and does not report it back.

@@ -4,10 +4,10 @@
 use super::app::shell_context;
 use super::tags;
 use crate::components::content::{
-    paint_component_in, slot, slot_tagged, Bound, List, ListItem, ListRowProps, ListSizing,
-    ListStyle, Slot,
+    paint_component_in, scoped_for, slot, slot_tagged, Bound, List, ListItem, ListRowProps,
+    ListSizing, ListStyle, Slot,
 };
-use crate::controls::Segmented;
+use crate::controls::{Model, Segmented};
 use crate::protocol::{
     AccessibilityRole, ButtonStyle, Icon, Key, SurfaceRole, SPLIT_DIVIDER_THICKNESS,
 };
@@ -17,6 +17,7 @@ use crate::theme::{
     use_theme, ColorToken, ComponentStyle, ControlState, Platform, SettingsPresentation, Space,
     TextRole, WidthRange,
 };
+use crate::view::presentation::Collection;
 use crate::view::Menu;
 use crate::view::{
     show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane,
@@ -212,6 +213,11 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
     /// from the keyboard), given its key. As in a source list, the click
     /// leaves the selection where it was: the menu acts on the item
     /// clicked, not the destination shown. An empty menu shows none.
+    ///
+    /// `menu` also runs when a rebuild around the sidebar takes over an open
+    /// menu, which goes on only in a sidebar with the same key of its own
+    /// (`.key(..)`): see
+    /// [`List::context_menu`](crate::components::content::List::context_menu).
     pub fn context_menu(mut self, menu: impl Fn(K) -> Menu + 'static) -> Self {
         self.context_menu = Some(Rc::new(menu));
         self
@@ -243,6 +249,14 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
 
 impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
     fn from(sidebar: Sidebar<K>) -> View {
+        sidebar.build(None)
+    }
+}
+
+impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
+    /// The sidebar as a view. Its items come from `source`, where that is
+    /// known: an app gives them as they are.
+    pub(crate) fn build(self, source: Option<Model>) -> View {
         let Sidebar {
             sections,
             selection,
@@ -250,7 +264,8 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             footer,
             context_menu,
             actions,
-        } = sidebar;
+        } = self;
+        let of = context_menu.is_some().then(|| Collection::new(source));
         // The item's menu, for a list's context click (on no item: none).
         let menu_for = context_menu.map(|menu| {
             move |keys: Vec<K>| match keys.into_iter().next() {
@@ -342,7 +357,7 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 list = list.label(title);
             }
             if let Some(menu) = menu_for.clone() {
-                list = list.context_menu(menu);
+                list = list.context_menu(menu).part_of(of.clone());
             }
             if let Some(page) = settings_page {
                 list = list.selection_shown(move || !page.get());
@@ -381,7 +396,7 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .style(ListStyle::Sidebar)
                 .sizing(ListSizing::FitContent);
             if let Some(menu) = menu_for.clone() {
-                list = list.context_menu(menu);
+                list = list.context_menu(menu).part_of(of.clone());
             }
             if let Some(page) = settings_page {
                 list = list.selection_shown(move || !page.get());
@@ -404,7 +419,10 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
         if let Some(label) = label {
             surface = surface.a11y_label(label);
         }
-        surface.into()
+        match of {
+            None => surface.into(),
+            Some(of) => scoped_for(Some(of), move || surface.into()),
+        }
     }
 }
 
