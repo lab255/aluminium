@@ -8,7 +8,7 @@
 
 use crate::harness::Case;
 use aluminium_core::components::content::{Cell, Table, TableColumn};
-use aluminium_core::components::shell::{AlertAction, Dialog};
+use aluminium_core::components::shell::{AlertAction, Dialog, Tab, Tabs};
 use aluminium_core::controls::Segmented;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -99,12 +99,16 @@ pub const CASES: &[Case] = &[
         a_ring_outside_its_control_goes_in_only_where_there_is_no_room,
     ),
     (
-        "polish_a_segments_and_a_swatchs_ring_stay_in_their_frames",
-        a_segments_and_a_swatchs_ring_stay_in_their_frames,
+        "polish_a_tabs_a_segments_and_a_swatchs_ring_stay_in_their_frames",
+        a_tabs_a_segments_and_a_swatchs_ring_stay_in_their_frames,
     ),
     (
         "polish_a_ring_is_cut_with_a_control_scrolled_half_away",
         a_ring_is_cut_with_a_control_scrolled_half_away,
+    ),
+    (
+        "polish_a_ring_in_a_tables_first_row_ends_at_the_header",
+        a_ring_in_a_tables_first_row_ends_at_the_header,
     ),
     (
         "polish_a_ring_in_a_scrolled_table_has_its_cells_room",
@@ -1324,15 +1328,20 @@ fn a_ring_outside_its_control_goes_in_only_where_there_is_no_room() {
     }
 }
 
-/// Segments and swatches have the roles of radio buttons, but paint a track
-/// or a colour of their own: their ring is inside that.
-fn a_segments_and_a_swatchs_ring_stay_in_their_frames() {
+/// Tabs, segments and swatches are one of several, as radio buttons are, but
+/// paint a track or a colour of their own: their ring is inside that.
+fn a_tabs_a_segments_and_a_swatchs_ring_stay_in_their_frames() {
     let mut driver = boot_with(
         DesignKit::paper().build(),
         || {
             VStack::new()
                 .padding(20.0)
                 .gap(20.0)
+                .child(
+                    Tabs::new(signal(0u8))
+                        .tab(Tab::new(0, "General", || Text::new("general")))
+                        .tab(Tab::new(1, "Advanced", || Text::new("advanced"))),
+                )
                 .child(Segmented::new(["Day", "Week"]))
                 .child(
                     ColorPicker::new(signal(Rgba::rgb(40, 120, 60)))
@@ -1343,7 +1352,7 @@ fn a_segments_and_a_swatchs_ring_stay_in_their_frames() {
         Appearance::Light,
     );
     let before = Shot::of(&driver);
-    for part in ["the segments", "a swatch"] {
+    for part in ["a tab", "the segments", "a swatch"] {
         driver.tab(MAIN, true);
         driver.pump(SETTLE);
         let shot = Shot::of(&driver);
@@ -1471,6 +1480,69 @@ fn a_ring_in_a_scrolled_table_has_its_cells_room() {
             side.is_some_and(|side| (side - 4.0).abs() < 0.75),
             "{got:?} round {at:?}"
         );
+    }
+}
+
+/// The header of a table covers what is above its rows: the ring of a check
+/// box in the first row ends at the header, and shows on every side.
+fn a_ring_in_a_tables_first_row_ends_at_the_header() {
+    let page = |focus: bool, room: f32| {
+        let mut driver = boot_with(
+            DesignKit::paper().build(),
+            move || {
+                Table::new(|| (0..200).collect(), |i: &u32| *i)
+                    .label("Tasks")
+                    .column(TableColumn::new("done", "Done", move |_: &u32| {
+                        Cell::view(move || VStack::new().padding(room).child(Checkbox::new("Done")))
+                    }))
+                    .into()
+            },
+            Appearance::Light,
+        );
+        driver.pump(SETTLE);
+        if focus {
+            let window = driver.window(MAIN).expect("the window");
+            let first = nth(&driver, WidgetKind::Table, 0);
+            let mut checks: Vec<_> = driver
+                .widgets()
+                .into_iter()
+                .filter(|(id, _)| {
+                    let role = driver.snapshot(*id).and_then(|s| s.a11y_role);
+                    *id != first && role.as_deref() == Some("Checkbox")
+                })
+                .map(|(id, _)| (frame(&driver, id), id))
+                // (Spare rows are parked far above the window.)
+                .filter(|(at, _)| at.y > 0.0)
+                .collect();
+            checks.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y));
+            driver.perform(checks[0].1, NativeAction::Focus);
+            gtk4::prelude::GtkWindowExt::set_focus_visible(&window, true);
+        }
+        driver.pump(SETTLE);
+        driver
+    };
+    // Flush with the header and the table's edge, and two points off both.
+    for room in [0.0, 2.0] {
+        let (plain, ringed) = (page(false, room), page(true, room));
+        let table = nth(&ringed, WidgetKind::Table, 0);
+        let rows = ringed.table_scrolled(table).expect("its scrolled window");
+        let header = rows.child().and_then(|view| view.first_child());
+        let root = ringed.content_root(MAIN).expect("a content root");
+        let header = header.and_then(|header| header.compute_bounds(&root));
+        let header = header.expect("a header");
+        let at = frame(&ringed, ringed.focused().expect("a check box"));
+        let gap = at.y - header.y() - header.height();
+        assert!(
+            (0.0..4.0).contains(&gap),
+            "no test: {at:?} under {header:?}"
+        );
+        let got = ring_sides(&Shot::of(&plain), &Shot::of(&ringed), at);
+        for (side, wanted) in got.into_iter().zip([room, room, 4.0]) {
+            assert!(
+                side.is_some_and(|side| (side - wanted).abs() < 0.75),
+                "{got:?} round {at:?}, {room} under the header"
+            );
+        }
     }
 }
 
