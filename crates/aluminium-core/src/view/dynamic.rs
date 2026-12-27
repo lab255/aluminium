@@ -326,9 +326,10 @@ where
         self.prev.clone()
     }
 
-    fn go_on_from(&mut self, keys: Rc<dyn Any>) -> bool {
-        let keys = keys.downcast().map(|keys| self.prev = keys);
-        keys.is_ok()
+    fn go_on_from(&mut self, keys: Rc<dyn Any>) {
+        if let Ok(keys) = keys.downcast() {
+            self.prev = keys;
+        }
     }
 
     fn plan(&mut self) -> Vec<(Option<usize>, View)> {
@@ -388,9 +389,10 @@ where
         self.prev.clone()
     }
 
-    fn go_on_from(&mut self, keys: Rc<dyn Any>) -> bool {
-        let keys = keys.downcast().map(|keys| self.prev = keys);
-        keys.is_ok()
+    fn go_on_from(&mut self, keys: Rc<dyn Any>) {
+        if let Ok(keys) = keys.downcast() {
+            self.prev = keys;
+        }
     }
 
     fn plan(&mut self) -> Vec<(Option<usize>, View)> {

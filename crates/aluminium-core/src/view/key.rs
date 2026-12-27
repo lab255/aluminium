@@ -113,7 +113,8 @@ impl<V: Into<View>> WithKey for V {}
 pub(crate) enum Shape {
     Element(ElementKind),
     /// A control whose tier is resolved at mount: the native `kind`, or the
-    /// themed composition of virtual nodes and surfaces.
+    /// themed composition of virtual nodes and surfaces. A mounted child
+    /// has this shape whatever it is made of (`CoreInner::controls`).
     Control(ElementKind),
     /// A rebuild host.
     Dyn,
@@ -129,15 +130,9 @@ impl Shape {
     pub(crate) fn fits(self, old: Shape) -> bool {
         match (self, old) {
             (Shape::Unknown, _) | (_, Shape::Unknown) => true,
-            (Shape::Control(kind), Shape::Element(old)) => {
-                kind == old
-                    || matches!(
-                        old,
-                        ElementKind::Surface | ElementKind::Column | ElementKind::Row
-                    )
-            }
-            // A tier that follows the theme has a rebuild host.
-            (Shape::Control(_), Shape::Dyn) => true,
+            // The native tier of a control, or one that has no other.
+            (Shape::Control(kind), Shape::Element(other))
+            | (Shape::Element(other), Shape::Control(kind)) => kind == other,
             _ => self == old,
         }
     }
@@ -148,6 +143,7 @@ impl Shape {
         matches!(
             self,
             Shape::Element(K::Label | K::Image | K::Divider | K::ProgressBar | K::Spacer)
+                | Shape::Control(K::ProgressBar)
         )
     }
 }
@@ -163,25 +159,38 @@ pub(crate) struct Place {
     /// What the user knows it by where the app gave no key: a form row's
     /// label, a section's title.
     pub name: Option<Rc<str>>,
+    /// Which of a component's rows it is (a field, a section): only another
+    /// of these can take it over, and names count among these.
+    pub kind: Option<&'static str>,
 }
 
 impl Place {
-    /// A step under `above` for something the app may have given a `key`.
+    /// A step under `above` for something the app may have given a `key`,
+    /// and that is of a kind with a `name`, which may be empty.
     pub(crate) fn new(
         above: Option<&Rc<Place>>,
         key: Option<ViewKey>,
-        name: Option<&str>,
+        name: Option<(&'static str, &str)>,
     ) -> Rc<Self> {
         Rc::new(Place {
             above: above.cloned(),
             key,
-            name: name.filter(|name| !name.is_empty()).map(Into::into),
+            kind: name.map(|(kind, _)| kind),
+            name: name
+                .map(|(_, text)| text)
+                .filter(|text| !text.is_empty())
+                .map(Into::into),
         })
     }
 
     /// The last step, for the part `name` of `above`.
     pub(crate) fn part(above: &Rc<Place>, name: &'static str) -> Rc<Self> {
         Place::new(Some(above), Some(ViewKey::part(name)), None)
+    }
+
+    /// The key the app gave the last step.
+    pub(crate) fn app_key(&self) -> Option<&ViewKey> {
+        self.key.as_ref().filter(|key| key.is_the_apps())
     }
 
     /// The steps, the outermost first.

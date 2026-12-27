@@ -7,8 +7,9 @@
 //!    ops client's node a view stands for, or the name a component gives one
 //!    of its parts. A key matches an equal key and nothing else. Of equal
 //!    keys in one list the first matches the first, and so on.
-//! 2. **Name.** Without a key: a form row's label, a section's title. Only
-//!    where as many rows on each side have it, the first for the first.
+//! 2. **Name.** Without a key: a form row's label, a section's title, among
+//!    the rows of that kind. Only where as many on each side have it, the
+//!    first for the first.
 //! 3. **Order.** The rest, between the neighbours that did match, and only
 //!    with a child of the same kind.
 //!
@@ -29,6 +30,17 @@ pub(super) struct Item {
     /// The client's node it stands for.
     pub client: Option<NodeId>,
     pub shape: Shape,
+    /// Of a mounted child: the keys of the views in the scopes around it
+    /// (`CoreInner::within`). Only a scope can have them again.
+    pub within: Vec<ViewKey>,
+}
+
+/// How the view `new` fits the mounted child `old`.
+fn fit_item(old: &Item, new: &Item) -> Fit {
+    if !old.within.is_empty() && new.shape != Shape::Unknown {
+        return None;
+    }
+    fit(old.shape, new.shape)
 }
 
 impl Item {
@@ -63,7 +75,7 @@ pub(super) fn claims(old: &[&Item], new: &[&Item]) -> Vec<Option<usize>> {
     let (olds, news) = (rest(old), rest(new));
     if old.iter().chain(new).all(|item| item.place.is_none()) {
         // An app's plain list, or a composite's own header and divider.
-        align(&olds, &news, |o, n| fit(old[o].shape, new[n].shape))
+        align(&olds, &news, |o, n| fit_item(old[o], new[n]))
             .into_iter()
             .for_each(|(o, n)| claims[n] = Some(o));
         return claims;
@@ -132,9 +144,15 @@ impl<'a> Unit<'a> {
     }
 
     /// What it goes by without a key.
-    fn name(&self) -> Option<&'a str> {
+    fn name(&self) -> Option<(Option<&'static str>, &'a str)> {
         let place = self.place?;
-        place.name.as_deref().filter(|_| place.key.is_none())
+        let name = place.name.as_deref().filter(|_| place.key.is_none())?;
+        Some((place.kind, name))
+    }
+
+    /// Which of a component's rows it is.
+    fn kind(&self) -> Option<&'static str> {
+        self.place?.kind
     }
 }
 
@@ -157,13 +175,22 @@ fn level(
     by_name(&from, &to, &mut pairs);
     let fits = |o: usize, n: usize| {
         let (o, n) = (&from[o], &to[n]);
-        if o.row != n.row || o.items.len() != n.items.len() {
+        if o.row != n.row || o.kind() != n.kind() {
+            return None;
+        }
+        if o.kind().is_some() {
+            // A component's row is one whatever cells it has now (the last
+            // of a form has no separator).
+            count_step();
+            return Some(Match::Kept);
+        }
+        if o.items.len() != n.items.len() {
             return None;
         }
         // A row is worth what the most in it is.
         let mut cells = o.items.iter().zip(&n.items);
         cells.try_fold(Match::Plain, |row, (o, n)| {
-            let cell = fit(old.items[*o].shape, new.items[*n].shape)?;
+            let cell = fit_item(old.items[*o], new.items[*n])?;
             Some(row.max(cell))
         })
     };
@@ -172,11 +199,14 @@ fn level(
         let Some(before) = found.map(|found| &from[found]) else {
             continue;
         };
+        if before.kind() != unit.kind() {
+            continue;
+        }
         match (before.row, unit.row) {
             (true, true) => level(old, new, &before.items, &unit.items, depth + 1, claims),
             (false, false) => {
                 let (o, n) = (before.items[0], unit.items[0]);
-                if new.items[n].shape.fits(old.items[o].shape) {
+                if fit_item(old.items[o], new.items[n]).is_some() {
                     claims[n] = Some(o);
                 }
             }
@@ -220,9 +250,10 @@ fn by_key(from: &[Unit<'_>], to: &[Unit<'_>], pairs: &mut Pairs) {
 }
 
 fn by_name(from: &[Unit<'_>], to: &[Unit<'_>], pairs: &mut Pairs) {
-    fn names<'a>(units: &[Unit<'a>]) -> HashMap<&'a str, Vec<usize>> {
+    fn names<'a>(units: &[Unit<'a>]) -> HashMap<(Option<&'static str>, &'a str), Vec<usize>> {
         let mut names: HashMap<_, Vec<_>> = HashMap::new();
         for (i, unit) in units.iter().enumerate() {
+            count_step();
             if let Some(name) = unit.name() {
                 names.entry(name).or_default().push(i);
             }
@@ -231,7 +262,7 @@ fn by_name(from: &[Unit<'_>], to: &[Unit<'_>], pairs: &mut Pairs) {
     }
     let from = names(from);
     for (name, new) in names(to) {
-        if let Some(old) = from.get(name).filter(|old| old.len() == new.len()) {
+        if let Some(old) = from.get(&name).filter(|old| old.len() == new.len()) {
             for (old, new) in old.iter().zip(new) {
                 pairs.add(*old, new);
             }
@@ -256,14 +287,21 @@ fn by_order(
             continue;
         }
         let end = (start..to.len())
-            .find(|i| matched[*i].is_some())
+            .find(|i| {
+                count_step();
+                matched[*i].is_some()
+            })
             .unwrap_or(to.len());
         let left = start.checked_sub(1).and_then(|i| matched[i]);
         let right = matched.get(end).copied().flatten();
         let after = left.map_or(0, |left| left + 1);
-        let mut old: Vec<usize> = (after..from.len()).take_while(|i| !taken[*i]).collect();
+        let free = |i: &usize| {
+            count_step();
+            !taken[*i]
+        };
+        let mut old: Vec<usize> = (after..from.len()).take_while(free).collect();
         if let (true, Some(right)) = (old.is_empty(), right) {
-            old = (0..right).rev().take_while(|i| !taken[*i]).collect();
+            old = (0..right).rev().take_while(free).collect();
             old.reverse();
         }
         old.retain(|i| !pairs.old[*i] && from[*i].key().is_none());
@@ -274,14 +312,19 @@ fn by_order(
         let mut gap = (0, 0);
         let ends = found.iter().copied().chain([(usize::MAX, usize::MAX)]);
         for (o, n) in ends {
-            let index = |list: &[usize], i| list.iter().position(|x| *x == i);
-            let (o_end, n_end) = (
-                index(&old, o).unwrap_or(old.len()),
-                index(&new, n).unwrap_or(new.len()),
-            );
+            // The pairs are in order: each is behind the one before.
+            let end = |list: &[usize], from: usize, pair: usize| {
+                let before = |i: &&usize| {
+                    count_step();
+                    **i != pair
+                };
+                from + list[from..].iter().take_while(before).count()
+            };
+            let (o_end, n_end) = (end(&old, gap.0, o), end(&new, gap.1, n));
             let rows = old[gap.0..o_end].iter().filter(|i| from[**i].row);
             let others = new[gap.1..n_end].iter().filter(|i| to[**i].row);
-            for (o, n) in rows.zip(others) {
+            let same = |(o, n): &(&usize, &usize)| from[**o].kind() == to[**n].kind();
+            for (o, n) in rows.zip(others).filter(same) {
                 pairs.add(*o, *n);
             }
             gap = (o_end + 1, n_end + 1);
@@ -306,6 +349,18 @@ fn by_order(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What the matching looked at: a test counts it.
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one child looked at, in a test.
+fn count_step() {
+    #[cfg(test)]
+    STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
 /// The most comparisons [`align`] makes for the changed middle of a list.
 const MOST_COMPARED: usize = 1 << 16;
 
@@ -326,6 +381,7 @@ enum Match {
 
 /// How `new` fits the mounted child `old`.
 fn fit(old: Shape, new: Shape) -> Fit {
+    count_step();
     if !new.fits(old) {
         return None;
     }
@@ -441,6 +497,7 @@ mod tests {
             place: None,
             client: None,
             shape,
+            within: Vec::new(),
         }
     }
 
@@ -464,7 +521,8 @@ mod tests {
         let section = Place::new(None, None, None);
         let mut items = Vec::new();
         for (key, name) in rows {
-            let row = Place::new(Some(&section), key.map(Into::into), Some(name));
+            let name = Some(("field", *name));
+            let row = Place::new(Some(&section), key.map(Into::into), name);
             for (part, shape) in [("label", TEXT), ("line", INPUT)] {
                 items.push(Item {
                     place: Some(Place::part(&row, part)),
@@ -620,6 +678,80 @@ mod tests {
         );
         let all = [Some(0), Some(1), Some(2), Some(3), None, Some(4), Some(5)];
         assert_eq!(claims(&old, &new), all);
+    }
+
+    /// What `claims` looks at goes up with the list, not with its square.
+    #[test]
+    fn a_long_list_is_matched_in_one_go() {
+        const FEW: usize = 1_000;
+        const MANY: usize = 4 * FEW;
+        fn cells(names: &[String]) -> Vec<Item> {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            named(&names)
+        }
+        let unnamed = |n: usize| cells(&vec![String::new(); n]);
+        let labelled = |n: usize| cells(&(0..n).map(|i| format!("row {i}")).collect::<Vec<_>>());
+        let keys = |n: usize, order: fn(usize, usize) -> usize| -> Vec<Item> {
+            let key = |i| keyed(&order(i, n).to_string(), INPUT);
+            (0..n).map(key).collect()
+        };
+        // Keys at the ends that change places around a long run without.
+        let ends = |n: usize, order: [&str; 3]| {
+            let mut items = vec![keyed(order[0], INPUT)];
+            if order[1] == "b" {
+                items.push(keyed("b", INPUT));
+            }
+            items.extend((0..n).map(|_| plain(INPUT)));
+            items.push(keyed("c", INPUT));
+            if order[2] == "b" {
+                items.push(keyed("b", INPUT));
+            }
+            items
+        };
+        type Lists<'a> = Box<dyn Fn(usize) -> (Vec<Item>, Vec<Item>) + 'a>;
+        let cases: Vec<(&str, Lists)> = vec![
+            ("the same rows", Box::new(|n| (unnamed(n), unnamed(n)))),
+            ("one row more", Box::new(|n| (unnamed(n), unnamed(n + 1)))),
+            ("labels", Box::new(|n| (labelled(n), labelled(n + 1)))),
+            ("other labels", Box::new(|n| (labelled(n), unnamed(n)))),
+            (
+                "keys the other way round",
+                Box::new(|n| (keys(n, |i, _| i), keys(n, |i, n| n - 1 - i))),
+            ),
+            (
+                "a run between keys that moved",
+                Box::new(|n| (ends(n, ["a", "b", ""]), ends(n, ["a", "", "b"]))),
+            ),
+            (
+                "a run before the key after it",
+                Box::new(|n| (ends(n, ["a", "", "b"]), ends(n, ["a", "b", ""]))),
+            ),
+        ];
+        for (what, lists) in cases {
+            let steps = |n| {
+                let (old, new) = lists(n);
+                STEPS.with(|steps| steps.set(0));
+                claims(&old, &new);
+                STEPS.with(std::cell::Cell::get)
+            };
+            let (few, many) = (steps(FEW), steps(MANY));
+            assert!(few >= FEW, "{what}: {few} steps are not all of them");
+            assert!(many <= 5 * few, "{what}: {few} steps, then {many}");
+        }
+    }
+
+    #[test]
+    fn a_name_counts_among_its_kind() {
+        let row = |kind, shape| {
+            let place = Place::new(None, None, Some((kind, "Address")));
+            Item {
+                place: Some(place),
+                ..plain(shape)
+            }
+        };
+        let old = [row("section", BUTTON), row("field", INPUT)];
+        let new = [row("field", INPUT), row("section", BUTTON)];
+        assert_eq!(claims(&old, &new), [Some(1), Some(0)]);
     }
 
     #[test]

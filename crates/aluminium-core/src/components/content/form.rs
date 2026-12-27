@@ -77,12 +77,15 @@ impl Default for FormProps {
 /// Building the form again (a `Dyn` around it re-ran) keeps the controls of
 /// every section and row that is still there, wherever it is now. A section
 /// is known by its `key` ([`Section::key`], [`Field::key`]), a row likewise.
-/// Without one it is known by its title or label, if no other beside it has
-/// the same; and one whose title or label changed is known by its place
-/// between its neighbours, so a count in a label or another language
-/// changes nothing. Where the two disagree the label wins: two rows that
-/// swap labels swap their controls with them. Give rows keys if their
-/// labels are data, or if rows with the same label come and go.
+/// Without one it is known by its title or label, among those of its own
+/// kind (sections, fields, labelled content, navigable rows). Several with
+/// the same are told apart by their order, the first is the first again,
+/// as long as there are as many of them as before. One whose title or label
+/// changed, or whose namesakes came or went, is known by its place between
+/// its neighbours, so a count in a label or another language changes
+/// nothing. Where the two disagree the label wins: two rows that swap labels
+/// swap their controls with them. Give rows keys if their labels are data,
+/// or if rows with the same label come and go.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -900,7 +903,8 @@ fn across(view: impl Into<View>) -> GridItem {
 fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bool) -> Grid {
     let zero = Length::Points(0.0);
     let title = section.props.title.as_deref();
-    let place = Place::new(None, section.props.key.clone(), title);
+    let name = ("section", title.unwrap_or_default());
+    let place = Place::new(None, section.props.key.clone(), Some(name));
     let part = |name| Place::part(&place, name);
     if !first {
         let gap = Column::new().padding(edge(zero, Space::Group.into(), zero, zero));
@@ -1089,13 +1093,13 @@ impl FormRow {
     /// The row's place in the section at `section`: by its key, else by its
     /// label.
     fn place(&self, section: &Rc<Place>) -> Rc<Place> {
-        let (key, label) = match self {
-            FormRow::Field(field) => (&field.props.key, field.props.label.as_str()),
-            FormRow::Content(content) => (&content.key, content.label.as_str()),
-            FormRow::Navigable(row) => (&row.key, row.label.as_str()),
-            FormRow::Keyed(_) => (&None, ""),
+        let (key, name) = match self {
+            FormRow::Field(field) => (&field.props.key, ("field", field.props.label.as_str())),
+            FormRow::Content(content) => (&content.key, ("content", content.label.as_str())),
+            FormRow::Navigable(row) => (&row.key, ("navigable", row.label.as_str())),
+            FormRow::Keyed(_) => (&None, ("rows", "")),
         };
-        Place::new(Some(section), key.clone(), Some(label))
+        Place::new(Some(section), key.clone(), Some(name))
     }
 
     /// Whether the row itself has an icon (keyed rows have their own).

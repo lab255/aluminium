@@ -84,13 +84,13 @@ pub fn use_control_size() -> ControlSize {
 impl From<ControlSizeScope> for View {
     fn from(scope: ControlSizeScope) -> View {
         let ControlSizeScope { size, content } = scope;
-        let content = match content {
+        let mut content = match content {
             Content::Built(view) => Content::Built(inherit(view, size)),
             build => build,
         };
-        // It mounts in its content's place.
-        let (inline, place, shape) = match &content {
-            Content::Built(view) => (view.stands_for(), view.place.clone(), view.shape()),
+        // It mounts in its content's place, and takes that over.
+        let (inline, place, shape) = match &mut content {
+            Content::Built(view) => (view.stands_for(), view.place.take(), view.shape()),
             Content::Build(_) => (None, None, ViewShape::Unknown),
         };
         View {
@@ -209,7 +209,7 @@ impl KeyedDriver for Inheriting {
         self.inner.borrow().keys()
     }
 
-    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool {
-        self.inner.borrow_mut().go_on_from(keys)
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) {
+        self.inner.borrow_mut().go_on_from(keys);
     }
 }

@@ -296,7 +296,10 @@ children of the same parent:
 1. **By key.** `View::key` in Rust, the `key` prop in TypeScript. A key
    matches an equal key and nothing else, wherever the child is now.
 2. **By name**, without a key: a form row goes by its label and a section by
-   its title, where as many of the old rows have it as of the new.
+   its title, where as many of the old ones have it as of the new. A name
+   counts among one kind: a section, a `Field` and a `NavigableRow` that are
+   all called "Address" are three things, and none takes over another. The
+   name is the one shown, also of a label that changed by itself.
 3. **By order**, the rest: between the neighbours that did match, a view takes
    over a child of the same element kind (`Text` onto `Text`, `Row` onto
    `Row`, a nested `Dyn` onto a nested `Dyn`). Where not all can, those the
@@ -324,6 +327,10 @@ About keys:
   the second, and a debug build says so once.
 * Keyed and unkeyed siblings mix: a view without a key never takes over the
   widget of one with a key.
+* Keys of another type match nothing: a `list_keyed` whose keys were numbers
+  and are now texts mounts all its rows new.
+* A key holds inside whatever passes the view through: a `ThemeScope`, a
+  `ControlSizeScope`, a pane. What such a scope builds later counts too.
 * On an only child, and on the view a `Dyn` builds, another key means another
   view. Give a page a key where one `Dyn` shows different pages, or the editor
   of a record the record's id: otherwise controls that are alike keep what the
@@ -338,7 +345,11 @@ A view whose child was found is patched onto it, unless the old node has a
 prop applied that the new build does not give and that has no default (a
 conditional `.bold()` behind an `if`): reuse would freeze the stale value, so
 the node is replaced. A tooltip, an accessibility prop, a control size or a
-context menu that is not given any more is reset. A
+context menu that is not given any more is reset. A plain TypeScript view
+(`Text()`, `TextInput()`) resets the same, but for `ControlSize` and
+`AccessibilityRequired`: a component around it may give it those as well, and
+the protocol cannot say that the view has none of its own. Without one of
+these it is replaced. A
 patched node keeps its native widget and layout node; its style is re-set
 only if changed, each prop goes through an equality cutoff (identical values
 emit nothing), event handlers are rebound to the new closures, its dynamic
@@ -348,7 +359,11 @@ props get fresh effects, and its children reconcile recursively. Nested
 Some things still mount their content again:
 
 * the panes of a `SplitView`, which are fixed for its native widget and go by
-  position;
+  position (one with another key is replaced, by itself);
+* the cells with a view in a native `Table`, and the rows of a `List` that
+  builds only the visible ones, whenever a `Dyn` around them builds the table
+  or the list again: they belong to the native widget. Keep it outside, or
+  give it signals to read. A composed table or list keeps them;
 * `Page::scroll` when it changes: the scroll view is the native parent of all
   that is in it, and the protocol has no way to give a widget another parent;
 * a text input that loses its accessible name: it is taken for another input.

@@ -470,8 +470,8 @@ pub(crate) trait KeyedDriver {
     fn keys(&self) -> Rc<dyn std::any::Any>;
 
     /// Go on from the keys of the driver before. Those of another type are
-    /// another list's; whether they were taken.
-    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool;
+    /// another list's: none of its rows is one of these.
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>);
 
     /// Each planned row is a rebuild boundary only, to be laid out as if
     /// absent (`list_keyed_with`).

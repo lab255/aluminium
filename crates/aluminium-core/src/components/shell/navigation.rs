@@ -302,7 +302,11 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
         });
         for section in sections {
             // A section that comes or goes leaves the others' lists.
-            let place = Place::new(None, None, section.title.as_deref());
+            let place = Place::new(
+                None,
+                None,
+                Some(("section", section.title.as_deref().unwrap_or_default())),
+            );
             if let Some(title) = &section.title {
                 let mut header = Text::new(title.clone())
                     .text_style(TextRole::Caption)

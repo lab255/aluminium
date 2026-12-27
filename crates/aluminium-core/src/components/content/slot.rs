@@ -547,8 +547,8 @@ impl crate::view::KeyedDriver for InvalidRows {
         self.inner.borrow().keys()
     }
 
-    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool {
-        self.inner.borrow_mut().go_on_from(keys)
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) {
+        self.inner.borrow_mut().go_on_from(keys);
     }
 }
 
@@ -577,8 +577,8 @@ impl crate::view::KeyedDriver for GatedRows {
         self.inner.borrow().keys()
     }
 
-    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool {
-        self.inner.borrow_mut().go_on_from(keys)
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) {
+        self.inner.borrow_mut().go_on_from(keys);
     }
 }
 

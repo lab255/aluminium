@@ -7,16 +7,19 @@
 
 mod common;
 use aluminium_core::components::content::{
-    Field, Form, Group, LabeledContent, NavigableRow, Section,
+    Cell, Field, Form, Group, LabeledContent, NavigableRow, Section, Table, TableColumn,
 };
 use aluminium_core::components::layout::{Grid, HStack};
 use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
+use aluminium_core::headless::headless_capabilities;
 use aluminium_core::theme::FormStyle;
-use aluminium_core::{Prop, WidgetId};
+use aluminium_core::{Capabilities, Prop, WidgetId};
 use common::*;
 
 const DRAFT: &str = "draft";
 const COMPOSED: &str = "draft\u{3042}";
+/// The caret, in the middle of the text.
+const CARET: std::ops::Range<usize> = 2..4;
 
 /// A text field, found by `id`.
 fn input(id: &str) -> TextInput {
@@ -33,19 +36,27 @@ struct Held {
 impl Held {
     /// `build` with step 0, and the user composing in the field `kept`.
     fn new(build: impl Fn(usize) -> View + 'static) -> Self {
+        Self::on(headless_capabilities(), build)
+    }
+
+    /// The same on a backend that can do `caps`.
+    fn on(caps: Capabilities, build: impl Fn(usize) -> View + 'static) -> Self {
         let slot = std::rc::Rc::new(std::cell::Cell::new(None));
         let (to, build) = (slot.clone(), std::rc::Rc::new(build));
-        let mut ui = app(move || {
+        let content = move || {
             let step = signal(0);
             to.set(Some(step));
             let build = build.clone();
             Dyn::new(move || build(step.get())).into()
-        });
+        };
+        let window = Window::new("Test", content).size(400.0, 300.0);
+        let mut ui = HeadlessUi::with_capabilities(App::new().window(window), caps);
         ui.flush();
         let input = ui.find_by_test_id("kept").expect("the field");
         ui.focus(input);
         ui.type_text(input, DRAFT);
         ui.compose_text(input, COMPOSED);
+        ui.select_text(input, CARET);
         Held {
             ui,
             step: slot.get().expect("built"),
@@ -84,8 +95,11 @@ impl Held {
             return Err(format!("the focus is on {:?}", self.ui.focused()));
         }
         let w = self.ui.widget(id);
-        if w.text != COMPOSED || !w.composing {
-            return Err(format!("text {:?}, composing {}", w.text, w.composing));
+        if w.text != COMPOSED || !w.composing || w.text_selection != CARET {
+            let (text, composing, at) = (&w.text, w.composing, &w.text_selection);
+            return Err(format!(
+                "text {text:?}, composing {composing}, selected {at:?}"
+            ));
         }
         Ok(())
     }
@@ -93,7 +107,10 @@ impl Held {
 
 /// The field stays through steps 1, 0, 1 and 0 of `build`.
 fn keeps(what: &str, build: impl Fn(usize) -> View + 'static) {
-    let mut held = Held::new(build);
+    keeps_in(what, Held::new(build));
+}
+
+fn keeps_in(what: &str, mut held: Held) {
     for step in [1, 0, 1, 0] {
         if let Err(wrong) = held.go(step) {
             panic!("{what}, at step {step}: {wrong}");
@@ -306,6 +323,28 @@ fn a_plain_list_keeps_what_is_around_a_change() {
         };
         column.child(input("kept")).into()
     });
+    // A button whose look follows the theme is no field.
+    keeps("a button that leaves and a keyed box that moves", |step| {
+        let field = || View::from(Column::new().child(TextInput::new())).key("box");
+        let column = match step {
+            0 => Column::new().child(Button::new("Save")),
+            _ => Column::new().child(field()),
+        };
+        let column = column.child(input("kept"));
+        match step {
+            0 => column.child(field()).into(),
+            _ => column.into(),
+        }
+    });
+    // Nor is a box one that has another look.
+    keeps("one of two boxes before", |step| {
+        let field = || Column::new().child(TextInput::new());
+        let mut column = Column::new().child(field());
+        if step == 0 {
+            column = column.child(field());
+        }
+        column.child(input("kept")).child(TextInput::new()).into()
+    });
     keeps("a wrapper before", |step| {
         let mut column = Column::new();
         if step == 1 {
@@ -374,5 +413,28 @@ fn a_form_row_gains_and_loses_its_label() {
             let field = Field::new(label[step], || input("kept").width(120.0));
             Section::untitled().field(field)
         });
+    }
+}
+
+/// The composed table: a native one makes its cells anew with it.
+#[test]
+fn a_composed_table_gains_and_loses_its_label() {
+    let mut composed = headless_capabilities();
+    composed.tables = false;
+    for named in [1, 0] {
+        let build =
+            move |step| {
+                let mut table = Table::new(|| vec!["one", "two"], |row| *row).column(
+                    TableColumn::new("name", "Name", |row: &&str| match *row {
+                        "one" => Cell::view(|| input("kept")),
+                        _ => Cell::view(|| input("other")),
+                    }),
+                );
+                if step == named {
+                    table = table.label("Machines");
+                }
+                table.into()
+            };
+        keeps_in("a composed table", Held::on(composed, build));
     }
 }

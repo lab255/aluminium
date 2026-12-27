@@ -102,6 +102,14 @@ pub(crate) struct CoreInner {
     /// Where a mounted view said it is among its siblings
     /// ([`View::key`](crate::view::View::key)), by its node.
     places: HashMap<NodeId, Rc<crate::view::Place>>,
+    /// The app's keys ([`View::key`](crate::view::View::key)) of the views in
+    /// the scopes around a mounted one, the outermost first. They are known
+    /// once those are built, so `places` cannot have them.
+    within: HashMap<NodeId, Vec<crate::view::ViewKey>>,
+    /// The control that a node is, for one whose tier was resolved as it was
+    /// mounted: the node may be a composition, or a rebuild host if the tier
+    /// follows the theme.
+    controls: HashMap<NodeId, crate::view::ElementKind>,
     /// The keys of each keyed list's rows, as its driver has them.
     list_keys: HashMap<NodeId, Rc<dyn std::any::Any>>,
     /// Nodes that publish the width layout gave them
@@ -232,6 +240,8 @@ impl CoreInner {
         for node in removed.nodes {
             self.hosts.remove(&node);
             self.places.remove(&node);
+            self.within.remove(&node);
+            self.controls.remove(&node);
             let keys = self.list_keys.remove(&node);
             self.presentation.park(keys);
         }
@@ -424,6 +434,8 @@ impl UiCore {
             keyboard_platform: None,
             hosts: HashMap::new(),
             places: HashMap::new(),
+            within: HashMap::new(),
+            controls: HashMap::new(),
             list_keys: HashMap::new(),
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),

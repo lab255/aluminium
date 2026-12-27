@@ -198,7 +198,7 @@ impl View {
                 ) =>
             {
                 View {
-                    place: self.place.clone(),
+                    place: self.place.take(),
                     node: ViewNode::Scoped(ScopedView {
                         shape: ViewShape::Unknown,
                         control: Some((ScopedControl::Kind(el.kind), GivenWidth::Client(style))),

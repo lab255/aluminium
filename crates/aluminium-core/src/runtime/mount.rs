@@ -12,7 +12,8 @@ use crate::protocol::Prop;
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
 use crate::view::{
-    Element, ElementKind, KeyedDriver, Place, ScopedView, StandsFor, View, ViewNode,
+    Element, ElementKind, KeyedDriver, Place, ScopedView, StandsFor, View, ViewKey, ViewNode,
+    ViewShape,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,6 +37,7 @@ pub(super) fn mount_view_at(
 ) -> Option<NodeId> {
     let stands_for = view.stands_for();
     let roots = view.roots();
+    let shape = view.shape();
     let place = view.place;
     let node = match view.node {
         ViewNode::Element(el) => mount_element(rc, *el, parent, at),
@@ -61,7 +63,20 @@ pub(super) fn mount_view_at(
             host
         }
         ViewNode::Scoped(sv) => {
-            let node = in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?;
+            let mount = |child: View| {
+                let within = key_of(&child);
+                (within, mount_view_at(rc, child, parent, at))
+            };
+            let (within, node) = in_view_scope(sv, mount).1;
+            let node = node?;
+            if let ViewShape::Control(kind) = shape {
+                rc.borrow_mut().controls.insert(node, kind);
+            }
+            if let Some(key) = within {
+                // Those of the scopes in it are there already.
+                let mut inner = rc.borrow_mut();
+                inner.within.entry(node).or_default().insert(0, key);
+            }
             note_inline(rc, node, stands_for);
             note_place(rc, node, place);
             return Some(node);
@@ -78,6 +93,12 @@ pub(super) fn mount_view_at(
     super::tree::composite::host::lay_client_style(rc, roots.ids());
     rc.borrow_mut().note_roots(node, roots.ids());
     Some(node)
+}
+
+/// The key the app gave `view`. A scope around a view that was there when it
+/// was made has taken over its key.
+pub(super) fn key_of(view: &View) -> Option<ViewKey> {
+    view.place.as_ref()?.app_key().cloned()
 }
 
 /// Remember, for the next reconciliation, where the view mounted as `node`
@@ -156,13 +177,12 @@ pub(super) fn spawn_keyed_effect(
     driver: Rc<RefCell<dyn KeyedDriver>>,
 ) {
     // After an ancestor rebuilt the host this is another driver, which goes
-    // on from the keys of the one before. Only if those were of another type
-    // does its first plan lack key memory. Otherwise a plan with no matches
-    // means every old key left: those rows are destroyed, never reused by
-    // position for unrelated items.
+    // on from the keys of the one before. Keys of another type match none of
+    // its own.
     let before = rc.borrow().list_keys.get(&host).cloned();
-    let known = before.is_some_and(|keys| driver.borrow_mut().go_on_from(keys));
-    let first = std::cell::Cell::new(!known);
+    if let Some(keys) = before {
+        driver.borrow_mut().go_on_from(keys);
+    }
     spawn_rebuild_effect(rc, host, move |rc, host| {
         let plan = driver.borrow_mut().plan();
         let keys = driver.borrow().keys();
@@ -170,7 +190,7 @@ pub(super) fn spawn_keyed_effect(
         let before = rc.borrow_mut().list_keys.insert(host, keys);
         drop(before);
         let boundaries = driver.borrow().rows_are_boundaries();
-        keyed_reconcile(rc, host, plan, first.replace(false));
+        keyed_reconcile(rc, host, plan);
         if boundaries {
             // Rebuild boundaries lay out as if absent; reused rows already
             // are, fresh ones become so here.
