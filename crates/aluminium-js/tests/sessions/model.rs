@@ -23,6 +23,8 @@ pub struct Row {
     pub kind: String,
     /// Whether a scope of a control size is around it.
     pub sized: bool,
+    /// How many of the keys are inside that one.
+    pub inside: usize,
     /// Whether one is around the control in it.
     pub small: bool,
     /// The name of the field in it, if there is one. No two are the same.
@@ -54,6 +56,8 @@ pub struct Seen {
     kept: usize,
     /// Kept, and one of several of one path.
     several: usize,
+    /// Kept, though a key moved into the scope or out of it.
+    moved: usize,
 }
 
 impl Seen {
@@ -62,10 +66,17 @@ impl Seen {
         self.control += more.control;
         self.kept += more.kept;
         self.several += more.several;
+        self.moved += more.moved;
     }
 
-    pub fn each(&self) -> [usize; 4] {
-        [self.scope, self.control, self.kept, self.several]
+    pub fn each(&self) -> [usize; 5] {
+        [
+            self.scope,
+            self.control,
+            self.kept,
+            self.several,
+            self.moved,
+        ]
     }
 }
 
@@ -146,6 +157,8 @@ pub fn check(
             let expected = match was {
                 Some(old) if !excepted(language, old, row) => {
                     cases.kept += usize::from(old.sized != row.sized);
+                    let moved = old.sized && row.sized && old.inside != row.inside;
+                    cases.moved += usize::from(moved);
                     let several = part.rows.iter().filter(|other| other.path == row.path);
                     cases.several += usize::from(several.count() > 1);
                     let field = old.field.as_ref().expect("of one kind");

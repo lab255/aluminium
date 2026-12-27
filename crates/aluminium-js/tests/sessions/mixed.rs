@@ -193,7 +193,7 @@ impl State {
     /// Another key on a row or on a scope around it, a key less, a scope
     /// more or less, or the same keys on others of them.
     fn change_keys(&mut self, rng: &mut Rng, part: usize, row: usize) {
-        let at = rng.below(if self.scoped { 12 } else { 1 });
+        let at = rng.below(if self.scoped { 14 } else { 1 });
         let key = self.key(rng);
         let scope = self.scope(rng, false);
         let row = &mut self.parts[part].rows[row];
@@ -448,6 +448,7 @@ impl Item {
             path: row.into_iter().chain(keys.flatten().cloned()).collect(),
             kind: format!("{:?}", self.kind),
             sized: size.is_some(),
+            inside: inner.iter().filter(|s| s.key.is_some()).count() + self.key.iter().count(),
             small: self.small,
             field: matches!(
                 self.kind,
