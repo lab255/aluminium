@@ -244,7 +244,7 @@ fn shares_cell(view: &View) -> bool {
 
 /// `view` as a backdrop, if it is a `Surface`.
 fn mark_backdrop(mut view: View) -> View {
-    if let crate::view::ViewNode::Element(el) = &mut view.node {
+    if let crate::view::ViewNode::Element(el) = &mut view.laid_out().node {
         let marked = el
             .props
             .iter()

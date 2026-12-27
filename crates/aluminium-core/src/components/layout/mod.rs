@@ -72,6 +72,17 @@ fn edit_style_rc(view: View, edit: Rc<dyn Fn(&mut Style)>) -> View {
                 node: ViewNode::Scoped(sv),
             }
         }
+        // It has the layout of the view in it.
+        ViewNode::Element(mut el) if el.transparent => {
+            let children = std::mem::take(&mut el.children).into_iter();
+            el.children = children
+                .map(|child| edit_style_rc(child, edit.clone()))
+                .collect();
+            View {
+                place,
+                node: ViewNode::Element(el),
+            }
+        }
         ViewNode::Element(mut el) => {
             edit(&mut el.style);
             View {

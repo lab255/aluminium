@@ -2002,6 +2002,8 @@ fn stacked_label_gap(p: Presentation, unlabelled: bool) -> GridItem {
 ///       Column control    [control]; grows for a text entry
 ///       Column filler     not grouped: the rest of the line, so a
 ///                         control keeps its own width
+///     Row line    in its place for a text entry without a label: all of it
+///                 is the entry's ([`lone_entry_line`])
 ///     Grid line   in its place for a labelled text entry: grouped, two
 ///                 even columns, or the label above where the entry would
 ///                 have too little room ([`entry_line`])
@@ -2044,7 +2046,8 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     // control and meets its baseline whatever help there is. Children at
     // their own width, so a label's frame is its text.
     let stretchy = is_stretchy_entry(&control);
-    // An entry's line has a gap between columns instead (see `entry_line`).
+    // A labelled entry's line has a gap between columns instead (see
+    // `entry_line`).
     let stacks = stretchy && !unlabelled;
     let sized = client_width(&control).filter(|_| stretchy);
     let mut lead = from_zero(Column::new())
@@ -2141,23 +2144,13 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     // ends at the row inset as a field's bezel does.
     let line: View = if stacks {
         entry_line(lead, control, line_align, sized, p)
+    } else if stretchy {
+        lone_entry_line(lead, control, line_align, sized)
     } else {
-        let control = aligning_visible_edges(if stretchy {
-            let mut column = from_zero(Column::new()).grow().child(stretch(control));
-            if let Some(sized) = sized.clone() {
-                column.el_mut().interaction.restyle = Some(Rc::new(move |style| {
-                    if sized() {
-                        its_own_width(style);
-                    }
-                }));
-            }
-            column.into()
-        } else {
-            Column::new().child(control).into()
-        });
-        let filler = Column::new().grow().hidden(move || {
-            (grouped.get() && !unlabelled) || stretchy && !sized.as_ref().is_some_and(|s| s())
-        });
+        let control = aligning_visible_edges(Column::new().child(control).into());
+        let filler = Column::new()
+            .grow()
+            .hidden(move || grouped.get() && !unlabelled);
         Row::new()
             .align(line_align)
             .child(lead)
@@ -2364,6 +2357,31 @@ fn entry_line(
         style.gap = if grouped { p.label_gap.get() } else { 0.0 };
     }));
     line.into()
+}
+
+/// The line of a text entry without a label: all of it is the entry's, or as
+/// much as the width its client gave it (`sized`). `lead` is hidden, or has
+/// the row's icon.
+///
+/// Its nodes are those of an [`entry_line`], so the entry keeps its widget
+/// when it gets a label.
+fn lone_entry_line(lead: Column, control: View, align: Align, sized: Option<Gate>) -> View {
+    // All the room there is, or its own width.
+    let own: Option<crate::view::Restyle> = sized.map(|sized| {
+        Rc::new(move |style: &mut crate::style::Style| {
+            if sized() {
+                its_own_width(style);
+            }
+        }) as _
+    });
+    let mut entry = from_zero(Column::new()).grow().child(stretch(control));
+    entry.el_mut().interaction.restyle = own.clone();
+    let mut around = Row::new()
+        .grow()
+        .child(aligning_visible_edges(entry.into()));
+    around.el_mut().style.flex_basis = Dim::Px(0.0);
+    around.el_mut().interaction.restyle = own;
+    Row::new().align(align).child(lead).child(around).into()
 }
 
 /// The control column's floor in the label column presenter, as a strut

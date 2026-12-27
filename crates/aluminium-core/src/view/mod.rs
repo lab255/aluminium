@@ -77,6 +77,21 @@ impl View {
         }
     }
 
+    /// The view that has this one's layout: itself, or the one in a
+    /// container that is not there for the layout ([`Element`]'s
+    /// `transparent`).
+    pub(crate) fn laid_out(&mut self) -> &mut View {
+        let holds_one = matches!(&self.node,
+            ViewNode::Element(el) if el.transparent && el.children.len() == 1);
+        if !holds_one {
+            return self;
+        }
+        let ViewNode::Element(el) = &mut self.node else {
+            unreachable!("it holds one");
+        };
+        el.children[0].laid_out()
+    }
+
     /// What this view is, as far as it is known before it is built.
     pub(crate) fn shape(&self) -> ViewShape {
         match &self.node {

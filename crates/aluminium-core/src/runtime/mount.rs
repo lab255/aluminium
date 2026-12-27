@@ -108,7 +108,8 @@ pub(super) fn note_inline(
     }
 }
 
-/// Make a `Dyn` host lay out as if absent, or stop (`DynView::transparent`).
+/// Make a host lay out as if absent, or stop (`DynView::transparent`,
+/// `Element::transparent`).
 pub(super) fn set_transparent(rc: &Rc<RefCell<CoreInner>>, host: NodeId, transparent: bool) {
     let mut inner = rc.borrow_mut();
     if let Ok(key) = inner.tree.key(host) {
@@ -318,6 +319,7 @@ fn mount_element(
         reserve_bold,
         min_lines,
         mut interaction,
+        transparent,
         inline: _,
         roots: _,
     } = el;
@@ -333,6 +335,7 @@ fn mount_element(
         node
     };
     insert_existing(rc, node, parent, at);
+    set_transparent(rc, node, transparent);
     interaction::attach_style_tokens(rc, node, kind, &style, interaction.restyle.take());
     let widget = rc.borrow().tree.widget(node);
     if let Some(id) = widget {

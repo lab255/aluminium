@@ -6,8 +6,10 @@
 //! destroyed, not written to.
 
 mod common;
-use aluminium_core::components::content::{Field, Form, LabeledContent, NavigableRow, Section};
-use aluminium_core::components::layout::Grid;
+use aluminium_core::components::content::{
+    Field, Form, Group, LabeledContent, NavigableRow, Section,
+};
+use aluminium_core::components::layout::{Grid, HStack};
 use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
 use aluminium_core::theme::FormStyle;
 use aluminium_core::{Prop, WidgetId};
@@ -191,6 +193,13 @@ fn a_label_that_changed_keeps_its_place_between_its_neighbours() {
             .field(kept("Address"))
             .field(other("City"))
     });
+    keeps_in_a_form("two of one label and no other", |step| {
+        let mut section = Section::untitled();
+        if step == 1 {
+            section = section.field(other("New"));
+        }
+        section.field(other("Address")).field(kept("Address"))
+    });
 }
 
 #[test]
@@ -327,4 +336,43 @@ fn a_sidebar_keeps_its_parts_while_the_others_come_and_go() {
                 .into(),
         }
     });
+}
+
+#[test]
+fn a_group_gains_and_loses_its_title() {
+    let group = |step| match step {
+        0 => Group::untitled(),
+        _ => Group::new("Account"),
+    };
+    keeps("a title", move |step| {
+        group(step).child(input("kept")).into()
+    });
+    // Also where the stack around it styles it.
+    keeps("in a stack", move |step| {
+        let group = group(step).child(input("kept"));
+        HStack::new().child(group).child(Text::new("beside")).into()
+    });
+    keeps("in a grid", move |step| {
+        let group: View = group(step).child(input("kept")).into();
+        Grid::new().row([Text::new("Name").into(), group]).into()
+    });
+}
+
+#[test]
+fn a_form_row_gains_and_loses_its_label() {
+    for (what, label) in [("a label", ["", "Name"]), ("none", ["Name", ""])] {
+        keeps_in_a_form(what, move |step| {
+            Section::untitled()
+                .field(other("Email"))
+                .field(kept(label[step]))
+        });
+        keeps_in_a_form(&format!("{what} of content"), move |step| {
+            let content = LabeledContent::new(label[step], || input("kept"));
+            Section::untitled().field(other("Email")).content(content)
+        });
+        keeps_in_a_form(&format!("{what} of a field with a width"), move |step| {
+            let field = Field::new(label[step], || input("kept").width(120.0));
+            Section::untitled().field(field)
+        });
+    }
 }

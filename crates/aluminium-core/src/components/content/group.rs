@@ -4,7 +4,7 @@ use super::slot::{tagged, tags};
 use super::style;
 use crate::components::layout::aligning_visible_edges;
 use crate::theme::{ControlState, Insets, Length, Space, TextRole};
-use crate::view::{Column, Surface, Text, View};
+use crate::view::{Column, ElementBuilder, Surface, Text, View};
 
 /// The props of a [`Group`].
 #[derive(Clone, PartialEq, Debug)]
@@ -120,16 +120,26 @@ impl From<Group> for View {
         // Its content, and its title over the card, are aligned by their
         // text: a label's text, not its frame, meets the padding's edge
         // and the card's.
-        let surface = aligning_visible_edges(tagged(surface, tags::GROUP).into());
+        let surface = aligning_visible_edges(tagged(surface, tags::GROUP).into()).part("box");
+        // The same with and without a title, so the content keeps its
+        // widgets when the group gets one: a column around the box, not
+        // there for the layout while the box is alone.
         match title {
-            None => surface,
+            None => {
+                let mut alone = Column::new().child(surface);
+                alone.el_mut().transparent = true;
+                alone.into()
+            }
             Some(title) => aligning_visible_edges(
                 Column::new()
                     .gap(Space::SectionHeader)
-                    .child(tagged(
-                        Text::new(title).text_style(TextRole::Headline),
-                        tags::GROUP_TITLE,
-                    ))
+                    .child(
+                        View::from(tagged(
+                            Text::new(title).text_style(TextRole::Headline),
+                            tags::GROUP_TITLE,
+                        ))
+                        .part("title"),
+                    )
                     .child(surface)
                     .into(),
             ),

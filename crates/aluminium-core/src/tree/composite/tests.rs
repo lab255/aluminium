@@ -5086,14 +5086,11 @@ fn what_comes_and_goes_keeps_every_input_and_the_focus() {
 /// widget, and why. Everything else a client sets and unsets on a composite
 /// leaves the inputs in it alone.
 const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
-    ("Field.label", "none: the control starts the line"),
     (
         "Grid.controlSize",
         "in a grid: a scope gets a cell of its own, a stack is one",
     ),
-    ("Group.title", "a title makes a column of the box"),
     ("HStack.controlSize", "as for Grid"),
-    ("LabeledContent.label", "none: the content starts the line"),
     ("List.buildRows", "other rows"),
     ("List.items", "the focused row leaves"),
     (
@@ -5105,7 +5102,10 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
         "a hidden pane cannot have focus",
     ),
     ("Page.controlSize", "as for Grid"),
-    ("Page.scroll", "a scroll view around the page"),
+    (
+        "Page.scroll",
+        "a scroll view around the page: no op gives a widget another parent",
+    ),
     ("Pane.collapsed", "a hidden pane cannot have focus"),
     ("SearchField.enabled", "a disabled input cannot have focus"),
     ("Section.enabled", "a disabled input cannot have focus"),

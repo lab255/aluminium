@@ -35,6 +35,12 @@ use taffy::prelude::*;
 pub(crate) fn fill_window(view: View) -> View {
     let place = view.place;
     let node = match view.node {
+        // It has the layout of the view in it.
+        ViewNode::Element(mut el) if el.transparent => {
+            let children = std::mem::take(&mut el.children).into_iter();
+            el.children = children.map(fill_window).collect();
+            ViewNode::Element(el)
+        }
         ViewNode::Element(mut el) => {
             // A themed control keeps its control's size, like the native
             // control would.

@@ -291,7 +291,7 @@ struct ExtentState {
 impl Extent {
     /// Read from `content`, once it is mounted.
     fn of(content: &mut View) -> Self {
-        let widget = match &mut content.node {
+        let widget = match &mut content.laid_out().node {
             ViewNode::Element(el) => Some(
                 el.interaction
                     .focus_handle

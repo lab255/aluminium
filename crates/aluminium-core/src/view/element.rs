@@ -175,6 +175,10 @@ pub(crate) struct Element {
     /// Visibility and focus behaviour the runtime manages itself rather
     /// than as plain props.
     pub interaction: Interaction,
+    /// A virtual container that lays out as if absent while it has one
+    /// child (`Tree::set_layout_transparent`): what a component keeps around
+    /// its content for a part it may get later.
+    pub transparent: bool,
     /// See [`View::stands_for`].
     pub inline: Option<crate::runtime::tree::NodeId>,
     /// See [`View::root_of`].
@@ -287,6 +291,7 @@ impl Element {
             min_lines: 0,
             interaction: Interaction::default(),
             inline: None,
+            transparent: false,
             roots: Roots::default(),
         }
     }

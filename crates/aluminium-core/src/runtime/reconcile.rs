@@ -553,6 +553,7 @@ fn patch_element(
     mut el: Element,
 ) -> Result<(), Box<Element>> {
     patch_style(rc, key, el.kind, &el.style);
+    super::mount::set_transparent(rc, key, el.transparent);
     patch_measure_policy(rc, key, el.reserve_bold, el.min_lines);
     let widget = rc.borrow().tree.widget(key);
     if let Some(id) = widget {
