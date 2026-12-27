@@ -8,6 +8,9 @@ use common::*;
 use std::cell::Cell;
 use std::rc::Rc;
 fn harness(build: fn(u32) -> View) -> (HeadlessUi, Signal<u32>) {
+    harness_of(build)
+}
+fn harness_of(build: impl Fn(u32) -> View + Copy + 'static) -> (HeadlessUi, Signal<u32>) {
     let t = Rc::new(Cell::new(None));
     let out = t.clone();
     let ui = app(move || {
@@ -302,4 +305,71 @@ fn rows_of_one_list_key_go_by_the_whole_path() {
     ui.flush();
     assert_eq!(fields(&ui, "A"), before[0]);
     assert_eq!(fields(&ui, "B"), before[1][..1]);
+}
+
+/// A control in a form row and a scope of a control size around it, or none.
+fn in_a_row(content: bool, size: Option<ControlSize>) -> View {
+    use aluminium_core::components::content::{Field, Form, LabeledContent, Section};
+    let control = move || match size {
+        Some(size) => ControlSizeScope::new(size, editor("field")).into(),
+        None => View::from(editor("field")),
+    };
+    let section = Section::new("Account");
+    let section = match content {
+        true => section.content(LabeledContent::new("Name", control)),
+        false => section.field(Field::new("Name", control)),
+    };
+    Form::new().section(section).into()
+}
+
+/// The way to change the size without losing the editor: a scope that is
+/// always there.
+#[test]
+fn an_editor_stays_in_a_scope_whose_size_changes() {
+    type Build = fn(ControlSize) -> View;
+    let ways: [(&str, Build); 5] = [
+        ("built", |size| {
+            ControlSizeScope::new(size, editor("field")).into()
+        }),
+        ("with a key", |size| {
+            ControlSizeScope::new(size, editor("field").key("A")).into()
+        }),
+        ("late", |size| {
+            ControlSizeScope::new_with(size, || editor("field")).into()
+        }),
+        ("the control of a field", |size| in_a_row(false, Some(size))),
+        ("the control of a row", |size| in_a_row(true, Some(size))),
+    ];
+    for (way, build) in ways {
+        let (mut ui, s) =
+            harness_of(move |i| build([ControlSize::Regular, ControlSize::Small][i as usize]));
+        let id = ui.find_by_test_id("field").unwrap();
+        ui.focus(id);
+        ui.compose_text(id, "draft");
+        assert_eq!(ui.widget(id).control_size, ControlSize::Regular, "{way}");
+        s.set(1);
+        ui.flush();
+        assert_eq!(ui.find_by_test_id("field"), Some(id), "{way}");
+        assert_eq!(ui.widget(id).text, "draft", "{way}");
+        assert_eq!(ui.widget(id).control_size, ControlSize::Small, "{way}");
+    }
+}
+
+/// The exception (docs/REACTIVITY.md): a field alone is laid out in a form
+/// row in another way than one in a scope, so it is another one.
+#[test]
+fn the_control_of_a_form_row_is_mounted_again_where_a_scope_comes_or_goes() {
+    for content in [false, true] {
+        for first in [0, 1] {
+            let (mut ui, s) =
+                harness_of(move |i| in_a_row(content, (i == first).then_some(ControlSize::Small)));
+            let id = ui.find_by_test_id("field").unwrap();
+            ui.type_text(id, "draft");
+            s.set(1);
+            ui.flush();
+            let now = ui.find_by_test_id("field").unwrap();
+            assert_ne!(now, id);
+            assert_eq!(ui.widget(now).text, "");
+        }
+    }
 }

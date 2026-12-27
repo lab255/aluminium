@@ -2352,8 +2352,8 @@ function maskOf(view) {
   return mask;
 }
 
-/** Create a node for `view`, with nothing of it yet. */
-function createNode(view, win) {
+/** Create, configure and (for children) populate a detached node. */
+function mountDetached(view, win, content) {
   const id = nextNode++;
   const m = new M(id, view, win);
   nodes.set(id, m);
@@ -2361,12 +2361,6 @@ function createNode(view, win) {
   // A grid made by its own kind takes frames before it is shown.
   if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : { Composite: view.spec.tag };
   emit({ CreateNode: { id, kind } });
-  return m;
-}
-
-/** Create, configure and (for children) populate a detached node. */
-function mountDetached(view, win, content) {
-  const m = createNode(view, win);
   configure(m, view, win, true, content);
   return m;
 }
@@ -2556,21 +2550,8 @@ const UNSET = new Map(
 /** The kinds the user types in. */
 const EDITORS = new Set(['textInput', 'secureInput', 'textArea']);
 
-/**
- * Patch `m` to show `view`, or replace it. Returns the node now in place.
- * The two go by the same path of keys. A scope is no part of that, so where
- * one has a scope that the other has not, what is in it stays all the same.
- */
+/** Patch `m` to show `view`, or replace it. Returns the node now in place. */
 function patch(parent, m, view, win, content) {
-  const scope = passes(m.view);
-  if (scope && !passes(view) && contentIn(m) !== null) {
-    const [host] = m.slots.values();
-    const [inside] = host.children.splice(0);
-    insert(parent, inside, m.id);
-    remove(m);
-    return patch(parent, inside, view, win, content);
-  }
-  if (!scope && passes(view)) return wrap(parent, m, view, win, content);
   if (patchable(m, view)) {
     configure(m, view, win, false, content);
     return m;
@@ -2578,18 +2559,6 @@ function patch(parent, m, view, win, content) {
   const fresh = mountInto(parent, view, m.id, win, content);
   remove(m);
   return fresh;
-}
-
-/** Mount the scope `view` in the place of `m`, which moves into it. */
-function wrap(parent, m, view, win, content) {
-  const scope = createNode(view, win);
-  const [slot] = view.spec.slots;
-  const host = { id: scope.id, slot: slot.name, children: [m] };
-  scope.slots = new Map([[slot.name, host]]);
-  insert(parent, scope, m.id);
-  insert(host, m, null);
-  configure(scope, view, win, true, content);
-  return scope;
 }
 
 /** Remove a node and its subtree (the core removes the subtree). */
@@ -2803,16 +2772,17 @@ function nameIn(m) {
 
 /**
  * What a view may be the next of a mounted child for: 0 where it is not of
- * its kind; less for one with nothing of the user's in it. The scopes around
- * either do not count.
+ * its kind, or a scope around another kind; less for one with nothing of the
+ * user's in it.
  */
 function worthOf(m, { view, inside }) {
-  if (inside) return worthOf(m, inside);
-  const within = passes(m.view) ? contentIn(m) : null;
-  if (within !== null) return worthOf(within, { view, inside });
   const old = m.view;
   const component = old instanceof Component || view instanceof Component;
   if (component ? old.spec !== view.spec : old.kind !== view.kind) return 0;
+  if (inside) {
+    const before = contentIn(m);
+    if (before) return worthOf(before, inside);
+  }
   return PLAIN.has(old.spec ? old.spec.name : old.kind) ? 1 : 2;
 }
 

@@ -22,6 +22,7 @@ const place = signal<string | null>('inbox');
 const late = (name: string, outer: string | undefined, key: string) =>
   ui.ControlSizeScope({ controlSize: 'small', key: outer }, built(() => ui.TextInput({ a11yLabel: name, key })));
 const small = (view: View, key?: string) => ui.ControlSizeScope({ controlSize: 'small', key }, view);
+const sized = (changed: boolean, view: View) => ui.ControlSizeScope({ controlSize: changed ? 'small' : 'regular' }, view);
 const some = <T>(when: boolean, ...what: T[]): T[] => (when ? what : []);
 
 /** Each: what is shown while its change is not there, and while it is. */
@@ -113,7 +114,7 @@ const cases: Record<string, (changed: boolean) => ReturnType<typeof ui.Form>> = 
       height: 120,
       columns: [{ id: 'name', title: 'Name', cell: (row) => ({ view: row === 'one' ? kept : other }) }],
     }),
-  // The path is the same: a scope without a key is not in it.
+  // The path is the same, whichever of them has the key.
   'a key that moves to the scope': (changed) =>
     small(ui.TextInput({ a11yLabel: 'Kept', key: changed ? undefined : 'a' }), changed ? 'a' : undefined),
   'a key that moves between two scopes and the field': (changed) =>
@@ -121,24 +122,40 @@ const cases: Record<string, (changed: boolean) => ReturnType<typeof ui.Form>> = 
       Text('above'),
       small(small(ui.TextInput({ a11yLabel: 'Kept', key: changed ? undefined : 'b' }), changed ? 'b' : 'a'), changed ? 'a' : undefined),
     ),
-  'a field with a key in a scope now and then': (changed) => {
+  // Not kept: a scope of a control size is a node here, and the protocol has
+  // no way to move what is mounted into one or out of it.
+  'mounted again: a scope that comes and goes': (changed) => {
     const kept = ui.TextInput({ a11yLabel: 'Kept', key: 'a' });
     return Column(changed ? small(kept) : kept, other());
   },
-  'a field without a key in a scope now and then': (changed) =>
-    ui.VStack({}, Text('above'), changed ? small(kept()) : kept(), other()),
-  'a field in two scopes, one of them built, now and then': (changed) =>
-    ui.VStack({}, changed ? small(built(() => small(kept()))) : kept(), Text('below')),
-  'a form in a scope now and then': (changed) => {
-    const rows = form(ui.Field({ label: 'Name', key: 'name' }, kept()), field('Other'));
-    return changed ? small(rows) : rows;
-  },
-  'a row in a scope now and then': (changed) =>
+  'mounted again: a scope around a row that comes and goes': (changed) =>
     List(
-      () => (changed ? ['New', 'Kept'] : ['Kept', 'Gone']),
-      (row) => (changed ? small(input(row)) : input(row)),
+      () => ['Kept', 'Other'],
+      (row) => (changed && row === 'Kept' ? small(input(row)) : input(row)),
       (row) => row,
     ),
+  // Nor in Rust: a field alone is laid out in another way than one in a scope.
+  'mounted again: a scope around the control of a field comes and goes': (changed) =>
+    form(ui.Field({ label: 'Name', key: 'name' }, changed ? small(kept()) : kept()), field('Other')),
+  'mounted again: a scope around the control of a row comes and goes': (changed) =>
+    form(ui.LabeledContent({ label: 'Name', key: 'name' }, changed ? small(kept()) : kept()), field('Other')),
+  // The way round it: the scope is always there, and only its size changes.
+  'a scope that stays': (changed) => Column(sized(changed, ui.TextInput({ a11yLabel: 'Kept', key: 'a' })), other()),
+  'a scope that stays, around a field without a key': (changed) => ui.VStack({}, Text('above'), sized(changed, kept()), other()),
+  'a scope that stays, and builds what is in it': (changed) =>
+    ui.VStack({}, sized(changed, built(() => sized(!changed, kept()))), Text('below')),
+  'a scope that stays around a form': (changed) =>
+    sized(changed, form(ui.Field({ label: 'Name' }, kept()), field('Other'))),
+  'a scope that stays around a row': (changed) =>
+    List(
+      () => (changed ? ['New', 'Kept'] : ['Kept', 'Gone']),
+      (row) => sized(changed, input(row)),
+      (row) => row,
+    ),
+  'a scope that stays around the control of a field': (changed) =>
+    form(...some(changed, field('New')), ui.Field({ label: 'Name' }, sized(changed, kept())), field('Other')),
+  'a scope that stays around the control of a row': (changed) =>
+    form(...some(changed, field('New')), ui.LabeledContent({ label: 'Name' }, sized(changed, kept())), field('Other')),
   'rows of one list key': (changed) =>
     List(
       () => (changed ? ['New', 'After', 'Kept'] : ['Kept', 'After']),
