@@ -257,7 +257,7 @@ fn the_ring_takes_no_input_and_is_no_element() {
         assert!(!element.CurrentIsContentElement().unwrap().as_bool());
     }
     // A click on the ring, where the button is under it, is the button's.
-    let button = driver.hwnd(super::tests::nth(&driver, WidgetKind::Button, 0));
+    let button = driver.hwnd(with_role(&driver, AccessibilityRole::Button)[0]);
     let on = screen_rect(button.unwrap());
     // SAFETY: a region of our own, filled from a live window and deleted.
     let in_ring = |x: i32, y: i32| unsafe {
@@ -326,7 +326,7 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
             .into()
     });
     driver.simulate_environment(Some(aluminium_core::protocol::Environment::default()));
-    let button = |driver: &Win32TestDriver, n| super::tests::nth(driver, WidgetKind::Button, n);
+    let button = |driver: &Win32TestDriver, n| with_role(driver, AccessibilityRole::Button)[n];
     driver.perform(button(&driver, 0), NativeAction::Click);
     driver.pump(SETTLE);
     focus(&mut driver, AccessibilityRole::Checkbox);
