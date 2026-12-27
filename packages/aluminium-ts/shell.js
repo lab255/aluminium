@@ -402,7 +402,7 @@ export function configureMenu(m, value, rows) {
     I.emit({ SetContextMenu: { id: m.id, entries: [] } });
     return;
   }
-  const menu = (m.menu ??= { items: new Map(), keys: [], sent: '[]' });
+  const menu = (m.menu ??= { items: new Map(), keys: [], shown: [], subjects: m.subjects, sent: '[]' });
   createEffect(() => {
     const items = new Map();
     let wire;
@@ -412,7 +412,9 @@ export function configureMenu(m, value, rows) {
         const item = command(o, `@${m.id}/${path}`, 'a menu item');
         if (rows) {
           if (o.confirm !== undefined) throw new I.ViewError("a row's menu item takes no 'confirm': ask with showAlert()");
-          item.run = () => o.onInvoke(menu.keys);
+          item.run = () => {
+            if (stillThere(m, menu)) o.onInvoke(menu.keys);
+          };
         }
         item.menu = menu;
         return item;
@@ -432,6 +434,19 @@ export function configureMenu(m, value, rows) {
     menu.sent = json;
     I.emit({ SetContextMenu: { id: m.id, entries: wire } });
   });
+}
+
+/**
+ * Whether a choice in the row menu of `m` still acts on what the user saw. It
+ * was made before the core heard of what the app changed since: where the node
+ * is of something else by now, or a row is gone or disabled, nothing runs.
+ */
+function stillThere(m, menu) {
+  if (menu.subjects !== m.subjects) return false;
+  if (m.rows) return m.rows.mayActOn(menu.shown);
+  // A sidebar's; a record without a key goes by its place.
+  const records = [...m.sources.values()].flatMap(({ value }) => value ?? []);
+  return menu.shown.every((key) => records.some((r) => r.key === undefined || String(r.key) === key));
 }
 
 /** The node `m` is gone, or has no menu any more. */

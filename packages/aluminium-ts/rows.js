@@ -21,6 +21,10 @@ const own = (o, name) => Object.prototype.hasOwnProperty.call(o, name);
 // ---------------------------------------------------------------------------
 // The store.
 
+/** The mark of a disabled row in its record. In a text its quotes would be
+ *  escaped. */
+const DISABLED = '["disabled",{"Bool":true}]';
+
 /** How many edits a store keeps for a list that has not read them yet:
  *  past that, the list compares its rows instead. */
 const MAX_EDITS = 1024;
@@ -282,7 +286,7 @@ function tableRecord(entry, { columns, disabled, rowTestId }) {
   }
   let out = `{"Record":[["key",{"Text":${q(entry.key)}}],["cells",{"List":[${cells}]}]`;
   if (options) out += `,["cellOptions",{"List":[${options}]}]`;
-  if (disabled && disabled(item)) out += ',["disabled",{"Bool":true}]';
+  if (disabled && disabled(item)) out += `,${DISABLED}`;
   const id = rowTestId && rowTestId(item);
   if (id !== undefined && id !== null) out += `,["testId",${textValue(id)}]`;
   return `${out}]}`;
@@ -406,6 +410,7 @@ class Rows {
    *  A store that is the same as before keeps its reader, however it is given. */
   read(source) {
     const items = source instanceof RowStore ? source : I.withWindow(this.m.win, () => I.read(source));
+    I.rowsFrom(this.m, 'items', { given: source, value: items, store: items instanceof RowStore });
     if (items instanceof RowStore) {
       if (this.reader?.store !== items) {
         this.reader?.close();
@@ -666,6 +671,14 @@ class Rows {
   /** The app's own keys for the core's. */
   raws(keys) {
     return keys.map((key) => (this.byKey.has(key) ? this.byKey.get(key).raw : key));
+  }
+
+  /** Whether the rows with the core's `keys` are all there, and enabled. */
+  mayActOn(keys) {
+    return keys.every((key) => {
+      const entry = this.byKey.get(key);
+      return entry !== undefined && !entry.json.includes(DISABLED);
+    });
   }
 
   close() {

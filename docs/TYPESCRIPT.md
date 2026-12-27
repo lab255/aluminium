@@ -453,14 +453,22 @@ signal and leave the object as it is.
 The handlers of a row menu get the keys of the rows it was opened for: the
 selection when the row is in it, and otherwise that row. The menu stays open
 while the rows change around those, and closes when one of them goes or is
-disabled. Row keys tell rows apart only within one collection, so when the
-component around the list renders again, the menu stays open only if the list has
-the same `items`: the same signal, store or array. Pass the signal or store
-itself (`items: people`, not `people.get()`), or put a list that switches its
-source in a scope with a `key` for each source
-(`ui.ControlSizeScope({ key: accountId }, list)`; `ui.Sidebar` takes the `key`
-itself). A picker or `ui.Select` that is open closes in the same way where its
-signal is another one.
+disabled. A choice made just before that runs nothing.
+
+Row keys tell rows apart only within one collection, so the menu closes when
+the list shows another one. What counts is what `items` gives now: a closure or
+signal that gives another `RowStore` shows other rows, and one that is new at
+each render and gives the same store shows the same. Without a store, the same
+signal, closure or array is the same collection. So the list cannot tell an
+edit from a switch where a closure or signal gives another array
+(`() => people[account.get()]`), or where one store is emptied and filled with
+other rows. **Such a list needs a key for each source**: put it in a scope that
+has one (`ui.ControlSizeScope({ key: accountId }, list)`); `ui.Sidebar` takes the
+`key` itself.
+
+A picker or `ui.Select` that is open closes, and what is half typed is dropped,
+where its value is another `signal`, `computed` or `memo`. Make a `computed` once
+for each record: one made in the render is another at each.
 
 ### Cell grids
 
@@ -628,7 +636,8 @@ run({
 * **A menu that is open is a snapshot.** Choosing an item runs the handler
   it was shown with, even if the app has replaced or disabled it since. (Where
   the core builds the rows of a list again, the open menu goes on with the
-  newest handlers, or closes if its entries are others by then.) The
+  newest handlers, or closes if its entries are others by then; and a choice for
+  rows that are gone, disabled or of another collection by then runs nothing.) The
   package lets go of old handlers when no menu can call them any more.
 * A handler cannot refuse what caused it, as the UI thread does not wait for
   it. What the UI thread must know before it acts is a prop: `enabled`,

@@ -16,7 +16,7 @@ globalThis[Symbol.for('aluminium.host')] = {
   teardown() {},
   platform: 'macos',
 };
-const { run: show, signal, batch, ui, Column, Dyn, List, Text, onCleanup, effect, showDialog } = await import('../index.js');
+const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog } = await import('../index.js');
 const { __internals: internals } = await import('../index.js');
 const { register } = await import('../shell.js');
 
@@ -253,6 +253,48 @@ for (const [what, open] of Object.entries(roots)) {
       assert.deepEqual(texts(false), throws ? [] : ['before', 'after']);
       assert.equal(reported.splice(0).length, throws ? 1 : 0);
       assert.equal(messages(await sent(() => own.postMessage('later'))).length, 1);
+    }
+  });
+}
+
+/** The user chose in the menu of rows before the app changed `what`: whether it still runs. */
+const choices = {
+  'nothing changes': [true, () => {}],
+  'a row of none of its own goes': [true, ({ stores }) => stores[0].splice(2, 1)],
+  'one of its rows goes': [false, ({ stores }) => stores[0].splice(1, 1)],
+  // The items of a sidebar are never disabled.
+  'one of its rows is disabled': [false, ({ off }) => off.set('bea')],
+  'another is disabled': [true, ({ off }) => off.set('cyd')],
+  'other rows with the same keys are shown': [false, ({ account }) => account.set(1)],
+};
+const rowed = {
+  List: ({ items, key, disabled, contextMenu }) => ui.List({ items, key, contextMenu, row: (title) => ({ title, disabled: disabled(title) }) }),
+  Table: ({ items, key, disabled, contextMenu }) =>
+    ui.Table({ items, key, disabled, contextMenu, columns: [{ id: 'name', title: 'Name', cell: (text) => ({ text }) }] }),
+  Sidebar: ({ account, names, contextMenu }) =>
+    Dyn(() => ui.Sidebar({ selected: null, items: names[account.get()], contextMenu })),
+};
+for (const [kind, build] of Object.entries(rowed)) {
+  test(`a choice in the menu of a ${kind} is for the rows as they are when it runs`, async () => {
+    for (const [what, [runs, change]] of Object.entries(choices)) {
+      if (kind === 'Sidebar' && what.endsWith('disabled')) continue;
+      const [account, off, ran] = [signal(0), signal(null), []];
+      const stores = [0, 1].map(() => new RowStore(['ada', 'bea', 'cyd']));
+      const names = stores.map((store) => () => store.toArray().map((key) => ({ key, title: key })));
+      const items = () => stores[account.get()];
+      const contextMenu = [{ title: 'Remove', onInvoke: (keys) => ran.push(keys.join('+')) }];
+      const disabled = (name) => off.get() === name;
+      const rows = build({ items, account, names, key: (name) => name, disabled, contextMenu });
+      await sent(() => shown.set(() => Text('')));
+      const first = await sent(() => shown.set(() => rows));
+      const list = first.find((op) => op.SetContextMenu).SetContextMenu.id;
+      const [{ SetCommands: commands }] = first.filter((op) => op.SetCommands);
+      const [callback] = JSON.stringify(commands).match(/(?<="callback":)\d+/);
+      // The core tells whose menu it shows, and what was chosen in it.
+      runtime.dispatch([{ Node: { id: list, seq: 0, kind: { RowMenuShown: ['ada', 'bea'] } } }]);
+      change({ stores, off, account });
+      runtime.dispatch([{ Command: { id: 'remove', callback: Number(callback), window: 1 } }]);
+      assert.deepEqual(ran, runs ? ['ada+bea'] : [], `${kind}, ${what}`);
     }
   });
 }

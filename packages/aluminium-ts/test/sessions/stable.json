@@ -766,5 +766,59 @@
     { "cmd": "focus", "label": "Hue" },
     { "cmd": "click", "label": "Other team" },
     { "cmd": "focus", "label": "Hue", "refused": true }
+  ] },
+  { "name": "an open menu goes on with the same store from a new closure", "do": [
+    { "cmd": "contextMenu", "label": "Fresh ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "choose", "path": ["Remove"] },
+    { "check": "text", "is": "did account 0: ann, size 1" }
+  ] },
+  { "name": "an open menu goes on with the same array from a new closure", "do": [
+    { "cmd": "contextMenu", "label": "Plain ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "choose", "path": ["Remove"] },
+    { "check": "text", "is": "did account 0: ann, size 1" }
+  ] },
+  { "name": "an open menu closes when a closure of a list gives another store", "do": [
+    { "cmd": "contextMenu", "label": "Stock ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "menu", "path": ["Account", "Switch"] },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu closes when a signal of a list gives another store", "do": [
+    { "cmd": "contextMenu", "label": "Held ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "menu", "path": ["Account", "Switch"] },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu closes when a closure of a table gives another store", "do": [
+    { "cmd": "row", "of": "Stocked", "index": 0, "do": "menu", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "menu", "path": ["Account", "Switch"] },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "a code half typed does not go to a picker whose layout changes with it", "do": [
+    { "cmd": "pointer", "label": "Account colour", "phase": "down" },
+    { "cmd": "pointer", "label": "Account colour", "phase": "up" },
+    { "cmd": "focus", "label": "Hex" },
+    { "cmd": "type", "label": "Hex", "text": "#ff0000" },
+    { "check": "text", "is": "did account 0: ann, size 1" },
+    { "cmd": "menu", "path": ["Account", "Switch"] },
+    { "cmd": "key", "window": 1, "key": "Enter", "modifiers": 0 },
+    { "check": "text", "is": "did account 0: ann, size 1" },
+    { "cmd": "focus", "label": "Hue", "refused": true }
+  ] },
+  { "name": "a code half typed does not go to a picker of another computed value", "do": [
+    { "cmd": "pointer", "label": "Shown colour", "phase": "down" },
+    { "cmd": "pointer", "label": "Shown colour", "phase": "up" },
+    { "cmd": "focus", "label": "Hex" },
+    { "cmd": "type", "label": "Hex", "text": "#ff0000" },
+    { "check": "text", "is": "did account 0: ann, size 1" },
+    { "cmd": "menu", "path": ["Account", "Switch"] },
+    { "cmd": "key", "window": 1, "key": "Enter", "modifiers": 0 },
+    { "check": "text", "is": "did account 0: ann, size 1" },
+    { "cmd": "focus", "label": "Hue", "refused": true }
   ] }
 ]

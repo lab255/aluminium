@@ -1926,36 +1926,55 @@ function unsetClientProp(wire) {
 /** The kinds whose menu is opened for rows, whose keys its handlers get. */
 const ROW_MENUS = new Set(['List', 'Table', 'Sidebar']);
 
-/** The signal or the items by which the components with something to open
- *  tell what they are of. */
-const SUBJECTS = new Map([
-  ['List', (view) => view.rows.props.items],
-  ['Table', (view) => view.rows.props.items],
-  ['Sidebar', (view) => view.values.get('items')],
-  ['Select', (view) => view.values.get('selected')],
-  ...['DatePicker', 'TimePicker', 'DateTimePicker', 'ColorPicker'].map((name) => [name, (view) => view.values.get('value')]),
-]);
+/** The prop by whose signal a control with something to open tells what it
+ *  edits. */
+const EDITED = new Map([['Select', 'selected'], ...['DatePicker', 'TimePicker', 'DateTimePicker', 'ColorPicker'].map((name) => [name, 'value'])]);
+
+/** Whether `value` is a signal, computed or memo, written by the user or not.
+ *  A closure is none: an inline one is a new one at each render. */
+const isSignal = (value) => typeof value !== 'function' && isReactive(value);
 
 /**
- * Whether `view`, which takes the node `m` of `old`, is of something else:
- * what the user has open there was for that, and closes. A key of the app's
- * says that it is the same; so does the same signal, store or array of rows.
- * In doubt a menu closes. A picker given its value as it is goes on, as it
- * shows a new one at each step of a drag.
+ * Whether two sources of rows are certainly the same. `given` is what the app
+ * gave, `value` what that gives now, and `store` whether this is a `RowStore`:
+ * a store is what it is, whatever gives it. Else the same signal or closure
+ * is the same source, whose rows change; two closures are where they give the
+ * same array.
  */
-function ofAnother(m, old, view) {
-  const { name } = view.spec;
-  const subject = SUBJECTS.get(name);
-  if (!subject || m.keys.length > 0 || m.inKeyed) return false;
-  const [before, now] = [subject(old), subject(view)];
-  const same = Object.is(before, now);
-  if (ROW_MENUS.has(name)) {
-    const footer = Object.is(old.values.get('footer'), view.values.get('footer')); // a sidebar's
-    return old.menu !== undefined && !(same && footer);
-  }
-  const isSignal = (value) => typeof value === 'object' && value !== null && typeof value.set === 'function';
-  if (name === 'Select') return !(same && isSignal(now));
-  return !same && (isSignal(before) || isSignal(now));
+function sameSource(a, b) {
+  if (a.store || b.store) return a.value === b.value;
+  if (a.given === b.given) return true;
+  return !isSignal(a.given) && !isSignal(b.given) && a.value === b.value;
+}
+
+/** The rows of `m` (those of its prop `name`) come from `source` now. */
+function rowsFrom(m, name, source) {
+  const before = m.sources.get(name);
+  m.sources.set(name, source);
+  if (before !== undefined && m.menu && !sameSource(before, source)) ofAnother(m);
+}
+
+/**
+ * The node `m` goes on and is of something else: what the user has open there
+ * was for that, and closes. A key of the app's says that it is the same.
+ */
+function ofAnother(m) {
+  if (m.keys.length > 0 || m.inKeyed) return;
+  m.subjects++;
+  emit({ SetCompositeProp: { id: m.id, name: 'subject', value: 'Null' } });
+}
+
+/**
+ * Whether the select or picker `view` edits another thing than `old`. In doubt
+ * a select closes. A picker given its value as it is goes on, as it shows a
+ * new one at each step of a drag.
+ */
+function editsAnother(old, view) {
+  const prop = EDITED.get(view.spec.name);
+  if (prop === undefined) return false;
+  const [before, now] = [old.values.get(prop), view.values.get(prop)];
+  if (view.spec.name === 'Select') return !(before === now && isSignal(now));
+  return before !== now && (isSignal(before) || isSignal(now));
 }
 
 /** Apply the component `view` to the node `m`: see `configure`. */
@@ -1963,7 +1982,7 @@ function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
   const old = fresh ? null : m.view;
   m.view = view;
-  if (old && ofAnother(m, old, view)) emit({ SetCompositeProp: { id: m.id, name: 'subject', value: 'Null' } });
+  if (old && editsAnother(old, view)) ofAnother(m);
 
   // Layout: one style, sent when it is not the one the node has.
   const style = { ...view.style };
@@ -1998,7 +2017,12 @@ function configureComponent(m, view, win, fresh, content) {
     let first = !old || !old.values.has(name);
     track(
       value,
-      (v) => wireValue(p, v, `ui.${spec.name} ${name}`),
+      (v) => {
+        const wire = wireValue(p, v, `ui.${spec.name} ${name}`);
+        // Those of a list or table are followed by its adapter.
+        if (spec.name === 'Sidebar' && (name === 'items' || name === 'footer')) rowsFrom(m, name, { given: value, value: v, store: false });
+        return wire;
+      },
       (wire) => {
         if (p === text && !first) {
           // A write into an editor names the edit it answers, so that one
@@ -2087,7 +2111,7 @@ function componentEvent(m, seq, kind) {
   const { view } = m;
   if (dev !== null) dev.componentEvent(m, event, payload);
   if (event === 'RowMenuShown') {
-    if (m.menu) m.menu.keys = m.rows ? m.rows.raws(payload) : payload;
+    if (m.menu) Object.assign(m.menu, { keys: m.rows ? m.rows.raws(payload) : payload, shown: payload, subjects: m.subjects });
     return;
   }
   if (view.adapter && view.adapter.event(m, event, payload)) return;
@@ -2368,6 +2392,8 @@ class M {
     this.on = view.on;
     this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
     this.inKeyed = false; // whether a scope round it has a part of that path
+    this.subjects = 0; // how often it went on as something else (see `ofAnother`)
+    this.sources = new Map(); // where its rows come from, by prop
     this.key = undefined; // that path among its siblings, while they are matched
     this.name = undefined; // what it goes by without one, as it is shown
     this.label = ''; // a plain view's accessible name, as it is shown
@@ -3245,6 +3271,7 @@ export const __internals = {
   handling,
   host,
   isReactive,
+  rowsFrom,
   maker,
   makeWindow,
   mountDetached,

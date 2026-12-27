@@ -1,6 +1,6 @@
 // What the app did not change keeps its widget: a field someone is composing
 // in, while what is around it changes and changes back, for stable.json.
-import { Column, Dyn, List, RowStore, run, signal, Text, TextInput, ui, createHandle } from 'aluminium';
+import { Column, computed, Dyn, List, RowStore, run, signal, Text, TextInput, ui, createHandle } from 'aluminium';
 import type { View } from 'aluminium';
 
 const warnings = signal<string[]>([]);
@@ -310,7 +310,72 @@ const mates = Dyn(() => {
   );
 });
 
-run({ title: 'Stable', width: 700, height: 2400 }, () =>
+/** An app that switches between accounts whose records have the same keys. */
+const account = signal(0);
+const accounts = [0, 1].map(() => {
+  const rgb = signal('#336699');
+  return { store: new RowStore(pair()), rgb, shown: computed(() => rgb.get()) };
+});
+/** What gives the rows stays, and gives another store then. */
+const stock = () => accounts[account.get()].store;
+const plain = pair();
+const held = signal(accounts[0].store);
+const removes = [{ title: 'Remove', onInvoke: (gone: string[]) => did.set(`account ${account.peek()}: ${gone.join(' ')}`) }];
+const listed = (label: string, items: Parameters<typeof ui.List<string>>[0]['items']) =>
+  ui.List({ items, key: (name) => name, label, row: (name) => ({ title: `${label} ${name}` }), contextMenu: removes });
+const tabled = (label: string, items: typeof stock) =>
+  ui.Table({
+    items,
+    key: (name) => name,
+    label,
+    height: 120,
+    columns: [{ id: 'name', title: 'Name', cell: (name) => ({ text: name }) }],
+    contextMenu: removes,
+  });
+/** In the menu bar: a click would take the focus from a half typed code, which is then done. */
+const commands = {
+  groups: [
+    {
+      group: { title: 'Account' },
+      items: [
+        {
+          id: 'account.switch',
+          title: 'Switch',
+          onInvoke: () => {
+            account.set(1 - account.peek());
+            held.set(accounts[account.peek()].store);
+          },
+        },
+      ],
+    },
+  ],
+};
+const switched = () =>
+  ui.VStack(
+    {},
+    listed('Stock', stock),
+    listed('Held', held),
+    tabled('Stocked', stock),
+    // A new closure each time, of the store or array there was.
+    Dyn(() => {
+      again.get();
+      return ui.VStack({}, listed('Fresh', () => accounts[0].store), listed('Plain', () => plain));
+    }),
+    // The layout changes with the account, so what is around the picker is
+    // built again in the same batch.
+    Dyn(() => {
+      const now = account.get();
+      const { rgb } = accounts[now];
+      const picker = ui.ColorPicker({ a11yLabel: 'Account colour', value: rgb, onChange: (hex) => did.set(`${now} is ${hex}`) });
+      return sized(now === 1, picker);
+    }),
+    Dyn(() => {
+      const now = account.get();
+      return ui.ColorPicker({ a11yLabel: 'Shown colour', value: accounts[now].shown, onChange: (hex) => did.set(`${now} shows ${hex}`) });
+    }),
+  );
+
+run({ title: 'Stable', width: 700, height: 3400, commands }, () =>
   ui.Page(
     {},
     Dyn(() => Text(`case ${names[at.get()]}`)),
@@ -345,6 +410,7 @@ run({ title: 'Stable', width: 700, height: 2400 }, () =>
     ui.Button({ label: 'Another verb', onInvoke: () => verb.set('Delete') }),
     menus,
     mates,
+    switched(),
     Dyn(() => Text(`did ${did.get()}, size ${size.get()}`)),
     Dyn(() => Text(`${day.get()} ${colour.get()} ${second.get()}`)),
     // Another case is another view: one of these for each.
