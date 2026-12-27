@@ -46,6 +46,10 @@ pub const TESTS: &[(&str, fn())] = &[
         an_allowed_new_window_loads_in_the_same_web_view,
     ),
     (
+        "web_view::a_page_reports_unicode_titles_and_messages",
+        a_page_reports_unicode_titles_and_messages,
+    ),
+    (
         "web_view::a_script_title_change_is_reported",
         a_script_title_change_is_reported,
     ),
@@ -538,6 +542,16 @@ fn a_script_title_change_is_reported() {
         "titles: {:?}",
         p.seen.titles.borrow()
     );
+}
+
+fn a_page_reports_unicode_titles_and_messages() {
+    let mut p = open(None);
+    p.js(r"document.title='title\ud800🌎', aluminium.postMessage('post\udc00🌎'), 'ok'");
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |_| {
+        seen.titles.borrow().iter().any(|t| t == "title�🌎")
+            && seen.messages.borrow().iter().any(|m| m == "post�🌎")
+    }));
 }
 
 #[path = "../../../../aluminium-web-bridge/tests/common/mod.rs"]

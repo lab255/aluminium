@@ -71,6 +71,23 @@ use objc2_web_kit::{
 use super::app::Shared;
 use super::widget::{NativeWidget, WidgetEntry};
 
+/// Copy WebKit text in Foundation's native UTF-16 representation. Keep
+/// valid pairs intact and use the Unicode replacement character elsewhere.
+pub(super) fn page_text(text: &NSString) -> String {
+    let len = text.length();
+    let mut units = vec![0u16; len];
+    if len != 0 {
+        // SAFETY: the buffer has space for the entire immutable string.
+        unsafe {
+            text.getCharacters_range(
+                std::ptr::NonNull::from(units.as_mut_slice()).cast(),
+                objc2_foundation::NSRange::new(0, len),
+            )
+        };
+    }
+    String::from_utf16_lossy(&units)
+}
+
 /// The script message handler's name: `window.webkit.messageHandlers.<it>`.
 const HANDLER: &str = "aluminium";
 
@@ -346,16 +363,16 @@ define_class!(
             let Ok(text) = body.downcast::<NSString>() else {
                 return;
             };
-            let text = text.to_string();
+            let text = page_text(&text);
             // SAFETY: a plain property read on the main thread.
-            if unsafe { message.name() }.to_string() == RECEIVED {
+            if page_text(&*unsafe { message.name() }) == RECEIVED {
                 self.with_web(|web| web.received.push(text));
                 return;
             }
             // SAFETY: read the sending frame's security origin on the main thread.
             let (scheme, host, port) = unsafe {
                 let origin = frame.securityOrigin();
-                (origin.protocol().to_string(), origin.host().to_string(), origin.port())
+                (page_text(&origin.protocol()), page_text(&origin.host()), origin.port())
             };
             let incoming = self.with_web(|web| {
                 if text.is_empty() && web.provisional {
@@ -390,13 +407,13 @@ define_class!(
             _change: Option<&AnyObject>,
             _context: *mut c_void,
         ) {
-            if key_path.is_none_or(|k| k.to_string() != TITLE) {
+            if key_path.is_none_or(|k| page_text(k) != TITLE) {
                 return;
             }
             let changed = self.with_web(|web| {
                 // SAFETY: a plain property read on the main thread.
                 let title = unsafe { web.view.title() }
-                    .map(|t| t.to_string())
+                    .map(|t| page_text(&t))
                     .unwrap_or_default();
                 (title != web.title).then(|| {
                     web.title = title.clone();
@@ -414,7 +431,7 @@ impl WebDelegate {
     /// What to tell the app of `error`; `None` for a load that was stopped:
     /// by a newer one, a refusal, or WebKit handing it to something else.
     fn failure(&self, error: &NSError) -> Option<WebViewFailure> {
-        let (domain, code) = (error.domain().to_string(), error.code());
+        let (domain, code) = (page_text(&error.domain()), error.code());
         let reason = failure_reason(&domain, code)?;
         // SAFETY: Foundation's immutable constant.
         let key = unsafe { NSURLErrorFailingURLErrorKey };
@@ -423,10 +440,10 @@ impl WebDelegate {
             .objectForKey(key)
             .and_then(|url| url.downcast::<NSURL>().ok())
             .and_then(|url| url.absoluteString())
-            .map(|url| url.to_string())
+            .map(|url| page_text(&url))
             .or_else(|| self.with_web(|web| web.url.clone()))
             .unwrap_or_default();
-        let words = error.localizedDescription();
+        let words = page_text(&error.localizedDescription());
         Some(
             WebViewFailure::new(self.ivars().id, url, reason)
                 .detail(format!("{words} ({domain} {code})")),
@@ -788,7 +805,7 @@ fn failure_reason(domain: &str, code: isize) -> Option<WebViewFailureReason> {
 /// `url`'s absolute string.
 fn url_string(url: &NSURL) -> String {
     url.absoluteString()
-        .map(|s| s.to_string())
+        .map(|s| page_text(&s))
         .unwrap_or_default()
 }
 
@@ -897,7 +914,7 @@ impl Shared {
         let url = request
             .URL()
             .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
+            .map(|s| page_text(&s))
             .unwrap_or_default();
         let navigation = {
             let mut st = self.state.borrow_mut();
