@@ -915,11 +915,6 @@ impl Picker {
 
     /// The user chose the day `date` in the calendar.
     pub fn choose(&self, date: Date) {
-        eprintln!(
-            "CHOOSE {date:?} gone {} popup {}",
-            self.gone.get(),
-            self.popup.borrow().is_some()
-        );
         let limits = self.limits_now();
         if !self.is_enabled() || !limits.allows_day(date) {
             return;
