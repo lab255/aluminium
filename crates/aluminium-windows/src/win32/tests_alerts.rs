@@ -670,6 +670,7 @@ super::tests::with_task_dialogs_too!(
     a_window_opened_under_a_modal_alert_is_disabled_until_it_closes,
     escape_without_a_cancel_button_closes_the_alert_with_no_button,
     on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cancels,
+    a_return_with_more_keys_behind_it_never_presses_a_destructive_button,
     return_on_a_focused_destructive_button_presses_nothing_and_space_presses_it,
     return_on_a_destructive_only_alert_presses_nothing,
     without_a_default_return_presses_the_button_that_tab_moved_to,
