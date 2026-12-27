@@ -283,7 +283,8 @@ fn what_runs_after_the_mount_is_sent_at_once() {
 #[test]
 fn a_builder_reads_the_state_before_the_rebuild() {
     let field = FocusHandle::new();
-    let read: Rc<RefCell<Vec<(bool, Option<WidgetId>)>>> = Rc::default();
+    type Read = Vec<(bool, Option<WidgetId>)>;
+    let read: Rc<RefCell<Read>> = Rc::default();
     let reads = read.clone();
     let (mut ui, turn) = rebuilt(move |turn| {
         let input = View::from(TextInput::new().focus_handle(&field)).key(turn);
