@@ -3,7 +3,10 @@
 //! None of this touches the `windows` crate, so it compiles and is unit
 //! tested on every host, not only on Windows.
 
-use aluminium_core::protocol::{ButtonRole, Key, Modifiers, Shortcut, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    ButtonRole, CornerRadii, Key, Modifiers, Rgba, Shortcut, WidgetId, WidgetKind,
+};
+use aluminium_core::theme::{Band, FocusRingBands, ThemeMetrics};
 
 /// `USER_TIMER_MAXIMUM` from WinUser.h: the longest interval `SetTimer`
 /// accepts, in milliseconds.
@@ -386,6 +389,30 @@ pub(crate) fn text_on(fill: aluminium_core::protocol::Rgba) -> aluminium_core::p
     }
 }
 
+/// The first of `colors` that stands out from `fill` as a line has to
+/// (3:1), or the one that does most. A translucent one counts as it looks
+/// on the fill.
+pub(crate) fn readable_on<const N: usize>(fill: Rgba, colors: [Rgba; N]) -> Rgba {
+    let ratio = |c: &Rgba| {
+        let over = |c: u8, under: u8, a: u8| {
+            let a = f32::from(a) / 255.0;
+            (f32::from(c) * a + f32::from(under) * (1.0 - a)).round() as u8
+        };
+        let shown = Rgba::rgb(
+            over(c.r, fill.r, c.a),
+            over(c.g, fill.g, c.a),
+            over(c.b, fill.b, c.a),
+        );
+        contrast_ratio(shown, fill)
+    };
+    let most = colors.iter().max_by(|a, b| ratio(a).total_cmp(&ratio(b)));
+    *colors
+        .iter()
+        .find(|c| ratio(c) >= 3.0)
+        .or(most)
+        .unwrap_or(&fill)
+}
+
 /// An alert's default button (Return), as an index into `roles` (the
 /// buttons as sent): the `Default` button, or none, and Return then
 /// presses nothing and the alert stays up (the contract's "Alerts"), not
@@ -468,24 +495,102 @@ pub(crate) fn key_from_vk(vk: u16, mapped: Option<char>) -> Option<Key> {
     })
 }
 
-/// Per-corner radii (top-left, top-right, bottom-right, bottom-left) fitted
-/// to a `width` x `height` rectangle the way CSS does: when two radii on
-/// one side add up to more than that side, every radius shrinks by the
-/// same factor. Negative or non-finite radii count as 0.
-pub(crate) fn fit_radii(radii: [f32; 4], width: f32, height: f32) -> [f32; 4] {
-    let r = radii.map(|r| if r.is_finite() && r > 0.0 { r } else { 0.0 });
-    let sides = [
-        (r[0] + r[1], width),
-        (r[1] + r[2], height),
-        (r[2] + r[3], width),
-        (r[3] + r[0], height),
-    ];
-    let factor = sides
-        .iter()
-        .filter(|(sum, _)| *sum > 0.0)
-        .map(|(sum, side)| (side.max(0.0) / sum).min(1.0))
-        .fold(1.0f32, f32::min);
-    r.map(|r| r * factor)
+/// A theme's focus ring in whole pixels at `scale`: the core's bands
+/// (`FocusRingBands::within`), each at least a pixel wide, the keyline as
+/// far from the ring as the theme has it. Its `depth()` is what a control
+/// keeps clear at its edge.
+pub(crate) fn ring_px(metrics: &ThemeMetrics, scale: f32) -> FocusRingBands {
+    let mut bands = FocusRingBands::within(metrics);
+    let px = |v: f32| (v * scale).round();
+    let snapped = |from: f32, band: Band| Band::new(from, from + px(band.width()).max(1.0));
+    let ring = snapped(px(bands.ring.outer), bands.ring);
+    bands.keyline = bands
+        .keyline
+        .map(|k| snapped(ring.inner + px(k.outer - bands.ring.inner), k));
+    bands.ring = ring;
+    bands
+}
+
+/// The pixels a ring in a box of `(w, h)` with corners of `radii` touches,
+/// from `band.outer` to `band.inner` in from the edge: left, top, width and
+/// height, by runs of rows. The window a ring is painted in has this shape,
+/// so that it covers nothing else.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn ring_cover(
+    (w, h): (i32, i32),
+    radii: CornerRadii,
+    band: Band,
+) -> Vec<(i32, i32, i32, i32)> {
+    // How far in a corner's arc is at `off` from the edge it starts at.
+    let arc = |radius: f32, off: f32| match radius - off {
+        dy if dy > 0.0 => radius - (radius * radius - dy * dy).max(0.0).sqrt(),
+        _ => 0.0,
+    };
+    // The columns inside the outline `by` in from the edge, of what lies
+    // between `above` and `below` the two edges.
+    let across = |by: f32, above: f32, below: f32| {
+        let r = |radius: f32| (radius - by).max(0.0);
+        let left = arc(r(radii.top_left), above).max(arc(r(radii.bottom_left), below));
+        let right = arc(r(radii.top_right), above).max(arc(r(radii.bottom_right), below));
+        (by + left, w as f32 - by - right)
+    };
+    let row = |y: i32| {
+        let (top, bottom) = (y as f32, (y + 1) as f32);
+        let from = |by: f32| (top - by, h as f32 - by - bottom);
+        // Touched: where the outer outline is widest in this row.
+        let (above, below) = from(band.outer);
+        if above <= -1.0 || below <= -1.0 {
+            return [(0, 0); 2];
+        }
+        let (l, r) = across(band.outer, above + 1.0, below + 1.0);
+        let (l, r) = (l.floor().max(0.0) as i32, (r.ceil() as i32).min(w));
+        // Clear of it: where the inner one is narrowest.
+        let (above, below) = from(band.inner);
+        let (il, ir) = across(band.inner, above, below);
+        let (il, ir) = (il.ceil() as i32, ir.floor() as i32);
+        match above >= 0.0 && below >= 0.0 && il < ir {
+            true => [(l, il), (ir, r)],
+            false => [(l, r), (0, 0)],
+        }
+    };
+    let mut cover = Vec::new();
+    let mut y = 0;
+    while y < h {
+        let now = row(y);
+        let rows = (y..h).take_while(|y| row(*y) == now).count() as i32;
+        let runs = now.into_iter().filter(|(from, to)| from < to);
+        cover.extend(runs.map(|(from, to)| (from, y, to - from, rows)));
+        y += rows;
+    }
+    cover
+}
+
+/// `radii` in pixels.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn radii_px(radii: CornerRadii, scale: f32) -> CornerRadii {
+    CornerRadii::new(
+        radii.top_left * scale,
+        radii.top_right * scale,
+        radii.bottom_right * scale,
+        radii.bottom_left * scale,
+    )
+}
+
+/// How a wide shadow fades: a stop's place, 0 at the centre of a corner's
+/// arc `radius` pixels inside the shape's edge and 1 at `spread` outside
+/// it, and its opacity. As opaque as `alpha` allows `spread` inside the
+/// edge, half of it at the edge, nothing at the end, with no step between.
+pub(crate) fn shadow_ramp(radius: f32, spread: f32, alpha: f32) -> Vec<(f32, f32)> {
+    const STOPS: u8 = 16;
+    let (length, inside) = (radius + spread, radius.min(spread));
+    (0..=STOPS)
+        .map(|i| {
+            // The distance outside the edge.
+            let d = -inside + (inside + spread) * f32::from(i) / f32::from(STOPS);
+            let t = ((spread - d) / (2.0 * spread)).clamp(0.0, 1.0);
+            ((d + radius) / length, alpha * t * t * (3.0 - 2.0 * t))
+        })
+        .collect()
 }
 
 /// The rounded rectangles that approximate a shadow blurred by `blur`
@@ -740,6 +845,7 @@ mod tests {
     }
 
     use super::*;
+    use aluminium_core::theme::Theme;
 
     #[test]
     fn curves_start_at_zero_end_at_one_and_bend_as_named() {
@@ -780,16 +886,122 @@ mod tests {
 
     #[test]
     fn radii_shrink_together_when_a_side_is_too_short() {
-        assert_eq!(fit_radii([4.0; 4], 100.0, 50.0), [4.0; 4]);
+        let all = CornerRadii::all;
+        assert_eq!(all(4.0).fitted(100.0, 50.0), all(4.0));
         // 60 + 60 on a 100-wide side: everything scales by 100/120.
-        let fitted = fit_radii([60.0, 60.0, 0.0, 0.0], 100.0, 200.0);
-        assert!((fitted[0] - 50.0).abs() < 1e-4 && (fitted[1] - 50.0).abs() < 1e-4);
+        let fitted = CornerRadii::new(60.0, 60.0, 0.0, 0.0).fitted(100.0, 200.0);
+        assert!((fitted.top_left - 50.0).abs() < 1e-4 && (fitted.top_right - 50.0).abs() < 1e-4);
         // A pill: radii of half the height.
-        assert_eq!(fit_radii([100.0; 4], 200.0, 40.0), [20.0; 4]);
+        assert_eq!(all(100.0).fitted(200.0, 40.0), all(20.0));
         assert_eq!(
-            fit_radii([-1.0, f32::NAN, 2.0, 0.0], 10.0, 10.0),
-            [0.0, 0.0, 2.0, 0.0]
+            CornerRadii::new(-1.0, f32::NAN, 2.0, 0.0).fitted(10.0, 10.0),
+            CornerRadii::new(0.0, 0.0, 2.0, 0.0)
         );
+    }
+
+    /// By hand, for each scale: where the ring and its keyline begin and
+    /// end. They meet, and neither is thinner than a pixel.
+    #[test]
+    fn a_focus_ring_is_whole_pixels() {
+        let fluent = Theme::fluent().metrics;
+        for (scale, ring, keyline) in [
+            (1.0, (0.0, 2.0), (2.0, 3.0)),
+            (1.25, (0.0, 3.0), (3.0, 4.0)),
+            (1.5, (0.0, 3.0), (3.0, 5.0)),
+            (2.0, (0.0, 4.0), (4.0, 6.0)),
+        ] {
+            let bands = ring_px(&fluent, scale);
+            assert_eq!(bands.ring, Band::new(ring.0, ring.1), "at {scale}");
+            let expected = Band::new(keyline.0, keyline.1);
+            assert_eq!(bands.keyline, Some(expected), "at {scale}");
+            assert_eq!(bands.depth(), keyline.1, "at {scale}");
+        }
+        // One stroke, further in, and a hairline.
+        let mut one = Theme::adwaita().metrics;
+        assert_eq!(ring_px(&one, 1.5).ring, Band::new(0.0, 3.0));
+        assert_eq!(ring_px(&one, 1.5).keyline, None);
+        one.focus_ring_offset = -5.0;
+        assert_eq!(ring_px(&one, 1.0).ring, Band::new(3.0, 5.0));
+        one.focus_ring_width = 0.25;
+        assert_eq!(ring_px(&one, 1.0).ring.width(), 1.0);
+    }
+
+    #[test]
+    fn a_rings_window_covers_the_ring_and_nothing_inside_it() {
+        let (w, h) = (40, 24);
+        let band = Band::new(0.0, 3.0);
+        for radius in [0.0, 4.0, 9.0, 12.0] {
+            let cover = ring_cover((w, h), CornerRadii::all(radius), band);
+            // How far in from the outline a point is.
+            let depth = |x: f32, y: f32| {
+                let (dx, dy) = (x.min(w as f32 - x), y.min(h as f32 - y));
+                match dx < radius && dy < radius {
+                    true => radius - (radius - dx).hypot(radius - dy),
+                    false => dx.min(dy),
+                }
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    let hits = |r: &&(i32, i32, i32, i32)| {
+                        r.0 <= x && x < r.0 + r.2 && r.1 <= y && y < r.1 + r.3
+                    };
+                    let hits = cover.iter().filter(hits).count();
+                    let middle = depth(x as f32 + 0.5, y as f32 + 0.5);
+                    let at = format!("({x}, {y}), radius {radius}: {middle}");
+                    // Half a diagonal and what the arc bends in a pixel.
+                    if middle > 0.0 && middle < 3.0 {
+                        assert_eq!(hits, 1, "{at}");
+                    } else if !(-0.8..=3.8).contains(&middle) {
+                        assert_eq!(hits, 0, "{at}");
+                    }
+                }
+            }
+        }
+        // Too small for a hole.
+        let cover = ring_cover((6, 5), CornerRadii::default(), band);
+        assert_eq!(cover, [(0, 0, 6, 5)]);
+    }
+
+    #[test]
+    fn a_ring_without_a_keyline_has_a_colour_that_reads_on_its_fill() {
+        let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
+        let blue = Rgba::rgb(58, 91, 217);
+        // The theme's own where it reads, a faint one or the fill's not.
+        assert_eq!(readable_on(white, [blue, black]), blue);
+        assert_eq!(readable_on(blue, [blue, white]), white);
+        let faint = Rgba::new(0, 0, 0, 20);
+        assert_eq!(readable_on(white, [faint, black]), black);
+        // None reads: the best there is.
+        let (grey, near) = (Rgba::rgb(128, 128, 128), Rgba::rgb(120, 120, 120));
+        let best = Rgba::rgb(160, 160, 160);
+        assert_eq!(readable_on(grey, [near, best]), best);
+    }
+
+    /// A dialog's shadow, 64 pixels of blur at 100%: opaque inside, half at
+    /// the edge, gone at the end, and never a step anyone could see.
+    #[test]
+    fn a_wide_shadow_fades_without_steps() {
+        for (radius, spread) in [(32.0, 32.0), (40.0, 32.0), (20.0, 64.0)] {
+            let ramp = shadow_ramp(radius, spread, 0.25);
+            let at = |i: usize| ramp[i];
+            let last = ramp.len() - 1;
+            assert_eq!(at(last), (1.0, 0.0));
+            let inside = f32::min(radius, spread);
+            assert!((at(0).0 * (radius + spread) - (radius - inside)).abs() < 1e-3);
+            if radius >= spread {
+                assert_eq!(at(0).1, 0.25);
+                let edge = ramp
+                    .iter()
+                    .find(|(p, _)| (p * (radius + spread) - radius).abs() < 0.1);
+                assert!((edge.expect("a stop at the edge").1 - 0.125).abs() < 1e-3);
+            }
+            // Between two pixels, less than two of 255 levels.
+            for pair in ramp.windows(2) {
+                let pixels = (pair[1].0 - pair[0].0) * (radius + spread);
+                let step = (pair[0].1 - pair[1].1) / pixels * 255.0;
+                assert!((0.0..2.0).contains(&step), "{step} levels a pixel");
+            }
+        }
     }
 
     #[test]

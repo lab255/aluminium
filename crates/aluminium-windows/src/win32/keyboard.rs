@@ -22,6 +22,7 @@
 //! * Plain Return that nothing takes is dropped: the dialog manager would
 //!   otherwise click the focused push button, which the contract forbids.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
@@ -32,6 +33,7 @@ use super::dispatch::dispatch_event;
 use super::focus::{can_take_focus, focus_owner};
 use super::order::document_children;
 use super::state::{Shared, State};
+use super::util::key;
 use crate::logic::{
     equivalent_button, focused_key, key_from_vk, role_button, FocusedKey, KeyButton,
 };
@@ -39,14 +41,16 @@ use crate::logic::{
 use aluminium_core::theme::ReturnKey;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, SetFocus, MAPVK_VK_TO_CHAR, VK_CONTROL,
     VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetNextDlgTabItem, GetWindowLongW, IsWindowVisible, SendMessageW, BM_SETSTYLE,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, GWL_STYLE, MSG, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
-    WM_SYSKEYDOWN,
+    GetWindow, GetWindowLongW, IsChild, IsWindowVisible, SendMessageW, BM_SETSTYLE,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTTAB, GWL_EXSTYLE,
+    GWL_STYLE, GW_CHILD, GW_HWNDNEXT, MSG, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
+    WM_SYSKEYDOWN, WS_EX_CONTROLPARENT, WS_TABSTOP,
 };
 
 /// What the loop does with a key message after [`before_dispatch`].
@@ -94,6 +98,15 @@ fn message_key(msg: &MSG) -> Option<Key> {
     // Bit 31 marks a dead key; its character is still the key's.
     let mapped = char::from_u32(mapped & 0x7FFF_FFFF).filter(|c| *c != '\0');
     key_from_vk(vk, mapped)
+}
+
+/// The shortcut that key message `msg` is.
+pub(super) fn message_shortcut(msg: &MSG) -> Option<aluminium_core::protocol::Shortcut> {
+    let key = message_key(msg)?;
+    Some(aluminium_core::protocol::Shortcut::new(
+        key,
+        modifiers_now(),
+    ))
 }
 
 /// Whether the control with keyboard focus belongs to an input that is
@@ -156,7 +169,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         behind_modal = owner.is_some_and(|id| {
             st.widgets.get(&id.0).is_some_and(|w| {
                 root_matches(&st, w.window, root)
-                    && topmost_modal(&st, w.window).is_some_and(|m| !is_inside(&st, id, m))
+                    && reach(&st, w.window).is_some_and(|r| !r.has(&st, id))
             })
         });
         owner
@@ -165,7 +178,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                     // A focused control behind a modal surface gets no key:
                     // it goes on to the modal's roles.
                     root_matches(&st, w.window, root)
-                        && topmost_modal(&st, w.window).is_none_or(|m| is_inside(&st, *id, m))
+                        && reach(&st, w.window).is_none_or(|r| r.has(&st, *id))
                 })
             })
             .and_then(|id| {
@@ -215,10 +228,12 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                 && modifiers.is_empty()
                 && shared.core.return_key() == ReturnKey::FocusedControl =>
         {
-            let usable = shared
-                .state
-                .try_borrow()
-                .is_ok_and(|st| can_take_focus(&st, id));
+            // In a dialog, Return runs no destructive action: Space does.
+            let usable = shared.state.try_borrow().is_ok_and(|st| {
+                let role = st.widgets.get(&id.0).map(|w| w.button_role);
+                can_take_focus(&st, id)
+                    && (modal_before.is_none() || role != Some(ButtonRole::Destructive))
+            });
             if usable {
                 dispatch_event(shared, Event::Clicked { id });
             }
@@ -330,10 +345,17 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
             return false;
         };
         let mut keyed = KeyTargets::default();
-        // While a modal surface is shown, only its subtree counts.
-        let scope = topmost_modal(&st, window)
-            .map_or(NativeParent::Window(window), NativeParent::SurfaceContent);
-        collect_key_targets(&st, scope, &mut keyed);
+        collect_key_targets(&st, NativeParent::Window(window), &mut keyed);
+        // While a modal surface is shown, only what is in reach counts.
+        if let Some(reach) = reach(&st, window) {
+            for found in [
+                &mut keyed.buttons,
+                &mut keyed.equivalents,
+                &mut keyed.surfaces,
+            ] {
+                found.retain(|b| reach.has(&st, b.id));
+            }
+        }
         keyed
     };
     // Role surfaces (a popover's scrim) come before any button, the
@@ -453,27 +475,52 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
     found
 }
 
+/// What the keys and the pointer reach in `window` while a modal surface is
+/// shown there: the topmost one and every widget from it on in document order,
+/// which are what is in it and what is above it (a popover opened from a
+/// dialog). `None` without one: everything.
+fn reach(st: &State, window: WindowId) -> Option<Reach> {
+    fn walk(st: &State, parent: NativeParent, all: &mut Vec<u64>) {
+        for id in document_children(st, parent) {
+            all.push(id.0);
+            walk(st, NativeParent::SurfaceContent(id), all);
+            walk(st, NativeParent::ScrollContent(id), all);
+        }
+    }
+    let modal = topmost_modal(st, window)?;
+    let mut all = Vec::new();
+    walk(st, NativeParent::Window(window), &mut all);
+    let from_it = all.into_iter().skip_while(|id| *id != modal.0);
+    Some(Reach(from_it.collect()))
+}
+
+/// See [`reach`].
+struct Reach(HashSet<u64>);
+
+impl Reach {
+    /// Whether widget `id` is one of them, or in a table's cell in one.
+    fn has(&self, st: &State, id: WidgetId) -> bool {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            if self.0.contains(&id.0) {
+                return true;
+            }
+            at = st.widgets.get(&id.0).and_then(|w| match w.parent {
+                NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
+                NativeParent::TableCell(cell) => Some(cell.table),
+                _ => None,
+            });
+        }
+        false
+    }
+}
+
 /// Whether widget `id` lies behind its window's topmost modal surface
-/// (outside it): covered, it takes no input.
+/// ([`reach`]): covered, it takes no input.
 pub(super) fn behind_modal(st: &State, id: WidgetId) -> bool {
     st.widgets
         .get(&id.0)
-        .is_some_and(|w| topmost_modal(st, w.window).is_some_and(|m| !is_inside(st, id, m)))
-}
-
-/// Whether widget `id` is `ancestor` or inside it.
-fn is_inside(st: &State, id: WidgetId, ancestor: WidgetId) -> bool {
-    let mut at = Some(id);
-    while let Some(cur) = at {
-        if cur == ancestor {
-            return true;
-        }
-        at = st.widgets.get(&cur.0).and_then(|w| match w.parent {
-            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
-            _ => None,
-        });
-    }
-    false
+        .is_some_and(|w| reach(st, w.window).is_some_and(|r| !r.has(st, id)))
 }
 
 /// Whether `role` makes a push button the window's default (drawn with
@@ -498,7 +545,7 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
             .and_then(|id| st.widgets.get(&id.0).map(|w| (id, w.kind, w.window)))
             .filter(|(_, kind, _)| *kind == WidgetKind::Button);
         // Behind a modal surface no default is emphasised.
-        let mut modals: std::collections::HashMap<u32, Option<WidgetId>> = Default::default();
+        let mut reaches: HashMap<u32, Option<Reach>> = Default::default();
         st.widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Button)
@@ -508,10 +555,11 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
                     Some((focused, _, window)) if window == w.window => *id == focused.0,
                     _ => {
                         is_default(w.button_role)
-                            && modals
+                            && reaches
                                 .entry(w.window.0)
-                                .or_insert_with(|| topmost_modal(&st, w.window))
-                                .is_none_or(|m| is_inside(&st, WidgetId(*id), m))
+                                .or_insert_with(|| reach(&st, w.window))
+                                .as_ref()
+                                .is_none_or(|r| r.has(&st, WidgetId(*id)))
                     }
                 };
                 // SAFETY: plain query on a live button.
@@ -540,38 +588,129 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
     }
 }
 
-/// Tab or Shift+Tab while the top-level window itself has focus (no
-/// control focused): focus the first (last) control in tab order. The
-/// dialog manager does not start from the dialog window. Returns whether
-/// the key was handled.
-pub(super) fn tab_from_window(root: HWND, msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
-        return false;
+/// The window of the modal surface that covers `root`'s others, if one does:
+/// Tab goes round what is in it, and the command bar is not.
+fn modal_scope(shared: &Shared, root: HWND) -> Option<HWND> {
+    let st = shared.state.try_borrow().ok()?;
+    let window = *st.window_ids.get(&key(root))?;
+    let modal = topmost_modal(&st, window)?;
+    st.widgets.get(&modal.0).map(|w| w.hwnd)
+}
+
+/// The windows Tab goes through in `scope`, in tab order: the visible, enabled
+/// ones, and which of them stop it. A focusable surface (a themed button, a
+/// list, a table) stops it and then its contents do. The dialog manager looks
+/// for stops only *inside* such a window (`WS_EX_CONTROLPARENT`): it passes
+/// the surface itself by, and never returns where it finds no other stop.
+/// `modal`: `scope` is a surface, which may take the focus too, first.
+fn tab_order(scope: HWND, modal: bool) -> Vec<(HWND, bool)> {
+    // SAFETY: plain window-manager queries on live windows of this thread.
+    unsafe {
+        let first_child = |of: HWND| GetWindow(of, GW_CHILD).ok().filter(|h| !h.0.is_null());
+        let is_stop = |of: HWND| GetWindowLongW(of, GWL_STYLE) as u32 & WS_TABSTOP.0 != 0;
+        // The bit is the maximize button's on a top-level window.
+        let mut found = match modal && is_stop(scope) {
+            true => vec![(scope, true)],
+            false => Vec::new(),
+        };
+        let mut above = Vec::new();
+        let mut at = first_child(scope);
+        while let Some(hwnd) = at.or_else(|| above.pop()) {
+            let next = GetWindow(hwnd, GW_HWNDNEXT);
+            at = next.ok().filter(|h| !h.0.is_null());
+            if !IsWindowVisible(hwnd).as_bool() || !IsWindowEnabled(hwnd).as_bool() {
+                continue;
+            }
+            found.push((hwnd, is_stop(hwnd)));
+            if is_container(hwnd) {
+                if let Some(child) = first_child(hwnd) {
+                    above.extend(at);
+                    at = Some(child);
+                }
+            }
+        }
+        found
     }
-    // SAFETY: plain query.
-    if unsafe { GetFocus() } != root {
+}
+
+fn is_container(hwnd: HWND) -> bool {
+    // SAFETY: a plain query on a live window.
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_CONTROLPARENT.0 != 0 }
+}
+
+/// The stop after `from` (or before it) in `order`, wrapping round; without
+/// `from`, the first (or last). `None` when there is no other.
+fn stop_after(order: &[(HWND, bool)], from: Option<HWND>, backwards: bool) -> Option<HWND> {
+    let n = order.len();
+    // A focus inside a control (a combo box's field) counts as the control.
+    let at = from.and_then(|from| {
+        // SAFETY: plain queries on live windows.
+        let within = |h: HWND| h == from || unsafe { IsChild(h, from) }.as_bool();
+        order.iter().rposition(|(h, _)| within(*h))
+    });
+    let after = |i: usize| match (at, backwards) {
+        (Some(at), false) => (at + 1 + i) % n,
+        (Some(at), true) => (at + n - 1 - i) % n,
+        (None, false) => i,
+        (None, true) => n - 1 - i,
+    };
+    let others = if at.is_some() { n - 1 } else { n };
+    (0..others)
+        .map(|i| order[after(i)])
+        .find(|(_, stops)| *stops)
+        .map(|(h, _)| h)
+}
+
+/// The next tab stop in `root` after `from`, or the one before it: what
+/// `GetNextDlgTabItem` is for a window without focusable surfaces or a modal
+/// one.
+pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool) -> Option<HWND> {
+    let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
+    stop_after(&order, Some(from), backwards)
+}
+
+/// Tab or Shift+Tab, where the dialog manager does not move the focus as it
+/// should: while the top-level window itself has it (no control focused), in a
+/// window with a focusable surface ([`tab_order`]), and behind a modal one,
+/// whose stops are the only ones. Returns whether the key was handled.
+pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
         return false;
     }
     let modifiers = modifiers_now();
     if !(modifiers.is_empty() || modifiers == Modifiers::SHIFT) {
         return false;
     }
-    let backward = modifiers == Modifiers::SHIFT;
-    // SAFETY: root is a live top-level window of this thread; the
-    // dialog-manager walk only reads window state.
-    unsafe {
-        let Ok(first) = GetNextDlgTabItem(root, None, false) else {
-            return false;
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
+    let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
+    if focus != root {
+        let ours = modal.is_some() || order.iter().any(|(h, stops)| *stops && is_container(*h));
+        // SAFETY: a query of a live window; `msg` outlives it.
+        let wanted = || unsafe {
+            let (vk, at) = (WPARAM(VK_TAB.0.into()), LPARAM(msg as *const MSG as isize));
+            SendMessageW(focus, WM_GETDLGCODE, Some(vk), Some(at)).0 as u32
+                & (DLGC_WANTTAB | DLGC_WANTALLKEYS)
         };
-        let target = if backward {
-            GetNextDlgTabItem(root, Some(first), true).unwrap_or(first)
-        } else {
-            first
-        };
-        if target.0.is_null() || target == root {
+        if !ours || msg.hwnd != focus || wanted() != 0 {
             return false;
         }
+    }
+    let from = (focus != root).then_some(focus);
+    let Some(target) = stop_after(&order, from, modifiers == Modifiers::SHIFT) else {
+        // The only stop keeps the focus.
+        return focus != root;
+    };
+    // SAFETY: a live window of this thread. A field reached by Tab has its
+    // text selected, as the dialog manager does.
+    unsafe {
         let _ = SetFocus(Some(target));
+        let code = SendMessageW(target, WM_GETDLGCODE, None, None).0 as u32;
+        if code & DLGC_HASSETSEL != 0 {
+            SendMessageW(target, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
     }
     true
 }

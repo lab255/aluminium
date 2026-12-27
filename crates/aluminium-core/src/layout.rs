@@ -479,6 +479,8 @@ fn apply_grid(style: &mut taffy::Style, s: &Style) {
 ///   shrink to nothing: the floor is the smaller of it and the effective
 ///   minimum, so a 10pt slider stays 10pt and a 200pt one shrinks no
 ///   further than the platform minimum;
+/// - but a number input is never narrower than the effective minimum,
+///   whatever width it asks for: less would cut off one of its buttons;
 /// - a percentage size gets no floor (there is no length to compare);
 /// - an automatic size is floored at the effective minimum.
 ///
@@ -500,7 +502,13 @@ fn apply_min_size(
     let Some(min) = m.effective_min_size(font_size, metrics.body_font().size) else {
         return;
     };
-    if let Some(floor) = floor_for(s.width, s.min_width, min.width) {
+    let (width, min_width) = if kind == WidgetKind::NumberInput {
+        // Whatever width it asks for, points or a share.
+        (Dim::Auto, number_input_min(style, themed, min.width))
+    } else {
+        (s.width, min.width)
+    };
+    if let Some(floor) = floor_for(width, s.min_width, min_width) {
         style.min_size.width = length(floor);
     }
     // A themed control's height is the theme's.
@@ -509,6 +517,26 @@ fn apply_min_size(
     }
     if let Some(floor) = floor_for(s.height, s.min_height, min.height) {
         style.min_size.height = length(floor);
+    }
+}
+
+/// The least width of a number input whose native control needs `width`: in
+/// a themed field the editor keeps that inside the frame.
+fn number_input_min(style: &taffy::Style, themed: bool, width: f32) -> f32 {
+    let frame = if themed && width > 0.0 {
+        horizontal_padding(style)
+    } else {
+        0.0
+    };
+    width + frame
+}
+
+/// As [`apply_min_size`] for a number input, with the `width` its backend
+/// measured the control on screen to need.
+pub(crate) fn apply_measured_min_width(style: &mut taffy::Style, s: &Style, width: f32) {
+    let min = number_input_min(style, s.control_kind.is_some(), width);
+    if let Some(floor) = floor_for(Dim::Auto, s.min_width, min) {
+        style.min_size.width = length(floor);
     }
 }
 
@@ -763,6 +791,9 @@ pub(crate) struct SemanticState<'a> {
     /// Every node dirty in any round of this layout: what the frame
     /// emission must walk (see [`Self::touched`]).
     touched: HashSet<LKey>,
+    /// What [`apply_static_semantics`] found or made dirty, each after what
+    /// holds it.
+    order: Vec<LKey>,
     /// What the last layout left, kept between layouts.
     memo: &'a mut SecondaryMap<LKey, NodeMemo>,
 }
@@ -779,8 +810,49 @@ impl<'a> SemanticState<'a> {
             gutters_decided: HashSet::new(),
             gutters_redecided: HashSet::new(),
             touched: HashSet::new(),
+            order: Vec::new(),
             memo,
         }
+    }
+
+    /// Forget what the last pass recorded and record what taffy has marked
+    /// dirty under `root`, for the passes after the coming layout, where
+    /// something else than they restyled it.
+    pub(crate) fn record_again(
+        &mut self,
+        nodes: &SlotMap<LKey, Node>,
+        taffy: &mut TaffyTree<MeasureCtx>,
+        root: LKey,
+        measurer: &dyn TextMeasurer,
+        metrics: &dyn PlatformMetrics,
+    ) {
+        let mut pass = SemanticPass {
+            nodes,
+            taffy,
+            measurer,
+            metrics,
+            state: self,
+            changed: false,
+            floor_width: std::cell::Cell::new(None),
+            stacked: std::cell::Cell::new(false),
+        };
+        pass.state.dirty.clear();
+        pass.state.sizes.clear();
+        pass.record(root);
+    }
+
+    pub(crate) fn memo(&mut self) -> &mut SecondaryMap<LKey, NodeMemo> {
+        self.memo
+    }
+
+    /// What changed since the last layout, each node after what holds it.
+    pub(crate) fn changed(&mut self) -> Vec<LKey> {
+        std::mem::take(&mut self.order)
+    }
+
+    /// `nodes` were dirty too, in a layout of their own.
+    pub(crate) fn also_touched(&mut self, nodes: HashSet<LKey>) {
+        self.touched.extend(nodes);
     }
 
     /// The nodes dirty in any round of this layout. A node outside it laid
@@ -808,10 +880,14 @@ pub(crate) struct NodeMemo {
     /// Whether a `Scroll` lives in the subtree (`None` until known), for
     /// the scroll-ancestor relaxation, and the bound it was walked with.
     pub(crate) contains_scroll: Option<ScrollWalk>,
+    /// The children one lives in.
+    pub(crate) with_scroll: Vec<LKey>,
     /// How a column last placed its children (see [`Placed`]).
     placed: Option<Placed>,
     /// A scroll view's committed gutter decision (see [`ScrollMemo`]).
     scroll: Option<ScrollMemo>,
+    /// The room for a scroll thumb (`crate::clearance`).
+    pub(crate) clear: crate::clearance::ClearMemo,
     /// What the frame emission last sent for the node and its children.
     pub(crate) emitted: Option<crate::runtime::tree::layout_pass::Emitted>,
 }
@@ -834,7 +910,7 @@ struct ScrollMemo {
 }
 
 /// See [`SemanticPass::through`].
-fn through(nodes: &SlotMap<LKey, Node>, mut key: LKey) -> LKey {
+pub(crate) fn through(nodes: &SlotMap<LKey, Node>, mut key: LKey) -> LKey {
     while nodes[key].layout_transparent && nodes[key].children.len() == 1 {
         key = nodes[key].children[0];
     }
@@ -1056,13 +1132,18 @@ impl SemanticPass<'_, '_> {
         if !self.taffy.dirty(node.taffy).unwrap_or(true) {
             return;
         }
-        self.state.dirty.insert(key);
-        self.state.touched.insert(key);
+        self.mark_dirty(key);
         for &child in &node.children {
             let size = self.size(child);
             self.state.sizes.insert(child, size);
             self.record(child);
         }
+    }
+
+    fn mark_dirty(&mut self, key: LKey) {
+        self.state.dirty.insert(key);
+        self.state.order.push(key);
+        self.state.touched.insert(key);
     }
 
     /// Whether the grid `node` is laid out stacked: its taffy columns are
@@ -1369,9 +1450,12 @@ impl SemanticPass<'_, '_> {
         if let Some(fixed) = points_dim(style.size.width) {
             // A stacked grid's cells shrink as far as they are let; one
             // that does not shrink keeps its width.
+            // Neither is narrower than its minimum (a number input's holds
+            // over the width it asks for).
+            let least = points_dim(style.min_size.width).unwrap_or(0.0);
             return match self.stacked.get() && style.flex_shrink > 0.0 {
-                true => points_dim(style.min_size.width).map_or(0.0, |least| least.min(fixed)),
-                false => fixed,
+                true => least,
+                false => fixed.max(least),
             };
         }
         let mut floor = points_dim(style.min_size.width).unwrap_or(0.0);
@@ -1593,7 +1677,7 @@ impl SemanticPass<'_, '_> {
             |pass, c| Some(pass.layout(c).size.height),
         );
         for (&c, m) in parent.children.iter().zip(margins) {
-            self.set_margin(nodes[c].taffy, m);
+            self.set_margin(c, m);
         }
     }
 
@@ -1707,7 +1791,7 @@ impl SemanticPass<'_, '_> {
         let margins = self.static_margins_where(key, |pass, c| !same || changed(pass, c));
         for (&c, m) in node.children.iter().zip(margins) {
             if let Some(m) = m {
-                self.set_margin(nodes[c].taffy, m);
+                self.set_margin(c, m);
             }
         }
         if !same {
@@ -1805,8 +1889,7 @@ impl SemanticPass<'_, '_> {
         }
         #[cfg(test)]
         SEMANTIC_VISITS.with(|n| n.set(n.get() + 1));
-        self.state.dirty.insert(key);
-        self.state.touched.insert(key);
+        self.mark_dirty(key);
         if node.children.is_empty() {
             return;
         }
@@ -1828,7 +1911,7 @@ impl SemanticPass<'_, '_> {
         }
         if let Some(margins) = self.predict_tops(key) {
             for (&c, m) in node.children.iter().zip(margins) {
-                self.set_margin(nodes[c].taffy, m);
+                self.set_margin(c, m);
             }
             return;
         }
@@ -1846,7 +1929,7 @@ impl SemanticPass<'_, '_> {
                     m.top = top;
                 }
             }
-            self.set_margin(taffy_node, m);
+            self.set_margin(c, m);
         }
     }
 
@@ -2312,8 +2395,11 @@ impl SemanticPass<'_, '_> {
         m.first_baseline_in(frame_height, natural_height, &font)
     }
 
-    /// Give a taffy node these margins, if it does not have them already.
-    fn set_margin(&mut self, node: taffy::NodeId, m: Edges) {
+    /// Give a node these margins, if it does not have them already, and the
+    /// room it leaves a scroll thumb (`crate::clearance`).
+    fn set_margin(&mut self, key: LKey, mut m: Edges) {
+        let node = self.nodes[key].taffy;
+        m.right += self.state.memo.get(key).map_or(0.0, |m| m.clear.room);
         #[cfg(test)]
         MARGINS_SET.with(|n| n.set(n.get() + 1));
         let style = self.taffy.style(node).expect("taffy style");
@@ -2335,6 +2421,9 @@ impl SemanticPass<'_, '_> {
         style.margin = want;
         self.taffy.set_style(node, style).expect("taffy set_style");
         self.changed = true;
+        if !self.state.dirty.contains(&key) {
+            self.state.order.push(key);
+        }
     }
 }
 
@@ -2415,7 +2504,7 @@ pub(crate) fn semantics_differ(old: &Style, new: &Style) -> bool {
 
 /// Margins closer than this are equal, so float noise between two layouts
 /// does not count as a change and force another round.
-const MARGIN_EPSILON: f32 = 1.0 / 1024.0;
+pub(crate) const MARGIN_EPSILON: f32 = 1.0 / 1024.0;
 
 #[cfg(test)]
 #[path = "layout_cost_tests.rs"]

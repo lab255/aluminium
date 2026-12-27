@@ -2,6 +2,7 @@
 
 use super::snapping::{self, Box2};
 use super::store::{LKey, Node, TextPolicy, Tree};
+use crate::clearance::{self, Clearing};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::PlatformMetrics;
 use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
@@ -95,8 +96,9 @@ impl Tree {
 
             // Pin the root to the window's content size (skipped when unchanged:
             // `set_style` would needlessly invalidate the root's taffy cache).
+            let resized = last_layout_size.is_some_and(|(before, _)| before != w);
             if *last_layout_size != Some((w, h)) {
-                if last_layout_size.is_some_and(|(before, _)| before != w) {
+                if resized {
                     layout::unstack_grids(nodes, taffy, root);
                 }
                 *last_layout_size = Some((w, h));
@@ -117,6 +119,19 @@ impl Tree {
             // never activate for nested viewports. Relax auto min-heights to 0
             // on exactly those ancestors (explicit user minimums are kept).
             relax_scroll_ancestors(nodes, taffy, layout_memo, root, true);
+            // POL-2: the room beside a scroll view's thumb is found again
+            // for a new width, and below for what changed.
+            let mut clearing = Clearing::start(
+                &mut clearance::Tree {
+                    nodes,
+                    taffy,
+                    memo: layout_memo,
+                },
+                root,
+                resized,
+                measurer.as_ref(),
+                metrics.as_ref(),
+            );
             // WS-9 Phase D: margins that need no layout first, so the
             // semantic rounds below only run when a baseline moves.
             let mut semantics = layout::SemanticState::new(text_policies, layout_memo);
@@ -129,60 +144,50 @@ impl Tree {
                 &mut semantics,
             );
 
-            let compute = |taffy: &mut taffy::TaffyTree<MeasureCtx>| {
-                taffy
-                    .compute_layout_with_measure(
-                        root_taffy,
-                        taffy::Size {
-                            width: taffy::AvailableSpace::Definite(w),
-                            height: taffy::AvailableSpace::Definite(h),
-                        },
-                        |known, available, node, ctx, style| {
-                            measure_with_policy(
-                                layout::without_padding(known, style),
-                                available,
-                                ctx.map(|c| &*c),
-                                text_policies.get(&node),
-                                measurer.as_ref(),
-                                metrics.as_ref(),
-                            )
-                        },
-                    )
-                    .expect("taffy compute_layout");
+            // POL-2: what changed in a scroll view with room beside its
+            // thumb is laid out without the room, then given it again:
+            // alone, before the window, where it can be.
+            let dirty = semantics.changed();
+            let mut tree = clearance::Tree {
+                nodes,
+                taffy,
+                memo: semantics.memo(),
             };
-            compute(taffy);
-            // Alignment rects and first baselines (WS-9 Phase B) move
-            // children by margin from the computed frames; lay out again
-            // until they stop moving (a fixpoint, normally one or two
-            // rounds; see `layout::SEMANTIC_ROUNDS`).
-            let mut settled = false;
-            for _ in 0..layout::SEMANTIC_ROUNDS {
-                if !layout::apply_semantics(
+            let edits = clearing.edits(&mut tree, root, &dirty);
+            for &part in &edits.stripped {
+                layout::apply_static_semantics(
                     nodes,
                     taffy,
-                    root,
+                    part,
                     measurer.as_ref(),
                     metrics.as_ref(),
                     &mut semantics,
-                ) {
-                    settled = true;
-                    break;
-                }
-                compute(taffy);
+                );
             }
-            debug_assert!(
-                settled
-                    || !layout::apply_semantics(
-                        nodes,
-                        taffy,
-                        root,
-                        measurer.as_ref(),
-                        metrics.as_ref(),
-                        &mut semantics,
-                    ),
-                "layout semantics did not settle in {} rounds",
-                layout::SEMANTIC_ROUNDS
-            );
+            let mut pass = Pass {
+                nodes,
+                taffy,
+                text_policies,
+                measurer: measurer.as_ref(),
+                metrics: metrics.as_ref(),
+            };
+            for alone in &edits.alone {
+                pass.lay_out_alone(alone, &mut clearing, &mut semantics);
+            }
+
+            let window = taffy::Size {
+                width: taffy::AvailableSpace::Definite(w),
+                height: taffy::AvailableSpace::Definite(h),
+            };
+            #[cfg(test)]
+            COMPUTES.with(|n| n.set(n.get() + 1));
+            pass.settle(root, window, &mut semantics);
+            while clearing.round(&mut pass.tree(&mut semantics), root) {
+                pass.record_again(root, &mut semantics);
+                #[cfg(test)]
+                COMPUTES.with(|n| n.set(n.get() + 1));
+                pass.settle(root, window, &mut semantics);
+            }
 
             let touched = semantics.touched();
             let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
@@ -214,6 +219,142 @@ impl Tree {
                     subtree_hidden: false,
                 },
             );
+        }
+    }
+}
+
+/// What laying out a tree takes: the window's, or a part of it alone.
+struct Pass<'a> {
+    nodes: &'a SlotMap<LKey, Node>,
+    taffy: &'a mut taffy::TaffyTree<MeasureCtx>,
+    text_policies: &'a HashMap<taffy::NodeId, TextPolicy>,
+    measurer: &'a dyn TextMeasurer,
+    metrics: &'a dyn PlatformMetrics,
+}
+
+impl Pass<'_> {
+    fn tree<'t>(&'t mut self, semantics: &'t mut layout::SemanticState<'_>) -> clearance::Tree<'t> {
+        clearance::Tree {
+            nodes: self.nodes,
+            taffy: self.taffy,
+            memo: semantics.memo(),
+        }
+    }
+
+    fn compute(&mut self, root: LKey, available: taffy::Size<taffy::AvailableSpace>) {
+        let (policies, measurer, metrics) = (self.text_policies, self.measurer, self.metrics);
+        self.taffy
+            .compute_layout_with_measure(
+                self.nodes[root].taffy,
+                available,
+                |known, available, node, ctx, style| {
+                    measure_with_policy(
+                        layout::without_padding(known, style),
+                        available,
+                        ctx.map(|c| &*c),
+                        policies.get(&node),
+                        measurer,
+                        metrics,
+                    )
+                },
+            )
+            .expect("taffy compute_layout");
+    }
+
+    fn apply_semantics(&mut self, root: LKey, semantics: &mut layout::SemanticState<'_>) -> bool {
+        layout::apply_semantics(
+            self.nodes,
+            self.taffy,
+            root,
+            self.measurer,
+            self.metrics,
+            semantics,
+        )
+    }
+
+    /// Lay `root` out. Alignment rects and first baselines (WS-9 Phase B)
+    /// move children by margin from the computed frames; lay out again
+    /// until they stop moving (a fixpoint, normally one or two rounds; see
+    /// `layout::SEMANTIC_ROUNDS`).
+    fn settle(
+        &mut self,
+        root: LKey,
+        available: taffy::Size<taffy::AvailableSpace>,
+        semantics: &mut layout::SemanticState<'_>,
+    ) {
+        self.compute(root, available);
+        let mut settled = false;
+        for _ in 0..layout::SEMANTIC_ROUNDS {
+            if !self.apply_semantics(root, semantics) {
+                settled = true;
+                break;
+            }
+            self.compute(root, available);
+        }
+        debug_assert!(
+            settled || !self.apply_semantics(root, semantics),
+            "layout semantics did not settle in {} rounds",
+            layout::SEMANTIC_ROUNDS
+        );
+    }
+
+    /// Record what the thumb's room restyled, for the passes after the
+    /// coming layout.
+    fn record_again(&mut self, root: LKey, semantics: &mut layout::SemanticState<'_>) {
+        semantics.record_again(self.nodes, self.taffy, root, self.measurer, self.metrics);
+    }
+
+    /// Lay a changed part of a scroll view's content out by itself, at the
+    /// width its column gave it, and give it the room it needs beside the
+    /// thumb.
+    fn lay_out_alone(
+        &mut self,
+        alone: &clearance::Alone,
+        clearing: &mut Clearing,
+        semantics: &mut layout::SemanticState<'_>,
+    ) {
+        let part = alone.part;
+        let node = self.nodes[part].taffy;
+        let width = |taffy: &mut taffy::TaffyTree<MeasureCtx>, to: taffy::Dimension| {
+            let mut style = taffy.style(node).expect("taffy style").clone();
+            let was = std::mem::replace(&mut style.size.width, to);
+            taffy.set_style(node, style).expect("taffy set_style");
+            was
+        };
+        let fit = |pass: &mut Self, state: &mut layout::SemanticState<'_>| {
+            let to = alone.width(&pass.tree(state))?;
+            Some(width(pass.taffy, taffy::prelude::length(to)))
+        };
+        let own = fit(self, semantics);
+        let available = taffy::Size {
+            width: taffy::AvailableSpace::Definite(alone.available()),
+            height: taffy::AvailableSpace::MaxContent,
+        };
+        let mut inner = layout::SemanticState::new(self.text_policies, semantics.memo());
+        layout::apply_static_semantics(
+            self.nodes,
+            self.taffy,
+            part,
+            self.measurer,
+            self.metrics,
+            &mut inner,
+        );
+        self.settle(part, available, &mut inner);
+        let bare = self.tree(&mut inner).layout(part).size.height;
+        let mut given = HashMap::new();
+        for _ in 0..clearance::ROUNDS {
+            if !clearing.look(&mut self.tree(&mut inner), alone, &mut given) {
+                break;
+            }
+            fit(self, &mut inner);
+            self.record_again(part, &mut inner);
+            self.settle(part, available, &mut inner);
+        }
+        clearing.settled(&mut self.tree(&mut inner), alone, bare);
+        let touched = inner.touched();
+        semantics.also_touched(touched);
+        if let Some(own) = own {
+            width(self.taffy, own);
         }
     }
 }
@@ -294,8 +435,12 @@ fn relax_scroll_ancestors(
         let height = taffy.style(taffy_node).expect("taffy style").size.height;
         bounded || height.into_option().is_some()
     };
+    let mut with_scroll = Vec::new();
     for &child in &node.children {
-        contains |= relax_scroll_ancestors(nodes, taffy, memo, child, children_bounded);
+        if relax_scroll_ancestors(nodes, taffy, memo, child, children_bounded) {
+            contains = true;
+            with_scroll.push(child);
+        }
     }
     // Two-way: relax while a Scroll lives below, restore min-content when it
     // no longer does (a Dyn may swap the Scroll out; its host node — and any
@@ -319,6 +464,7 @@ fn relax_scroll_ancestors(
     }
     if let Some(m) = memo.entry(key).map(|e| e.or_default()) {
         m.contains_scroll = Some(layout::ScrollWalk { contains, bounded });
+        m.with_scroll = with_scroll;
     }
     contains
 }
@@ -327,6 +473,8 @@ fn relax_scroll_ancestors(
 thread_local! {
     /// Nodes the scroll-ancestor relaxation walked, on this thread.
     pub(crate) static RELAX_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Times a window's tree was laid out, on this thread.
+    pub(crate) static COMPUTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Nodes the frame emission walked, on this thread.
     pub(crate) static EMIT_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -340,6 +488,20 @@ pub(crate) struct Emitted {
     visibility: (bool, bool),
     scale: f32,
     children: Option<ChildBoxes>,
+}
+
+impl Emitted {
+    /// The node's box as emitted, in its window's coordinates (its cell's,
+    /// in a table), with nothing scrolled.
+    pub(super) fn frame(&self) -> Rect {
+        let [x, y] = &self.edges;
+        Rect::new(
+            x.snapped_near,
+            y.snapped_near,
+            (x.snapped_far - x.snapped_near).max(0.0),
+            (y.snapped_far - y.snapped_near).max(0.0),
+        )
+    }
 }
 
 /// A parent's children as last snapped: the same content box and raw
@@ -432,13 +594,13 @@ impl FrameEmitter<'_> {
                     let before = self.frames.insert(id, frame);
                     self.mutations.push(Mutation::SetFrame { id, frame });
                     // The corner radius sent is clamped to the frame
-                    // (`clamp_radius`): re-send it when the clamp moves.
+                    // (`fit_radii`): re-send it when the clamp moves.
                     for prop in &node.applied_props {
                         if !matches!(prop, Prop::CornerRadius(_) | Prop::CornerRadii(_)) {
                             continue;
                         }
-                        let was = super::store::clamp_radius(prop.clone(), before.as_ref());
-                        let now = super::store::clamp_radius(prop.clone(), Some(&frame));
+                        let was = super::store::fit_radii(prop.clone(), before.as_ref());
+                        let now = super::store::fit_radii(prop.clone(), Some(&frame));
                         if was == now {
                             continue;
                         }

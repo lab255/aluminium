@@ -65,6 +65,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         return;
     }
     track_system_color(entry, &prop);
+    if matches!(entry.native, Native::Spin(_)) && !matches!(prop, Prop::Value(_)) {
+        super::number::changed(shared, id);
+    }
     if super::cell_grid::apply_prop(entry, &prop) {
         return;
     }
@@ -224,10 +227,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 super::a11y::sync_disabled(canvas.upcast_ref());
                 canvas.set_focusable(on);
                 canvas.set_focus_on_click(on);
-                if on {
-                    canvas.add_css_class("alu-focusable");
-                } else {
-                    canvas.remove_css_class("alu-focusable");
+                if !on {
                     super::focus::clear_inside(canvas.upcast_ref());
                 }
             }
@@ -586,7 +586,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // `Capabilities::modal_surfaces`: keyboard dispatch stays inside
         // the topmost visible one (see `keys`).
         Prop::Modal(modal) => {
-            if matches!(entry.native, Native::Surface { .. }) {
+            if let Native::Surface { canvas, .. } = &entry.native {
+                canvas.set_modal(modal);
                 entry.state.modal = modal;
                 // The window's default button may now be behind it.
                 super::keys::refresh_default_later(shared, &entry.native.root());
@@ -601,15 +602,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 if let Some(class) = role.and_then(super::adw::role_class) {
                     canvas.add_css_class(class);
                 }
-                // Nothing inside covers a popover's rounded corners, as in
-                // GTK's own.
-                canvas.set_overflow(
-                    if role == Some(aluminium_core::protocol::SurfaceRole::Popover) {
-                        gtk4::Overflow::Hidden
-                    } else {
-                        gtk4::Overflow::Visible
-                    },
-                );
+                // Nothing inside covers the rounded corners of a card or a
+                // popover, as in GTK's own.
+                let raised = super::adw::casts_own_shadow(canvas.upcast_ref());
+                canvas.set_overflow(match raised {
+                    true => gtk4::Overflow::Hidden,
+                    false => gtk4::Overflow::Visible,
+                });
             }
         }
         Prop::SplitPanes(panes) => {
@@ -620,9 +619,17 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // GNOME has no per-window divider persistence; the app keeps the
         // positions it is told through `SplitChanged`.
         Prop::SplitAutosave(_) => {}
-        // A themed field's chrome: the entry inside keeps its own frame
-        // here until the GTK field-chrome rule reads this marker.
-        Prop::FieldChrome(_) => {}
+        // A themed field draws the frame and the focus of the editor in it,
+        // which draws neither (`css`).
+        Prop::FieldChrome(chrome) => {
+            if let Native::Surface { canvas, .. } = &entry.native {
+                if chrome {
+                    canvas.add_css_class("alu-field-chrome");
+                } else {
+                    canvas.remove_css_class("alu-field-chrome");
+                }
+            }
+        }
         Prop::Borderless(borderless) => {
             // A flat entry (the theme's `.flat`: no frame or background,
             // its focus outline kept); a text area with no frame whose
@@ -1178,7 +1185,10 @@ pub(super) fn refresh_font(shared: &Shared, entry: &mut WidgetEntry) {
         }
         Native::Entry(input) => set_text_attributes(input, &attrs),
         Native::Password(input) => set_text_attributes(input, &attrs),
-        Native::Spin(field) => set_text_attributes(field.widget(), &attrs),
+        Native::Spin(field) => {
+            set_text_attributes(field.widget(), &attrs);
+            field.set_font(&attrs);
+        }
         Native::TextArea {
             view, font_class, ..
         } => set_font_class(shared, view, font_class, &entry.font),

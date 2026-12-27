@@ -45,12 +45,15 @@ pub(crate) struct Paint {
     pub(super) icon: f64,
     /// The header's height: `theme::table_header_height`.
     pub(super) header: f64,
+    /// Whether the rows are a sidebar's, with its inset.
+    pub(super) sidebar: bool,
     measurer: Rc<dyn TextMeasurer>,
 }
 
 impl Paint {
-    pub(super) fn new(theme: ThemeSnapshot, measurer: Rc<dyn TextMeasurer>) -> Self {
+    pub(super) fn new(theme: ThemeSnapshot, sidebar: bool, measurer: Rc<dyn TextMeasurer>) -> Self {
         let th = theme.theme();
+        let inset = f64::from(aluminium_core::theme::row_inset(th, sidebar));
         let body = theme.type_style(TextRole::Body);
         let footnote = theme.type_style(TextRole::Footnote);
         let title_style = body.text_style();
@@ -66,12 +69,13 @@ impl Paint {
             detail_line: line(&detail_style),
             title_style,
             detail_style,
-            lead: f64::from(th.space(Space::Sm)),
-            pad: f64::from(th.space(Space::Sm)),
+            lead: inset,
+            pad: inset,
             gap: f64::from(th.space(Space::Control)),
             icon: f64::from(th.layout.row_icon_size),
             header: f64::from(aluminium_core::theme::table_header_height(th, &body)),
             measurer,
+            sidebar,
             theme,
         }
     }

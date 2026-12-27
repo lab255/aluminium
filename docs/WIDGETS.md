@@ -351,6 +351,9 @@ Column::new()
 
 Tab order is document order. The controls also have
 `.control_size(ControlSize::Small | Regular | Large)`.
+`Small` is for dense places a pointer is used in: 24 points high on Windows
+and GNOME, or as high as its text needs, below their usual minimum target of
+32 and 34.
 
 ## Virtual containers
 

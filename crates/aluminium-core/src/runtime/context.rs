@@ -171,6 +171,15 @@ impl PresentationHost for CoreInner {
     fn emit(&mut self, mutation: Mutation) {
         self.tree.mutations.push(mutation);
     }
+    fn focus_toolbar_item(
+        &mut self,
+        window: WindowId,
+        item: crate::protocol::ToolbarItemId,
+        early: Option<u64>,
+    ) {
+        let target = crate::tree::store::FocusTarget::ToolbarItem { window, item };
+        self.tree.ask_focus_at(target, early);
+    }
     fn widget_window(&self, id: WidgetId) -> Option<WindowId> {
         self.window_of_widget(id)
     }
@@ -545,17 +554,16 @@ pub(crate) fn hold_anchor(widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
     else {
         return;
     };
-    let owner = {
+    let owners: Vec<_> = {
         let Ok(inner) = core.try_borrow() else {
             return;
         };
-        inner
-            .tree
-            .cell_of_widget(widget)
-            .and_then(|cell| inner.owners.owner(cell.table))
+        let cells = inner.tree.cells_of_widget(widget);
+        let owner = |cell: crate::protocol::CellKey| inner.owners.owner(cell.table);
+        cells.into_iter().filter_map(owner).collect()
     };
-    if let Some(owner) = owner {
-        owner.anchor_held(widget, open);
+    for owner in owners {
+        owner.anchor_held(widget, open.clone());
     }
 }
 

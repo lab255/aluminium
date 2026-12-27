@@ -582,6 +582,7 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
     super::behind::changed(&mut shared.state.borrow_mut(), None);
     if !shared.dispatching.get() {
         super::behind::refresh(shared);
+        super::list_focus::update(shared);
     }
 }
 

@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    MenuPresentation, NativeMenu, NativeMenuEntry, Rgba, WidgetKind, WindowId,
+    CornerRadii, MenuPresentation, NativeMenu, NativeMenuEntry, Rgba, WidgetKind, WindowId,
 };
 use aluminium_core::theme::{ThemePlace, TypeStyle};
 
@@ -773,9 +773,8 @@ fn paint_into(shared: &Shared, dc: HDC, all: &RECT, p: &StripPaint) {
             all,
             &[Mark::Focus {
                 rect: rect_f(r),
-                radius,
-                palette: p.palette,
-                dpi: p.dpi,
+                radii: CornerRadii::all(radius),
+                ring: super::draw::Ring::fluent(p.palette, p.dpi),
             }],
         );
     }

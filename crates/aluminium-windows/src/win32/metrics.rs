@@ -13,7 +13,7 @@
 
 use std::ffi::c_void;
 
-use aluminium_core::metrics::ContentPlacement;
+use aluminium_core::metrics::{ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
     Appearance, ControlSize, Rgba, Size, SystemColor, TextStyle, WidgetKind,
 };
@@ -30,7 +30,8 @@ use windows::Win32::Graphics::Gdi::{
     HFONT,
 };
 use windows::Win32::UI::Controls::{
-    GetComboBoxInfo, BCM_GETIDEALSIZE, COMBOBOXINFO, WC_BUTTON, WC_COMBOBOX, WC_STATIC,
+    GetComboBoxInfo, BCM_GETIDEALSIZE, COMBOBOXINFO, UDM_SETBUDDY, UDS_ALIGNRIGHT, UPDOWN_CLASSW,
+    WC_BUTTON, WC_COMBOBOX, WC_EDIT, WC_STATIC,
 };
 use windows::Win32::UI::HiDpi::{GetSystemMetricsForDpi, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -44,6 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// control's ideal size, so any text works; this one has an ascender and a
 /// descender.
 const SAMPLE: &str = "Sample";
+
+/// The value a number field always has room for.
+const NUMBER_SAMPLE: &str = "100";
 
 /// The message font's em at the default text size: Segoe UI 9pt, a 12px em
 /// at 96 DPI.
@@ -69,6 +73,9 @@ pub(crate) struct Win32Metrics {
     pub(crate) switch: Size,
     /// Drop-down list: borders, arrow button and item padding.
     pub(crate) select: Size,
+    /// The least width of a number field, points: its spin buttons, its
+    /// padding and [`NUMBER_SAMPLE`].
+    pub(crate) number: f32,
     /// Text line height per point of font size, for edit heights at other
     /// font sizes.
     pub(crate) line_per_point: f32,
@@ -102,6 +109,7 @@ impl Win32Metrics {
             check: d(WidgetKind::Checkbox).chrome,
             switch: fluent_switch(),
             select: d(WidgetKind::Select).chrome,
+            number: number_width(SPIN_WIDTH, 2.0 * body),
             line_per_point: edit.height_per_font_point,
         }
     }
@@ -143,13 +151,20 @@ impl PlatformMetrics for Win32Metrics {
             ))),
             WidgetKind::Switch => ControlMetrics::fixed(self.switch.width, self.switch.height),
             WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
+                // A text field can be any width; a number needs its arrows
+                // and a short value.
+                let least = if kind == WidgetKind::NumberInput {
+                    self.number
+                } else {
+                    0.0
+                };
                 // The EDIT centres its line in the field (`subclass.rs`).
                 let width = base.default_width.unwrap_or(180.0);
                 fluent(
                     ControlMetrics::fixed(width, FLUENT_CONTROL_HEIGHT)
                         .with_chrome(base.chrome.width, (FLUENT_CONTROL_HEIGHT - line).max(0.0))
                         .with_height_per_font_point(self.line_per_point)
-                        .with_min_size(0.0, FLUENT_CONTROL_HEIGHT),
+                        .with_min_size(least, FLUENT_CONTROL_HEIGHT),
                 )
             }
             // The trackbar centres its channel and thumb in the frame.
@@ -165,6 +180,14 @@ impl PlatformMetrics for Win32Metrics {
 
     fn body_font(&self) -> TextStyle {
         TextStyle::new(self.body)
+    }
+
+    /// The drawn overlay scroll bar (`overlay_scroll.rs`): no gutter, and
+    /// clear of texts and controls at its widest. A `ScrollBars::Classic`
+    /// view has a gutter of its own (`scrollbar_inset`), and the core then
+    /// leaves the clearance out.
+    fn scroll_metrics(&self) -> ScrollMetrics {
+        ScrollMetrics::OVERLAY.with_clearance(super::overlay_scroll::CLEARANCE)
     }
 
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
@@ -316,6 +339,27 @@ impl Sampler {
 
     /// The sample text's extent, in pixels.
     fn text_extent(&self) -> Option<SIZE> {
+        self.extent_of(SAMPLE)
+    }
+
+    /// The least width of a number field, points: its spin buttons measured
+    /// on a real one.
+    fn number_width(&self) -> Option<f32> {
+        let field = self.control(WC_EDIT, 0, PCWSTR::null(), 30)?;
+        let buttons = self.control(UPDOWN_CLASSW, UDS_ALIGNRIGHT, PCWSTR::null(), 0)?;
+        let mut rect = RECT::default();
+        // SAFETY: live windows of this thread; rect is valid for writes.
+        unsafe {
+            SendMessageW(buttons, UDM_SETBUDDY, Some(WPARAM(field.0 as usize)), None);
+            GetWindowRect(buttons, &mut rect).ok()?;
+        }
+        let digits = self.extent_of(NUMBER_SAMPLE)?.cx;
+        let width = |px: i32| to_pt(px, self.dpi);
+        (rect.right > rect.left).then(|| number_width(width(rect.right - rect.left), width(digits)))
+    }
+
+    /// `text`'s extent in the font, in pixels.
+    fn extent_of(&self, text: &str) -> Option<SIZE> {
         // SAFETY: a memory DC, released below; the previous font restored.
         unsafe {
             let hdc = CreateCompatibleDC(None);
@@ -323,7 +367,7 @@ impl Sampler {
                 return None;
             }
             let prev = SelectObject(hdc, self.font.into());
-            let mut buf: Vec<u16> = SAMPLE.encode_utf16().collect();
+            let mut buf: Vec<u16> = text.encode_utf16().collect();
             let mut rect = RECT::default();
             let ok = DrawTextW(hdc, &mut buf, &mut rect, DT_CALCRECT | DT_NOPREFIX) != 0;
             SelectObject(hdc, prev);
@@ -372,6 +416,7 @@ impl Sampler {
             check,
             switch,
             select,
+            number: self.number_width().unwrap_or(defaults.number),
             line_per_point: if body > 0.0 {
                 line / body
             } else {
@@ -425,6 +470,16 @@ impl Drop for Sampler {
             let _ = DestroyWindow(self.parent);
         }
     }
+}
+
+/// The up-down's width at 100% if it cannot be measured, points.
+const SPIN_WIDTH: f32 = 17.0;
+
+/// A number field's width round `digits` points of text and `buttons` of
+/// spin buttons, points: its frame and its text's padding on each side.
+fn number_width(buttons: f32, digits: f32) -> f32 {
+    let (left, right) = super::field_frame::LINE_PADDING;
+    (2.0 + left + digits + right + buttons).ceil()
 }
 
 /// A Fluent toggle switch's size, the focus visual's room included.

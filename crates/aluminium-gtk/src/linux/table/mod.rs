@@ -890,16 +890,18 @@ impl Table {
             .theme_at(ThemePlace::Widget(self.id))
             .or_else(|| shared.core.theme_at(ThemePlace::App));
         let Some(theme) = theme else { return };
-        let same = self
-            .inner
-            .borrow()
-            .paint
-            .as_ref()
-            .is_some_and(|p| p.theme == theme);
+        let (sidebar, same) = {
+            let inner = self.inner.borrow();
+            let model = inner.state.model.as_ref();
+            let sidebar = model.is_some_and(|m| m.style == TableStyle::Sidebar);
+            let paint = inner.paint.as_ref();
+            let same = paint.is_some_and(|p| p.theme == theme && p.sidebar == sidebar);
+            (sidebar, same)
+        };
         if same {
             return;
         }
-        let paint = Rc::new(Paint::new(theme, shared.layout_measurer.clone()));
+        let paint = Rc::new(Paint::new(theme, sidebar, shared.layout_measurer.clone()));
         let mut inner = self.inner.borrow_mut();
         inner.paint = Some(paint);
         inner.pending.all = true;
@@ -1127,6 +1129,9 @@ impl Table {
         }
         if let Some(look) = &look {
             css.push_str(&look::look_rules(&class, look));
+            if let Some(paint) = &paint {
+                css.push_str(&look::ring_rules(&class, look, &paint.theme));
+            }
         }
         drop(view);
         let mut tables = shared.tables.borrow_mut();
@@ -1481,6 +1486,27 @@ impl Table {
         host.canvas().clone()
     }
 
+    /// What the cells host, in reading order: by row, then by column. Rows
+    /// out of view count too, as a field there keeps the focus.
+    pub(crate) fn hosts_in_order(&self) -> Vec<Canvas> {
+        let inner = self.inner.borrow();
+        let mut hosts: Vec<_> = inner.hosts.iter().collect();
+        hosts.sort_by_key(|(key, _)| {
+            let (row, column) = (key.row, key.column);
+            let at = (inner.state.index_of(row), inner.state.column_at(column));
+            (at, key.mount)
+        });
+        hosts.into_iter().map(|(_, h)| h.canvas().clone()).collect()
+    }
+
+    /// The rows' point at the table's top-left corner (`NativeGeometry`):
+    /// how far they are scrolled, less the header above them.
+    pub(crate) fn scroll_offset(&self) -> (f32, f32) {
+        let inner = self.inner.borrow();
+        let down = inner.state.offset() - self.header_height_with(&inner);
+        (inner.state.sideways() as f32, down as f32)
+    }
+
     /// Place each host at its cell's bounds in the rows' area, or away if
     /// its row is not in view; drop the hosts left empty.
     fn place_hosts(&self) {
@@ -1541,6 +1567,9 @@ impl Table {
             if self.clip.canvas().frame_of(&host) != Some(frame) {
                 self.clip.canvas().set_frame(&host, frame);
             }
+        }
+        if let Some(shared) = self.shared() {
+            super::ring::scrolled(&shared);
         }
     }
 

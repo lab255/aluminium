@@ -2306,9 +2306,9 @@ struct RowLook {
     /// The vertical inset of a row with a subtitle.
     subtitle_inset_vertical: f32,
     gap: f32,
-    /// The selection indicator's width, height and corner radius, if the
-    /// theme draws one ([`Components::row_indicator`](crate::theme::Components)).
-    indicator: Option<(f32, f32, f32)>,
+    /// The selection indicator, if the theme draws one
+    /// ([`Components::row_indicator`](crate::theme::Components)).
+    indicator: Option<Indicator>,
     rest: RowPaint,
     /// Under the pointer: what a native table draws (a composed row takes
     /// its hover from the style's reactive props).
@@ -2344,7 +2344,7 @@ impl RowLook {
     fn resolve(theme: &ThemeHandle, list_style: ListStyle) -> Self {
         let (style, height, spaces) = theme.with(|t| {
             let spaces = (
-                t.space(Space::Sm),
+                crate::theme::row_inset(t, list_style == ListStyle::Sidebar),
                 t.space(Space::Xxs),
                 t.space(Space::Control),
                 // Windows lists give a two-line row WinUI's 12pt margin
@@ -2375,7 +2375,12 @@ impl RowLook {
             let rest = marker.rest;
             let w = rest.width.map(|w| w.resolve(t))?;
             let h = rest.height.map_or(w, |h| h.resolve(t));
-            Some((w, h, rest.radius.map_or(0.0, |r| r.resolve(t))))
+            Some(Indicator {
+                width: w,
+                height: h,
+                radius: rest.radius.map_or(0.0, |r| r.resolve(t)),
+                inset: crate::theme::FocusRingBands::within(&t.metrics).depth(),
+            })
         });
         // A sidebar's selection keeps its indicator when the pane does not
         // have the focus, as WinUI's navigation pane does.
@@ -2483,7 +2488,7 @@ struct RowMetrics {
     inset_vertical: f32,
     subtitle_inset_vertical: f32,
     gap: f32,
-    indicator: Option<(f32, f32, f32)>,
+    indicator: Option<Indicator>,
 }
 
 /// A reactive prop on `el` from the row's paint in its current state.
@@ -2540,13 +2545,34 @@ const GAP_SHRINK: f32 = 1e6;
 const TEXT_SHRINK: f32 = GAP_SHRINK * GAP_SHRINK;
 
 /// `accessory` free to be narrowed below its content's width, but not
-/// below a minimum the app gave it: the row's surface clips that.
+/// below a minimum the app gave it: the row's surface clips that. Nor one
+/// with a number input in it, whose buttons would be cut off: the
+/// platform's minimum holds there until the app says otherwise.
 fn shrinkable(accessory: View) -> View {
+    if holds_number_input(&accessory) {
+        return accessory;
+    }
     crate::components::layout::edit_style(accessory, |s| {
         if s.min_width == crate::style::Dim::Auto {
             s.min_width = crate::style::Dim::Px(0.0);
         }
     })
+}
+
+fn holds_number_input(view: &View) -> bool {
+    use crate::view::{ElementKind, ScopedControl, ViewNode};
+    match &view.node {
+        ViewNode::Element(el) => {
+            el.kind == ElementKind::NumberInput
+                || el.style.control_kind == Some(crate::protocol::WidgetKind::NumberInput)
+                || el.children.iter().any(holds_number_input)
+        }
+        ViewNode::Scoped(scoped) => scoped
+            .control
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == ScopedControl::Kind(ElementKind::NumberInput)),
+        _ => false,
+    }
 }
 
 /// A row's texts with a [`shrinkable`] `accessory` after them, `gap` apart.
@@ -2576,15 +2602,31 @@ pub(super) fn limit_lines(text: Text, lines: u32) -> Text {
     }
 }
 
-/// The selection indicator (Fluent's pill) of a row: `(width, height,
-/// radius)`, at the row's leading edge and centred on its height, out of
-/// the row's layout so its content does not move. Clear unless the row is
-/// selected.
+/// A row's selection indicator (Fluent's pill), in points.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Indicator {
+    width: f32,
+    height: f32,
+    radius: f32,
+    /// How far in from the row's leading edge it is: past the focus ring,
+    /// which the row has when the list has the focus.
+    inset: f32,
+}
+
+/// The selection indicator of a row, near the row's leading edge and
+/// centred on its height, out of the row's layout so its content does not
+/// move. Clear unless the row is selected.
 fn selection_indicator(
-    (width, height, radius): (f32, f32, f32),
+    indicator: Indicator,
     look: Memo<RowLook>,
     row_state: &Rc<dyn Fn() -> ControlState>,
 ) -> View {
+    let Indicator {
+        width,
+        height,
+        radius,
+        inset,
+    } = indicator;
     let pill = Surface::new().width(width).height(height).a11y_hidden(true);
     let mut pill = row_prop(
         pill,
@@ -2597,7 +2639,7 @@ fn selection_indicator(
     let mut column = Column::new()
         .justify(crate::style::Justify::Center)
         .child(slot::tagged(pill, tags::ROW_INDICATOR));
-    column.el_mut().style.absolute = Some([Some(0.0), Some(0.0), None, Some(0.0)]);
+    column.el_mut().style.absolute = Some([Some(inset), Some(0.0), None, Some(0.0)]);
     column.into()
 }
 

@@ -60,6 +60,9 @@ mod phase_d;
 #[path = "native/pickers.rs"]
 mod pickers;
 #[cfg(target_os = "linux")]
+#[path = "native/polish.rs"]
+mod polish;
+#[cfg(target_os = "linux")]
 #[path = "native/primitives.rs"]
 mod primitives;
 #[cfg(target_os = "linux")]
@@ -123,6 +126,7 @@ fn main() {
             cell_grid::CASES,
             table::CASES,
             toolbar::CASES,
+            polish::CASES,
         ]
         .concat(),
     ));

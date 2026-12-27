@@ -2,11 +2,14 @@
 
 use super::form::scoped;
 use super::slot::{bound_text, tagged, tags, Bound};
-use super::style::{self, ContentStyles};
-use crate::protocol::{ButtonStyle, TextAlign};
+use super::style;
+use crate::protocol::{ButtonStyle, ControlSize, TextAlign};
 use crate::reactive::memo;
 use crate::style::{Align, Justify};
-use crate::theme::{use_theme, Color, ColorToken, ControlState, Insets, Space, TextRole};
+use crate::theme::{
+    use_theme, Color, ColorToken, ComponentStyle, ControlState, Insets, Length, Platform, Space,
+    TextRole, Theme,
+};
 use crate::view::{
     Button, Column, Dyn, ElementBuilder, Image, ProgressBar, Row, Surface, Text, View,
 };
@@ -386,17 +389,32 @@ fn standard_banner(banner: Banner) -> View {
         .child(row);
     // The theme's banner, filled and bordered in the severity's colours.
     let background = props.severity.background();
-    let tinted = move |c: &ContentStyles| {
-        let mut style = c.banner;
-        style.rest.background = Some(Color::Token(background));
-        style.rest.border = Some(Color::Token(severity));
-        style
-    };
+    let tinted = move |t: &Theme| banner_style(t, background, severity);
     tagged(
-        style::paint(surface, tinted, || ControlState::Rest),
+        style::paint_with(surface, tinted, || ControlState::Rest),
         tags::BANNER,
     )
     .into()
+}
+
+/// The theme's banner in a severity's colours. Its corners are at most a
+/// one-line control's, so that a kit's capsules (Sorbet's 999) do not curve
+/// into the first and last lines of a message several lines tall. macOS
+/// keeps what it drew, and so does a theme that gives banners a radius in
+/// points.
+fn banner_style(t: &Theme, background: ColorToken, border: ColorToken) -> ComponentStyle {
+    let mut style = style::content_styles(t).banner;
+    style.rest.background = Some(Color::Token(background));
+    style.rest.border = Some(Color::Token(border));
+    if t.idiom.platform != Platform::MacOS {
+        let height = t.metrics.control_height(ControlSize::Regular);
+        style.rest.radius = style.rest.radius.map(|r| match r {
+            Length::Points(_) => r,
+            // Half its height, a capsule's.
+            r => Length::Points(r.resolve(t).min(height / 2.0)),
+        });
+    }
+    style
 }
 
 /// [`BannerAnatomy::InfoBar`](crate::theme::BannerAnatomy::InfoBar):
@@ -488,14 +506,9 @@ fn info_bar(banner: Banner) -> View {
     // Filled in the severity's background, edged with the card stroke as
     // InfoBar is; the glyph carries the severity.
     let background = props.severity.background();
-    let tinted = move |c: &ContentStyles| {
-        let mut style = c.banner;
-        style.rest.background = Some(Color::Token(background));
-        style.rest.border = Some(Color::Token(ColorToken::GroupBorder));
-        style
-    };
+    let tinted = move |t: &Theme| banner_style(t, background, ColorToken::GroupBorder);
     tagged(
-        style::paint(surface, tinted, || ControlState::Rest),
+        style::paint_with(surface, tinted, || ControlState::Rest),
         tags::BANNER,
     )
     .into()

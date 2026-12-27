@@ -50,6 +50,49 @@ pub(in super::super) fn presented(
     with(shared, id, |t| t.state.take_frames()).ok_or_else(|| missing(id))
 }
 
+/// Where table `id` is scrolled to, for an error: its offset, how far it
+/// goes and its height, points, and the rows in view.
+pub(in super::super) fn scrolled(shared: &Shared, id: WidgetId) -> Result<String, String> {
+    read(shared, id, |t| {
+        let rows = t.state.rows_in_view();
+        format!(
+            "at {:.1} of 0..{:.1}, {:.1} high, showing rows {:?}..={:?}",
+            t.state.offset(),
+            t.state.max_offset(),
+            t.state.viewport().1,
+            rows.first(),
+            rows.last(),
+        )
+    })
+    .ok_or_else(|| missing(id))
+}
+
+/// The windows that decide where a wheel over table `id` goes, for an error:
+/// the one under the middle of its rows, and the one in the foreground.
+pub(in super::super) fn wheel_goes_to(shared: &Shared, id: WidgetId) -> Result<String, String> {
+    use super::super::driver_front::describe_window;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WindowFromPoint};
+    let body = read(shared, id, |t| t.body).ok_or_else(|| missing(id))?;
+    let mut r = RECT::default();
+    // SAFETY: plain queries about a live window of this thread and the desktop.
+    let (at, under, front) = unsafe {
+        let _ = GetClientRect(body, &mut r);
+        let mut at = POINT {
+            x: r.right / 2,
+            y: r.bottom / 2,
+        };
+        let _ = ClientToScreen(body, &mut at);
+        (at, WindowFromPoint(at), GetForegroundWindow())
+    };
+    Ok(format!(
+        "at ({}, {}) is {}; in the foreground is {}",
+        at.x,
+        at.y,
+        describe_window(under),
+        describe_window(front)
+    ))
+}
+
 /// The top-level window of table `id` and the screen point of row
 /// `index`'s middle, a little in from its leading edge (clear of the
 /// selection indicator and any hosted view); `Err` when the row is not in

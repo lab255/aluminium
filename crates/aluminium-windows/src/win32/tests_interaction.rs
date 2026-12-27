@@ -2141,6 +2141,54 @@ fn escape_dismisses_a_popover_through_its_scrim_before_the_cancel_button() {
     assert_eq!(cancelled.get(), 1, "with the popover gone, Escape cancels");
 }
 
+/// A popover opened from a dialog lies above it: Escape closes the popover
+/// first and the dialog second, whatever has the focus, and a button in the
+/// popover takes the key that it is for.
+#[test]
+fn escape_closes_a_popover_over_a_dialog_before_the_dialog() {
+    use aluminium_core::components::shell::{Dialog, DialogHandle};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let _serial = serial();
+    let dialog: Rc<RefCell<Option<DialogHandle>>> = Rc::default();
+    let popover: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let said = Rc::new(Cell::new(0));
+    let (d, p, yes) = (dialog.clone(), popover.clone(), said.clone());
+    let mut driver = start(window(move || {
+        let yes = yes.clone();
+        if d.borrow().is_none() {
+            let shown = Dialog::new("Sure?", TextInput::new).show();
+            *d.borrow_mut() = Some(shown);
+            let shown = Popover::new(move || {
+                let yes = yes.clone();
+                Button::new("Yes")
+                    .role(ButtonRole::Default)
+                    .on_click(move || yes.set(yes.get() + 1))
+                    .into()
+            });
+            *p.borrow_mut() = Some(shown.show());
+        }
+        Text::new("Behind both").into()
+    }));
+    let dialog = || dialog.borrow().as_ref().unwrap().is_open();
+    let popover = || popover.borrow().as_ref().unwrap().is_open();
+    let press = |driver: &mut Win32TestDriver, key| {
+        let plain = Modifiers::default();
+        BackendTestDriver::send_key(driver, WindowId(1), key, plain).unwrap();
+        driver.pump(SETTLE);
+    };
+    driver.pump(SETTLE);
+    assert!(dialog() && popover());
+    press(&mut driver, Key::Enter);
+    assert_eq!(said.get(), 1, "the popover's default button");
+    assert!(dialog() && popover(), "nothing closed");
+    press(&mut driver, Key::Escape);
+    assert!(!popover(), "the first Escape");
+    assert!(dialog(), "leaves the dialog");
+    press(&mut driver, Key::Escape);
+    assert!(!dialog(), "the second");
+}
+
 /// Review finding 1: a popover's panel and scrim lie above the content.
 /// A click on the panel's button reaches it, not the button behind; a
 /// click beside the panel lands on the scrim (which dismisses), not on the
@@ -2295,6 +2343,58 @@ fn return_in_a_modal_dialog_field_fires_the_dialogs_default_only() {
     assert_eq!(*hits.borrow(), vec!["dialog ok"]);
 }
 
+/// Return on a focused native `Destructive` button in a dialog does nothing,
+/// and does not reach the dialog's default; Space presses it. In the page it
+/// is a button like any other.
+#[test]
+fn return_on_a_focused_destructive_button_in_a_dialog_does_nothing() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let _serial = serial();
+    let hits = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let button = |name: &'static str, role| {
+            let h = h.clone();
+            Button::new(name)
+                .role(role)
+                .on_click(move || h.borrow_mut().push(name))
+        };
+        let (delete, ok) = (
+            button("Delete", ButtonRole::Destructive),
+            button("OK", ButtonRole::Default),
+        );
+        let dialog = Rc::new(RefCell::new(Some((delete, ok))));
+        Column::new()
+            .child(button("Erase", ButtonRole::Destructive))
+            .child(Button::new("Open").on_click(move || {
+                let dialog = dialog.clone();
+                std::mem::forget(show_modal_overlay(OverlayPlacement::Center, move || {
+                    let (delete, ok) = dialog.borrow_mut().take().expect("shown once");
+                    Column::new().child(delete).child(ok).into()
+                }));
+            }))
+            .into()
+    }));
+    let press = |driver: &mut Win32TestDriver, name: &str, key: u16| {
+        let id = button_named(driver, name);
+        driver.perform(id, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(id), "{name}");
+        driver.press_key(id, key);
+        driver.pump(SETTLE);
+        std::mem::take(&mut *hits.borrow_mut())
+    };
+    assert_eq!(press(&mut driver, "Erase", VK_RETURN.0), ["Erase"]);
+    let open = button_named(&driver, "Open");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(press(&mut driver, "Delete", VK_RETURN.0).is_empty());
+    assert_eq!(press(&mut driver, "OK", VK_RETURN.0), ["OK"]);
+    assert_eq!(press(&mut driver, "Delete", VK_SPACE.0), ["Delete"]);
+}
+
 /// The text of a widget's window.
 fn window_text(driver: &Win32TestDriver, id: WidgetId) -> String {
     super::widgets::get_window_text(driver.hwnd(id).expect("window"))
@@ -2360,8 +2460,8 @@ fn confirm_dialog(hits: Hits, name: &'static str, extra: Option<View>) -> Overla
 
 /// Review round 2, major 1 and 3: Return in a field whose submit handler
 /// opens a confirmation does not also confirm it (the handler owns the
-/// key), and with focus left in the field behind the modal, typed keys do
-/// not reach the field.
+/// key), and typed keys do not reach the field behind the modal, which cannot
+/// keep the focus.
 #[test]
 fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_keys() {
     use aluminium_core::protocol::Key;
@@ -2389,11 +2489,18 @@ fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_
         hits.borrow()
     );
     assert!(button_named_opt(&driver, "Confirm"), "the dialog is open");
-    assert_eq!(
-        driver.focused(),
-        Some(field),
-        "focus stayed behind (no autofocus)"
-    );
+    // The dialog has the focus, and takes it back from the field behind it.
+    let in_dialog = |driver: &Win32TestDriver| {
+        let on = driver.focused().expect("something has the focus");
+        let st = driver.session().shared.state.borrow();
+        assert!(super::keyboard::topmost_modal(&st, WindowId(1)).is_some());
+        assert_eq!(st.widgets[&on.0].kind, WidgetKind::Button, "the focused");
+        !super::keyboard::behind_modal(&st, on)
+    };
+    assert!(in_dialog(&driver), "the dialog has the focus");
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(in_dialog(&driver), "the focus stays in it");
     driver
         .key_press(WindowId(1), Key::Character('x'), Modifiers::NONE)
         .unwrap();
@@ -3126,4 +3233,64 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     }
     assert!(checked > 3, "C was over A in only {checked} steps");
     assert!(driver.take_error().is_none());
+}
+
+/// A field in a table's cell, in a modal surface or a dialog, gets the keys
+/// typed after a click on it: nothing behind the topmost modal surface gets
+/// any, and a cell's views count as in the table.
+#[test]
+fn a_field_in_a_cell_of_a_modal_table_gets_the_keys_after_a_click() {
+    use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
+    use aluminium_core::components::shell::{Dialog, DialogHandle};
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let _serial = serial();
+    let table = || -> View {
+        let rows = Table::new(|| (0..3u32).collect(), |i: &u32| *i)
+            .label("Notes")
+            .column(TableColumn::new("note", "Note", |_: &u32| {
+                TableCell::view(TextInput::new)
+            }));
+        Surface::new().width(260.0).height(160.0).child(rows).into()
+    };
+    for in_dialog in [true, false] {
+        let what = if in_dialog {
+            "a dialog"
+        } else {
+            "a modal surface"
+        };
+        let shown: Rc<RefCell<(Option<DialogHandle>, Option<OverlayHandle>)>> = Rc::default();
+        let keep = shown.clone();
+        let mut driver = start(window(move || {
+            let mut keep = keep.borrow_mut();
+            match in_dialog {
+                _ if keep.0.is_some() || keep.1.is_some() => {}
+                true => keep.0 = Some(Dialog::new("Notes", table).show()),
+                false => keep.1 = Some(show_modal_overlay(OverlayPlacement::Center, table)),
+            }
+            TextInput::new().into()
+        }));
+        driver.pump(SETTLE);
+        let hosted: Vec<WidgetId> = {
+            let st = driver.session().shared.state.borrow();
+            let in_cell =
+                |id: &WidgetId| matches!(st.widgets[&id.0].parent, NativeParent::TableCell(_));
+            driver.widgets().into_iter().filter(in_cell).collect()
+        };
+        let top = |id: &WidgetId| screen_rect(driver.hwnd(*id).unwrap()).top;
+        let field = *hosted
+            .iter()
+            .max_by_key(|id| top(id))
+            .expect("a cell's field");
+        super::tests_buttons::click_on(&mut driver, field);
+        assert_eq!(driver.focused(), Some(field), "{what}: the click");
+        for c in ['h', 'i'] {
+            driver
+                .key_press(WindowId(1), Key::Character(c), Modifiers::NONE)
+                .unwrap();
+        }
+        let text = driver.snapshot(field).unwrap().text;
+        assert_eq!(text.as_deref(), Some("hi"), "{what}");
+    }
 }

@@ -635,9 +635,8 @@ fn focus(rc: &Rc<RefCell<CoreInner>>, id: NodeId) -> Result<(), OpError> {
     let mut inner = rc.borrow_mut();
     match focus_target(&inner, &state) {
         Some(widget) => {
-            if !inner.tree.pending_focus.contains(&widget) {
-                inner.tree.pending_focus.push(widget);
-            }
+            let target = crate::tree::store::FocusTarget::Widget(widget);
+            inner.tree.ask_focus(target);
         }
         // A control not mounted yet takes focus when it is.
         None => {

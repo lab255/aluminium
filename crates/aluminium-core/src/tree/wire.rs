@@ -364,6 +364,9 @@ mod style {
             // The grid that read it cleared it: it is never on a node.
             shares_cell: false,
             grid_floor: s.grid_floor.map(|[leave, less]| GridFloor { leave, less }),
+            // Not in the encoding yet: a client that sends its styles gets
+            // the default until a wire version has it.
+            scroll_clearance: Default::default(),
         }))
     }
 
@@ -1457,6 +1460,8 @@ mod tests {
                             leave: self.f32(),
                             less: self.f32(),
                         }),
+                        // Not in the encoding (`from_semantics`).
+                        scroll_clearance: Default::default(),
                     })
                 }),
                 ..Style::default()

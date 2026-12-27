@@ -8,22 +8,34 @@
 //! public API).
 
 use super::context::{CURRENT_CORE, CURRENT_WINDOW_ID};
+use super::modal_focus::{ModalFocus, ModalState, ReturnTo};
 use super::mount::{insert_node, set_host, spawn_dyn_effect};
 use super::tree::NodeId;
 use super::{CoreInner, HostRole};
 use crate::protocol::WindowId;
 use crate::reactive::{create_scope, dispose_scope, run_in_scope, signal, untrack, Scope, Signal};
 use crate::style::Style;
+use crate::tree::store::FocusTarget;
 use crate::view::{Column, ElementKind, View};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 /// One shown (or closed but not yet swept) overlay.
 pub(crate) struct OverlayRecord {
-    window: WindowId,
-    host: NodeId,
+    pub(super) window: WindowId,
+    pub(super) host: NodeId,
     scope: Scope,
     open: Signal<bool>,
+    /// A modal one's focus.
+    pub(super) modal: Option<ModalState>,
+    /// Where closing a modal one returns the focus to.
+    pub(super) returns: Option<Rc<ReturnTo>>,
+}
+
+impl OverlayRecord {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.try_get().unwrap_or(false)
+    }
 }
 
 /// The style of the layer: over the whole window, out of the content's
@@ -84,6 +96,8 @@ pub(crate) struct OverlayMount {
     host: Option<NodeId>,
     /// The widget focused when it was shown.
     opener: Option<crate::protocol::WidgetId>,
+    /// A modal one's: where closing it returns the focus to.
+    returns: Option<Rc<ReturnTo>>,
 }
 
 impl OverlayMount {
@@ -95,6 +109,7 @@ impl OverlayMount {
             open: None,
             host: None,
             opener: None,
+            returns: None,
         }
     }
 
@@ -117,32 +132,55 @@ impl OverlayMount {
     /// nothing or inside this open overlay: closing it then leaves focus
     /// nowhere, unless someone puts it back.
     pub(crate) fn holds_focus(&self) -> bool {
+        self.sees(|inner, host| {
+            let focused = inner.tree.focused;
+            focused.is_none_or(|id| inner.widget_within(id, host))
+        })
+    }
+
+    /// Whether the last focus request of this batch is for something
+    /// outside: it moves the focus on purpose, if that can take it when the
+    /// batch ends.
+    pub(crate) fn asked_elsewhere(&self) -> bool {
+        self.sees(|inner, host| {
+            let last = inner.tree.pending_focus.last();
+            last.is_some_and(|target| match target {
+                FocusTarget::Widget(id) => !inner.widget_within(*id, host),
+                FocusTarget::ToolbarItem { .. } => true,
+            })
+        })
+    }
+
+    /// Whether something outside was asked for that can take the focus now.
+    pub(crate) fn focus_moves_on(&self) -> bool {
+        self.asked_elsewhere() && self.sees(|inner, _| super::modal_focus::asked(inner))
+    }
+
+    /// `test` on this overlay's host, while it is open.
+    fn sees(&self, test: impl FnOnce(&CoreInner, NodeId) -> bool) -> bool {
         let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
             return false;
         };
         let Ok(inner) = core.try_borrow() else {
             return false;
         };
-        let tree = &inner.tree;
-        // A focus request already made in this batch, for something
-        // outside, moved focus on purpose.
-        let elsewhere = tree
-            .pending_focus
-            .last()
-            .is_some_and(|id| !inner.widget_within(*id, host));
-        self.is_open() && !elsewhere && tree.focused.is_none_or(|id| inner.widget_within(id, host))
+        self.is_open() && test(&inner, host)
     }
 
     /// Whether the focus is on a widget in the overlay.
     pub(crate) fn has_focus(&self) -> bool {
-        let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
-            return false;
-        };
-        let Ok(inner) = core.try_borrow() else {
-            return false;
-        };
-        let focused = inner.tree.focused;
-        self.is_open() && focused.is_some_and(|id| inner.widget_within(id, host))
+        self.sees(|inner, host| {
+            let focused = inner.tree.focused;
+            focused.is_some_and(|id| inner.widget_within(id, host))
+        })
+    }
+
+    /// Run `refocus` at the end of the batch if nothing asked for by then
+    /// can take the focus.
+    pub(crate) fn or_else(&self, refocus: impl Fn() + 'static) {
+        if let Some(core) = self.core.upgrade() {
+            super::modal_focus::or_else(&core, Rc::new(refocus));
+        }
     }
 
     /// Ask for focus on the widget that had it when the overlay was
@@ -159,18 +197,31 @@ impl OverlayMount {
         }
     }
 
+    /// Give the focus of a modal overlay, just closed, back at the end of
+    /// the batch, to what had it before.
+    pub(crate) fn give_focus_back(&self) {
+        if let (Some(returns), Some(core)) = (&self.returns, self.core.upgrade()) {
+            super::modal_focus::closed(&core, returns);
+        }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.open.and_then(|open| open.try_get()).unwrap_or(false)
     }
 }
 
 /// Show `content` in the current window's overlay layer, in a host styled
-/// `style`. `None` outside a window's build or events.
-pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Option<OverlayMount> {
+/// `style`; a modal one with its focus. `None` outside a window's build or
+/// events.
+pub(crate) fn mount_overlay(
+    style: Style,
+    content: Rc<dyn Fn() -> View>,
+    modal: Option<ModalFocus>,
+) -> Option<OverlayMount> {
     let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow())?;
     let rc = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
     sweep(&rc, window);
-    let (layer, window_scope, opener) = {
+    let (layer, window_scope, opener, returns) = {
         let inner = rc.try_borrow().ok()?;
         let layer = *inner.presentation.chrome.overlay_layers.get(&window)?;
         let scope = match inner.windows.iter().find(|w| w.id == window && w.open) {
@@ -178,7 +229,8 @@ pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Opti
             // An ops client's window (W6-A2).
             None => inner.composite.window_scope(window)?,
         };
-        (layer, scope, inner.tree.focused)
+        let returns = modal.as_ref().map(|_| ReturnTo::now(&inner, window));
+        (layer, scope, inner.tree.focused, returns)
     };
     // A popover or modal overlay may take the focus: a cell grid handing
     // its focus on leaves it alone (W6-D).
@@ -215,12 +267,15 @@ pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Opti
             host,
             scope,
             open,
+            modal: modal.map(ModalState::new),
+            returns: returns.clone(),
         });
     Some(OverlayMount {
         core: Rc::downgrade(&rc),
         open: Some(open),
         host: Some(host),
         opener,
+        returns,
     })
 }
 

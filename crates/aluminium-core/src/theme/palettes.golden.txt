@@ -48,7 +48,7 @@ preset Windows
   WindowBackground: #F3F3F3, #202020 | WindowBackground, WindowBackground
   ControlBackground: #FFFFFFB3, #FFFFFF0F | ControlBackground, ControlBackground
   ElevatedBackground: #F9F9F9, #2C2C2C | ControlBackground, ControlBackground
-  Separator: #0000000F, #FFFFFF15 | Separator, Separator
+  Separator: #0000000F, #FFFFFF15 | Label, Label
   FillHover: #00000009, #FFFFFF0F | #00000009, #FFFFFF0F
   FillPressed: #00000006, #FFFFFF0A | #00000006, #FFFFFF0A
   FillDisabled: #F9F9F94D, #FFFFFF0B | #F9F9F94D, #FFFFFF0B
@@ -68,7 +68,7 @@ preset Windows
   WarningBackground: #FFF4CE, #433519 | ControlBackground, ControlBackground
   SuccessBackground: #DFF6DD, #393D1B | ControlBackground, ControlBackground
   InfoBackground: #F6F6F680, #FFFFFF08 | ControlBackground, ControlBackground
-  Border: #0000000F, #FFFFFF12 | Separator, Separator
+  Border: #0000000F, #FFFFFF12 | Label, Label
   StrongBorder: #00000072, #FFFFFF8B | Label, Label
   AccentText: Link, Link | Link, Link
   GroupBorder: #0000000F, #00000019 | Label, Label

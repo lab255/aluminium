@@ -61,11 +61,14 @@ pub(super) fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
 /// One pending native move, in device pixels relative to the parent HWND's
 /// client area.
 struct Move {
+    /// The window has been at `rect` already.
+    still: bool,
     id: WidgetId,
     hwnd: HWND,
     parent: HWND,
     rect: (i32, i32, i32, i32),
-    /// Where the window was, in its parent's pixels.
+    /// Where the window was, in its parent's pixels, if something else
+    /// depends on it: it is a backdrop, or cuts what lies in it.
     was: Option<(i32, i32, i32, i32)>,
 }
 
@@ -151,17 +154,20 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 };
                 let (y, height) =
                     inside_field_chrome(&st, w, to_px(frame.y, dpi), to_px(height, dpi), dpi);
+                let rect = (
+                    to_px(frame.x, dpi) + x_px,
+                    y - scroll_offset_px,
+                    to_px(frame.width, dpi),
+                    height,
+                );
+                let was = rect_in_parent(w.hwnd, parent);
                 Some(Move {
                     id,
                     hwnd: w.hwnd,
-                    was: w.backdrop.then(|| rect_in_parent(w.hwnd, parent)).flatten(),
+                    still: was == Some(rect),
+                    was: was.filter(|_| w.backdrop || super::behind::has_outline(w)),
                     parent,
-                    rect: (
-                        to_px(frame.x, dpi) + x_px,
-                        y - scroll_offset_px,
-                        to_px(frame.width, dpi),
-                        height,
-                    ),
+                    rect,
                 })
             })
             .collect()
@@ -178,8 +184,16 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
         defer_moves(&group);
     }
     for m in &moves {
-        after_move(shared, m.id, m.hwnd, m.was);
+        after_move(shared, m);
+        if m.still {
+            continue;
+        }
+        let resized = m
+            .was
+            .is_some_and(|was| (was.2, was.3) != (m.rect.2, m.rect.3));
+        super::clipping::moved(shared, m.id, resized);
     }
+    super::clipping::cut_editors(shared);
 }
 
 /// An editor's rows (`y`, `height`, pixels in its parent) kept inside its
@@ -247,7 +261,8 @@ fn defer_moves(group: &[&Move]) {
 }
 
 /// Kind-specific work after a widget's native window moved.
-fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, was: Option<(i32, i32, i32, i32)>) {
+fn after_move(shared: &Rc<Shared>, m: &Move) {
+    let (id, hwnd, was) = (m.id, m.hwnd, m.was);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     {
         let mut st = shared.state.borrow_mut();
@@ -258,7 +273,10 @@ fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, was: Option<(i32, i
     };
     match kind {
         // It paints what is behind it, which is another part now. Windows
-        // would move the old picture along.
+        // would move the old picture along. One that stayed is as it was: a
+        // table places the views in its cells after every message, their
+        // painting too, which must not ask for the next.
+        WidgetKind::Surface | WidgetKind::Shape if m.still => {}
         WidgetKind::Surface | WidgetKind::Shape => {
             // SAFETY: hwnd is a live window of this thread.
             unsafe {
@@ -410,6 +428,8 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
         }
     }
     super::behind::changed(&mut shared.state.borrow_mut(), Some(id));
+    super::clipping::scrolled(shared, id, old - new);
+    super::clipping::cut_editors(shared);
     super::list_focus::update(shared);
     if let Some(hwnd) = classic_bar(shared, id) {
         let si = SCROLLINFO {

@@ -484,9 +484,11 @@ pub(super) fn tick(shared: &Rc<Shared>) {
     }
     flush_frames(shared);
     super::order::stack_overlaps(shared);
-    super::list_focus::update(shared);
+    super::clipping::cut_editors(shared);
     super::behind::refresh(shared);
     super::images::refresh_changed(shared);
+    // Last, as after a batch: a focus ring shows the snapshot behind it.
+    super::list_focus::update(shared);
     let stop_timer = {
         let mut t = shared.transactions.borrow_mut();
         let stop = t.timer && t.animations.is_empty();

@@ -4,7 +4,9 @@
 use super::{align_offset, measure, window_name, Command, PlatformReference, Preset, Tag};
 use aluminium_core::headless::headless_capabilities;
 use aluminium_core::metrics::{ContentPlacement, ControlMetrics, DefaultMetrics, PlatformMetrics};
-use aluminium_core::protocol::{split_pane_offsets_in, NativeToolbar, SplitPane};
+use aluminium_core::protocol::{
+    split_pane_offsets_in, AccessibilityRole, NativeToolbar, PointerMask, SplitPane,
+};
 use aluminium_core::theme::{ColorToken, LayoutMetrics, Platform, Theme};
 use aluminium_core::{
     App, Appearance, ButtonRole, ColorValue, ControlSize, Edges, Event, HeuristicMeasurer, MenuBar,
@@ -437,6 +439,10 @@ pub fn mount_app(options: MountOptions, app: App) -> Layout {
         if let Some(tag) = core.polish_tag(id) {
             model.polish_tags.insert(id, tag);
         }
+        // Where the core gives it presses beside it, likewise.
+        if let Some(area) = core.press_area(id) {
+            model.press_areas.insert(id, area);
+        }
     }
     // Every context menu, as the user would open it: requested, shown,
     // dismissed.
@@ -514,6 +520,7 @@ struct Model {
     widgets: HashMap<WidgetId, Widget>,
     order: Vec<WidgetId>,
     polish_tags: HashMap<WidgetId, &'static str>,
+    press_areas: HashMap<WidgetId, WidgetId>,
     menu_bar: Vec<NativeMenu>,
     toolbars: BTreeMap<WindowId, NativeToolbar>,
     context_menus: Vec<(WidgetId, NativeMenu)>,
@@ -695,6 +702,9 @@ impl Model {
                 metrics: ControlMetrics::default(),
                 clickable: false,
                 focusable: false,
+                radio_group: false,
+                presses: false,
+                press_area: self.press_areas.get(id).copied(),
                 content_size: w.content_size,
                 key_equivalent: None,
                 platform: metrics.platform(),
@@ -850,11 +860,22 @@ pub struct Node {
     pub body_size: f32,
     /// A split view's panes, as the core set them (`Prop::SplitPanes`).
     pub split_panes: Vec<SplitPane>,
-    clickable: bool,
+    pub(super) clickable: bool,
     focusable: bool,
+    radio_group: bool,
+    presses: bool,
+    /// The surface whose presses the core gives to this one
+    /// (`UiCore::press_area`).
+    pub(super) press_area: Option<WidgetId>,
 }
 
 impl Node {
+    /// Whether it is a segmented control's track: a drawn radio group that
+    /// takes presses itself, beside those its segments take.
+    pub(super) fn is_track(&self) -> bool {
+        self.kind == WidgetKind::Surface && self.radio_group && self.presses
+    }
+
     fn apply(&mut self, prop: &Prop) {
         match prop {
             Prop::Text(t) => self.text = t.clone(),
@@ -874,6 +895,10 @@ impl Node {
             Prop::ControlSize(s) => self.control_size = *s,
             Prop::Clickable(c) => self.clickable = *c,
             Prop::Focusable(f) => self.focusable = *f,
+            Prop::AccessibilityRole(r) => {
+                self.radio_group = *r == AccessibilityRole::RadioGroup;
+            }
+            Prop::PointerEvents(m) => self.presses = m.contains(PointerMask::PRESS),
             Prop::KeyEquivalent(s) => self.key_equivalent = Some(*s),
             _ => {}
         }

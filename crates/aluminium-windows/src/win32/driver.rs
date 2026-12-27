@@ -399,6 +399,12 @@ impl Win32TestDriver {
         super::tooltip::tooltip_text(&self.session.shared, id)
     }
 
+    /// The window widget `id` is in.
+    pub fn window_of(&self, id: WidgetId) -> Option<WindowId> {
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0).map(|w| w.window)
+    }
+
     pub(super) fn hwnd(&self, id: WidgetId) -> Option<HWND> {
         self.session
             .shared
@@ -755,6 +761,12 @@ impl BackendTestDriver for Win32TestDriver {
     /// notch at a time until row `top` is at the top edge.
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
         let shared = self.session.shared.clone();
+        let before = super::table::driver::scrolled(&shared, id)?;
+        // Over any other window: a wheel goes to the one under the pointer.
+        if let Some(hwnd) = self.hwnd(id) {
+            // SAFETY: a plain query of a live window of this thread.
+            super::driver_front::bring_to_front(unsafe { GetAncestor(hwnd, GA_ROOT) });
+        }
         for _ in 0..64 {
             if super::table::driver::at_top(&shared, id, top)? {
                 return Ok(());
@@ -767,9 +779,10 @@ impl BackendTestDriver for Win32TestDriver {
         if super::table::driver::at_top(&shared, id, top)? {
             return Ok(());
         }
-        let shown = super::table::driver::rows_in_view(&shared, id)?;
+        let after = super::table::driver::scrolled(&shared, id)?;
+        let to = super::table::driver::wheel_goes_to(&shared, id)?;
         Err(format!(
-            "table {} did not scroll to row {top}: it shows {shown:?}",
+            "table {} did not scroll to row {top}: it was {before}, and is {after}; {to}",
             id.0
         ))
     }

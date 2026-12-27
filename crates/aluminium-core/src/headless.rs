@@ -1921,6 +1921,76 @@ impl HeadlessUi {
         self.focused
     }
 
+    /// What the focus ring is drawn round: the widget with keyboard focus,
+    /// or, for a list, the row [`focused_row`](crate::theme::focused_row)
+    /// chooses. There is never a second ring.
+    pub fn focus_visual(&self) -> Option<WidgetId> {
+        let focused = self.focused?;
+        if self.widgets[&focused].a11y_role != Some(AccessibilityRole::List) {
+            return Some(focused);
+        }
+        let mut rows = Vec::new();
+        let mut inside = vec![focused];
+        while let Some(id) = inside.pop() {
+            for parent in [
+                NativeParent::SurfaceContent(id),
+                NativeParent::ScrollContent(id),
+            ] {
+                for child in self.native_children(parent) {
+                    let w = &self.widgets[&child];
+                    match w.a11y_role {
+                        _ if w.hidden => {}
+                        Some(AccessibilityRole::ListItem) => rows.push(crate::theme::FocusRow {
+                            row: child,
+                            selected: w.chrome.a11y_selected,
+                            enabled: w.enabled,
+                            whole: self.is_whole(child),
+                        }),
+                        // A list inside this one has a selection of its own.
+                        Some(AccessibilityRole::List) => {}
+                        _ => inside.push(child),
+                    }
+                }
+            }
+        }
+        Some(crate::theme::focused_row(rows).unwrap_or(focused))
+    }
+
+    /// The focus ring round [`focus_visual`](Self::focus_visual), for a
+    /// backend that draws it itself: [`UiCore::focus_ring`] with the theme
+    /// there. Its `frame` and `room` are in the control's own coordinates;
+    /// [`absolute_frame`](Self::absolute_frame) says where that is.
+    pub fn focus_ring(&self) -> Option<crate::RingPlace> {
+        let ringed = self.focus_visual()?;
+        let place = crate::theme::ThemePlace::Widget(ringed);
+        let theme = self.core.theme_at(place)?;
+        self.core.focus_ring(ringed, &theme.theme().metrics)
+    }
+
+    /// Whether no scroll view, nor the window, cuts any of `id`.
+    fn is_whole(&self, id: WidgetId) -> bool {
+        let frame = self.absolute_frame(id);
+        let inside = |x: f32, y: f32, width: f32, height: f32| {
+            let slack = 0.01; // rounding
+            frame.x >= x - slack
+                && frame.y >= y - slack
+                && frame.x + frame.width <= x + width + slack
+                && frame.y + frame.height <= y + height + slack
+        };
+        let mut parent = self.widgets[&id].parent;
+        while let Some(p) = parent.container() {
+            let view = self.absolute_frame(p);
+            if self.widgets[&p].kind == WidgetKind::Scroll
+                && !inside(view.x, view.y, view.width, view.height)
+            {
+                return false;
+            }
+            parent = self.widgets[&p].parent;
+        }
+        let window = &self.windows[&self.window_of(id)];
+        inside(0.0, 0.0, window.width, window.height)
+    }
+
     /// `modifiers`, pressed in the test's (the host's) convention, as the
     /// core's keyboard platform ([`UiCore::keyboard_platform`]; macOS for
     /// headless unless set) has them: a test's [`Modifiers::PRIMARY`] is
@@ -2059,12 +2129,16 @@ impl HeadlessUi {
     /// Simulate Tab (or Shift-Tab when `forward` is false): focus moves to
     /// the next focusable, visible widget of the focused widget's window in
     /// native sibling order, wrapping around. This is the reference key-view
-    /// loop: native backends must visit controls in document order.
+    /// loop: native backends must visit controls in document order. While a
+    /// modal surface is shown in `window`, only the widgets in the topmost
+    /// one are visited.
     pub fn tab(&mut self, window: WindowId, forward: bool) {
+        let modal = self.topmost_modal(window);
         let mut order: Vec<WidgetId> = self
             .widgets_in_order(window)
             .into_iter()
             .filter(|id| !self.is_hidden(*id) && self.widgets[id].can_focus())
+            .filter(|id| modal.is_none_or(|modal| self.is_inside(*id, modal)))
             .collect();
         if order.is_empty() {
             return;
@@ -2121,7 +2195,9 @@ impl HeadlessUi {
     ///    * plain Space clicks a focused button and toggles a focused
     ///      checkbox or switch; plain Return clicks a focused button too
     ///      where the metrics' platform gives Return to the focused control
-    ///      (Windows, GNOME), and the default button then does not fire;
+    ///      (Windows, GNOME), and the default button then does not fire. In
+    ///      a modal surface a button (or clickable surface) whose role is
+    ///      `Destructive` takes that Return and does nothing;
     ///    * a focusable surface reports every key as `KeyDown`; a key its
     ///      handler consumed ([`UiCore::key_consumed`]) stops there (no
     ///      click, key equivalent or button role). Otherwise plain Space then
@@ -2143,8 +2219,10 @@ impl HeadlessUi {
     ///    topmost first, then a native button, in document order.
     ///
     /// While a modal surface (`Prop::Modal`) is shown in `window`, every
-    /// step considers only the widgets inside the topmost one: a focused
-    /// control behind it gets no key, which goes on to step 3. A handler
+    /// step considers only the topmost one, the widgets inside it, and those
+    /// after it in document order, which are above it (a popover opened from
+    /// a dialog): a focused control behind it gets no key, which goes on to
+    /// step 3. A handler
     /// that shows or closes a modal while the key is dispatched ends the
     /// dispatch: one key has one owner.
     ///
@@ -2164,12 +2242,16 @@ impl HeadlessUi {
         let plain = modifiers.is_empty();
         // While a modal surface is shown, the widgets behind it are inert:
         // a focused control outside it gets no key (it falls through to
-        // the modal's roles), and equivalents and roles stay inside it.
+        // the modal's roles), and equivalents and roles stay in reach.
         let modal = self.topmost_modal(window);
+        let mut in_reach = self.widgets_in_order(window);
+        if let Some(at) = modal.and_then(|m| in_reach.iter().position(|id| *id == m)) {
+            in_reach.drain(..at);
+        }
         let focused = self.focused.filter(|id| {
             self.widgets.contains_key(id)
                 && self.window_of(*id) == window
-                && modal.is_none_or(|modal| self.is_inside(*id, modal))
+                && (modal.is_none() || in_reach.contains(id))
         });
         // A focused toolbar search field is a text field: it takes typing,
         // editing keys and Return (which searches) before anything else.
@@ -2202,7 +2284,13 @@ impl HeadlessUi {
             if text_entry && is_editing_key(key, modifiers, self.core.keyboard_platform()) {
                 return None;
             }
+            // A dialog's destructive action the author did not make its
+            // default: Return is spent on it and runs nothing.
+            let spared = modal.is_some()
+                && w.button_role == ButtonRole::Destructive
+                && self.core.return_key() == crate::theme::ReturnKey::FocusedControl;
             match kind {
+                WidgetKind::Button if key == Key::Enter && plain && spared => return None,
                 WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
                     return None
                 }
@@ -2246,6 +2334,9 @@ impl HeadlessUi {
                     // Space presses it everywhere; Return only where the
                     // platform gives Return to the focused control, and
                     // then the default button does not also fire.
+                    if key == Key::Enter && plain && spared {
+                        return None;
+                    }
                     let presses = key == Key::Space
                         || (key == Key::Enter
                             && self.core.return_key() == crate::theme::ReturnKey::FocusedControl);
@@ -2306,8 +2397,8 @@ impl HeadlessUi {
             return None;
         }
         let mut in_order = self.widgets_in_order(window);
-        if let Some(modal) = modal {
-            in_order.retain(|id| self.is_inside(*id, modal));
+        if let Some(at) = modal.and_then(|m| in_order.iter().position(|id| *id == m)) {
+            in_order.drain(..at);
         }
         // Role surfaces (a popover's scrim, a themed default or cancel
         // button): visible, enabled and clickable ones only, the topmost
@@ -3187,7 +3278,8 @@ impl HeadlessUi {
         self.scroll_offsets.borrow_mut().insert(scroll, (x, y));
     }
 
-    /// How far `scroll` is scrolled ([`HeadlessUi::scroll_to`]); `(0, 0)`
+    /// How far `scroll` is scrolled ([`HeadlessUi::scroll_to`]), or a table as
+    /// [`NativeGeometry::scroll_offset`] has it; `(0, 0)`
     /// until it is.
     pub fn scroll_offset(&self, scroll: WidgetId) -> (f32, f32) {
         self.scroll_offsets
@@ -3235,8 +3327,11 @@ impl HeadlessUi {
             if !(x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height) {
                 continue;
             }
-            let hit = self
-                .content_parents(id)
+            let content = match y < f.y + self.header_of(id) {
+                true => Vec::new(),
+                false => self.content_parents(id),
+            };
+            let hit = content
                 .into_iter()
                 .rev()
                 .filter(|c| !self.parent_hides(*c))

@@ -35,8 +35,10 @@ pub struct FocusHandle {
 struct FocusSlot {
     /// The bound widget and the core that owns it.
     target: RefCell<Option<(WidgetId, Weak<RefCell<CoreInner>>)>>,
-    /// `focus()` was called while unbound: request focus on binding.
-    pending: Cell<bool>,
+    /// `focus()` was called while unbound: request focus on binding. When
+    /// that was, among such calls: what is bound first is not what was asked
+    /// for first.
+    pending: Cell<Option<u64>>,
     /// State a component keeps for the widget across rebuilds (see
     /// [`FocusHandle::take_carried`]).
     carry: RefCell<Option<Rc<dyn std::any::Any>>>,
@@ -49,6 +51,12 @@ struct FocusSlot {
     /// Told when the handle binds to a widget and when that widget goes.
     /// The mounted widget owns its handle, and so owns this.
     observer: RefCell<Option<Rc<dyn MountObserver>>>,
+}
+
+/// The next place among the calls of `focus()` on unbound handles.
+fn next_early() -> u64 {
+    thread_local!(static NEXT: Cell<u64> = const { Cell::new(0) });
+    NEXT.with(|next| next.replace(next.get() + 1))
 }
 
 /// Follows the widget a [`FocusHandle`] is bound to (a log view's
@@ -104,7 +112,7 @@ impl FocusHandle {
                 let action = self.slot.action.borrow().clone();
                 match action {
                     Some(focus) => focus(),
-                    None => self.slot.pending.set(true),
+                    None => self.slot.pending.set(Some(next_early())),
                 }
             }
         }
@@ -126,11 +134,18 @@ impl FocusHandle {
         }
     }
 
+    /// The request that waits for the handle to be bound, and when it was
+    /// made ([`Tree::ask_focus_at`](crate::tree::store::Tree)); it waits
+    /// no longer.
+    pub(crate) fn take_early(&self) -> Option<u64> {
+        self.slot.pending.take()
+    }
+
     /// Attach the handle to something that is not a widget, focused by
     /// `focus` (a native toolbar search field); `None` detaches it. A
     /// focus request made while neither is attached runs when one is.
     pub(crate) fn set_action(&self, focus: Option<Rc<dyn Fn()>>) {
-        let run = focus.clone().filter(|_| self.slot.pending.replace(false));
+        let run = focus.clone().filter(|_| self.slot.pending.take().is_some());
         *self.slot.action.borrow_mut() = focus;
         if let Some(run) = run {
             run();
@@ -227,9 +242,11 @@ impl FocusHandle {
 
     /// The cell of the bound table whose content holds widget `id`.
     pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
-        let core = self.slot.target.borrow().as_ref()?.1.upgrade()?;
+        let (table, core) = self.slot.target.borrow().clone()?;
+        let core = core.upgrade()?;
         let inner = core.try_borrow().ok()?;
-        inner.tree.cell_of_widget(id)
+        let mut cells = inner.tree.cells_of_widget(id).into_iter();
+        cells.find(|cell| cell.table == table)
     }
 
     /// Mount `content` in hosted cell `cell` of the bound table, as a cell
@@ -289,50 +306,13 @@ impl FocusHandle {
     /// (wrapping round). `None` while unbound, with the core busy, or with
     /// nothing else to focus.
     pub(crate) fn neighbour(&self, forward: bool) -> Option<WidgetId> {
-        use crate::tree::store::{LKey, Tree};
-        use crate::view::ElementKind as K;
-        fn collect(tree: &Tree, key: LKey, out: &mut Vec<WidgetId>) {
-            let node = &tree.nodes[key];
-            if node.hidden {
-                return;
-            }
-            let kind_focusable = matches!(
-                node.kind,
-                K::Button
-                    | K::TextInput
-                    | K::SecureInput
-                    | K::TextArea
-                    | K::Checkbox
-                    | K::Switch
-                    | K::Slider
-                    | K::Select
-                    | K::RadioGroup
-                    | K::NumberInput
-                    | K::CellGrid
-                    | K::DatePicker
-                    | K::ColorWell
-            );
-            let focusable = node.explicit_focusable.unwrap_or(kind_focusable)
-                || node
-                    .applied_props
-                    .contains(&crate::protocol::Prop::Focusable(true));
-            let disabled = node
-                .applied_props
-                .contains(&crate::protocol::Prop::Enabled(false));
-            if let (true, false, Some(widget)) = (focusable, disabled, node.widget) {
-                out.push(widget);
-            }
-            for child in &node.children {
-                collect(tree, *child, out);
-            }
-        }
         let target = self.slot.target.borrow().clone();
         let (id, core) = target.and_then(|(id, core)| Some((id, core.upgrade()?)))?;
         let inner = core.try_borrow().ok()?;
         let tree = &inner.tree;
         let window = tree.window_of(tree.node_of(id)?)?;
         let mut order = Vec::new();
-        collect(tree, tree.window(window)?.root, &mut order);
+        collect_focusable(tree, tree.window(window)?.root, &mut order);
         if !forward {
             order.reverse();
         }
@@ -445,6 +425,55 @@ impl FocusHandle {
     }
 }
 
+/// The focusable, enabled and shown widgets of `key`'s subtree, in document
+/// order: those in the cells of a table after the table, as Tab goes.
+pub(super) fn collect_focusable(
+    tree: &crate::tree::store::Tree,
+    key: crate::tree::store::LKey,
+    out: &mut Vec<WidgetId>,
+) {
+    use crate::view::ElementKind as K;
+    let node = &tree.nodes[key];
+    if node.hidden {
+        return;
+    }
+    let kind_focusable = matches!(
+        node.kind,
+        K::Button
+            | K::TextInput
+            | K::SecureInput
+            | K::TextArea
+            | K::Checkbox
+            | K::Switch
+            | K::Slider
+            | K::Select
+            | K::RadioGroup
+            | K::NumberInput
+            | K::CellGrid
+            | K::DatePicker
+            | K::ColorWell
+            | K::Table
+    );
+    let focusable = node.explicit_focusable.unwrap_or(kind_focusable)
+        || node
+            .applied_props
+            .contains(&crate::protocol::Prop::Focusable(true));
+    let disabled = node
+        .applied_props
+        .contains(&crate::protocol::Prop::Enabled(false));
+    if let (true, false, Some(widget)) = (focusable, disabled, node.widget) {
+        out.push(widget);
+    }
+    for child in &node.children {
+        collect_focusable(tree, *child, out);
+    }
+    if let (K::Table, false, Some(table)) = (node.kind, disabled, node.widget) {
+        for cell in tree.cell_roots(table) {
+            collect_focusable(tree, cell, out);
+        }
+    }
+}
+
 /// See [`FocusHandle::focus_mark`].
 pub(crate) struct FocusMark {
     widget: WidgetId,
@@ -470,6 +499,11 @@ fn blocked(inner: &CoreInner, window: crate::protocol::WindowId) -> bool {
 
 /// Queue a `Focus` mutation for the end of the current batch.
 pub(super) fn request_focus(core: &Rc<RefCell<CoreInner>>, id: WidgetId) {
+    request_focus_at(core, id, None);
+}
+
+/// [`request_focus`]; `early`: see [`FocusHandle::take_early`].
+fn request_focus_at(core: &Rc<RefCell<CoreInner>>, id: WidgetId, early: Option<u64>) {
     let mut inner = core.borrow_mut();
     // The tree sends requests for its own widgets only, after the frames
     // that place them. One its owner made outside is placed already.
@@ -482,9 +516,8 @@ pub(super) fn request_focus(core: &Rc<RefCell<CoreInner>>, id: WidgetId) {
         }
         return;
     }
-    if !inner.tree.pending_focus.contains(&id) {
-        inner.tree.pending_focus.push(id);
-    }
+    let target = crate::tree::store::FocusTarget::Widget(id);
+    inner.tree.ask_focus_at(target, early);
 }
 
 /// Bind `handle` to the mounted widget `id`, replacing whatever handle the
@@ -516,8 +549,8 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
     }
     if let Some(handle) = handle {
         *handle.slot.target.borrow_mut() = Some((id, Rc::downgrade(core)));
-        if handle.slot.pending.replace(false) {
-            request_focus(core, id);
+        if let Some(asked) = handle.take_early() {
+            request_focus_at(core, id, Some(asked));
         }
         let observer = handle.slot.observer.borrow().clone();
         if let Some(observer) = observer {

@@ -13,7 +13,8 @@ use crate::reactive::Signal;
 use crate::style::{Align, Dim};
 use crate::theme::{use_theme, Theme};
 use crate::view::{
-    Dyn, Element, ElementBuilder, ElementKind, IntoReactive, Reactive, Row, Surface, Text, View,
+    Dyn, Element, ElementBuilder, ElementKind, FocusHandle, IntoReactive, PressArea, Reactive, Row,
+    Surface, Text, View,
 };
 use std::rc::Rc;
 
@@ -163,7 +164,7 @@ fn build(s: Segmented) -> View {
         el.style.width = Dim::Px(width);
     }
     el.interaction.client = client;
-    let common = Common::take(&mut el);
+    let mut common = Common::take(&mut el);
 
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
@@ -180,18 +181,31 @@ fn build(s: Segmented) -> View {
         cap: super::state::control_cap(props.size),
     };
     let size = props.size;
+    // What a user has to hit is as high as the control, though the segments
+    // are drawn inside its padding: a press beside one is its own.
+    let track_handle = &mut common.interaction.focus_handle;
+    let track_handle = track_handle.get_or_insert_with(FocusHandle::new).clone();
+    let presses = PressArea::new(track_handle, Vec::new());
     let segments = {
+        let presses = presses.clone();
         let choice = choice.clone();
         let machine = machine.clone();
         let theme = theme.clone();
         Dyn::new(move || {
             let items = (choice.items)();
             let mut row = Row::new().align(Align::Stretch).grow();
+            let mut mounted = Vec::with_capacity(items.len());
             for (index, item) in items.into_iter().enumerate() {
-                row = row.child(segment(&theme, &machine, &choice, index, item, size));
+                let (mut chip, handle) = segment(&theme, &machine, &choice, index, item, size);
+                chip.el_mut().handlers.set_press_area(&presses);
+                mounted.push(handle);
+                row = row.child(chip);
             }
+            presses.set_targets(mounted);
             row.into()
         })
+        // As high as the track, so the segments' corners follow its own.
+        .grow()
     };
     let shell = Shell {
         role: AccessibilityRole::RadioGroup,
@@ -204,6 +218,7 @@ fn build(s: Segmented) -> View {
     };
     let mut surface = shell.build(vec![segments.into()], Some(&track), true);
     choice.expose(surface.el_mut());
+    surface.el_mut().handlers.set_press_area(&presses);
     surface.el_mut().style.align_items = Some(Align::Stretch);
     control_box(&mut surface, move |t| {
         (
@@ -215,6 +230,24 @@ fn build(s: Segmented) -> View {
     surface.into()
 }
 
+/// A segment's style: where the theme gives it no radius of its own, the
+/// track's as drawn less the padding between them, so the two outlines are
+/// as far apart round the corners as beside them.
+fn segment_style(t: &Theme, size: ControlSize) -> crate::theme::ComponentStyle {
+    let mut style = t.components.segment;
+    if style.rest.radius.is_none() {
+        let track = t.components.segmented.rest;
+        let outer = track.radius.map_or(0.0, |r| r.resolve(t));
+        let inset = track.padding.map_or(0.0, |p| {
+            let p = p.resolve(t);
+            p.top.max(p.left)
+        });
+        let outer = outer.min(t.metrics.control_height(size) / 2.0);
+        style.rest.radius = Some(crate::theme::Length::Points((outer - inset).max(0.0)));
+    }
+    style
+}
+
 /// One segment: clicking it picks it. Part of the control's one
 /// accessibility element.
 fn segment(
@@ -224,7 +257,7 @@ fn segment(
     index: usize,
     item: String,
     size: ControlSize,
-) -> View {
+) -> (Surface, FocusHandle) {
     // Each segment has its own hover and press; enabled and focus are the
     // control's.
     let own = Machine::new(machine.enabled.clone());
@@ -233,7 +266,7 @@ fn segment(
     let o = own.clone();
     let painter = Painter {
         theme: theme.clone(),
-        pick: Rc::new(|t: &Theme| t.components.segment),
+        pick: Rc::new(move |t: &Theme| segment_style(t, size)),
         flags: Rc::new(move || {
             let mut flags = o.flags(c.current() == index);
             flags.focused = false;
@@ -275,5 +308,6 @@ fn segment(
         .child(text);
     painter.paint(surface.el_mut(), false);
     control_box(&mut surface, |t| (None, t.components.segment.rest.padding));
-    surface.into()
+    let handle = FocusHandle::new();
+    (surface.focus_handle(&handle), handle)
 }

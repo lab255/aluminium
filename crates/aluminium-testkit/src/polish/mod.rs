@@ -65,6 +65,7 @@
 mod contrast;
 mod model;
 pub mod native;
+pub mod paint;
 pub use native::mount_native;
 pub mod scenes;
 
@@ -78,7 +79,7 @@ pub use model::{
 
 use aluminium_core::protocol::ToolbarItemKind;
 use aluminium_core::theme::{
-    ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Platform, Space, Theme,
+    ButtonOrder, Idiom, Insets, LabelAlignment, LayoutMetrics, Platform, Space, Theme,
 };
 use aluminium_core::{
     ButtonRole, MenuRole, NativeMenuItem, NativeParent, Rect, Shortcut, TextAlign, TextStyle,
@@ -1119,7 +1120,14 @@ pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
 /// a circle of that diameter at its centre meets no other target's frame
 /// nor another undersized indicator's circle. Where a platform wants a
 /// larger target the row gives it (an Adwaita action row is 50 pt), and
-/// the row is checked as the row.
+/// the row is checked as the row. A target the core gives the presses on a
+/// larger surface to ([`UiCore::press_area`](aluminium_core::UiCore::press_area))
+/// is as large as that: a swatch with the gap round it, a segment as high as
+/// its track. A larger control right behind a small one does not count, as
+/// a press there is not the small one's. In a `Small` segmented control,
+/// which the author asked for, both sides are held to the theme's small
+/// control height where that is WCAG's target (24 on Windows and GNOME).
+/// `Small` is known by its height: the theme's, or what its text needs.
 pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
     let min = layout.theme.layout.min_hit_target;
     let targets: Vec<&Node> = layout
@@ -1132,6 +1140,65 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
             n.kind,
             WidgetKind::Checkbox | WidgetKind::RadioGroup | WidgetKind::Switch
         )
+    };
+    let track = |n: &Node| match n.press_area {
+        _ if n.is_track() => Some(n.frame),
+        Some(area) => layout.by_id(area).filter(|t| t.is_track()).map(|t| t.frame),
+        None => None,
+    };
+    // The author asked for `Small`: exactly as high as the theme's small
+    // control or, where that is more, as its text with the padding round it.
+    // Held to the former, no less; any other height is held to the
+    // platform's minimum.
+    let theme = &layout.theme;
+    let small = theme.metrics.control_height_small;
+    let padding = |insets: Option<Insets>| {
+        insets.map_or(0.0, |insets| {
+            let insets = insets.resolve(theme);
+            insets.top + insets.bottom
+        })
+    };
+    let around = padding(theme.components.segment.rest.padding)
+        + padding(theme.components.segmented.rest.padding);
+    let is_small = |track: Rect, window| {
+        let text = layout
+            .nodes
+            .iter()
+            .filter(|l| l.kind == WidgetKind::Label && l.window == window && l.visible)
+            .filter(|l| {
+                let (x, y) = (
+                    l.frame.x + l.frame.width / 2.0,
+                    l.frame.y + l.frame.height / 2.0,
+                );
+                (track.x..track.x + track.width).contains(&x)
+                    && (track.y..track.y + track.height).contains(&y)
+            })
+            .fold(0.0, |high: f32, l| high.max(l.frame.height));
+        (track.height - small.max(text + around)).abs() <= EPSILON
+    };
+    let least = |n: &Node| match track(n) {
+        Some(t) if small >= WCAG_TARGET && is_small(t, n.window) => small.min(min),
+        _ => min,
+    };
+    // A surface the core takes presses on for a target makes that target
+    // larger: a colour's gap from the next belongs to the swatch, whose own
+    // box is where its focus ring lies, and a segment is as high as its
+    // track. Only what the core routes counts: a larger control that
+    // happens to lie behind a small one does something else.
+    let hit = |n: &Node| {
+        let Some(area) = n.press_area.and_then(|area| layout.by_id(area)) else {
+            return n.frame;
+        };
+        let shared = layout.nodes.iter().filter(|o| o.press_area == n.press_area);
+        match shared.count() {
+            1 => area.frame,
+            // Side by side in it: each its own width.
+            _ => Rect {
+                y: area.frame.y,
+                height: area.frame.height,
+                ..n.frame
+            },
+        }
     };
     let undersized =
         |n: &Node| n.frame.width < WCAG_TARGET - EPSILON || n.frame.height < WCAG_TARGET - EPSILON;
@@ -1166,7 +1233,8 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
             if indicator(n) {
                 undersized(n) && !spaced(n)
             } else {
-                n.frame.width < min - EPSILON || n.frame.height < min - EPSILON
+                let (hit, min) = (hit(n), least(n));
+                hit.width < min - EPSILON || hit.height < min - EPSILON
             }
         })
         .map(|n| {
@@ -1179,11 +1247,12 @@ pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
                     n.frame.height
                 )
             } else {
+                let (hit, min) = (hit(n), least(n));
                 format!(
                     "{} is {}x{}, below the minimum hit target {min}",
                     layout.describe(n),
-                    n.frame.width,
-                    n.frame.height
+                    hit.width,
+                    hit.height
                 )
             };
             violation("hit_targets", message)

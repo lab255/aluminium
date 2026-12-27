@@ -152,11 +152,11 @@ const KNOWN: &[Known] = &[
         contains: &["leading inset is 180, not exactly the window margin 12"],
     },
     // WS-2: themed controls under the Fluent and GNOME minimum hit target
-    // (32pt, 34pt): a segmented control's segments, and the kits' themed
-    // controls (the kits' `fit_hit_target` is off). On the Navigation page
-    // these are the `Tabs` strip's segments (WS-10).
+    // (32pt, 34pt): the kits' themed controls (the kits' `fit_hit_target`
+    // is off), and on the Navigation page the `Tabs` strip's segments
+    // (WS-10).
     Known {
-        pages: &[D::Controls, D::Navigation, D::Kit],
+        pages: &[D::Navigation, D::Kit],
         assertion: "hit_targets",
         contains: &["Surface"],
     },

@@ -82,6 +82,9 @@ pub(crate) struct Node {
     pub explicit_pointer: Option<crate::protocol::PointerMask>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
+    /// The least width a number input needs, as the backend measured the
+    /// control on screen (see [`Tree::set_measured_min_width`]).
+    pub measured_min_width: Option<f32>,
     /// The core's overlay layer in an ops client's window: the last child
     /// of its root, and none of the content's (see [`Tree::content_len`]).
     pub overlay_layer: bool,
@@ -255,6 +258,17 @@ pub(crate) struct TreeCell {
     pub origin: (f32, f32),
 }
 
+/// What a focus request is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FocusTarget {
+    Widget(WidgetId),
+    /// A native toolbar's search field.
+    ToolbarItem {
+        window: WindowId,
+        item: crate::protocol::ToolbarItemId,
+    },
+}
+
 /// IME state of one composing text input, from `TextEdit::composing`.
 #[derive(Default)]
 pub(crate) struct Composition {
@@ -377,8 +391,11 @@ pub(crate) struct Tree {
     /// What the layout pass knew of each node at the last layout (WS-9
     /// Phase D), so the next one visits only what changed.
     pub layout_memo: slotmap::SecondaryMap<LKey, crate::layout::NodeMemo>,
-    /// Focus requests to append after the batch's layout.
-    pub pending_focus: Vec<WidgetId>,
+    /// Focus requests to append after the batch's layout, each target once,
+    /// the latest last ([`Tree::ask_focus`]).
+    pub pending_focus: Vec<FocusTarget>,
+    /// Those of them made before their target was there, and when.
+    early_focus: Vec<(FocusTarget, u64)>,
     /// The widget with keyboard focus, as last reported by the backend.
     pub focused: Option<WidgetId>,
     /// How many commands that can move the keyboard focus the core has
@@ -387,6 +404,9 @@ pub(crate) struct Tree {
     /// overlays (popovers, modal overlays: counted as they mount). A cell
     /// grid handing its focus on checks that none went out meanwhile.
     pub focus_moves: u64,
+    /// The focus went from a widget that could keep it, and nothing has it
+    /// since: the user left the window.
+    pub focus_left: bool,
     /// Composite nodes attached to a window since the runtime last looked
     /// (it expands them).
     pub attached_composites: Vec<NodeId>,
@@ -734,8 +754,10 @@ impl Tree {
             text_policies: HashMap::new(),
             layout_memo: slotmap::SecondaryMap::new(),
             pending_focus: Vec::new(),
+            early_focus: Vec::new(),
             focused: None,
             focus_moves: 0,
+            focus_left: false,
             attached_composites: Vec::new(),
             fonts_seen: crate::fonts::generation(),
         }
@@ -797,8 +819,8 @@ impl Tree {
     }
 
     /// Whether the live widget `widget` is scrolled out of view: its box
-    /// on screen ([`Self::window_rect`]) misses the box of a scroll view it
-    /// is in, which is that scroll view's visible region. A widget not laid
+    /// on screen ([`Self::window_rect`]) misses the box of a scroll view or
+    /// table it is in, which is that one's visible region. A widget not laid
     /// out is not.
     pub(crate) fn scrolled_out(&self, widget: WidgetId) -> bool {
         let (Some(rect), Some(&start)) =
@@ -812,19 +834,27 @@ impl Tree {
                 || rect.y >= view.y + view.height
                 || rect.y + rect.height <= view.y
         };
-        let mut key = self.nodes.get(start).and_then(|n| n.parent);
+        let mut key = self.around(start);
         while let Some(k) = key {
             let Some(node) = self.nodes.get(k) else {
                 return false;
             };
-            if node.kind == ElementKind::Scroll {
-                if let Some(view) = node.widget.and_then(|w| self.window_rect(w)) {
-                    if misses(view) {
-                        return true;
-                    }
+            // A table whose backend does not say how far it is scrolled has
+            // its rows anywhere.
+            let clips = |w: &WidgetId| match node.kind {
+                ElementKind::Scroll => true,
+                ElementKind::Table => {
+                    let geometry = self.geometry.as_ref();
+                    geometry.is_some_and(|g| g.scroll_offset(*w).is_some())
+                }
+                _ => false,
+            };
+            if let Some(view) = node.widget.filter(clips).and_then(|w| self.window_rect(w)) {
+                if misses(view) {
+                    return true;
                 }
             }
-            key = node.parent;
+            key = self.around(k);
         }
         false
     }
@@ -833,6 +863,52 @@ impl Tree {
     /// last window has closed.
     pub(crate) fn no_lasting_windows(&self) -> bool {
         self.windows.iter().all(|w| w.transient)
+    }
+
+    /// Whether the focus can be on widget `id`: shown, enabled, and, for a
+    /// surface, focusable.
+    pub(crate) fn can_hold_focus(&self, id: WidgetId) -> bool {
+        use crate::protocol::Prop;
+        let Some(&key) = self.widget_lookup.get(&id) else {
+            return true; // a component's own, made outside the tree
+        };
+        let node = &self.nodes[key];
+        let has = |prop: &Prop| node.applied_props.contains(prop);
+        let cell = Prop::AccessibilityRole(crate::protocol::AccessibilityRole::Cell);
+        if has(&Prop::Enabled(false)) && !has(&cell) {
+            return false;
+        }
+        if node.kind == ElementKind::Surface
+            && !node.explicit_focusable.unwrap_or(false)
+            && !has(&Prop::Focusable(true))
+        {
+            return false;
+        }
+        self.shown(key)
+    }
+
+    /// Whether widget `id` is one of the tree's, not one a component made.
+    pub(crate) fn knows(&self, id: WidgetId) -> bool {
+        self.widget_lookup.contains_key(&id)
+    }
+
+    /// Whether neither `key` nor anything it is in is hidden.
+    fn shown(&self, key: LKey) -> bool {
+        let mut at = Some(key);
+        while let Some(node) = at.and_then(|key| self.nodes.get(key)) {
+            if node.hidden {
+                return false;
+            }
+            at = at.and_then(|key| self.around(key));
+        }
+        true
+    }
+
+    /// [`Self::shown`], for a widget of the tree.
+    pub(crate) fn shows(&self, widget: WidgetId) -> bool {
+        self.widget_lookup
+            .get(&widget)
+            .is_some_and(|key| self.shown(*key))
     }
 
     /// Whether the live widget `widget` is `ancestor` or inside it.
@@ -847,11 +923,23 @@ impl Tree {
             if key == target {
                 return true;
             }
-            match self.nodes.get(key).and_then(|n| n.parent) {
-                Some(parent) => key = parent,
+            match self.around(key) {
+                Some(outer) => key = outer,
                 None => return false,
             }
         }
+    }
+
+    /// What `key` is in: its parent, or for the root of a table's cell,
+    /// which has none, the table. Every walk outwards that is about what the
+    /// user sees goes by this; `Node::parent` alone is for layout and native
+    /// parents, for which each cell is a root of its own.
+    pub(crate) fn around(&self, key: LKey) -> Option<LKey> {
+        let node = self.nodes.get(key)?;
+        node.parent.or_else(|| {
+            let cell = self.cells.iter().find(|c| c.root == key)?;
+            self.widget_lookup.get(&cell.cell.table).copied()
+        })
     }
 
     /// Give widget `widget`'s node a natural height (`None`: its kind's
@@ -871,6 +959,24 @@ impl Tree {
             ctx.natural_height = height;
             self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
             self.layout_dirty = true;
+        }
+    }
+
+    /// The backend measured the number input `widget`: it needs `width`,
+    /// instead of what the metrics say of every one. The frame of a themed
+    /// field holds that and its own padding.
+    pub(crate) fn set_measured_min_width(&mut self, widget: WidgetId, width: f32) {
+        let mut next = self.widget_lookup.get(&widget).copied();
+        while let Some(key) = next {
+            let node = &mut self.nodes[key];
+            let frame = node.style.control_kind == Some(WidgetKind::NumberInput);
+            if (frame || node.kind == ElementKind::NumberInput)
+                && node.measured_min_width.replace(width) != Some(width)
+            {
+                self.refresh_layout_style(key);
+                self.refresh_transparent_parent(key);
+            }
+            next = self.nodes[key].parent.filter(|_| !frame);
         }
     }
 
@@ -1010,6 +1116,7 @@ impl Tree {
             veiled: None,
             client_layer: None,
             client_outer: None,
+            measured_min_width: None,
             style: style.clone(),
             create_props: Vec::new(),
             listen: EventMask::NONE,
@@ -1267,7 +1374,7 @@ impl Tree {
             self.hidden_applied.remove(&id);
             self.composition.remove(&id);
             self.wanted_text.remove(&id);
-            self.pending_focus.retain(|w| *w != id);
+            self.pending_focus.retain(|t| *t != FocusTarget::Widget(id));
             if self.focused == Some(id) {
                 self.focused = None;
             }
@@ -1350,7 +1457,7 @@ impl Tree {
         self.hidden_applied.remove(&id);
         self.composition.remove(&id);
         self.wanted_text.remove(&id);
-        self.pending_focus.retain(|w| *w != id);
+        self.pending_focus.retain(|t| *t != FocusTarget::Widget(id));
         if self.focused == Some(id) {
             self.focused = None;
         }
@@ -1567,7 +1674,7 @@ impl Tree {
         // A surface is sent at most half its laid-out shorter side as a
         // corner radius (the requested one stays in `applied_props`; the
         // layout pass re-sends it when the frame changes).
-        let prop = clamp_radius(prop, self.frames.get(&id));
+        let prop = fit_radii(prop, self.frames.get(&id));
         // Merge into a pending Create for the same widget if one is in
         // flight (initial mount): backends then see a single
         // fully-specified Create.
@@ -1809,6 +1916,9 @@ impl Tree {
             .parent
             .is_some_and(|p| self.nodes[p].kind == ElementKind::Row);
         let mut style = layout::to_taffy(kind, &node.style, &*self.metrics);
+        if let Some(width) = node.measured_min_width {
+            layout::apply_measured_min_width(&mut style, &node.style, width);
+        }
         if kind == ElementKind::Scroll {
             let bars = crate::protocol::ScrollBars::of(&node.applied_props);
             style.scrollbar_width = self.measurer.scrollbar_inset_for(bars);
@@ -2232,16 +2342,33 @@ impl Tree {
         (size.width.ceil(), size.height.ceil())
     }
 
-    /// The table cell whose root holds widget `id`, if one does.
-    pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
+    /// The table cells widget `id` is in, the innermost first: more than one
+    /// in a table in a table's cell.
+    pub(crate) fn cells_of_widget(&self, id: WidgetId) -> Vec<crate::protocol::CellKey> {
+        let mut cells = Vec::new();
         if self.cells.is_empty() {
-            return None;
+            return cells;
         }
-        let mut key = *self.widget_lookup.get(&id)?;
-        while let Some(parent) = self.nodes[key].parent {
-            key = parent;
+        let mut at = self.widget_lookup.get(&id).copied();
+        while let Some(key) = at {
+            at = self.around(key);
+            if self.nodes[key].parent.is_none() {
+                let cell = self.cells.iter().find(|c| c.root == key);
+                cells.extend(cell.map(|c| c.cell));
+            }
         }
-        self.cells.iter().find(|c| c.root == key).map(|c| c.cell)
+        cells
+    }
+
+    /// The roots of the cells of `table`, in reading order.
+    pub(crate) fn cell_roots(&self, table: WidgetId) -> Vec<LKey> {
+        let of_table = |c: &&TreeCell| c.cell.table == table;
+        let mut cells: Vec<_> = self.cells.iter().filter(of_table).collect();
+        cells.sort_by(|a, b| {
+            let ((ax, ay), (bx, by)) = (a.origin, b.origin);
+            ay.total_cmp(&by).then(ax.total_cmp(&bx))
+        });
+        cells.into_iter().map(|c| c.root).collect()
     }
 
     /// The table cells whose content changed since it was last laid out or
@@ -2309,16 +2436,63 @@ impl Tree {
         removed
     }
 
+    /// Queue a focus request for the end of the batch. One made again counts
+    /// where it was made last.
+    pub(crate) fn ask_focus(&mut self, target: FocusTarget) {
+        self.ask_focus_at(target, None);
+    }
+
+    /// [`Self::ask_focus`]. `early`: the request was made before its target
+    /// was there, and when: it goes before those made after it, though their
+    /// targets were there first (a toolbar comes before its window's
+    /// content).
+    pub(crate) fn ask_focus_at(&mut self, target: FocusTarget, early: Option<u64>) {
+        self.pending_focus.retain(|t| *t != target);
+        self.early_focus.retain(|(t, _)| *t != target);
+        let later = |t: &FocusTarget| {
+            let mut all = self.early_focus.iter();
+            early.is_some_and(|at| all.any(|(e, other)| e == t && *other > at))
+        };
+        let place = self.pending_focus.iter().position(later);
+        let place = place.unwrap_or(self.pending_focus.len());
+        self.pending_focus.insert(place, target);
+        self.early_focus.extend(early.map(|at| (target, at)));
+    }
+
     /// Relayout if needed, append focus requests, and drain the batch.
     /// Only settled frames leave: see [`settled_frames_only`].
     pub(crate) fn finish(&mut self) -> Vec<Mutation> {
         self.relayout_if_dirty();
         // Focus requests go last, after the frames that place their targets.
         let focus = std::mem::take(&mut self.pending_focus);
-        for id in focus {
-            if self.widget_lookup.contains_key(&id) {
-                self.mutations.push(Mutation::Focus { id });
+        self.early_focus.clear();
+        let of = |target: &FocusTarget| match *target {
+            FocusTarget::Widget(id) => {
+                let key = self.widget_lookup.get(&id)?;
+                Some((self.nodes.get(*key)?.window, false))
             }
+            FocusTarget::ToolbarItem { window, .. } => {
+                self.window(window).map(|w| (Some(w.id), true))
+            }
+        };
+        let asked: Vec<_> = focus.iter().map(of).collect();
+        for (target, at) in focus.iter().zip(&asked) {
+            let Some((window, toolbar)) = at else {
+                continue;
+            };
+            // A backend may focus widgets after its toolbar's fields,
+            // whatever their order here: of the two kinds a window gets
+            // only the one asked for last.
+            let mut last = asked.iter().rev().flatten();
+            if last.find(|(w, _)| w == window) != Some(&(*window, *toolbar)) {
+                continue;
+            }
+            self.mutations.push(match *target {
+                FocusTarget::Widget(id) => Mutation::Focus { id },
+                FocusTarget::ToolbarItem { window, item } => {
+                    Mutation::FocusToolbarItem { window, item }
+                }
+            });
         }
         self.focus_moves += self.mutations.iter().filter(|m| moves_focus(m)).count() as u64;
         self.pending_creates.clear();
@@ -2636,23 +2810,21 @@ fn fill_host(child: &mut taffy::Style) {
     child.grid_column = defaults.grid_column;
 }
 
-/// `prop` with any corner radius it sets clamped to half the shorter side
-/// of `frame` (a radius past that has no shape: a backend that clips to it
-/// draws nothing). Other props, and any prop before the first frame, are
-/// returned as they are.
-pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
+/// `prop` with any corner radii it sets fitted to `frame`
+/// ([`CornerRadii::fitted`](crate::protocol::CornerRadii::fitted)): the one
+/// place that does it, so a backend draws what it is given (one that clips
+/// to a radius past half the box draws nothing). Other props, and any prop
+/// before the first frame, are returned as they are.
+pub(crate) fn fit_radii(prop: Prop, frame: Option<&crate::protocol::Rect>) -> Prop {
     let Some(frame) = frame else {
         return prop;
     };
-    let half = (frame.width.min(frame.height) / 2.0).max(0.0);
     match prop {
-        Prop::CornerRadius(r) if r > half => Prop::CornerRadius(half),
-        Prop::CornerRadii(r) => Prop::CornerRadii(crate::protocol::CornerRadii::new(
-            r.top_left.min(half),
-            r.top_right.min(half),
-            r.bottom_right.min(half),
-            r.bottom_left.min(half),
-        )),
+        Prop::CornerRadius(r) => {
+            let all = crate::protocol::CornerRadii::new(r, r, r, r);
+            Prop::CornerRadius(all.fitted(frame.width, frame.height).top_left)
+        }
+        Prop::CornerRadii(r) => Prop::CornerRadii(r.fitted(frame.width, frame.height)),
         prop => prop,
     }
 }

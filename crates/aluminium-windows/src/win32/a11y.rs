@@ -606,6 +606,20 @@ fn set_str(services: &IAccPropServices, hwnd: HWND, prop: GUID, value: Option<&s
     }
 }
 
+/// Keep `hwnd`, a window that only draws, out of UI Automation's control and
+/// content views.
+pub(super) fn hide(shared: &Shared, hwnd: HWND) {
+    let Some(services) = services(shared) else {
+        return;
+    };
+    for prop in [
+        IsControlElement_Property_GUID,
+        IsContentElement_Property_GUID,
+    ] {
+        set(&services, hwnd, prop, VARIANT::from(false));
+    }
+}
+
 fn set(services: &IAccPropServices, hwnd: HWND, prop: GUID, value: VARIANT) {
     // SAFETY: hwnd is a live window of this thread; the variant outlives
     // the call.

@@ -7,6 +7,8 @@
 //! stylesheet is rebuilt at most once per mutation batch, and only when a
 //! rule was added.
 
+use super::props::SMALL_CLASS;
+use aluminium_core::protocol::ControlSize;
 use gtk4::gdk;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -32,13 +34,12 @@ button.alu-button, dropdown.alu-select > button { min-width: 0; }
 /* ControlSize. GTK has no control sizes of its own; these shrink or grow
    the theme's controls around their text. The core sizes each control from
    these very rules (`metrics` measures prototypes carrying the classes). */
-button.alu-size-small, dropdown.alu-size-small > button {
-  min-height: 16px; padding-top: 1px; padding-bottom: 1px; }
 button.alu-size-large, dropdown.alu-size-large > button {
   min-height: 32px; padding-top: 7px; padding-bottom: 7px; }
-entry.alu-size-small, spinbutton.alu-size-small { min-height: 24px; }
 entry.alu-size-large, spinbutton.alu-size-large { min-height: 44px; }
 spinbutton.alu-size-small > button { min-height: 16px; padding-top: 0; padding-bottom: 0; }
+/* Its text has room of its own above and below, 28px in all. */
+spinbutton.alu-size-small > text { min-height: 16px; padding-top: 0; padding-bottom: 0; }
 checkbutton.alu-size-small check, .alu-size-small checkbutton radio {
   min-width: 12px; min-height: 12px; }
 checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
@@ -58,20 +59,19 @@ textview.alu-plain, textview.alu-plain > text { background: none; }
 
 /* A colour well (`pickers`). GTK lays a calendar's day out as chosen in
    every month the user looks at: only the day that is chosen is shown so. */
-colorbutton.alu-size-small > button { min-height: 16px; padding: 2px; }
 colorbutton.alu-size-large > button { min-height: 32px; padding: 7px; }
 calendar.alu-browsed > grid > label.day-number:selected {
   background: none; color: inherit; outline-color: transparent; box-shadow: none; }
 
+/* A themed field (`Prop::FieldChrome`): the surface draws the frame, the
+   fill and the focus, so the editor in it draws none of them. Its borders
+   keep their room, which the core measured. */
+alu-canvas.alu-field-chrome > entry, alu-canvas.alu-field-chrome > spinbutton {
+  background: none; border-color: transparent; box-shadow: none; outline-style: none; }
+
 /* A disabled surface is a themed control, and the core paints its text and
    icons in the theme's disabled colours. GTK would fade them again. */
 alu-canvas:disabled > label, alu-canvas:disabled > picture { opacity: 1; filter: none; }
-
-/* A focusable surface draws the platform focus ring while it has keyboard
-   focus. */
-alu-canvas.alu-focusable:focus-visible {
-  outline: 2px solid alpha(@theme_selected_bg_color, 0.6);
-  outline-offset: -2px; }
 ";
 
 /// Horizontal chrome per side the core budgets for a button's text
@@ -100,6 +100,41 @@ pub(crate) fn button_chrome_rule() -> String {
         "button.alu-button {{ padding-left: {}px; padding-right: {}px; }}\n",
         side(border.left(), margin.left()),
         side(border.right(), margin.right()),
+    )
+}
+
+/// Small buttons, drop-downs, colour wells and fields, as tall as the platform's
+/// small controls are, whatever the theme's border takes of it.
+fn small_control_rule() -> String {
+    const PADDING: i32 = 1;
+    const WELL_PADDING: i32 = 2;
+    let height = aluminium_core::theme::Theme::adwaita()
+        .metrics
+        .control_height(ControlSize::Small)
+        .round() as i32;
+    let button = gtk4::Button::new();
+    let well = gtk4::ColorDialogButton::new(None::<gtk4::ColorDialog>);
+    let borders = |widget: Option<gtk4::Widget>| {
+        // The only way to read a theme's computed border.
+        #[allow(deprecated)]
+        let border = widget.map(|w| w.style_context().border());
+        border.map_or(0, |b| i32::from(b.top()) + i32::from(b.bottom()))
+    };
+    let (entry, spin) = (
+        gtk4::Entry::new(),
+        gtk4::SpinButton::with_range(0.0, 1.0, 1.0),
+    );
+    let content = |widget, padding: i32| (height - 2 * padding - borders(widget)).max(0);
+    format!(
+        "button.{SMALL_CLASS}, dropdown.{SMALL_CLASS} > button {{ min-height: {}px; \
+         padding-top: {PADDING}px; padding-bottom: {PADDING}px; }}\n\
+         colorbutton.{SMALL_CLASS} > button {{ min-height: {}px; padding: {WELL_PADDING}px; }}\n\
+         entry.{SMALL_CLASS} {{ min-height: {}px; }}\n\
+         spinbutton.{SMALL_CLASS} {{ min-height: {}px; }}\n",
+        content(Some(button.upcast()), PADDING),
+        content(well.first_child(), WELL_PADDING),
+        content(Some(entry.upcast()), 0),
+        content(Some(spin.upcast()), 0),
     )
 }
 
@@ -150,7 +185,7 @@ impl AppCss {
     /// Recompute the theme-dependent rules (after a theme change). The
     /// sheet is reloaded at the next [`flush`](Self::flush) if they changed.
     pub(crate) fn refresh_theme_rules(&self) {
-        let rules = button_chrome_rule();
+        let rules = button_chrome_rule() + &small_control_rule();
         if *self.theme_rules.borrow() != rules {
             self.theme_rules.replace(rules);
             self.dirty.set(true);
@@ -163,6 +198,11 @@ impl AppCss {
         if !self.dirty.replace(false) {
             return;
         }
+        self.provider.load_from_string(&self.sheet());
+    }
+
+    /// The whole stylesheet.
+    pub(crate) fn sheet(&self) -> String {
         let mut sheet = format!("label.alu-label {{ padding: 0 {LABEL_PADDING_X}px; }}\n");
         sheet.push_str(BASE_RULES);
         sheet.push_str(&self.theme_rules.borrow());
@@ -172,7 +212,7 @@ impl AppCss {
             // (a drop-down's popover list included).
             sheet.push_str(&format!(".{class}, .{class} * {{ {declarations} }}\n"));
         }
-        self.provider.load_from_string(&sheet);
+        sheet
     }
 }
 

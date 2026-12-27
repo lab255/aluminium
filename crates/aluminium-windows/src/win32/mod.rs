@@ -53,6 +53,7 @@ mod button;
 mod capture;
 mod cell_grid;
 mod chrome;
+mod clipping;
 mod comctl;
 mod command_bar;
 mod command_bar_uia;
@@ -94,6 +95,7 @@ mod placeholder;
 mod pointer;
 mod procs;
 mod radio_paint;
+mod ring_window;
 mod services;
 mod spin;
 mod state;
@@ -115,6 +117,8 @@ mod tests_appearance;
 mod tests_buttons;
 #[cfg(test)]
 mod tests_chrome;
+#[cfg(test)]
+mod tests_clipping;
 #[cfg(test)]
 mod tests_colours;
 #[cfg(test)]
@@ -152,7 +156,11 @@ mod tests_menus;
 #[cfg(test)]
 mod tests_pointer_cover;
 #[cfg(test)]
+mod tests_polish;
+#[cfg(test)]
 mod tests_primitives;
+#[cfg(test)]
+mod tests_ring;
 #[cfg(test)]
 mod tests_standard_and_steps;
 #[cfg(test)]
@@ -368,6 +376,7 @@ impl Session {
                 cell_fills: HashMap::new(),
             }),
             suppress: Cell::new(0),
+            cut: Default::default(),
             printing: Cell::new(false),
             dispatching: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
@@ -385,7 +394,11 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            ring_window: RefCell::new(None),
             list_focus: Cell::new(None),
+            host_strips: Default::default(),
+            curves: Default::default(),
+            last_ring: Cell::new(None),
             pointer_press: Cell::new(false),
             body_size,
             acc_props: RefCell::new(None),
@@ -684,7 +697,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
             DispatchMessageW(msg);
         }
     } else if route != keyboard::KeyRoute::Consumed
-        && !dialog.is_some_and(|root| keyboard::tab_from_window(root, msg))
+        && !dialog.is_some_and(|root| keyboard::tab(shared, root, msg))
     {
         // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
         // root is a live top-level window of this session.
@@ -777,6 +790,11 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         overlay_scroll::INDICATOR_CLASS,
         overlay_scroll::indicator_proc,
+        HBRUSH::default(),
+    )?;
+    register(
+        ring_window::RING_CLASS,
+        ring_window::ring_proc,
         HBRUSH::default(),
     )?;
     // The bar paints its whole client area in WM_PAINT and skips erasing.

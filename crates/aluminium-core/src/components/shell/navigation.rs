@@ -297,7 +297,7 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
         let header_inset = untrack(|| {
             use_theme().with(|t| {
                 (t.idiom.platform == Platform::Windows)
-                    .then(|| t.space(Space::Xxs) + t.space(Space::Sm))
+                    .then(|| t.space(Space::Xxs) + crate::theme::row_inset(t, true))
             })
         });
         for section in sections {

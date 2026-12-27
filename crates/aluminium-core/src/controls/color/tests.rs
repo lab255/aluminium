@@ -2684,3 +2684,245 @@ fn a_picker_turned_off_drops_what_the_app_has_not_heard() {
     assert_eq!(hsv(BLUE).0, 67);
     assert_eq!(t.says("c.saturation"), "67%", "the app's colour is shown");
 }
+
+// ---- polish (POL-2) ------------------------------------------------------------------------
+
+/// W2: off macOS the ring of a swatch lies clear of the next one's, about
+/// the same centres as the colour it is round, and the swatches still leave
+/// no place between them where a press does nothing. The colours line up
+/// with the square, and AppKit's swatches are as they were.
+#[test]
+fn a_swatchs_ring_is_clear_of_the_next_one() {
+    // The side of a swatch, the gap around its ring, the ring, the radii of
+    // the colour and the ring.
+    for (platform, body, theme, side, gap, ring, radii) in [
+        (
+            Platform::Windows,
+            14.0,
+            Theme::fluent(),
+            32.0,
+            1.0,
+            2.0,
+            (2.0, 4.0),
+        ),
+        (
+            Platform::Linux,
+            14.67,
+            Theme::adwaita(),
+            34.0,
+            1.0,
+            2.0,
+            (6.0, 8.0),
+        ),
+        (
+            Platform::MacOS,
+            13.0,
+            Theme::macos(),
+            20.0,
+            0.0,
+            3.0,
+            (4.0, 4.0),
+        ),
+    ] {
+        let system = System { platform, body };
+        let small = theme.metrics.get(crate::theme::MetricToken::RadiusSmall);
+        let radii = match platform {
+            Platform::Windows => radii,
+            // As the theme has them.
+            Platform::MacOS => (small, small),
+            _ => (small, small + ring),
+        };
+        let build = |p: ColorPicker| inline(p).palette(vec![RED, GREEN, BLUE]);
+        let (mut t, color, _) = picker_on(system, headless_capabilities(), BLUE, build);
+        let frame = |t: &T, id: &str| t.ui.absolute_frame(t.id(id));
+        let (first, second) = (frame(&t, "c.swatch.0"), frame(&t, "c.swatch.1"));
+        assert_eq!(first.width, side - 2.0 * gap, "{platform:?}");
+        assert_eq!(first.height, first.width);
+        assert_eq!(second.x - first.x, side);
+        assert_eq!(second.x - first.x - first.width, 2.0 * gap);
+        // Down the page the gap lies below, so that the grid starts with
+        // its first ring, on the theme's step; a row is as high as before.
+        let grid = frame(&t, "c.swatches");
+        assert_eq!((grid.y, grid.height), (first.y, side), "{platform:?}");
+        let chip =
+            t.ui.native_children(NativeParent::SurfaceContent(t.id("c.swatch.0")))[0];
+        let inner = t.ui.absolute_frame(chip);
+        assert_eq!((inner.x - first.x, inner.y - first.y), (ring, ring));
+        assert_eq!(inner.x, frame(&t, "c.square").x, "{platform:?}");
+        let radius = |id| t.ui.widget(id).corner_radius;
+        assert_eq!(
+            (radius(chip), radius(t.id("c.swatch.0"))),
+            radii,
+            "{platform:?}"
+        );
+
+        // Half a point into the second swatch's side of the gap.
+        let window = t.window;
+        t.ui.pointer_down(
+            window,
+            first.x + side - gap + 0.5,
+            first.y + 5.0,
+            PointerButton::Primary,
+        );
+        t.settle();
+        t.ui.pointer_up(
+            window,
+            first.x + side - gap + 0.5,
+            first.y + 5.0,
+            PointerButton::Primary,
+        );
+        t.settle();
+        assert_eq!(color.get(), GREEN, "{platform:?}");
+        assert!(t.selected("c.swatch.1"));
+    }
+}
+
+/// A swatch and the gap round it are one target: a press may cross from one
+/// to the other, and the colour is the one it went down on. A palette that
+/// changes meanwhile cancels it, wherever it went down.
+#[test]
+fn a_press_in_a_swatchs_cell_is_of_the_colour_it_went_down_on() {
+    let system = System {
+        platform: Platform::Windows,
+        body: 14.0,
+    };
+    // From the second swatch's box: in the middle, in its side of the gap,
+    // and in the gap below.
+    let places = [(15.0, 15.0), (-0.5, 5.0), (15.0, 31.0)];
+    for down in places {
+        for up in places {
+            for changes in [false, true] {
+                let palette = Rc::new(Cell::new(None));
+                let made = palette.clone();
+                let (mut t, color, told) =
+                    picker_on(system, headless_capabilities(), BLUE, move |p| {
+                        let palette = signal(vec![RED, GREEN]);
+                        made.set(Some(palette));
+                        p.style(ColorPickerStyle::Swatches).palette(palette)
+                    });
+                let f = t.ui.absolute_frame(t.id("c.swatch.1"));
+                let window = t.window;
+                let at = |(x, y): (f32, f32)| (f.x + x, f.y + y);
+                let (x, y) = at(down);
+                t.ui.pointer_down(window, x, y, PointerButton::Primary);
+                t.settle();
+                if changes {
+                    palette.get().unwrap().set(vec![GREEN, RED]);
+                    t.settle();
+                }
+                let (x, y) = at(up);
+                t.ui.pointer_up(window, x, y, PointerButton::Primary);
+                t.settle();
+                let expected = if changes { (BLUE, 0) } else { (GREEN, 1) };
+                assert_eq!(
+                    (color.get(), told.borrow().len()),
+                    expected,
+                    "{down:?} to {up:?}, changed: {changes}"
+                );
+                // The press is over: the next one counts.
+                t.click("c.swatch.0");
+                assert_eq!(color.get(), if changes { GREEN } else { RED });
+            }
+        }
+    }
+    // Let go on the swatch beside it, it is no click.
+    let (mut t, color, _) = picker_on(system, headless_capabilities(), BLUE, |p| {
+        p.style(ColorPickerStyle::Swatches)
+            .palette(vec![RED, GREEN])
+    });
+    let f = t.ui.absolute_frame(t.id("c.swatch.1"));
+    let window = t.window;
+    t.ui.pointer_down(window, f.x - 0.5, f.y + 5.0, PointerButton::Primary);
+    t.ui.pointer_up(window, f.x - 5.0, f.y + 5.0, PointerButton::Primary);
+    t.settle();
+    assert_eq!(color.get(), BLUE);
+}
+
+/// A press in the gap of a disabled picker's swatch chooses nothing.
+#[test]
+fn a_disabled_swatchs_gap_takes_no_press() {
+    let system = System {
+        platform: Platform::Windows,
+        body: 14.0,
+    };
+    let (mut t, color, told) = picker_on(system, headless_capabilities(), BLUE, |p| {
+        p.style(ColorPickerStyle::Swatches)
+            .palette(vec![RED, GREEN])
+            .enabled(false)
+    });
+    let f = t.ui.absolute_frame(t.id("c.swatch.1"));
+    let window = t.window;
+    t.ui.pointer_down(window, f.x - 0.5, f.y + 5.0, PointerButton::Primary);
+    t.ui.pointer_up(window, f.x - 0.5, f.y + 5.0, PointerButton::Primary);
+    t.settle();
+    assert_eq!((color.get(), told.borrow().len()), (BLUE, 0));
+}
+
+/// The corner radius of a path that is a rectangle with round corners: where
+/// its top edge starts. 0 for one with square corners.
+fn path_radius(path: &crate::protocol::ShapePath) -> f32 {
+    use crate::protocol::PathCommand;
+    match path.commands[0] {
+        PathCommand::MoveTo { x, .. } => x,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+/// W5: Win32 clips what is in a surface to a rectangle, so a colour that
+/// fills the square or a rail ends within its border and follows its
+/// corners itself. AppKit clips to the corners under the border, and gets
+/// what it did.
+#[test]
+fn the_pickers_colours_follow_their_frames_corners() {
+    for (platform, body) in [
+        (Platform::Windows, 14.0),
+        (Platform::Linux, 14.67),
+        (Platform::MacOS, 13.0),
+    ] {
+        let system = System { platform, body };
+        let (t, ..) = picker_on(system, headless_capabilities(), BLUE, |p| {
+            inline(p).alpha(true)
+        });
+        let mut seen = 0;
+        for (id, w) in &t.ui.widgets {
+            let Some(path) = w.path.as_ref().filter(|_| w.kind == WidgetKind::Shape) else {
+                continue;
+            };
+            let f = t.ui.absolute_frame(*id);
+            // The frame round it: the smallest one with a border.
+            let holds = |o: &crate::protocol::Rect| {
+                o.x <= f.x
+                    && o.y <= f.y
+                    && o.x + o.width >= f.x + f.width
+                    && o.y + o.height >= f.y + f.height
+            };
+            let framed = t.ui.widgets.iter().filter(|(_, o)| o.border_width == 1.0);
+            let (outer, around) = framed
+                .map(|(o, w)| (t.ui.absolute_frame(*o), w))
+                .filter(|(o, _)| holds(o))
+                .min_by(|a, b| (a.0.width * a.0.height).total_cmp(&(b.0.width * b.0.height)))
+                .expect("a frame");
+            seen += 1;
+            if platform == Platform::MacOS {
+                assert_eq!(f, outer);
+                assert_eq!(path_radius(path), 0.0);
+                continue;
+            }
+            assert_eq!((f.x - outer.x, f.y - outer.y), (1.0, 1.0), "{platform:?}");
+            assert_eq!(outer.width - f.width, 2.0);
+            // Drawn at its own size, so its corners are circles.
+            assert!((path.view_box.width - f.width).abs() < 0.01, "{platform:?}");
+            assert!((path.view_box.height - f.height).abs() < 0.51);
+            let radius = around.corner_radius.min(outer.height / 2.0) - 1.0;
+            assert!(radius > 0.0);
+            let has = path_radius(path);
+            // The frames are whole points, the theme's sizes are not.
+            assert!(
+                (has - radius).abs() < 0.25,
+                "{platform:?}: {has} in {f:?}, {radius} in {outer:?}"
+            );
+        }
+        // Three in the square, two rails.
+        assert_eq!(seen, 5, "{platform:?}");
+    }
+}

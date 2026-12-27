@@ -5,14 +5,16 @@ use super::super::glyphs;
 use super::super::shell::{when_focus_kept, Shell};
 use super::super::state::{Machine, Painter};
 use super::model::opaque;
-use super::panel::{carrier, closes, root};
+use super::panel::{carrier, closes, over, root};
 use super::state::{Choice, Picker};
-use crate::protocol::{AccessibilityRole, Key, PointerPhase, Prop, Rgba, Stroke};
+use crate::protocol::{
+    AccessibilityRole, CornerRadii, Key, PointerMask, PointerPhase, Prop, Rgba, Stroke,
+};
 use crate::reactive::{memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::theme::kit::color_space::contrast_ratio;
 use crate::theme::{push_dynamic_color_prop, ColorToken, MetricToken, StateStyle, Theme};
-use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, Row, Shape, Surface, View};
+use crate::view::{Column, Dyn, ElementBuilder, FocusHandle, PressArea, Row, Shape, Surface, View};
 use std::rc::Rc;
 
 /// A colour with the edge a swatch has.
@@ -31,6 +33,17 @@ pub(super) fn chip(p: &Rc<Picker>, color: Memo<Rgba>) -> Surface {
     let q = p.clone();
     push_dynamic_color_prop(el, move || q.tint(color.get()), Prop::Background);
     chip
+}
+
+/// What a swatch keeps free around its ring, so that two next to each other
+/// have a gap between them: Windows and GTK draw the focus visual at the
+/// edge of what has the focus. AppKit's lies around it, and the ring takes
+/// all of the swatch.
+pub(super) fn gap(p: &Picker) -> f32 {
+    match p.appkit {
+        true => 0.0,
+        false => 1.0,
+    }
 }
 
 /// The swatches by themselves, in the page.
@@ -196,6 +209,17 @@ impl Group {
             name.unwrap_or_else(|| names.spoken(color))
         };
         let (act, handles) = (p.clone(), self.handles.clone());
+        let clicked = self.handles[index].clone();
+        let activate: Rc<dyn Fn()> = Rc::new(move || {
+            let pressed = act.pressed.take();
+            let here = |at| clicked.widget() == Some(at);
+            if pressed.is_some_and(|(at, then)| here(at) && then != color) {
+                return;
+            }
+            at.set(Some(index));
+            act.choose(color);
+            handles[index].focus_if_mounted();
+        });
         let (keys, group_handles, popup) = (p.clone(), self.handles.clone(), self.popup);
         let count = self.handles.len();
         let sized = p.clone();
@@ -203,7 +227,7 @@ impl Group {
         when_focus_kept(&handle, move || {
             let _ = at.try_set(Some(index));
         });
-        let (pressed, clicked) = (handle.clone(), handle.clone());
+        let (pressed, target) = (handle.clone(), handle.clone());
         let mut carrier = carrier(p.id(&format!("swatch.{index}")), handle.clone());
         let q = p.clone();
         carrier.handlers.on_focus = Some(Rc::new(move |focused| {
@@ -216,16 +240,7 @@ impl Group {
             machine,
             common: Common::take(&mut carrier),
             name: Some(Rc::new(move || spoken.clone())),
-            activate: Some(Rc::new(move || {
-                let pressed = act.pressed.take();
-                let here = |at| clicked.widget() == Some(at);
-                if pressed.is_some_and(|(at, then)| here(at) && then != color) {
-                    return;
-                }
-                at.set(Some(index));
-                act.choose(color);
-                handles[index].focus_if_mounted();
-            })),
+            activate: Some(activate),
             keys: Some(Rc::new(move |key, modifiers| {
                 if closes(&keys, key, modifiers, popup) {
                     return true;
@@ -264,8 +279,10 @@ impl Group {
                 true
             })),
             drag: Some(Rc::new(move |event| {
-                let side = untrack(|| sized.unit());
-                let inside = (0.0..=side).contains(&event.x) && (0.0..=side).contains(&event.y);
+                // In its cell, whose gap reports its presses here.
+                let (unit, gap) = untrack(|| (sized.unit(), gap(&sized)));
+                let inside =
+                    (-gap..=unit - gap).contains(&event.x) && (0.0..=unit).contains(&event.y);
                 match event.phase {
                     PointerPhase::Down => {
                         sized.pressed.set(pressed.widget().map(|at| (at, color)));
@@ -297,13 +314,61 @@ impl Group {
         });
         let q = p.clone();
         el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-            let side = q.unit();
+            let side = q.unit() - 2.0 * gap(&q);
             style.width = Dim::Px(side);
             style.height = Dim::Px(side);
             style.padding =
                 Edges::all(q.theme.with(|t| t.metrics.get(MetricToken::FocusRingWidth)));
         }));
-        surface.into()
+        if p.appkit {
+            return surface.into();
+        }
+        // Around the colour's corners, about the same centres.
+        let theme = p.theme.clone();
+        el.push_dynamic(Prop::CornerRadius, move || {
+            theme.with(|t| {
+                let radius = t.components.swatch.rest.radius;
+                let radius = CornerRadii::all(radius.map_or(0.0, |r| r.resolve(t)));
+                let ring = t.metrics.get(MetricToken::FocusRingWidth);
+                radius.outset(ring).top_left
+            })
+        });
+        // The gap is the swatch's too: next to each other, they leave no
+        // place where a press does nothing. What takes it there lies behind
+        // the swatch, not round it, so that assistive technology finds the
+        // swatches right in their group.
+        let presses = PressArea::new(FocusHandle::new(), vec![target]);
+        el.handlers.set_press_area(&presses);
+        let mut behind = Surface::new()
+            .focusable(false)
+            .a11y_hidden(true)
+            .on_pointer_events(PointerMask::PRESS, |_| {})
+            .focus_handle(&presses.surface);
+        let el = behind.el_mut();
+        el.handlers.set_press_area(&presses);
+        over(el);
+        let q = p.clone();
+        el.push_dynamic(Prop::Enabled, move || q.machine.is_enabled());
+        let mut cell = Surface::new()
+            .a11y_role(AccessibilityRole::Group)
+            .focusable(false)
+            .child(behind)
+            .child(surface);
+        let q = p.clone();
+        cell.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+            // Down the page all of it lies below the swatch, so that the
+            // grid, whose own edge is seen by nobody, starts where its
+            // colours' rings do and keeps to the theme's steps.
+            let gap = gap(&q);
+            style.padding = Edges {
+                top: 0.0,
+                left: gap,
+                right: gap,
+                bottom: 2.0 * gap,
+            };
+            style.flex_shrink = 0.0;
+        }));
+        cell.into()
     }
 }
 

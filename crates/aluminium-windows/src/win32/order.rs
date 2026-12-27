@@ -345,6 +345,41 @@ pub(super) fn footprint(st: &State, id: WidgetId) -> Vec<Px> {
         .collect()
 }
 
+/// What lies over widget `id` and beside it, in its pixels: the lifted later
+/// siblings of it and of what it is in, up to the child of `within`.
+pub(super) fn over(st: &State, id: WidgetId, within: NativeParent) -> Vec<Px> {
+    let mut over = Vec::new();
+    let mut at = id;
+    // `id`'s corner in the pixels of what `at` is in.
+    let (mut dx, mut dy) = (0, 0);
+    while let Some(w) = st.widgets.get(&at.0) {
+        let inside = (dx, dy);
+        let (x, y, ..) = super::behind::rect_px(st, w);
+        (dx, dy) = (dx + x, dy + y);
+        let order = st.top_order.get(&w.parent).map_or(&[][..], |o| &o[..]);
+        let later = order.iter().skip_while(|o| **o != at).skip(1);
+        for sibling in later.filter(|s| st.lifted.contains(&s.0)) {
+            let parts = footprint(st, *sibling).into_iter();
+            over.extend(parts.map(|(x, y, w, h)| (x - dx, y - dy, w, h)));
+        }
+        if w.parent == within {
+            break;
+        }
+        at = match w.parent {
+            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
+            NativeParent::TableCell(cell) => {
+                let Some(table) = st.widgets.get(&cell.table.0) else {
+                    break;
+                };
+                (dx, dy) = super::behind::in_table(w, table, inside);
+                cell.table
+            }
+            _ => break,
+        };
+    }
+    over
+}
+
 /// Give widget `id` a window region without `cut` (rectangles in its own
 /// window's pixels), or none when `cut` is empty, if that changed.
 fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
@@ -371,11 +406,20 @@ fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
 }
 
 /// Give `id`'s window the region it should have now: without what it leaves
-/// to siblings over it (`cuts`), nor its list's focus visual
-/// (`list_focus.rs`).
+/// to siblings over it (`cuts`), its list's focus visual (`list_focus.rs`)
+/// and what the curves it lies in cut (`clipping.rs`). A window that is not
+/// the widget's own has the last alone.
 pub(super) fn apply_region(shared: &Shared, id: WidgetId, hwnd: HWND) {
-    let mut cut = super::list_focus::strips_over(shared, id);
-    cut.extend(shared.state.borrow().cuts.get(&id.0).into_iter().flatten());
+    let mut cut = Vec::new();
+    {
+        let st = shared.state.borrow();
+        if st.widgets.get(&id.0).is_none_or(|w| w.hwnd == hwnd) {
+            cut = super::list_focus::strips_over(shared, id);
+            cut.extend(st.cuts.get(&id.0).into_iter().flatten());
+        }
+        let curves = shared.curves.borrow();
+        cut.extend(curves.get(&(id.0, key(hwnd))).into_iter().flatten());
+    }
     // SAFETY: regions of our own, handed to the system (which owns one
     // once SetWindowRgn succeeds) or deleted; live windows of this thread.
     unsafe {

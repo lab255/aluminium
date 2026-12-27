@@ -347,13 +347,16 @@ fn ensure_paint(view: &AluTableView) {
     let Ok(mut inner) = view.ivars().inner.try_borrow_mut() else {
         return;
     };
-    if inner.paint.as_ref().is_some_and(|p| p.theme == theme) {
+    let model = inner.state.model.as_ref();
+    let sidebar = model.is_some_and(|m| m.style == TableStyle::Sidebar);
+    let paint = inner.paint.as_ref();
+    if paint.is_some_and(|p| p.theme == theme && p.sidebar == sidebar) {
         return;
     }
     // Text under a header lines up under its titles; a list (no header)
     // is inset as the composed rows it matches.
     let under_header = inner.state.model.as_ref().is_some_and(|m| m.header);
-    inner.paint = Some(Rc::new(cells::Paint::new(theme, under_header)));
+    inner.paint = Some(Rc::new(cells::Paint::new(theme, under_header, sidebar)));
     inner.pending.rows = true;
     inner.pending.columns = true;
 }

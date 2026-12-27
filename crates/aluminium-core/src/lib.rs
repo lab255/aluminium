@@ -21,6 +21,7 @@
 pub mod app;
 pub mod backend;
 pub mod cells;
+mod clearance;
 pub mod components;
 pub mod controls;
 pub mod error;
@@ -73,8 +74,8 @@ pub use protocol::{
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::tree;
-pub use runtime::UiCore;
 pub use runtime::{spawn_local, ui_handle, UiHandle};
+pub use runtime::{RingPlace, UiCore};
 pub use runtime::{SetterError, SignalSetter};
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use theme::{

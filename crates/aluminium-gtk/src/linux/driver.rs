@@ -221,6 +221,23 @@ impl GtkTestDriver {
         key_press_on(&root, key, modifiers);
     }
 
+    /// What the focus ring is drawn round: the widget with the focus, or
+    /// the row of a focused list that has the ring.
+    pub fn focus_ring(&self) -> Option<WidgetId> {
+        let ring = self.shared.ring.borrow().as_ref().map(|r| r.round());
+        ring.or_else(|| self.focused())
+    }
+
+    /// The backend's stylesheet now, as text.
+    pub fn stylesheet(&self) -> String {
+        self.shared.css.sheet()
+    }
+
+    /// How often a focused list was searched for the row that has its ring.
+    pub fn ring_searches(&self) -> usize {
+        self.shared.ring_searches.get()
+    }
+
     /// Press Tab (Shift-Tab when `forward` is false) in `window`, with real
     /// key events.
     pub fn tab(&mut self, window: WindowId, forward: bool) {

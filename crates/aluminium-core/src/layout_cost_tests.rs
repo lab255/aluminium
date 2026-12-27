@@ -223,7 +223,7 @@ fn one_row_change_on(rows: usize, gutter: bool) -> (Vec<String>, Vec<crate::prot
     let measured = Rc::new(std::cell::RefCell::new(Vec::new()));
     core.set_measurer(Recording(measured.clone()));
     if gutter {
-        core.set_metrics(Scrollbars);
+        core.set_metrics(SCROLLBARS);
     }
     core.init();
     measured.borrow_mut().clear();
@@ -302,15 +302,21 @@ struct Walked {
     margins: u64,
     relaxed: u64,
     emitted: u64,
+    /// Looked at for room beside an overlay scroll thumb.
+    cleared: u64,
+    /// Layouts of the whole window.
+    computes: u64,
 }
 
 fn walked() -> Walked {
-    use crate::runtime::tree::layout_pass::{EMIT_VISITS, RELAX_VISITS};
+    use crate::runtime::tree::layout_pass::{COMPUTES, EMIT_VISITS, RELAX_VISITS};
     Walked {
         visits: visits(),
         margins: crate::layout::MARGINS_SET.with(|n| n.get()),
         relaxed: RELAX_VISITS.with(|n| n.get()),
         emitted: EMIT_VISITS.with(|n| n.get()),
+        cleared: crate::clearance::CLEAR_VISITS.with(|n| n.get()),
+        computes: COMPUTES.with(|n| n.get()),
     }
 }
 
@@ -322,9 +328,38 @@ fn walked() -> Walked {
 /// walked 505 nodes against 55.)
 #[test]
 fn changing_one_row_of_a_long_list_visits_only_its_path() {
-    let change = change_visits(500);
-    assert_eq!(change, change_visits(50), "the walk grows with the list");
+    let change = change_visits(500, None, false);
+    assert_eq!(
+        change,
+        change_visits(50, None, false),
+        "the walk grows with the list"
+    );
+    assert_eq!(change.cleared, 0, "no thumb to clear");
+    few(change);
+}
+
+/// The same with an overlay thumb whose room every row keeps clear of: only
+/// the changed row is laid out without the room and given it again.
+#[test]
+fn changing_one_row_beside_a_scroll_thumb_visits_only_its_path() {
+    for nested in [false, true] {
+        let change = change_visits(500, Some(THUMB), nested);
+        assert_eq!(
+            change,
+            change_visits(50, Some(THUMB), nested),
+            "the walk grows with the list"
+        );
+        assert!(change.cleared > 0, "the row reaches under the thumb");
+        few(change);
+        // The window is laid out no more often than without the room.
+        let without = change_visits(500, None, nested);
+        assert_eq!(change.computes, without.computes, "{change:?}");
+    }
+}
+
+fn few(change: Walked) {
     for (what, n) in [
+        ("visits for a thumb's room", change.cleared),
         ("semantic visits", change.visits),
         ("margins", change.margins),
         ("relaxation visits", change.relaxed),
@@ -335,22 +370,30 @@ fn changing_one_row_of_a_long_list_visits_only_its_path() {
 }
 
 /// What the change alone in [`one_row_change`] walks.
-fn change_visits(rows: usize) -> Walked {
+/// `nested`: with a scroll view after the rows, so that every node round
+/// them holds one.
+fn change_visits(rows: usize, platform: Option<Scroller>, nested: bool) -> Walked {
     use crate::view::{list_keyed, Scroll};
     let texts = signal((0..rows).map(|i| format!("row {i}")).collect::<Vec<_>>());
     let app = App::new().window(Window::new("t", move || {
-        Scroll::new(Column::new().child(list_keyed(
+        let mut page = Column::new().child(list_keyed(
             move || (0..rows).collect::<Vec<_>>(),
             |i| *i,
             move |_, i| {
                 let i = *i;
                 Text::dynamic(move || texts.with(|t| t[i].clone())).into()
             },
-        )))
-        .into()
+        ));
+        if nested {
+            page = page.child(Scroll::new(Text::new("log")).height(40.0));
+        }
+        Scroll::new(page).into()
     }));
     let core = UiCore::new(app);
     core.set_measurer(HeuristicMeasurer);
+    if let Some(platform) = platform {
+        core.set_metrics(platform);
+    }
     core.init();
     let start = walked();
     texts.update(|t| t[rows / 2] = "a changed row".into());
@@ -361,6 +404,8 @@ fn change_visits(rows: usize) -> Walked {
         margins: end.margins - start.margins,
         relaxed: end.relaxed - start.relaxed,
         emitted: end.emitted - start.emitted,
+        cleared: end.cleared - start.cleared,
+        computes: end.computes - start.computes,
     }
 }
 
@@ -412,9 +457,14 @@ fn changing_one_label_of_aligned_rows_measures_only_that_label() {
 }
 
 /// A platform whose scroll bars take 17pt from the viewport.
-struct Scrollbars;
+const SCROLLBARS: Scroller = Scroller(crate::metrics::ScrollMetrics::new(17.0, false));
 
-impl crate::metrics::PlatformMetrics for Scrollbars {
+/// One whose thumb lies over the content and asks for 9pt of room.
+const THUMB: Scroller = Scroller(crate::metrics::ScrollMetrics::new(0.0, true).with_clearance(9.0));
+
+struct Scroller(crate::metrics::ScrollMetrics);
+
+impl crate::metrics::PlatformMetrics for Scroller {
     fn control_metrics(
         &self,
         kind: crate::protocol::WidgetKind,
@@ -433,10 +483,7 @@ impl crate::metrics::PlatformMetrics for Scrollbars {
         crate::metrics::DefaultMetrics.system_color(color, appearance)
     }
     fn scroll_metrics(&self) -> crate::metrics::ScrollMetrics {
-        crate::metrics::ScrollMetrics {
-            gutter: 17.0,
-            overlay: false,
-        }
+        self.0
     }
 }
 
@@ -460,10 +507,10 @@ fn a_scroll_bar_does_not_keep_itself_on_screen() {
         )
     };
     let label = |ui: &HeadlessUi| ui.widget(ui.find_by_text(TEXT).expect("label")).frame;
-    let opened = HeadlessUi::with_metrics(app(100.0, 96.0), Scrollbars);
+    let opened = HeadlessUi::with_metrics(app(100.0, 96.0), SCROLLBARS);
     let fits = label(&opened);
     assert!(fits.width > 90.0 && fits.height <= 96.0, "{fits:?}");
-    let mut grown = HeadlessUi::with_metrics(app(100.0, 20.0), Scrollbars);
+    let mut grown = HeadlessUi::with_metrics(app(100.0, 20.0), SCROLLBARS);
     let narrow = label(&grown);
     assert!(
         narrow.width < 90.0,
@@ -471,7 +518,7 @@ fn a_scroll_bar_does_not_keep_itself_on_screen() {
     );
     grown.resize(crate::WindowId(1), 100.0, 96.0);
     assert_eq!(label(&grown), fits);
-    let _ = Scrollbars.scroll_metrics();
+    let _ = SCROLLBARS.scroll_metrics();
 }
 
 /// Nor after the content got shorter: the same label, first doubled so it
@@ -491,10 +538,10 @@ fn a_scroll_bar_goes_when_the_content_gets_shorter() {
         )
     };
     let label = |ui: &HeadlessUi| ui.widget(ui.find_by_text(TEXT).expect("label")).frame;
-    let opened = HeadlessUi::with_metrics(app(signal(TEXT.to_owned())), Scrollbars);
+    let opened = HeadlessUi::with_metrics(app(signal(TEXT.to_owned())), SCROLLBARS);
     let fits = label(&opened);
     let text = signal(format!("{TEXT} {TEXT}"));
-    let mut cut = HeadlessUi::with_metrics(app(text), Scrollbars);
+    let mut cut = HeadlessUi::with_metrics(app(text), SCROLLBARS);
     text.set(TEXT.to_owned());
     cut.flush();
     assert_eq!(label(&cut), fits);
@@ -550,9 +597,9 @@ fn a_resized_window_lays_a_grid_out_as_a_fresh_one() {
         (250.0, 320.0),
         (241.0, 320.0),
     ] {
-        let fresh = frames(&HeadlessUi::with_metrics(app(w, h), Scrollbars));
+        let fresh = frames(&HeadlessUi::with_metrics(app(w, h), SCROLLBARS));
         for (from_w, from_h) in [(150.0, 600.0), (600.0, 150.0)] {
-            let mut resized = HeadlessUi::with_metrics(app(from_w, from_h), Scrollbars);
+            let mut resized = HeadlessUi::with_metrics(app(from_w, from_h), SCROLLBARS);
             resized.resize(crate::WindowId(1), w, h);
             assert_eq!(
                 frames(&resized),

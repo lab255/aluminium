@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use aluminium_core::components::content::{BuildRows, Cell, Table, TableColumn};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    CornerRadii, Event, Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId,
+};
 
 use super::super::driver::Win32TestDriver;
 use super::super::tests::{native, nth, serial, start, SETTLE};
@@ -36,6 +38,41 @@ fn machines(count: u32, multiple: bool) -> App {
         })
         .size(420.0, 400.0),
     )
+}
+
+/// The window table `id`'s rows are drawn in, and how high row 0 is, points.
+pub(in super::super) fn rows_window(
+    driver: &Win32TestDriver,
+    id: WidgetId,
+) -> (windows::Win32::Foundation::HWND, f32) {
+    let tables = driver.session().shared.tables.borrow();
+    let t = &tables.tables[&id];
+    (t.body, t.state.height_of(0))
+}
+
+/// How far down table `id` is scrolled, points.
+pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
+    let tables = driver.session().shared.tables.borrow();
+    tables.tables[&id].state.offset()
+}
+
+/// Scroll table `id` to `to` points, as the wheel does.
+pub(in super::super) fn scroll_to(
+    shared: &std::rc::Rc<super::super::state::Shared>,
+    id: WidgetId,
+    to: f64,
+) {
+    super::input::scroll(shared, id, super::input::Scroll::To(to));
+}
+
+/// Table `id` shows its focus ring no longer, as after a press of the pointer.
+pub(in super::super) fn hide_ring(driver: &Win32TestDriver, id: WidgetId) {
+    let shared = &driver.session().shared;
+    let _ = super::with(shared, id, |t| {
+        t.cues = false;
+        t.state.dirty = true;
+    });
+    super::invalidate(shared, id);
 }
 
 fn table_of(driver: &Win32TestDriver) -> WidgetId {
@@ -370,12 +407,14 @@ fn the_headers_background_is_laid_once() {
     let header = resolve(t.state.look.as_ref().unwrap().header.background, palette);
     let bottom = all.bottom as f32;
     let in_band = |r: &windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F| r.bottom < bottom;
-    let fills: Vec<[f32; 4]> = marks
+    let fills: Vec<CornerRadii> = marks
         .iter()
         .filter_map(|m| match m {
             // In the header's band: not the table's own background, which
             // may be the same colour and fills the whole table.
-            Mark::Fill { color, rect, .. } if *color == header && in_band(rect) => Some([0.0; 4]),
+            Mark::Fill { color, rect, .. } if *color == header && in_band(rect) => {
+                Some(CornerRadii::default())
+            }
             Mark::FillCorners { color, radii, rect } if *color == header && in_band(rect) => {
                 Some(*radii)
             }
@@ -383,7 +422,8 @@ fn the_headers_background_is_laid_once() {
         })
         .collect();
     assert_eq!(fills.len(), 1, "the header's fills: {fills:?}");
-    assert_eq!((fills[0][2], fills[0][3]), (0.0, 0.0), "flat at the bottom");
+    let bottom = (fills[0].bottom_right, fills[0].bottom_left);
+    assert_eq!(bottom, (0.0, 0.0), "flat at the bottom");
 }
 
 /// A hosted view lies on its row's fill over the table's background, as
@@ -620,4 +660,42 @@ fn ui_automation_finds_and_realizes_row_5000_of_a_list() {
         "not realized in view"
     );
     assert!(driver.take_error().is_none());
+}
+
+/// The driver's wheel reaches a table that another window, of another
+/// program say, covers: it puts its own window in front first, as for a click.
+#[test]
+fn the_drivers_wheel_reaches_a_covered_table() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    let _serial = serial();
+    let mut driver = start(machines(200, false));
+    let id = table_of(&driver);
+    let r = super::super::tests::screen_rect(driver.hwnd(id).unwrap());
+    // SAFETY: a plain window of this thread, destroyed below.
+    let cover = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            None,
+            WS_POPUP | WS_VISIBLE,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    driver.pump(SETTLE);
+    let scrolled = driver.scroll_table(id, 100);
+    // SAFETY: the window created above.
+    let _ = unsafe { DestroyWindow(cover) };
+    assert_eq!(scrolled, Ok(()));
+    assert!(offset(&driver, id) > 0.0);
 }

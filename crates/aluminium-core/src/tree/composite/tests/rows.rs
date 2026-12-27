@@ -1443,3 +1443,29 @@ fn an_editor_stays_when_a_surface_beside_its_table_gets_a_listener() {
         assert_eq!(ui.widget(editor).text, "draft");
     }
 }
+
+/// A view in a cell is in all that its table is in: a client's theme on the
+/// table reaches it.
+#[test]
+fn a_view_in_a_cell_has_the_theme_round_its_table() {
+    use crate::theme::ThemePlace;
+    use crate::tree::composite::{ThemePreset, ThemeSpec, ThemeTarget};
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let preset = ThemePreset::Adwaita;
+        let theme = Op::SetTheme {
+            target: ThemeTarget::Node(NodeId(1)),
+            theme: ThemeSpec::Preset(preset),
+        };
+        apply(&mut ui, &[theme]);
+        // A list drawn in other colours may ask for its views again.
+        let (wanted, released, _) = cells(&heard(&mut ui));
+        let mut wanted = wanted.iter().map(|(cell, _)| *cell);
+        let cell = wanted.find(|cell| !released.contains(cell));
+        attach(&mut ui, cell.expect("a cell"), 10, "view");
+        let input = ui.widgets.iter().find(|(_, w)| w.text == "view");
+        let input = ThemePlace::Widget(*input.expect("the view").0);
+        let theme = ui.core().theme_at(input).expect("a theme");
+        assert_eq!(theme.theme().name, "Adwaita", "{way:?}");
+    }
+}

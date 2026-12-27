@@ -127,11 +127,11 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
         let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
-        let bg = super::behind::color_behind(&st, id);
+        let palette = super::appearance::Palette::of(&st, w.window);
+        let bg = super::behind::behind(&st, id).color(palette.face());
         if !force && (w_px, h_px) == img.size_px && img.behind == Some(bg) {
             return;
         }
-        let palette = super::appearance::Palette::of(&st, w.window);
         let symbol = img.symbol.clone().map(|name| {
             let tint = img.tint.map_or_else(
                 || super::appearance::system_rgba(SystemColor::Label, palette),

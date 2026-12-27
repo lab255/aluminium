@@ -85,9 +85,8 @@ fn is(pixel: u32, outer: u32) -> bool {
 
 /// Whether all four edges of `id`, or three if the window cuts off the
 /// bottom, are the focus visual's `outer` stroke: the second point of it,
-/// inside a list's own border. A row's marker lies on the middle of the left
-/// one, and a scroll bar beside the right one, wherever that is within 6
-/// points.
+/// inside a list's own border. The right one may be further in, clear of a
+/// scroll bar at its widest; nothing else is on any of them.
 fn ringed(driver: &Win32TestDriver, id: WidgetId, outer: u32) -> bool {
     let mut rect = screen_rect(driver.hwnd(id).unwrap());
     let window = client_in(driver.window_hwnd(W).unwrap(), None).unwrap();
@@ -98,9 +97,10 @@ fn ringed(driver: &Win32TestDriver, id: WidgetId, outer: u32) -> bool {
     let is = |x, y| is(shot.at(x, y), outer);
     let at = (2.0 * shot.scale) as i32 - 1;
     let corner = (6.0 * shot.scale) as i32;
-    let across = || corner..w - 2 * corner;
-    let down = || (corner..h / 4).chain(h * 3 / 4..h - corner);
-    let right = (w - corner..w - at).any(|x| down().all(|y| is(x, y)));
+    let clear = super::overlay_scroll::room((96.0 * shot.scale) as u32);
+    let across = || corner..w - clear - corner;
+    let down = || corner..h - corner;
+    let right = (w - clear - corner..w - at).any(|x| down().all(|y| is(x, y)));
     across().all(|x| is(x, at))
         && right
         && (cut || across().all(|x| is(x, h - 1 - at)))

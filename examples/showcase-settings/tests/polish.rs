@@ -39,10 +39,6 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
     // The preview's prominent button: `OnAccent` on the macOS blue accent
     // is 4.02:1 under every preset's stand-in (WAVE4B.md §2.4: on_accent).
     ("*", "contrast", "\"Button\"", "WS-9D"),
-    // The themed `Segmented` (Windows and GNOME presets) draws 23pt
-    // segments, under those platforms' 32pt and 34pt minimum targets.
-    ("windows", "hit_targets", "x23]", "WS-2C"),
-    ("gnome", "hit_targets", "x23]", "WS-2C"),
     // The polish mount has no `App::commands`, so a command button shows
     // its id: at 200% text in the 420pt window, "diagnostics.cancel" (18
     // characters) needs more than the button's 213-247pt, which the

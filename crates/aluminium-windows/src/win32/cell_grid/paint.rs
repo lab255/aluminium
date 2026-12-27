@@ -573,10 +573,11 @@ pub(super) fn paint(shared: &Shared, id: WidgetId, hdc: HDC, window: bool) {
     let (palette, behind) = match shared.state.try_borrow() {
         Ok(st) => (
             super::super::procs::palette_at(&st, hwnd),
-            super::super::behind::color_behind(&st, id),
+            super::super::behind::behind_whole(&st, id),
         ),
         Err(_) => return,
     };
+    let colors_over = behind.color(palette.face());
     let held = shared.timers_held.get();
     let Ok(mut grids) = shared.cell_grids.try_borrow_mut() else {
         return;
@@ -584,7 +585,7 @@ pub(super) fn paint(shared: &Shared, id: WidgetId, hdc: HDC, window: bool) {
     let Some(g) = grids.grids.get_mut(&id) else {
         return;
     };
-    let colors = Colors::new(&g.grid.viewport, palette, behind);
+    let colors = Colors::new(&g.grid.viewport, palette, colors_over);
     let cells = g.cell_px(dpi);
     let ready = cells.is_some() && g.grid.viewport.size.0 > 0 && g.grid.viewport.size.1 > 0;
     if ready {
@@ -599,7 +600,7 @@ pub(super) fn paint(shared: &Shared, id: WidgetId, hdc: HDC, window: bool) {
         };
         draw_rows(shared, g, &frame, &colors);
     }
-    super::super::behind::buffered(hdc, &client, |dc| {
+    draw::paint_clipped(shared, hdc, &client, &behind, |dc| {
         fill(dc, &client, colors.base);
         if let (Some((cw, ch, base)), true) = (cells, ready) {
             if let Some(rows) = &g.paint.rows {

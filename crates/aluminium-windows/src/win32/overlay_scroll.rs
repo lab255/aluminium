@@ -30,6 +30,7 @@ use aluminium_core::protocol::{Rgba, WidgetId, WidgetKind};
 use super::appearance::{sys_color, Palette};
 use super::state::Shared;
 use super::util::colorref;
+use crate::scroll_indicator;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -60,13 +61,21 @@ const HOT: PCWSTR = w!("AluminiumIndicatorHot");
 const DRAG_Y: PCWSTR = w!("AluminiumIndicatorDragY");
 const DRAG_POS: PCWSTR = w!("AluminiumIndicatorDragPos");
 
+// The sizes are those of the thumb a table draws (`scroll_indicator`).
 /// Widths in points: at rest, and under the pointer or dragged.
-const THIN: f32 = 3.0;
-const WIDE: f32 = 6.0;
+const THIN: f32 = scroll_indicator::THIN as f32;
+const WIDE: f32 = scroll_indicator::WIDE as f32;
 /// The gap to the widget's trailing edge and its ends, points.
-const INSET: f32 = 2.0;
+const INSET: f32 = scroll_indicator::INSET as f32;
 /// The shortest indicator, points.
-const MIN_LENGTH: f32 = 24.0;
+const MIN_LENGTH: f32 = scroll_indicator::MIN_LENGTH as f32;
+/// The point left clear beside the thumb at its widest.
+const BESIDE: f32 = 1.0;
+
+/// How far in from a scroll view's trailing edge the thumb reaches at its
+/// widest, with the point beside it: what `ScrollMetrics::clearance` tells
+/// the core, points.
+pub(super) const CLEARANCE: f32 = INSET + WIDE + BESIDE;
 
 /// Where a widget is scrolled, in its own units (pixels for a scroll
 /// view, lines for a text area): the first visible, how many are visible,
@@ -115,17 +124,43 @@ pub(super) fn track_ends(kind: WidgetKind, s: f32) -> i32 {
         }
 }
 
-/// How much of a scroll view's trailing edge its resting indicator takes,
-/// with a point clear beside it, in pixels.
+/// [`CLEARANCE`] in pixels, each part rounded as the thumb is: what a focus
+/// ring leaves to it, at rest too, so that the thumb never crosses it.
 pub(super) fn room(dpi: u32) -> i32 {
     let px = |pt: f32| (pt * dpi as f32 / 96.0).round() as i32;
-    px(INSET) + px(THIN).max(2) + px(1.0)
+    px(INSET) + px(WIDE).max(2) + px(BESIDE)
 }
 
-/// The length of the track the thumb runs along in a target `height`
-/// pixels tall.
-fn track_length(kind: WidgetKind, s: f32, height: i32) -> i32 {
-    (height - 2 * track_ends(kind, s)).max(0)
+/// The gap beside the thumb, pixels, with a ring `ring` pixels deep round what
+/// it scrolls: past the ring, as far as the thumb at its widest still stays in
+/// [`room`], which the layout keeps clear. A ring thicker than Fluent's runs
+/// on under it.
+pub(super) fn beside(ring: i32, dpi: u32) -> i32 {
+    let px = |pt: f32| (pt * dpi as f32 / 96.0).round() as i32;
+    px(INSET).max(ring).min(room(dpi) - px(WIDE).max(2))
+}
+
+/// Where the thumb runs in target `id`, `size` pixels large: the track's top
+/// and length, and the gap beside the thumb, all inside the focus ring of a
+/// list it scrolls while that is round the list.
+fn track(shared: &Shared, id: WidgetId, kind: WidgetKind, s: f32, size: (i32, i32)) -> Along {
+    let inset = (INSET * s).round() as i32;
+    let ring = super::list_focus::ring_over(shared, id, size);
+    let ends = track_ends(kind, s);
+    let past = |edge: i32| (edge - inset).max(0);
+    let top = ends + past(ring.top);
+    Along {
+        top,
+        length: (size.1 - top - ends - past(ring.bottom)).max(0),
+        beside: beside(ring.right, (s * 96.0).round() as u32),
+    }
+}
+
+/// See [`track`].
+struct Along {
+    top: i32,
+    length: i32,
+    beside: i32,
 }
 
 /// The position a drag of `dy` pixels from `from` reaches.
@@ -340,18 +375,18 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
     };
     let wide = prop(indicator, HOT) != 0 || unsafe { GetCapture() } == indicator;
     let width = px(if wide { WIDE } else { THIN }).max(2);
-    let ends = track_ends(kind, s);
-    let track = track_length(kind, s, rect.bottom - rect.top);
-    let (start, length) = thumb(extent, track, px(MIN_LENGTH));
+    let size = (rect.right - rect.left, rect.bottom - rect.top);
+    let along = track(shared, id, kind, s, size);
+    let (start, length) = thumb(extent, along.length, px(MIN_LENGTH));
     let x = rect.right
-        - px(INSET)
+        - along.beside
         - width
         - if kind == WidgetKind::TextArea {
             px(2.0)
         } else {
             0
         };
-    let y = rect.top + ends + start;
+    let y = rect.top + along.top + start;
     // SAFETY: live windows of this thread; the region is handed to the
     // window, which owns and deletes it.
     unsafe {
@@ -455,16 +490,28 @@ fn indicator_message(
         // the pointer passes through it to what the scrim does with it.
         WM_NCHITTEST if covered(shared, id) => Some(LRESULT(HTTRANSPARENT as isize)),
         WM_PAINT => {
-            let palette = super::procs::palette_at(&shared.state.borrow(), hwnd);
+            // The curves that cut what it scrolls cut it too.
+            let (palette, behind) = {
+                let st = shared.state.borrow();
+                let palette = super::procs::palette_at(&st, hwnd);
+                let behind = super::behind::behind_cut(&st, id, hwnd);
+                (
+                    palette,
+                    behind.unwrap_or_else(|| super::behind::Behind::face(palette.face())),
+                )
+            };
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: this window's WM_PAINT; the brush is deleted here.
             unsafe {
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut r = RECT::default();
                 let _ = GetClientRect(hwnd, &mut r);
-                let brush = CreateSolidBrush(colorref(color(palette)));
-                FillRect(hdc, &r, brush);
-                let _ = DeleteObject(brush.into());
+                super::draw::paint_clipped(shared, hdc, &r, &behind, |dc| {
+                    let brush = CreateSolidBrush(colorref(color(palette)));
+                    FillRect(dc, &r, brush);
+                    let _ = DeleteObject(brush.into());
+                    true
+                });
                 let _ = EndPaint(hwnd, &ps);
             }
             Some(LRESULT(0))
@@ -506,7 +553,10 @@ fn indicator_message(
                     // SAFETY: a plain query.
                     let _ = unsafe { GetWindowRect(target, &mut r) };
                     let s = dpi as f32 / 96.0;
-                    (dpi, track_length(kind, s, r.bottom - r.top))
+                    (
+                        dpi,
+                        track(shared, id, kind, s, (r.right - r.left, r.bottom - r.top)).length,
+                    )
                 };
                 let s = dpi as f32 / 96.0;
                 let min = (MIN_LENGTH * s).round() as i32;

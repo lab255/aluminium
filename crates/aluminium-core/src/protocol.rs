@@ -598,6 +598,10 @@ impl From<SystemColor> for ColorValue {
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ControlSize {
+    /// For dense places a pointer is used in. On Windows and GNOME a small
+    /// control is 24 points high, or as high as its text needs: below the
+    /// platform's usual minimum target (32 and 34) and never below WCAG
+    /// 2.5.8's least. A size to ask for, never the default.
     Small,
     #[default]
     Regular,
@@ -3003,14 +3007,17 @@ pub const CELL_ADVANCE_SLACK: f32 = 0.004;
 /// Installed with [`UiCore::set_native_geometry`](crate::UiCore::set_native_geometry);
 /// without one, every answer is `None` and the core uses its own layout.
 ///
-/// The core calls it only from inside `handle_event` or `flush`, so a
-/// backend must not hold a borrow of its own state across those calls
+/// The core calls it only from inside `handle_event`, `flush` or
+/// [`UiCore::focus_ring`](crate::UiCore::focus_ring), so a backend must not
+/// hold a borrow of its own state across those calls
 /// (the backends here release theirs before dispatching).
 pub trait NativeGeometry {
     /// How far the `Scroll` widget `scroll` is scrolled: the point of its
     /// content at the viewport's top-left corner, in logical points (`x`
     /// to the right, `y` down). A `Table` answers the same for its rows,
-    /// from the top of the first row (W6-C). `None` when the widget is
+    /// from the top of the first row (W6-C): the point at the *widget's*
+    /// top-left corner, so how far the rows are scrolled less the height of
+    /// a shown header, which is negative at rest. `None` when the widget is
     /// unknown or neither, which the core takes as `(0, 0)`. The core subtracts
     /// it from the frames of what is inside, so an overlay anchored to a
     /// widget in a scrolled view opens at the widget's on-screen box.

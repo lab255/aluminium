@@ -24,6 +24,22 @@ scene controls-focus-text
   focus id controls.text-field.focused
   expect-shown "Text entry"
 
+# The same with the focus moved by Tab. GTK shows its ring only for the
+# keyboard's focus, not for the app's `focus` above.
+scene controls-tab-buttons
+  headless-only "Tab reaches buttons only with Keyboard Navigation on" macos
+  focus id controls.button-bordered.focused
+  key Tab
+  key shift+Tab
+  expect-shown "Buttons"
+
+scene controls-tab-text
+  headless-only "the picture is controls-focus-text's" macos
+  focus id controls.text-field.focused
+  key Tab
+  key shift+Tab
+  expect-shown "Text entry"
+
 scene text
   focus label "Components"
   key t
@@ -168,6 +184,18 @@ scene tables-focused
   menu "View" "Show Tables"
   focus label "Processes"
   key Home
+  expect-shown "Nothing opened yet"
+
+# The same from the keyboard alone, one more row down with Shift: two rows
+# are selected, and the ring is on the one the keyboard is on.
+scene tables-tab
+  headless-only "the picture is tables-focused's, one row down" macos
+  menu "View" "Show Tables"
+  focus label "Processes"
+  key Tab
+  key shift+Tab
+  key Home
+  key shift+ArrowDown
   expect-shown "Nothing opened yet"
 
 # The tables in the second design (the first kit).

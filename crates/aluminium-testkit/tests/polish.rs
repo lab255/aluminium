@@ -1582,6 +1582,112 @@ fn a_grouped_rows_trailing_value_ends_its_control_slot() {
     }
 }
 
+/// A target with a larger one right behind it, the two alone in a surface,
+/// is as large as that: a swatch and the gap around its ring. One that only
+/// lies beside another is as large as it looks.
+#[test]
+fn a_target_is_as_large_as_the_one_right_behind_it() {
+    use aluminium_core::controls::{ColorPicker, ColorPickerStyle};
+    use aluminium_core::prelude::*;
+    let found = |preset, view: fn() -> View| {
+        polish::hit_targets(&mount(preset, (500.0, 300.0), view)).len()
+    };
+    for preset in [Preset::Windows, Preset::Gnome] {
+        let swatches = || {
+            ColorPicker::new(signal(Rgba::rgb(255, 0, 0)))
+                .style(ColorPickerStyle::Swatches)
+                .into()
+        };
+        assert_eq!(found(preset, swatches), 0, "{preset}");
+        let beside = || {
+            Surface::new()
+                .child(
+                    Row::new()
+                        .child(Surface::new().width(30.0).height(30.0).on_click(|| {}))
+                        .child(Surface::new().width(60.0).height(40.0).on_click(|| {})),
+                )
+                .into()
+        };
+        assert_eq!(found(preset, beside), 1, "{preset}");
+        // What lies behind does something else: a press beside the small
+        // one is not its press.
+        let over = || {
+            let delete = Surface::new()
+                .a11y_label("Delete")
+                .width(12.0)
+                .height(12.0)
+                .margin(Edges {
+                    top: -36.0,
+                    left: 24.0,
+                    ..Edges::default()
+                })
+                .on_click(|| {});
+            let open = Surface::new()
+                .a11y_label("Open")
+                .width(60.0)
+                .height(60.0)
+                .on_click(|| {});
+            Surface::new()
+                .child(Column::new().align(Align::Start).child(open).child(delete))
+                .into()
+        };
+        assert_eq!(found(preset, over), 1, "{preset}: Delete over Open");
+    }
+}
+
+/// A segment is as high as its track. A `Small` control is held to the
+/// height it has, which is never below the small control height, 24, and not
+/// let off: one a point lower is refused, and so is a regular one.
+#[test]
+fn segments_are_held_to_their_controls_size() {
+    use aluminium_core::controls::Segmented;
+    use aluminium_core::prelude::*;
+    // The control's height, its own or a point lower than the theme makes
+    // it, and how many targets are refused.
+    let found = |preset: Preset, size, lower: f32| {
+        let layout = mount(preset, (500.0, 300.0), move || {
+            let segments = move || {
+                Segmented::new(["Day", "Week", "Month"])
+                    .control_size(size)
+                    .width(300.0)
+            };
+            ThemeScope::modify_with(
+                move |t| {
+                    t.metrics.control_height_small -= lower;
+                    t.metrics.control_height_regular -= lower;
+                    // The text sets the height of a small one.
+                    let padding = t.components.segment.rest.padding;
+                    let mut padding = padding.map(|p| p.resolve(t)).unwrap_or_default();
+                    padding.top -= lower;
+                    t.components.segment.rest.padding = Some(Insets {
+                        top: padding.top.into(),
+                        left: padding.left.into(),
+                        bottom: padding.bottom.into(),
+                        right: padding.right.into(),
+                    });
+                },
+                move || Column::new().align(Align::Start).child(segments()),
+            )
+            .into()
+        });
+        let high = layout.nodes[0].frame.height;
+        (high, polish::hit_targets(&layout).len())
+    };
+    for (preset, least) in [(Preset::Windows, 32.0), (Preset::Gnome, 34.0)] {
+        for size in [ControlSize::Small, ControlSize::Regular] {
+            let (high, refused) = found(preset, size, 0.0);
+            assert_eq!(refused, 0, "{preset} {size:?} {high}");
+            match size {
+                ControlSize::Small => assert!((24.0..least).contains(&high), "{high}"),
+                _ => assert_eq!(high, least),
+            }
+            // The three and the track.
+            let lower = found(preset, size, 1.0);
+            assert_eq!(lower, (high - 1.0, 4), "{preset} {size:?}");
+        }
+    }
+}
+
 /// `hit_targets` (phase 5c ruling): a push button is held to the
 /// platform's minimum (34 on GNOME, 20 on macOS); a check box, radio
 /// group or switch to WCAG 2.5.8's 24 pt, or its spacing exception. A

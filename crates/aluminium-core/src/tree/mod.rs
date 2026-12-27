@@ -47,6 +47,7 @@ mod events;
 pub(crate) mod layout_pass;
 pub(crate) mod native_path;
 pub(crate) mod order;
+pub(crate) mod ring;
 pub(crate) mod snapping;
 mod spec;
 pub(crate) mod store;

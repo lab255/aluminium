@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, MenuPresentation, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    Event, Key, MenuPresentation, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
+};
 
 use super::drawn_menu::{self, Shown};
 use super::driver::Win32TestDriver;
@@ -25,8 +27,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetActiveWindow, GetFocus, MapVirtualKeyW, SendInput, INPUT, INPUT_0,
     INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_APPS, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, PostMessageW, SetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -694,6 +697,50 @@ fn letters_find_items() {
     letter(&mut driver, 'p');
     assert_eq!(*log.borrow(), ["Mail", "Paste"]);
     assert!(shown(&driver).is_empty());
+}
+
+/// The key that an item carries chooses it in the open menu, in a submenu
+/// that is not open too; a disabled item's does nothing, not even go on to
+/// one whose title it starts.
+#[test]
+fn an_items_own_key_chooses_it() {
+    let _serial = serial();
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Keys", move || {
+                let l = l.clone();
+                Surface::new()
+                    .padding(8.0)
+                    .child(Text::new("row"))
+                    .context_menu(move || {
+                        let say = |what: &'static str, key: Key| {
+                            let l = l.clone();
+                            MenuItem::new(what, move || l.borrow_mut().push(what.into()))
+                                .shortcut(Shortcut::new(key, Modifiers::NONE))
+                        };
+                        Menu::new("")
+                            .item(say("Open", Key::Character('k')))
+                            .item(say("Locked", Key::Character('o')).enabled(false))
+                            .submenu(Menu::new("More").item(say("Remove", Key::Delete)))
+                    })
+                    .into()
+            })
+            .size(320.0, 200.0),
+        ),
+    );
+    to_front(&mut driver);
+    open_menu(&mut driver);
+    letter(&mut driver, 'o');
+    assert_eq!(shown(&driver).len(), 1, "a disabled item's key");
+    assert!(log.borrow().is_empty());
+    letter(&mut driver, 'k');
+    assert_eq!(*log.borrow(), ["Open"]);
+    assert!(shown(&driver).is_empty(), "the menu closed");
+    open_menu(&mut driver);
+    tap(&mut driver, VK_DELETE);
+    assert_eq!(*log.borrow(), ["Open", "Remove"]);
 }
 
 /// The key that chooses is held down: neither its repeats nor its release

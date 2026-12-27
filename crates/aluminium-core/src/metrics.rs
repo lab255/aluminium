@@ -209,7 +209,10 @@ impl ControlMetrics {
     /// applies also follows the app's style, which takes precedence per
     /// axis: an explicit `min_width`/`min_height` replaces it (0 included),
     /// an explicit size in points lowers it to that size, and a percentage
-    /// size removes it. A polish check comparing frames with this value
+    /// size removes it. A number input is the exception: its parts need the
+    /// width its backend reports, so `width` and `width_percent` leave that
+    /// minimum standing, and only an explicit `min_width` on the input
+    /// itself replaces it. A polish check comparing frames with this value
     /// must skip or adjust the axes the app styled.
     pub fn effective_min_size(&self, font_size: f32, body_size: f32) -> Option<Size> {
         let min = self.min_size?;
@@ -245,6 +248,13 @@ pub struct ScrollMetrics {
     /// Whether scroll bars float over the content (macOS's default, GTK's
     /// overlay scrolling) and so take no room from it.
     pub overlay: bool,
+    /// How far in from the viewport's trailing edge an overlay scroll bar
+    /// reaches at its widest, with the space it needs beside it: overflowing
+    /// content keeps its texts and controls that far in (see
+    /// [`ScrollClearance`](crate::view::ScrollClearance)). Zero, the
+    /// default, where the platform's own controls lie under the bar
+    /// (macOS, GTK) or the bar has a gutter.
+    pub clearance: f32,
 }
 
 impl ScrollMetrics {
@@ -252,11 +262,23 @@ impl ScrollMetrics {
     pub const OVERLAY: ScrollMetrics = ScrollMetrics {
         gutter: 0.0,
         overlay: true,
+        clearance: 0.0,
     };
 
     /// Scroll bars that take `gutter` points from the viewport.
     pub const fn new(gutter: f32, overlay: bool) -> Self {
-        Self { gutter, overlay }
+        Self {
+            gutter,
+            overlay,
+            clearance: 0.0,
+        }
+    }
+
+    /// These scroll bars, with `clearance` points at the viewport's
+    /// trailing edge kept free of what the user reads or operates.
+    pub const fn with_clearance(mut self, clearance: f32) -> Self {
+        self.clearance = clearance;
+        self
     }
 
     /// The room a scroll bar takes from the viewport on an axis whose

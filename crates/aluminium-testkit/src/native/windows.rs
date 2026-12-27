@@ -8,12 +8,14 @@ use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, HeuristicMeasurer, NativeParent, WidgetId, WindowId};
 use aluminium_windows::Win32TestDriver;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
+    GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SendMessageW, SC_CLOSE,
+    WM_CHANGEUISTATE, WM_QUERYUISTATE, WM_SYSCOMMAND,
 };
 
 /// The adapters from the test kit's inputs to the methods
@@ -154,6 +156,9 @@ pub struct NativeDriver {
     /// The environment [`steady_for_capture`] holds the app in, for the
     /// shadow.
     held: Option<aluminium_core::Environment>,
+    /// The windows whose keyboard cues were given their first state
+    /// ([`NativeDriver::pin_cues`]); the input decides from then on.
+    pinned_cues: HashSet<isize>,
     /// Reads the next context menu off the screen
     /// ([`TestDriverExt::watch_context_menus`]).
     menu_watch: Option<MenuWatch>,
@@ -278,6 +283,7 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
         driver,
         pinned: true,
         held: None,
+        pinned_cues: HashSet::new(),
         menu_watch: None,
     })
 }
@@ -323,6 +329,7 @@ fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String>
         driver,
         pinned: false,
         held: None,
+        pinned_cues: HashSet::new(),
         menu_watch: None,
     })
 }
@@ -344,11 +351,15 @@ fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String>
 /// left (the driver's `Hover(false)`, a posted `WM_MOUSELEAVE`, which does
 /// not depend on the desktop delivering input), and from then on the
 /// driver drops the moves Windows generates itself.
+///
+/// Each window starts with its keyboard cues hidden
+/// ([`NativeDriver::pin_cues`]).
 fn steady_for_capture(native: &mut NativeDriver) -> String {
     native.park_cursor();
     let environment = super::steady_environment();
     native.driver.simulate_environment(Some(environment));
     native.held = Some(environment);
+    native.pin_cues();
     native.driver.pump(super::STARTUP);
     let accent = native.driver.windows().first().and_then(|&window| {
         native
@@ -358,7 +369,64 @@ fn steady_for_capture(native: &mut NativeDriver) -> String {
     super::accent_line(accent)
 }
 
+/// Show or hide the keyboard cues (focus visuals and underlined letters) of
+/// the top-level window `hwnd` and everything in it, as after a key or a
+/// click.
+fn set_cues(hwnd: HWND, shown: bool) {
+    const UIS_SET: usize = 1;
+    const UIS_CLEAR: usize = 2;
+    const UISF_HIDEFOCUS_AND_ACCEL: usize = 0x1 | 0x2;
+    let action = if shown { UIS_CLEAR } else { UIS_SET };
+    // SAFETY: a plain message to a live window of this thread; the default
+    // procedure tells the windows inside.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_CHANGEUISTATE,
+            Some(WPARAM(action | (UISF_HIDEFOCUS_AND_ACCEL << 16))),
+            None,
+        );
+    }
+}
+
+/// Whether the top-level window `hwnd` shows its focus visuals.
+fn cues_shown(hwnd: HWND) -> bool {
+    const UISF_HIDEFOCUS: isize = 0x1;
+    // SAFETY: a plain query on a live window of this thread.
+    unsafe { SendMessageW(hwnd, WM_QUERYUISTATE, None, None) }.0 & UISF_HIDEFOCUS == 0
+}
+
 impl NativeDriver {
+    /// Give each window that has come since the last call its first keyboard
+    /// cues, for a steadied capture. Windows takes them from the last input the
+    /// *desktop* had, so whether an alert's button was ringed depended on what
+    /// ran before. They start hidden, and an alert's as those of the window it
+    /// is in, whose input opened it. After that the input decides, in each
+    /// window for itself.
+    fn pin_cues(&mut self) {
+        if self.held.is_none() {
+            return;
+        }
+        let mut there = HashSet::new();
+        for window in self.driver.windows() {
+            let Some(owner) = self.hwnd(window) else {
+                continue;
+            };
+            there.insert(owner.0 as isize);
+            if self.pinned_cues.insert(owner.0 as isize) {
+                set_cues(owner, false);
+            }
+            for alert in self.driver.alert_dialogs(window) {
+                there.insert(alert.0 as isize);
+                if self.pinned_cues.insert(alert.0 as isize) {
+                    set_cues(alert, cues_shown(owner));
+                }
+            }
+        }
+        // A handle may be another window's one day.
+        self.pinned_cues.retain(|hwnd| there.contains(hwnd));
+    }
+
     /// End every surface's hover (the driver's `Hover(false)` on each),
     /// then move the real cursor to a corner of the virtual screen that no
     /// window of the app covers (left where it is if every corner is
@@ -433,12 +501,24 @@ impl NativeDriver {
 impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
+        self.pin_cues();
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         self.driver.snapshot(id)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        // The driver puts the focus, or presses, without the input that would.
+        let shown = match action {
+            NativeAction::Focus => Some(true),
+            NativeAction::Click => Some(false),
+            _ => None,
+        };
+        let window = self.driver.window_of(id).and_then(|w| self.hwnd(w));
+        if let (Some(shown), Some(window), true) = (shown, window, self.held.is_some()) {
+            set_cues(window, shown);
+        }
         self.driver.perform(id, action);
+        self.pin_cues();
     }
     fn clipboard_text(&self) -> Result<Option<String>, String> {
         BackendTestDriver::clipboard_text(&self.driver)
@@ -714,7 +794,8 @@ impl TestDriverExt for NativeDriver {
     /// content included), so nothing is read back from the screen and an
     /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
-    /// caret, which blinks, is hidden for the capture only.
+    /// caret, which blinks, is hidden for the capture only. One made steady
+    /// (`steady_for_capture`) also sets the keyboard cues.
     /// A held alert or context menu is a window of its own over this one: it
     /// is printed the same way, frame included, and drawn where it is on
     /// screen.
@@ -724,6 +805,7 @@ impl TestDriverExt for NativeDriver {
             .hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let scale = self.driver.window_scale(window);
+        self.pin_cues();
         // This thread's caret, wherever it is; HideCaret and ShowCaret
         // nest, so the pair leaves it as it was.
         // SAFETY: hiding this thread's caret; an error if it has none.
@@ -1019,6 +1101,112 @@ mod tests {
         assert!(hovered.get(), "the pointer over the surface hovers it");
         steady_for_capture(&mut native);
         assert!(!hovered.get(), "a steadied capture shows no hover");
+    }
+
+    /// A steadied capture does not depend on the input the desktop had last: an
+    /// alert that a click opened has no ring round its default button, which has
+    /// the focus, until a key rings it.
+    #[test]
+    fn a_steadied_capture_does_not_depend_on_the_last_input() {
+        let _desktop = desktop_pointer();
+        use aluminium_core::protocol::{AlertButton, AlertOptions, ButtonRole};
+        use aluminium_core::theme::{ControlStyle, ThemeScope};
+        let app = App::new().window(
+            Window::new("Cues", || {
+                let ask = Button::new("Ask").on_click(|| {
+                    let delete = AlertButton::new("Delete").role(ButtonRole::Default);
+                    let keep = AlertButton::new("Keep").role(ButtonRole::Cancel);
+                    let options = AlertOptions::new("Delete?").button(delete).button(keep);
+                    aluminium_core::show_alert(options, |_| {});
+                });
+                Column::new()
+                    .child(ThemeScope::control_style(ControlStyle::Native, ask))
+                    .into()
+            })
+            .size(480.0, 320.0),
+        );
+        let (mut native, _) = launch_for_capture(app).expect("start the Win32 backend");
+        let window = native.driver.windows()[0];
+        let button = native.driver.widgets().into_iter().find(|&id| {
+            let kind = native.driver.snapshot(id).map(|s| s.kind);
+            kind == Some(aluminium_core::WidgetKind::Button)
+        });
+        native.driver.hold_next_alert();
+        native.perform(button.expect("the button"), NativeAction::Click);
+        native.pump(Duration::from_millis(400));
+        let alert = native.driver.alert_dialogs(window)[0];
+        let mut take = || {
+            let image = TestDriverExt::capture(&mut native, window).expect("a capture");
+            image.pixels
+        };
+        // A click opened it, whatever input the desktop had last.
+        let first = take();
+        set_cues(alert, false);
+        assert!(take() == first, "no ring");
+        // The input in it decides from then on, and stays.
+        set_cues(alert, true);
+        let ringed = take();
+        assert!(ringed != first, "a key rings it");
+        assert!(take() == ringed, "still");
+    }
+
+    /// A capture leaves the cues as the input left them: a real Tab shows
+    /// them, though a click came first, and a `focus` step shows them in its
+    /// own window only.
+    #[test]
+    fn a_capture_keeps_the_cues_of_the_last_input_in_each_window() {
+        let _desktop = desktop_pointer();
+        use aluminium_core::protocol::{Key, Modifiers};
+        use aluminium_core::theme::{ControlStyle, ThemeScope};
+        let window = |title: &'static str| {
+            Window::new(title, || {
+                let two = Column::new()
+                    .child(Button::new("One"))
+                    .child(Button::new("Two"));
+                ThemeScope::control_style(ControlStyle::Native, two).into()
+            })
+            .size(300.0, 200.0)
+        };
+        let app = App::new().window(window("A")).window(window("B"));
+        let (mut native, _) = launch_for_capture(app).expect("start the Win32 backend");
+        let windows = native.driver.windows();
+        let first_in = |native: &NativeDriver, window| {
+            let ids = native.driver.widgets().into_iter();
+            ids.filter(|id| {
+                let kind = native.driver.snapshot(*id).map(|s| s.kind);
+                kind == Some(aluminium_core::WidgetKind::Button)
+            })
+            .find(|id| native.driver.window_of(*id) == Some(window))
+            .expect("a button")
+        };
+        // Whether a window's cues show once it was captured.
+        let shown = |native: &mut NativeDriver, window| {
+            TestDriverExt::capture(native, window).expect("a capture");
+            let hwnd = native.hwnd(window).unwrap();
+            cues_shown(hwnd)
+        };
+        let (a, b) = (windows[0], windows[1]);
+        assert!(
+            !shown(&mut native, a) && !shown(&mut native, b),
+            "before any"
+        );
+        let (in_a, in_b) = (first_in(&native, a), first_in(&native, b));
+        native.perform(in_a, NativeAction::Focus);
+        native.pump(Duration::from_millis(50));
+        assert!(shown(&mut native, a), "a focus step");
+        assert!(!shown(&mut native, b), "in the other window");
+        native.perform(in_b, NativeAction::Click);
+        native.pump(Duration::from_millis(50));
+        assert!(!shown(&mut native, b), "a click");
+        assert!(shown(&mut native, a), "in the other window still");
+        native.perform(in_b, NativeAction::Focus);
+        native.perform(in_b, NativeAction::Click);
+        native
+            .driver
+            .key_press(b, Key::Tab, Modifiers::NONE)
+            .unwrap();
+        native.pump(Duration::from_millis(50));
+        assert!(shown(&mut native, b), "a real Tab after a click");
     }
 
     /// The scenario adapter forwards `PointerCancel`'s window: cancelling

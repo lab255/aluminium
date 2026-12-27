@@ -34,6 +34,7 @@ pub mod tree;
 #[path = "../handle.rs"]
 pub mod handle;
 
+pub use focus_ring::RingPlace;
 pub use handle::{spawn_local, SetterError, SignalSetter, SpawnError, UiClosed, UiHandle};
 use tree::{AppEvent, NodeId, Tree};
 
@@ -107,6 +108,8 @@ pub(crate) struct CoreInner {
     /// The next builder-layer node id (in the reserved range).
     next_node: u64,
     handlers: HashMap<WidgetId, Handlers>,
+    /// The press going on in a press area (`press.rs`).
+    press: Option<press::Held>,
     windows: Vec<WindowState>,
     timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
@@ -339,10 +342,13 @@ mod client;
 mod context;
 mod events;
 mod focus;
+mod focus_ring;
 mod interaction;
+pub(crate) mod modal_focus;
 pub(crate) mod mount;
 pub(crate) mod overlay;
 mod panic;
+mod press;
 mod props;
 mod reconcile;
 pub(crate) mod shell_ops;
@@ -410,6 +416,7 @@ impl UiCore {
             hosts: HashMap::new(),
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),
+            press: None,
             windows: Vec::new(),
             timers: HashMap::new(),
             next_file_dialog: 1,
@@ -471,6 +478,17 @@ impl UiCore {
     /// core takes every scroll view as scrolled to the top.
     pub fn set_native_geometry(&self, geometry: impl crate::protocol::NativeGeometry + 'static) {
         self.inner.borrow_mut().tree.geometry = Some(Rc::new(geometry));
+    }
+
+    /// The number input `id` on screen needs `width` points for its text and
+    /// both its buttons, as the backend measured that very control: with its
+    /// range, digits, font and the app's stylesheet. Layout uses it for this
+    /// one instead of the metrics' minimum, which is one for all. The next
+    /// [`UiCore::flush`] moves what changed. Ids the core does not know, or
+    /// that are no number input, are ignored.
+    pub fn set_number_input_min_width(&self, id: WidgetId, width: f32) {
+        let mut inner = self.inner.borrow_mut();
+        inner.tree.set_measured_min_width(id, width.max(0.0));
     }
 
     /// Install the backend's platform metrics (control sizes, body font,
@@ -853,7 +871,9 @@ impl UiCore {
             self.quit_requested();
         }
         context::release_parked(&self.inner);
+        self.settle_focus();
         let mut inner = self.inner.borrow_mut();
+        modal_focus::drop_unreachable(&mut inner);
         let mut out = inner.tree.finish();
         inner.presentation.chrome.batches += 1;
         // The batch's animation, if any, covers the whole batch.

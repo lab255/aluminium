@@ -454,6 +454,9 @@ pub(super) struct Shared {
     /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
     /// synchronous `EN_CHANGE` echo is not reported back to the core.
     pub(super) suppress: Cell<u32>,
+    /// The widgets, and the windows of theirs, that a curve cut when they last
+    /// painted (`clipping.rs`).
+    pub(super) cut: RefCell<std::collections::HashSet<(u64, isize)>>,
     /// Windows are being printed into a snapshot (`behind.rs`).
     pub(super) printing: Cell<bool>,
     /// True while an event is being handled / a batch applied; events raised
@@ -501,6 +504,17 @@ pub(super) struct Shared {
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// Where the focused list shows its focus visual (`list_focus.rs`).
     pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
+    /// The window of a checkbox's, switch's or radio button's focus ring, while
+    /// one shows.
+    pub(super) ring_window: RefCell<Option<super::ring_window::Shown>>,
+    /// The strips of hosted cells' windows that the ring of their row needs
+    /// (`list_focus::set_host_strips`), by widget.
+    pub(super) host_strips: RefCell<HashMap<u64, Vec<super::list_focus::Px>>>,
+    /// What the curves they lie in cut from the windows of the editors
+    /// (`clipping::cut_editors`), by widget and window.
+    pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
+    /// The focus ring last painted from a theme (`draw::Ring::of`).
+    pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,

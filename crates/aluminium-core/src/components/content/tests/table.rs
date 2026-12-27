@@ -2180,7 +2180,32 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
     let (cell, inside) = ui.host_placement(button).unwrap();
     assert!(inside);
     let t = ui.absolute_frame(table);
-    let (ax, ay) = (t.x + cell.x, t.y + cell.y);
+    // `host_placement` counts from the rows' top edge, under the header.
+    let theme = ui.core().theme_at(crate::theme::ThemePlace::Widget(table));
+    let theme = theme.expect("mounted");
+    let body = theme.type_style(crate::theme::TextRole::Body);
+    let header = crate::theme::table_header_height(theme.theme(), &body);
+    let (ax, ay) = (t.x + cell.x, t.y + header + cell.y);
+    // The button is there on screen too, and takes the press.
+    let shown_at = ui.absolute_frame(button);
+    assert!(
+        (shown_at.x - ax).abs() < 0.01 && (shown_at.y - ay).abs() < 0.01,
+        "{shown_at:?} at {ax},{ay}"
+    );
+    let (mx, my) = (ax + cell.width / 2.0, ay + cell.height / 2.0);
+    assert_eq!(ui.hit_test(crate::WindowId(1), mx, my), Some(button));
+    // The header covers the rows scrolled under it, and a press beside the
+    // button is of its row.
+    let w = crate::WindowId(1);
+    ui.scroll_table_to(table, 500);
+    assert_eq!(ui.hit_test(w, mx, t.y + header / 2.0), Some(table));
+    let primary = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(w, t.x + 4.0, t.y + header / 2.0, primary);
+    ui.pointer_up(w, t.x + 4.0, t.y + header / 2.0, primary);
+    assert_eq!(ui.table(table).clicked_row(), None, "the header is no row");
+    ui.pointer_down(w, t.x + 4.0, my, primary);
+    ui.pointer_up(w, t.x + 4.0, my, primary);
+    assert_eq!(ui.table(table).clicked_row(), Some(row));
     ui.click(&format!("Info {row}"));
     let details = ui.find_by_test_id("details").expect("popover shown");
     assert_eq!(ui.widget(details).text, format!("Details {row}"));
@@ -3057,6 +3082,29 @@ fn a_fit_column_grows_to_its_built_cells() {
     ui.flush();
     let long = width(&ui);
     assert!(long > short * 4.0, "{long} after {short}");
+}
+
+/// A table measures its cells with the inset its rows are drawn with: in a
+/// sidebar the sidebar row's, which a theme may give its own.
+#[test]
+fn a_sidebar_tables_columns_use_the_sidebars_row_inset() {
+    use crate::components::content::ListStyle;
+    let width = |style: ListStyle| {
+        let mut theme = macos();
+        theme.components.sidebar_row.rest = theme.components.sidebar_row.rest.padding((20.0, 4.0));
+        let ui = run(theme, 900.0, 400.0, move || {
+            Table::new(|| vms(3), |vm: &Vm| vm.id)
+                .style(style)
+                .column(
+                    TableColumn::new("x", "X", |vm: &Vm| Cell::text(vm.name.clone()))
+                        .width(TableColumnWidth::Fit),
+                )
+                .into()
+        });
+        ui.table(the_table(&ui)).model.as_ref().unwrap().columns[0].width
+    };
+    // macOS's 8 on each side against the theme's 20.
+    assert_eq!(width(ListStyle::Sidebar) - width(ListStyle::Plain), 24.0);
 }
 
 /// Edits keep the rows built to the ones in view: a visible row moved far
