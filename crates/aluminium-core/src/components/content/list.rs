@@ -240,6 +240,9 @@ pub struct List<K: 'static, T: 'static = ListItem<K>> {
     part_of: Option<Collection>,
 }
 
+/// The menu of rows, and which collection they are of.
+type RowMenu<K> = (Collection, Rc<dyn Fn(Vec<K>) -> Menu>);
+
 /// A data row's accessory, by key (see [`List::accessory`]).
 pub type Accessory<K> = Rc<dyn Fn(&K) -> Option<View>>;
 
@@ -2706,7 +2709,7 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     key: K,
     row: ListRow,
     (look, metrics): (Memo<RowLook>, Memo<RowMetrics>),
-    context_menu: Option<(Collection, Rc<dyn Fn(Vec<K>) -> Menu>)>,
+    context_menu: Option<RowMenu<K>>,
 ) -> View {
     let ListRow {
         mut props,
