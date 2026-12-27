@@ -830,6 +830,57 @@ fn a_menu_of_a_native_row_closes_with_one_of_its_rows() {
     }
 }
 
+/// The user chose before the change reached the screen. The choice is for the
+/// rows as they are when it runs: with one of them gone or disabled by then,
+/// nothing is done to the others either.
+#[test]
+fn a_choice_that_is_late_for_one_of_its_rows_runs_nothing() {
+    let changes: [(&str, bool, fn(&Rowed)); 4] = [
+        ("a row goes", false, |a| {
+            a.store.splice(0..1, []);
+        }),
+        ("the other row goes", false, |a| {
+            a.store.splice(1..2, []);
+        }),
+        ("a row is disabled", false, |a| a.disabled.set(Some("bea"))),
+        ("another is disabled", true, |a| a.disabled.set(Some("cyd"))),
+    ];
+    for kind in COMPOSED {
+        for (tables, on_row) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (what, runs, change) in changes {
+                let at = format!("{kind}, tables {tables}, on a row {on_row}: {what}");
+                let (mut ui, app) = rows_on(kind, tables);
+                app.selected.set(vec!["ada".into(), "bea".into()]);
+                ui.flush();
+                match on_row {
+                    true => open_row(&mut ui, "ada"),
+                    false => open_below(&mut ui, false),
+                };
+                let item = ui.context_menu_item(&["Remove"]).unwrap().id;
+                let window = ui.windows.keys().next().copied();
+                change(&app);
+                ui.deliver(Event::MenuAction { item, window });
+                ui.flush();
+                let ran = std::mem::take(&mut *app.log.borrow_mut());
+                // A row made of widgets is built again with the
+                // others here, and until the batch ends its open menu is
+                // nobody's: the choice is lost.
+                let native = tables && kind != "List of all";
+                let between = !native && on_row;
+                let runs = runs && !between;
+                let expected: &[&str] = if runs { &["ada+bea 0"] } else { &[] };
+                assert_eq!(ran, expected, "{at}");
+                // The menu is done with either way.
+                if between {
+                    continue;
+                }
+                ui.deliver(Event::MenuAction { item, window });
+                assert!(app.log.borrow().is_empty(), "{at}");
+            }
+        }
+    }
+}
+
 // ---- builders ------------------------------------------------------------------
 
 /// A builder that changes what the view around its list is built from would

@@ -253,10 +253,15 @@ closes its menu when it is built again; so does a `Sidebar`, whose items are
 always plain values. **Give a list that switches its source another key for
 each** (`.key(account_id)`), also where the switch is inside the closure and
 builds nothing again: then nothing at all is carried from one to the other.
+The list cannot see such a switch by itself: rows from a closure that reads
+another array now, or a store that was emptied and filled with another
+account's, look like rows that were edited.
 
 The menu closes as soon as one of the rows it acts on goes or is disabled,
 wherever it was opened: on a row, with the Menu key or below the rows. In doubt
-it closes, since that costs a click and a wrong choice may cost more.
+it closes, since that costs a click and a wrong choice may cost more. The rows
+are looked at once more when an item was chosen: with one of them gone or
+disabled by then, nothing runs.
 
 The builder runs when the user asks for the menu, and again when a rebuild
 takes over the open one, at most once in a batch. Let it only build the menu:

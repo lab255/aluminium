@@ -576,7 +576,10 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
     /// menu. The open one goes on, with the new handlers, if it reads the
     /// same and the list is certainly of the same collection: the same store
     /// or signal, or the same key of the list's own (`.key(..)`). Give a
-    /// list that switches its source a key for each.
+    /// list that switches its source a key for each: a closure that reads
+    /// another array now, or a store emptied and filled with other rows,
+    /// looks like an edit. A choice made just before one of the rows went or
+    /// was disabled runs nothing.
     pub fn context_menu(mut self, menu: impl Fn(Vec<K>) -> Menu + 'static) -> Self {
         self.context_menu = Some(Rc::new(menu));
         self

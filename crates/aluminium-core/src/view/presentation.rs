@@ -110,6 +110,7 @@ struct ShownContextMenu {
     /// The id before that of its first item.
     ids_from: u64,
     subject: MenuSubject,
+    holds: Option<Rc<dyn Fn() -> bool>>,
     /// `scope` is gone: at the end of the batch the widget's new menu takes
     /// it over, or it closes ([`go_on`]).
     left: bool,
@@ -655,10 +656,12 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
 /// may be disabled by now, and runs (one never enabled does not). Choosing
 /// a context menu item also closes that menu on the core's side (after its
 /// handler). An item of a context menu whose
-/// widget is gone is stale: the menu is dropped and nothing runs.
+/// widget is gone is stale: the menu is dropped and nothing runs. Nor does
+/// anything where a row that the menu acts on is gone or disabled by now.
 pub(crate) fn menu_action(handle: &HostHandle, item: MenuItemId) {
     let mut run = None;
     let mut retire = None;
+    let mut holds = None;
     handle(&mut |host| {
         let Some((owner, may_run, handler)) = host
             .presentation()
@@ -673,13 +676,18 @@ pub(crate) fn menu_action(handle: &HostHandle, item: MenuItemId) {
                 retire = host.presentation().drop_context_menu();
                 return;
             }
-            retire = host.presentation().context_menu.as_ref().map(|c| c.scope);
+            let shown = host.presentation().context_menu.as_ref();
+            retire = shown.map(|c| c.scope);
+            holds = shown.and_then(|c| c.holds.clone());
         }
         if may_run {
             run = handler;
         }
     });
-    if let Some(handler) = run {
+    // The rows may have changed since the user saw them, with the menu still to
+    // be closed for it.
+    let holds = holds.is_none_or(|holds| crate::reactive::untrack(|| holds()));
+    if let Some(handler) = run.filter(|_| holds) {
         batch(|| handler());
     }
     if let Some(scope) = retire {
@@ -772,6 +780,7 @@ pub(crate) fn context_menu_requested(
             taken_over_in: None,
             ids_from: made.ids_from,
             subject: made.subject.clone(),
+            holds: made.holds.clone(),
             left: false,
         });
         host.emit(Mutation::ShowContextMenu {
@@ -791,6 +800,7 @@ struct MadeMenu {
     ids_from: u64,
     items: Vec<(MenuItemId, RegisteredItem)>,
     subject: MenuSubject,
+    holds: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl MadeMenu {
@@ -821,7 +831,7 @@ impl MadeMenu {
                 if let Some(scope) = crate::reactive::current_scope() {
                     let (left, gone) = (handle.clone(), handle.clone());
                     on_cleanup(move || scope_left(&left, widget, scope));
-                    if let Some(holds) = holds {
+                    if let Some(holds) = holds.clone() {
                         // The first run is of what was just asked about.
                         let first = Cell::new(true);
                         effect(move || {
@@ -832,10 +842,10 @@ impl MadeMenu {
                         });
                     }
                 }
-                (native, ids_from, items, subject)
+                (native, ids_from, items, subject, holds)
             })
         };
-        let (scope, (native, ids_from, items, subject)) =
+        let (scope, (native, ids_from, items, subject, holds)) =
             match source.owner.filter(|s| scope_is_alive(*s)) {
                 Some(owner) => run_in_scope(owner, build),
                 None => build(),
@@ -846,6 +856,7 @@ impl MadeMenu {
             ids_from,
             items,
             subject,
+            holds,
         }
     }
 }
@@ -970,6 +981,7 @@ fn go_on(handle: &HostHandle, opening: u64) {
                 shown.scope = made.scope;
                 shown.themed = themed;
                 shown.subject = made.subject.clone();
+                shown.holds = made.holds.clone();
                 shown.left = false;
                 state.menu_items.extend(made.items.drain(..));
             }

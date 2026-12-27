@@ -1256,6 +1256,43 @@ fn a_row_menu_closes_wherever_subject_stands_in_the_batch() {
     }
 }
 
+/// The client took a row away, or disabled it, and the choice was made before
+/// that was on screen: the command does not run.
+#[test]
+fn a_choice_late_for_its_row_is_no_command() {
+    for way in WAYS {
+        let (kind, build_rows, tables) = way;
+        let mut disabled = row(kind, "ada");
+        if let Value::Record(fields) = &mut disabled {
+            fields.push(("disabled".into(), Value::Bool(true)));
+        }
+        let set = edit(&[("at", Value::Int(0)), ("set", Value::List(vec![disabled]))]);
+        for (what, change) in [("gone", splice(kind, 0, 1, &[])), ("disabled", set)] {
+            let mut ops = vec![
+                commands(vec![command("stop", 5)]),
+                create(1, kind),
+                prop(1, "buildRows", text(build_rows)),
+                items(kind, &["ada", "bea"]),
+                menu_of(1, &["stop"]),
+            ];
+            if kind == "Table" {
+                ops.push(name_column());
+            }
+            ops.push(open(1));
+            let mut ui = client_on(tables, &ops);
+            assert!(context_click(&mut ui, Some("ada")));
+            let item = ui.context_menu_item(&["stop"]).expect("a menu").id;
+            heard(&mut ui);
+            let window = ui.windows.keys().next().copied();
+            ui.core().apply_ops(&[change]).unwrap();
+            ui.deliver(Event::MenuAction { item, window });
+            let events = heard(&mut ui);
+            let ran = events.iter().any(|e| matches!(e, AppEvent::Command { .. }));
+            assert!(!ran, "{way:?}, {what}: {events:?}");
+        }
+    }
+}
+
 #[test]
 fn only_a_kind_that_shows_a_menu_takes_one() {
     let ui = client(&[

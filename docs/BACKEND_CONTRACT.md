@@ -1365,7 +1365,8 @@ submenus included.
 
 * A choice runs the handler the snapshot held if the snapshot showed the
   item enabled, whatever happened since. A disabled item reports nothing.
-  (The core drops a report of an item that was never enabled.)
+  (The core drops a report of an item that was never enabled, and a choice
+  for rows of which one is gone or disabled by then.)
 * With no menu open, a shortcut uses the state at the time of the key press.
 * Tie the release to the platform's own end of tracking, and to the
   teardown of what the menu belongs to, so that no update waits for good.
