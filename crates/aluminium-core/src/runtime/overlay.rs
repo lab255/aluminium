@@ -132,35 +132,55 @@ impl OverlayMount {
     /// nothing or inside this open overlay: closing it then leaves focus
     /// nowhere, unless someone puts it back.
     pub(crate) fn holds_focus(&self) -> bool {
+        self.sees(|inner, host| {
+            let focused = inner.tree.focused;
+            focused.is_none_or(|id| inner.widget_within(id, host))
+        })
+    }
+
+    /// Whether the last focus request of this batch is for something
+    /// outside: it moves the focus on purpose, if that can take it when the
+    /// batch ends.
+    pub(crate) fn asked_elsewhere(&self) -> bool {
+        self.sees(|inner, host| {
+            let last = inner.tree.pending_focus.last();
+            last.is_some_and(|target| match target {
+                FocusTarget::Widget(id) => !inner.widget_within(*id, host),
+                FocusTarget::ToolbarItem { .. } => true,
+            })
+        })
+    }
+
+    /// Whether something outside was asked for that can take the focus now.
+    pub(crate) fn focus_moves_on(&self) -> bool {
+        self.asked_elsewhere() && self.sees(|inner, _| super::modal_focus::asked(inner))
+    }
+
+    /// `test` on this overlay's host, while it is open.
+    fn sees(&self, test: impl FnOnce(&CoreInner, NodeId) -> bool) -> bool {
         let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
             return false;
         };
         let Ok(inner) = core.try_borrow() else {
             return false;
         };
-        let tree = &inner.tree;
-        // A focus request already made in this batch, for something
-        // outside, moved focus on purpose.
-        let elsewhere = tree
-            .pending_focus
-            .last()
-            .is_some_and(|target| match target {
-                FocusTarget::Widget(id) => !inner.widget_within(*id, host),
-                FocusTarget::ToolbarItem { .. } => true,
-            });
-        self.is_open() && !elsewhere && tree.focused.is_none_or(|id| inner.widget_within(id, host))
+        self.is_open() && test(&inner, host)
     }
 
     /// Whether the focus is on a widget in the overlay.
     pub(crate) fn has_focus(&self) -> bool {
-        let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
-            return false;
-        };
-        let Ok(inner) = core.try_borrow() else {
-            return false;
-        };
-        let focused = inner.tree.focused;
-        self.is_open() && focused.is_some_and(|id| inner.widget_within(id, host))
+        self.sees(|inner, host| {
+            let focused = inner.tree.focused;
+            focused.is_some_and(|id| inner.widget_within(id, host))
+        })
+    }
+
+    /// Run `refocus` at the end of the batch if nothing asked for by then
+    /// can take the focus.
+    pub(crate) fn or_else(&self, refocus: impl Fn() + 'static) {
+        if let Some(core) = self.core.upgrade() {
+            super::modal_focus::or_else(&core, Rc::new(refocus));
+        }
     }
 
     /// Ask for focus on the widget that had it when the overlay was

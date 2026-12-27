@@ -325,6 +325,9 @@ pub(crate) struct ChromeState {
     pub(crate) overlays: Vec<crate::runtime::overlay::OverlayRecord>,
     /// Where the modal overlays closed in this batch return the focus to.
     pub(crate) returning: Vec<Rc<crate::runtime::modal_focus::ReturnTo>>,
+    /// How popovers closed in this batch give the focus back, if what was
+    /// asked for before cannot take it.
+    pub(crate) refocus: Vec<Rc<dyn Fn()>>,
 }
 
 impl ChromeState {
@@ -344,6 +347,7 @@ impl ChromeState {
             overlay_layers: std::mem::take(&mut self.overlay_layers),
             overlays: std::mem::take(&mut self.overlays),
             returning: Vec::new(),
+            refocus: std::mem::take(&mut self.refocus),
         }
     }
 

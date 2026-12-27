@@ -207,6 +207,17 @@ pub(super) fn drop_unreachable(inner: &mut CoreInner) {
     }
 }
 
+/// Whether anything asked for in this batch can take the focus.
+pub(super) fn asked(inner: &CoreInner) -> bool {
+    let mut asked = inner.tree.pending_focus.iter();
+    asked.any(|target| reachable(inner, *target))
+}
+
+/// Whether the focus is on something, or goes to something asked for.
+fn taken(inner: &CoreInner) -> bool {
+    asked(inner) || inner.tree.focused.is_some_and(|id| can_hold(inner, id))
+}
+
 fn window_of(inner: &CoreInner, target: FocusTarget) -> Option<WindowId> {
     match target {
         FocusTarget::Widget(id) => inner.window_of_widget(id),
@@ -391,6 +402,16 @@ impl UiCore {
     /// window with a dialog open has its focus in it, on something that can
     /// take it. Runs last in a batch: what the app did in it comes first.
     pub(super) fn settle_focus(&self) {
+        let refocus = std::mem::take(&mut self.inner.borrow_mut().presentation.chrome.refocus);
+        if !refocus.is_empty() {
+            let _core = CurrentCoreGuard::enter(&self.inner);
+            for refocus in &refocus {
+                if !taken(&self.inner.borrow()) {
+                    crate::reactive::batch(|| refocus());
+                }
+            }
+            release_parked(&self.inner);
+        }
         let settled: Vec<Settled> = {
             let mut inner = self.inner.borrow_mut();
             give_back(&mut inner);
@@ -446,19 +467,23 @@ fn give_back(inner: &mut CoreInner) {
             continue;
         }
         done.push(window);
-        let mut asked = inner.tree.pending_focus.iter();
-        let taken = asked.any(|target| reachable(inner, *target))
-            || inner.tree.focused.is_some_and(|id| can_hold(inner, id));
         // A dialog shown since has the focus; it has `to` for later.
         let followed = topmost(inner, window)
             .and_then(|r| r.returns.as_ref())
             .is_some_and(|returns| Rc::ptr_eq(returns, &to));
-        if taken || followed {
+        if taken(inner) || followed {
             continue;
         }
         if let Some(target) = to.resolve(inner) {
             inner.tree.ask_focus(target);
         }
+    }
+}
+
+/// See [`OverlayMount::or_else`](super::overlay::OverlayMount).
+pub(super) fn or_else(core: &Rc<RefCell<CoreInner>>, refocus: Rc<dyn Fn()>) {
+    if let Ok(mut inner) = core.try_borrow_mut() {
+        inner.presentation.chrome.refocus.push(refocus);
     }
 }
 

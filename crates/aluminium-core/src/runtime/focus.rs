@@ -135,7 +135,7 @@ impl FocusHandle {
     }
 
     /// The request that waits for the handle to be bound, and when it was
-    /// made ([`Tree::ask_focus_early`](crate::tree::store::Tree)); it waits
+    /// made ([`Tree::ask_focus_at`](crate::tree::store::Tree)); it waits
     /// no longer.
     pub(crate) fn take_early(&self) -> Option<u64> {
         self.slot.pending.take()
