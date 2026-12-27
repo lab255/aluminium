@@ -569,7 +569,8 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
     ///
     /// The menu closes when one of those rows goes or is disabled. `menu`
     /// runs again, for the same rows, when a rebuild around the list takes
-    /// over an open menu: let it only build the menu. The open one goes on, with the new handlers, if it reads the
+    /// over an open menu, at most once in a batch: let it only build the
+    /// menu. The open one goes on, with the new handlers, if it reads the
     /// same and the list is certainly of the same collection: the same store
     /// or signal, or the same key of the list's own (`.key(..)`). Give a
     /// list that switches its source a key for each.

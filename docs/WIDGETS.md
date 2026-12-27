@@ -258,6 +258,11 @@ The menu closes as soon as one of the rows it acts on goes or is disabled,
 wherever it was opened: on a row, with the Menu key or below the rows. In doubt
 it closes, since that costs a click and a wrong choice may cost more.
 
+The builder runs when the user asks for the menu, and again when a rebuild
+takes over the open one, at most once in a batch. Let it only build the menu:
+where running it changes what the view around it is built from, the menu
+closes.
+
 ## Kind → native control
 
 | Kind | AppKit (macOS) | GTK 4 (Linux) | Win32 (Windows) | UIKit (iOS) |

@@ -830,7 +830,48 @@ fn a_menu_of_a_native_row_closes_with_one_of_its_rows() {
     }
 }
 
-// ---- what is on screen ------------------------------------------------------------------
+// ---- builders ------------------------------------------------------------------
+
+/// A builder that changes what the view around its list is built from would
+/// be asked again by each build it causes. It runs once for each opening, and
+/// once in a batch for a rebuild around the open menu.
+#[test]
+fn a_builder_that_builds_its_list_again_is_done() {
+    // `always`: each run changes something, or only the first does.
+    for (always, stays) in [(true, false), (false, true)] {
+        let (ran, seen) = (signal(0usize), signal(0usize));
+        let mut ui = app(move || {
+            Dyn::new(move || {
+                let _ = seen.get();
+                let menu = move |_| {
+                    let runs = ran.get() + 1;
+                    ran.set(runs);
+                    // Bounded, for this to end where nothing else ends it.
+                    let now = if always { runs.min(20) } else { 1 };
+                    if seen.get() != now {
+                        seen.set(now);
+                    }
+                    Menu::new("").item(MenuItem::new("Go", || {}))
+                };
+                Rows::new(|| vec!["ada"], |t| *t, |t| ListRow::new(*t))
+                    .context_menu(menu)
+                    .key("people")
+            })
+            .into()
+        });
+        let mut id = ui.find_by_text("ada").unwrap();
+        while !ui.widget(id).context_menu {
+            let NativeParent::SurfaceContent(up) = ui.widget(id).parent else {
+                panic!("no menu round it");
+            };
+            id = up;
+        }
+        assert!(ui.request_context_menu(id, 4.0, 4.0));
+        ui.flush();
+        assert_eq!(ran.get(), 2, "always {always}: opened, and taken over");
+        assert_eq!(opening(&ui).is_some(), stays, "always {always}");
+    }
+}
 
 /// What is compared is what the user sees: with the states sent since the
 /// menu was built, up to the end of the batch that shows it, and with the

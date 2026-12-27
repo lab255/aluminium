@@ -105,6 +105,8 @@ struct ShownContextMenu {
     /// The dispatch whose batch shows it. Until that is over the menu is not
     /// on screen, and what is sent of its items still changes it.
     shown_in: Option<u64>,
+    /// The dispatch in which it was last taken over ([`go_on`]).
+    taken_over_in: Option<u64>,
     /// The id before that of its first item.
     ids_from: u64,
     subject: MenuSubject,
@@ -762,6 +764,7 @@ pub(crate) fn context_menu_requested(
             kind,
             native: made.native.clone(),
             shown_in: state.dispatch(),
+            taken_over_in: None,
             ids_from: made.ids_from,
             subject: made.subject.clone(),
             left: false,
@@ -915,17 +918,24 @@ fn scope_left(handle: &HostHandle, widget: WidgetId, scope: Scope) {
 /// What was built anew in the batch has the widget whose menu `opening`
 /// shows. The user sees a snapshot: where the new menu, for what this one was
 /// opened on, reads the same, it stays open with the new handlers; else it
-/// closes.
+/// closes. So it does when the menu that takes it over is built again at once:
+/// a builder that changes what it is built from would never be done.
 fn go_on(handle: &HostHandle, opening: u64) {
     let mut left = None;
     handle(&mut |host| {
+        let now = host.presentation().dispatch();
         let shown = host.presentation().context_menu.as_mut();
         let Some(shown) = shown.filter(|c| c.opening == opening && c.left) else {
             return;
         };
+        let again = now.is_some() && shown.taken_over_in == now;
+        shown.taken_over_in = now;
         let (widget, kind) = (shown.widget, shown.kind);
         let (subject, ids) = (shown.subject.clone(), Rc::new(Cell::new(shown.ids_from)));
-        let source = host.menu_source(widget, kind);
+        let source = match again {
+            true => None,
+            false => host.menu_source(widget, kind),
+        };
         left = Some((widget, subject, ids, source));
     });
     let Some((widget, subject, ids, source)) = left else {
