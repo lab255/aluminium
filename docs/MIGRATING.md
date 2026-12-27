@@ -17,10 +17,16 @@ if that is where the user returns after signing in. The return trip
 cannot add a trusted origin.
 
 A separate sign-in site can neither send nor receive messages. Messages
-already waiting for the app stay queued for a trusted document, up to
-1,024 messages or 1 MiB of UTF-8 text per view, whichever comes first.
-Once the app declares a different site, the previous site cannot receive
-messages even if the new load fails or stops.
+already waiting for the app stay queued for a trusted document. Once the
+app declares a different site, the previous site cannot receive messages
+even if the new load fails or stops.
+
+Each view can queue up to 1,024 messages or 16 MiB of UTF-8 text, whichever
+comes first. This covers sign-in and ordinary loading, even when the page
+never finishes loading. If the newest message would exceed either limit,
+the backend drops it and logs once. `post_message` still returns `true`.
+A smaller message may fit later, so gaps are possible. Before sending
+large data, wait for a "ready" message from the page after it loads.
 
 For local files, `data:`, `about:blank` and custom schemes, access belongs
 to the document the app loaded. A page-initiated reload ends that access.

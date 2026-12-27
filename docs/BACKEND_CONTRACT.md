@@ -2338,10 +2338,14 @@ Without it, the core shows the URL as a label.
   site stay queued, in order, for the next trusted document. Messages to
   or from an already loaded untrusted page are dropped, with one log line
   per document.
-  Each view can hold up to 1,024 outgoing app messages and 1 MiB of
-  UTF-8 text in total across loading and sign-in. Drop new messages that
-  would exceed either limit. Log `web message dropped (waiting queue full)`
+  Each view can hold up to 1,024 outgoing app messages and 16 MiB of
+  UTF-8 text in total across sign-in and ordinary loading, including
+  pages that never finish loading. Drop the newest message if it would
+  exceed either limit. Log `web message dropped (waiting queue full)`
   once until the queue is delivered or the app declares a new URL.
+  `post_message` still returns `true`. Smaller messages can fit later,
+  so gaps are possible. Before sending large data, wait for a "ready"
+  message from the page after it loads.
 * **Failures.** A main-frame load that fails reports
   `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and
   the page before it stays. `reason` is a `WebViewFailureReason`; `detail` is

@@ -38,7 +38,7 @@ pub enum Incoming<'a> {
 }
 
 const MAX_MESSAGES: usize = 1024;
-const MAX_BYTES: usize = 1024 * 1024;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Bridge {
@@ -545,17 +545,20 @@ mod tests {
         let mut b = Bridge::default();
         b.declare("https://app.test/");
         b.commit("https://sign-in.test/", Load::Declare);
-        b.finish(vec!["é".repeat(512 * 1024), "over".into()]);
+        let limit = 16 * 1024 * 1024;
+        let document = "é".repeat(limit / 2);
+        assert!(b.has_room(std::iter::empty(), &document));
+        b.finish(vec![document, "over".into()]);
         b.finish(vec!["also over".into()]);
         assert_eq!(b.waiting.len(), 1);
-        assert_eq!(b.waiting[0].len(), 1024 * 1024);
+        assert_eq!(b.waiting[0].len(), limit);
         assert!(b.overflow_logged.get());
         assert!(!b.has_room(std::iter::empty(), "later"));
         b.declare("https://next.test/");
         assert!(!b.overflow_logged.get());
-        let pending = ["a".repeat(MAX_BYTES - 1)];
-        assert!(b.has_room(pending.iter(), "b"));
+        let pending = ["a".repeat(limit - 1)];
         assert!(!b.has_room(pending.iter(), "é"));
+        assert!(b.has_room(pending.iter(), "b"));
     }
 
     #[test]
