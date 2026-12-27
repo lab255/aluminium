@@ -1,4 +1,4 @@
-// Random forms and lists, each change of which keeps the same fields here as
+// Random forms, stacks and keyed lists, each change of which keeps the same fields here as
 // in Rust, for mixed.json. The test that plays it on QuickJS
 // (crates/aluminium-js/tests/sessions.rs) makes that file, from what the
 // core's builders keep. A step types what to show into the field "State".
@@ -10,6 +10,8 @@ interface Row {
   id: string;
   label: string;
   key?: string;
+  /** A theme, a control size and a theme around it, or some of them. */
+  scopes?: ({ key?: string; late: boolean } | null)[];
 }
 interface Part {
   title: string;
@@ -18,7 +20,7 @@ interface Part {
 }
 interface State {
   seed: number;
-  list: 'form' | 'stack';
+  list: 'form' | 'stack' | 'keyed';
   /** Only labels changed: they change by themselves, and nothing is built. */
   relabel: boolean;
   parts: Part[];
@@ -50,9 +52,21 @@ function row({ kind, id, label: text, key }: Row): View {
   }
 }
 
+/** A row in the scopes it has. */
+function scoped(of: Row): View {
+  const [outer, size, inner] = of.scopes ?? [];
+  const themed = (view: View, scope?: { key?: string } | null) =>
+    scope ? ui.ThemeScope({ theme: 'system', key: scope.key }, view) : view;
+  const view = themed(row(of), inner);
+  const sized = !size ? view : ui.ControlSizeScope({ controlSize: 'small', key: size.key }, size.late ? () => view : view);
+  return themed(sized, outer);
+}
+
 function shown({ list, parts }: State): View {
   labels = new Map();
-  if (list === 'stack') return ui.VStack({}, ...parts.flatMap((part) => part.rows.map(row)));
+  const rows = parts.flatMap((part) => part.rows);
+  if (list === 'stack') return ui.VStack({}, ...rows.map(scoped));
+  if (list === 'keyed') return List(() => rows, scoped, ({ id }) => id);
   return ui.Form({}, ...parts.map(({ title, key, rows }) => ui.Section({ title, key }, ...rows.map(row))));
 }
 
