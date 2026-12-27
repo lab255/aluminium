@@ -9,12 +9,14 @@ pub trait Browser {
     fn post(&mut self, text: &'static str);
     fn pump(&mut self);
     fn failed(&self) -> bool;
+    fn idle(&self) -> bool;
     fn reload(&mut self);
     fn loaded(&mut self, name: &str);
     fn messages(&self) -> Vec<String>;
     fn received(&self) -> Vec<String>;
 }
 
+#[track_caller]
 fn until(b: &mut impl Browser, mut done: impl FnMut(&mut dyn Browser) -> bool) {
     let start = Instant::now();
     while !done(b) {
@@ -28,20 +30,21 @@ fn until(b: &mut impl Browser, mut done: impl FnMut(&mut dyn Browser) -> bool) {
     }
 }
 
-struct Site(TcpListener);
+pub(super) struct Site(TcpListener);
 
 impl Site {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         Site(listener)
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("http://{}/{path}", self.0.local_addr().unwrap())
     }
 
-    fn request(&self, b: &mut impl Browser, path: &str) -> TcpStream {
+    #[track_caller]
+    pub(super) fn request(&self, b: &mut impl Browser, path: &str) -> TcpStream {
         let mut response = None;
         until(b, |_| {
             let Ok((mut stream, _)) = self.0.accept() else {
@@ -68,7 +71,7 @@ impl Site {
     }
 }
 
-fn html(name: &str) -> String {
+pub(super) fn html(name: &str) -> String {
     format!(
         r#"<!doctype html><title>{name}</title><link rel="icon" href="data:,">
       <script>
@@ -78,43 +81,60 @@ fn html(name: &str) -> String {
     )
 }
 
-fn respond(mut stream: TcpStream, body: &str) {
+pub(super) fn respond(mut stream: TcpStream, body: &str) {
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
 }
 
-pub fn split_response(b: &mut impl Browser) {
-    let site = Site::new();
+fn split(b: &mut impl Browser, site: &Site, end: &str) {
     b.load(site.url("split"));
     let mut stream = site.request(b, "split");
     b.post("waiting");
     let start = format!("<!--{}-->", " ".repeat(2000));
-    let end = html("split");
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{start}", start.len() + end.len()).unwrap();
     stream.flush().unwrap();
     for _ in 0..10 {
         b.pump();
     }
     stream.write_all(end.as_bytes()).unwrap();
-    drop(stream);
+}
+
+pub fn stalled_image(b: &mut impl Browser) {
+    let site = Site::new();
+    split(b, &site, &format!("{}<img src='/slow'>", html("early")));
+    let _held = site.request(b, "slow");
+    until(b, |b| !b.messages().is_empty());
+    assert!(!b.idle());
+    assert_eq!(b.messages(), ["early"]);
+    assert!(
+        b.received().is_empty(),
+        "outgoing messages wait for load completion"
+    );
+}
+
+pub fn split_response(b: &mut impl Browser) {
+    split(b, &Site::new(), &html("split"));
     b.loaded("split");
     until(b, |b| b.messages().len() >= 2);
     assert_eq!(b.messages(), ["split", "split:waiting"]);
     assert_eq!(b.received(), ["waiting"]);
 }
 
+pub(super) fn redirect(mut response: TcpStream, url: &str) {
+    write!(
+        response,
+        "HTTP/1.1 302 Found\r\nLocation: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        url
+    )
+    .unwrap();
+}
+
 pub fn sign_in(b: &mut impl Browser) {
     let app = Site::new();
     let login = Site::new();
     b.load(app.url("entry"));
-    let mut response = app.request(b, "entry");
+    let response = app.request(b, "entry");
     b.post("first");
-    write!(
-        response,
-        "HTTP/1.1 302 Found\r\nLocation: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-        login.url("login")
-    )
-    .unwrap();
-    drop(response);
+    redirect(response, &login.url("login"));
     respond(login.request(b, "login"), &html("login"));
     b.loaded("login");
     b.script("aluminium.postMessage('signing in'), 'ok'");
@@ -184,4 +204,48 @@ pub fn failed_page(b: &mut impl Browser) {
     }
     assert!(b.messages().is_empty());
     assert!(b.received().is_empty());
+}
+
+fn show_first(b: &mut impl Browser) -> Site {
+    let first = Site::new();
+    b.load(first.url("first"));
+    respond(first.request(b, "first"), &html("first"));
+    b.loaded("first");
+    until(b, |b| !b.messages().is_empty());
+    first
+}
+
+fn check_after_stop(b: &mut impl Browser) {
+    until(b, |b| b.idle());
+    b.post("after");
+    for _ in 0..15 {
+        b.pump();
+    }
+    assert!(b.received().is_empty(), "received {:?}", b.received());
+    assert_eq!(b.messages(), ["first"]);
+}
+
+pub fn refused(b: &mut impl Browser) {
+    let _first = show_first(b);
+    let second = Site::new();
+    let address = second.url("refused");
+    drop(second);
+    b.load(address);
+    until(b, |b| b.failed());
+    check_after_stop(b);
+}
+
+pub fn no_content(b: &mut impl Browser) {
+    let first = show_first(b);
+    let second = Site::new();
+    // Start the second load, then let the first page navigate to a 204.
+    b.script("setTimeout(() => location.href = '/stop', 750), 'ok'");
+    b.load(second.url("second"));
+    let _pending = second.request(b, "second");
+    b.post("waiting");
+    let mut stop = first.request(b, "stop");
+    stop.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    drop(stop);
+    check_after_stop(b);
 }

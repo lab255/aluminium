@@ -11,8 +11,16 @@ ports, the hosts match with or without a leading `www.`, and the scheme
 stays the same or changes from HTTP to HTTPS.
 
 **If your URL lands permanently on any other site, declare that site's
-address.** A separate sign-in site can neither send nor receive messages.
-Messages waiting for the app stay queued until a trusted document loads.
+address.** If your app uses sign-in, declare its final HTTPS address,
+including the final host name. For example, use `https://www.example.com`
+if that is where the user returns after signing in. The return trip
+cannot add a trusted origin.
+
+A separate sign-in site can neither send nor receive messages. Messages
+already waiting for the app stay queued for a trusted document, up to
+1,024 messages or 1 MiB of UTF-8 text per view, whichever comes first.
+Once the app declares a different site, the previous site cannot receive
+messages even if the new load fails or stops.
 
 For local files, `data:`, `about:blank` and custom schemes, access belongs
 to the document the app loaded. A page-initiated reload ends that access.

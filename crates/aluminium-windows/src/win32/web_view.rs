@@ -72,7 +72,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use aluminium_web_bridge::{Bridge, Load};
+use aluminium_web_bridge::{Bridge, Incoming, Load};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -1591,19 +1591,14 @@ pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
             );
             return;
         }
-        if v.loading() {
-            let target = v.target();
-            v.queue.push((target, message));
-            return;
-        }
-        if !v.has_page {
-            if v.failed {
+        if v.loading() || !v.has_page {
+            if !v.loading() && v.failed {
                 eprintln!(
                     "aluminium-windows: web view {} shows no page; message dropped",
                     id.0
                 );
-            } else {
-                v.queue.push((Target::NextLoad, message));
+            } else if v.bridge.has_room(v.queue.iter().map(|(_, m)| m), &message) {
+                v.queue.push((v.target(), message));
             }
             return;
         }
@@ -1913,7 +1908,7 @@ fn navigation_completed(
             // Failed after it committed: no page of ours is shown (an
             // error page loaded instead). Failed before (refused,
             // cancelled, unreachable without an error page): the old page
-            // still is, and keeps receiving messages.
+            // may remain visible. Delivery checks the current declaration.
             if v.committed {
                 v.has_page = false;
             }
@@ -1999,11 +1994,28 @@ fn message_received(
             let Some(v) = web.views.get(&id.0) else {
                 return;
             };
+            if text.is_empty() && v.current.is_some() && !v.committed {
+                return;
+            }
             let sender = v.bridge.matches_url(&uri);
-            v.bridge.receive(sender, &text).map(str::to_owned)
+            v.bridge.incoming(sender, &text)
         };
-        if let Some(message) = message {
-            dispatch_event(shared, Event::WebViewMessage { id, message });
+        match message {
+            Some(Incoming::Bind(script)) => {
+                if let Some(view) = webview(shared, id) {
+                    evaluate(&view, &script);
+                }
+            }
+            Some(Incoming::Message(message)) => {
+                dispatch_event(
+                    shared,
+                    Event::WebViewMessage {
+                        id,
+                        message: message.to_owned(),
+                    },
+                );
+            }
+            None => {}
         }
         return;
     }
@@ -2259,6 +2271,14 @@ pub(super) fn gave_up(shared: &Shared, id: WidgetId) -> bool {
     web.views
         .get(&id.0)
         .is_some_and(|v| v.stage == Stage::Exhausted)
+}
+
+#[cfg(test)]
+pub(super) fn declaring(shared: &Shared, id: WidgetId) -> bool {
+    let web = shared.appliance.web.borrow();
+    web.views
+        .get(&id.0)
+        .is_some_and(|v| v.current.is_some() && !v.committed && v.current_load == Load::Declare)
 }
 
 /// How many messages widget `id` holds for a load (test driver).

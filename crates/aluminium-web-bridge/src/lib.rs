@@ -31,6 +31,15 @@ pub enum Load {
     Page,
 }
 
+/// The document-start script announces itself before posting page messages.
+pub enum Incoming<'a> {
+    Bind(String),
+    Message(&'a str),
+}
+
+const MAX_MESSAGES: usize = 1024;
+const MAX_BYTES: usize = 1024 * 1024;
+
 #[derive(Default)]
 pub struct Bridge {
     declared: Option<Url>,
@@ -39,6 +48,7 @@ pub struct Bridge {
     document: Option<Document>,
     waiting: Vec<String>,
     logged: Cell<bool>,
+    overflow_logged: Cell<bool>,
 }
 
 struct Document {
@@ -60,6 +70,7 @@ impl Bridge {
                 .zip(self.declared.as_ref())
                 .is_some_and(|(doc, url)| same_document_address(&doc.url, url));
         self.waiting.clear();
+        self.overflow_logged.set(false);
     }
 
     /// Only a redirect of the app's load can add a second network origin.
@@ -118,15 +129,61 @@ impl Bridge {
         )
     }
 
+    /// An old document may send until commit. Only a document matching
+    /// the current declaration may receive, even when a load stops.
+    fn recipient(&self) -> Option<&Document> {
+        let doc = self.document.as_ref()?;
+        let declared = self.declared.as_ref()?;
+        let matches = match network_origin(declared) {
+            Some(site) => network_origin(&doc.url)
+                .is_some_and(|origin| origin == site || self.moved.as_ref() == Some(&origin)),
+            None => self.opaque_live && same_document_address(declared, &doc.url),
+        };
+        matches.then_some(doc)
+    }
+
+    /// One budget covers the native load queue and messages held across
+    /// sign-in. Keep the earlier messages in order when the queue fills.
+    pub fn has_room<'a>(
+        &self,
+        pending: impl ExactSizeIterator<Item = &'a String>,
+        message: &str,
+    ) -> bool {
+        let fits = self.waiting.len() + pending.len() < MAX_MESSAGES
+            && message.len() <= MAX_BYTES
+            && self
+                .waiting
+                .iter()
+                .map(String::len)
+                .chain(pending.map(String::len))
+                .sum::<usize>()
+                <= MAX_BYTES - message.len();
+        if !fits && !self.overflow_logged.replace(true) {
+            eprintln!("aluminium: web message dropped (waiting queue full)");
+        }
+        fits
+    }
+
     /// Document-start scripts can run after commit on a streamed response.
     /// Repeat the same binding before delivering the queue, in script order.
     /// Messages already waiting for the app survive a sign-in detour.
-    pub fn finish(&mut self, mut queued: Vec<String>) -> Vec<String> {
-        let mut scripts = vec![self.binding()];
-        if self.document.is_none() && self.declared.as_ref().and_then(network_origin).is_some() {
-            self.waiting.append(&mut queued);
+    pub fn finish(&mut self, queued: Vec<String>) -> Vec<String> {
+        let trusted = self.recipient().is_some();
+        let mut scripts = Vec::new();
+        // Finish binding a new document (including a denied one), but
+        // leave an earlier document's existing send key alone.
+        if trusted || self.document.is_none() {
+            scripts.push(self.binding());
+        }
+        if !trusted && self.declared.as_ref().and_then(network_origin).is_some() {
+            for message in queued {
+                if self.has_room(std::iter::empty(), &message) {
+                    self.waiting.push(message);
+                }
+            }
             return scripts;
         }
+        self.overflow_logged.set(false);
         let waiting = std::mem::take(&mut self.waiting);
         scripts.extend(
             waiting
@@ -169,8 +226,18 @@ impl Bridge {
         }
     }
 
+    /// The empty transport string asks for a repeat of the current
+    /// binding only. An empty application message still carries its key.
+    pub fn incoming<'a>(&self, sender_matches: bool, text: &'a str) -> Option<Incoming<'a>> {
+        if text.is_empty() {
+            return (sender_matches && self.recipient().is_some())
+                .then(|| Incoming::Bind(self.binding()));
+        }
+        self.receive(sender_matches, text).map(Incoming::Message)
+    }
+
     /// The engine's sender check and the document stamp must both match.
-    pub fn receive<'a>(&self, sender_matches: bool, text: &'a str) -> Option<&'a str> {
+    fn receive<'a>(&self, sender_matches: bool, text: &'a str) -> Option<&'a str> {
         let message = self
             .document
             .as_ref()
@@ -191,7 +258,7 @@ impl Bridge {
     /// Check again inside the destination document. Script evaluation is
     /// asynchronous and a different document may be current by then.
     pub fn delivery(&self, message: &str) -> Option<String> {
-        let Some(doc) = &self.document else {
+        let Some(doc) = self.recipient() else {
             self.log_drop();
             return None;
         };
@@ -267,7 +334,11 @@ mod tests {
     fn only_the_declared_tuple_exchanges_messages() {
         let mut b = Bridge::default();
         b.declare("https://EXAMPLE.org:443/a");
-        b.commit("https://EXAMPLE.org:443/a", Load::Declare);
+        let script = b.commit("https://EXAMPLE.org:443/a", Load::Declare);
+        assert!(matches!(b.incoming(true, ""), Some(Incoming::Bind(repeat)) if repeat == script));
+        assert!(b.incoming(false, "").is_none());
+        let key = &b.document.as_ref().unwrap().key;
+        assert!(matches!(b.incoming(true, key), Some(Incoming::Message(""))));
         assert!(b.matches_frame("https", "example.org", 0));
         assert!(b.matches_frame("https", "example.org", 443));
         assert!(!b.matches_frame("https", "example.org", 80));
@@ -402,6 +473,7 @@ mod tests {
             b.commit(landing, Load::Declare);
             assert!(b.delivery("hello").is_none(), "{start} to {landing}");
             assert_eq!(b.receive(true, "hi"), None);
+            assert!(b.incoming(true, "").is_none());
             let held = b.finish(vec!["waiting".into()]);
             assert!(!held.iter().any(|script| script.contains("waiting")));
             b.commit(start, Load::Page);
@@ -431,6 +503,72 @@ mod tests {
         assert!(b.delivery("after a fragment and app reload").is_some());
         b.commit("file:///a.html?v=2", Load::Page);
         assert_eq!(b.receive(true, &text), None);
+    }
+
+    #[test]
+    fn a_new_declaration_changes_the_recipient_before_commit() {
+        for (first, next) in [
+            ("http://localhost:8000/", "http://localhost:8001/"),
+            ("https://example.com/", "https://www.example.com/"),
+            ("file:///first", "file:///second"),
+            ("about:blank", "about:blank?next"),
+            ("https://example.org/", "not a URL"),
+        ] {
+            let mut b = Bridge::default();
+            b.declare(first);
+            b.commit(first, Load::Declare);
+            let text = posted(&b);
+            b.declare(next);
+            assert_eq!(b.receive(true, &text), Some("hello"));
+            assert!(b.delivery("after").is_none(), "{first} to {next}");
+        }
+    }
+
+    #[test]
+    fn finishing_an_old_page_cannot_flush_the_new_sites_queue() {
+        let mut b = Bridge::default();
+        let first = "https://example.com/";
+        let second = "https://www.example.com/";
+        b.declare(first);
+        b.commit(second, Load::Declare);
+        assert!(b.delivery("before").is_some());
+        b.declare(first);
+        let scripts = b.finish(vec!["waiting".into()]);
+        assert!(scripts.is_empty());
+        assert!(b.incoming(true, "").is_none());
+        b.commit(first, Load::Declare);
+        assert!(b.finish(vec![]).iter().any(|s| s.contains("waiting")));
+    }
+
+    #[test]
+    fn waiting_messages_have_a_byte_limit() {
+        let mut b = Bridge::default();
+        b.declare("https://app.test/");
+        b.commit("https://sign-in.test/", Load::Declare);
+        b.finish(vec!["é".repeat(512 * 1024), "over".into()]);
+        b.finish(vec!["also over".into()]);
+        assert_eq!(b.waiting.len(), 1);
+        assert_eq!(b.waiting[0].len(), 1024 * 1024);
+        assert!(b.overflow_logged.get());
+        assert!(!b.has_room(std::iter::empty(), "later"));
+        b.declare("https://next.test/");
+        assert!(!b.overflow_logged.get());
+        let pending = ["a".repeat(MAX_BYTES - 1)];
+        assert!(b.has_room(pending.iter(), "b"));
+        assert!(!b.has_room(pending.iter(), "é"));
+    }
+
+    #[test]
+    fn empty_messages_also_have_a_limit() {
+        let mut b = Bridge::default();
+        b.declare("https://app.test/");
+        b.commit("https://sign-in.test/", Load::Declare);
+        b.finish(vec![String::new(); 1025]);
+        assert_eq!(b.waiting.len(), 1024);
+        assert!(!b.has_room(std::iter::empty(), ""));
+        b.commit("https://app.test/", Load::Page);
+        assert_eq!(b.finish(Vec::new()).len(), 1025); // One bind, then 1,024 messages.
+        assert!(!b.overflow_logged.get());
     }
 
     #[test]

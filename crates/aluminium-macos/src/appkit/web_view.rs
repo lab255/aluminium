@@ -52,7 +52,7 @@ use aluminium_core::protocol::{
     Event, NavigationKind, NavigationRequest, Prop, WebViewFailure, WebViewFailureReason, WidgetId,
     DEFAULT_WEB_VIEW_RESTARTS,
 };
-use aluminium_web_bridge::{Bridge, Load};
+use aluminium_web_bridge::{Bridge, Incoming, Load};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -255,10 +255,8 @@ define_class!(
             error: &NSError,
         ) {
             let failure = self.failure(error);
-            // The page shown before is still shown. Unless another load
-            // is starting (a newer `Url` cancels the one before it), the
-            // messages that waited go to it if it had loaded; with no
-            // loaded page they are dropped, never handed to a later page.
+            // A previous page can remain visible. Deliver only if it
+            // still matches the app's current declaration.
             let ready = self.with_web(|web| {
                 web.provisional = false;
                 if !web.targets(navigation) {
@@ -359,12 +357,23 @@ define_class!(
                 let origin = frame.securityOrigin();
                 (origin.protocol().to_string(), origin.host().to_string(), origin.port())
             };
-            let message = self.with_web(|web| {
+            let incoming = self.with_web(|web| {
+                if text.is_empty() && web.provisional {
+                    return None;
+                }
                 let sender = web.bridge.matches_frame(&scheme, &host, port);
-                web.bridge.receive(sender, &text)
+                web.bridge.incoming(sender, &text)
             });
-            if let Some(Some(message)) = message {
-                self.dispatch(|id| Event::WebViewMessage { id, message: message.to_owned() });
+            match incoming.flatten() {
+                Some(Incoming::Bind(script)) => {
+                    if let Some(view) = self.with_web(|web| web.view.clone()) {
+                        evaluate(&view, &script);
+                    }
+                }
+                Some(Incoming::Message(message)) => {
+                    self.dispatch(|id| Event::WebViewMessage { id, message: message.to_owned() });
+                }
+                None => {}
             }
         }
     }
@@ -1022,7 +1031,9 @@ impl Shared {
                     .delivery(&message)
                     .map(|script| (web.view.clone(), script)),
                 Some(NativeWidget::WebView(web)) => {
-                    web.queued.push(message);
+                    if web.bridge.has_room(web.queued.iter(), &message) {
+                        web.queued.push(message);
+                    }
                     None
                 }
                 _ => {

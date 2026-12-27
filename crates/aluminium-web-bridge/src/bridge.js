@@ -19,7 +19,8 @@
     aluminium: { value: api },
     __aluminiumDocument: { get: () => key },
     __aluminiumBind: { value(id, expected) {
-      key = address === expected ? id : "";
+      // Reserve the empty transport string for the start announcement.
+      key = id && address === expected ? id : "!";
       for (const text of waiting) send(key + text);
       waiting.length = 0;
     }},
@@ -28,4 +29,6 @@
       if (typeof api.onmessage === "function") api.onmessage(message);
     }},
   });
+  // A split response can commit before the document-start script runs.
+  send("");
 })(this);

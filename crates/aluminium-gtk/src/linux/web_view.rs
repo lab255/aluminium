@@ -202,7 +202,7 @@ mod imp {
         Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
         DEFAULT_WEB_VIEW_RESTARTS,
     };
-    use aluminium_web_bridge::{Bridge, Load};
+    use aluminium_web_bridge::{Bridge, Incoming, Load};
     use gtk4::gio;
     use gtk4::glib;
     use gtk4::prelude::*;
@@ -353,13 +353,24 @@ mod imp {
                 let message = {
                     let state = st.borrow();
                     // Until commit the key identifies the document on screen.
-                    let sender = state.provisional.is_some()
-                        || state.loads.outstanding.is_some()
-                        || view.uri().is_some_and(|uri| state.bridge.matches_url(&uri));
-                    state.bridge.receive(sender, &text).map(str::to_owned)
+                    let sender = if state.provisional.is_some() || state.loads.outstanding.is_some()
+                    {
+                        !text.is_empty()
+                    } else {
+                        view.uri().is_some_and(|uri| state.bridge.matches_url(&uri))
+                    };
+                    state.bridge.incoming(sender, &text)
                 };
-                if let Some(message) = message {
-                    send(&weak, Event::WebViewMessage { id, message });
+                match message {
+                    Some(Incoming::Bind(script)) => evaluate(&view, &script),
+                    Some(Incoming::Message(message)) => send(
+                        &weak,
+                        Event::WebViewMessage {
+                            id,
+                            message: message.to_owned(),
+                        },
+                    ),
+                    None => {}
                 }
             });
 
@@ -524,7 +535,9 @@ mod imp {
         pub(crate) fn post(&self, message: String) {
             let now = {
                 let mut state = self.state.borrow_mut();
-                state.queued.push(message);
+                if state.loads.ready() || state.bridge.has_room(state.queued.iter(), &message) {
+                    state.queued.push(message);
+                }
                 if state.loads.ready() {
                     // Any left by a load stopped without a successor go
                     // first, in order.
@@ -823,8 +836,8 @@ mod imp {
                     }
                     let queued = std::mem::take(&mut state.queued);
                     let scripts = state.bridge.finish(queued);
-                    // The first script repeats the document binding.
-                    state.delivered += scripts.len() - 1;
+                    // Any scripts start with a repeat of the binding.
+                    state.delivered += scripts.len().saturating_sub(1);
                     scripts
                 };
                 for script in scripts {

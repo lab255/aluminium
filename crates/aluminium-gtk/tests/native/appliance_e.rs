@@ -60,6 +60,23 @@ pub const CASES: &[Case] = &[
         "web_a_script_title_change_is_reported",
         web_a_script_title_change_is_reported,
     ),
+    #[cfg(feature = "webkit")]
+    (
+        "web_main_resource_precedes_the_redirect_commit",
+        web_main_resource_precedes_the_redirect_commit,
+    ),
+    (
+        "web_a_refused_declaration_keeps_messages_from_the_previous_page",
+        web_a_refused_declaration_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_a_204_keeps_messages_from_the_previous_page",
+        web_a_204_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_a_split_page_can_send_before_its_image_loads",
+        web_a_split_page_can_send_before_its_image_loads,
+    ),
     (
         "web_a_split_response_exchanges_messages",
         web_a_split_response_exchanges_messages,
@@ -838,6 +855,9 @@ impl bridge_tests::Browser for Web {
             assert!(handle.reload());
         });
     }
+    fn idle(&self) -> bool {
+        self.driver.web_view_loading(self.web) == Some(false)
+    }
     fn failed(&self) -> bool {
         self.driver.web_view_failures_reported(self.web) > 0
     }
@@ -852,6 +872,73 @@ impl bridge_tests::Browser for Web {
     }
     fn received(&self) -> Vec<String> {
         self.driver.page_messages(self.web).unwrap()
+    }
+}
+
+#[cfg(feature = "webkit")]
+fn web_main_resource_precedes_the_redirect_commit() {
+    use webkit6::prelude::*;
+    let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
+        return;
+    };
+    let view = w
+        .driver
+        .web_view_widget(w.web)
+        .unwrap()
+        .downcast::<webkit6::WebView>()
+        .unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let changes = events.clone();
+    view.connect_load_changed(move |view, event| match event {
+        webkit6::LoadEvent::Started => changes.borrow_mut().push("started".to_owned()),
+        webkit6::LoadEvent::Committed => changes
+            .borrow_mut()
+            .push(format!("commit {}", view.uri().unwrap())),
+        _ => {}
+    });
+    let resources = events.clone();
+    view.connect_resource_load_started(move |view, resource, request| {
+        if view.main_resource().as_ref() == Some(resource) {
+            resources
+                .borrow_mut()
+                .push(format!("resource {}", request.uri().unwrap()));
+        }
+    });
+    let site = bridge_tests::Site::new();
+    let entry = site.url("entry");
+    let landing = site.url("landing");
+    w.set_url(&entry);
+    bridge_tests::redirect(site.request(&mut w, "entry"), &landing);
+    bridge_tests::respond(
+        site.request(&mut w, "landing"),
+        &bridge_tests::html("landing"),
+    );
+    w.wait_title("landing");
+    assert_eq!(
+        *events.borrow(),
+        [
+            "started".to_owned(),
+            format!("resource {entry}"),
+            format!("commit {landing}")
+        ]
+    );
+}
+
+fn web_a_refused_declaration_keeps_messages_from_the_previous_page() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::refused(&mut w);
+    }
+}
+
+fn web_a_204_keeps_messages_from_the_previous_page() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::no_content(&mut w);
+    }
+}
+
+fn web_a_split_page_can_send_before_its_image_loads() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::stalled_image(&mut w);
     }
 }
 

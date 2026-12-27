@@ -583,6 +583,9 @@ impl bridge_tests::Browser for Page {
         let handle = self.handle.clone();
         self.run(move || assert!(handle.reload()));
     }
+    fn idle(&self) -> bool {
+        self.driver.web_view_idle(self.id)
+    }
     fn failed(&self) -> bool {
         self.driver.web_view_failures_reported(self.id) > 0
     }
@@ -597,6 +600,62 @@ impl bridge_tests::Browser for Page {
     }
     fn received(&self) -> Vec<String> {
         self.driver.page_messages(self.id).unwrap()
+    }
+}
+
+#[test]
+fn a_crash_before_commit_retries_the_apps_load() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let id = p.id;
+    let site = bridge_tests::Site::new();
+    p.load(site.url("interrupted"));
+    let first = site.request(&mut p, "interrupted");
+    p.post("waiting");
+    assert!(super::web_view::declaring(&p.driver.session().shared, id));
+    assert_eq!(super::web_view::queued(&p.driver.session().shared, id), 1);
+    assert!(end_browser() > 0, "no browser process");
+    assert!(p.driver.pump_until(WAIT, |d| {
+        super::web_view::restarts(&d.session().shared, id) > 0
+    }));
+    drop(first);
+    let retry = site.request(&mut p, "interrupted");
+    assert!(super::web_view::declaring(&p.driver.session().shared, id));
+    assert_eq!(super::web_view::queued(&p.driver.session().shared, id), 1);
+    bridge_tests::respond(retry, &bridge_tests::html("interrupted"));
+    p.wait_loaded("/interrupted");
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() >= 2));
+    assert_eq!(p.messages(), ["interrupted", "interrupted:waiting"]);
+}
+
+#[test]
+fn a_refused_declaration_keeps_messages_from_the_previous_page() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::refused(&mut open(Some(Rc::new(|_| true))));
+    }
+}
+
+#[test]
+fn a_204_keeps_messages_from_the_previous_page() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::no_content(&mut open(Some(Rc::new(|_| true))));
+    }
+}
+
+#[test]
+fn a_split_page_can_send_before_its_image_loads() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::stalled_image(&mut open(Some(Rc::new(|_| true))));
     }
 }
 

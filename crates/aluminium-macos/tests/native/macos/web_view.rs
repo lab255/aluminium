@@ -50,6 +50,18 @@ pub const TESTS: &[(&str, fn())] = &[
         a_script_title_change_is_reported,
     ),
     (
+        "web_view::a_refused_declaration_keeps_messages_from_the_previous_page",
+        a_refused_declaration_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_view::a_204_keeps_messages_from_the_previous_page",
+        a_204_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_view::a_split_page_can_send_before_its_image_loads",
+        a_split_page_can_send_before_its_image_loads,
+    ),
+    (
         "web_view::a_split_response_exchanges_messages",
         a_split_response_exchanges_messages,
     ),
@@ -102,8 +114,8 @@ pub const TESTS: &[(&str, fn())] = &[
         typing_reaches_a_field_in_the_page,
     ),
     (
-        "web_view::after_a_failed_load_messages_go_to_the_page_still_shown",
-        after_a_failed_load_messages_go_to_the_page_still_shown,
+        "web_view::a_new_file_declaration_stops_delivery_to_the_previous_file",
+        a_new_file_declaration_stops_delivery_to_the_previous_file,
     ),
     (
         "web_view::two_quick_url_changes_load_the_second_without_asking",
@@ -547,6 +559,9 @@ impl bridge_tests::Browser for Page {
         let handle = self.handle.clone();
         self.run(move || assert!(handle.reload()));
     }
+    fn idle(&self) -> bool {
+        self.driver.web_view_loading(self.id) == Some(false)
+    }
     fn failed(&self) -> bool {
         self.driver.web_view_failures_reported(self.id) == Some(1)
     }
@@ -564,6 +579,15 @@ impl bridge_tests::Browser for Page {
     }
 }
 
+fn a_refused_declaration_keeps_messages_from_the_previous_page() {
+    bridge_tests::refused(&mut open(None));
+}
+fn a_204_keeps_messages_from_the_previous_page() {
+    bridge_tests::no_content(&mut open(None));
+}
+fn a_split_page_can_send_before_its_image_loads() {
+    bridge_tests::stalled_image(&mut open(None));
+}
 fn a_split_response_exchanges_messages() {
     bridge_tests::split_response(&mut open(None));
 }
@@ -786,10 +810,7 @@ fn typing_reaches_a_field_in_the_page() {
     assert_eq!(value, "hi", "the keys reached the page's field");
 }
 
-/// A load that fails (a missing file) leaves the page before it shown;
-/// a message posted then goes to that page, and never to the page the
-/// app loads next.
-fn after_a_failed_load_messages_go_to_the_page_still_shown() {
+fn a_new_file_declaration_stops_delivery_to_the_previous_file() {
     let mut p = open(None);
     let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
     p.run(move || url.set(missing.clone()));
@@ -797,17 +818,14 @@ fn after_a_failed_load_messages_go_to_the_page_still_shown() {
     assert_eq!(p.js("document.title"), "a", "a is still shown");
     let handle = p.handle.clone();
     p.run(move || assert!(handle.post_message("while a is shown")));
+    p.js("aluminium.postMessage('still shown'), 'ok'");
     let seen = p.seen.clone();
-    assert!(
-        p.driver
-            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
-        "the message reached no page"
-    );
-    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
-    p.run(move || url.set(b.clone()));
-    p.wait_loaded("b.html");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
     p.settle(Duration::from_millis(300));
-    assert_eq!(*p.seen.messages.borrow(), ["a:while a is shown"]);
+    assert_eq!(*seen.messages.borrow(), ["still shown"]);
+    assert!(p.driver.page_messages(p.id).unwrap().is_empty());
 }
 
 /// Two `Url`s set in quick succession (before WebKit asks about the

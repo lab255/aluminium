@@ -2326,11 +2326,22 @@ Without it, the core shows the URL as a label.
   For `about:blank`, `data:`, local files and custom schemes only the
   app-loaded document counts. A page-initiated reload ends that grant,
   even if the app then calls `reload()`.
-  The current document can send through `pagehide` until the next commit.
+  The document-start script announces itself with an empty transport
+  message. The backend repeats the committed document's binding in reply
+  and again at load completion. The announcement grants no access.
+  A bound document can send while subresources are loading and through
+  `pagehide` until the next commit. Delivery to the page requires a match
+  with the latest declaration, effective immediately. If a load fails or
+  stops, messages for the new site can wait or be dropped with a log
+  entry. They never go to a previous site still on screen.
   Messages waiting for the app across a redirect to a separate sign-in
   site stay queued, in order, for the next trusted document. Messages to
   or from an already loaded untrusted page are dropped, with one log line
   per document.
+  Each view can hold up to 1,024 outgoing app messages and 1 MiB of
+  UTF-8 text in total across loading and sign-in. Drop new messages that
+  would exceed either limit. Log `web message dropped (waiting queue full)`
+  once until the queue is delivered or the app declares a new URL.
 * **Failures.** A main-frame load that fails reports
   `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and
   the page before it stays. `reason` is a `WebViewFailureReason`; `detail` is
