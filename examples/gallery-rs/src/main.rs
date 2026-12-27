@@ -586,7 +586,8 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     for view in body {
         page = page.child(view);
     }
-    page.into()
+    // Another page is another view, however alike their controls are.
+    View::from(page).key(id)
 }
 
 // ---------------------------------------------------------------------------
