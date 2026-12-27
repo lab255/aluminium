@@ -98,8 +98,9 @@ pub fn list<T: Clone + 'static>(
 /// get new frames. Widgets are never re-parented.
 ///
 /// `key` must produce a value that is unique per item and stable across
-/// runs. Duplicate keys are tolerated (they pair up in order; surplus rows
-/// mount fresh) but defeat identity tracking — don't rely on them.
+/// runs. Rows of one key are told apart by the keys of their views
+/// ([`View::key`]) and else pair up in order, which defeats identity
+/// tracking; surplus rows mount fresh. Don't rely on them.
 pub fn list_keyed<T, K>(
     items: impl Fn() -> Vec<T> + 'static,
     key: impl Fn(&T) -> K + 'static,

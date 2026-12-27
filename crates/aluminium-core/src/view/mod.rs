@@ -32,17 +32,19 @@ impl View {
     /// * A key belongs to its list of siblings: the children of one
     ///   container. It never matches in another container, so it need not be
     ///   unique in the app.
-    /// * Of two views with one key, the first takes the first one's widget
+    /// * Of two views with the same keys, the first takes the first one's widget
     ///   and the second the second's. A debug build says so once.
     /// * On an only child, and on the view a [`Dyn`] builds, another key is
     ///   another view: change it to start over with a new widget.
     /// * On one view the last call wins. A [`ThemeScope`] or a
     ///   [`ControlSizeScope`] passes its content through: the view is told
     ///   apart by all the keys around it and its own, in order, and if any
-    ///   of them changes, comes or goes it is another view. One in a `Dyn`
-    ///   or a container counts among what that builds.
-    /// * The rows of a [`list_keyed`] go by the list's own key, and the
-    ///   nodes of an ops client by their ids; a key adds nothing there.
+    ///   of them changes, comes or goes it is another view. Which of them
+    ///   has a key does not matter. One in a `Dyn` or a container counts
+    ///   among what that builds.
+    /// * A row of a [`list_keyed`] goes by the list's own key and then by
+    ///   the keys of its view. The nodes of an ops client go by their ids; a
+    ///   key adds nothing there.
     ///
     /// ```
     /// use aluminium_core::prelude::*;

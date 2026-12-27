@@ -291,7 +291,9 @@ props throw, and are type errors. What the types require (`Field`'s
 `min` and `max`, `grow`, `margin`, `alignSelf`), `hidden`, `tooltip`,
 `testId` and the `a11y…` props where the component has a view for them;
 its props type lists exactly those. A `ControlSizeScope` takes no layout:
-give it to the content, or to a stack around it.
+give it to the content, or to a stack around it. One that comes or goes
+mounts its content again, and an editor in it starts anew: keep the scope and
+change its `controlSize` (`REACTIVITY.md`, "What is still mounted again").
 In a form with its labels above the controls, a text field you give no
 `width` is as wide as the form.
 

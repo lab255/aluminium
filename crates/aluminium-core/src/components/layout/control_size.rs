@@ -23,6 +23,10 @@ use std::rc::Rc;
 /// component that reads the size eagerly there sees the enclosing one; the
 /// controls it made still inherit the scope's size.
 ///
+/// To change the size of what is on screen, change `size` and keep the
+/// scope: around the control of a form row, one that comes or goes makes
+/// another control (`REACTIVITY.md`, "What is still mounted again").
+///
 /// ```
 /// use aluminium_core::prelude::*;
 /// use aluminium_core::components::layout::ControlSizeScope;

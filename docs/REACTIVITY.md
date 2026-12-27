@@ -327,7 +327,7 @@ About keys:
 * A key belongs to its list of siblings: the children of one container, the
   rows of one section, the cells of one grid row. It is unique there; one in
   another list is another key, so a view never moves to another parent.
-* Of two siblings with one key the first takes over the first and the second
+* Of two siblings with one path the first takes over the first and the second
   the second, and a debug build says so once.
 * Keyed and unkeyed siblings mix: a view without a key never takes over the
   widget of one with a key.
@@ -336,8 +336,16 @@ About keys:
 * What passes a view through (a `ThemeScope`, a `ControlSizeScope`) has a key
   of its own beside the view's, and neither replaces the other. A path of
   which any part changes, or that gains or loses a key, is another one, and
-  mounts new. A scope without a key adds nothing. It makes no difference
-  whether a scope is given its view or a function that builds it.
+  mounts new. While the path is the same it does not matter which of them has
+  the key, nor whether a scope is given its view or a function that builds
+  it. A scope without a key adds nothing to the path. (In TypeScript a
+  `ControlSizeScope` that comes or goes mounts its content again all the same:
+  see "What is still mounted again".)
+* The rows of a list go by the list's key and then by the keys of the view in
+  the row, as one path. So rows of one list key are told apart by the keys in
+  them, and by their order where the whole path is the same. (The rows of a
+  `list_keyed_with` have signals of their own before they have a view: there
+  the n-th row of a key is the n-th one before.)
 * Each way to make a list has keys of its own kind: the rows of a
   `list_keyed` never match those of a `list_keyed_with`, nor the children of
   a stack with the same keys.
@@ -388,6 +396,11 @@ at the scope's turn in step 4, when the views in front of it are mounted:
   command is dropped.
 * What is read through a handle (`is_focused`, a position) is as it was
   before the rebuild. Read it in a handler or an effect instead.
+* A builder that fails asks for nothing: a scope whose function throws (in
+  TypeScript), or a build that panics, takes its commands with it.
+
+The rows of every kind of list go through the same steps, so a row that stays
+finds the new row in front of it mounted.
 
 A command from anywhere else, an event handler or an effect that runs after
 the mount, is sent at once.
@@ -404,7 +417,26 @@ Some things still mount their content again:
   give it signals to read. A composed table or list keeps them;
 * `Page::scroll` when it changes: the scroll view is the native parent of all
   that is in it, and the protocol has no way to give a widget another parent;
-* a text input that loses its accessible name: it is taken for another input.
+* a text input that loses its accessible name: it is taken for another input;
+* in TypeScript, all that is in a `ControlSizeScope` where that scope comes or
+  goes: it is a node there, and the protocol cannot move what is mounted into
+  one or out of it. In Rust it adds no node, and its content stays;
+* in both languages, the control of a `Field` or `LabeledContent` where a
+  `ControlSizeScope` around that control comes or goes: a text field that is
+  the row's control itself is laid out in another way than one in a scope.
+
+For the last two, keep the scope in every layout and change only its size.
+The editor in it keeps its text, caret and composition:
+
+```rust
+// Not `if compact { ControlSizeScope::new(..) } else { editor }`.
+let size = if compact { ControlSize::Small } else { ControlSize::Regular };
+ControlSizeScope::new(size, editor)
+```
+
+```ts
+ui.ControlSizeScope({ controlSize: compact ? 'small' : 'regular' }, editor);
+```
 
 Two consequences worth internalizing:
 
