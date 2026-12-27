@@ -436,3 +436,68 @@ fn a_layout_change_moves_things_under_a_cards_curve() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Where a card's curve cuts an editor's corner off, the pointer does not
+/// reach the editor either (`POLISH_CONTRACT.md`); a click just inside what
+/// is left puts the caret there, at the curve and at a straight edge.
+#[test]
+fn a_click_just_inside_the_visible_edge_of_a_cut_editor_puts_the_caret_there() {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::UI::Controls::{EM_CHARFROMPOS, EM_GETSEL, EM_SETSEL};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WindowFromPoint};
+    let _serial = serial();
+    let text = "HHHHHHHHHH\n".repeat(5) + "end";
+    for scale in [1.0f32, 2.0] {
+        let text = signal(text.clone());
+        let mut driver = carded(
+            move || {
+                let area = TextArea::new().bind(text);
+                area.width(SIZE.0).height(SIZE.1).into()
+            },
+            scale,
+        );
+        let editor = driver.hwnd(nth(&driver, WidgetKind::TextArea, 0)).unwrap();
+        let send = |message: u32, w: usize, l: isize| {
+            // SAFETY: a message with plain numbers to a live EDIT.
+            unsafe { SendMessageW(editor, message, Some(WPARAM(w)), Some(LPARAM(l))) }.0
+        };
+        let card = screen_rect(driver.hwnd(nth(&driver, WidgetKind::Surface, 0)).unwrap());
+        let at = screen_rect(editor);
+        // On the diagonal, so far (points) inside the curve.
+        let curve = |inside: f32| RADIUS - (RADIUS - inside) / 2f32.sqrt();
+        let px = |v: f32| (v * scale).round() as i32;
+        for (what, x, y, reaches) in [
+            ("inside the curve", curve(3.0), curve(3.0), true),
+            ("inside the straight edge", 2.0, 70.0, true),
+            ("beyond the curve", curve(-3.0), curve(-3.0), false),
+        ] {
+            let what = format!("{what} at {scale}");
+            let (x, y) = (card.left + px(x), card.top + px(y));
+            // SAFETY: a plain query.
+            let under = unsafe { WindowFromPoint(POINT { x, y }) };
+            assert_eq!(under == editor, reaches, "{what}: the window there");
+            let last = 9999;
+            send(EM_SETSEL, last, last as isize);
+            let caret = |l: isize| (l & 0xFFFF, l >> 16);
+            let end = caret(send(EM_GETSEL, 0, 0));
+            super::tests_buttons::click(
+                &mut driver,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + 1,
+                    bottom: y + 1,
+                },
+            );
+            let now = caret(send(EM_GETSEL, 0, 0));
+            if !reaches {
+                assert_eq!(now, end, "{what}: the caret stayed");
+                continue;
+            }
+            let local = ((y - at.top) << 16 | (x - at.left)) as isize;
+            let there = send(EM_CHARFROMPOS, 0, local) & 0xFFFF;
+            assert_eq!(now, (there, there), "{what}: the caret");
+            assert_ne!(now, end, "{what}: it moved");
+        }
+    }
+}

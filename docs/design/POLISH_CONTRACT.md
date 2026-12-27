@@ -265,7 +265,7 @@ blessing: the Windows goldens change once, with lists and tables together.
 | `win32/metrics.rs:145–153` | The number input reports a minimum width of 0. Report the width its arrows and a short value need; text and password fields stay at 0 | G3 |
 | `win32/draw.rs:1045–1092` | Take `focus_strokes` and the two insets from `FocusRingBands`, and the outlines from `centreline`, in `UiCore::focus_ring`'s frame. Paint it in a click-through window of its own in `clip`, above its siblings, cut to `room` | W1, W6 |
 | `logic.rs:475` | `fit_radii` → `CornerRadii::fitted`, or nothing: the radii arrive fitted. Keep its tests, pointed at the core's | – |
-| `win32/draw.rs:5–8`, `win32/order.rs:376–393` | Children are clipped to rectangles, so they paint over a rounded parent's corners and border. Clip decorative children to the parent's inner outline (rule 3). Leave editors' input regions alone | W5 |
+| `win32/draw.rs:5–8`, `win32/order.rs:376–393` | Children are clipped to rectangles, so they paint over a rounded parent's corners and border. Clip every child to the parent's inner outline (rule 3). An editor, a web view and a number input's arrows are cut with a window region, so a corner that is cut off takes no clicks either, as on the other engines. Nothing else of their input area changes | W5 |
 
 **The ring's window** (`win32/ring_window.rs`). Windows keeps a window from
 painting over its children, so a ring outside its control has a window of its
