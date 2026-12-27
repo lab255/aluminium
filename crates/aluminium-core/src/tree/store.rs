@@ -209,18 +209,27 @@ fn put(props: &mut Vec<Prop>, prop: Prop) {
 /// GTK alone tells a widget that was never `AccessibilitySelected` from one
 /// that is not; `false` is what an ops client sends to unset it.
 pub(crate) fn prop_default(prop: &Prop) -> Option<Prop> {
-    Some(match prop {
-        Prop::Tooltip(_) => Prop::Tooltip(String::new()),
-        Prop::AccessibilityLabel(_) => Prop::AccessibilityLabel(String::new()),
-        Prop::AccessibilityHelp(_) => Prop::AccessibilityHelp(String::new()),
-        Prop::AccessibilityIdentifier(_) => Prop::AccessibilityIdentifier(String::new()),
-        Prop::AccessibilityHidden(_) => Prop::AccessibilityHidden(false),
-        Prop::AccessibilitySelected(_) => Prop::AccessibilitySelected(false),
-        Prop::AccessibilityRequired(_) => Prop::AccessibilityRequired(false),
-        Prop::ControlSize(_) => Prop::ControlSize(Default::default()),
-        Prop::ContextMenu(_) => Prop::ContextMenu(false),
-        _ => return None,
-    })
+    let kind = std::mem::discriminant(prop);
+    let mut defaults = prop_defaults().into_iter();
+    defaults.find(|default| std::mem::discriminant(default) == kind)
+}
+
+/// Every prop that can be set back to what a widget has without it, at that
+/// value. A view that no longer gives one of these keeps its widget; for any
+/// other it gets a new one.
+#[doc(hidden)]
+pub fn prop_defaults() -> [Prop; 9] {
+    [
+        Prop::Tooltip(String::new()),
+        Prop::AccessibilityLabel(String::new()),
+        Prop::AccessibilityHelp(String::new()),
+        Prop::AccessibilityIdentifier(String::new()),
+        Prop::AccessibilityHidden(false),
+        Prop::AccessibilitySelected(false),
+        Prop::AccessibilityRequired(false),
+        Prop::ControlSize(Default::default()),
+        Prop::ContextMenu(false),
+    ]
 }
 
 /// What a window's layout needs.

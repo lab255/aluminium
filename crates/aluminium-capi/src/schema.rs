@@ -320,6 +320,8 @@ pub fn schema() -> Value {
                 .expect("AlertOptions serialises"),
             "designKit": serde_json::to_value(aluminium_core::theme::DesignKit::new(""))
                 .expect("DesignKit serialises"),
+            // Each as an object of its name and value.
+            "props": spec(aluminium_core::tree::prop_defaults().to_vec()),
             "command": spec(CommandSpec::new("", "", CallbackId(0))),
             "toast": spec(ToastSpec::new("", "")),
             "dialog": spec(DialogSpec::new("", Vec::new())),

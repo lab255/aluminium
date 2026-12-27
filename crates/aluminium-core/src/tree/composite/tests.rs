@@ -2796,6 +2796,42 @@ fn a_fields_adopted_defaults_clear_when_its_props_do() {
     assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Name"));
 }
 
+/// A name or a description the client takes back from a control of its own
+/// gives way to the field's, as if it had never been set.
+#[test]
+fn a_name_taken_back_from_a_fields_control_is_the_fields_again() {
+    let own = |label: &str, help: &str| {
+        let id = NodeId(2);
+        let label = Prop::AccessibilityLabel(label.into());
+        let help = Prop::AccessibilityHelp(help.into());
+        [label, help].map(|prop| Op::SetProp { id, prop })
+    };
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Name")),
+        prop(1, "help", text("Shown to others.")),
+        primitive(2, NodeKind::TextInput),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::TextInput);
+    let shown = |ui: &HeadlessUi| {
+        let w = ui.widget(input);
+        [w.a11y_label.clone(), w.a11y_help.clone()].map(Option::unwrap_or_default)
+    };
+    let of_the_field = ["Name", "Shown to others."].map(String::from);
+    assert_eq!(shown(&ui), of_the_field);
+    for (label, help, is) in [
+        ("Own", "Mine.", ["Own", "Mine."].map(String::from)),
+        ("", "", of_the_field.clone()),
+        ("", "Mine.", ["Name", "Mine."].map(String::from)),
+    ] {
+        ui.core().apply_ops(&own(label, help)).unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui), is, "{label:?}, {help:?}");
+    }
+}
+
 /// A control the client inserts later into a primitive a field adopted
 /// gets the field's label, description and required mark.
 #[test]
@@ -6964,4 +7000,27 @@ fn a_page_grows_as_wide_as_the_rust_builders() {
     ui.flush();
     assert_eq!(dump(&ui), rust(PageWidth::Full));
     assert_ne!(rust(PageWidth::Full), rust(PageWidth::Readable));
+}
+
+/// The children of a surface change places, with a text behind the surface:
+/// what moves to the end is the last in the surface, not before the text.
+#[test]
+fn a_child_that_moves_to_the_end_of_a_surface_stays_in_it() {
+    let mut ops = vec![column(100), create(1, "Surface")];
+    ops.extend([2, 3, 4].into_iter().flat_map(own_input));
+    ops.extend(label(5, "behind"));
+    ops.extend(arrange(&[2, 3, 4]));
+    ops.extend([insert(100, 1), insert(100, 5), open(100)]);
+    let mut ui = client(&ops);
+    let moves: Vec<Op> = arrange(&[3, 4, 2]).collect();
+    let batch = apply_and_take(&mut ui, &moves);
+    let anchors: Vec<_> = batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::Reorder { before, .. } => Some(*before),
+            _ => None,
+        })
+        .collect();
+    // Headless panics on an anchor that is not a sibling.
+    assert_eq!(anchors.last(), Some(&None), "{anchors:?}");
 }

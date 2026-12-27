@@ -6469,6 +6469,35 @@ export const schema = {
       "presentation": "Modal",
       "title": ""
     },
+    "props": [
+      {
+        "Tooltip": ""
+      },
+      {
+        "AccessibilityLabel": ""
+      },
+      {
+        "AccessibilityHelp": ""
+      },
+      {
+        "AccessibilityIdentifier": ""
+      },
+      {
+        "AccessibilityHidden": false
+      },
+      {
+        "AccessibilitySelected": false
+      },
+      {
+        "AccessibilityRequired": false
+      },
+      {
+        "ControlSize": "Regular"
+      },
+      {
+        "ContextMenu": false
+      }
+    ],
     "style": {
       "align_items": null,
       "align_self": null,

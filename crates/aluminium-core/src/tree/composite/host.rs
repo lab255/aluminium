@@ -394,13 +394,21 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         // A surface that takes clicks or keys draws its own state, and a
         // composite may be something else for a listener.
         Op::Listen { id, .. } => composite(id) || may_redim(inner, *id),
-        Op::SetProp { id, .. } => {
+        Op::SetProp { id, prop } => {
             composite(id)
+                || (is_unset(prop) && !inner.composite.adopted.is_empty())
                 || inner.composite.defaulted.contains_key(id)
                 || inner.composite.dimmed.contains_key(id)
         }
         _ => false,
     }
+}
+
+/// Whether the client's `prop` is a name or a description of no text: none
+/// of its own.
+fn is_unset(prop: &Prop) -> bool {
+    matches!(prop,
+        Prop::AccessibilityLabel(text) | Prop::AccessibilityHelp(text) if text.is_empty())
 }
 
 /// Apply one client op in the runtime: composite and theme ops here, the
@@ -583,7 +591,16 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                 kinds.remove(&discriminant(&prop));
             }
             let color = matches!(prop, Prop::TextColor(_));
+            let unset = is_unset(&prop).then(|| discriminant(&prop));
             inner.tree.apply_client_op(Op::SetProp { id, prop })?;
+            if let Some(kind) = unset {
+                // What a component around it gives comes back.
+                if let Ok(key) = inner.tree.key(id) {
+                    let applied = &mut inner.tree.nodes[key].applied_props;
+                    applied.retain(|p| discriminant(p) != kind);
+                }
+                readopt_around(&mut inner, id);
+            }
             // A new colour of the client's own, for when its section is
             // enabled again.
             if color && inner.composite.dimmed.remove(&id).is_some() {
@@ -1422,7 +1439,7 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
     let ViewNode::Scoped(sv) = view.node else {
         return view;
     };
-    let (scope, child) = crate::runtime::mount::in_view_scope(sv, |child| child);
+    let (scope, mut child) = crate::runtime::mount::in_view_scope(sv, |child| child);
     let control = match &child.node {
         ViewNode::Element(el) => Some((
             ScopedControl::Kind(el.kind),
@@ -1432,7 +1449,7 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
         _ => None,
     };
     View {
-        place: child.place.clone(),
+        place: child.place.take(),
         node: ViewNode::Scoped(ScopedView {
             shape: child.shape(),
             inline: child.stands_for(),

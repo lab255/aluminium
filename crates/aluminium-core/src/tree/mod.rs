@@ -74,6 +74,8 @@ pub use spec::{
     DialogSpec, DismissalSpec, MenuEntrySpec, StandardCommandsSpec, ToastActionSpec, ToastSpec,
     ToolbarItemRoleSpec, ToolbarItemSpec,
 };
+#[doc(hidden)]
+pub use store::prop_defaults;
 pub(crate) use store::{moves_focus, TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.

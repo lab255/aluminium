@@ -1919,7 +1919,9 @@ function configureComponent(m, view, win, fresh) {
 
   if (old) {
     for (const name of old.values.keys()) {
-      if (!view.values.has(name)) emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
+      if (view.values.has(name)) continue;
+      emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
+      if (name === NAMED_BY.get(spec.name)) m.name = undefined;
     }
     for (const wire of old.client.keys()) {
       if (!view.client.has(wire)) emit({ SetProp: { id: m.id, prop: { [wire]: unsetClientProp(wire) } } });
@@ -1941,6 +1943,8 @@ function configureComponent(m, view, win, fresh) {
           emit({ SetCompositeProp: { id: m.id, name, value: wire } });
         }
         first = false;
+        // A label that changes by itself is another name from then on.
+        if (name === NAMED_BY.get(spec.name)) m.name = named(spec, wire === 'Null' ? '' : wire.Text);
       },
     );
   }
@@ -2282,7 +2286,8 @@ class M {
     this.seq = 0;
     this.on = view.on;
     this.key = undefined; // among its siblings
-    this.name = undefined; // what it goes by without one
+    this.name = undefined; // what it goes by without one, as it is shown
+    this.label = ''; // a plain view's accessible name, as it is shown
     this.mask = 0; // the events the node listens for
     this.win = win;
     this.theme = null; // the theme set on the node, as JSON
@@ -2373,6 +2378,11 @@ function configureTheme(m, view) {
   else if (m.theme !== null) apply('Inherit');
 }
 
+function sendProp(m, name, value) {
+  if (name === 'AccessibilityLabel') m.label = value;
+  emit({ SetProp: { id: m.id, prop: { [name]: value } } });
+}
+
 /**
  * Apply `view` to the node `m`: style, props, listeners and children. The
  * tree drops prop writes that change nothing, so a patch only costs what
@@ -2388,6 +2398,11 @@ function configure(m, view, win, fresh) {
   if (fresh ? style !== STYLE_DEFAULT : style !== styleJson(m.view)) {
     emit({ SetStyle: { id: m.id, style: JSON.parse(style) } });
   }
+  if (!fresh) {
+    for (const name of m.view.props.keys()) {
+      if (!view.props.has(name)) sendProp(m, name, UNSET.get(name));
+    }
+  }
   m.view = view;
   m.on = view.on;
   for (const [name, value] of view.props) {
@@ -2401,10 +2416,10 @@ function configure(m, view, win, fresh) {
           report('error in reactive prop', e);
           return;
         }
-        emit({ SetProp: { id: m.id, prop: { [name]: payload } } });
+        sendProp(m, name, payload);
       });
     } else {
-      emit({ SetProp: { id: m.id, prop: { [name]: value } } });
+      sendProp(m, name, value);
     }
   }
   if (view.controlled) {
@@ -2463,10 +2478,29 @@ function patchable(m, view) {
   }
   if (old.kind !== view.kind) return false;
   if (!!old.controlled !== !!view.controlled) return false;
-  if (old.props.size !== view.props.size) return false;
-  for (const name of old.props.keys()) if (!view.props.has(name)) return false;
+  for (const name of old.props.keys()) {
+    if (view.props.has(name)) continue;
+    if (!UNSET.has(name)) return false;
+    // An editor that loses its name is another one, as in the core: what the
+    // user typed into the one before is not in it.
+    if (name === 'AccessibilityLabel' && EDITORS.has(old.kind) && m.label !== '') return false;
+  }
   return true;
 }
+
+/**
+ * The props of a plain view that can be taken back, and the value that does.
+ * Not those that a component around the view may give it too (a size, a
+ * required mark): the wire cannot say that the view has none of its own.
+ */
+const UNSET = new Map(
+  schema.defaults.props
+    .flatMap((prop) => Object.entries(prop))
+    .filter(([name]) => name !== 'ControlSize' && name !== 'AccessibilityRequired'),
+);
+
+/** The kinds the user types in. */
+const EDITORS = new Set(['textInput', 'secureInput', 'textArea']);
 
 /** Patch `m` to show `view`, or replace it. Returns the node now in place. */
 function patch(parent, m, view, win) {
@@ -2523,7 +2557,6 @@ function reconcile(host, views, win, keys = views.map((v) => v.key ?? undefined)
   const next = views.map((view, i) => {
     const m = from[i] < 0 ? mountInto(host, view, followedBy[i], win) : patch(host, old[from[i]], view, win);
     m.key = keys[i];
-    m.name = names[i];
     return m;
   });
   host.children = next;
@@ -2537,13 +2570,15 @@ const NAMED_BY = new Map([
   ['Section', 'title'],
 ]);
 
+/** What one of a kind called `name` goes by: a field and a section may both be "Address". */
+const named = (spec, name) => (typeof name === 'string' && name !== '' ? `${spec.name}\n${name}` : undefined);
+
 /** What a form's row or section goes by without a key: its label or title. */
 function nameOf(view) {
   if (!(view instanceof Component) || !NAMED_BY.has(view.spec.name)) return undefined;
   const value = view.values.get(NAMED_BY.get(view.spec.name));
   try {
-    const name = isReactive(value) ? untrack(() => read(value)) : value;
-    return typeof name === 'string' && name !== '' ? name : undefined;
+    return named(view.spec, isReactive(value) ? untrack(() => read(value)) : value);
   } catch {
     return undefined; // reported where it is shown
   }
@@ -2563,7 +2598,8 @@ const PLAIN = new Set(['text', 'divider', 'spacer', 'image', 'progressBar', 'Tex
  * For each of `views`, the index of the child of `old` it takes over, or -1.
  * The rule is the core's (crates/aluminium-core/src/runtime/matching.rs): by
  * key; without one by name, where as many on each side have it; and then in
- * order, between the neighbours that matched, by kind.
+ * order, between the neighbours that matched, by kind. What it looks at goes
+ * up with the length of the lists, but for the bounded search in `align`.
  */
 function claims(old, views, keys, names) {
   const from = new Array(views.length).fill(-1);
@@ -2576,8 +2612,8 @@ function claims(old, views, keys, names) {
   const pool = new Map();
   old.forEach((m, o) => {
     if (m.key === undefined) return;
-    if (!pool.has(m.key)) pool.set(m.key, []);
-    pool.get(m.key).push(o);
+    if (!pool.has(m.key)) pool.set(m.key, { at: [], next: 0 });
+    pool.get(m.key).at.push(o);
   });
   const seen = new Set();
   keys.forEach((key, n) => {
@@ -2586,10 +2622,10 @@ function claims(old, views, keys, names) {
     seen.add(key);
     const free = pool.get(key);
     // Of one key twice, the first is the first and the second the second.
-    if (free && free.length) add(free.shift(), n);
+    if (free && free.next < free.at.length) add(free.at[free.next++], n);
   });
 
-  const named = (list) => {
+  const byName = (list) => {
     const at = new Map();
     list.forEach((name, i) => {
       if (name === undefined) return;
@@ -2598,8 +2634,8 @@ function claims(old, views, keys, names) {
     });
     return at;
   };
-  const oldNames = named(old.map((m) => (m.key === undefined ? m.name : undefined)));
-  for (const [name, now] of named(names.map((name, n) => (keyed(n) ? undefined : name)))) {
+  const oldNames = byName(old.map((m) => (m.key === undefined ? m.name : undefined)));
+  for (const [name, now] of byName(names.map((name, n) => (keyed(n) ? undefined : name)))) {
     const before = oldNames.get(name);
     if (before?.length === now.length) now.forEach((n, i) => add(before[i], n));
   }
@@ -2619,7 +2655,8 @@ function claims(old, views, keys, names) {
     let between = [];
     for (let o = start > 0 ? matched[start - 1] + 1 : 0; o < old.length && !gone[o]; o++) between.push(o);
     if (between.length === 0 && end < views.length) {
-      for (let o = matched[end] - 1; o >= 0 && !gone[o]; o--) between.unshift(o);
+      for (let o = matched[end] - 1; o >= 0 && !gone[o]; o--) between.push(o);
+      between.reverse();
     }
     between = between.filter((o) => !taken[o] && old[o].key === undefined);
     const fresh = [];
@@ -2627,6 +2664,10 @@ function claims(old, views, keys, names) {
     for (const [o, n] of align(between, fresh, worth)) add(o, n);
     start = end;
   }
+  // In a list without keys or a form's rows that was all: a view that passed
+  // the others is another one.
+  const row = (view) => view instanceof Component && NAMED_BY.has(view.spec.name);
+  if (!old.some((m) => m.key !== undefined || row(m.view)) && !views.some((view, n) => keyed(n) || row(view))) return from;
   // What has no name either is told by its order alone. One that has is not:
   // a field that left and another that came elsewhere are two fields.
   const left = [];
@@ -2937,6 +2978,7 @@ export const __internals = {
   alertOptions,
   beforeFlush,
   buildRoot,
+  claims,
   busyWindow,
   closeWindow,
   component,
