@@ -1,0 +1,295 @@
+[
+  { "name": "List, Erase: a choice runs once", "do": [
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "1: erase 0/42"}
+  ] },
+  { "name": "List, Erase: and once where the app only built its views again", "do": [
+    {"cmd": "menu", "path": ["Account", "Again"], "queued": true},
+    {"cmd": "contextMenu", "label": "Item 42", "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "2: erase 0/42"}
+  ] },
+  { "name": "List, Erase: the app is at another account before it hears of the menu", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "contextMenu", "label": "Item 42", "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "2: erase 0/42"}
+  ] },
+  { "name": "List, Erase: it has heard of the menu, and not of the choice", "do": [
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "2: erase 0/42"}
+  ] },
+  { "name": "List, Delete: a choice runs once", "do": [
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "choose", "path": ["Delete"]},
+    {"check": "text", "is": "3: delete in 0"}
+  ] },
+  { "name": "List, Delete: and once where the app only built its views again", "do": [
+    {"cmd": "menu", "path": ["Account", "Again"], "queued": true},
+    {"cmd": "contextMenu", "label": "Item 42", "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "4: delete in 0"}
+  ] },
+  { "name": "List, Delete: the app is at another account before it hears of the menu", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "contextMenu", "label": "Item 42", "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "4: delete in 0"}
+  ] },
+  { "name": "List, Delete: it has heard of the menu, and not of the choice", "do": [
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "4: delete in 0"}
+  ] },
+  { "name": "Table, Erase: a choice runs once", "do": [
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "5: erase 0/42"}
+  ] },
+  { "name": "Table, Erase: and once where the app only built its views again", "do": [
+    {"cmd": "menu", "path": ["Account", "Again"], "queued": true},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu", "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "6: erase 0/42"}
+  ] },
+  { "name": "Table, Erase: the app is at another account before it hears of the menu", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu", "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "6: erase 0/42"}
+  ] },
+  { "name": "Table, Erase: it has heard of the menu, and not of the choice", "do": [
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "6: erase 0/42"}
+  ] },
+  { "name": "Table, Delete: a choice runs once", "do": [
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu"},
+    {"cmd": "choose", "path": ["Delete"]},
+    {"check": "text", "is": "7: delete in 0"}
+  ] },
+  { "name": "Table, Delete: and once where the app only built its views again", "do": [
+    {"cmd": "menu", "path": ["Account", "Again"], "queued": true},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu", "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "8: delete in 0"}
+  ] },
+  { "name": "Table, Delete: the app is at another account before it hears of the menu", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu", "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "8: delete in 0"}
+  ] },
+  { "name": "Table, Delete: it has heard of the menu, and not of the choice", "do": [
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "8: delete in 0"}
+  ] },
+  { "name": "Sidebar, Erase: a choice runs once", "do": [
+    {"cmd": "contextMenu", "label": "Nav 42"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "9: erase 0/42"}
+  ] },
+  { "name": "Sidebar, Erase: and once where the app only built its views again", "do": [
+    {"cmd": "menu", "path": ["Account", "Again"], "queued": true},
+    {"cmd": "contextMenu", "label": "Nav 42", "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "10: erase 0/42"}
+  ] },
+  { "name": "Sidebar, Erase: the app is at another account before it hears of the menu", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "contextMenu", "label": "Nav 42", "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "10: erase 0/42"}
+  ] },
+  { "name": "Sidebar, Erase: it has heard of the menu, and not of the choice", "do": [
+    {"cmd": "contextMenu", "label": "Nav 42"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "10: erase 0/42"}
+  ] },
+  { "name": "Sidebar, Delete: a choice runs once", "do": [
+    {"cmd": "contextMenu", "label": "Nav 42"},
+    {"cmd": "choose", "path": ["Delete"]},
+    {"check": "text", "is": "11: delete in 0"}
+  ] },
+  { "name": "Sidebar, Delete: and once where the app only built its views again", "do": [
+    {"cmd": "menu", "path": ["Account", "Again"], "queued": true},
+    {"cmd": "contextMenu", "label": "Nav 42", "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "12: delete in 0"}
+  ] },
+  { "name": "Sidebar, Delete: the app is at another account before it hears of the menu", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "contextMenu", "label": "Nav 42", "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "12: delete in 0"}
+  ] },
+  { "name": "Sidebar, Delete: it has heard of the menu, and not of the choice", "do": [
+    {"cmd": "contextMenu", "label": "Nav 42"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "choose", "path": ["Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "12: delete in 0"}
+  ] },
+  { "name": "the same command from the menu bar is for what there is", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "menu", "path": ["Account", "Delete"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "13: delete in 1"}
+  ] },
+  { "name": "and by its shortcut", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "key", "window": 1, "key": {"Character": "d"}, "modifiers": 2, "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "14: delete in 0"}
+  ] },
+  { "name": "a row without a key goes by its place", "do": [
+    {"cmd": "contextMenu", "label": "All"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "15: erase 0/0"}
+  ] },
+  { "name": "and stands for no other: the row that goes is chosen by its key", "do": [
+    {"cmd": "contextMenu", "label": "Own 42"},
+    {"cmd": "menu", "path": ["Account", "Drop"], "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "15: erase 0/0"}
+  ] },
+  { "name": "a row at the foot", "do": [
+    {"cmd": "contextMenu", "label": "Foot 7"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "16: erase 0/7"}
+  ] },
+  { "name": "the foot goes, and what was chosen in it runs nothing", "do": [
+    {"cmd": "contextMenu", "label": "Foot 7"},
+    {"cmd": "menu", "path": ["Account", "Unfoot"], "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "16: erase 0/7"}
+  ] },
+  { "name": "nor where the next one has a row with that key", "do": [
+    {"cmd": "menu", "path": ["Account", "Other foot"]},
+    {"cmd": "contextMenu", "label": "Foot 7"},
+    {"cmd": "menu", "path": ["Account", "Unfoot"], "queued": true},
+    {"cmd": "menu", "path": ["Account", "Other foot"], "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "16: erase 0/7"}
+  ] },
+  { "name": "a colour typed for one account is not written into the other", "do": [
+    {"cmd": "pointer", "label": "Colour", "phase": "down"},
+    {"cmd": "pointer", "label": "Colour", "phase": "up"},
+    {"cmd": "focus", "label": "Hex"},
+    {"cmd": "type", "label": "Hex", "text": "#ff0000"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "submit", "label": "Hex", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "16: erase 0/7"},
+    {"check": "text", "is": "0: #336699 2026-12-15 0"},
+    {"check": "text", "is": "1: #336699 2026-12-15 0"}
+  ] },
+  { "name": "one typed for this account is, once", "do": [
+    {"cmd": "pointer", "label": "Colour", "phase": "down"},
+    {"cmd": "pointer", "label": "Colour", "phase": "up"},
+    {"cmd": "focus", "label": "Hex"},
+    {"cmd": "type", "label": "Hex", "text": "#ff0000"},
+    {"cmd": "submit", "label": "Hex"},
+    {"check": "text", "is": "17: 1 is #FF0000"},
+    {"check": "text", "is": "0: #336699 2026-12-15 0"},
+    {"check": "text", "is": "1: #FF0000 2026-12-15 0"}
+  ] },
+  { "name": "nor a day", "do": [
+    {"cmd": "pointer", "label": "15", "phase": "down"},
+    {"cmd": "pointer", "label": "15", "phase": "up"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "key", "window": 1, "key": "ArrowUp", "modifiers": 0, "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "17: 1 is #FF0000"},
+    {"check": "text", "is": "0: #336699 2026-12-15 0"},
+    {"check": "text", "is": "1: #FF0000 2026-12-15 0"}
+  ] },
+  { "name": "a day for this account is, once", "do": [
+    {"cmd": "pointer", "label": "15", "phase": "down"},
+    {"cmd": "pointer", "label": "15", "phase": "up"},
+    {"cmd": "key", "window": 1, "key": "ArrowUp", "modifiers": 0},
+    {"check": "text", "is": "18: 0 on 2026-12-16"},
+    {"check": "text", "is": "0: #336699 2026-12-16 0"},
+    {"check": "text", "is": "1: #FF0000 2026-12-15 0"}
+  ] },
+  { "name": "nor an option", "do": [
+    {"cmd": "pointer", "label": "Size", "phase": "down"},
+    {"cmd": "pointer", "label": "Size", "phase": "up"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "choose", "path": ["Large"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "18: 0 on 2026-12-16"},
+    {"check": "text", "is": "0: #336699 2026-12-16 0"},
+    {"check": "text", "is": "1: #FF0000 2026-12-15 0"}
+  ] },
+  { "name": "an option of this account's is chosen, once", "do": [
+    {"cmd": "pointer", "label": "Size", "phase": "down"},
+    {"cmd": "pointer", "label": "Size", "phase": "up"},
+    {"cmd": "choose", "path": ["Large"]},
+    {"check": "text", "is": "19: 1 at 1"},
+    {"check": "text", "is": "0: #336699 2026-12-16 0"},
+    {"check": "text", "is": "1: #FF0000 2026-12-15 1"}
+  ] },
+  { "name": "nor that a date is cleared", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "pointer", "label": "Clear date", "phase": "down", "queued": true},
+    {"cmd": "pointer", "label": "Clear date", "phase": "up", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "19: 1 at 1"},
+    {"check": "text", "is": "0: until 2027-03-20 from 18:30"},
+    {"check": "text", "is": "1: until 2027-03-20 from 18:30"}
+  ] },
+  { "name": "this account's is cleared, once", "do": [
+    {"cmd": "pointer", "label": "Clear date", "phase": "down"},
+    {"cmd": "pointer", "label": "Clear date", "phase": "up"},
+    {"check": "text", "is": "20: 0 until null"},
+    {"check": "text", "is": "0: until null from 18:30"},
+    {"check": "text", "is": "1: until 2027-03-20 from 18:30"}
+  ] },
+  { "name": "nor a time", "do": [
+    {"cmd": "pointer", "label": "18", "phase": "down"},
+    {"cmd": "pointer", "label": "18", "phase": "up"},
+    {"cmd": "menu", "path": ["Account", "Switch"], "queued": true},
+    {"cmd": "key", "window": 1, "key": "ArrowUp", "modifiers": 0, "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "20: 0 until null"},
+    {"check": "text", "is": "0: until null from 18:30"},
+    {"check": "text", "is": "1: until 2027-03-20 from 18:30"}
+  ] },
+  { "name": "a time for this account is, once", "do": [
+    {"cmd": "pointer", "label": "18", "phase": "down"},
+    {"cmd": "pointer", "label": "18", "phase": "up"},
+    {"cmd": "key", "window": 1, "key": "ArrowUp", "modifiers": 0},
+    {"check": "text", "is": "21: 1 from 19:30"},
+    {"check": "text", "is": "0: until null from 18:30"},
+    {"check": "text", "is": "1: until 2027-03-20 from 19:30"}
+  ] }
+]

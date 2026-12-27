@@ -453,7 +453,11 @@ signal and leave the object as it is.
 The handlers of a row menu get the keys of the rows it was opened for: the
 selection when the row is in it, and otherwise that row. The menu stays open
 while the rows change around those, and closes when one of them goes or is
-disabled. A choice made just before that runs nothing.
+disabled. A choice made just before that runs nothing, and neither does one
+made just before the list shows another collection: the user may choose while
+the app is busy, and what they chose was for the rows they saw. That goes for
+a command of the window that is in the menu by its id, too. From the menu bar,
+a toolbar or a shortcut the same command always runs.
 
 Row keys tell rows apart only within one collection, so the menu closes when
 the list shows another one. What counts is what `items` gives now: a closure or
@@ -467,7 +471,9 @@ has one (`ui.ControlSizeScope({ key: accountId }, list)`); `ui.Sidebar` takes th
 `key` itself.
 
 A picker or `ui.Select` that is open closes, and what is half typed is dropped,
-where its value is another `signal`, `computed` or `memo`. Make a `computed` once
+where its value is another `signal`, `computed` or `memo`. A value the user
+settled just before that, while the app was busy, is dropped too: neither the
+new signal nor `onChange` hears of it. Make a `computed` once
 for each record: one made in the render is another at each.
 
 ### Cell grids
@@ -545,7 +551,8 @@ what is half typed when its component renders again, as each step of a drag may
 render it. Another value drops what was half typed, and the same one does not.
 So one that can show another record needs a `key` for each
 (`ui.ColorPicker({ key: record.id, value: record.colour })`), or a signal of the
-record's own.
+record's own. Without either, what the user settled for one record while the app
+was busy goes to `onChange` of the next.
 
 ```ts
 import { run, Shape, signal, Surface, Text, ui } from 'aluminium';
@@ -637,7 +644,8 @@ run({
   it was shown with, even if the app has replaced or disabled it since. (Where
   the core builds the rows of a list again, the open menu goes on with the
   newest handlers, or closes if its entries are others by then; and a choice for
-  rows that are gone, disabled or of another collection by then runs nothing.) The
+  rows that are gone, disabled or of another collection by then runs nothing,
+  whether it is the menu's own or a command of the window's.) The
   package lets go of old handlers when no menu can call them any more.
 * A handler cannot refuse what caused it, as the UI thread does not wait for
   it. What the UI thread must know before it acts is a prop: `enabled`,

@@ -222,6 +222,8 @@ impl Tree {
         node.listen.contains(mask).then_some(AppEvent::Node {
             id: node.id,
             seq: node.text_seq,
+            // Only a composite has one, and `composite::host::emit` its events.
+            subject: 0,
             kind,
         })
     }

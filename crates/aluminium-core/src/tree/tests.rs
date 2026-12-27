@@ -110,6 +110,7 @@ fn an_ops_only_client_builds_the_counter_and_updates_it_on_click() {
         [AppEvent::Node {
             id: BUTTON,
             seq: 0,
+            subject: 0,
             kind: NodeEventKind::Clicked
         }]
     );

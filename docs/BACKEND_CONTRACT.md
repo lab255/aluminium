@@ -2753,7 +2753,9 @@ Version 20 (W6-L2) lets a `SetToolbar` repeat the ids of items that stay, which
 the backend must then keep ([Toolbars](#toolbars)): the encoding of
 `SetToolbar` is as it was, so **a backend outside this repository has to be
 changed by hand**. Version 21 (W6-Q) changes nothing for a backend: every
-composite kind takes `subject` in the ops ([BINDINGS.md](BINDINGS.md)).
+composite kind takes `subject` in the ops ([BINDINGS.md](BINDINGS.md)). Nor
+does version 22 (W6-Q2): that `subject` is a number, and the app events
+`Node` and `Command` say what they were produced for.
 A message with any other version is refused
 with a version error.
 

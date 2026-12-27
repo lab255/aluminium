@@ -222,7 +222,7 @@ const roots = {
   "a list's cell": (build, list) => {
     const factory = register({ build });
     const cell = { table: 900, row: 1, column: 0, mount: 1 };
-    runtime.dispatch([{ Node: { id: list, seq: 0, kind: { CellsWanted: [{ cell, factory }] } } }]);
+    runtime.dispatch([{ Node: { id: list, seq: 0, subject: 0, kind: { CellsWanted: [{ cell, factory }] } } }]);
   },
 };
 for (const [what, open] of Object.entries(roots)) {
@@ -291,13 +291,41 @@ for (const [kind, build] of Object.entries(rowed)) {
       const [{ SetCommands: commands }] = first.filter((op) => op.SetCommands);
       const [callback] = JSON.stringify(commands).match(/(?<="callback":)\d+/);
       // The core tells whose menu it shows, and what was chosen in it.
-      runtime.dispatch([{ Node: { id: list, seq: 0, kind: { RowMenuShown: ['ada', 'bea'] } } }]);
+      runtime.dispatch([{ Node: { id: list, seq: 0, subject: 0, kind: { RowMenuShown: ['ada', 'bea'] } } }]);
       change({ stores, off, account });
-      runtime.dispatch([{ Command: { id: 'remove', callback: Number(callback), window: 1 } }]);
+      runtime.dispatch([{ Command: { id: 'remove', callback: Number(callback), window: 1, row_menu: { node: list, subject: 0, keys: ['ada', 'bea'] } } }]);
       assert.deepEqual(ran, runs ? ['ada+bea'] : [], `${kind}, ${what}`);
     }
   });
 }
+
+test('a choice in a menu that went is for nothing, also once there is another', async () => {
+  for (const other of [false, true]) {
+    const stores = [0, 1].map(() => new RowStore(['ada']));
+    const [at, menu] = [signal(0), signal(true)];
+    const ran = [];
+    const contextMenu = [{ title: 'Remove', onInvoke: (keys) => ran.push(keys.join()) }];
+    const rows = Dyn(() => {
+      const items = stores[at.get()];
+      return ui.List({ items, key: (name) => name, row: (title) => ({ title }), ...(menu.get() ? { contextMenu } : {}) });
+    });
+    await sent(() => shown.set(() => Text('')));
+    const first = await sent(() => shown.set(() => rows));
+    const node = first.find((op) => op.SetContextMenu).SetContextMenu.id;
+    const [callback] = JSON.stringify(first.find((op) => op.SetCommands)).match(/(?<="callback":)\d+/);
+    const choose = (subject) =>
+      runtime.dispatch([{ Command: { id: 'remove', callback: Number(callback), window: 1, row_menu: { node, subject, keys: ['ada'] } } }]);
+    choose(0);
+    assert.deepEqual(ran, ['ada']);
+    await sent(() => menu.set(false));
+    choose(0);
+    // No menu follows the rows while there is none.
+    if (other) await sent(() => at.set(1));
+    await sent(() => menu.set(true));
+    choose(0);
+    assert.deepEqual(ran, ['ada'], `another store: ${other}`);
+  }
+});
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));
 

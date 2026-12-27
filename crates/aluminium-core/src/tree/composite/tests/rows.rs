@@ -132,8 +132,13 @@ fn a_lists_line_count_reaches_its_edited_rows() {
 // ---------------------------------------------------------------------------
 // Hosted views, sorting, menus
 
-use crate::protocol::{CellKey, ColumnId, Event, SortDirection, WidgetId};
-use crate::tree::{CallbackId, CommandSpec, MenuEntrySpec, OpError as Error, StandardCommandsSpec};
+use crate::protocol::{
+    AlertButton, AlertOptions, CellKey, ColumnId, Event, SortDirection, WidgetId,
+};
+use crate::tree::{
+    CallbackId, CommandGroupSpec, CommandSpec, MenuEntrySpec, OpError as Error, RowMenuChoice,
+    StandardCommandsSpec,
+};
 
 /// The ways rows are shown: a kind, its `buildRows`, and whether the
 /// backend has tables.
@@ -868,6 +873,7 @@ fn a_client_that_sorts_is_asked_and_the_table_leaves_the_rows_alone() {
             let asked = AppEvent::Node {
                 id: NodeId(1),
                 seq: 0,
+                subject: 0,
                 kind: NodeEventKind::SortRequested {
                     column: "name".into(),
                     direction,
@@ -1217,6 +1223,90 @@ fn an_open_row_menu_keeps_what_it_was_opened_for() {
     }
 }
 
+/// Each command chosen in a menu of rows says whose menu that was, as it was
+/// when it opened: also after the user was asked, and the client went on to
+/// other rows meanwhile. A command chosen elsewhere says nothing of the kind.
+#[test]
+fn a_command_of_a_row_menu_names_what_the_menu_was_opened_for() {
+    let sidebar = ("Sidebar", "All", false);
+    for way in WAYS.into_iter().chain([sidebar]) {
+        let (kind, build_rows, tables) = way;
+        for asks in [false, true] {
+            let at = format!("{way:?}, asks {asks}");
+            let mut stop = command("stop", 5);
+            if asks {
+                let mut confirm = AlertOptions::new("Stop?");
+                confirm.buttons = vec![AlertButton::new("Stop").role(ButtonRole::Default)];
+                stop.confirm = Some(confirm);
+            }
+            let mut ops = vec![
+                Op::SetCommands {
+                    commands: vec![stop],
+                    groups: vec![(
+                        CommandGroupSpec::File,
+                        vec![MenuEntrySpec::Command("stop".into())],
+                    )],
+                    standard: StandardCommandsSpec::default(),
+                },
+                create(1, kind),
+                items(kind, &["ada", "bea"]),
+                menu_of(1, &["stop"]),
+                prop(1, "subject", Value::Int(3)),
+            ];
+            if kind != "Sidebar" {
+                ops.push(prop(1, "buildRows", text(build_rows)));
+            }
+            if kind == "Table" {
+                ops.push(name_column());
+            }
+            ops.push(open(1));
+            let mut ui = client_on(tables, &ops);
+            // The menu bar comes with it.
+            let batch = ui.core().init();
+            ui.apply_mutations(batch);
+            heard(&mut ui);
+            let answer = |ui: &mut HeadlessUi| {
+                if asks {
+                    let alert = *ui.alerts.keys().next().expect("it asks");
+                    ui.complete_alert(alert, Some(0));
+                }
+            };
+            let menus = |events: &[AppEvent]| -> Vec<Option<RowMenuChoice>> {
+                let menus = events.iter().filter_map(|e| match e {
+                    AppEvent::Command { row_menu, .. } => Some(row_menu.clone()),
+                    _ => None,
+                });
+                menus.collect()
+            };
+            assert!(context_click(&mut ui, Some("ada")), "{at}");
+            ui.choose_context_menu_item(&["stop"]).unwrap();
+            if asks {
+                ui.core()
+                    .apply_ops(&[prop(1, "subject", Value::Int(4))])
+                    .unwrap();
+                ui.flush();
+            }
+            answer(&mut ui);
+            let events = heard(&mut ui);
+            let chosen = RowMenuChoice::new(NodeId(1), 3, vec!["ada".into()]);
+            assert_eq!(menus(&events), [Some(chosen)], "{at}");
+            let shown = events.iter().find_map(|e| match e {
+                AppEvent::Node {
+                    subject,
+                    kind: NodeEventKind::RowMenuShown(_),
+                    ..
+                } => Some(*subject),
+                _ => None,
+            });
+            assert_eq!(shown, Some(3), "{at}");
+
+            ui.choose_menu_item(&["File", "stop"]).unwrap();
+            answer(&mut ui);
+            assert_eq!(menus(&heard(&mut ui)), [None], "{at}: from the menu bar");
+        }
+    }
+}
+
 /// The client hands the node on to other rows with the same keys, and says so:
 /// the open menu closes, though the new one would read the same. Without the
 /// word it goes on, as the node stands for what it stood for.
@@ -1241,7 +1331,7 @@ fn an_open_row_menu_closes_when_its_node_stands_for_other_rows() {
             assert!(context_click(&mut ui, title), "{at}");
             let item = ui.context_menu_item(&["stop"]).expect("a menu").id;
             heard(&mut ui);
-            let subject = tell.then(|| prop(1, "subject", Value::Null));
+            let subject = tell.then(|| prop(1, "subject", Value::Int(1)));
             let mut ops: Vec<Op> = subject.into_iter().collect();
             ops.push(items(kind, &["ada", "bea"]));
             apply(&mut ui, &ops);
@@ -1288,7 +1378,7 @@ fn a_row_menu_closes_wherever_subject_stands_in_the_batch() {
                 prop(1, "label", text("People")),
             ];
             if let Some(at) = told {
-                ops.insert(at, prop(1, "subject", Value::Null));
+                ops.insert(at, prop(1, "subject", Value::Int(1)));
             }
             apply(&mut ui, &ops);
             let closed = ui.context_menu.is_none();

@@ -117,13 +117,16 @@ never panic, whatever their input.
 
 | Event | When |
 |---|---|
-| `Node { id, seq, kind }` | A node reported an event it listens for: `Clicked`, `TextChanged { text, composing }`, `Submitted`, `Toggled`, `ValueChanged`, `SelectionChanged`, `HoverChanged`, `FocusChanged`, `KeyDown`; and a composite's semantic events: `Invoked`, `Selected(keys)`, `Activated(keys)`, `Dismissed`, `SplitChanged`, `Navigated(url)`, `TitleChanged(title)`, `Message(text)`. |
+| `Node { id, seq, subject, kind }` | A node reported an event it listens for: `Clicked`, `TextChanged { text, composing }`, `Submitted`, `Toggled`, `ValueChanged`, `SelectionChanged`, `HoverChanged`, `FocusChanged`, `KeyDown`; and a composite's semantic events: `Invoked`, `Selected(keys)`, `Activated(keys)`, `Dismissed`, `SplitChanged`, `Navigated(url)`, `TitleChanged(title)`, `Message(text)`. |
 | `Window { window, kind }` | A window the binding opened: `CloseRequested`, `Resized`, `AppearanceChanged`, `ScaleChanged`. |
 | `Timer { id }` | A binding timer fired. A one-shot timer is gone afterwards. |
 | `Rejected { error }` | A batch posted through a `UiHandle` failed (see above). |
 
 The shell's: `Alert { id, button, suppressed }`, `FileDialog { id,
-paths }`, `Dialog { id, action }`, `Command { id, callback, window }`,
+paths }`, `Dialog { id, action }`, `Command { id, callback, window,
+row_menu }` (`row_menu` is `{ node, subject, keys }` when it was chosen in the
+menu of rows of a list, table or sidebar, as they were when it opened, and
+`null` anywhere else),
 `CallbacksRetired { callbacks }`, `ToolbarSearch { window, item, text }`,
 `ToolbarChoice { window, item, selected }`, `ToastAction { window, id,
 callback }` and `Undeliverable { event, error }`.
@@ -140,7 +143,7 @@ More node events, with the `EventMask` bit that asks for each:
 | `CellInput`, `CellsResized { columns, rows }` | `CELLS` (15) | What the user typed or did in a cell grid, and how many whole cells fit. |
 | `CellsCleared` | `CELLS` | The user chose Clear in a cell grid's menu, and its screen and history are empty. Empty yours, and send a whole frame: a partial one that was on its way fills only the cells it names. |
 | `CellsWanted(Vec<CellRequest>)`, `CellsReleased` | always sent | Rows with views of the client's came and went. |
-| `RowMenuShown(keys)` | always sent | The menu the client gave a list, table or sidebar opened for these rows: the selection, or the one row outside it. It comes before every command of that menu. |
+| `RowMenuShown(keys)` | always sent | The menu the client gave a list, table or sidebar opened for these rows: the selection, or the one row outside it. It comes before every command of that menu, each of which names them too. |
 
 **Views in rows.** A record of a `Table`'s cell (`view`) or of a `List`'s
 row (`accessory`) may name a cell factory, a `CallbackId`. When the row is
@@ -245,18 +248,38 @@ from it.
   the composite is shown are kept. No re-render, theme or new widget takes
   one again; any other prop re-renders the composite, and the
   reconciler patches only what changed.
-  Every kind takes one more name, `subject` (since `PROTOCOL_VERSION` 21,
-  the current one), with any value: the node stays and stands for something
+  Every kind takes one more name, `subject`, with a number that the binding
+  chooses, an `Int` that is not negative (since `PROTOCOL_VERSION` 22, the
+  current one; anything else is a `BadPropValue`): the node stays and stands for something
   else from now on (another account's rows, another record's date). A menu, a
   calendar or a colour panel the user has open on it was for what it stood
   for, and closes with nothing chosen; a date or a colour typed in a picker
   and not written yet is dropped. A binding that hands a node on sends it in
   the batch with the new props, unless it knows that both are of the same
   thing. Its place in the batch does not matter: nothing that a rebuild in
-  front of it keeps for the control goes to the node. What the user did
-  before the batch may still arrive after it was made: a binding whose
-  handlers read its own state checks a choice against that state before it
-  runs one.
+  front of it keeps for the control goes to the node. Every one means
+  something else, also with the number the node had; what that is for is
+  below.
+
+  **Late events.** The core and the app run apart, so what the user did may
+  reach the binding after it went on. Each `Node` event has the `subject` the
+  core had last been given for the node when it produced the event, 0 before
+  the first, and a `Command` chosen in a menu of rows has the one from when
+  the menu opened. The binding gives a node a new number each time, keeps the
+  last, and drops a choice or a value with another one: it was made for what
+  the node stood for before. In doubt it is dropped, as the user can choose
+  again and cannot take back what happened to another record. Of a menu of
+  rows it checks the keys in `row_menu` as well, against the rows it has now:
+  a row that is gone or disabled runs nothing. The npm package does this for
+  the menus of rows, `Select` and the date, time and colour pickers. Two
+  things follow:
+  * If the core refuses a batch before it comes to the `subject` in it, the
+    binding's number is ahead, and those events of the node are dropped until
+    the next `subject` that arrives. A refused batch is a bug in the binding.
+  * A binding that cannot tell whether a new value is another record or the
+    next step of a drag sends no `subject`, and then the event is taken for
+    the new one. That is a picker given a plain value in the npm package: it
+    needs a key.
 * **Widget props**: `SetProp` on a composite sets a prop of the view it
   builds, if the kind takes it: its names are the schema's `clientProps`.
   Every kind with a view of its own takes `Hidden`; one that builds a
@@ -572,6 +595,9 @@ protocol, the ops and app events above, `NodeKind::CellGrid`, three
 refused.
 Version 20 (W6-L2) added `NodeEventKind::{CellsCleared,
 AccessibilityAdjusted, RowMenuShown}`.
+Version 21 (W6-Q) let every composite kind take `subject`.
+Version 22 (W6-Q2) made that a number, and added `Node`'s `subject` and
+`Command`'s `row_menu`.
 
 ## Dev mode
 

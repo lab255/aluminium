@@ -29,7 +29,7 @@
 
 use super::tree::{
     AppEvent, CallbackId, CellRequest, CommandGroupSpec, CommandSpec, MenuEntrySpec, NodeEventKind,
-    NodeId, Op, OpError, StandardCommandsSpec, ToolbarItemRoleSpec, ToolbarItemSpec,
+    NodeId, Op, OpError, RowMenuChoice, StandardCommandsSpec, ToolbarItemRoleSpec, ToolbarItemSpec,
 };
 use super::CoreInner;
 use crate::components::shell::{
@@ -287,6 +287,8 @@ struct Registered {
     command: Command,
     state: Rc<CommandState>,
     spec: Rc<CommandSpec>,
+    /// Reports it, as chosen in a menu of rows or elsewhere.
+    run: Rc<dyn Fn(Option<RowMenuChoice>)>,
 }
 
 impl Registered {
@@ -343,6 +345,8 @@ impl OpsCommands {
 /// The ops client's shell state, kept in the core.
 #[derive(Default)]
 pub(crate) struct ShellOps {
+    /// The last `subject` of each node that was given one.
+    subjects: HashMap<NodeId, u64>,
     /// Alert, file panel and dialog ids used so far: an id is used once.
     requests: HashSet<u64>,
     ledger: Rc<Ledger>,
@@ -409,10 +413,22 @@ impl ShellOps {
             }
         }
         let cells = self.cells.of_table(id);
-        if cells.is_empty() {
-            return Vec::new();
-        }
-        self.release(cells)
+        let contents = match cells.is_empty() {
+            true => Vec::new(),
+            false => self.release(cells),
+        };
+        self.subjects.remove(&id);
+        contents
+    }
+
+    /// The client gave the composite `id` this `subject`.
+    pub(crate) fn set_subject(&mut self, id: NodeId, subject: u64) {
+        self.subjects.insert(id, subject);
+    }
+
+    /// The last `subject` of node `id`, for an event it has now.
+    pub(crate) fn subject_of(&self, id: NodeId) -> u64 {
+        self.subjects.get(&id).copied().unwrap_or(0)
     }
 
     /// End `cells`: one `CellsReleased` per table names those that were
@@ -449,6 +465,7 @@ impl ShellOps {
             outbox.event(AppEvent::Node {
                 id: table,
                 seq: 0,
+                subject: self.subject_of(table),
                 kind: NodeEventKind::CellsReleased(keys),
             });
         }
@@ -971,17 +988,20 @@ fn command(spec: &CommandSpec, ledger: &Rc<Ledger>, outbox: &Outbox) -> Register
     }
     let registration = ledger.register(spec.callback);
     let (id, callback, outbox) = (spec.id.clone(), spec.callback, outbox.clone());
-    let c = c.on_invoke(move || {
+    let run: Rc<dyn Fn(Option<RowMenuChoice>)> = Rc::new(move |row_menu| {
         let _held = &registration;
         let window = super::WindowHandle::current().map(|w| w.id());
         outbox.event(AppEvent::Command {
             id: id.clone(),
             callback,
             window,
+            row_menu,
         });
     });
+    let anywhere = run.clone();
     Registered {
-        command: c,
+        command: c.on_invoke(move || anywhere(None)),
+        run,
         state,
         spec: Rc::new(spec.clone()),
     }
@@ -1247,14 +1267,13 @@ fn install_commands(rc: &Rc<RefCell<CoreInner>>) {
 }
 
 /// The ops client's current command `id`.
+fn registered(rc: &Rc<RefCell<CoreInner>>, id: &str) -> Option<Registered> {
+    let inner = rc.borrow();
+    inner.shell_ops.commands.as_ref()?.by_id.get(id).cloned()
+}
+
 fn current_command(rc: &Rc<RefCell<CoreInner>>, id: &str) -> Option<Command> {
-    rc.borrow()
-        .shell_ops
-        .commands
-        .as_ref()?
-        .by_id
-        .get(id)
-        .map(|c| c.command.clone())
+    registered(rc, id).map(|c| c.command)
 }
 
 fn is_known(inner: &CoreInner, id: &str) -> bool {
@@ -1496,6 +1515,7 @@ fn set_context_menu(
 pub(crate) fn client_menu(
     rc: &Rc<RefCell<CoreInner>>,
     id: NodeId,
+    rows: Option<RowMenuChoice>,
 ) -> Option<Rc<dyn Fn() -> crate::view::Menu>> {
     rc.borrow().shell_ops.context_menus.get(&id)?;
     let weak = Rc::downgrade(rc);
@@ -1505,19 +1525,34 @@ pub(crate) fn client_menu(
             return menu;
         };
         let entries = rc.borrow().shell_ops.context_menus.get(&id).cloned();
-        context_entries(&rc, menu, &entries.unwrap_or_default())
+        context_entries(&rc, menu, &entries.unwrap_or_default(), rows.as_ref())
     }))
 }
 
-/// The row menu of composite `id` opens for the rows `keys`. In the order
-/// of the commands it may invoke.
-pub(crate) fn row_menu_shown(rc: &Rc<RefCell<CoreInner>>, id: NodeId, keys: Vec<String>) {
-    let outbox = rc.borrow().shell_ops.outbox();
-    outbox.event(AppEvent::Node {
-        id,
-        seq: 0,
-        kind: NodeEventKind::RowMenuShown(keys),
-    });
+/// The row menu of composite `id`, which opens for the rows `keys`. The client
+/// hears of it before the commands it may invoke, and each of those says whose
+/// menu it was chosen in, as that is now.
+pub(crate) fn row_menu(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: NodeId,
+    keys: Vec<String>,
+) -> crate::view::Menu {
+    let subject = rc.borrow().shell_ops.subject_of(id);
+    let rows = RowMenuChoice::new(id, subject, keys.clone());
+    let menu = match client_menu(rc, id, Some(rows)) {
+        Some(menu) => menu(),
+        None => crate::view::Menu::new(""),
+    };
+    if !menu.is_empty() {
+        let outbox = rc.borrow().shell_ops.outbox();
+        outbox.event(AppEvent::Node {
+            id,
+            seq: 0,
+            subject,
+            kind: NodeEventKind::RowMenuShown(keys),
+        });
+    }
+    menu
 }
 
 /// The context menu the ops client gave the node of `widget`, as the
@@ -1536,7 +1571,7 @@ pub(crate) fn context_menu_source(
         build: crate::view::presentation::menu_of_widget(move || {
             let mut menu = crate::view::Menu::new("");
             if let Some(rc) = weak.upgrade() {
-                menu = context_entries(&rc, menu, &entries);
+                menu = context_entries(&rc, menu, &entries, None);
             }
             menu
         }),
@@ -1549,6 +1584,7 @@ fn context_entries(
     rc: &Rc<RefCell<CoreInner>>,
     mut menu: crate::view::Menu,
     entries: &[MenuEntrySpec],
+    rows: Option<&RowMenuChoice>,
 ) -> crate::view::Menu {
     let shell = rc
         .borrow()
@@ -1559,13 +1595,17 @@ fn context_entries(
     for entry in entries {
         match entry {
             MenuEntrySpec::Command(id) => {
-                if let (Some(command), Some(shell)) = (current_command(rc, id), &shell) {
+                if let (Some(found), Some(shell)) = (registered(rc, id), &shell) {
+                    let mut command = found.command;
+                    if let Some(rows) = rows.cloned() {
+                        command = command.on_invoke(move || (found.run)(Some(rows.clone())));
+                    }
                     menu = menu.item(shell.menu_item(&command));
                 }
             }
             MenuEntrySpec::Separator => menu = menu.separator(),
             MenuEntrySpec::Submenu { title, entries } => {
-                let sub = context_entries(rc, crate::view::Menu::new(title.clone()), entries);
+                let sub = context_entries(rc, crate::view::Menu::new(title.clone()), entries, rows);
                 menu = menu.submenu(sub);
             }
         }
@@ -1749,6 +1789,7 @@ fn want(
     outbox.event(AppEvent::Node {
         id: table,
         seq: 0,
+        subject: inner.shell_ops.subject_of(table),
         kind: NodeEventKind::CellsWanted(sent),
     });
 }

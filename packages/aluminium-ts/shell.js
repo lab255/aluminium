@@ -54,12 +54,12 @@ export function replaceCallbacks(instead) {
 
 export const held = () => ({ callbacks: callbacks.size, requests: requests.size });
 
-function invoke(id, window, what) {
+function invoke(id, window, what, ...args) {
   const run = callbacks.get(id);
   if (!run) return;
   I.handling(window);
   try {
-    run();
+    run(...args);
   } catch (e) {
     I.report(`error in ${what}`, e);
   }
@@ -333,7 +333,7 @@ function inPlatformOrder(buttons) {
 function wireCommand(item) {
   let known = registered.get(item.id);
   if (!known || known.handler !== item.handler) {
-    known = { handler: item.handler, callback: register(() => item.run()) };
+    known = { handler: item.handler, callback: register((keys) => item.run(keys)) };
     registered.set(item.id, known);
   }
   const { enabled, checked } = item;
@@ -400,9 +400,11 @@ export function configureMenu(m, value, rows) {
     if (!m.menu) return;
     dropMenu(m);
     I.emit({ SetContextMenu: { id: m.id, entries: [] } });
+    // Nobody follows its rows from here on (see `rowsFrom`).
+    if (rows) I.ofAnother(m);
     return;
   }
-  const menu = (m.menu ??= { items: new Map(), keys: [], shown: [], subjects: m.subjects, sent: '[]' });
+  const menu = (m.menu ??= { items: new Map(), sent: '[]' });
   createEffect(() => {
     const items = new Map();
     let wire;
@@ -412,9 +414,7 @@ export function configureMenu(m, value, rows) {
         const item = command(o, `@${m.id}/${path}`, 'a menu item');
         if (rows) {
           if (o.confirm !== undefined) throw new I.ViewError("a row's menu item takes no 'confirm': ask with showAlert()");
-          item.run = () => {
-            if (stillThere(m, menu)) o.onInvoke(menu.keys);
-          };
+          item.run = (keys) => o.onInvoke(keys);
         }
         item.menu = menu;
         return item;
@@ -437,16 +437,25 @@ export function configureMenu(m, value, rows) {
 }
 
 /**
- * Whether a choice in the row menu of `m` still acts on what the user saw. It
- * was made before the core heard of what the app changed since: where the node
- * is of something else by now, or a row is gone or disabled, nothing runs.
+ * The app's own keys of the rows that a choice in their menu was made for, or
+ * `null` where it acts on something else by now: the core made it before it
+ * heard of what the app changed since. The node is of something else, or a row
+ * is gone or disabled.
  */
-function stillThere(m, menu) {
-  if (menu.subjects !== m.subjects) return false;
-  if (m.rows) return m.rows.mayActOn(menu.shown);
+function chosenRows({ node, subject, keys }) {
+  const m = I.nodes.get(node);
+  if (!m?.menu || m.subject !== subject) return null;
+  if (m.rows) return m.rows.mayActOn(keys) ? m.rows.raws(keys) : null;
   // A sidebar's; a record without a key goes by its place.
-  const records = [...m.sources.values()].flatMap(({ value }) => value ?? []);
-  return menu.shown.every((key) => records.some((r) => r.key === undefined || String(r.key) === key));
+  const keyOf = (record, i) => String(record.key ?? i);
+  const there = new Set([...m.sources.values()].flatMap(({ value }) => (value ?? []).map(keyOf)));
+  return keys.every((key) => there.has(key)) ? keys : null;
+}
+
+/** A command was chosen; one of a menu of rows is for those, or for nothing. */
+function commandEvent({ id, callback, window, row_menu: menu }) {
+  const keys = menu ? chosenRows(menu) : undefined;
+  if (keys !== null) invoke(callback, window, `the command '${id}'`, keys);
 }
 
 /** The node `m` is gone, or has no menu any more. */
@@ -875,7 +884,7 @@ export function showToast(options) {
 
 /** Handle an event of the app that is not a node's or a window's. */
 export function shellEvent(event) {
-  if (event.Command) invoke(event.Command.callback, event.Command.window, `the command '${event.Command.id}'`);
+  if (event.Command) commandEvent(event.Command);
   else if (event.CallbacksRetired) retire(event.CallbacksRetired.callbacks);
   else if (event.ToastAction) invoke(event.ToastAction.callback, event.ToastAction.window, "a toast's action");
   else if (event.ToolbarSearch) toolbarEvent(event.ToolbarSearch.window, event.ToolbarSearch.item, 'Search', 'text', event.ToolbarSearch.text);

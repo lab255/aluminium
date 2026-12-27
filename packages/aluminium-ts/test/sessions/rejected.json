@@ -1,0 +1,20 @@
+[
+  { "name": "the core refused what said that the rows are others: their menu runs nothing", "do": [
+    {"cmd": "menu", "path": ["Account", "Broken switch"]},
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "0: nothing"},
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "choose", "path": ["Delete"]},
+    {"check": "text", "is": "0: nothing"}
+  ] },
+  { "name": "and once it hears of the next ones, theirs does", "do": [
+    {"cmd": "menu", "path": ["Account", "Switch"]},
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "1: erase 0/42"},
+    {"cmd": "contextMenu", "label": "Item 42"},
+    {"cmd": "choose", "path": ["Delete"]},
+    {"check": "text", "is": "2: delete in 0"}
+  ] }
+]

@@ -86,7 +86,12 @@ fn named(value: Value, is: &Value) -> Value {
 }
 
 fn play(name: &str) {
-    let ScriptApp { app, errors, .. } = load_app(&session(&format!("{name}.ts"))).expect("load");
+    assert!(play_with(name, name).is_empty());
+}
+
+/// Play `name`.json against `app`.ts: the errors that the app reported.
+fn play_with(name: &str, app: &str) -> Vec<String> {
+    let ScriptApp { app, errors, .. } = load_app(&session(&format!("{app}.ts"))).expect("load");
     let mut ui = app.headless();
     let script = std::fs::read_to_string(session(&format!("{name}.json"))).expect("the script");
     let script: Value = serde_json::from_str(&script).expect("JSON");
@@ -109,7 +114,9 @@ fn play(name: &str) {
             }
         }
     }
-    assert!(errors.is_empty(), "{:?}", errors.messages());
+    let reported = errors.messages();
+    println!("{reported:?}");
+    reported
 }
 
 /// The same random changes of a form or a list, made with the core's own
@@ -131,6 +138,17 @@ fn mixed() {
          ALUMINIUM_BLESS=1 cargo test -p aluminium-js --test sessions mixed"
     );
     play("mixed");
+}
+
+// `late.json` is not here: this engine runs on the UI thread and hears of what
+// the user did before they can do more, so no event of its is late.
+
+/// The core refuses a batch with a `subject`: until the next one the node's
+/// events are of nothing that the package knows.
+#[test]
+fn rejected() {
+    let reported = play_with("rejected", "late");
+    assert_eq!(reported.len(), 1, "{reported:?}");
 }
 
 #[test]

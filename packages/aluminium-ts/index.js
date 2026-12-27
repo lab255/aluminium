@@ -1947,6 +1947,9 @@ function sameSource(a, b) {
   return !isSignal(a.given) && !isSignal(b.given) && a.value === b.value;
 }
 
+/** No rows, where there were some: any that come later are others. */
+const NO_ROWS = { given: undefined, value: undefined, store: false };
+
 /** The rows of `m` (those of its prop `name`) come from `source` now. */
 function rowsFrom(m, name, source) {
   const before = m.sources.get(name);
@@ -1960,9 +1963,18 @@ function rowsFrom(m, name, source) {
  */
 function ofAnother(m) {
   if (m.keys.length > 0 || m.inKeyed) return;
-  m.subjects++;
-  emit({ SetCompositeProp: { id: m.id, name: 'subject', value: 'Null' } });
+  m.subject++;
+  emit({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
 }
+
+/** What an event of a select or picker is of, where it is a choice or a value. */
+const OF_SUBJECT = new Set(['SelectionChanged', 'DateChanged', 'ColorChanged', 'TextChanged']);
+
+/**
+ * Whether the core produced an event, `subject` in it, before it heard that
+ * the node is of something else: what the user chose or typed was for that.
+ */
+const isLate = (m, event, subject) => subject !== m.subject && EDITED.has(m.view.spec.name) && OF_SUBJECT.has(event);
 
 /**
  * Whether the select or picker `view` edits another thing than `old`. In doubt
@@ -2004,6 +2016,7 @@ function configureComponent(m, view, win, fresh, content) {
   if (old) {
     for (const name of old.values.keys()) {
       if (view.values.has(name)) continue;
+      if (m.sources.has(name)) m.sources.set(name, NO_ROWS);
       emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
       if (name === NAMED_BY.get(spec.name)) m.name = undefined;
     }
@@ -2106,14 +2119,12 @@ function followSlot(view, slot, builder, win, show) {
   });
 }
 
-function componentEvent(m, seq, kind) {
+function componentEvent(m, seq, kind, subject = m.subject) {
   let [event, payload] = typeof kind === 'string' ? [kind, undefined] : Object.entries(kind)[0];
   const { view } = m;
   if (dev !== null) dev.componentEvent(m, event, payload);
-  if (event === 'RowMenuShown') {
-    if (m.menu) Object.assign(m.menu, { keys: m.rows ? m.rows.raws(payload) : payload, shown: payload, subjects: m.subjects });
-    return;
-  }
+  // Each command chosen in it names its rows (see `chosenRows` in shell.js).
+  if (event === 'RowMenuShown' || isLate(m, event, subject)) return;
   if (view.adapter && view.adapter.event(m, event, payload)) return;
   let value = payload;
   let more;
@@ -2392,7 +2403,7 @@ class M {
     this.on = view.on;
     this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
     this.inKeyed = false; // whether a scope round it has a part of that path
-    this.subjects = 0; // how often it went on as something else (see `ofAnother`)
+    this.subject = 0; // counts how often it went on as something else (see `ofAnother`)
     this.sources = new Map(); // where its rows come from, by prop
     this.key = undefined; // that path among its siblings, while they are matched
     this.name = undefined; // what it goes by without one, as it is shown
@@ -3087,11 +3098,11 @@ function call(m, slot, value) {
   }
 }
 
-function nodeEvent(id, seq, kind) {
+function nodeEvent({ id, seq, subject, kind }) {
   const m = nodes.get(id);
   if (!m) return;
   handlerWindow = m.win;
-  if (m.view instanceof Component) return componentEvent(m, seq, kind);
+  if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
   if (kind === 'Clicked') return call(m, 'click');
   if (kind === 'Submitted') return call(m, 'submit');
   const [name, value] = Object.entries(kind)[0];
@@ -3158,7 +3169,7 @@ function dispatch(events) {
     // Each event is its own batch, as in the core: effects run once per
     // event, after its handler.
     batch(() => {
-      if (event.Node) nodeEvent(event.Node.id, event.Node.seq, event.Node.kind);
+      if (event.Node) nodeEvent(event.Node);
       else if (event.Window) windowEvent(event.Window.window, event.Window.kind);
       else if (event.Timer && isFrameTimer(event.Timer.id)) framesDue(event.Timer.id);
       else if (event.Timer) {
@@ -3271,6 +3282,7 @@ export const __internals = {
   handling,
   host,
   isReactive,
+  ofAnother,
   rowsFrom,
   maker,
   makeWindow,

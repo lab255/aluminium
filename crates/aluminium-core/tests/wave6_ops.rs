@@ -402,6 +402,7 @@ fn a_command_runs_from_the_menu_bar_with_its_window() {
             id: "file.save".into(),
             callback: CallbackId(1),
             window: Some(W),
+            row_menu: None,
         }]
     );
 }
@@ -442,6 +443,7 @@ fn a_command_replaced_and_disabled_while_its_menu_is_open_runs_then_retires() {
                 id: "file.save".into(),
                 callback: CallbackId(1),
                 window: Some(W),
+                row_menu: None,
             },
             AppEvent::CallbacksRetired {
                 callbacks: vec![CallbackId(1)]
