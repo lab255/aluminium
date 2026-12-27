@@ -1486,11 +1486,12 @@ impl Table {
         host.canvas().clone()
     }
 
-    /// How far the rows are scrolled: down, from the first one's top, and
-    /// sideways.
+    /// The rows' point at the table's top-left corner (`NativeGeometry`):
+    /// how far they are scrolled, less the header above them.
     pub(crate) fn scroll_offset(&self) -> (f32, f32) {
-        let state = &self.inner.borrow().state;
-        (state.sideways() as f32, state.offset() as f32)
+        let inner = self.inner.borrow();
+        let down = inner.state.offset() - self.header_height_with(&inner);
+        (inner.state.sideways() as f32, down as f32)
     }
 
     /// Place each host at its cell's bounds in the rows' area, or away if
