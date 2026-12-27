@@ -99,6 +99,9 @@ pub(crate) struct CoreInner {
     keyboard_platform: Option<crate::theme::Platform>,
     /// Builder-layer hosts (`Dyn`, keyed lists), by node.
     hosts: HashMap<NodeId, Host>,
+    /// Where a mounted view said it is among its siblings
+    /// ([`View::key`](crate::view::View::key)), by its node.
+    places: HashMap<NodeId, Rc<crate::view::Place>>,
     /// Nodes that publish the width layout gave them
     /// ([`Interaction::shown_width`](crate::view::Interaction)).
     shown_widths: Vec<(NodeId, crate::reactive::Signal<f32>)>,
@@ -226,6 +229,7 @@ impl CoreInner {
     fn forget_widgets(&mut self, removed: tree::store::Removed) {
         for node in removed.nodes {
             self.hosts.remove(&node);
+            self.places.remove(&node);
         }
         for id in removed.widgets {
             // App closures (and what they capture) are dropped once the
@@ -344,6 +348,7 @@ mod events;
 mod focus;
 mod focus_ring;
 mod interaction;
+mod matching;
 pub(crate) mod modal_focus;
 pub(crate) mod mount;
 pub(crate) mod overlay;
@@ -414,6 +419,7 @@ impl UiCore {
             tree: Tree::new(),
             keyboard_platform: None,
             hosts: HashMap::new(),
+            places: HashMap::new(),
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),
             press: None,

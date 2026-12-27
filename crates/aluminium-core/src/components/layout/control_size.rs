@@ -2,7 +2,7 @@
 
 use crate::protocol::{ControlSize, Prop};
 use crate::reactive::{provide_context, use_context};
-use crate::view::{ElementKind, KeyedDriver, KeyedView, ScopedView, View, ViewNode};
+use crate::view::{ElementKind, KeyedDriver, KeyedView, ScopedView, View, ViewNode, ViewShape};
 use std::cell::RefCell;
 use std::mem::discriminant;
 use std::rc::Rc;
@@ -88,12 +88,15 @@ impl From<ControlSizeScope> for View {
             Content::Built(view) => Content::Built(inherit(view, size)),
             build => build,
         };
-        let inline = match &content {
-            Content::Built(view) => view.stands_for(),
-            Content::Build(_) => None,
+        // It mounts in its content's place.
+        let (inline, place, shape) = match &content {
+            Content::Built(view) => (view.stands_for(), view.place.clone(), view.shape()),
+            Content::Build(_) => (None, None, ViewShape::Unknown),
         };
         View {
+            place,
             node: ViewNode::Scoped(ScopedView {
+                shape,
                 build: Box::new(move || {
                     provide_context(InheritedControlSize(size));
                     match content {
@@ -128,6 +131,7 @@ fn is_sized(kind: ElementKind) -> bool {
 /// Give every sized control in `view` that has no size of its own `size`,
 /// now for the content that exists and at build time for the rest.
 pub(crate) fn inherit(view: View, size: ControlSize) -> View {
+    let place = view.place;
     let node = match view.node {
         ViewNode::Element(mut el) => {
             let own = discriminant(&Prop::ControlSize(size));
@@ -175,7 +179,7 @@ pub(crate) fn inherit(view: View, size: ControlSize) -> View {
             })),
         }),
     };
-    View { node }
+    View { node, place }
 }
 
 /// A keyed list whose rows inherit a control size.

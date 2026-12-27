@@ -396,6 +396,8 @@ pub(crate) struct ScopedView {
     /// The client's node this view stands for, as far as it is known before
     /// `build` runs.
     pub inline: Option<StandsFor>,
+    /// What it builds, as far as that is known before `build` runs.
+    pub shape: super::ViewShape,
 }
 
 /// The ops client's node a view stands for (see [`View::stands_for`]).

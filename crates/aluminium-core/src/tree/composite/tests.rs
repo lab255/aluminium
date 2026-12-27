@@ -3897,14 +3897,15 @@ fn text_and_surface_are_patched_in_place_and_follow_the_theme() {
     assert_ne!(ui.widget(ui.only(WidgetKind::Surface)).background, accent);
 }
 
-/// Node 1 as the inspector of a split view, which is built again when the
-/// theme's tier changes.
+/// Node 1 as the inspector of a split view with a saved state, which is
+/// another widget without one.
 fn in_an_inspector() -> Vec<Op> {
     let mut ops = vec![create(100, "NavigationSplit")];
     ops.extend(label(101, "content"));
     ops.extend([
         prop(100, "collapseBelow", Value::Number(0.0)),
         prop(100, "inspectorCollapseBelow", Value::Number(400.0)),
+        prop(100, "autosave", text("panes")),
         slot(100, "content", 101),
         slot(100, "inspector", 1),
         open(100),
@@ -3915,7 +3916,7 @@ fn in_an_inspector() -> Vec<Op> {
 /// Take node 1's `kind` widget down and build it again; the mutations.
 fn remount(ui: &mut HeadlessUi, kind: WidgetKind) -> Vec<Mutation> {
     let before = ui.only(kind);
-    let batch = apply_and_take(ui, &[app_theme(kit_spec())]);
+    let batch = apply_and_take(ui, &[prop(100, "autosave", Value::Null)]);
     assert_ne!(ui.only(kind), before, "a new widget");
     batch
 }
@@ -4563,6 +4564,7 @@ fn listed_in_scopes(
             let views = list.get().into_iter().enumerate().map(|(i, child)| {
                 let bare: View = match child {
                     Listed::Own(id) => View {
+                        place: None,
                         node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(NodeId(id))),
                     },
                     Listed::Inline(id) => view(id).inlined(NodeId(id)),
@@ -4610,11 +4612,36 @@ fn listed_widgets(ui: &HeadlessUi) -> Vec<(Option<u64>, crate::protocol::WidgetI
         .collect()
 }
 
+/// What keeping a nameless child is worth: a host, which may have the
+/// user's text in it, more than every plain text there can be.
+fn worth_of(child: Listed) -> usize {
+    match child {
+        Listed::Plain => 1,
+        _ => 1000,
+    }
+}
+
+/// The most two lists of nameless children have in common, in order.
+fn most_in_common(was: &[Listed], is: &[Listed]) -> usize {
+    match (was, is) {
+        ([one, was @ ..], [other, is @ ..]) if one == other => {
+            let both = worth_of(*one) + most_in_common(was, is);
+            let apart = most_in_common(was, &[&[*other], is].concat());
+            both.max(apart)
+                .max(most_in_common(&[&[*one], was].concat(), is))
+        }
+        ([_, less @ ..], [_, fewer @ ..]) => {
+            most_in_common(less, is).max(most_in_common(was, fewer))
+        }
+        _ => 0,
+    }
+}
+
 /// Adopted nodes, inline composites and a composite's own elements (plain,
 /// dynamic, keyed) at random in one list, each in scopes that come and go:
-/// what has an identity keeps its widget by that, and the others keep
-/// theirs in order up to the first of another shape, whatever moves around
-/// them. No widget is claimed twice.
+/// what has an identity keeps its widget by that, and as many of the others
+/// as can keep theirs in order, whatever moves around them. No widget is
+/// claimed twice.
 #[test]
 fn random_lists_match_by_identity_and_the_rest_in_order() {
     for seed in 1..=150u64 {
@@ -4681,12 +4708,22 @@ fn random_lists_match_by_identity_and_the_rest_in_order() {
             };
             let (was, is) = (nameless(&shown), nameless(&children));
             let same = was.iter().zip(&is).take_while(|(a, b)| a == b).count();
-            let (was, is) = (widgets(&before), widgets(&after));
-            assert_eq!(was[..same], is[..same], "{at}: the nameless elements");
+            let (were, are) = (widgets(&before), widgets(&after));
+            assert_eq!(were[..same], are[..same], "{at}: the nameless elements");
+            // Past them, each took over one of its shape at most, in order,
+            // and as many did as can.
+            let kept: Vec<(usize, usize)> = are
+                .iter()
+                .enumerate()
+                .filter_map(|(new, w)| Some((were.iter().position(|old| old == w)?, new)))
+                .collect();
+            assert!(kept.is_sorted_by(|a, b| a.0 < b.0), "{at}: {kept:?}");
             assert!(
-                is[same..].iter().all(|w| !was.contains(w)),
-                "{at}: past them"
+                kept.iter().all(|(o, n)| was[*o] == is[*n]),
+                "{at}: {kept:?}"
             );
+            let worth = kept.iter().map(|(_, n)| worth_of(is[*n])).sum::<usize>();
+            assert_eq!(worth, most_in_common(&was, &is), "{at}: {kept:?}");
             shown = children.clone();
             // Destroyed once each: as many as went.
             let gone = before.iter().filter(|child| !after.contains(child)).count();
@@ -4712,6 +4749,7 @@ fn a_scope_beside_a_clients_nodes_is_built_in_its_turn() {
     for adopts in [false, true] {
         let shown = signal(false);
         let own = |id| View {
+            place: None,
             node: ViewNode::Adopt(AdoptView::new(NodeId(id))),
         };
         let mut ui = HeadlessUi::new(App::new().window(Window::new("Turns", move || {
@@ -5058,7 +5096,6 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     ("LabeledContent.label", "none: the content starts the line"),
     ("List.buildRows", "other rows"),
     ("List.items", "the focused row leaves"),
-    ("List.sizing", "a list as tall as its rows is composed"),
     (
         "NavigationSplit.autosave",
         "a split's native state is its widget's",
@@ -5073,14 +5110,6 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     ("SearchField.enabled", "a disabled input cannot have focus"),
     ("Section.enabled", "a disabled input cannot have focus"),
     (
-        "Section.title",
-        "a row before the others, which go by position",
-    ),
-    (
-        "Sidebar.footer",
-        "the first or last pinned destination: the action goes by position",
-    ),
-    (
         "SplitView.autosave",
         "a split's native state is its widget's",
     ),
@@ -5090,10 +5119,6 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     ),
     ("Table.columns", "other cells"),
     ("Table.header", "another table"),
-    (
-        "Table.label",
-        "a table without columns, or without the platform's tables, is composed",
-    ),
     ("TextInput.controlStyle", "another tier"),
     ("TextInput.enabled", "a disabled input cannot have focus"),
     ("VStack.controlSize", "as for Grid"),
@@ -5322,14 +5347,6 @@ const KNOWN_TO_REMOUNT: &[(&str, &str)] = &[
     ("HStack.controlSize in [(\"Grid\", ", "as for Grid"),
     ("Page.controlSize in [(\"Grid\", ", "as for Grid"),
     ("VStack.controlSize in [(\"Grid\", ", "as for Grid"),
-    (
-        "Sidebar.label",
-        "the sidebar's name also names the list of a section without a title",
-    ),
-    (
-        "Table.label",
-        "only a table without columns, or without the platform's tables: a composed one names its list",
-    ),
 ];
 
 /// Sets, changes and clears each of [`coming_and_going`] on every kind in

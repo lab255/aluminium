@@ -19,8 +19,8 @@ use crate::theme::{
 };
 use crate::view::Menu;
 use crate::view::{
-    show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane, Row,
-    Scroll, SplitView, Surface, Text, View,
+    show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane,
+    Place, Row, Scroll, SplitView, Surface, Text, View,
 };
 use std::cell::RefCell;
 use std::hash::Hash;
@@ -301,6 +301,8 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             })
         });
         for section in sections {
+            // A section that comes or goes leaves the others' lists.
+            let place = Place::new(None, None, section.title.as_deref());
             if let Some(title) = &section.title {
                 let mut header = Text::new(title.clone())
                     .text_style(TextRole::Caption)
@@ -308,7 +310,8 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 if let Some(inset) = header_inset {
                     header.el_mut().style.margin.left = inset;
                 }
-                column = column.child(slot_tagged(header, tags::SIDEBAR_HEADER));
+                let header = View::from(slot_tagged(header, tags::SIDEBAR_HEADER));
+                column = column.child(header.at(Place::part(&place, "header")));
             }
             let badges: Vec<(K, Bound<String>)> = section
                 .items
@@ -351,12 +354,13 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                     Some(badge_view(badge, selected))
                 });
             }
-            column = column.child(list);
+            column = column.child(View::from(list).at(Place::part(&place, "list")));
         }
+        // Each part by its name: the pinned ones come and go apart.
         let mut surface = Surface::new()
             .role(SurfaceRole::Sidebar)
             .grow()
-            .child(Scroll::new(column));
+            .child(View::from(Scroll::new(column)).part("destinations"));
         if !footer.is_empty() {
             let items: Vec<ListItem<K>> = footer
                 .into_iter()
@@ -378,10 +382,11 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             if let Some(page) = settings_page {
                 list = list.selection_shown(move || !page.get());
             }
-            surface = surface.child(Column::new().padding(Space::Xs).child(list));
+            let footer = Column::new().padding(Space::Xs).child(list);
+            surface = surface.child(View::from(footer).part("footer"));
         }
         if !actions.is_empty() {
-            surface = surface.child(slot_tagged(
+            let actions = slot_tagged(
                 Surface::new().padding(Space::Xs).child(
                     Row::new()
                         .gap(Space::Control)
@@ -389,7 +394,8 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                         .children(actions),
                 ),
                 tags::SIDEBAR_ACTIONS,
-            ));
+            );
+            surface = surface.child(View::from(actions).part("actions"));
         }
         if let Some(label) = label {
             surface = surface.a11y_label(label);

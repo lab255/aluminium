@@ -54,11 +54,13 @@ pub(crate) fn edit_style(view: View, edit: impl Fn(&mut Style) + 'static) -> Vie
 /// control that swaps its tier on a theme change) applies it to every view
 /// it builds.
 fn edit_style_rc(view: View, edit: Rc<dyn Fn(&mut Style)>) -> View {
+    let place = view.place.clone();
     match view.node {
         ViewNode::Dyn(mut dv) if dv.transparent => {
             let build = dv.builder;
             dv.builder = Rc::new(move || edit_style_rc(build(), edit.clone()));
             View {
+                place,
                 node: ViewNode::Dyn(dv),
             }
         }
@@ -66,23 +68,30 @@ fn edit_style_rc(view: View, edit: Rc<dyn Fn(&mut Style)>) -> View {
             let build = std::mem::replace(&mut sv.build, Box::new(built_once));
             sv.build = Box::new(move || edit_style_rc(build(), edit));
             View {
+                place,
                 node: ViewNode::Scoped(sv),
             }
         }
         ViewNode::Element(mut el) => {
             edit(&mut el.style);
             View {
+                place,
                 node: ViewNode::Element(el),
             }
         }
         ViewNode::Dyn(mut dv) => {
             edit(&mut dv.style);
             View {
+                place,
                 node: ViewNode::Dyn(dv),
             }
         }
         node @ (ViewNode::Scoped(_) | ViewNode::Keyed(_) | ViewNode::Adopt(_)) => {
-            edit_style_rc(Column::new().child(View { node }).into(), edit)
+            let view = View { node, place: None };
+            let place = view.place_of_wrapper().or(place);
+            let mut wrapper: View = Column::new().child(view).into();
+            wrapper.place = place;
+            edit_style_rc(wrapper, edit)
         }
     }
 }

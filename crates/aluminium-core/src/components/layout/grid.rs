@@ -4,7 +4,9 @@ use super::{aligning_visible_edges, edit_style, ControlSizeScope};
 use crate::protocol::ControlSize;
 use crate::style::{Align, GridCell};
 use crate::theme::{Insets, Length, Space};
-use crate::view::{Column, View};
+use crate::view::{Column, Place, View, ViewKey};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// How wide a [`GridColumn`] is.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -166,6 +168,20 @@ impl GridItem {
         }
     }
 
+    /// Tell this cell from the others of its row by `key`: see
+    /// [`View::key`].
+    pub fn key(mut self, key: impl Into<ViewKey>) -> Self {
+        self.content = self.content.key(key);
+        self
+    }
+
+    /// This cell at `place` in a grid whose cells all have theirs
+    /// ([`Grid::placed`]).
+    pub(crate) fn at(mut self, place: Rc<Place>) -> Self {
+        self.content = self.content.at(place);
+        self
+    }
+
     /// Span `columns` columns.
     pub fn span(mut self, columns: u16) -> Self {
         self.span = columns.max(1);
@@ -256,6 +272,13 @@ impl<V: Into<View>> From<V> for GridItem {
 /// Rows are added whole with [`Grid::row`]; a row with fewer cells than
 /// there are columns leaves the rest of it empty.
 ///
+/// When the grid is built again with other rows, a row added with
+/// [`Grid::keyed_row`] keeps its widgets (and the text and focus in them)
+/// wherever it is now. The others are matched in order, which keeps the
+/// ones around a change; where rows of the same cells come and go, or
+/// change places, give them keys. A row's text is never taken for its key:
+/// it is often data that several rows have.
+///
 /// ```
 /// use aluminium_core::prelude::*;
 /// use aluminium_core::components::layout::{Grid, GridColumn, GridItem};
@@ -271,6 +294,10 @@ pub struct Grid {
     pub props: GridProps,
     /// The `cells` slot: rows of cells, in order.
     pub rows: Vec<Vec<GridItem>>,
+    /// The keys of the rows that have one, by their index.
+    keys: HashMap<usize, ViewKey>,
+    /// See [`Grid::placed`].
+    placed: bool,
 }
 
 impl Grid {
@@ -286,6 +313,8 @@ impl Grid {
         Self {
             props,
             rows: Vec::new(),
+            keys: HashMap::new(),
+            placed: false,
         }
     }
 
@@ -361,13 +390,54 @@ impl Grid {
         self.rows.push(cells.into_iter().map(Into::into).collect());
         self
     }
+
+    /// Append a row of cells known by `key` among the grid's rows, as a
+    /// view is among its siblings ([`View::key`]): the cells keep their
+    /// widgets while the row moves, or others come and go around it.
+    ///
+    /// ```
+    /// use aluminium_core::prelude::*;
+    /// use aluminium_core::components::layout::{Grid, GridItem};
+    /// let mut grid = Grid::new();
+    /// for (id, name) in [(1, "Ada"), (2, "Grace")] {
+    ///     let cells = [GridItem::new(Text::new(name)), GridItem::new(TextInput::new())];
+    ///     grid = grid.keyed_row(id, cells);
+    /// }
+    /// ```
+    pub fn keyed_row(
+        mut self,
+        key: impl Into<ViewKey>,
+        cells: impl IntoIterator<Item = impl Into<GridItem>>,
+    ) -> Self {
+        self.keys.insert(self.rows.len(), key.into());
+        self.row(cells)
+    }
+
+    /// The cells say themselves where they are, or are told apart without
+    /// their rows (an ops client's, which may move from row to row).
+    pub(crate) fn placed(mut self) -> Self {
+        self.placed = true;
+        self
+    }
+}
+
+/// `cell` as one of the cells of `row`, by its own key if it has one.
+fn in_row(cell: View, row: &Rc<Place>) -> View {
+    let key = cell.place.as_ref().and_then(|place| place.key.clone());
+    cell.at(Place::new(Some(row), key, None))
 }
 
 impl From<Grid> for View {
     fn from(grid: Grid) -> View {
-        let Grid { props, rows } = grid;
+        let Grid {
+            props,
+            rows,
+            mut keys,
+            placed,
+        } = grid;
         let mut cells = Vec::new();
         for (row, items) in rows.into_iter().enumerate() {
+            let place = (!placed).then(|| Place::new(None, keys.remove(&row), None));
             let row = u16::try_from(row).unwrap_or(u16::MAX);
             let mut column = 0u16;
             let mut before = 0u16;
@@ -394,7 +464,11 @@ impl From<Grid> for View {
                     behind: item.behind,
                 };
                 let align = item.align.or(stretch);
-                cells.push(edit_style(item.content, move |s| {
+                let content = match &place {
+                    Some(row) => in_row(item.content, row),
+                    None => item.content,
+                };
+                cells.push(edit_style(content, move |s| {
                     s.semantics_mut().cell = Some(cell);
                     s.semantics_mut().shares_cell = false;
                     if let Some(align) = align {

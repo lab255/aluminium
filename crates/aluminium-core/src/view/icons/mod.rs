@@ -147,6 +147,7 @@ fn finish(
         el.props.push(Prop::AccessibilityIdentifier(id));
     }
     View {
+        place: None,
         node: super::ViewNode::Element(Box::new(el)),
     }
 }

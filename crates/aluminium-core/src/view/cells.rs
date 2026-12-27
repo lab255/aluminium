@@ -348,7 +348,9 @@ impl From<CellGrid> for View {
     fn from(grid: CellGrid) -> View {
         let width = grid.el.style.width;
         View {
+            place: None,
             node: ViewNode::Scoped(ScopedView {
+                shape: crate::view::ViewShape::Unknown,
                 build: Box::new(move || {
                     let core = grid.handle.0.clone();
                     let view = core.new_view();
@@ -411,6 +413,7 @@ fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
         .collect::<Vec<_>>();
     let grid = std::cell::RefCell::new(Some(grid));
     View {
+        place: None,
         node: ViewNode::Dyn(DynView {
             builder: Rc::new(move || {
                 if take_over.get() {
@@ -554,6 +557,7 @@ fn build(grid: CellGrid) -> View {
         el.push_static_prop(Prop::ContextMenu(true));
     }
     View {
+        place: None,
         node: ViewNode::Element(el),
     }
 }

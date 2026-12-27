@@ -177,7 +177,8 @@ pub(crate) static GRID: CompositeSpec =
                 .len(),
             n => n,
         };
-        let mut grid = Grid::new();
+        // A cell keeps its widgets in whichever row it is now.
+        let mut grid = Grid::new().placed();
         if !columns.is_empty() {
             grid = grid.columns(columns);
         }

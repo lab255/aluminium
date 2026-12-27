@@ -1364,30 +1364,6 @@ impl CoreInner {
             self.tree.veil(key, veiled);
         }
     }
-
-    /// The defaults of those of `missing`, props the control of the
-    /// composite `id` has and its new build leaves unset, that its kind says
-    /// it can set. What it does not declare, or has no default, is not among
-    /// them, and needs a new widget.
-    pub(crate) fn kind_defaults<'a>(
-        &self,
-        id: NodeId,
-        missing: impl Iterator<Item = &'a Prop>,
-    ) -> Vec<Prop> {
-        let Some(state) = self.composite.composites.get(&id) else {
-            return Vec::new();
-        };
-        missing
-            .filter_map(|p| match p {
-                // The client took its menu away.
-                Prop::ContextMenu(_) if state.spec.context_menu => Some(Prop::ContextMenu(false)),
-                _ if super::kind_sets(state.spec, p) => {
-                    crate::runtime::tree::store::prop_default(p)
-                }
-                _ => None,
-            })
-            .collect()
-    }
 }
 
 /// Lay the client's style of the composite with the root `ids`, which is being
@@ -1456,7 +1432,9 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
         _ => None,
     };
     View {
+        place: child.place.clone(),
         node: ViewNode::Scoped(ScopedView {
+            shape: child.shape(),
             inline: child.stands_for(),
             build: Box::new(move || child),
             scope: Some(scope),

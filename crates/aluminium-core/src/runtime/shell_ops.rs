@@ -858,6 +858,7 @@ fn show_dialog(
     let answer = once.clone();
     let mut built =
         crate::components::shell::Dialog::new(dialog.title.clone(), move || crate::view::View {
+            place: None,
             node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(content)),
         })
         .dismissal(dialog.dismissal.into());

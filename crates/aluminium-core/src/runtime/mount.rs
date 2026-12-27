@@ -11,7 +11,9 @@ use super::{CoreInner, Host, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
-use crate::view::{Element, ElementKind, KeyedDriver, ScopedView, StandsFor, View, ViewNode};
+use crate::view::{
+    Element, ElementKind, KeyedDriver, Place, ScopedView, StandsFor, View, ViewNode,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -34,6 +36,7 @@ pub(super) fn mount_view_at(
 ) -> Option<NodeId> {
     let stands_for = view.stands_for();
     let roots = view.roots();
+    let place = view.place;
     let node = match view.node {
         ViewNode::Element(el) => mount_element(rc, *el, parent, at),
         ViewNode::Dyn(dv) => {
@@ -60,6 +63,7 @@ pub(super) fn mount_view_at(
         ViewNode::Scoped(sv) => {
             let node = in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?;
             note_inline(rc, node, stands_for);
+            note_place(rc, node, place);
             return Some(node);
         }
         ViewNode::Adopt(adopt) => {
@@ -70,9 +74,26 @@ pub(super) fn mount_view_at(
         }
     };
     note_inline(rc, node, stands_for);
+    note_place(rc, node, place);
     super::tree::composite::host::lay_client_style(rc, roots.ids());
     rc.borrow_mut().note_roots(node, roots.ids());
     Some(node)
+}
+
+/// Remember, for the next reconciliation, where the view mounted as `node`
+/// said it is among its siblings. A view in another's place (a scope's
+/// child) is told apart by the outer one.
+pub(super) fn note_place(rc: &Rc<RefCell<CoreInner>>, node: NodeId, place: Option<Rc<Place>>) {
+    let mut inner = rc.borrow_mut();
+    match place {
+        Some(place) => {
+            inner.places.insert(node, place);
+        }
+        None if inner.places.is_empty() => {}
+        None => {
+            inner.places.remove(&node);
+        }
+    }
 }
 
 /// Remember, for the next reconciliation, the outermost composite the view

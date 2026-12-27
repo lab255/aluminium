@@ -47,6 +47,7 @@ impl Dyn {
 impl From<Dyn> for View {
     fn from(d: Dyn) -> View {
         View {
+            place: None,
             node: ViewNode::Dyn(d.view),
         }
     }
@@ -107,6 +108,7 @@ where
     K: Eq + std::hash::Hash + Clone + 'static,
 {
     View {
+        place: None,
         node: ViewNode::Keyed(KeyedView {
             driver: Rc::new(std::cell::RefCell::new(ListDriver {
                 items,
@@ -170,7 +172,9 @@ where
     K: Eq + Hash + Clone + 'static,
 {
     View {
+        place: None,
         node: ViewNode::Scoped(ScopedView {
+            shape: crate::view::ViewShape::Unknown,
             // Runs at mount, in the list's own reactive scope: the row
             // state lives there, outside the keyed host's rebuild scope,
             // so it survives the host's rebuilds and dies with the list.
@@ -202,6 +206,7 @@ where
                     move || sync_rows(items(), &key, &rows, &retired, keys)
                 });
                 View {
+                    place: None,
                     node: ViewNode::Keyed(KeyedView {
                         driver: Rc::new(RefCell::new(RowsDriver {
                             keys,

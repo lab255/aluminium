@@ -33,6 +33,7 @@ use taffy::prelude::*;
 /// every view it builds) and a `ThemeScope` (which takes its child's
 /// place), so wrapping the root in either changes nothing.
 pub(crate) fn fill_window(view: View) -> View {
+    let place = view.place;
     let node = match view.node {
         ViewNode::Element(mut el) => {
             // A themed control keeps its control's size, like the native
@@ -62,7 +63,7 @@ pub(crate) fn fill_window(view: View) -> View {
         // A client node a composite adopts keeps the style its client set.
         node @ ViewNode::Adopt(_) => node,
     };
-    View { node }
+    View { node, place }
 }
 
 fn fill(style: &mut Style) {

@@ -88,7 +88,7 @@ pub use view::{
     list, list_keyed, show, Animation, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
     IntoReactive, Menu, MenuBar, MenuItem, NumberInput, PathBuilder, ProgressBar, RadioGroup,
     Reactive, Row, Scroll, SecureInput, Select, Shape, Slider, Spacer, Surface, Switch, Text,
-    TextArea, TextInput, View,
+    TextArea, TextInput, View, ViewKey, WithKey,
 };
 
 /// Reactively read the effective light/dark appearance of the current window.
@@ -304,7 +304,7 @@ pub mod prelude {
     pub use crate::view::{
         list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
         IntoReactive, NumberInput, ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select,
-        Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View,
+        Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View, ViewKey, WithKey,
     };
     pub use crate::view::{Animation, Menu, MenuBar, MenuItem, PathBuilder, Shape};
     // Background data (WS-3 Phase A2): worker threads reach the UI through

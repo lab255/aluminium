@@ -2794,7 +2794,9 @@ fn only_a_picker_is_a_pickers_field_to_a_form() {
             // Declared as a control drawn on a surface, as a drawn
             // control dispatched at mount would be.
             let segmented = || View {
+                place: None,
                 node: crate::view::ViewNode::Scoped(crate::view::ScopedView {
+                    shape: crate::view::ViewShape::Unknown,
                     scope: None,
                     control: Some((
                         crate::view::ScopedControl::Kind(crate::view::ElementKind::Surface),

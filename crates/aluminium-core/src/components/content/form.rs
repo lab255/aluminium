@@ -33,8 +33,8 @@ use crate::theme::{
     LabelAlignment, Length, Space, TextRole, Theme,
 };
 use crate::view::{
-    Column, Divider, Dyn, ElementBuilder, ElementKind, GivenWidth, Image, Row, ScopedControl,
-    ScopedView, Surface, Switch, Text, View, ViewNode,
+    Column, Divider, Dyn, ElementBuilder, ElementKind, GivenWidth, Image, Place, Row,
+    ScopedControl, ScopedView, Surface, Switch, Text, View, ViewKey, ViewNode,
 };
 use std::rc::Rc;
 
@@ -73,6 +73,16 @@ impl Default for FormProps {
 /// crossing the width a label column needs) rebuilds no control: every
 /// control keeps its native widget, its value (bound to a signal or not)
 /// and its keyboard focus.
+///
+/// Building the form again (a `Dyn` around it re-ran) keeps the controls of
+/// every section and row that is still there, wherever it is now. A section
+/// is known by its `key` ([`Section::key`], [`Field::key`]), a row likewise.
+/// Without one it is known by its title or label, if no other beside it has
+/// the same; and one whose title or label changed is known by its place
+/// between its neighbours, so a count in a label or another language
+/// changes nothing. Where the two disagree the label wins: two rows that
+/// swap labels swap their controls with them. Give rows keys if their
+/// labels are data, or if rows with the same label come and go.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -176,6 +186,8 @@ pub struct SectionProps {
     pub enabled: Option<Bound<bool>>,
     /// Where the rows' labels start in grouped rows when some have icons.
     pub icon_column: IconColumn,
+    /// What tells the section from the form's others.
+    pub key: Option<ViewKey>,
 }
 
 /// A titled group of rows in a [`Form`].
@@ -204,6 +216,13 @@ impl Section {
             props: SectionProps::default(),
             rows: Vec::new(),
         }
+    }
+
+    /// Tell the section from the form's others by `key` when the form is
+    /// built again; its title does without one (see [`Form`]).
+    pub fn key(mut self, key: impl Into<ViewKey>) -> Self {
+        self.props.key = Some(key.into());
+        self
     }
 
     /// A footnote under the rows.
@@ -338,6 +357,13 @@ const SUBTITLE_LINES: u32 = 2; // a count of lines, not a size: no token
 macro_rules! row_details {
     ($row:ident $(, $props:ident)?) => {
         impl $row {
+            /// Tell the row from its section's others by `key` when the form
+            /// is built again; its label does without one (see [`Form`]).
+            pub fn key(mut self, key: impl Into<ViewKey>) -> Self {
+                self$(.$props)?.key = Some(key.into());
+                self
+            }
+
             /// An icon beside the label: a semantic
             /// [`Icon`](crate::protocol::Icon), its name, or a platform
             /// symbol ([`RowIcon::Symbol`]). It is decoration (assistive
@@ -404,6 +430,8 @@ pub struct NavigableRow {
     pub subtitle_lines: u32,
     /// The row's test id.
     pub test_id: Option<String>,
+    /// What tells the row from its section's others.
+    pub key: Option<ViewKey>,
     /// What activating the row does.
     pub on_activate: Rc<dyn Fn()>,
 }
@@ -418,6 +446,7 @@ impl NavigableRow {
             subtitle: None,
             subtitle_lines: SUBTITLE_LINES,
             test_id: None,
+            key: None,
             on_activate: Rc::new(on_activate),
         }
     }
@@ -492,6 +521,8 @@ pub struct FieldProps {
     pub subtitle: Option<Bound<String>>,
     /// The most lines the subtitle shows (2 by default, 0 for every line).
     pub subtitle_lines: u32,
+    /// What tells the field from its section's other rows.
+    pub key: Option<ViewKey>,
 }
 
 impl Default for FieldProps {
@@ -506,6 +537,7 @@ impl Default for FieldProps {
             icon_color: None,
             subtitle: None,
             subtitle_lines: SUBTITLE_LINES,
+            key: None,
         }
     }
 }
@@ -617,6 +649,8 @@ pub struct LabeledContent {
     pub subtitle: Option<Bound<String>>,
     /// The most lines the subtitle shows (2 by default, 0 for every line).
     pub subtitle_lines: u32,
+    /// What tells the row from its section's others.
+    pub key: Option<ViewKey>,
     /// The `content` slot.
     pub content: Slot,
 }
@@ -629,6 +663,7 @@ impl LabeledContent {
             icon_color: None,
             subtitle: None,
             subtitle_lines: SUBTITLE_LINES,
+            key: None,
             content: slot::slot(content),
         }
     }
@@ -737,7 +772,9 @@ fn label_column_fits(width: f32, theme: &Theme) -> bool {
 /// theme in scope can be looked up and kept.
 pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
     View {
+        place: None,
         node: ViewNode::Scoped(ScopedView {
+            shape: crate::view::ViewShape::Unknown,
             build: Box::new(build),
             scope: None,
             control: None,
@@ -844,7 +881,8 @@ fn present_form(form: &Form, p: Presentation) -> View {
     let mut grid = Grid::new()
         .columns([GridColumn::new(ColumnWidth::Fit), GridColumn::fill()])
         .spacing(Length::Points(0.0))
-        .collapse(GridCollapse::Stack);
+        .collapse(GridCollapse::Stack)
+        .placed();
     for (i, section) in form.sections.iter().enumerate() {
         grid = present_section(grid, section, p, i == 0);
     }
@@ -861,13 +899,12 @@ fn across(view: impl Into<View>) -> GridItem {
 
 fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bool) -> Grid {
     let zero = Length::Points(0.0);
+    let title = section.props.title.as_deref();
+    let place = Place::new(None, section.props.key.clone(), title);
+    let part = |name| Place::part(&place, name);
     if !first {
-        grid = grid.row([across(Column::new().padding(edge(
-            zero,
-            Space::Group.into(),
-            zero,
-            zero,
-        )))]);
+        let gap = Column::new().padding(edge(zero, Space::Group.into(), zero, zero));
+        grid = grid.row([across(gap).at(part("gap"))]);
     }
     if let Some(title) = &section.props.title {
         grid = grid.row([across(
@@ -877,7 +914,8 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                     Text::new(title.clone()).text_style(TextRole::Headline),
                     tags::FORM_SECTION_HEADER,
                 )),
-        )]);
+        )
+        .at(part("title"))]);
     }
     let enabled: Option<Gate> = section.props.enabled.as_ref().map(|e| e.reader());
     let rows = &section.rows;
@@ -941,9 +979,11 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
             .row_span(u16::try_from(spanned.max(1)).unwrap_or(u16::MAX))
             .behind()
             .justify(Align::Stretch)
-            .align(Align::Stretch),
+            .align(Align::Stretch)
+            .at(part("group")),
     );
-    for cell in cells {
+    for (cell, row) in cells.into_iter().zip(rows) {
+        let place = row.place(&place);
         let mut line: Vec<GridItem> = background.take().into_iter().collect();
         let row = match cell {
             Presented::Row(row) => *row,
@@ -951,35 +991,14 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                 line.push(
                     GridItem::new(*view)
                         .span(FORM_COLUMNS)
-                        .justify(Align::Stretch),
+                        .justify(Align::Stretch)
+                        .at(place),
                 );
                 grid = grid.row(line);
                 continue;
             }
         };
-        // The row's own card, shown while grouped rows are cards.
-        let card_rows = 1 + usize::from(row.below.is_some());
-        line.push(
-            GridItem::new(tagged(
-                group_surface(cards).hidden(move || !cards.get()),
-                tags::FORM_CARD,
-            ))
-            .span(FORM_COLUMNS)
-            .row_span(u16::try_from(card_rows).unwrap_or(u16::MAX))
-            .behind()
-            .justify(Align::Stretch)
-            .align(Align::Stretch),
-        );
-        line.push(GridItem::new(row.label));
-        line.push(row.label_gap);
-        line.push(GridItem::new(row.line));
-        grid = grid.row(line);
-        if let Some(below) = row.below {
-            grid = grid.row([GridItem::new(Column::new()), GridItem::new(below)]);
-        }
-        if let Some(separator) = row.separator {
-            grid = grid.row([GridItem::new(separator).span(FORM_COLUMNS)]);
-        }
+        grid = add_row(grid, line, row, cards, &place);
     }
     if let Some(background) = background {
         // A section without rows: its surface alone.
@@ -1018,12 +1037,67 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                 .into(),
         ))
         .span(FORM_COLUMNS)
-        .justify(Align::Stretch)]);
+        .justify(Align::Stretch)
+        .at(part("footer"))]);
+    }
+    grid
+}
+
+/// Add the cells of `row` to a form's grid, after `line` in the row's first
+/// grid row. Each has its place in the row, so what the row has besides its
+/// control can come and go.
+fn add_row(
+    grid: Grid,
+    mut line: Vec<GridItem>,
+    row: RowCells,
+    cards: Memo<bool>,
+    place: &Rc<Place>,
+) -> Grid {
+    let part = |name| Place::part(place, name);
+    // The row's own card, shown while grouped rows are cards.
+    let card_rows = 1 + usize::from(row.below.is_some());
+    line.push(
+        GridItem::new(tagged(
+            group_surface(cards).hidden(move || !cards.get()),
+            tags::FORM_CARD,
+        ))
+        .span(FORM_COLUMNS)
+        .row_span(u16::try_from(card_rows).unwrap_or(u16::MAX))
+        .behind()
+        .justify(Align::Stretch)
+        .align(Align::Stretch)
+        .at(part("card")),
+    );
+    line.push(GridItem::new(row.label).at(part("label")));
+    line.push(row.label_gap.at(part("label gap")));
+    line.push(GridItem::new(row.line).at(part("line")));
+    let mut grid = grid.row(line);
+    if let Some(below) = row.below {
+        grid = grid.row([
+            GridItem::new(Column::new()).at(part("beside below")),
+            GridItem::new(below).at(part("below")),
+        ]);
+    }
+    if let Some(separator) = row.separator {
+        let separator = GridItem::new(separator).span(FORM_COLUMNS);
+        grid = grid.row([separator.at(part("separator"))]);
     }
     grid
 }
 
 impl FormRow {
+    /// The row's place in the section at `section`: by its key, else by its
+    /// label.
+    fn place(&self, section: &Rc<Place>) -> Rc<Place> {
+        let (key, label) = match self {
+            FormRow::Field(field) => (&field.props.key, field.props.label.as_str()),
+            FormRow::Content(content) => (&content.key, content.label.as_str()),
+            FormRow::Navigable(row) => (&row.key, row.label.as_str()),
+            FormRow::Keyed(_) => (&None, ""),
+        };
+        Place::new(Some(section), key.clone(), Some(label))
+    }
+
     /// Whether the row itself has an icon (keyed rows have their own).
     fn has_icon(&self) -> bool {
         match self {
@@ -1133,33 +1207,19 @@ fn keyed_row(
         icons.hold();
     }
     let row = present_row(row, p, last, enabled, icons);
-    let cards = p.cards;
-    let card_rows = 1 + usize::from(row.below.is_some());
-    let mut grid = Grid::new()
+    let grid = Grid::new()
         .columns([GridColumn::new(ColumnWidth::Fit), GridColumn::fill()])
         .spacing(Length::Points(0.0))
         .collapse(GridCollapse::Stack)
-        .row([
-            GridItem::new(tagged(
-                group_surface(cards).hidden(move || !cards.get()),
-                tags::FORM_CARD,
-            ))
-            .span(FORM_COLUMNS)
-            .row_span(u16::try_from(card_rows).unwrap_or(u16::MAX))
-            .behind()
-            .justify(Align::Stretch)
-            .align(Align::Stretch),
-            GridItem::new(row.label),
-            row.label_gap,
-            GridItem::new(row.line),
-        ]);
-    if let Some(below) = row.below {
-        grid = grid.row([GridItem::new(Column::new()), GridItem::new(below)]);
-    }
-    if let Some(separator) = row.separator {
-        grid = grid.row([GridItem::new(separator).span(FORM_COLUMNS)]);
-    }
-    grid.into()
+        .placed();
+    add_row(
+        grid,
+        Vec::new(),
+        row,
+        p.cards,
+        &Place::new(None, None, None),
+    )
+    .into()
 }
 
 /// A group surface for a section or a card, painted while `shown` (and

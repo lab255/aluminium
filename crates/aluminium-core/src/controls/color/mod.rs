@@ -358,7 +358,9 @@ impl ColorPicker {
 impl From<ColorPicker> for View {
     fn from(picker: ColorPicker) -> View {
         View {
+            place: None,
             node: ViewNode::Scoped(ScopedView {
+                shape: crate::view::ViewShape::Unknown,
                 build: Box::new(move || {
                     let ColorPicker {
                         props,

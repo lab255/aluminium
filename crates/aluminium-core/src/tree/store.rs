@@ -218,6 +218,7 @@ pub(crate) fn prop_default(prop: &Prop) -> Option<Prop> {
         Prop::AccessibilitySelected(_) => Prop::AccessibilitySelected(false),
         Prop::AccessibilityRequired(_) => Prop::AccessibilityRequired(false),
         Prop::ControlSize(_) => Prop::ControlSize(Default::default()),
+        Prop::ContextMenu(_) => Prop::ContextMenu(false),
         _ => return None,
     })
 }

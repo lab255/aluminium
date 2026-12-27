@@ -28,7 +28,9 @@ pub(super) fn popover(
         let (theme, height) = (theme.clone(), height.clone());
         let (size, build) = (size.clone(), build.clone());
         View {
+            place: None,
             node: ViewNode::Scoped(ScopedView {
+                shape: crate::view::ViewShape::Unknown,
                 build: Box::new(move || {
                     theme.provide();
                     scrolling(build(), move || size().0, move || height())

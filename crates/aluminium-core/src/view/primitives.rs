@@ -190,6 +190,7 @@ impl ElementBuilder for Shape {
 impl From<Shape> for super::View {
     fn from(b: Shape) -> super::View {
         super::View {
+            place: None,
             node: super::ViewNode::Element(b.el),
         }
     }

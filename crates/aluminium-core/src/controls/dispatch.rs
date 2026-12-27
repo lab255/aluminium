@@ -33,7 +33,9 @@ pub(crate) fn dispatch(
         crate::view::GivenWidth::App(el.style.width),
     ));
     View {
+        place: None,
         node: ViewNode::Scoped(ScopedView {
+            shape: crate::view::ViewShape::Unknown,
             control,
             build: Box::new(move || {
                 // A tier the control fixes itself, or a kind with no
@@ -108,6 +110,7 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
     });
     let first = std::cell::Cell::new(true);
     View {
+        place: None,
         node: ViewNode::Dyn(DynView {
             builder: Rc::new(move || {
                 let tier = tier.get();
@@ -161,6 +164,7 @@ pub(super) fn by_tier(
         .clone();
     let first = Cell::new(true);
     View {
+        place: None,
         node: ViewNode::Dyn(DynView {
             builder: Rc::new(move || {
                 let tier = tier.get();
@@ -477,6 +481,7 @@ fn themed(kind: ControlKind, el: Element) -> View {
 /// An element as a view, unchanged.
 pub(super) fn element_view<E: Into<Box<Element>>>(el: E) -> View {
     View {
+        place: None,
         node: ViewNode::Element(el.into()),
     }
 }

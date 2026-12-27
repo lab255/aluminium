@@ -1936,6 +1936,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         crate::reactive::on_cleanup(move || drop(keep));
     }
     let table = View {
+        place: None,
         node: ViewNode::Element(el),
     };
     let table = match inset {

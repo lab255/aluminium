@@ -165,6 +165,7 @@ impl From<WebView> for View {
                 column.into()
             }
             None => View {
+                place: None,
                 node: ViewNode::Element(web.el),
             },
         }
@@ -399,6 +400,7 @@ impl From<LogView> for View {
         el.push_static_prop(Prop::FollowTail(follow_tail));
         el.push_static_prop(Prop::Wrap(wrap));
         View {
+            place: None,
             node: ViewNode::Element(el),
         }
     }

@@ -243,6 +243,7 @@ fn finish(p: &Rc<Picker>, mut el: Element, style: DateStyle) -> View {
         }
     }));
     View {
+        place: None,
         node: ViewNode::Element(Box::new(el)),
     }
 }
