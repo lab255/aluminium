@@ -40,7 +40,7 @@ impl UiCore {
     /// focused list that shows it. A checkbox, switch or radio group
     /// ([`rings_outside`](crate::theme::rings_outside)) has it outside what
     /// it shows, as far as there is room
-    /// ([`ring_frame`](crate::theme::ring_frame)); any other widget, and one
+    /// ([`ring_frame`]); any other widget, and one
     /// that paints a background or border of its own, in its own frame. `metrics` are those of the theme at the widget
     /// ([`UiCore::theme_at`]).
     ///
