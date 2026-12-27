@@ -177,6 +177,9 @@ impl PresentationHost for CoreInner {
     fn emit(&mut self, mutation: Mutation) {
         self.tree.mutations.push(mutation);
     }
+    fn resolve_menu(&mut self, menu: &mut crate::protocol::NativeMenu) {
+        self.tree.resolve_menu(menu);
+    }
     fn menu_source(&self, id: WidgetId, kind: MenuKind) -> Option<ContextMenuSource> {
         let handlers = self.handlers.get(&id)?;
         match kind {

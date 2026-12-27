@@ -831,3 +831,49 @@ fn a_menu_of_a_native_row_closes_with_one_of_its_rows() {
 }
 
 // ---- what is on screen ------------------------------------------------------------------
+
+/// What is compared is what the user sees: with the states sent since the
+/// menu was built, up to the end of the batch that shows it, and with the
+/// presentation it got.
+#[test]
+fn an_open_menu_is_compared_as_it_is_on_screen() {
+    let (asked, can) = (signal(false), signal(true));
+    let (mut ui, turn) = built_again(move |now| {
+        let menu = move |_| {
+            asked.set(true);
+            let item = MenuItem::new("Go", || {}).enabled(move || can.get());
+            // What `Auto` is here.
+            let presentation = match now {
+                0 => MenuPresentation::Auto,
+                _ => MenuPresentation::Native,
+            };
+            Menu::new("").item(item).presentation(presentation)
+        };
+        // An answer of the app's to the question, in the same batch.
+        effect(move || {
+            if asked.get() {
+                can.set(false);
+            }
+        });
+        Rows::new(|| vec!["ada"], |t| *t, |t| ListRow::new(*t))
+            .context_menu(menu)
+            .key("people")
+    });
+    let (_, first) = open_on(&mut ui, "ada");
+    let go = |ui: &HeadlessUi| ui.context_menu_item(&["Go"]).map(|item| item.enabled);
+    assert_eq!(go(&ui), Some(false), "sent before it was on screen");
+    for now in 1..3 {
+        turn.set(now);
+        ui.flush();
+        assert_eq!(opening(&ui), Some(first), "{now}");
+    }
+    // On screen it keeps its states, so an item that can be chosen now is
+    // another.
+    can.set(true);
+    ui.flush();
+    assert_eq!((opening(&ui), go(&ui)), (Some(first), Some(false)));
+    asked.set(false);
+    turn.set(3);
+    ui.flush();
+    assert_eq!(opening(&ui), None);
+}

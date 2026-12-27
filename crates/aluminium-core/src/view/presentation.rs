@@ -37,6 +37,8 @@ pub(crate) trait PresentationHost {
     );
     /// The window of a live widget, `None` once it is destroyed.
     fn widget_window(&self, id: WidgetId) -> Option<WindowId>;
+    /// Decide how `menu` is drawn, as it is for one that is sent.
+    fn resolve_menu(&mut self, menu: &mut NativeMenu);
     /// The menu a live widget has now.
     fn menu_source(&self, id: WidgetId, kind: MenuKind) -> Option<ContextMenuSource>;
     /// Whether the window exists and has not been closed.
@@ -100,6 +102,9 @@ struct ShownContextMenu {
     kind: MenuKind,
     /// What the user sees, which does not change once it is on screen.
     native: NativeMenu,
+    /// The dispatch whose batch shows it. Until that is over the menu is not
+    /// on screen, and what is sent of its items still changes it.
+    shown_in: Option<u64>,
     /// The id before that of its first item.
     ids_from: u64,
     subject: MenuSubject,
@@ -301,6 +306,8 @@ pub(crate) struct PresentationState {
     /// The animation the batch being built is marked with.
     batch_animation: Option<Animation>,
     dispatch_depth: Rc<Cell<u32>>,
+    /// Counts the outermost ones.
+    dispatches: u64,
     /// App closures (and other app-owned values) removed or replaced while
     /// the core was borrowed. The runtime drops them once it releases the
     /// core, because their captures' `Drop` may touch the UI.
@@ -351,8 +358,27 @@ impl PresentationState {
     /// Note that a core entry point is running until the guard drops
     /// (unwinding included).
     pub(crate) fn enter_dispatch(&mut self) -> DispatchGuard {
+        if self.dispatch_depth.get() == 0 {
+            self.dispatches += 1;
+        }
         self.dispatch_depth.set(self.dispatch_depth.get() + 1);
         DispatchGuard(self.dispatch_depth.clone())
+    }
+
+    /// The outermost dispatch that is running, if one is.
+    fn dispatch(&self) -> Option<u64> {
+        (self.dispatch_depth.get() > 0).then_some(self.dispatches)
+    }
+
+    /// The state of `item` is sent. A menu shown in this batch opens with it;
+    /// one on screen already stays as it is.
+    pub(super) fn item_state_sent(&mut self, item: MenuItemId, on: bool, checked: Option<bool>) {
+        let now = self.dispatch();
+        if let Some(shown) = &mut self.context_menu {
+            if now.is_some() && shown.shown_in == now {
+                shown.native.set_item_state(item, on, checked);
+            }
+        }
     }
 
     /// Whether the entry point now finishing is the outermost one.
@@ -384,6 +410,7 @@ impl PresentationState {
             deferred: std::mem::take(&mut self.deferred),
             batch_animation: self.batch_animation.take(),
             dispatch_depth: Rc::new(Cell::new(0)),
+            dispatches: self.dispatches,
             parked: std::mem::take(&mut self.parked),
             chrome: self.chrome.take_for_shutdown(),
         }
@@ -722,6 +749,7 @@ pub(crate) fn context_menu_requested(
         return;
     }
     handle(&mut |host| {
+        host.resolve_menu(&mut made.native);
         let state = host.presentation();
         state.menu_items.extend(made.items.drain(..));
         state.next_opening += 1;
@@ -733,6 +761,7 @@ pub(crate) fn context_menu_requested(
             themed,
             kind,
             native: made.native.clone(),
+            shown_in: state.dispatch(),
             ids_from: made.ids_from,
             subject: made.subject.clone(),
             left: false,
@@ -911,6 +940,7 @@ fn go_on(handle: &HostHandle, opening: u64) {
     if let Some((mut made, themed)) = made {
         dispose = Some(made.scope);
         handle(&mut |host| {
+            host.resolve_menu(&mut made.native);
             let state = host.presentation();
             let shown = state.context_menu.as_mut();
             let shown = shown.filter(|c| c.opening == opening && c.native == made.native);

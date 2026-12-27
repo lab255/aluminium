@@ -2662,28 +2662,31 @@ impl Tree {
     /// needs `drawn_menus`, and becomes `Native` without it, with one
     /// warning.
     fn resolve_menus(&mut self, mutation: &mut Mutation) {
-        use crate::protocol::MenuPresentation as P;
-        let windows = self.metrics.platform() == crate::theme::Platform::Windows;
-        let drawn = self.capabilities.drawn_menus;
-        let app = self.menu_presentation.known();
-        let mut asked_drawn = false;
-        let mut resolve = |own: P| -> P {
-            let wanted = match (own.known(), app) {
-                (P::Auto, P::Auto) if windows => P::Drawn,
-                (P::Auto, P::Auto) => P::Native,
-                (P::Auto, app) => app,
-                (own, _) => own,
-            };
-            match wanted {
-                P::Drawn if drawn => P::Drawn,
-                P::Drawn => {
-                    // Asked for by the app, not by the platform's default.
-                    asked_drawn |= own.known() == P::Drawn || app == P::Drawn;
-                    P::Native
+        if let Mutation::SetMenuBar { presentation, .. } = mutation {
+            *presentation = self.resolve_presentation(*presentation);
+        }
+        match mutation {
+            Mutation::SetMenuBar { menus, .. } => {
+                for menu in menus.iter_mut().flatten() {
+                    self.resolve_menu(menu);
                 }
-                _ => P::Native,
             }
-        };
+            Mutation::ShowContextMenu { menu, .. } => self.resolve_menu(menu),
+            Mutation::SetStatusItem {
+                item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),
+                ..
+            } => self.resolve_menu(m),
+            Mutation::SetToolbar {
+                toolbar: Some(toolbar),
+                ..
+            } => toolbar.overflow = self.resolve_presentation(toolbar.overflow),
+            _ => {}
+        }
+    }
+
+    /// [`resolve_menus`](Self::resolve_menus) of one menu.
+    pub(crate) fn resolve_menu(&mut self, menu: &mut crate::protocol::NativeMenu) {
+        use crate::protocol::MenuPresentation as P;
         fn set(menu: &mut crate::protocol::NativeMenu, to: P) {
             menu.presentation = to;
             for entry in &mut menu.entries {
@@ -2692,27 +2695,31 @@ impl Tree {
                 }
             }
         }
-        if let Mutation::SetMenuBar { presentation, .. } = mutation {
-            *presentation = resolve(*presentation);
-        }
-        let mut menu = |menu: &mut crate::protocol::NativeMenu| {
-            let to = resolve(menu.presentation);
-            set(menu, to);
+        let to = self.resolve_presentation(menu.presentation);
+        set(menu, to);
+    }
+
+    fn resolve_presentation(
+        &mut self,
+        own: crate::protocol::MenuPresentation,
+    ) -> crate::protocol::MenuPresentation {
+        use crate::protocol::MenuPresentation as P;
+        let windows = self.metrics.platform() == crate::theme::Platform::Windows;
+        let app = self.menu_presentation.known();
+        let wanted = match (own.known(), app) {
+            (P::Auto, P::Auto) if windows => P::Drawn,
+            (P::Auto, P::Auto) => P::Native,
+            (P::Auto, app) => app,
+            (own, _) => own,
         };
-        match mutation {
-            Mutation::SetMenuBar { menus, .. } => menus.iter_mut().flatten().for_each(&mut menu),
-            Mutation::ShowContextMenu { menu: m, .. } => menu(m),
-            Mutation::SetStatusItem {
-                item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),
-                ..
-            } => menu(m),
-            Mutation::SetToolbar {
-                toolbar: Some(toolbar),
-                ..
-            } => toolbar.overflow = resolve(toolbar.overflow),
-            _ => {}
+        match wanted {
+            P::Drawn if self.capabilities.drawn_menus => return P::Drawn,
+            P::Drawn => {}
+            _ => return P::Native,
         }
-        if asked_drawn && !self.warned_drawn_menus {
+        // Asked for by the app, not by the platform's default.
+        let asked = own.known() == P::Drawn || app == P::Drawn;
+        if asked && !self.warned_drawn_menus {
             self.warned_drawn_menus = true;
             if cfg!(debug_assertions) {
                 eprintln!(
@@ -2721,6 +2728,7 @@ impl Tree {
                 );
             }
         }
+        P::Native
     }
 
     /// Without `slider_step`: take a slider's `Step` out of `mutation` and
