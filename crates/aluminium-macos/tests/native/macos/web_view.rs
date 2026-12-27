@@ -2,7 +2,7 @@
 //! through the core, new windows denied unless allowed (and then loaded
 //! in place), title changes, and messages both ways.
 //!
-//! Pages are local files or loopback HTTP responses. Links
+//! Pages use local files, data URLs or loopback HTTP responses. Links
 //! are clicked with real mouse events at the link's position on screen.
 
 use std::cell::RefCell;
@@ -92,6 +92,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "web_view::an_interrupted_declaration_can_be_reloaded",
         an_interrupted_declaration_can_be_reloaded,
+    ),
+    (
+        "web_view::a_data_url_with_characters_to_escape_reports_its_title",
+        a_data_url_with_characters_to_escape_reports_its_title,
     ),
     (
         "web_view::the_app_can_exchange_messages_with_its_data_document",
@@ -669,6 +673,15 @@ fn an_interrupted_declaration_can_be_reloaded() {
     p.js("aluminium.postMessage('reloaded'), 'ok'");
     p.settle(Duration::from_millis(300));
     assert_eq!(*p.seen.messages.borrow(), ["reloaded"]);
+}
+
+fn a_data_url_with_characters_to_escape_reports_its_title() {
+    let mut p = open(None);
+    bridge_tests::Browser::load(&mut p, r#"data:text/html,<title>a b</title>"x""#.to_owned());
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |_| {
+        seen.titles.borrow().iter().any(|title| title == "a b")
+    }));
 }
 
 fn the_app_can_exchange_messages_with_its_data_document() {

@@ -57,6 +57,7 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_core_foundation::{CFRange, CFString};
 use objc2_foundation::{
     NSError, NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration,
     NSObjectProtocol, NSRect, NSString, NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
@@ -76,14 +77,17 @@ use super::widget::{NativeWidget, WidgetEntry};
 pub(super) fn page_text(text: &NSString) -> String {
     let len = text.length();
     let mut units = vec![0u16; len];
-    if len != 0 {
-        // SAFETY: the buffer has space for the entire immutable string.
-        unsafe {
-            text.getCharacters_range(
-                std::ptr::NonNull::from(units.as_mut_slice()).cast(),
-                objc2_foundation::NSRange::new(0, len),
-            )
+    // Swift-backed strings can declare a different range encoding for
+    // getCharacters:range:. Read the UTF-16 units through Core Foundation.
+    // SAFETY: NSString and CFString are toll-free bridged. The range
+    // covers the immutable string and the buffer has room for every unit.
+    unsafe {
+        let text: &CFString = &*std::ptr::from_ref(text).cast();
+        let all = CFRange {
+            location: 0,
+            length: len as isize,
         };
+        text.characters(all, units.as_mut_ptr());
     }
     String::from_utf16_lossy(&units)
 }
