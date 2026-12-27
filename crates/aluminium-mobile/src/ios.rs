@@ -7,10 +7,14 @@
 //! * [`IosBackend`] implements [`Backend`]. `run` stores the [`UiCore`] in a
 //!   thread-local, installs a UIKit text measurer, and enters
 //!   `UIApplicationMain` (which never returns on iOS).
-//! * `AluminiumAppDelegate` (the `UIApplicationDelegate`) picks the core back
-//!   up in `application:didFinishLaunchingWithOptions:`, applies the initial
-//!   mutation batch, and shows the window(s).
-//! * Each `CreateWindow` becomes a full-screen `UIWindow` whose root
+//! * `AluminiumAppDelegate` (the `UIApplicationDelegate`) names
+//!   `AluminiumSceneDelegate` as the delegate of every scene. When the first
+//!   scene connects, that delegate picks the core back up, applies the
+//!   initial mutation batch, and shows the window(s). UIKit stops an app
+//!   built with the iOS 27 SDK that does not use scenes.
+//! * There is one scene. If the system discards it and connects a new one,
+//!   the windows move to the new one with their state.
+//! * Each `CreateWindow` becomes a `UIWindow` filling the scene, whose root
 //!   `AluminiumRootViewController` hosts a single plain *content* `UIView`
 //!   pinned to the safe area. All `NativeParent::Window` widgets are
 //!   frame-positioned subviews of that content view. UIKit is y-down with a
@@ -32,6 +36,9 @@
 //!   layout pass (`viewDidLayoutSubviews`), which also fires on rotation and
 //!   split-view changes. Apps that use `use_breakpoint()` restructure
 //!   automatically (`Breakpoint::Compact` is the phone size class).
+//! * **On-screen keyboard**: a keyboard docked at the bottom of the window
+//!   shortens the content view, and the core gets the smaller height as a
+//!   `WindowResized`. The protocol has no separate keyboard inset.
 //! * **`Mutation::Quit` is a no-op.** iOS applications must not terminate
 //!   themselves: there is no supported API for exiting, and apps that call
 //!   `exit()` are rejected by App Review. The user leaves via the Home
@@ -101,26 +108,34 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::{
-    AluError, App, Backend, ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba,
-    Size, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
+    AluError, App, Appearance, Backend, Capabilities, ColorValue, ControlMetrics, ControlSize,
+    DefaultMetrics, Event, ImageFit, Mutation, NativeParent, PlatformMetrics, Prop, Rect, Rgba,
+    Size, SystemColor, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
 };
 use block2::RcBlock;
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
     define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSDictionary, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
+    NSString, NSValue,
+};
 use objc2_ui_kit::{
     NSFontAttributeName, NSLineBreakMode, NSObjectUIAccessibility, NSStringDrawingOptions,
-    NSStringNSExtendedStringDrawing, NSTextAlignment, UIAction, UIActivityIndicatorView,
-    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIButton, UIButtonType,
-    UIColor, UIControl, UIControlContentHorizontalAlignment, UIControlEvents, UIControlState,
-    UIEdgeInsets, UIFont, UIImage, UIImageView, UIKeyboardType, UILabel, UIMenu, UIMenuElement,
-    UIMenuElementState, UIProgressView, UIScreen, UIScrollView, UIScrollViewDelegate, UISlider,
-    UIStepper, UISwitch, UITextBorderStyle, UITextField, UITextInputTraits, UITextView,
-    UITextViewDelegate, UIView, UIViewContentMode, UIViewController, UIWindow,
+    NSStringNSExtendedStringDrawing, NSTextAlignment, NSValueUIGeometryExtensions,
+    UIAccessibilityIdentification, UIAction, UIActivityIndicatorView, UIApplication,
+    UIApplicationDelegate, UIButton, UIButtonType, UIColor, UIControl,
+    UIControlContentHorizontalAlignment, UIControlEvents, UIControlState, UIEdgeInsets, UIFont,
+    UIImage, UIImageView, UIKeyboardFrameEndUserInfoKey, UIKeyboardType,
+    UIKeyboardWillChangeFrameNotification, UILabel, UIMenu, UIMenuElement, UIMenuElementState,
+    UIProgressView, UIScene, UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate,
+    UISceneSession, UIScrollView, UIScrollViewDelegate, UISlider, UIStepper, UISwitch,
+    UITextBorderStyle, UITextField, UITextInputTraits, UITextView, UITextViewDelegate,
+    UITraitEnvironment, UIView, UIViewContentMode, UIViewController, UIWindow, UIWindowScene,
+    UIWindowSceneDelegate,
 };
 
 /// Width of the leading "checkbox chrome" column, mirroring the core's
@@ -148,9 +163,13 @@ const NUMBER_STEPPER_GAP: CGFloat = 8.0;
 const RADIO_TITLE_GAP: CGFloat = 4.0;
 
 thread_local! {
-    /// Hands the [`UiCore`] from [`Backend::run`] to the application
+    /// Hands the [`UiCore`] from [`Backend::run`] to the first scene's
     /// delegate, which UIKit instantiates for us inside `UIApplicationMain`.
     static PENDING_CORE: RefCell<Option<UiCore>> = const { RefCell::new(None) };
+
+    /// The running backend, from the first scene on. UIKit makes a new scene
+    /// delegate per scene, so none of them can own it.
+    static RUNNING: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
 }
 
 // ---------------------------------------------------------------------------
@@ -351,6 +370,8 @@ struct WindowEntry {
 struct Shared {
     core: UiCore,
     mtm: MainThreadMarker,
+    /// The connected scene, which new windows are created in.
+    scene: RefCell<Retained<UIWindowScene>>,
     widgets: RefCell<HashMap<u64, WidgetEntry>>,
     windows: RefCell<HashMap<u32, WindowEntry>>,
     /// Reverse map from a control's object address to its widget id, for
@@ -455,10 +476,11 @@ fn update_radio_glyphs(rows: &[Retained<UIButton>], selected: usize) {
 }
 
 impl Shared {
-    fn new(core: UiCore, mtm: MainThreadMarker) -> Rc<Self> {
+    fn new(core: UiCore, scene: Retained<UIWindowScene>, mtm: MainThreadMarker) -> Rc<Self> {
         let shared = Rc::new(Shared {
             core,
             mtm,
+            scene: RefCell::new(scene),
             widgets: RefCell::new(HashMap::new()),
             windows: RefCell::new(HashMap::new()),
             by_ptr: RefCell::new(HashMap::new()),
@@ -577,23 +599,28 @@ impl Shared {
 
     fn create_window(self: &Rc<Self>, id: WindowId, title: &str) {
         let mtm = self.mtm;
-        // A classic (non-scene) UIWindow covering the screen. Requires the
-        // app's Info.plist to not declare a UIApplicationSceneManifest,
-        // which is the default for cargo-mobile2 / plain xcodegen projects.
-        // mainScreen/initWithFrame are deprecated in favor of UIScene
-        // equivalents, but they are the correct APIs for the classic
-        // app-delegate lifecycle this backend uses.
-        #[allow(deprecated)]
-        let screen_bounds = UIScreen::mainScreen(mtm).bounds();
-        #[allow(deprecated)]
-        let window = UIWindow::initWithFrame(UIWindow::alloc(mtm), screen_bounds);
+        let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &self.scene.borrow());
         let controller = RootViewController::new(
             mtm,
             RootControllerIvars {
                 state: Rc::downgrade(self),
                 window: id.0,
+                keyboard: Cell::new(CGRect::ZERO),
+                overlap: Cell::new(0.0),
+                scale: Cell::new(1.0),
             },
         );
+        // SAFETY: the controller implements the selector for this
+        // notification; the centre does not retain it, and stops sending
+        // when it is deallocated.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &controller,
+                sel!(keyboardWillChangeFrame:),
+                Some(UIKeyboardWillChangeFrameNotification),
+                None,
+            );
+        }
         controller.setTitle(Some(&NSString::from_str(title)));
         window.setRootViewController(Some(&controller));
 
@@ -1096,6 +1123,13 @@ impl Shared {
             Prop::Bold(bold) => {
                 entry.bold = bold;
                 Self::update_font(entry);
+                return;
+            }
+            Prop::AccessibilityIdentifier(identifier) => {
+                entry
+                    .native
+                    .view()
+                    .setAccessibilityIdentifier(Some(&NSString::from_str(&identifier)));
                 return;
             }
             // Every other prop this backend knows goes to the per-widget
@@ -1623,6 +1657,31 @@ impl Shared {
         self.by_ptr.borrow().get(&ptr_key(sender)).copied()
     }
 
+    /// Scroll the text control being edited back into view, once the
+    /// keyboard has made its scroll views shorter. (UIKit does this itself
+    /// only for the size a scroll view had when editing began.)
+    fn reveal_focused_text(&self) {
+        let widgets = self.widgets.borrow();
+        let focused = widgets.values().find_map(|entry| {
+            let view: &UIView = match &entry.native {
+                NativeWidget::TextInput(field) => field,
+                NativeWidget::NumberInput { field, .. } => field,
+                NativeWidget::TextArea(view) => view,
+                _ => return None,
+            };
+            view.isFirstResponder().then_some(view)
+        });
+        let Some(focused) = focused else { return };
+        let mut ancestor = focused.superview();
+        while let Some(view) = ancestor {
+            if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+                let rect = focused.convertRect_toView(focused.bounds(), Some(scroll));
+                scroll.scrollRectToVisible_animated(rect, false);
+            }
+            ancestor = view.superview();
+        }
+    }
+
     /// Show every created window; called once after the initial batch so the
     /// first paint is fully laid out. The first window becomes key.
     fn show_windows(&self) {
@@ -1634,8 +1693,8 @@ impl Shared {
             if i == 0 {
                 entry.window.makeKeyAndVisible();
             } else {
-                // iOS has no real multi-window story without scenes; extra
-                // windows simply stack above the first, full-screen.
+                // One scene for now: extra windows stack above the first,
+                // full-screen.
                 entry.window.setHidden(false);
             }
         }
@@ -1878,6 +1937,12 @@ struct RootControllerIvars {
     state: Weak<Shared>,
     /// The protocol window this controller belongs to.
     window: u32,
+    /// Where the keyboard is or is going, in screen coordinates.
+    keyboard: Cell<CGRect>,
+    /// How far it covered the window at the last layout.
+    overlap: Cell<CGFloat>,
+    /// The scale last reported (1.0 until one is).
+    scale: Cell<CGFloat>,
 }
 
 define_class!(
@@ -1911,11 +1976,14 @@ define_class!(
             // the safe-area size as the window's content size.
             let bounds = view.bounds();
             let insets = view.safeAreaInsets();
+            let keyboard = self.keyboard_overlap(&view);
+            let keyboard_grew = keyboard > self.ivars().overlap.replace(keyboard);
+            let bottom = insets.bottom.max(keyboard);
             let content_frame = CGRect::new(
                 CGPoint::new(insets.left, insets.top),
                 CGSize::new(
                     (bounds.size.width - insets.left - insets.right).max(0.0),
-                    (bounds.size.height - insets.top - insets.bottom).max(0.0),
+                    (bounds.size.height - insets.top - bottom).max(0.0),
                 ),
             );
             {
@@ -1924,16 +1992,65 @@ define_class!(
                     entry.content.setFrame(content_frame);
                 }
             }
+            // SAFETY: a plain getter.
+            let scale = unsafe { view.traitCollection().displayScale() };
+            if scale > 0.0 && self.ivars().scale.replace(scale) != scale {
+                state.dispatch(Event::WindowScaleChanged {
+                    window: WindowId(window_id),
+                    scale: scale as f32,
+                });
+            }
             state.dispatch(Event::WindowResized {
                 window: WindowId(window_id),
                 width: content_frame.size.width as f32,
                 height: content_frame.size.height as f32,
             });
+            if keyboard_grew {
+                state.reveal_focused_text();
+            }
+        }
+
+        #[unsafe(method(keyboardWillChangeFrame:))]
+        fn keyboard_will_change_frame(&self, note: &NSNotification) {
+            // SAFETY: a valid constant exported by UIKit.
+            let key: &AnyObject = unsafe { UIKeyboardFrameEndUserInfoKey };
+            let frame = note
+                .userInfo()
+                .and_then(|info| info.objectForKey(key))
+                .and_then(|value| value.downcast::<NSValue>().ok());
+            let Some(frame) = frame else { return };
+            // SAFETY: UIKit documents this value as a CGRect.
+            self.ivars().keyboard.set(unsafe { frame.CGRectValue() });
+            if let Some(view) = self.view() {
+                view.setNeedsLayout();
+            }
         }
     }
 );
 
 impl RootViewController {
+    /// How far a docked keyboard covers `view` from the bottom. A hidden
+    /// keyboard is below the window; a floating or undocked one, which
+    /// leaves the bottom free, takes no space.
+    fn keyboard_overlap(&self, view: &UIView) -> CGFloat {
+        let (Some(window), keyboard) = (view.window(), self.ivars().keyboard.get()) else {
+            return 0.0;
+        };
+        if keyboard.size.height <= 0.0 {
+            return 0.0;
+        }
+        // From no window: from screen coordinates.
+        let keyboard = window.convertRect_fromWindow(keyboard, None);
+        let keyboard = view.convertRect_fromView(keyboard, Some(&window));
+        let height = view.bounds().size.height;
+        let docked = keyboard.origin.y + keyboard.size.height >= height - 1.0;
+        if docked {
+            (height - keyboard.origin.y).clamp(0.0, height)
+        } else {
+            0.0
+        }
+    }
+
     fn new(mtm: MainThreadMarker, ivars: RootControllerIvars) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ivars);
         // SAFETY: UIViewController's plain `init` is a valid designated
@@ -1942,49 +2059,73 @@ impl RootViewController {
     }
 }
 
-/// Ivars of [`AppDelegate`]. The delegate owns the backend state for the
-/// process lifetime (UIApplication retains its delegate).
-struct DelegateIvars {
-    state: RefCell<Option<Rc<Shared>>>,
-}
-
 define_class!(
     // SAFETY: NSObject has no subclassing requirements; AppDelegate does not
     // implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AluminiumAppDelegate"]
-    #[ivars = DelegateIvars]
     struct AppDelegate;
-
-    impl AppDelegate {
-        // UIApplicationMain instantiates the delegate via alloc/init, so the
-        // ivars must be installed in `init` itself.
-        #[unsafe(method_id(init))]
-        fn init(this: Allocated<Self>) -> Retained<Self> {
-            let this = this.set_ivars(DelegateIvars {
-                state: RefCell::new(None),
-            });
-            // SAFETY: calling NSObject's designated initializer.
-            unsafe { msg_send![super(this), init] }
-        }
-    }
 
     unsafe impl NSObjectProtocol for AppDelegate {}
 
     unsafe impl UIApplicationDelegate for AppDelegate {
-        #[unsafe(method(application:didFinishLaunchingWithOptions:))]
-        fn did_finish_launching(
+        // Names the scene delegate here, so the app's Info.plist need not.
+        #[unsafe(method_id(application:configurationForConnectingSceneSession:options:))]
+        fn configuration_for_scene(
             &self,
             _application: &UIApplication,
-            _launch_options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
-        ) -> bool {
-            let mtm = self.mtm();
+            session: &UISceneSession,
+            _options: &UISceneConnectionOptions,
+        ) -> Retained<UISceneConfiguration> {
+            let configuration = UISceneConfiguration::initWithName_sessionRole(
+                UISceneConfiguration::alloc(self.mtm()),
+                None,
+                &session.role(),
+            );
+            // SAFETY: SceneDelegate conforms to UIWindowSceneDelegate.
+            unsafe { configuration.setDelegateClass(Some(SceneDelegate::class())) };
+            configuration
+        }
+    }
+);
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; SceneDelegate does
+    // not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumSceneDelegate"]
+    struct SceneDelegate;
+
+    unsafe impl NSObjectProtocol for SceneDelegate {}
+
+    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
+
+    unsafe impl UISceneDelegate for SceneDelegate {
+        #[unsafe(method(scene:willConnectToSession:options:))]
+        fn scene_will_connect(
+            &self,
+            scene: &UIScene,
+            _session: &UISceneSession,
+            _options: &UISceneConnectionOptions,
+        ) {
+            let Some(scene) = scene.downcast_ref::<UIWindowScene>() else {
+                return;
+            };
+            if let Some(state) = RUNNING.with(|slot| slot.borrow().clone()) {
+                // The system discarded the scene and made a new one.
+                *state.scene.borrow_mut() = Retained::from(scene);
+                for entry in state.windows.borrow().values() {
+                    entry.window.setWindowScene(Some(scene));
+                }
+                return;
+            }
             let core = PENDING_CORE
                 .with(|slot| slot.borrow_mut().take())
                 .expect("IosBackend::run stores the UiCore before UIApplicationMain");
-            let state = Shared::new(core, mtm);
-            *self.ivars().state.borrow_mut() = Some(state.clone());
+            let state = Shared::new(core, Retained::from(scene), self.mtm());
+            RUNNING.with(|slot| *slot.borrow_mut() = Some(state.clone()));
 
             // Contract order: measurer was installed in run(); now build the
             // UI, apply the initial batch, then show the window(s). The
@@ -1996,7 +2137,6 @@ define_class!(
             state.dispatching.set(false);
             state.pump();
             state.show_windows();
-            true
         }
     }
 );
@@ -2038,11 +2178,47 @@ impl Backend for IosBackend {
             AluError::Backend("IosBackend::run must be called on the main thread".into())
         })?;
         core.set_measurer(UiKitMeasurer::new());
+        core.set_metrics(UiKitMetrics);
+        core.set_capabilities(capabilities());
         PENDING_CORE.with(|slot| *slot.borrow_mut() = Some(core));
         let delegate_class = NSString::from_class(AppDelegate::class());
         // Never returns; the delegate picks the core up from PENDING_CORE.
         UIApplication::main(None, Some(&delegate_class), mtm)
     }
+}
+
+/// The core's default metrics, which are AppKit's, except where UIKit draws
+/// a control differently enough to clip it: `UILabel` has no padding, where
+/// AppKit's label cell has 2pt on each side.
+///
+/// The control sizes and the 13pt body font are still a Mac's, smaller than
+/// iPadOS's own (17pt, 44pt targets).
+struct UiKitMetrics;
+
+impl PlatformMetrics for UiKitMetrics {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        match kind {
+            WidgetKind::Label => ControlMetrics::chrome(0.0, 0.0).with_text_inset(0.0),
+            _ => DefaultMetrics.control_metrics(kind, size),
+        }
+    }
+
+    fn body_font(&self) -> TextStyle {
+        DefaultMetrics.body_font()
+    }
+
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+}
+
+/// What this backend supports, and nothing else: the core then lowers or
+/// leaves out the rest.
+fn capabilities() -> Capabilities {
+    let mut caps = Capabilities::default();
+    caps.window_scale = true;
+    caps.symbol_images = true;
+    caps
 }
 
 /// Run an Aluminium [`App`] as this process's iOS application. Never returns.
@@ -2075,8 +2251,9 @@ impl Backend for IosBackend {
 ///   int main(int argc, char *argv[]) { aluminium_main(); }
 ///   ```
 ///
-/// The app's `Info.plist` must not declare a `UIApplicationSceneManifest`;
-/// this backend uses the classic app-delegate lifecycle.
+/// The app's `Info.plist` must declare a `UIApplicationSceneManifest` with
+/// `UIApplicationSupportsMultipleScenes` false and no scene configurations:
+/// the backend names its own scene delegate.
 ///
 /// # Panics
 ///

@@ -11,6 +11,8 @@ build the same native tree, before and after the same clicks:
 under "Gaps" in [TYPESCRIPT.md](TYPESCRIPT.md). The gallery doubles as the
 manual QA app for backends. `examples/primitives.ts`, in TypeScript only, is
 the layer below: every widget kind without the design system.
+`examples/ipad-rs` is the first window on iPad, for the iOS simulator only
+(`examples/ipad-rs/run-simulator.sh`).
 
 **Layout and type come from the theme.** The Rust examples are built from
 the design system's components — `Page`, `VStack`/`HStack`, `Grid`,

@@ -1,0 +1,18 @@
+[package]
+name = "ipad-rs"
+description = "Aluminium example: a first window on iPad, for the iOS simulator"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "ipad-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium-core = { workspace = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+aluminium-mobile = { path = "../../crates/aluminium-mobile" }

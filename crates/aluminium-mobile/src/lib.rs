@@ -1,7 +1,7 @@
 //! # aluminium-mobile
 //!
 //! Mobile backends for [Aluminium](https://github.com/eliotlim/aluminium):
-//! a **code-complete UIKit (iOS) backend** plus a concrete Android design
+//! a **UIKit (iOS) backend** plus a concrete Android design
 //! (see this crate's `README.md`).
 //!
 //! ## The same core, on a phone
@@ -46,9 +46,10 @@
 //!
 //! | Piece | Status |
 //! |-------|--------|
-//! | iOS backend ([`IosBackend`], [`launch`]) | Code-complete against `objc2-ui-kit` 0.3; type-checked, **not yet run on a device/simulator** |
+//! | iOS backend ([`IosBackend`], [`launch`]) | Draws and reacts in the iPad simulator (`examples/ipad-rs`); **not tried on a device**. Gaps are listed in `README.md` |
 //! | Text measurement (`NSString` bounding rects, system font) | Implemented |
 //! | Rotation / split-view resizes → `WindowResized` | Implemented (`viewDidLayoutSubviews`) |
+//! | On-screen keyboard → `WindowResized` | Implemented |
 //! | Safe-area handling (content view inset from notch/home indicator) | Implemented |
 //! | Android backend | **Design only** — JNI → `android.widget` mapping in `README.md`, no code |
 //!
