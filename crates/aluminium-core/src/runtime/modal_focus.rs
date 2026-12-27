@@ -10,6 +10,7 @@ use super::tree::NodeId;
 use super::{CoreInner, UiCore};
 use crate::protocol::{Mutation, WidgetId, WindowId};
 use crate::reactive::Signal;
+use crate::tree::store::FocusTarget;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -65,7 +66,7 @@ pub(crate) struct ReturnTo {
     /// The place in `order` of what had it.
     at: usize,
     /// What the app asked for since, behind the overlay: that comes first.
-    asked: Cell<Option<WidgetId>>,
+    asked: Cell<Option<FocusTarget>>,
     /// The modal overlay it was opened from, and where that one returns
     /// the focus to: for when both are closed at once.
     outer: Option<(NodeId, Rc<ReturnTo>)>,
@@ -102,13 +103,17 @@ impl ReturnTo {
         })
     }
 
-    /// The widget to focus now.
-    fn resolve(&self, inner: &CoreInner) -> Option<WidgetId> {
+    /// What to focus now.
+    fn resolve(&self, inner: &CoreInner) -> Option<FocusTarget> {
         let usable = |id: &WidgetId| {
             inner.window_of_widget(*id) == Some(self.window) && can_hold(inner, *id)
         };
-        if let Some(id) = self.asked.get().filter(usable) {
-            return Some(id);
+        let asked = self.asked.get().filter(|target| match target {
+            FocusTarget::Widget(id) => usable(id),
+            item => reachable(inner, *item),
+        });
+        if asked.is_some() {
+            return asked;
         }
         let (before, from) = self.order.split_at(self.at);
         // The opener, then outwards from it, what follows it first.
@@ -126,7 +131,7 @@ impl ReturnTo {
             }
         });
         if let Some(id) = nearest {
-            return Some(*id);
+            return Some(FocusTarget::Widget(*id));
         }
         if let Some((host, to)) = &self.outer {
             if !shown(inner, *host) {
@@ -139,7 +144,8 @@ impl ReturnTo {
         // All of it was built again: what is in the opener's place.
         let mut now = Vec::new();
         inside(inner, self.window, topmost(inner, self.window), &mut now);
-        now.get(self.at.min(now.len().saturating_sub(1))).copied()
+        let id = now.get(self.at.min(now.len().saturating_sub(1)))?;
+        Some(FocusTarget::Widget(*id))
     }
 }
 
@@ -178,6 +184,36 @@ fn can_hold(inner: &CoreInner, id: WidgetId) -> bool {
     inner.window_of_widget(id).is_some() && inner.tree.can_hold_focus(id)
 }
 
+/// Whether `target` can take the focus: see [`can_hold`]; a search field
+/// while it is on the toolbar and enabled.
+fn reachable(inner: &CoreInner, target: FocusTarget) -> bool {
+    match target {
+        FocusTarget::Widget(id) => can_hold(inner, id),
+        FocusTarget::ToolbarItem { item, .. } => {
+            inner.presentation.chrome.toolbar_item_enabled(item)
+        }
+    }
+}
+
+/// A search field asked for while disabled takes no focus, so it must not
+/// stand for a window's last request ([`Tree::finish`](crate::tree::store));
+/// neither may a widget that cannot have it, asked for after a field.
+pub(super) fn drop_unreachable(inner: &mut CoreInner) {
+    let toolbar = |t: &FocusTarget| matches!(t, FocusTarget::ToolbarItem { .. });
+    if inner.tree.pending_focus.iter().any(toolbar) {
+        let mut asked = std::mem::take(&mut inner.tree.pending_focus);
+        asked.retain(|target| reachable(inner, *target));
+        inner.tree.pending_focus = asked;
+    }
+}
+
+fn window_of(inner: &CoreInner, target: FocusTarget) -> Option<WindowId> {
+    match target {
+        FocusTarget::Widget(id) => inner.window_of_widget(id),
+        FocusTarget::ToolbarItem { window, .. } => Some(window),
+    }
+}
+
 /// What [`UiCore::settle_focus`] is to do in one window.
 struct Settled {
     focus: Option<WidgetId>,
@@ -194,19 +230,23 @@ fn settle(inner: &mut CoreInner, window: WindowId) -> Option<Settled> {
         let host = record.host;
         let mut asked = None;
         let mut kept = inner.tree.pending_focus.clone();
-        kept.retain(|&id| {
-            if inner.window_of_widget(id) != Some(window) {
+        kept.retain(|&target| {
+            if window_of(inner, target) != Some(window) {
                 return true;
             }
-            if !can_hold(inner, id) {
+            if !reachable(inner, target) {
                 return false;
             }
-            let keep = place(inner, window, host, id) != Place::Behind;
-            match keep {
-                true => asked = Some(id),
-                false => ask_behind(inner, window, id),
+            match target {
+                FocusTarget::Widget(id) if place(inner, window, host, id) != Place::Behind => {
+                    asked = Some(id);
+                    true
+                }
+                _ => {
+                    ask_behind(inner, window, target);
+                    false
+                }
             }
-            keep
         });
         // A component's own request, for a widget it made outside the tree.
         for mutation in &inner.tree.mutations {
@@ -222,7 +262,7 @@ fn settle(inner: &mut CoreInner, window: WindowId) -> Option<Settled> {
     };
     let elsewhere = {
         let last = inner.tree.pending_focus.last();
-        last.is_some_and(|id| inner.window_of_widget(*id) != Some(window))
+        last.is_some_and(|target| window_of(inner, *target) != Some(window))
     };
     let record = topmost(inner, window)?;
     let modal = record.modal.as_ref()?;
@@ -301,18 +341,22 @@ fn settle(inner: &mut CoreInner, window: WindowId) -> Option<Settled> {
     })
 }
 
-/// The app asked for `id`, which is behind the topmost modal overlay: the
-/// undermost one it is behind returns the focus to it.
-fn ask_behind(inner: &CoreInner, window: WindowId, id: WidgetId) {
+/// The app asked for `target`, which is behind the topmost modal overlay:
+/// the undermost one it is behind returns the focus to it. A toolbar is
+/// behind them all.
+fn ask_behind(inner: &CoreInner, window: WindowId, target: FocusTarget) {
     let mut overlays = inner.presentation.chrome.overlays.iter();
     let covers = |r: &&OverlayRecord| {
         r.window == window
             && r.modal.is_some()
             && r.is_open()
-            && place(inner, window, r.host, id) == Place::Behind
+            && match target {
+                FocusTarget::Widget(id) => place(inner, window, r.host, id) == Place::Behind,
+                FocusTarget::ToolbarItem { .. } => true,
+            }
     };
     if let Some(to) = overlays.find(covers).and_then(|r| r.returns.as_ref()) {
-        to.asked.set(Some(id));
+        to.asked.set(Some(target));
     }
 }
 
@@ -403,7 +447,7 @@ fn give_back(inner: &mut CoreInner) {
         }
         done.push(window);
         let mut asked = inner.tree.pending_focus.iter();
-        let taken = asked.any(|id| can_hold(inner, *id))
+        let taken = asked.any(|target| reachable(inner, *target))
             || inner.tree.focused.is_some_and(|id| can_hold(inner, id));
         // A dialog shown since has the focus; it has `to` for later.
         let followed = topmost(inner, window)
@@ -412,10 +456,8 @@ fn give_back(inner: &mut CoreInner) {
         if taken || followed {
             continue;
         }
-        if let Some(id) = to.resolve(inner) {
-            if !inner.tree.pending_focus.contains(&id) {
-                inner.tree.pending_focus.push(id);
-            }
+        if let Some(target) = to.resolve(inner) {
+            inner.tree.ask_focus(target);
         }
     }
 }

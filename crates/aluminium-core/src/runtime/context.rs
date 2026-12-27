@@ -171,6 +171,15 @@ impl PresentationHost for CoreInner {
     fn emit(&mut self, mutation: Mutation) {
         self.tree.mutations.push(mutation);
     }
+    fn focus_toolbar_item(
+        &mut self,
+        window: WindowId,
+        item: crate::protocol::ToolbarItemId,
+        early: Option<u64>,
+    ) {
+        let target = crate::tree::store::FocusTarget::ToolbarItem { window, item };
+        self.tree.ask_focus_at(target, early);
+    }
     fn widget_window(&self, id: WidgetId) -> Option<WindowId> {
         self.window_of_widget(id)
     }

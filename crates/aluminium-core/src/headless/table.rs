@@ -721,11 +721,15 @@ impl HeadlessTable {
 
     /// The viewport from the frame, less the header if one is shown.
     fn fit_viewport(&mut self) {
-        let header = match self.model.as_ref() {
+        self.set_viewport((self.frame_height - self.shown_header()).max(0.0));
+    }
+
+    /// The height the header takes; 0 without one.
+    fn shown_header(&self) -> f64 {
+        match self.model.as_ref() {
             Some(m) if m.header => self.header_height,
             _ => 0.0,
-        };
-        self.set_viewport((self.frame_height - header).max(0.0));
+        }
     }
 
     fn set_viewport(&mut self, height: f64) {
@@ -1704,11 +1708,11 @@ impl HeadlessUi {
         }
         // How far each table is scrolled, for the core's
         // `NativeGeometry::scroll_offset` (W6-C: an overlay anchored in a
-        // hosted cell).
+        // hosted cell): from the widget's corner, so less its header.
         {
             let mut offsets = self.scroll_offsets.borrow_mut();
             for (id, table) in &self.tables {
-                offsets.insert(*id, (0.0, table.offset as f32));
+                offsets.insert(*id, (0.0, (table.offset - table.shown_header()) as f32));
             }
         }
         report.left_over = self.tables.values().any(HeadlessTable::has_pending);

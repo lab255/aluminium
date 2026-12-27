@@ -694,7 +694,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
      or cannot take it, to the nearest widget that can, the next in Tab
      order first. What the app focuses in the same batch wins.
      What the app asks for behind an open dialog, or as it opens it, does
-     not take the focus from the dialog, but has it when that closes.
+     not take the focus from the dialog, but has it when that closes; so
+     too a toolbar's search field. The last request counts.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the
@@ -2119,9 +2120,11 @@ what the user typed.
   focused widget, which reports `FocusChanged { focused: false }`, and keys
   (Return included) go to the field until a widget takes focus again, when
   the field loses it as usual. The core sends `FocusToolbarItem` only after
-  the `SetToolbar` that shows the field: a request made earlier waits. The core
-  sends neither without the capability: the field's text is then only
-  reported, and the app's attempt to write or focus it warns once.
+  the `SetToolbar` that shows the field: a request made earlier waits. In one
+  batch a window gets this or `Focus`, whichever was asked for last, also
+  before the window opened. The core sends neither without the capability:
+  the field's text is then only reported, and the app's attempt to write or
+  focus it warns once.
 * Placements map to the platform's regions: AppKit's navigation, principal
   and trailing areas, GTK's `AdwHeaderBar` start, title and end. Win32 has
   no native toolbar worth using: its backend draws a command bar of its own
