@@ -74,6 +74,8 @@ pub use spec::{
     DialogSpec, DismissalSpec, MenuEntrySpec, StandardCommandsSpec, ToastActionSpec, ToastSpec,
     ToolbarItemRoleSpec, ToolbarItemSpec,
 };
+#[doc(hidden)]
+pub use store::prop_defaults;
 pub(crate) use store::{moves_focus, TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.
@@ -185,7 +187,11 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// ids of items that stay, and a backend keeps those items with their text
 /// and focus. Its encoding is unchanged, so a backend outside this
 /// repository has to be changed by hand.
-pub const PROTOCOL_VERSION: u32 = 20;
+///
+/// Version 21 (wave 6, W6-Q): encoding unchanged; every composite kind takes
+/// `subject` ([`Op::SetCompositeProp`]), which a core before it refuses as an
+/// unknown prop.
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -555,6 +561,13 @@ pub enum Op {
     /// in scope. A prop the kind binds to a control (a switch's `on`, a
     /// slider's `value`) updates the control in place; any other prop
     /// re-renders the composite, patching its native widgets.
+    ///
+    /// Every kind takes `subject`, whatever its value: the node stays, and
+    /// stands for something else from now on. What the user has open on it
+    /// (the menu of its rows, a select's choices, a picker's flyout) was for
+    /// what it stood for, and closes with nothing chosen. Send it in the batch
+    /// that has the props of the new one, at any place: nothing that a
+    /// rebuild in front of it keeps for the control goes to the node.
     SetCompositeProp {
         id: NodeId,
         name: String,

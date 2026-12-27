@@ -858,6 +858,7 @@ fn show_dialog(
     let answer = once.clone();
     let mut built =
         crate::components::shell::Dialog::new(dialog.title.clone(), move || crate::view::View {
+            place: None,
             node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(content)),
         })
         .dismissal(dialog.dismissal.into());
@@ -1532,7 +1533,7 @@ pub(crate) fn context_menu_source(
     };
     let weak = Rc::downgrade(rc);
     Some(crate::view::presentation::ContextMenuSource {
-        build: Rc::new(move || {
+        build: crate::view::presentation::menu_of_widget(move || {
             let mut menu = crate::view::Menu::new("");
             if let Some(rc) = weak.upgrade() {
                 menu = context_entries(&rc, menu, &entries);

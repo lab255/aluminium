@@ -36,8 +36,8 @@ pub(super) enum Spot {
 pub(super) struct Draft {
     /// The picker it is of.
     of: Weak<Picker>,
-    /// What it edits: the draft is for no other.
-    model: Model,
+    /// What it edits ([`Picker::edits`]): the draft is for no other.
+    edits: (Model, u64),
     /// What the app had and asked for: where any of it is another now, the
     /// app's value stands.
     known: Option<DateTime>,
@@ -47,6 +47,13 @@ pub(super) struct Draft {
     unsent: Option<DateTime>,
     /// The day the calendar's keyboard focus is on.
     cursor: Date,
+}
+
+/// What a picker with an open calendar leaves the one that goes on with it.
+struct Left {
+    draft: Draft,
+    /// See [`Picker::opened_from`].
+    from: Spot,
 }
 
 /// Which parts a value has, in which order, and its clock.
@@ -104,6 +111,8 @@ pub(super) struct Picker {
     /// has to hear the picker's again where that is another.
     heard: Signal<()>,
     model: Model,
+    /// See [`Model::subjects`].
+    subjects: Rc<Cell<u64>>,
     source: Rc<dyn Fn() -> Option<DateTime>>,
     /// Sets the app's signal; [`Picker::write`] is what calls it.
     store: Rc<dyn Fn(Option<DateTime>)>,
@@ -111,6 +120,8 @@ pub(super) struct Picker {
     commit: DateCommit,
     closes_on_choice: bool,
     popup: RefCell<Option<OverlayHandle>>,
+    /// Where the focus goes back to as the calendar closes.
+    opened_from: Cell<Spot>,
     /// A settled value not written yet (`DateCommit::OnEnd`).
     unsent: Cell<Option<DateTime>>,
     /// The value this picker last wrote, to tell its own write from the
@@ -215,12 +226,14 @@ pub(super) fn build(
         test_id,
         heard: signal(()),
         model,
+        subjects: model.subjects(),
         source,
         store: write,
         on_change,
         commit: props.commit,
         closes_on_choice: props.closes_on_choice.unwrap_or(!has_time),
         popup: RefCell::default(),
+        opened_from: Cell::new(Spot::Button),
         unsent: Cell::new(None),
         written: Cell::new(None),
         known: Cell::new(known),
@@ -232,11 +245,21 @@ pub(super) fn build(
     });
     picker.note_terms();
     picker.follow_app();
+    let p = Rc::downgrade(&picker);
+    model.on_another(move || {
+        if let Some(p) = p.upgrade() {
+            p.cancel();
+        }
+    });
     let view = match native {
         Some(style) => native::build(&picker, style, common),
         None if inline => calendar::in_page(&picker, common),
         None => field::build(&picker, common),
     };
+    if native.is_none() && has_date {
+        let p = picker.clone();
+        crate::runtime::after_batch(move || p.go_on_open());
+    }
     if autofocus {
         handle.focus();
     }
@@ -284,15 +307,21 @@ impl Picker {
             }
         });
 
-        // The calendar goes with the picker: nothing would take a choice.
+        // The calendar goes with the picker, unless another takes its place:
+        // nothing would take a choice.
         let weak = Rc::downgrade(self);
         on_cleanup(move || {
             if let Some(p) = weak.upgrade() {
                 p.gone.set(true);
                 p.leaving.borrow_mut().take();
                 let popup = p.popup.borrow_mut().take();
-                if let Some(popup) = popup {
-                    popup.close();
+                match (popup, p.draft()) {
+                    (Some(popup), Some(draft)) => popup.leave(Rc::new(Left {
+                        draft,
+                        from: p.opened_from.get(),
+                    })),
+                    (Some(popup), None) => popup.close(),
+                    (None, _) => {}
                 }
             }
         });
@@ -383,6 +412,12 @@ impl Picker {
 
     pub fn model(&self) -> Model {
         self.model
+    }
+
+    /// What it edits, by which one that takes its place knows its own: also
+    /// where a client's node stands for something else since.
+    fn edits(&self) -> (Model, u64) {
+        (self.model, self.subjects.get())
     }
 
     pub fn commits_at_end(&self) -> bool {
@@ -613,7 +648,7 @@ impl Picker {
             if p.gone.get() || !handle.is_focused() {
                 return;
             }
-            p.go_on(draft);
+            p.go_on_with(draft);
             p.focus_moved(spot, true);
         });
     }
@@ -621,21 +656,26 @@ impl Picker {
     /// Leave what the user is in the middle of with `handle`, for a picker
     /// that takes over its widget.
     pub fn leave_draft(self: &Rc<Self>, handle: &FocusHandle) {
-        // `None` once the picker's signals are gone: a calendar's parts can
-        // go after them.
-        let now = untrack(|| self.entry.try_get().zip(self.cursor.try_get()));
-        if let Some((entry, cursor)) = now {
-            handle.set_carried(Rc::new(Draft {
-                of: Rc::downgrade(self),
-                model: self.model,
-                known: self.known.get(),
-                limits: self.limits_then.borrow().clone(),
-                format: self.format(&entry),
-                entry,
-                unsent: self.unsent.get(),
-                cursor,
-            }));
+        if let Some(draft) = self.draft() {
+            handle.set_carried(Rc::new(draft));
         }
+    }
+
+    /// `None` once the picker's signals are gone: a calendar's parts can go
+    /// after them.
+    fn draft(self: &Rc<Self>) -> Option<Draft> {
+        let now = untrack(|| self.entry.try_get().zip(self.cursor.try_get()));
+        let (entry, cursor) = now?;
+        Some(Draft {
+            of: Rc::downgrade(self),
+            edits: self.edits(),
+            known: self.known.get(),
+            limits: self.limits_then.borrow().clone(),
+            format: self.format(&entry),
+            entry,
+            unsent: self.unsent.get(),
+            cursor,
+        })
     }
 
     fn format(&self, entry: &Entry) -> Format {
@@ -649,14 +689,18 @@ impl Picker {
         }
     }
 
-    /// Go on with `draft`, if it is another picker's [`Draft`] of the same
-    /// model: a rebuild can put a picker of something else in this place.
-    pub fn go_on(self: &Rc<Self>, draft: Option<Rc<dyn std::any::Any>>) {
-        let Some(draft) = draft.and_then(|draft| draft.downcast::<Draft>().ok()) else {
-            return;
-        };
+    /// [`go_on`](Self::go_on) with what a handle carried.
+    pub fn go_on_with(self: &Rc<Self>, draft: Option<Rc<dyn std::any::Any>>) {
+        if let Some(draft) = draft.and_then(|draft| draft.downcast::<Draft>().ok()) {
+            self.go_on(&draft);
+        }
+    }
+
+    /// Go on with `draft`, if it is another picker's of the same model: a
+    /// rebuild can put a picker of something else in this place.
+    fn go_on(self: &Rc<Self>, draft: &Draft) {
         let own = Weak::ptr_eq(&draft.of, &Rc::downgrade(self));
-        let same = draft.model == self.model && draft.known == self.known.get();
+        let same = draft.edits == self.edits() && draft.known == self.known.get();
         if own || !same || !self.is_enabled() {
             return;
         }
@@ -755,6 +799,41 @@ impl Picker {
             return;
         }
         self.cursor.set(untrack(|| self.shown()).date);
+        self.opened_from.set(from);
+        self.pop_up(None);
+    }
+
+    /// Go on with the calendar that the picker before this one had open, if
+    /// this one has its widget and edits the same.
+    fn go_on_open(self: &Rc<Self>) {
+        if self.gone.get() {
+            return;
+        }
+        let Some((popup, left)) = crate::view::overlay::left_to(&self.anchor) else {
+            return;
+        };
+        let left = left.downcast::<Left>().ok();
+        let left = left.filter(|left| left.draft.edits == self.edits());
+        let usable = self.is_enabled() && self.width.get_untracked() > 0.0;
+        let pops_up = !self.inline || self.empty.get_untracked();
+        match left.filter(|_| usable && pops_up) {
+            Some(left) => {
+                self.go_on(&left.draft);
+                self.opened_from.set(left.from);
+                self.pop_up(Some(popup));
+            }
+            None => popup.close(),
+        }
+    }
+
+    /// Show the calendar, in place of the one in `over` if there is one.
+    fn pop_up(self: &Rc<Self>, over: Option<OverlayHandle>) {
+        let shown = match &over {
+            None => calendar::Shown::Opened,
+            Some(over) => calendar::Shown::GoesOn {
+                focused: over.has_focus(),
+            },
+        };
         let p = self.clone();
         let dismissed = Rc::downgrade(self);
         let q = self.clone();
@@ -762,9 +841,10 @@ impl Picker {
             &self.theme,
             &self.anchor,
             move || calendar::size(&q),
-            move || calendar::build(&p, true),
+            move || calendar::build(&p, shown),
+            over.as_ref(),
         )
-        .focus_on_close(FocusOnClose::To(self.way_back(from)))
+        .focus_on_close(FocusOnClose::To(self.way_back(self.opened_from.get())))
         .on_dismiss(move || {
             if let Some(p) = dismissed.upgrade() {
                 // Closed by the picker itself when it is taken already.
@@ -773,7 +853,7 @@ impl Picker {
                 }
             }
         })
-        .show();
+        .show_over(over);
         if popup.is_open() {
             *self.popup.borrow_mut() = Some(popup);
         }
@@ -822,6 +902,13 @@ impl Picker {
 
     pub fn is_open(&self) -> bool {
         self.popup.borrow().is_some()
+    }
+
+    /// Whether what had the keyboard focus in the popped-up calendar is
+    /// gone, and nothing asks for it.
+    pub fn lost_focus(&self) -> bool {
+        let popup = self.popup.borrow().clone();
+        popup.is_some_and(|popup| popup.lost_focus())
     }
 
     fn close_popup(&self) {

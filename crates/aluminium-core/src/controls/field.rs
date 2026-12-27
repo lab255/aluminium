@@ -459,7 +459,10 @@ fn bind_own_query(editor: &mut Element, s: Signal<String>) {
 /// A view built at mount, inside the theme scopes around it.
 pub(super) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
     View {
+        place: None,
         node: ViewNode::Scoped(ScopedView {
+            told: None,
+            shape: crate::view::ViewShape::Unknown,
             build: Box::new(build),
             scope: None,
             control: None,

@@ -87,6 +87,40 @@ function act(what, by, effect, gone) {
   if (dev === null || dev.acts(what, by, effect, gone)) effect();
 }
 
+/**
+ * What handles were asked for by a scope that is built before its turn (see
+ * `known`), or null while none is.
+ */
+let heldBack = null;
+
+/**
+ * `act` on the component a handle is bound to. Asked for by a scope that is
+ * built early it waits for the scope's turn, after what is in front of it is
+ * mounted: until then the handle may be bound to a component that is going.
+ */
+function actOn(what, by, effect) {
+  act(what, by, () => {
+    if (heldBack === null) effect();
+    else heldBack.push(effect);
+  });
+}
+
+/**
+ * Build something with a root of its own in the window `win`: a window's
+ * content, a dialog's, a table's cell. A scope that is built early may ask
+ * for it, but what is asked of handles in there is no part of that scope: it
+ * has its turns there, and stays if the scope's builder throws.
+ */
+function buildApart(scope, win, build) {
+  const outer = heldBack;
+  heldBack = null;
+  try {
+    return scope.run(() => withWindow(win, build));
+  } finally {
+    heldBack = outer;
+  }
+}
+
 /** In dev mode: whose a handle is that is made now. */
 const maker = (handle) => (dev === null ? null : dev.asking(undefined, handle));
 
@@ -624,17 +658,15 @@ function buildRoot(root) {
 }
 
 function openWindow(win, options, root) {
-  win.scope.run(() =>
-    withWindow(win, () => {
-      let view = null;
-      try {
-        view = dev === null ? buildRoot(root) : dev.root(win, () => buildRoot(root));
-      } catch (e) {
-        report('error while building the UI root', e);
-      }
-      showWindow(win, options, view);
-    }),
-  );
+  buildApart(win.scope, win, () => {
+    let view = null;
+    try {
+      view = dev === null ? buildRoot(root) : dev.root(win, () => buildRoot(root));
+    } catch (e) {
+      report('error while building the UI root', e);
+    }
+    showWindow(win, options, view);
+  });
 }
 
 /** Open the window with `view` in it, or empty; in its scope. */
@@ -1499,7 +1531,7 @@ export function Show(cond, view) {
 
 /**
  * One view per item of a reactive list, stacked vertically. Without `key`
- * the rows are reconciled by position. With `key(item, index)`, a row
+ * the rows are matched in order. With `key(item, index)`, a row
  * whose key survives keeps its nodes (and native widgets) through
  * insertions, removals and reorders; moved rows are moved, not rebuilt.
  */
@@ -1508,7 +1540,7 @@ export function List(items, render, key) {
   const v = new V('keyed');
   v.items = items;
   v.render = render;
-  v.key = key;
+  v.keyOf = key; // not `key`, which is what a view goes by among its siblings
   return v;
 }
 
@@ -1834,14 +1866,14 @@ class Handle {
   /** Give the component's control the keyboard. */
   focus() {
     // One request waits, until its component is mounted in an open window.
-    act('Handle.focus()', this._by, () => {
+    actOn('Handle.focus()', this._by, () => {
       waitingFocus.delete(this);
       waitingFocus.add(this);
       schedule();
     });
   }
   _write(name, value) {
-    act('Handle.write()', this._by, () => this._set(name, value));
+    actOn('Handle.write()', this._by, () => this._set(name, value));
   }
   _set(name, value) {
     if (this._node) {
@@ -1894,11 +1926,63 @@ function unsetClientProp(wire) {
 /** The kinds whose menu is opened for rows, whose keys its handlers get. */
 const ROW_MENUS = new Set(['List', 'Table', 'Sidebar']);
 
+/** The prop by whose signal a control with something to open tells what it
+ *  edits. */
+const EDITED = new Map([['Select', 'selected'], ...['DatePicker', 'TimePicker', 'DateTimePicker', 'ColorPicker'].map((name) => [name, 'value'])]);
+
+/** Whether `value` is a signal, computed or memo, written by the user or not.
+ *  A closure is none: an inline one is a new one at each render. */
+const isSignal = (value) => typeof value !== 'function' && isReactive(value);
+
+/**
+ * Whether two sources of rows are certainly the same. `given` is what the app
+ * gave, `value` what that gives now, and `store` whether this is a `RowStore`:
+ * a store is what it is, whatever gives it. Else the same signal or closure
+ * is the same source, whose rows change; two closures are where they give the
+ * same array.
+ */
+function sameSource(a, b) {
+  if (a.store || b.store) return a.value === b.value;
+  if (a.given === b.given) return true;
+  return !isSignal(a.given) && !isSignal(b.given) && a.value === b.value;
+}
+
+/** The rows of `m` (those of its prop `name`) come from `source` now. */
+function rowsFrom(m, name, source) {
+  const before = m.sources.get(name);
+  m.sources.set(name, source);
+  if (before !== undefined && m.menu && !sameSource(before, source)) ofAnother(m);
+}
+
+/**
+ * The node `m` goes on and is of something else: what the user has open there
+ * was for that, and closes. A key of the app's says that it is the same.
+ */
+function ofAnother(m) {
+  if (m.keys.length > 0 || m.inKeyed) return;
+  m.subjects++;
+  emit({ SetCompositeProp: { id: m.id, name: 'subject', value: 'Null' } });
+}
+
+/**
+ * Whether the select or picker `view` edits another thing than `old`. In doubt
+ * a select closes. A picker given its value as it is goes on, as it shows a
+ * new one at each step of a drag.
+ */
+function editsAnother(old, view) {
+  const prop = EDITED.get(view.spec.name);
+  if (prop === undefined) return false;
+  const [before, now] = [old.values.get(prop), view.values.get(prop)];
+  if (view.spec.name === 'Select') return !(before === now && isSignal(now));
+  return before !== now && (isSignal(before) || isSignal(now));
+}
+
 /** Apply the component `view` to the node `m`: see `configure`. */
-function configureComponent(m, view, win, fresh) {
+function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
   const old = fresh ? null : m.view;
   m.view = view;
+  if (old && editsAnother(old, view)) ofAnother(m);
 
   // Layout: one style, sent when it is not the one the node has.
   const style = { ...view.style };
@@ -1919,7 +2003,9 @@ function configureComponent(m, view, win, fresh) {
 
   if (old) {
     for (const name of old.values.keys()) {
-      if (!view.values.has(name)) emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
+      if (view.values.has(name)) continue;
+      emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
+      if (name === NAMED_BY.get(spec.name)) m.name = undefined;
     }
     for (const wire of old.client.keys()) {
       if (!view.client.has(wire)) emit({ SetProp: { id: m.id, prop: { [wire]: unsetClientProp(wire) } } });
@@ -1931,7 +2017,12 @@ function configureComponent(m, view, win, fresh) {
     let first = !old || !old.values.has(name);
     track(
       value,
-      (v) => wireValue(p, v, `ui.${spec.name} ${name}`),
+      (v) => {
+        const wire = wireValue(p, v, `ui.${spec.name} ${name}`);
+        // Those of a list or table are followed by its adapter.
+        if (spec.name === 'Sidebar' && (name === 'items' || name === 'footer')) rowsFrom(m, name, { given: value, value: v, store: false });
+        return wire;
+      },
       (wire) => {
         if (p === text && !first) {
           // A write into an editor names the edit it answers, so that one
@@ -1941,6 +2032,8 @@ function configureComponent(m, view, win, fresh) {
           emit({ SetCompositeProp: { id: m.id, name, value: wire } });
         }
         first = false;
+        // A label that changes by itself is another name from then on.
+        if (name === NAMED_BY.get(spec.name)) m.name = named(spec, wire === 'Null' ? '' : wire.Text);
       },
     );
   }
@@ -1966,11 +2059,13 @@ function configureComponent(m, view, win, fresh) {
     let host = m.slots.get(slot.name);
     if (!host) {
       if (views === undefined) continue;
-      host = { id: m.id, slot: slot.name, children: [], keys: null };
+      host = { id: m.id, slot: slot.name, children: [] };
       m.slots.set(slot.name, host);
     }
-    if (typeof views === 'function') startSlot(host, view, slot, views, win);
-    else reconcileSlot(host, views || [], win);
+    host.keyed = passes(view) && (view.key !== undefined || m.keys.length > 0 || m.inKeyed);
+    if (content) content.show(host);
+    else if (typeof views === 'function') startSlot(host, view, slot, views, win);
+    else reconcile(host, views || [], win);
   }
 
   if (view.adapter) view.adapter.configure(m, view, win, fresh);
@@ -1981,10 +2076,19 @@ function configureComponent(m, view, win, fresh) {
   if (m.handle) m.handle._attach(m);
 }
 
-/** Follow a slot's children given as a closure. */
+/** Show a slot's children given as a closure, and follow them. */
 function startSlot(host, view, slot, builder, win) {
+  followSlot(view, slot, builder, win, (views) => reconcile(host, views, win));
+}
+
+/** Give `show` a slot's children given as a closure, now and as they change. */
+function followSlot(view, slot, builder, win, show) {
   createEffect(() => {
     let views = [];
+    // What a scope's builder asks of handles goes with it if it throws.
+    const outer = heldBack;
+    const asked = [];
+    if (passes(view)) heldBack = asked;
     try {
       views = withWindow(win, () => {
         const out = builder();
@@ -1992,16 +2096,14 @@ function startSlot(host, view, slot, builder, win) {
       });
     } catch (e) {
       report(`error in the children of ui.${view.spec.name}`, e);
+      asked.length = 0;
+    } finally {
+      heldBack = outer;
     }
-    untrack(() => reconcileSlot(host, views, win));
+    if (outer !== null) outer.push(...asked);
+    else for (const effect of asked) effect();
+    untrack(() => show(views));
   });
-}
-
-/** By key where every child has one, else by position. */
-function reconcileSlot(host, views, win) {
-  const keys = views.map((v) => v.key);
-  if (views.length > 0 && keys.every((k) => k !== undefined)) reconcileKeyed(host, keys, views, win);
-  else reconcile(host, views, win);
 }
 
 function componentEvent(m, seq, kind) {
@@ -2009,7 +2111,7 @@ function componentEvent(m, seq, kind) {
   const { view } = m;
   if (dev !== null) dev.componentEvent(m, event, payload);
   if (event === 'RowMenuShown') {
-    if (m.menu) m.menu.keys = m.rows ? m.rows.raws(payload) : payload;
+    if (m.menu) Object.assign(m.menu, { keys: m.rows ? m.rows.raws(payload) : payload, shown: payload, subjects: m.subjects });
     return;
   }
   if (view.adapter && view.adapter.event(m, event, payload)) return;
@@ -2167,10 +2269,10 @@ export function ThemeScope(props, child) {
   if (!props || props.theme === undefined) throw new ViewError("ThemeScope() needs a 'theme'");
   if (!isReactive(props.theme)) wireTheme(props.theme);
   const view = slotView(child);
-  // The innermost scope around a view is the one it follows.
-  if (view.theme !== undefined) return view;
   const copy = Object.assign(Object.create(Object.getPrototypeOf(view)), view);
-  copy.theme = props.theme;
+  // The innermost scope around a view is the one it follows.
+  if (view.theme === undefined) copy.theme = props.theme;
+  if (props.key !== undefined) copy.around = [props.key, ...(view.around ?? [])];
   return copy;
 }
 
@@ -2288,7 +2390,13 @@ class M {
     this.children = [];
     this.seq = 0;
     this.on = view.on;
-    this.keys = null; // keyed hosts: the key of each child
+    this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
+    this.inKeyed = false; // whether a scope round it has a part of that path
+    this.subjects = 0; // how often it went on as something else (see `ofAnother`)
+    this.sources = new Map(); // where its rows come from, by prop
+    this.key = undefined; // that path among its siblings, while they are matched
+    this.name = undefined; // what it goes by without one, as it is shown
+    this.label = ''; // a plain view's accessible name, as it is shown
     this.mask = 0; // the events the node listens for
     this.win = win;
     this.theme = null; // the theme set on the node, as JSON
@@ -2306,7 +2414,7 @@ function maskOf(view) {
 }
 
 /** Create, configure and (for children) populate a detached node. */
-function mountDetached(view, win) {
+function mountDetached(view, win, content) {
   const id = nextNode++;
   const m = new M(id, view, win);
   nodes.set(id, m);
@@ -2314,13 +2422,13 @@ function mountDetached(view, win) {
   // A grid made by its own kind takes frames before it is shown.
   if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : { Composite: view.spec.tag };
   emit({ CreateNode: { id, kind } });
-  configure(m, view, win, true);
+  configure(m, view, win, true, content);
   return m;
 }
 
 /** Mount `view` under `parent`, before the node `before` (last when null). */
-function mountInto(parent, view, before, win) {
-  const m = mountDetached(view, win);
+function mountInto(parent, view, before, win, content) {
+  const m = mountDetached(view, win, content);
   insert(parent, m, before);
   return m;
 }
@@ -2379,20 +2487,30 @@ function configureTheme(m, view) {
   else if (m.theme !== null) apply('Inherit');
 }
 
+function sendProp(m, name, value) {
+  if (name === 'AccessibilityLabel') m.label = value;
+  emit({ SetProp: { id: m.id, prop: { [name]: value } } });
+}
+
 /**
  * Apply `view` to the node `m`: style, props, listeners and children. The
  * tree drops prop writes that change nothing, so a patch only costs what
- * actually changed.
+ * actually changed. `content`: what a scope shows, if it was built already.
  */
-function configure(m, view, win, fresh) {
+function configure(m, view, win, fresh, content) {
   configureTheme(m, view);
   if (view instanceof Component) {
-    configureComponent(m, view, win, fresh);
+    configureComponent(m, view, win, fresh, content);
     return;
   }
   const style = styleJson(view);
   if (fresh ? style !== STYLE_DEFAULT : style !== styleJson(m.view)) {
     emit({ SetStyle: { id: m.id, style: JSON.parse(style) } });
+  }
+  if (!fresh) {
+    for (const name of m.view.props.keys()) {
+      if (!view.props.has(name)) sendProp(m, name, UNSET.get(name));
+    }
   }
   m.view = view;
   m.on = view.on;
@@ -2407,10 +2525,10 @@ function configure(m, view, win, fresh) {
           report('error in reactive prop', e);
           return;
         }
-        emit({ SetProp: { id: m.id, prop: { [name]: payload } } });
+        sendProp(m, name, payload);
       });
     } else {
-      emit({ SetProp: { id: m.id, prop: { [name]: value } } });
+      sendProp(m, name, value);
     }
   }
   if (view.controlled) {
@@ -2469,18 +2587,37 @@ function patchable(m, view) {
   }
   if (old.kind !== view.kind) return false;
   if (!!old.controlled !== !!view.controlled) return false;
-  if (old.props.size !== view.props.size) return false;
-  for (const name of old.props.keys()) if (!view.props.has(name)) return false;
+  for (const name of old.props.keys()) {
+    if (view.props.has(name)) continue;
+    if (!UNSET.has(name)) return false;
+    // An editor that loses its name is another one, as in the core: what the
+    // user typed into the one before is not in it.
+    if (name === 'AccessibilityLabel' && EDITORS.has(old.kind) && m.label !== '') return false;
+  }
   return true;
 }
 
+/**
+ * The props of a plain view that can be taken back, and the value that does.
+ * Not those that a component around the view may give it too (a size, a
+ * required mark): the wire cannot say that the view has none of its own.
+ */
+const UNSET = new Map(
+  schema.defaults.props
+    .flatMap((prop) => Object.entries(prop))
+    .filter(([name]) => name !== 'ControlSize' && name !== 'AccessibilityRequired'),
+);
+
+/** The kinds the user types in. */
+const EDITORS = new Set(['textInput', 'secureInput', 'textArea']);
+
 /** Patch `m` to show `view`, or replace it. Returns the node now in place. */
-function patch(parent, m, view, win) {
+function patch(parent, m, view, win, content) {
   if (patchable(m, view)) {
-    configure(m, view, win, false);
+    configure(m, view, win, false, content);
     return m;
   }
-  const fresh = mountInto(parent, view, m.id, win);
+  const fresh = mountInto(parent, view, m.id, win, content);
   remove(m);
   return fresh;
 }
@@ -2502,16 +2639,364 @@ function forget(m) {
   if (m.handle) m.handle._detach(m);
 }
 
-/** Reconcile `parent`'s children with `views`, by position. */
-function reconcile(parent, views, win) {
-  const old = parent.children;
-  const next = [];
-  const shared = Math.min(old.length, views.length);
-  for (let i = 0; i < shared; i++) next.push(patch(parent, old[i], views[i], win));
-  for (let i = shared; i < old.length; i++) remove(old[i]);
-  for (let i = shared; i < views.length; i++) next.push(mountInto(parent, views[i], null, win));
-  parent.children = next;
-  parent.keys = null;
+/** Whether a view passes its content through: a key in it counts outside. */
+const passes = (view) => view instanceof Component && view.spec.name === 'ControlSizeScope';
+
+/** No keys. */
+const NONE = [];
+
+/** The keys a view was given itself, of the outermost scope first. */
+function ownKeys(view) {
+  const { key, around } = view;
+  if (around === undefined) return key === undefined || key === null ? NONE : [key];
+  return key === undefined || key === null ? around : [...around, key];
+}
+
+/**
+ * What tells a view from its siblings before anything is matched: the path of
+ * all its keys, from the outermost scope to the view, and the view inside the
+ * scopes. A scope given a closure is built for that, once, with what it asks
+ * of handles held for its turn; its `content` is then shown when the scope is
+ * mounted or patched.
+ */
+function known(view, win) {
+  const own = ownKeys(view);
+  if (!passes(view)) return { view, own, keys: own, inside: null, content: null, held: null };
+  const outer = heldBack;
+  const held = [];
+  heldBack = held;
+  try {
+    const content = contentOf(view, win);
+    const inside = content.known[0] ?? null;
+    const keys = inside === null || inside.keys.length === 0 ? own : [...own, ...inside.keys];
+    // Those of a scope in another one are done with that one's.
+    if (outer !== null) outer.push(...held);
+    return { view, own, keys, inside, content, held: outer === null ? held : null };
+  } finally {
+    heldBack = outer;
+  }
+}
+
+/** Build what the scope `view` shows. */
+function contentOf(view, win) {
+  const [slot] = view.spec.slots;
+  const given = view.slots.get(slot.name);
+  const content = { known: NONE, show: null };
+  if (typeof given !== 'function') {
+    content.known = (given ?? []).map((v) => known(v, win));
+    content.show = (host) => reconcile(host, given ?? [], win, content.known, true);
+    return content;
+  }
+  let host = null;
+  let views;
+  let scope;
+  const show = () => scope.run(() => reconcile(host, views, win, content.known, true));
+  // It is mounted into the run that built it, which disposes it.
+  followSlot(view, slot, given, win, (now) => {
+    views = now;
+    scope = createReactiveScope();
+    if (host !== null) {
+      scope.run(() => reconcile(host, views, win));
+      return;
+    }
+    content.known = scope.run(() => views.map((v) => known(v, win)));
+  });
+  content.show = (to) => {
+    host = to;
+    show();
+  };
+  return content;
+}
+
+/** The path of the keys of a mounted child, with those in it now. */
+function keysOf(m) {
+  if (!passes(m.view)) return m.keys;
+  const inside = contentIn(m);
+  const inner = inside === null ? NONE : keysOf(inside);
+  return inner.length === 0 ? m.keys : [...m.keys, ...inner];
+}
+
+/** The child of a mounted scope. */
+const contentIn = (m) => m.slots?.values().next().value?.children[0] ?? null;
+
+/**
+ * One value for each path of keys, the same for equal ones: nothing for none,
+ * the key itself for one, and for more an object of their own. So a path is
+ * none of another length, whatever the keys are.
+ */
+function pathValues() {
+  const paths = new Map();
+  return (keys) => {
+    if (keys.length < 2) return keys[0];
+    let at = paths;
+    for (const key of keys) {
+      if (!at.has(key)) at.set(key, new Map());
+      at = at.get(key);
+    }
+    return at;
+  };
+}
+
+/**
+ * Reconcile `host`'s children with `views`: each view takes over the child
+ * that `claims` finds for it, and the others are mounted. Children move so
+ * that only those outside the longest run that kept its order do.
+ * `found`: what `known` says of each of them, if it was asked already.
+ * `settled`: `host` is a scope that was matched by the whole path of keys,
+ * so what is in it is matched too, whichever of them has which key now.
+ */
+function reconcile(host, views, win, found = views.map((v) => known(v, win)), settled = false) {
+  const old = host.children;
+  settled &&= old.length === 1 && views.length === 1;
+  const path = pathValues();
+  for (const m of old) {
+    m.key = path(keysOf(m));
+    if (passes(m.view)) m.name = nameIn(m);
+  }
+  const keys = found.map((v) => path(v.keys));
+  const names = found.map(nameOf);
+  const stays = settled || asTheyAre(old, found, keys, names);
+  const from = stays ? null : claims(old, found, keys, names);
+  const followedBy = stays ? null : arrange(host, from);
+  const next = found.map(({ view, own, content, held: asked }, i) => {
+    if (asked !== null) for (const effect of asked) effect();
+    const before = old[stays ? i : from[i]];
+    if (before !== undefined) before.inKeyed = host.keyed === true;
+    const m = before === undefined ? mountInto(host, view, followedBy[i], win, content) : patch(host, before, view, win, content);
+    m.keys = own;
+    return m;
+  });
+  host.children = next;
+}
+
+/** Whether each child goes to the view in its place, which is most rebuilds: `claims` would say the same. */
+function asTheyAre(old, views, keys, names) {
+  if (old.length !== views.length) return false;
+  for (let i = 0; i < old.length; i++) {
+    const m = old[i];
+    if (m.key !== keys[i] || (m.key === undefined && (m.name !== names[i] || worthOf(m, views[i]) === 0))) return false;
+  }
+  return true;
+}
+
+/**
+ * Remove the children of `host` that no view takes, and move the others:
+ * `from` has the index of each view's. Gives what each new one goes before.
+ */
+function arrange(host, from) {
+  const old = host.children;
+  const kept = new Set(from);
+  old.forEach((child, i) => {
+    if (!kept.has(i)) remove(child);
+  });
+  // Move them, the last first, so that what a child goes before is there.
+  const stay = longestIncreasing(from);
+  const followedBy = new Array(from.length); // the next child that is kept
+  let before = null;
+  for (let i = from.length - 1; i >= 0; i--) {
+    followedBy[i] = before;
+    if (from[i] < 0) continue;
+    const m = old[from[i]];
+    if (!stay.has(i)) insert(host, m, before);
+    before = m.id;
+  }
+  return followedBy;
+}
+
+/** The prop a kind's nodes are known by where they have no key. */
+const NAMED_BY = new Map([
+  ['Field', 'label'],
+  ['LabeledContent', 'label'],
+  ['NavigableRow', 'label'],
+  ['Section', 'title'],
+]);
+
+/** What one of a kind called `name` goes by: a field and a section may both be "Address". */
+const named = (spec, name) => (typeof name === 'string' && name !== '' ? `${spec.name}\n${name}` : undefined);
+
+/** What a form's row or section goes by without a key: its label or title. */
+function nameOf({ view, inside }) {
+  if (inside !== null) return nameOf(inside);
+  if (!(view instanceof Component) || !NAMED_BY.has(view.spec.name)) return undefined;
+  const value = view.values.get(NAMED_BY.get(view.spec.name));
+  try {
+    return named(view.spec, isReactive(value) ? untrack(() => read(value)) : value);
+  } catch {
+    return undefined; // reported where it is shown
+  }
+}
+
+/** The same of a mounted scope: what is in it goes by now. */
+function nameIn(m) {
+  const inside = passes(m.view) ? contentIn(m) : null;
+  return inside === null ? m.name : nameIn(inside);
+}
+
+/**
+ * What a view may be the next of a mounted child for: 0 where it is not of
+ * its kind, or a scope around another kind; less for one with nothing of the
+ * user's in it.
+ */
+function worthOf(m, { view, inside }) {
+  const old = m.view;
+  const component = old instanceof Component || view instanceof Component;
+  if (component ? old.spec !== view.spec : old.kind !== view.kind) return 0;
+  if (inside) {
+    const before = contentIn(m);
+    if (before) return worthOf(before, inside);
+  }
+  return PLAIN.has(old.spec ? old.spec.name : old.kind) ? 1 : 2;
+}
+
+/** Kinds with nothing of the user's in them: less is lost with one. */
+const PLAIN = new Set(['text', 'divider', 'spacer', 'image', 'progressBar', 'Text', 'Divider', 'Image', 'Icon', 'ProgressBar', 'ProgressView']);
+
+/**
+ * For each of `views` (as `known` tells of it), the index of the child of
+ * `old` it takes over, or -1.
+ * The rule is the core's (crates/aluminium-core/src/runtime/matching.rs): by
+ * key; without one by name, where as many on each side have it; and then in
+ * order, between the neighbours that matched, by kind. What it looks at goes
+ * up with the length of the lists, but for the bounded search in `align`.
+ */
+function claims(old, views, keys, names) {
+  const from = new Array(views.length).fill(-1);
+  const taken = new Array(old.length).fill(false);
+  const add = (o, n) => {
+    from[n] = o;
+    taken[o] = true;
+  };
+  const keyed = (n) => keys[n] !== undefined;
+  const pool = new Map();
+  old.forEach((m, o) => {
+    if (m.key === undefined) return;
+    if (!pool.has(m.key)) pool.set(m.key, { at: [], next: 0 });
+    pool.get(m.key).at.push(o);
+  });
+  const seen = new Set();
+  keys.forEach((key, n) => {
+    if (key === undefined) return;
+    if (seen.has(key)) warnTwice(views[n].keys?.length > 1 ? views[n].keys : key);
+    seen.add(key);
+    const free = pool.get(key);
+    // Of one key twice, the first is the first and the second the second.
+    if (free && free.next < free.at.length) add(free.at[free.next++], n);
+  });
+
+  const byName = (list) => {
+    const at = new Map();
+    list.forEach((name, i) => {
+      if (name === undefined) return;
+      if (at.has(name)) at.get(name).push(i);
+      else at.set(name, [i]);
+    });
+    return at;
+  };
+  const oldNames = byName(old.map((m) => (m.key === undefined ? m.name : undefined)));
+  for (const [name, now] of byName(names.map((name, n) => (keyed(n) ? undefined : name)))) {
+    const before = oldNames.get(name);
+    if (before?.length === now.length) now.forEach((n, i) => add(before[i], n));
+  }
+
+  const worth = (o, n) => worthOf(old[o], views[n]);
+  const matched = [...from];
+  const gone = [...taken];
+  for (let start = 0; start < views.length; start++) {
+    if (matched[start] >= 0) continue;
+    let end = start;
+    while (end < views.length && matched[end] < 0) end++;
+    // What was after the one before these, or before the one after them.
+    let between = [];
+    for (let o = start > 0 ? matched[start - 1] + 1 : 0; o < old.length && !gone[o]; o++) between.push(o);
+    if (between.length === 0 && end < views.length) {
+      for (let o = matched[end] - 1; o >= 0 && !gone[o]; o--) between.push(o);
+      between.reverse();
+    }
+    between = between.filter((o) => !taken[o] && old[o].key === undefined);
+    const fresh = [];
+    for (let n = start; n < end; n++) if (!keyed(n)) fresh.push(n);
+    for (const [o, n] of align(between, fresh, worth)) add(o, n);
+    start = end;
+  }
+  // In a list without keys or a form's rows that was all: a view that passed
+  // the others is another one.
+  const row = (view) => view instanceof Component && NAMED_BY.has(view.spec.name);
+  const rowIn = ({ view, inside }) => (inside ? rowIn(inside) : row(view));
+  const rowOf = (m) => (passes(m.view) && contentIn(m) ? rowOf(contentIn(m)) : row(m.view));
+  if (!old.some((m) => m.key !== undefined || rowOf(m)) && !views.some((view, n) => keyed(n) || rowIn(view))) return from;
+  // What has no name either is told by its order alone. One that has is not:
+  // a field that left and another that came elsewhere are two fields.
+  const left = [];
+  old.forEach((m, o) => {
+    if (!taken[o] && m.key === undefined && m.name === undefined) left.push(o);
+  });
+  const rest = [];
+  from.forEach((o, n) => {
+    if (o < 0 && !keyed(n) && names[n] === undefined) rest.push(n);
+  });
+  for (const [o, n] of align(left, rest, worth)) add(o, n);
+  return from;
+}
+
+/** The most comparisons `align` makes for the changed middle of a list. */
+const MOST_COMPARED = 1 << 16;
+
+/**
+ * The most of `old` and `next` that pair up in order: first of what is worth
+ * most, then of the rest. `worth(o, n)` is 0 for two that cannot.
+ */
+function align(old, next, worth) {
+  const pairs = [];
+  let start = 0;
+  let oldEnd = old.length;
+  let nextEnd = next.length;
+  while (start < oldEnd && start < nextEnd && worth(old[start], next[start]) > 0) {
+    pairs.push([old[start], next[start]]);
+    start++;
+  }
+  while (oldEnd > start && nextEnd > start && worth(old[oldEnd - 1], next[nextEnd - 1]) > 0) {
+    pairs.push([old[--oldEnd], next[--nextEnd]]);
+  }
+  const rows = oldEnd - start;
+  const columns = nextEnd - start;
+  if (rows === 0 || columns === 0) return pairs;
+  if (rows * columns > MOST_COMPARED) {
+    // Too many to search: what is in the same place.
+    for (let i = 0; i < Math.min(rows, columns); i++) {
+      if (worth(old[start + i], next[start + i]) > 0) pairs.push([old[start + i], next[start + i]]);
+    }
+    return pairs;
+  }
+  // The longest common subsequence, one of worth 2 counting for more than
+  // all of worth 1 together.
+  const most = new Uint32Array((rows + 1) * (columns + 1));
+  const at = (o, n) => o * (columns + 1) + n;
+  const both = (o, n) => {
+    const w = worth(old[start + o], next[start + n]);
+    return w === 0 ? 0 : (w === 2 ? Math.min(rows, columns) + 1 : 1) + most[at(o + 1, n + 1)];
+  };
+  for (let o = rows - 1; o >= 0; o--) {
+    for (let n = columns - 1; n >= 0; n--) {
+      most[at(o, n)] = Math.max(both(o, n), most[at(o + 1, n)], most[at(o, n + 1)]);
+    }
+  }
+  for (let o = 0, n = 0; o < rows && n < columns; ) {
+    const here = most[at(o, n)];
+    if (here === 0) break;
+    if (both(o, n) === here) pairs.push([old[start + o++], next[start + n++]]);
+    else if (most[at(o + 1, n)] === here) o++;
+    else n++;
+  }
+  return pairs;
+}
+
+let warnedTwice = false;
+
+/** Say once that a list has a key twice. */
+function warnTwice(key) {
+  if (warnedTwice) return;
+  warnedTwice = true;
+  console.warn(`the key ${JSON.stringify(key)} is on two views of one list, so they are told apart by their order alone: a key must be unique among its siblings`);
 }
 
 function startDyn(m, view, win) {
@@ -2541,7 +3026,7 @@ function startKeyed(m, view, win) {
     try {
       ({ items, keys, views } = withWindow(win, () => {
         const items = Array.from(view.items());
-        const keys = items.map((item, i) => view.key(item, i));
+        const keys = items.map((item, i) => view.keyOf(item, i));
         const views = items.map((item, i) => toView(view.render(item, i)));
         return { items, keys, views };
       }));
@@ -2550,49 +3035,18 @@ function startKeyed(m, view, win) {
       report('error in List builder', e);
       return;
     }
-    untrack(() => reconcileKeyed(m, keys, views, win));
+    untrack(() => {
+      // A row goes by the list's key for it, and then by its view's.
+      const found = views.map((v, i) => {
+        const row = known(v, win);
+        const same = row.keys === row.own;
+        row.own = row.own.length === 0 ? [keys[i]] : [keys[i], ...row.own];
+        row.keys = same ? row.own : [keys[i], ...row.keys];
+        return row;
+      });
+      reconcile(m, views, win, found);
+    });
   });
-}
-
-/**
- * Reconcile a keyed host: rows whose key survives are patched in place,
- * new keys mount, vanished keys are removed, and rows are moved so that
- * only those outside the longest run that kept its order move.
- */
-function reconcileKeyed(host, keys, views, win) {
-  const oldChildren = host.children;
-  const oldKeys = host.keys || [];
-  const pool = new Map();
-  oldKeys.forEach((k, i) => {
-    if (!pool.has(k)) pool.set(k, []);
-    pool.get(k).push(i);
-  });
-  // Old position reused by each new row, or -1.
-  const from = keys.map((k) => {
-    const free = pool.get(k);
-    return free && free.length ? free.shift() : -1;
-  });
-  const kept = new Set(from.filter((i) => i >= 0));
-  oldChildren.forEach((child, i) => {
-    if (!kept.has(i)) remove(child);
-  });
-  const stay = longestIncreasing(from);
-  const next = new Array(keys.length);
-  let before = null;
-  for (let i = keys.length - 1; i >= 0; i--) {
-    let node;
-    if (from[i] < 0) {
-      node = mountInto(host, views[i], before, win);
-    } else {
-      node = oldChildren[from[i]];
-      if (!stay.has(i)) insert(host, node, before);
-      node = patch(host, node, views[i], win);
-    }
-    next[i] = node;
-    before = node.id;
-  }
-  host.children = next;
-  host.keys = keys;
 }
 
 /** Indexes (into `seq`) of a longest strictly increasing run of non-negative values. */
@@ -2787,14 +3241,18 @@ export const __internals = {
   ViewError,
   WINDOW_DEFAULT,
   act,
+  actOn,
   alertOptions,
   beforeFlush,
+  buildApart,
   buildRoot,
+  claims,
   busyWindow,
   closeWindow,
   component,
   componentEvent,
   configure,
+  createWindow,
   declareCommands,
   declared,
   dev: () => dev,
@@ -2813,6 +3271,7 @@ export const __internals = {
   handling,
   host,
   isReactive,
+  rowsFrom,
   maker,
   makeWindow,
   mountDetached,
@@ -2821,6 +3280,7 @@ export const __internals = {
   num,
   onCleanup,
   opened,
+  openWindow,
   patchable,
   primary,
   propsOf,
@@ -2995,7 +3455,7 @@ export const __coverage = {
       rootNode: null,
     };
     try {
-      win.scope.run(() => withWindow(win, () => forget(mountDetached(toView(view), win))));
+      buildApart(win.scope, win, () => forget(mountDetached(toView(view), win)));
       return JSON.parse(batchJson(pending));
     } finally {
       pending = saved;

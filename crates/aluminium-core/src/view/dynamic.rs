@@ -1,9 +1,11 @@
 //! Dynamic structure: `Dyn`, `show`, `list`, `list_keyed` and
 //! `list_keyed_with`.
 
+use super::key::RowIds;
 use super::{Column, DynView, KeyedDriver, KeyedView, ScopedView, View, ViewNode};
 use crate::reactive::{create_scope, dispose_scope, effect, signal, Memo, Scope, Signal};
 use crate::style::{Align, Style};
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -47,6 +49,7 @@ impl Dyn {
 impl From<Dyn> for View {
     fn from(d: Dyn) -> View {
         View {
+            place: None,
             node: ViewNode::Dyn(d.view),
         }
     }
@@ -95,8 +98,9 @@ pub fn list<T: Clone + 'static>(
 /// get new frames. Widgets are never re-parented.
 ///
 /// `key` must produce a value that is unique per item and stable across
-/// runs. Duplicate keys are tolerated (they pair up in order; surplus rows
-/// mount fresh) but defeat identity tracking — don't rely on them.
+/// runs. Rows of one key are told apart by the keys of their views
+/// ([`View::key`]) and else pair up in order, which defeats identity
+/// tracking; surplus rows mount fresh. Don't rely on them.
 pub fn list_keyed<T, K>(
     items: impl Fn() -> Vec<T> + 'static,
     key: impl Fn(&T) -> K + 'static,
@@ -107,12 +111,13 @@ where
     K: Eq + std::hash::Hash + Clone + 'static,
 {
     View {
+        place: None,
         node: ViewNode::Keyed(KeyedView {
             driver: Rc::new(std::cell::RefCell::new(ListDriver {
                 items,
                 key,
                 render,
-                prev: Vec::new(),
+                ids: Rc::default(),
             })),
         }),
     }
@@ -170,7 +175,10 @@ where
     K: Eq + Hash + Clone + 'static,
 {
     View {
+        place: None,
         node: ViewNode::Scoped(ScopedView {
+            told: None,
+            shape: crate::view::ViewShape::Unknown,
             // Runs at mount, in the list's own reactive scope: the row
             // state lives there, outside the keyed host's rebuild scope,
             // so it survives the host's rebuilds and dies with the list.
@@ -202,6 +210,7 @@ where
                     move || sync_rows(items(), &key, &rows, &retired, keys)
                 });
                 View {
+                    place: None,
                     node: ViewNode::Keyed(KeyedView {
                         driver: Rc::new(RefCell::new(RowsDriver {
                             keys,
@@ -210,7 +219,7 @@ where
                             doomed,
                             sweep,
                             render: Rc::new(render),
-                            prev: Vec::new(),
+                            ids: Rc::default(),
                         })),
                     }),
                 }
@@ -304,7 +313,17 @@ struct RowsDriver<K, T> {
     /// Bumped to run the sweeper.
     sweep: Signal<u64>,
     render: Rc<dyn Fn(Memo<T>) -> View>,
-    prev: Vec<(K, usize)>,
+    ids: Rc<NthIds<K>>,
+}
+
+/// The keys of a [`list_keyed_with`]'s rows, each with its occurrence. A type
+/// of its own: a [`list_keyed`] with pairs for keys has none of them.
+struct NthIds<K>(RowIds<(K, usize)>);
+
+impl<K> Default for NthIds<K> {
+    fn default() -> Self {
+        NthIds(RowIds::default())
+    }
 }
 
 impl<K, T> KeyedDriver for RowsDriver<K, T>
@@ -316,7 +335,17 @@ where
         true
     }
 
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+    fn keys(&self) -> Rc<dyn Any> {
+        self.ids.clone()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn Any>) {
+        if let Ok(keys) = keys.downcast() {
+            self.ids = keys;
+        }
+    }
+
+    fn plan(&mut self) -> Vec<View> {
         // The rows whose key left are still referenced by their old views:
         // the host has run those views' cleanups (it disposed its previous
         // subtree before planning), but reconciliation, after this plan,
@@ -328,28 +357,21 @@ where
             self.sweep.update(|n| *n = n.wrapping_add(1));
         }
         let slots = self.keys.get(); // tracked: re-fires the host effect
-        let plan = {
-            let previous: HashMap<&(K, usize), usize> =
-                self.prev.iter().enumerate().map(|(i, k)| (k, i)).collect();
-            let rows = self.rows.borrow();
-            slots
-                .iter()
-                .map(|slot| {
-                    let view = match rows.get(slot) {
-                        Some(row) => {
-                            let (render, memo) = (self.render.clone(), row.memo);
-                            Dyn::new(move || render(memo)).into()
-                        }
-                        // Unreachable: `sync_rows` makes a row for every
-                        // key before publishing it.
-                        None => Column::new().into(),
-                    };
-                    (previous.get(slot).copied(), view)
-                })
-                .collect()
+        let (ids, places) = self.ids.0.next(slots.iter());
+        self.ids = Rc::new(NthIds(ids));
+        let rows = self.rows.borrow();
+        let view = |slot| match rows.get(slot) {
+            Some(row) => {
+                let (render, memo) = (self.render.clone(), row.memo);
+                Dyn::new(move || render(memo)).into()
+            }
+            // Unreachable: `sync_rows` makes a row for every key before
+            // publishing it.
+            None => Column::new().into(),
         };
-        self.prev = slots;
-        plan
+        let rows = slots.iter().zip(places);
+        rows.map(|(slot, place)| View::at(view(slot), place))
+            .collect()
     }
 }
 
@@ -359,38 +381,33 @@ struct ListDriver<K, I, KF, R> {
     items: I,
     key: KF,
     render: R,
-    prev: Vec<K>,
+    ids: Rc<RowIds<K>>,
 }
 
 impl<T, K, I, KF, R> KeyedDriver for ListDriver<K, I, KF, R>
 where
-    K: Eq + std::hash::Hash + Clone,
+    K: Eq + std::hash::Hash + Clone + 'static,
     I: Fn() -> Vec<T>,
     KF: Fn(&T) -> K,
     R: Fn(usize, &T) -> View,
 {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+    fn keys(&self) -> Rc<dyn Any> {
+        self.ids.clone()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn Any>) {
+        if let Ok(keys) = keys.downcast() {
+            self.ids = keys;
+        }
+    }
+
+    fn plan(&mut self) -> Vec<View> {
         let items = (self.items)(); // tracked read: re-fires the host effect
         let keys: Vec<K> = items.iter().map(|item| (self.key)(item)).collect();
-        let plan = {
-            // First unclaimed previous position per key; duplicates pair up
-            // in order and any surplus mounts fresh.
-            let mut pool: std::collections::HashMap<&K, std::collections::VecDeque<usize>> =
-                std::collections::HashMap::new();
-            for (i, k) in self.prev.iter().enumerate() {
-                pool.entry(k).or_default().push_back(i);
-            }
-            items
-                .iter()
-                .zip(&keys)
-                .enumerate()
-                .map(|(i, (item, k))| {
-                    let from = pool.get_mut(k).and_then(|q| q.pop_front());
-                    (from, (self.render)(i, item))
-                })
-                .collect()
-        };
-        self.prev = keys;
-        plan
+        let (ids, places) = self.ids.next(keys.iter());
+        self.ids = Rc::new(ids);
+        let rows = items.iter().enumerate().zip(places);
+        rows.map(|((i, item), place)| (self.render)(i, item).at(place))
+            .collect()
     }
 }

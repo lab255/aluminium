@@ -18,58 +18,58 @@ window 1 "Appearance" 820x600
           Surface #17 [2,114 208x28]
             Shape #18 [8,6 16x16]
             Label #19 "Advanced" [32,5 168x19]
-    Scroll #20 [0,0 599x600]
-      Surface #69 [20,20 559x206]
-      Surface #70 [20,20 0x0] hidden
-      Label #71 "Theme" [20,20 0x0] hidden
-      Label #72 "Theme" [32,20 0x0] hidden
-      Label #73 "Theme" [30,32 42x19]
-      Surface #74 [364,28 203x27]
-        Surface #75 [2,2 74x23]
-          Label #76 "System" [12,2 50x19]
-        Surface #77 [76,2 66x23]
-          Label #78 "Light" [12,2 42x19]
-        Surface #79 [142,2 59x23]
-          Label #80 "Dark" [12,2 35x19]
-      Divider #81 [32,63 547x1]
-      Surface #82 [20,20 0x0] hidden
-      Label #83 "Accent colour" [20,20 0x0] hidden
-      Label #84 "Accent colour" [32,64 0x0] hidden
-      Label #85 "Accent colour" [30,73 103x19]
-      Surface #86 [407,72 20x20]
-        Surface #87 [0,0 20x20]
-          Shape #88 [4,4 12x12]
-      Surface #89 [435,72 20x20]
-        Surface #90 [0,0 20x20]
-      Surface #91 [463,72 20x20]
-        Surface #92 [0,0 20x20]
-      Surface #93 [491,72 20x20]
-        Surface #94 [0,0 20x20]
-      Surface #95 [519,72 20x20]
-        Surface #96 [0,0 20x20]
-      Surface #97 [547,72 20x20]
-        Surface #98 [0,0 20x20]
-      Divider #99 [32,100 547x1]
-      Surface #100 [20,20 0x0] hidden
-      Label #101 "Text size" [20,20 0x0] hidden
-      Label #102 "Text size" [32,101 0x0] hidden
-      Label #103 "Text size" [30,112 72x19]
-      Slider #104 [341,109 180x24] value=14
-      Label #105 "14 pt" [527,112 42x19]
-      Divider #106 [32,141 547x1]
-      Surface #107 [20,20 0x0] hidden
-      Label #108 "Sidebar icon size" [20,20 0x0] hidden
-      Label #109 "Sidebar icon size" [32,142 0x0] hidden
-      Label #110 "Sidebar icon size" [30,154 133x19]
-      Select #111 [489,150 78x27] selected=1
-      Divider #112 [32,185 547x1]
-      Surface #113 [20,20 0x0] hidden
-      Label #114 "Reduce motion" [20,20 0x0] hidden
-      Label #115 "Reduce motion" [32,186 0x0] hidden
-      Label #116 "Reduce motion" [30,197 103x19]
-      Switch #117 [513,194 54x24] unchecked
-      Label #118 "Preview" [18,246 563x19]
-      Surface #119 [20,271 559x43]
-        Label #120 "The quick brown fox jumps over the lazy dog." [10,12 457x20]
-        Surface #121 [473,8 74x27]
-          Label #122 "Button" [12,4 50x19]
+    Scroll #69 [0,0 599x600]
+      Surface #70 [20,20 559x206]
+      Surface #71 [20,20 0x0] hidden
+      Label #72 "Theme" [20,20 0x0] hidden
+      Label #73 "Theme" [32,20 0x0] hidden
+      Label #74 "Theme" [30,32 42x19]
+      Surface #75 [364,28 203x27]
+        Surface #76 [2,2 74x23]
+          Label #77 "System" [12,2 50x19]
+        Surface #78 [76,2 66x23]
+          Label #79 "Light" [12,2 42x19]
+        Surface #80 [142,2 59x23]
+          Label #81 "Dark" [12,2 35x19]
+      Divider #82 [32,63 547x1]
+      Surface #83 [20,20 0x0] hidden
+      Label #84 "Accent colour" [20,20 0x0] hidden
+      Label #85 "Accent colour" [32,64 0x0] hidden
+      Label #86 "Accent colour" [30,73 103x19]
+      Surface #87 [407,72 20x20]
+        Surface #88 [0,0 20x20]
+          Shape #89 [4,4 12x12]
+      Surface #90 [435,72 20x20]
+        Surface #91 [0,0 20x20]
+      Surface #92 [463,72 20x20]
+        Surface #93 [0,0 20x20]
+      Surface #94 [491,72 20x20]
+        Surface #95 [0,0 20x20]
+      Surface #96 [519,72 20x20]
+        Surface #97 [0,0 20x20]
+      Surface #98 [547,72 20x20]
+        Surface #99 [0,0 20x20]
+      Divider #100 [32,100 547x1]
+      Surface #101 [20,20 0x0] hidden
+      Label #102 "Text size" [20,20 0x0] hidden
+      Label #103 "Text size" [32,101 0x0] hidden
+      Label #104 "Text size" [30,112 72x19]
+      Slider #105 [341,109 180x24] value=14
+      Label #106 "14 pt" [527,112 42x19]
+      Divider #107 [32,141 547x1]
+      Surface #108 [20,20 0x0] hidden
+      Label #109 "Sidebar icon size" [20,20 0x0] hidden
+      Label #110 "Sidebar icon size" [32,142 0x0] hidden
+      Label #111 "Sidebar icon size" [30,154 133x19]
+      Select #112 [489,150 78x27] selected=1
+      Divider #113 [32,185 547x1]
+      Surface #114 [20,20 0x0] hidden
+      Label #115 "Reduce motion" [20,20 0x0] hidden
+      Label #116 "Reduce motion" [32,186 0x0] hidden
+      Label #117 "Reduce motion" [30,197 103x19]
+      Switch #118 [513,194 54x24] unchecked
+      Label #119 "Preview" [18,246 563x19]
+      Surface #120 [20,271 559x43]
+        Label #121 "The quick brown fox jumps over the lazy dog." [10,12 457x20]
+        Surface #122 [473,8 74x27]
+          Label #123 "Button" [12,4 50x19]

@@ -2794,7 +2794,10 @@ fn only_a_picker_is_a_pickers_field_to_a_form() {
             // Declared as a control drawn on a surface, as a drawn
             // control dispatched at mount would be.
             let segmented = || View {
+                place: None,
                 node: crate::view::ViewNode::Scoped(crate::view::ScopedView {
+                    told: None,
+                    shape: crate::view::ViewShape::Unknown,
                     scope: None,
                     control: Some((
                         crate::view::ScopedControl::Kind(crate::view::ElementKind::Surface),
@@ -3312,4 +3315,201 @@ fn an_order_the_old_picker_heard_of_too_drops_what_was_typed() {
     t.ui.focus(t.id("after"));
     t.settle();
     assert_eq!(value.get(), date("2026-12-15"));
+}
+
+// ---- an open calendar and what is around it ------------------------------------
+
+/// Let `change` have its effect, and check that it neither made nor removed a
+/// widget and did not ask for the focus.
+fn in_place(t: &mut T, change: impl FnOnce()) {
+    change();
+    let batch = t.ui.core().flush();
+    let moves = batch.iter().filter(|m| {
+        matches!(
+            m,
+            Mutation::Create { .. } | Mutation::Destroy { .. } | Mutation::Focus { .. }
+        )
+    });
+    let moves: Vec<_> = moves.collect();
+    assert!(moves.is_empty(), "{moves:?}");
+    t.ui.apply_mutations(batch);
+    t.settle();
+}
+
+/// An ancestor's rebuild leaves the calendar open: its widgets, the day the
+/// keyboard is on and the month shown stay, and a choice counts once.
+#[test]
+fn a_rebuild_leaves_the_calendar_open() {
+    const FIELD: DatePickerStyle = DatePickerStyle::Field;
+    for commit in [DateCommit::OnChange, DateCommit::OnEnd] {
+        for on in ["day", "next"] {
+            let mut r = Rebuilt::new("2026-12-15T10:30:00", FIELD, commit, false);
+            r.t.click("due.open");
+            r.t.press(Key::ArrowRight);
+            r.t.press(Key::PageDown);
+            if on == "next" {
+                r.t.click("due.next");
+                r.focus("due.next");
+            }
+            let (focused, shown) = (r.t.ui.focused(), days(&r.t));
+            let (said, looks_before) = (r.t.announced(), looks(&r.t));
+            assert!(focused.is_some());
+            for _ in 0..3 {
+                in_place(&mut r.t, || r.n.update(|n| *n += 1));
+                assert_eq!(r.t.ui.focused(), focused, "{on}");
+                assert_eq!(days(&r.t), shown, "{on}");
+                assert_eq!(looks(&r.t), looks_before, "{on}");
+                assert_eq!(r.t.announced(), said, "{on}: no news");
+            }
+            assert!(r.told.borrow().is_empty());
+            let then = match on {
+                "next" => {
+                    r.t.click("due.2027-02-16");
+                    at("2027-02-16T10:30:00")
+                }
+                _ => {
+                    r.t.press(Key::Space);
+                    at("2027-01-16T10:30:00")
+                }
+            };
+            r.rebuild();
+            assert!(r.t.open(), "it has a time too");
+            r.t.press(Key::Escape);
+            assert!(!r.t.open());
+            assert_eq!(r.t.focused(), "due.open", "{on}: back where it was");
+            assert_eq!(*r.told.borrow(), [then], "{on} {commit:?}: once");
+            assert_eq!(r.value.get(), then);
+            r.t.click("due.open");
+            assert!(r.t.open(), "and it opens again");
+        }
+    }
+}
+
+/// The rebuild follows from the choice itself, or comes twice in a batch.
+#[test]
+fn a_choice_that_rebuilds_the_picker_closes_the_calendar_as_any_other() {
+    let slot = Rc::new(Cell::new(None));
+    let to = slot.clone();
+    let mut t = T::new(move || {
+        let (value, n) = (signal(date("2026-12-15")), signal(0));
+        to.set(Some(n));
+        crate::view::Dyn::new(move || {
+            let (_, _) = (value.get(), n.get());
+            crate::view::Dyn::new(move || {
+                let _ = n.get();
+                Column::new()
+                    .align(crate::style::Align::Start)
+                    .child(DatePicker::new(value).test_id("due"))
+                    .into()
+            })
+            .into()
+        })
+        .into()
+    });
+    let n = slot.get().unwrap();
+    t.click("due.open");
+    in_place(&mut t, || n.set(1));
+    in_place(&mut t, || {
+        crate::reactive::batch(|| {
+            n.set(2);
+            n.set(3);
+        });
+    });
+    assert_eq!(t.focused(), "due.2026-12-15");
+    t.click("due.2026-12-17");
+    assert!(!t.open());
+    assert_eq!(t.value("due"), "17 December 2026");
+}
+
+/// What the app changes in that rebuild stands, and the calendar shows it.
+#[test]
+fn an_open_calendar_shows_what_the_app_changed_in_a_rebuild() {
+    let field = DatePickerStyle::Field;
+    let mut r = Rebuilt::new("2026-12-15T10:30:00", field, DateCommit::OnEnd, false);
+    r.t.click("due.open");
+    r.t.press(Key::ArrowRight);
+    crate::reactive::batch(|| {
+        r.value.set(at("2027-03-02T10:30:00"));
+        r.n.update(|n| *n += 1);
+    });
+    r.t.settle();
+    assert!(r.t.open());
+    assert_eq!(r.t.focused(), "due.2027-03-02");
+    assert!(r.t.selected("due.2027-03-02"));
+    r.t.press(Key::Escape);
+    assert_eq!(r.value.get(), at("2027-03-02T10:30:00"));
+    assert!(r.told.borrow().is_empty());
+}
+
+/// It closes, with no word to the app, where the rebuild leaves no picker of
+/// the same date there that could go on with it.
+#[test]
+fn an_open_calendar_closes_where_no_picker_goes_on_with_it() {
+    for what in ["another", "disabled", "hidden", "page", "gone", "time"] {
+        let slot = Rc::new(Cell::new(None));
+        let to = slot.clone();
+        let told = Rc::new(Cell::new(0));
+        let log = told.clone();
+        let mut t = T::new(move || {
+            let start = signal(at("2026-12-15T10:30:00"));
+            let end = signal(at("2026-12-15T10:30:00"));
+            let on = signal(false);
+            to.set(Some((start, end, on)));
+            let log = log.clone();
+            crate::view::Dyn::new(move || {
+                let on = on.get();
+                let now = |this| on && what == this;
+                if now("gone") {
+                    return Button::new("After").test_id("after").into();
+                }
+                let log = log.clone();
+                let mut column = Column::new();
+                if now("time") {
+                    let time = signal(time("10:30:00"));
+                    column = column.child(TimePicker::new(time).test_id("due"));
+                } else {
+                    let style = match now("page") {
+                        true => DatePickerStyle::Calendar,
+                        false => DatePickerStyle::Field,
+                    };
+                    let picker = DateTimePicker::new(if now("another") { end } else { start })
+                        .style(style)
+                        .enabled(!now("disabled"))
+                        .hidden(now("hidden"))
+                        .on_change(move |_| log.set(log.get() + 1))
+                        .test_id("due");
+                    column = column.child(picker);
+                }
+                column.child(Button::new("After").test_id("after")).into()
+            })
+            .into()
+        });
+        t.settle();
+        let (start, end, on) = slot.get().unwrap();
+        t.click("due.open");
+        t.press(Key::ArrowRight);
+        assert!(t.open());
+        on.set(true);
+        t.settle();
+        match what {
+            // The days of the one in the page.
+            "page" => assert_eq!(t.days().len(), 42),
+            _ => assert!(!t.open(), "{what}"),
+        }
+        t.ui.focus(t.id("after"));
+        t.settle();
+        let day = at("2026-12-15T10:30:00");
+        assert_eq!((start.get(), end.get()), (day, day), "{what}");
+        assert_eq!(told.get(), 0, "{what}");
+    }
+}
+
+/// The window's own closing takes the calendar with it.
+#[test]
+fn a_window_that_closes_takes_an_open_calendar_along() {
+    let (mut t, _) = due(|p| p);
+    t.click("due.open");
+    t.ui.request_close(t.window);
+    t.settle();
+    assert!(t.ui.widgets.is_empty());
 }

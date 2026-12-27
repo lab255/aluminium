@@ -34,8 +34,8 @@ use crate::protocol::{
     Rect, TextMeasurer, TextPoint, TextStyle,
 };
 use crate::runtime::{
-    register_timer, with_current_host, FocusHandle, MountObserver, OwnerReply, TimerRegistration,
-    UiHandle, WidgetOwner,
+    held, register_timer, with_current_host, FocusHandle, MountObserver, OwnerReply,
+    TimerRegistration, UiHandle, WidgetOwner,
 };
 use crate::theme::TerminalColors;
 use std::cell::{Cell as StdCell, RefCell};
@@ -1086,16 +1086,18 @@ impl GridCore {
         *self.text.borrow_mut() = Arc::new(text);
         // Send.
         if let Some(m) = metrics {
-            self.focus.emit(|id| Mutation::SetProp {
+            let set = |id| Mutation::SetProp {
                 id,
                 prop: Prop::CellMetrics(m),
-            });
+            };
+            self.focus.emit_now(|_| true, set);
         }
         if let Some(patch) = patch {
-            let sent = self.focus.emit(|id| Mutation::UpdateCells {
+            let update = |id| Mutation::UpdateCells {
                 id,
                 patch: Box::new(patch),
-            });
+            };
+            let sent = self.focus.emit_now(|_| true, update);
             if !sent {
                 // Never delivered: the next patch replaces everything.
                 let mut st = self.st.borrow_mut();
@@ -1159,7 +1161,7 @@ impl GridCore {
         // copies too; the mutation goes with the next batch.
         self.focus.emit_if(
             |c| c.clipboard_write,
-            |_| Mutation::SetClipboardText { text },
+            move |_| Mutation::SetClipboardText { text },
         )
     }
 
@@ -1754,6 +1756,16 @@ impl CellGridHandle {
         CellGridHandle(GridCore::new())
     }
 
+    /// Whether `command` is held, as a scope is built before its turn.
+    fn held(&self, command: fn(&Self)) -> bool {
+        let early = held::early();
+        if early {
+            let grid = self.clone();
+            held::hold(move || command(&grid));
+        }
+        early
+    }
+
     /// Whether a view of this handle was left waiting for another to go
     /// and was warned about. For tests.
     #[doc(hidden)]
@@ -1796,22 +1808,39 @@ impl CellGridHandle {
 
     /// Select the whole history and screen; nothing when the grid is not
     /// [`selectable`](crate::view::CellGrid::selectable).
+    ///
+    /// This and the other commands below, given while a scope is built
+    /// ([`ThemeScope::new_with`](crate::ThemeScope::new_with)), wait for the
+    /// scope's turn, after the views in front of it are mounted.
     pub fn select_all(&self) {
+        if self.held(Self::select_all) {
+            return;
+        }
         self.0.select_all();
     }
 
     pub fn clear_selection(&self) {
+        if self.held(Self::clear_selection) {
+            return;
+        }
         self.0.clear_selection();
     }
 
     /// Copy the selection to the clipboard. Returns whether there was one
-    /// to copy and the backend writes the clipboard.
+    /// to copy and the backend writes the clipboard; while a scope is built,
+    /// `true` only means that the command was taken.
     pub fn copy(&self) -> bool {
+        if self.held(|grid| _ = grid.copy()) {
+            return true;
+        }
         self.0.copy()
     }
 
     /// Show the end of the output, the screen.
     pub fn scroll_to_end(&self) {
+        if self.held(Self::scroll_to_end) {
+            return;
+        }
         self.0.scroll(ScrollBy::End);
     }
 

@@ -16,14 +16,18 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
 use objc2::sel;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView,
-    NSWindow,
+    NSAccessibility, NSApplication, NSControl, NSEvent, NSEventModifierFlags, NSEventType,
+    NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRange, NSString};
 
 use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "text::a_composition_goes_on_while_the_field_moves_among_its_siblings",
+        a_composition_goes_on_while_the_field_moves_among_its_siblings,
+    ),
     (
         "text::a_write_inside_a_commit_waits_for_it_in_a_text_input",
         a_write_inside_a_commit_waits_for_it_in_a_text_input,
@@ -165,6 +169,75 @@ fn compose(driver: &mut MacosTestDriver, id: WidgetId, marked: &str) -> Retained
     driver.pump(SETTLE);
     assert!(has_marked_text(&editor), "the input method is composing");
     editor
+}
+
+/// Rows of a form change places, come and go while the user composes in one:
+/// the native order follows (`Reorder`), and the field keeps the composition
+/// and the keyboard.
+fn a_composition_goes_on_while_the_field_moves_among_its_siblings() {
+    use aluminium_core::components::content::{Field, Form, Section};
+    let step = Rc::new(Cell::new(None));
+    let to = step.clone();
+    let mut driver = driver(App::new().window(Window::new("Moves", move || {
+        let step = signal(0);
+        to.set(Some(step));
+        Dyn::new(move || {
+            let field = |name: &'static str| {
+                Field::new(name, move || {
+                    TextInput::new().placeholder(name).test_id(name)
+                })
+            };
+            let names: &[&str] = match step.get() {
+                0 => &["kept", "b", "c"],
+                1 => &["b", "c", "kept"],
+                2 => &["new", "b", "kept", "c"],
+                _ => &["kept"],
+            };
+            let rows = names.iter().copied().map(field);
+            let section = rows.fold(Section::untitled(), Section::field);
+            Form::new().section(section).into()
+        })
+        .into()
+    })));
+    let step = step.get().expect("built");
+    let kept = |driver: &MacosTestDriver| {
+        let mut inputs = driver.widget_ids().into_iter();
+        inputs.find(|id| {
+            let field = driver.input_view(*id);
+            let name = field.and_then(|field| field.accessibilityIdentifier());
+            name.is_some_and(|name| name.to_string() == "kept")
+        })
+    };
+    let input = kept(&driver).expect("the field");
+    let editor = compose(&mut driver, input, "ni");
+    // The caret goes between the two, as with the arrow keys of an input
+    // method: a move that put it at the end would show.
+    let caret = NSRange::new(1, 0);
+    // SAFETY: as in `compose`, of which this replaces the marked text.
+    unsafe {
+        let _: () = msg_send![
+            &*editor,
+            setMarkedText: &*NSString::from_str("ni"),
+            selectedRange: caret,
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert_eq!(editor.selectedRange(), caret);
+    for to in [1, 2, 0, 3, 1] {
+        step.set(to);
+        driver.pump(SETTLE);
+        assert_eq!(kept(&driver), Some(input), "step {to}");
+        assert!(has_marked_text(&editor), "step {to}: still composing");
+        assert_eq!(editor.string().to_string(), "ni", "step {to}");
+        assert_eq!(editor.selectedRange(), caret, "step {to}: the caret");
+        let field = driver.input_view(input).expect("field");
+        let field = field.downcast::<NSControl>().expect("a control");
+        assert!(field.currentEditor().is_some(), "step {to}: the focus");
+    }
+    commit(&mut driver, &editor, "日本");
+    let snapshot = driver.snapshot(input).expect("snapshot");
+    assert_eq!(snapshot.text.as_deref(), Some("日本"));
 }
 
 /// Commit the composition the way an input method does.

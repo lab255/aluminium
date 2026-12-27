@@ -905,13 +905,21 @@ fn modified_theme(around: &ThemeReader, edit: &dyn Fn(&mut Theme)) -> Box<Theme>
 
 impl From<ThemeScope> for View {
     fn from(scope: ThemeScope) -> View {
-        let ThemeScope { theme, child } = scope;
-        let inline = match &child {
-            ScopeChild::Built(view) => view.stands_for(),
-            ScopeChild::Build(_) => None,
+        let ThemeScope { theme, mut child } = scope;
+        // It mounts in its content's place, and takes that over: a key goes
+        // around the content's own.
+        let (inline, place, shape) = match &mut child {
+            ScopeChild::Built(view) => {
+                let place = crate::view::Place::of_scope(None, view.place.take());
+                (view.stands_for(), place, view.shape())
+            }
+            ScopeChild::Build(_) => (None, None, crate::view::ViewShape::Unknown),
         };
         View {
+            place,
             node: ViewNode::Scoped(ScopedView {
+                told: None,
+                shape,
                 // Runs at mount, in the scope's own reactive scope.
                 build: Box::new(move || {
                     let state = ScopeState::mount(theme);

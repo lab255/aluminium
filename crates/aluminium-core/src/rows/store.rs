@@ -124,6 +124,13 @@ pub struct RowStore<T: 'static> {
     version: Signal<u64>,
 }
 
+impl<T: 'static> RowStore<T> {
+    /// Tells this store, and its clones, from every other.
+    pub(crate) fn model(&self) -> crate::controls::Model {
+        crate::controls::Model::Signal(self.version.key())
+    }
+}
+
 impl<T: 'static> Clone for RowStore<T> {
     fn clone(&self) -> Self {
         Self {

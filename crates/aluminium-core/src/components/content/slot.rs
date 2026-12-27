@@ -531,9 +531,9 @@ struct InvalidRows {
 }
 
 impl crate::view::KeyedDriver for InvalidRows {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+    fn plan(&mut self) -> Vec<View> {
         let mut rows = self.inner.borrow_mut().plan();
-        for (_, view) in &mut rows {
+        for view in &mut rows {
             mark_invalid(view, &self.invalid);
         }
         rows
@@ -541,6 +541,14 @@ impl crate::view::KeyedDriver for InvalidRows {
 
     fn rows_are_boundaries(&self) -> bool {
         self.inner.borrow().rows_are_boundaries()
+    }
+
+    fn keys(&self) -> Rc<dyn std::any::Any> {
+        self.inner.borrow().keys()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) {
+        self.inner.borrow_mut().go_on_from(keys);
     }
 }
 
@@ -553,9 +561,9 @@ struct GatedRows {
 }
 
 impl crate::view::KeyedDriver for GatedRows {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+    fn plan(&mut self) -> Vec<View> {
         let mut rows = self.inner.borrow_mut().plan();
-        for (_, view) in &mut rows {
+        for view in &mut rows {
             gate_enabled(view, &self.gate, self.dim);
         }
         rows
@@ -563,6 +571,14 @@ impl crate::view::KeyedDriver for GatedRows {
 
     fn rows_are_boundaries(&self) -> bool {
         self.inner.borrow().rows_are_boundaries()
+    }
+
+    fn keys(&self) -> Rc<dyn std::any::Any> {
+        self.inner.borrow().keys()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) {
+        self.inner.borrow_mut().go_on_from(keys);
     }
 }
 

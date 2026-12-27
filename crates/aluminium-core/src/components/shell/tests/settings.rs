@@ -828,3 +828,39 @@ fn a_view_beside_the_split_knows_whether_the_settings_page_shows() {
     click(&mut ui, all);
     assert!(visible(&ui, "on a note"));
 }
+
+/// Two panes are two views, however alike: what was typed in one is not in
+/// the other, nor is the focus.
+#[test]
+fn another_pane_shares_no_widget_with_the_one_before() {
+    use crate::view::{Column, TextInput};
+    let many = || {
+        (0..9).fold(Settings::new(), |s, i| {
+            let title = format!("Pane {i}");
+            s.pane(SettingsPane::new(title, Icon::Settings, move || {
+                let mut content = Column::new();
+                if i == 1 {
+                    content = content.child(Text::new("about this pane"));
+                }
+                content.child(TextInput::new().placeholder(format!("field {i}")))
+            }))
+        })
+    };
+    let app = App::new().settings_scene(many);
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    let field = |ui: &HeadlessUi, i: usize| {
+        let name = format!("field {i}");
+        let found = ui.widgets.iter().find(|(_, w)| w.placeholder == name);
+        *found.expect("the pane's field").0
+    };
+    let first = field(&ui, 0);
+    ui.focus(first);
+    ui.type_text(first, "draft");
+    for i in 1..3 {
+        let pane = row(&ui, &format!("Pane {i}"));
+        click(&mut ui, pane);
+        let now = field(&ui, i);
+        assert_eq!(ui.widget(now).text, "", "pane {i}");
+        assert_ne!(now, first, "pane {i}");
+    }
+}

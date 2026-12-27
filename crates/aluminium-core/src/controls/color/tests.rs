@@ -2926,3 +2926,244 @@ fn the_pickers_colours_follow_their_frames_corners() {
         assert_eq!(seen, 5, "{platform:?}");
     }
 }
+
+// ---- an open flyout and what is around it --------------------------------------
+
+/// A picker in a well, and signals for a rebuild around it, its colour,
+/// another colour it may be of then and which.
+struct Around {
+    t: T,
+    n: Signal<u32>,
+    color: Signal<Rgba>,
+    other: Signal<Rgba>,
+    second: Signal<bool>,
+    told: Told,
+}
+
+impl Around {
+    fn new(update: ColorUpdate) -> Around {
+        let (slot, told) = (Rc::new(Cell::new(None)), Told::default());
+        let (to, log) = (slot.clone(), told.clone());
+        let mut t = T::new(move || {
+            let (n, color, other) = (signal(0), signal(BLUE), signal(BLUE));
+            let second = signal(false);
+            to.set(Some((n, color, other, second)));
+            let log = log.clone();
+            crate::view::Dyn::new(move || {
+                let _ = n.get();
+                let log = log.clone();
+                let picker = ColorPicker::new(if second.get() { other } else { color })
+                    .alpha(true)
+                    .palette(vec![RED, GREEN])
+                    .update(update)
+                    .on_change(move |c| log.borrow_mut().push(c))
+                    .test_id("c");
+                Column::new()
+                    .align(crate::style::Align::Start)
+                    .child(picker)
+                    .child(Button::new("After").test_id("after"))
+                    .into()
+            })
+            .into()
+        });
+        t.settle();
+        let (n, color, other, second) = slot.get().unwrap();
+        t.click("c");
+        assert!(t.is_open());
+        Around {
+            t,
+            n,
+            color,
+            other,
+            second,
+            told,
+        }
+    }
+
+    /// Rebuild, and check that no widget was made or removed for it and that
+    /// nothing asked for the focus.
+    fn rebuild(&mut self) {
+        self.n.update(|n| *n += 1);
+        let batch = self.t.ui.core().flush();
+        let moves = batch.iter().filter(|m| {
+            matches!(
+                m,
+                Mutation::Create { .. } | Mutation::Destroy { .. } | Mutation::Focus { .. }
+            )
+        });
+        let moves: Vec<_> = moves.collect();
+        assert!(moves.is_empty(), "{moves:?}");
+        self.t.ui.apply_mutations(batch);
+        self.t.settle();
+    }
+}
+
+/// An ancestor's rebuild leaves the flyout open, with the focus where it was,
+/// and Escape goes back to the colour from before it opened.
+#[test]
+fn a_rebuild_leaves_the_flyout_open() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        for part in ["c.saturation", "c.hue", "c.opacity", "c.hex", "c.swatch.0"] {
+            let mut r = Around::new(update);
+            r.t.ui.focus(r.t.id(part));
+            r.t.settle();
+            r.t.down("c.hue", 0.9, 0.5);
+            r.t.up("c.hue", 0.9, 0.5);
+            r.t.ui.focus(r.t.id(part));
+            r.t.settle();
+            let (chosen, told) = (r.color.get(), r.told.borrow().len());
+            assert_ne!(chosen, BLUE);
+            let (focused, before) = (r.t.ui.focused(), looks(&r.t));
+            for _ in 0..3 {
+                r.rebuild();
+                assert_eq!(r.t.ui.focused(), focused, "{part}");
+                assert_eq!(looks(&r.t), before, "{part}");
+            }
+            assert_eq!(r.told.borrow().len(), told, "{part}: no news");
+            r.t.press(Key::Escape);
+            assert!(!r.t.is_open(), "{part}");
+            assert_eq!(r.color.get(), BLUE, "{part} {update:?}");
+            assert_eq!(r.t.focused(), "c", "{part}");
+        }
+    }
+}
+
+/// A drag in the flyout goes on under a rebuild, also where each colour of it
+/// builds the picker again; and so do a click and a hex code half typed.
+#[test]
+fn what_the_user_does_in_the_flyout_goes_on_after_a_rebuild() {
+    for update in [ColorUpdate::Live, ColorUpdate::OnCommit] {
+        for part in ["c.hue", "c.square", "c.opacity"] {
+            let mut r = Around::new(update);
+            r.t.down(part, 0.3, 0.5);
+            r.rebuild();
+            r.t.drag(part, 0.4, 0.5);
+            r.rebuild();
+            let live = r.told.borrow().len();
+            assert_eq!(live > 0, update == ColorUpdate::Live, "{part}");
+            r.t.drag(part, 0.5, 0.5);
+            r.t.up(part, 0.5, 0.5);
+            let now = r.color.get();
+            match part {
+                "c.hue" => assert_eq!(hsv(now).2, 180),
+                "c.square" => assert_eq!((hsv(now).0, hsv(now).1), (50, 50)),
+                _ => assert_eq!(now.a, 128),
+            }
+            assert_eq!(r.told.borrow().last(), Some(&now), "{part}");
+            assert!(r.t.is_open());
+        }
+    }
+
+    let mut r = Around::new(ColorUpdate::Live);
+    r.t.down("c.swatch.1", 0.5, 0.5);
+    r.rebuild();
+    r.t.up("c.swatch.1", 0.5, 0.5);
+    assert_eq!(r.color.get(), GREEN);
+
+    r.t.type_hex("#ff");
+    let hex = r.t.ui.focused();
+    r.rebuild();
+    assert_eq!((r.t.ui.focused(), r.t.text("c.hex")), (hex, "#ff".into()));
+    r.t.type_hex("#ff0000");
+    r.t.press(Key::Enter);
+    assert_eq!(r.color.get(), RED);
+    r.t.press(Key::Escape);
+    assert_eq!(r.color.get(), BLUE);
+}
+
+/// The app's own colour in that rebuild stands, and is what Escape goes back
+/// to.
+#[test]
+fn an_open_flyout_shows_what_the_app_changed_in_a_rebuild() {
+    let mut r = Around::new(ColorUpdate::OnCommit);
+    r.t.press(Key::ArrowRight);
+    crate::reactive::batch(|| {
+        r.color.set(GREEN);
+        r.n.update(|n| *n += 1);
+    });
+    r.t.settle();
+    assert!(r.t.is_open());
+    assert_eq!(r.t.text("c.hex"), "#008000FF");
+    r.t.press(Key::Escape);
+    assert_eq!(r.color.get(), GREEN);
+    assert!(r.told.borrow().is_empty());
+}
+
+/// A picker of another colour in its place does not get the flyout.
+#[test]
+fn an_open_flyout_closes_where_the_picker_is_of_something_else() {
+    let mut r = Around::new(ColorUpdate::OnCommit);
+    let well = r.t.id("c");
+    r.t.down("c.hue", 0.3, 0.5);
+    r.second.set(true);
+    r.t.settle();
+    assert!(!r.t.is_open());
+    assert_eq!(r.t.id("c"), well);
+    assert_eq!(r.t.focused(), "c", "the focus goes to the well, as ever");
+    r.t.ui
+        .pointer_up(r.t.window, 10.0, 10.0, PointerButton::Primary);
+    r.t.settle();
+    assert_eq!((r.color.get(), r.other.get()), (BLUE, BLUE));
+    assert!(r.told.borrow().is_empty());
+}
+
+/// One Return is one thing: it applies the code typed and leaves the flyout
+/// open, also where the colour applied builds the picker again in between.
+#[test]
+fn return_applies_a_code_and_keeps_a_flyout_built_again_by_it() {
+    let (color, told) = (signal(BLUE), Told::default());
+    let log = told.clone();
+    let mut t = T::new(move || {
+        let log = log.clone();
+        crate::view::Dyn::new(move || {
+            let _ = color.get();
+            let log = log.clone();
+            ColorPicker::new(color)
+                .on_change(move |c| log.borrow_mut().push(c))
+                .test_id("c")
+                .into()
+        })
+        .into()
+    });
+    t.settle();
+    t.click("c");
+    assert!(t.is_open());
+    t.type_hex("#FF0000");
+    t.press(Key::Enter);
+    assert_eq!(color.get(), RED);
+    assert!(t.is_open(), "the next Return closes it");
+    t.press(Key::Enter);
+    assert!(!t.is_open());
+    assert_eq!((color.get(), &*told.borrow()), (RED, &vec![RED]));
+}
+
+/// A flyout anchored in a table's cell holds the cell's row once, however
+/// often it was taken over.
+#[test]
+fn a_flyout_built_again_in_a_cell_holds_its_row_once() {
+    use crate::components::content::{table, Cell as TableCell, Table, TableColumn};
+    let (n, color) = (signal(0u32), signal(BLUE));
+    let mut t = T::new(move || {
+        let cell = move |_: &u32| {
+            TableCell::view(move || {
+                crate::view::Dyn::new(move || {
+                    let _ = n.get();
+                    ColorPicker::new(color).test_id("c").into()
+                })
+            })
+        };
+        Table::new(|| vec![0u32], |row: &u32| *row)
+            .column(TableColumn::new("color", "Color", cell))
+            .into()
+    });
+    t.settle();
+    t.click("c");
+    assert!(t.is_open());
+    assert_eq!(table::HELD.with(Cell::get), 1);
+    for _ in 0..4 {
+        n.update(|n| *n += 1);
+        t.settle();
+        assert!(t.is_open());
+        assert_eq!(table::HELD.with(Cell::get), 1);
+    }
+}

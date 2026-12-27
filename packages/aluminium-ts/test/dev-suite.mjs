@@ -440,8 +440,8 @@ run({ title: 'Lib', commands: { groups: [{ group: { title: 'Things' }, items: [{
     const asks = new Set();
     for (const file of ['index', 'shell', 'cells', 'rows', 'dev']) {
       const text = read(`../${file}.js`);
-      assert.equal([...text.matchAll(/\bact\((?!what, by|['`])/g)].length, 0, `${file}.js: an act() without a name`);
-      for (const [, name] of text.matchAll(/\b(?:act|ask|asker|send)\(\s*'([^']+\(\))'/g)) asks.add(name);
+      assert.equal([...text.matchAll(/\bact(?:On)?\((?!what, by|['`])/g)].length, 0, `${file}.js: an act() without a name`);
+      for (const [, name] of text.matchAll(/\b(?:act|actOn|ask|asker|send)\(\s*'([^']+\(\))'/g)) asks.add(name);
     }
     for (const [, name] of read('../index.js').matchAll(/this\._send\('(\w+)'/g)) asks.add(`WindowHandle.${name}()`);
     for (const name of ['openFileDialog', 'saveFileDialog']) asks.add(`${name}()`);

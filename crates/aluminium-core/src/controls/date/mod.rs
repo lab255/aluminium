@@ -243,7 +243,10 @@ impl Builder {
             crate::view::GivenWidth::App(self.el.style.width),
         ));
         View {
+            place: None,
             node: ViewNode::Scoped(ScopedView {
+                told: None,
+                shape: crate::view::ViewShape::Unknown,
                 build: Box::new(move || {
                     let Builder {
                         props,

@@ -203,7 +203,9 @@ One exception keeps program order: a handle that sends to its widget
 directly (`WebViewHandle::post_message`, `LogHandle::append`) first runs the
 effects queued by the writes before it. `url.set(next); web.post_message(m)`
 sets the page's address before posting the message, as written; a write
-after the call is still batched.
+after the call is still batched. In the builder of a scope
+(`ThemeScope::new_with`, a component given a function) a command waits, as
+[below](#the-order-of-a-rebuild).
 
 ## Scopes and ownership
 
@@ -284,22 +286,167 @@ signal read *in its body* changes. The previous subtree's *reactive* state —
 effects, signals, `on_cleanup`s created inside the builder — is disposed via
 its scope and built anew, exactly as if the subtree had been unmounted. The
 *native* side is cheaper: the runtime diffs the freshly built views against
-the existing widget tree **positionally** and reuses whatever still matches.
+the existing widget tree and reuses whatever still matches.
 
-The reuse rule, precisely: child *i* of the new build is patched onto child
-*i* of the old tree when (a) both are the same element kind (`Text` onto
-`Text`, `Row` onto `Row`, a nested `Dyn` onto a nested `Dyn`, …) and (b) the
-new element supplies every prop the old node has ever applied — a
-conditional prop that disappeared this build (say a `.bold()` behind an
-`if`) disqualifies the node, because reuse would freeze the stale value. A
+### What keeps its widget
+
+**What the app did not change keeps its widget**, and with it the focus, the
+caret, the undo history, a composition in progress and the scroll position.
+Each view of a new build looks for the child it takes over among the old
+children of the same parent:
+
+1. **By key.** `View::key` in Rust, the `key` prop in TypeScript. What counts
+   is the *path*: every key from the outermost scope around the view to the
+   view's own, in order. A path matches an equal whole path and nothing else,
+   wherever the child is now.
+2. **By name**, without a key: a form row goes by its label and a section by
+   its title, where as many of the old ones have it as of the new. A name
+   counts among one kind: a section, a `Field` and a `NavigableRow` that are
+   all called "Address" are three things, and none takes over another. The
+   name is the one shown, also of a label that changed by itself.
+3. **By order**, the rest: between the neighbours that did match, a view takes
+   over a child of the same element kind (`Text` onto `Text`, `Row` onto
+   `Row`, a nested `Dyn` onto a nested `Dyn`). Where not all can, those the
+   user may have something in (a field, a scroll view, a box) go before
+   texts, dividers and images.
+
+What finds no child is mounted, by itself: the ones after it are not touched.
+A child no view takes is unmounted.
+
+So a banner that comes, a row that goes and a heading that becomes a button
+leave the fields around them alone, with no key. What order cannot tell is
+which of several alike left: of three text fields in a `Column`, two remain,
+and they are taken for the first two. Give such children a key:
+
+```rust
+let field = |name: &str| View::from(TextInput::new().placeholder(name)).key(name);
+```
+
+About keys:
+
+* A key belongs to its list of siblings: the children of one container, the
+  rows of one section, the cells of one grid row. It is unique there; one in
+  another list is another key, so a view never moves to another parent.
+* Of two siblings with one path the first takes over the first and the second
+  the second, and a debug build says so once.
+* Keyed and unkeyed siblings mix: a view without a key never takes over the
+  widget of one with a key.
+* Keys of another type match nothing: a `list_keyed` whose keys were numbers
+  and are now texts mounts all its rows new.
+* What passes a view through (a `ThemeScope`, a `ControlSizeScope`) has a key
+  of its own beside the view's, and neither replaces the other. A path of
+  which any part changes, or that gains or loses a key, is another one, and
+  mounts new. While the path is the same it does not matter which of them has
+  the key, nor whether a scope is given its view or a function that builds
+  it. A scope without a key adds nothing to the path. (In TypeScript a
+  `ControlSizeScope` that comes or goes mounts its content again all the same:
+  see "What is still mounted again".)
+* The rows of a list go by the list's key and then by the keys of the view in
+  the row, as one path. So rows of one list key are told apart by the keys in
+  them, and by their order where the whole path is the same. (The rows of a
+  `list_keyed_with` have signals of their own before they have a view: there
+  the n-th row of a key is the n-th one before.)
+* Each way to make a list has keys of its own kind: the rows of a
+  `list_keyed` never match those of a `list_keyed_with`, nor the children of
+  a stack with the same keys.
+* On an only child, and on the view a `Dyn` builds, another key means another
+  view. Give a page a key where one `Dyn` shows different pages, or the editor
+  of a record the record's id: otherwise controls that are alike keep what the
+  user typed, and the page its scroll position, from one to the next.
+* The label wins in a form. Two rows whose labels swap are taken for two rows
+  that changed places, and their fields go along. If only the labels changed,
+  a key on each row settles it. A label with a count in it, or one in another
+  language, goes by its order. The rows of a `Grid` have no name: they go by
+  their key and then their order.
+
+What is open over a view goes with it. The calendar or colour panel of a
+picker stays open, with what the user has done in it, where the view that takes
+over the widget edits the same signal (in TypeScript also where it is given a
+plain value; give it another `key` where it is for something else). The menu of a row or of a
+drawn select stays open while it reads the same, that of a row only in a list of
+the same collection ([Menus](WIDGETS.md#menus)). To close one with the change,
+give the view another key.
+
+A view whose child was found is patched onto it, unless the old node has a
+prop applied that the new build does not give and that has no default (a
+conditional `.bold()` behind an `if`): reuse would freeze the stale value, so
+the node is replaced. A tooltip, an accessibility prop, a control size or a
+context menu that is not given any more is reset. A plain TypeScript view
+(`Text()`, `TextInput()`) resets the same, but for `ControlSize` and
+`AccessibilityRequired`: a component around it may give it those as well, and
+the protocol cannot say that the view has none of its own. Without one of
+these it is replaced. A
 patched node keeps its native widget and layout node; its style is re-set
 only if changed, each prop goes through an equality cutoff (identical values
 emit nothing), event handlers are rebound to the new closures, its dynamic
 props get fresh effects, and its children reconcile recursively. Nested
 `Dyn`s reuse their host and reconcile on their next run, so reuse cascades.
-At the **first mismatch**, the old children from that position on are
-destroyed and the rest of the new build mounts fresh — the guarantee is a
-*prefix* guarantee, not a diff of arbitrary edits.
+
+#### The order of a rebuild
+
+A `Dyn` that runs again goes through these steps:
+
+1. the `on_cleanup`s of its last build run;
+2. its builder runs, and then the builders of all the scopes among the
+   views it gave, since what they build has part in the matching;
+3. the views are matched, and the widgets that no view takes are unmounted;
+4. the views are patched or mounted, in order.
+
+So in step 2 the widgets of before are still there, and nothing new is. What
+the builder of a scope asks of a handle then (`focus`, `post_message`,
+`append`, `scroll_to` and all others that act on a widget) is held, and done
+at the scope's turn in step 4, when the views in front of it are mounted:
+
+* The widget is looked up then, so the command reaches the new one. The
+  commands go out in the order they were given, also from scopes in scopes.
+* A `bool` that tells whether a command was sent is `true` for "taken". If
+  there is no widget at the scope's turn, or the scope is never mounted, the
+  command is dropped.
+* What is read through a handle (`is_focused`, a position) is as it was
+  before the rebuild. Read it in a handler or an effect instead.
+* A builder that fails asks for nothing: a scope whose function throws (in
+  TypeScript), or a build that panics, takes its commands with it.
+
+The rows of every kind of list go through the same steps, so a row that stays
+finds the new row in front of it mounted.
+
+A command from anywhere else, an event handler or an effect that runs after
+the mount, is sent at once.
+
+#### What is still mounted again
+
+Some things still mount their content again, or close:
+
+* the panes of a `SplitView`, which are fixed for its native widget and go by
+  position (one with another key is replaced, by itself);
+* the cells with a view in a native `Table`, and the rows of a `List` that
+  builds only the visible ones, whenever a `Dyn` around them builds the table
+  or the list again: they belong to the native widget. Keep it outside, or
+  give it signals to read. A composed table or list keeps them;
+* `Page::scroll` when it changes: the scroll view is the native parent of all
+  that is in it, and the protocol has no way to give a widget another parent;
+* a text input that loses its accessible name: it is taken for another input;
+* the open context menu of a plain widget, which closes when a `Dyn` builds the
+  widget again: nothing tells whether it still acts on the same thing;
+* in TypeScript, all that is in a `ControlSizeScope` where that scope comes or
+  goes: it is a node there, and the protocol cannot move what is mounted into
+  one or out of it. In Rust it adds no node, and its content stays;
+* in both languages, the control of a `Field` or `LabeledContent` where a
+  `ControlSizeScope` around that control comes or goes: a text field that is
+  the row's control itself is laid out in another way than one in a scope.
+
+For the last two, keep the scope in every layout and change only its size.
+The editor in it keeps its text, caret and composition:
+
+```rust
+// Not `if compact { ControlSizeScope::new(..) } else { editor }`.
+let size = if compact { ControlSize::Small } else { ControlSize::Regular };
+ControlSizeScope::new(size, editor)
+```
+
+```ts
+ui.ControlSizeScope({ controlSize: compact ? 'small' : 'regular' }, editor);
+```
 
 Two consequences worth internalizing:
 
@@ -308,9 +455,10 @@ Two consequences worth internalizing:
 * Reuse preserves *widget* identity, not *state* identity. Signals created
   inside the builder still die on every rebuild — keep long-lived state
   outside (see "Scopes and ownership"). Native-local state (an input's
-  caret, focus) survives only because the widget survives; under positional
-  reuse it stays with the *position*, not the row's data. If rows carry
-  native-local state and the list reorders or filters, use `list_keyed`.
+  caret, focus) survives only because the widget survives; among rows alike
+  and without keys it goes by their *order*, not the row's data. If rows
+  carry native-local state and the list reorders or filters, use
+  `list_keyed`.
 
 Which of the two granularities fires is decided purely by **where the read
 happens**:
@@ -394,9 +542,9 @@ List(
   and because the placeholder is a different element kind, the native
   widgets are rebuilt on every flip too. If you need state to survive, own
   it outside the `show`.
-* `list(items, render)`: one view per item, stacked in a `Column`. It is
-  **positionally reconciled**: when `items()` changes, row `i`'s new view
-  patches row `i`'s old widgets under the reuse rule above. Filtering a
+* `list(items, render)`: one view per item, stacked in a `Column`. Its rows
+  are **matched in order**: when `items()` changes, rows of one kind are
+  patched onto the old ones under the reuse rule above. Filtering a
   list down to a subset therefore destroys only the rows past the new
   length and creates nothing; a keystroke that filters 300 visually
   identical rows emits a handful of `SetProp`s instead of 300 destroys and
@@ -411,10 +559,9 @@ List(
   removals, and reorders; a pure reorder emits only `SetFrame`s. Reordering
   is expressed entirely through layout — the protocol has no move/reorder
   mutation and doesn't need one, since frames determine visual order.
-  Limits: duplicate keys pair up in order (surplus rows mount fresh) but
-  defeat identity tracking; and when an *outer* `Dyn` rebuilds around a
-  keyed list, the key memory lives in the rebuilt closure and is lost, so
-  that one rebuild degrades to the positional pass before keying resumes.
+  That holds when an *outer* `Dyn` builds the list again, too, with other
+  items at the same time. Duplicate keys pair up in order (surplus rows mount
+  fresh) but defeat identity tracking.
 * `list_keyed_with(items, key, |row: Memo<T>| view)` (Rust only for now):
   keyed like `list_keyed`, but each row gets its item as a `Memo<T>`, in
   the style of Solid's `<For>`. When an item's value changes and its key

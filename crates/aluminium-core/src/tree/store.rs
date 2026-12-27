@@ -12,6 +12,7 @@ use crate::style::Style;
 use crate::view::ElementKind;
 use slotmap::{new_key_type, SlotMap};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 /// Told a widget's frame and its window's scale whenever a layout places it
@@ -20,6 +21,81 @@ pub(crate) type FrameObserver = Rc<dyn Fn(Rect, f32)>;
 
 new_key_type! {
     pub(crate) struct LKey;
+}
+
+/// Something for each of some nodes. The two that every patched node is
+/// looked up in are of this type, so a look costs next to nothing.
+pub(crate) type ByNode<T> = HashMap<NodeId, T, BuildHasherDefault<NodeHasher>>;
+
+/// Spreads the ids of nodes. An app's client may number them as it likes, in
+/// steps or with a field in the high bits, so every bit of an id counts for
+/// the ends of the hash, which are what a map goes by. Nothing is guarded
+/// against ids chosen to collide.
+#[derive(Default)]
+pub(crate) struct NodeHasher(u64);
+
+impl Hasher for NodeHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, id: u64) {
+        // Two rounds of a shift, which brings the high bits down, and a
+        // product, which takes the low ones up. One round leaves
+        // ids in steps in clusters.
+        const SPREAD: u64 = 0xD6E8_FEB8_6659_FD93;
+        let mut mixed = self.0 ^ id;
+        mixed = (mixed ^ (mixed >> 32)).wrapping_mul(SPREAD);
+        mixed = (mixed ^ (mixed >> 32)).wrapping_mul(SPREAD);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+}
+
+#[cfg(test)]
+mod node_hasher_tests {
+    use super::{ByNode, NodeId};
+    use std::collections::HashMap;
+    use std::hash::BuildHasher;
+
+    /// However an app numbers its nodes, a look finds the one at once: few
+    /// share the bits that choose the place in a map (the low ones), and few
+    /// of those the bits compared there (the top seven).
+    #[test]
+    fn ids_in_a_pattern_are_spread() {
+        const MANY: u64 = 1 << 15;
+        let steps = (0..=48).map(|by| (format!("i << {by}"), 1u64 << by));
+        let odd = [3, 1000, 0x0001_0001, 0x0001_0000_0001, 0x9E37_79B9];
+        let odd = odd.map(|by| (format!("i * {by:#x}"), by));
+        for (what, by) in steps.chain(odd) {
+            for base in [0, NodeId::RESERVED, u64::from(u32::MAX) << 16] {
+                let ids = (0..MANY).map(|i| base ^ i.wrapping_mul(by));
+                let hasher = ByNode::<()>::default().hasher().clone();
+                let mut places: HashMap<u64, Vec<u64>> = HashMap::new();
+                for id in ids {
+                    let hash = hasher.hash_one(NodeId(id));
+                    // A map of so many has twice as many places.
+                    let place = hash & (2 * MANY - 1);
+                    places.entry(place).or_default().push(hash >> 57);
+                }
+                let most = places.values().map(Vec::len).max().unwrap_or(0);
+                assert!(most <= 12, "{what} from {base:#x}: {most} at one place");
+                assert!(places.len() as u64 > MANY / 4 * 3, "{what} from {base:#x}");
+                let same = |tops: &Vec<u64>| {
+                    let mut tops = tops.clone();
+                    tops.sort_unstable();
+                    tops.windows(2).filter(|two| two[0] == two[1]).count()
+                };
+                let same: usize = places.values().map(same).sum();
+                assert!(same < MANY as usize / 32, "{what} from {base:#x}: {same}");
+            }
+        }
+    }
 }
 
 /// A node in the logical tree. Every node has a taffy node; only native
@@ -82,6 +158,9 @@ pub(crate) struct Node {
     pub explicit_pointer: Option<crate::protocol::PointerMask>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
+    /// Its index among its parent's children when that was last known. Only
+    /// where to look first.
+    pub index_seen: usize,
     /// The least width a number input needs, as the backend measured the
     /// control on screen (see [`Tree::set_measured_min_width`]).
     pub measured_min_width: Option<f32>,
@@ -209,17 +288,27 @@ fn put(props: &mut Vec<Prop>, prop: Prop) {
 /// GTK alone tells a widget that was never `AccessibilitySelected` from one
 /// that is not; `false` is what an ops client sends to unset it.
 pub(crate) fn prop_default(prop: &Prop) -> Option<Prop> {
-    Some(match prop {
-        Prop::Tooltip(_) => Prop::Tooltip(String::new()),
-        Prop::AccessibilityLabel(_) => Prop::AccessibilityLabel(String::new()),
-        Prop::AccessibilityHelp(_) => Prop::AccessibilityHelp(String::new()),
-        Prop::AccessibilityIdentifier(_) => Prop::AccessibilityIdentifier(String::new()),
-        Prop::AccessibilityHidden(_) => Prop::AccessibilityHidden(false),
-        Prop::AccessibilitySelected(_) => Prop::AccessibilitySelected(false),
-        Prop::AccessibilityRequired(_) => Prop::AccessibilityRequired(false),
-        Prop::ControlSize(_) => Prop::ControlSize(Default::default()),
-        _ => return None,
-    })
+    let kind = std::mem::discriminant(prop);
+    let mut defaults = prop_defaults().into_iter();
+    defaults.find(|default| std::mem::discriminant(default) == kind)
+}
+
+/// Every prop that can be set back to what a widget has without it, at that
+/// value. A view that no longer gives one of these keeps its widget; for any
+/// other it gets a new one.
+#[doc(hidden)]
+pub fn prop_defaults() -> [Prop; 9] {
+    [
+        Prop::Tooltip(String::new()),
+        Prop::AccessibilityLabel(String::new()),
+        Prop::AccessibilityHelp(String::new()),
+        Prop::AccessibilityIdentifier(String::new()),
+        Prop::AccessibilityHidden(false),
+        Prop::AccessibilitySelected(false),
+        Prop::AccessibilityRequired(false),
+        Prop::ControlSize(Default::default()),
+        Prop::ContextMenu(false),
+    ]
 }
 
 /// What a window's layout needs.
@@ -322,7 +411,7 @@ pub(crate) struct ClientTimer {
 pub(crate) struct Tree {
     pub taffy: taffy::TaffyTree<MeasureCtx>,
     pub nodes: SlotMap<LKey, Node>,
-    pub ids: HashMap<NodeId, LKey>,
+    pub ids: ByNode<LKey>,
     pub widget_lookup: HashMap<WidgetId, LKey>,
     pub windows: Vec<TreeWindow>,
     /// Table cells' roots (W6-C).
@@ -721,7 +810,7 @@ impl Tree {
                 taffy
             },
             nodes: SlotMap::with_key(),
-            ids: HashMap::new(),
+            ids: ByNode::default(),
             widget_lookup: HashMap::new(),
             windows: Vec::new(),
             cells: Vec::new(),
@@ -1126,6 +1215,7 @@ impl Tree {
             explicit_focusable: None,
             explicit_pointer: None,
             layout_transparent: false,
+            index_seen: 0,
             overlay_layer: false,
             composite: false,
             slot_owner: None,
@@ -1231,6 +1321,7 @@ impl Tree {
             .expect("taffy insert_child_at_index");
         self.nodes[child].parent = Some(parent);
         self.nodes[parent].children.insert(index, child);
+        self.nodes[child].index_seen = index;
         self.layout_dirty = true;
         if self.nodes[parent].layout_transparent {
             self.refresh_layout_style(child);
@@ -1287,12 +1378,37 @@ impl Tree {
 
     /// Remove the children of `key` from index `start` on.
     pub(crate) fn remove_children_from(&mut self, key: LKey, start: usize) -> Removed {
-        let mut removed = Removed::default();
         let end = self.content_len(key);
         if start >= end {
+            return Removed::default();
+        }
+        let gone = self.nodes[key].children.drain(start..end).collect();
+        self.remove_drained(key, gone)
+    }
+
+    /// Remove those of the children of `key` that are among `goes`, with one
+    /// walk of the list.
+    pub(crate) fn remove_children(&mut self, key: LKey, goes: &HashSet<LKey>) -> Removed {
+        let children = std::mem::take(&mut self.nodes[key].children);
+        crate::steps::count(children.len());
+        let (gone, kept): (Vec<_>, Vec<_>) = children.iter().partition(|c| goes.contains(c));
+        self.nodes[key].children = kept;
+        self.remove_drained(key, gone)
+    }
+
+    /// Remove `gone`, which `key` lists no more as its children.
+    fn remove_drained(&mut self, key: LKey, gone: Vec<LKey>) -> Removed {
+        let mut removed = Removed::default();
+        if gone.is_empty() {
             return removed;
         }
-        let gone: Vec<LKey> = self.nodes[key].children.drain(start..end).collect();
+        // Taffy would search its own list for each.
+        let children = &self.nodes[key].children;
+        crate::steps::count(children.len());
+        let kept: Vec<taffy::NodeId> = children.iter().map(|c| self.nodes[*c].taffy).collect();
+        self.taffy
+            .set_children(self.nodes[key].taffy, &kept)
+            .expect("taffy set_children");
         for child in gone {
             self.remove_or_rescue(child, &mut removed);
         }
@@ -1311,6 +1427,7 @@ impl Tree {
         let mut removed = Removed::default();
         let parent = self.nodes[key].parent;
         if let Some(parent) = parent {
+            crate::steps::count(self.nodes[parent].children.len());
             self.nodes[parent].children.retain(|c| *c != key);
         }
         self.remove_subtree(key, &mut removed);
@@ -1353,18 +1470,8 @@ impl Tree {
             self.retired.insert(node.id);
         }
         if let Some(id) = node.widget {
-            // A table's cell roots go first: their widgets are inside it.
             if node.kind == ElementKind::Table {
-                let cells: Vec<LKey> = self
-                    .cells
-                    .iter()
-                    .filter(|c| c.cell.table == id)
-                    .map(|c| c.root)
-                    .collect();
-                self.cells.retain(|c| c.cell.table != id);
-                for root in cells {
-                    self.remove_subtree(root, removed);
-                }
+                self.remove_cells(id, removed);
             }
             self.mutations.push(Mutation::Destroy { id });
             self.widget_lookup.remove(&id);
@@ -1394,6 +1501,22 @@ impl Tree {
         }
     }
 
+    /// Remove what is mounted in the cells of `table`, which goes: its cell
+    /// roots are nobody's children, and their widgets are inside it.
+    fn remove_cells(&mut self, table: WidgetId, removed: &mut Removed) {
+        let of_it = |c: &TreeCell| c.cell.table == table;
+        let roots: Vec<LKey> = self
+            .cells
+            .iter()
+            .filter(|c| of_it(c))
+            .map(|c| c.root)
+            .collect();
+        self.cells.retain(|c| !of_it(c));
+        for root in roots {
+            self.remove_subtree(root, removed);
+        }
+    }
+
     /// Take `key`'s taffy node out of its taffy parent, dirtying the parent.
     fn unlink_taffy(&mut self, key: LKey) {
         let taffy_node = self.nodes[key].taffy;
@@ -1413,6 +1536,7 @@ impl Tree {
         let Some(parent) = self.nodes[key].parent else {
             return removed;
         };
+        crate::steps::count(self.nodes[parent].children.len());
         self.nodes[parent].children.retain(|c| *c != key);
         self.unlink_taffy(key);
         self.nodes[key].parent = None;
@@ -1448,6 +1572,9 @@ impl Tree {
             props.push(Prop::Text(text.clone()));
         }
         self.nodes[key].create_props = sent_on_create(props);
+        if self.nodes[key].kind == ElementKind::Table {
+            self.remove_cells(id, removed);
+        }
         self.mutations.push(Mutation::Destroy { id });
         self.pending_creates.remove(&id);
         self.widget_lookup.remove(&id);
@@ -2184,6 +2311,7 @@ impl Tree {
             self.nodes[host].children = order;
             self.layout_dirty = true;
         }
+        crate::steps::count(old_index.len());
         super::order::emit_reorders(self, host, &old_index);
     }
 
@@ -2543,28 +2671,31 @@ impl Tree {
     /// needs `drawn_menus`, and becomes `Native` without it, with one
     /// warning.
     fn resolve_menus(&mut self, mutation: &mut Mutation) {
-        use crate::protocol::MenuPresentation as P;
-        let windows = self.metrics.platform() == crate::theme::Platform::Windows;
-        let drawn = self.capabilities.drawn_menus;
-        let app = self.menu_presentation.known();
-        let mut asked_drawn = false;
-        let mut resolve = |own: P| -> P {
-            let wanted = match (own.known(), app) {
-                (P::Auto, P::Auto) if windows => P::Drawn,
-                (P::Auto, P::Auto) => P::Native,
-                (P::Auto, app) => app,
-                (own, _) => own,
-            };
-            match wanted {
-                P::Drawn if drawn => P::Drawn,
-                P::Drawn => {
-                    // Asked for by the app, not by the platform's default.
-                    asked_drawn |= own.known() == P::Drawn || app == P::Drawn;
-                    P::Native
+        if let Mutation::SetMenuBar { presentation, .. } = mutation {
+            *presentation = self.resolve_presentation(*presentation);
+        }
+        match mutation {
+            Mutation::SetMenuBar { menus, .. } => {
+                for menu in menus.iter_mut().flatten() {
+                    self.resolve_menu(menu);
                 }
-                _ => P::Native,
             }
-        };
+            Mutation::ShowContextMenu { menu, .. } => self.resolve_menu(menu),
+            Mutation::SetStatusItem {
+                item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),
+                ..
+            } => self.resolve_menu(m),
+            Mutation::SetToolbar {
+                toolbar: Some(toolbar),
+                ..
+            } => toolbar.overflow = self.resolve_presentation(toolbar.overflow),
+            _ => {}
+        }
+    }
+
+    /// [`resolve_menus`](Self::resolve_menus) of one menu.
+    pub(crate) fn resolve_menu(&mut self, menu: &mut crate::protocol::NativeMenu) {
+        use crate::protocol::MenuPresentation as P;
         fn set(menu: &mut crate::protocol::NativeMenu, to: P) {
             menu.presentation = to;
             for entry in &mut menu.entries {
@@ -2573,27 +2704,31 @@ impl Tree {
                 }
             }
         }
-        if let Mutation::SetMenuBar { presentation, .. } = mutation {
-            *presentation = resolve(*presentation);
-        }
-        let mut menu = |menu: &mut crate::protocol::NativeMenu| {
-            let to = resolve(menu.presentation);
-            set(menu, to);
+        let to = self.resolve_presentation(menu.presentation);
+        set(menu, to);
+    }
+
+    fn resolve_presentation(
+        &mut self,
+        own: crate::protocol::MenuPresentation,
+    ) -> crate::protocol::MenuPresentation {
+        use crate::protocol::MenuPresentation as P;
+        let windows = self.metrics.platform() == crate::theme::Platform::Windows;
+        let app = self.menu_presentation.known();
+        let wanted = match (own.known(), app) {
+            (P::Auto, P::Auto) if windows => P::Drawn,
+            (P::Auto, P::Auto) => P::Native,
+            (P::Auto, app) => app,
+            (own, _) => own,
         };
-        match mutation {
-            Mutation::SetMenuBar { menus, .. } => menus.iter_mut().flatten().for_each(&mut menu),
-            Mutation::ShowContextMenu { menu: m, .. } => menu(m),
-            Mutation::SetStatusItem {
-                item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),
-                ..
-            } => menu(m),
-            Mutation::SetToolbar {
-                toolbar: Some(toolbar),
-                ..
-            } => toolbar.overflow = resolve(toolbar.overflow),
-            _ => {}
+        match wanted {
+            P::Drawn if self.capabilities.drawn_menus => return P::Drawn,
+            P::Drawn => {}
+            _ => return P::Native,
         }
-        if asked_drawn && !self.warned_drawn_menus {
+        // Asked for by the app, not by the platform's default.
+        let asked = own.known() == P::Drawn || app == P::Drawn;
+        if asked && !self.warned_drawn_menus {
             self.warned_drawn_menus = true;
             if cfg!(debug_assertions) {
                 eprintln!(
@@ -2602,6 +2737,7 @@ impl Tree {
                 );
             }
         }
+        P::Native
     }
 
     /// Without `slider_step`: take a slider's `Step` out of `mutation` and

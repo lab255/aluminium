@@ -291,7 +291,9 @@ props throw, and are type errors. What the types require (`Field`'s
 `min` and `max`, `grow`, `margin`, `alignSelf`), `hidden`, `tooltip`,
 `testId` and the `a11y…` props where the component has a view for them;
 its props type lists exactly those. A `ControlSizeScope` takes no layout:
-give it to the content, or to a stack around it.
+give it to the content, or to a stack around it. One that comes or goes
+mounts its content again, and an editor in it starts anew: keep the scope and
+change its `controlSize` (`REACTIVITY.md`, "What is still mounted again").
 In a form with its labels above the controls, a text field you give no
 `width` is as wide as the form.
 
@@ -315,10 +317,26 @@ run({ title: 'Names' }, () => {
 });
 ```
 
-A child whose key survives keeps its native widget, with its focus and
-typed text, wherever it moves; one whose key goes is removed, and its
-signals and handlers with it. Children without keys are rebuilt when the
-closure runs again.
+A child whose key survives keeps its native widget, with its focus, typed
+text and a composition in progress, wherever it moves; one whose key goes is
+removed, and its signals and handlers with it. The children of a `Dyn`'s view
+are matched in the same way, and the rows of a form, the cells of a grid and
+the rows of a `List`: see [What keeps its widget](REACTIVITY.md#what-keeps-its-widget).
+
+Without keys, a row of a form goes by its `label` and a section by its
+`title`, and everything else by its order and kind. So one that comes or goes
+leaves the others alone, but of several of one kind in a row (three text
+fields) only a key tells which one left. Three things to know:
+
+* A `key` belongs to its list of siblings. It is unique there, may be on some
+  of them only, and never matches a key in another list. Of two children with
+  one key the first is the first and the second the second, and the console
+  says so once.
+* In a form the label wins: where two rows swap their labels, their fields
+  swap places too. Give the rows a `key` if the fields are to stay and only
+  the labels to change.
+* On an only child, another `key` makes another view. Use it where one `Dyn`
+  shows different pages or records: `ui.Page({ key: page.get() }, …)`.
 
 **Handles** act on a component from outside its props:
 `handle: createHandle()` for any, with `focus()`; `ui.LogView.handle()`
@@ -433,7 +451,24 @@ where one holds state that must survive (a focused editor), let it read a
 signal and leave the object as it is.
 
 The handlers of a row menu get the keys of the rows it was opened for: the
-selection when the row is in it, and otherwise that row.
+selection when the row is in it, and otherwise that row. The menu stays open
+while the rows change around those, and closes when one of them goes or is
+disabled. A choice made just before that runs nothing.
+
+Row keys tell rows apart only within one collection, so the menu closes when
+the list shows another one. What counts is what `items` gives now: a closure or
+signal that gives another `RowStore` shows other rows, and one that is new at
+each render and gives the same store shows the same. Without a store, the same
+signal, closure or array is the same collection. So the list cannot tell an
+edit from a switch where a closure or signal gives another array
+(`() => people[account.get()]`), or where one store is emptied and filled with
+other rows. **Such a list needs a key for each source**: put it in a scope that
+has one (`ui.ControlSizeScope({ key: accountId }, list)`); `ui.Sidebar` takes the
+`key` itself.
+
+A picker or `ui.Select` that is open closes, and what is half typed is dropped,
+where its value is another `signal`, `computed` or `memo`. Make a `computed` once
+for each record: one made in the render is another at each.
 
 ### Cell grids
 
@@ -504,6 +539,13 @@ text: `'2026-12-24'`, `'18:30'`, `'2026-12-24T18:30'`. A date that does not
 exist, or has a time zone, is an error that names the prop. `ui.ColorPicker`
 reports the hex code, and whether the change is final: a drag reports each
 step before the user lets go.
+
+A picker given a plain value (`value: colour.get()`) keeps an open panel and
+what is half typed when its component renders again, as each step of a drag may
+render it. Another value drops what was half typed, and the same one does not.
+So one that can show another record needs a `key` for each
+(`ui.ColorPicker({ key: record.id, value: record.colour })`), or a signal of the
+record's own.
 
 ```ts
 import { run, Shape, signal, Surface, Text, ui } from 'aluminium';
@@ -592,7 +634,10 @@ run({
   field gives it another `id`.
   Two fields without signals that look alike are told apart by `id`.
 * **A menu that is open is a snapshot.** Choosing an item runs the handler
-  it was shown with, even if the app has replaced or disabled it since. The
+  it was shown with, even if the app has replaced or disabled it since. (Where
+  the core builds the rows of a list again, the open menu goes on with the
+  newest handlers, or closes if its entries are others by then; and a choice for
+  rows that are gone, disabled or of another collection by then runs nothing.) The
   package lets go of old handlers when no menu can call them any more.
 * A handler cannot refuse what caused it, as the UI thread does not wait for
   it. What the UI thread must know before it acts is a prop: `enabled`,
@@ -1242,8 +1287,8 @@ Rust-only surface with no TS equivalent: `width_percent`, and what the tree-ops 
 * **No JSX.** Builder calls only.
 * **Rebuilds patch, keys move.** A `Dyn` re-run patches the existing
   widgets where the new view has the same kind and props (so focus and
-  typed text survive) and rebuilds the rest. `List(items, render)` matches
-  rows by position; give it `key(item, index)` and a row whose key survives
+  typed text survive) and mounts the rest. `List(items, render)` matches
+  rows in order; give it `key(item, index)` and a row whose key survives
   keeps its widgets through insertions, removals and reorders. `Show`'s
   false branch mounts an empty `Column`.
 * **Builder-scoped state dies on rebuild.** Signals and effects created
@@ -1333,22 +1378,15 @@ Within `ui`:
 
 * A widget prop cannot undo what its component sets: an empty `a11yLabel`
   or `tooltip`, or `a11yHidden: false`, means "not given".
-* The rows of a `ui.Form` or `ui.Section`, the cells of a `ui.Grid`, the
-  panes of a `ui.SplitView` and other children a component builds something
-  around are matched by position, keys or not. Adding, removing or moving
-  one gives the controls after it to their neighbours or mounts them again.
-  In a form, a removed field can move the focus to its neighbour, and so
-  put typing into the wrong field. A
-  `Field`'s `error`, `help` and `subtitle` can come and go freely if they
-  are given from the start (as a closure that returns `''`).
+* The panes of a `ui.SplitView` are matched by position, keys or not: they
+  are fixed for its native widget. Another number of panes mounts it again.
 * A percentage `minHeight` does nothing yet, on any component; `height`
   takes one, and so do the widths.
 * A prop that changes what a component is made of mounts its content again:
-  `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
-  becomes empty or stops being; `scroll` of `ui.Page`; `role` of
+  `scroll` of `ui.Page` (the scroll view is the native parent of all in it,
+  and a widget cannot change its native parent); `role` of
   `ui.Surface` to or from `'None'` (`'Group'` is the default, unlike
-  Rust's `Surface::new()`); `autosave` of a split; `label` of `ui.Sidebar`,
-  and of a `ui.Table` the platform does not draw, when it comes or goes;
+  Rust's `Surface::new()`); `autosave` of a split;
   `controlSize` of a stack, grid or page that is itself in a cell of a
   `ui.Grid`.
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
