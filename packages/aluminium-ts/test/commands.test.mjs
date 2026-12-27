@@ -1,0 +1,204 @@
+// What handles are asked for while lists and scopes are built: it reaches the
+// component that is mounted then, in order, and goes with a builder that
+// throws. The core's own are in crates/aluminium-core/tests/held_commands.rs.
+// Run like reactive.test.mjs.
+
+import assert from 'node:assert/strict';
+import { test, run } from './harness.mjs';
+
+let runtime;
+let ops = [];
+const reported = [];
+globalThis[Symbol.for('aluminium.host')] = {
+  attach: (to) => (runtime = to),
+  send: (batch) => ops.push(...JSON.parse(batch)),
+  report: (context, error) => reported.push(`${context}: ${error.message}`),
+  teardown() {},
+  platform: 'macos',
+};
+const { run: show, signal, batch, ui, Column, Dyn, List, Text, onCleanup, effect, showDialog } = await import('../index.js');
+
+/** What is shown, made again for each test. */
+const shown = signal(() => Text(''));
+show({ title: 'one' }, () => Dyn(() => shown.get()()));
+const beside = signal(() => Text(''));
+show({ title: 'two' }, () => Dyn(() => beside.get()()));
+runtime.loaded();
+runtime.start();
+
+/** The ops that `call` leads to. */
+async function sent(call) {
+  runtime.dispatch([]);
+  ops = [];
+  call();
+  runtime.dispatch([]);
+  return ops;
+}
+/** The messages in `list`: whom each is for, and its text. */
+const messages = (list) =>
+  list.flatMap(({ SetCompositeProp: p }) => (p?.name === 'postMessage' || p?.name === 'post_message' ? [[p.id, p.value.Text]] : []));
+/** The web views made in `list`. */
+const WEB = ui.WebView({ url: 'https://example.com/' }).spec.tag;
+const made = (list) => list.flatMap(({ CreateNode: c }) => (c?.kind.Composite === WEB ? [c.id] : []));
+
+const page = (handle, key) => ui.WebView({ url: 'https://example.com/', handle, key });
+const scope = (content, key) => ui.ControlSizeScope({ controlSize: 'small', key }, content);
+/** An even row is a page; an odd one a scope that asks something of it. */
+const row = (web, key, own) =>
+  key % 2 === 0
+    ? page(web, own)
+    : scope(() => {
+        web.postMessage(`of ${key}`);
+        return Text('asks');
+      }, own);
+
+const lists = {
+  siblings: (keys, web) => ui.VStack({}, ...keys.map((key) => row(web, key, key))),
+  'children as a function': (keys, web) => ui.VStack({}, () => keys.map((key) => row(web, key, key))),
+  'a List': (keys, web) => List(() => keys, (key) => row(web, key, key)),
+  'a keyed List': (keys, web) => List(() => keys, (key) => row(web, key), (key) => key),
+};
+for (const [what, list] of Object.entries(lists)) {
+  test(`${what}: a row that stays asks the component of the new row in front`, async () => {
+    const web = ui.WebView.handle();
+    const keys = signal([0, 1]);
+    shown.set(() => list(keys.get(), web));
+    const now = await sent(() => keys.set([2, 1]));
+    const [fresh, ...more] = made(now);
+    assert.deepEqual(more, []);
+    assert.deepEqual(messages(now), [[fresh, 'of 1']]);
+  });
+}
+
+test('a keyed List that follows its items asks the component of the new row', async () => {
+  const web = ui.WebView.handle();
+  const keys = signal([0, 1]);
+  shown.set(() => List(() => keys.get(), (key) => row(web, key), (key) => key));
+  const now = await sent(() => keys.set([2, 1]));
+  assert.deepEqual(messages(now), [[made(now)[0], 'of 1']]);
+});
+
+test('a builder that throws takes what it asked for with it', async () => {
+  const web = ui.WebView.handle();
+  const turn = signal(0);
+  const build = (text, throws) => () => {
+    web.postMessage(text);
+    if (throws) throw new Error(text);
+    return Text(text);
+  };
+  shown.set(() => {
+    const now = turn.get();
+    if (now === 0) return page(web);
+    return Column(page(web), scope(build('before')), scope(build('lost', true)), scope(scope(build('lost too', true))), scope(build('after')));
+  });
+  const now = await sent(() => turn.set(1));
+  assert.deepEqual(messages(now).map(([, text]) => text), ['before', 'after']);
+  assert.deepEqual(reported.splice(0), ['error in the children of ui.ControlSizeScope: lost', 'error in the children of ui.ControlSizeScope: lost too']);
+  // Nothing is left that holds the next one.
+  assert.deepEqual(messages(await sent(() => web.postMessage('at once'))).map(([, text]) => text), ['at once']);
+});
+
+test('so does one that is built again by itself, and one that is mounted first', async () => {
+  const web = ui.WebView.handle();
+  const throws = signal(true);
+  const content = () => {
+    web.postMessage(`throws: ${throws.get()}`);
+    if (throws.get()) throw new Error('thrown');
+    return Text('');
+  };
+  const first = await sent(() => shown.set(() => Column(page(web), scope(content))));
+  assert.deepEqual(messages(first), []);
+  assert.deepEqual(messages(await sent(() => throws.set(false))).map(([, text]) => text), ['throws: false']);
+  assert.deepEqual(messages(await sent(() => throws.set(true))), []);
+  assert.equal(reported.splice(0).length, 2);
+});
+
+test('two windows built again together keep what is asked apart', async () => {
+  const [one, two] = [ui.WebView.handle(), ui.WebView.handle()];
+  const turn = signal(0);
+  const both = (web, name) => () => {
+    const now = turn.get();
+    return Column(
+      page(web, now),
+      scope(() => {
+        web.postMessage(`${name} ${now}`);
+        return Text('');
+      }),
+    );
+  };
+  batch(() => {
+    shown.set(both(one, 'one'));
+    beside.set(both(two, 'two'));
+  });
+  const now = await sent(() => turn.set(1));
+  const [first, second] = made(now);
+  assert.deepEqual(messages(now), [
+    [first, 'one 1'],
+    [second, 'two 1'],
+  ]);
+  beside.set(() => Text(''));
+});
+
+test('a dialog shown by a builder that throws sends its own', async () => {
+  const web = ui.WebView.handle();
+  const turn = signal(0);
+  const dialog = () =>
+    Column(
+      page(web),
+      scope(() => {
+        web.postMessage('in the dialog');
+        return Text('');
+      }),
+    );
+  const asks = () => {
+    showDialog({ title: 'Dialog', content: dialog });
+    throw new Error('thrown');
+  };
+  shown.set(() => (turn.get() === 0 ? Text('') : scope(asks)));
+  const now = await sent(() => turn.set(1));
+  assert.deepEqual(reported.splice(0), ['error in the children of ui.ControlSizeScope: thrown']);
+  assert.deepEqual(messages(now), [[made(now)[0], 'in the dialog']]);
+});
+
+test('a scope that writes what its list reads starts the next build after its own', async () => {
+  const web = ui.WebView.handle();
+  const keys = signal([0, 1]);
+  const log = [];
+  shown.set(() =>
+    List(
+      () => keys.get(),
+      (key) =>
+        key % 2 === 0
+          ? page(web)
+          : scope(() => {
+              const now = keys.peek().join();
+              log.push(`build ${now}`);
+              onCleanup(() => log.push(`clean up ${now}`));
+              effect(() => void log.push(`effect of ${now} reads ${keys.get().join()}`));
+              web.postMessage(now);
+              if (now === '2,1') keys.set([4, 1]);
+              return Text(now);
+            }),
+      (key) => key,
+    ),
+  );
+  log.length = 0;
+  const now = await sent(() => keys.set([2, 1]));
+  const pages = made(now);
+  assert.equal(pages.length, 2);
+  assert.deepEqual(messages(now), [
+    [pages[0], '2,1'],
+    [pages[1], '4,1'],
+  ]);
+  for (const over of ['0,1', '2,1']) {
+    const at = log.indexOf(`clean up ${over}`);
+    assert.ok(at >= 0, log.join('; '));
+    const late = log.slice(at + 1).filter((line) => line.startsWith(`effect of ${over} `) || line === `build ${over}`);
+    assert.deepEqual(late, [], log.join('; '));
+  }
+  assert.ok(log.includes('build 4,1'), log.join('; '));
+});
+
+test('nothing else was reported', () => assert.deepEqual(reported, []));
+
+await run();

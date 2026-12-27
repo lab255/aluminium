@@ -105,6 +105,20 @@ function actOn(what, by, effect) {
   });
 }
 
+/**
+ * Mount something with a root of its own (a dialog), which a scope may show
+ * while it is built: what is asked of handles there is no part of the scope.
+ */
+function mountApart(mount) {
+  const outer = heldBack;
+  heldBack = null;
+  try {
+    return mount();
+  } finally {
+    heldBack = outer;
+  }
+}
+
 /** In dev mode: whose a handle is that is made now. */
 const maker = (handle) => (dev === null ? null : dev.asking(undefined, handle));
 
@@ -2013,6 +2027,10 @@ function startSlot(host, view, slot, builder, win) {
 function followSlot(view, slot, builder, win, show) {
   createEffect(() => {
     let views = [];
+    // What a scope's builder asks of handles goes with it if it throws.
+    const outer = heldBack;
+    const asked = [];
+    if (passes(view)) heldBack = asked;
     try {
       views = withWindow(win, () => {
         const out = builder();
@@ -2020,7 +2038,12 @@ function followSlot(view, slot, builder, win, show) {
       });
     } catch (e) {
       report(`error in the children of ui.${view.spec.name}`, e);
+      asked.length = 0;
+    } finally {
+      heldBack = outer;
     }
+    if (outer !== null) outer.push(...asked);
+    else for (const effect of asked) effect();
     untrack(() => show(views));
   });
 }
@@ -2329,8 +2352,8 @@ function maskOf(view) {
   return mask;
 }
 
-/** Create, configure and (for children) populate a detached node. */
-function mountDetached(view, win, content) {
+/** Create a node for `view`, with nothing of it yet. */
+function createNode(view, win) {
   const id = nextNode++;
   const m = new M(id, view, win);
   nodes.set(id, m);
@@ -2338,6 +2361,12 @@ function mountDetached(view, win, content) {
   // A grid made by its own kind takes frames before it is shown.
   if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : { Composite: view.spec.tag };
   emit({ CreateNode: { id, kind } });
+  return m;
+}
+
+/** Create, configure and (for children) populate a detached node. */
+function mountDetached(view, win, content) {
+  const m = createNode(view, win);
   configure(m, view, win, true, content);
   return m;
 }
@@ -2527,8 +2556,21 @@ const UNSET = new Map(
 /** The kinds the user types in. */
 const EDITORS = new Set(['textInput', 'secureInput', 'textArea']);
 
-/** Patch `m` to show `view`, or replace it. Returns the node now in place. */
+/**
+ * Patch `m` to show `view`, or replace it. Returns the node now in place.
+ * The two go by the same path of keys. A scope is no part of that, so where
+ * one has a scope that the other has not, what is in it stays all the same.
+ */
 function patch(parent, m, view, win, content) {
+  const scope = passes(m.view);
+  if (scope && !passes(view) && contentIn(m) !== null) {
+    const [host] = m.slots.values();
+    const [inside] = host.children.splice(0);
+    insert(parent, inside, m.id);
+    remove(m);
+    return patch(parent, inside, view, win, content);
+  }
+  if (!scope && passes(view)) return wrap(parent, m, view, win, content);
   if (patchable(m, view)) {
     configure(m, view, win, false, content);
     return m;
@@ -2536,6 +2578,18 @@ function patch(parent, m, view, win, content) {
   const fresh = mountInto(parent, view, m.id, win, content);
   remove(m);
   return fresh;
+}
+
+/** Mount the scope `view` in the place of `m`, which moves into it. */
+function wrap(parent, m, view, win, content) {
+  const scope = createNode(view, win);
+  const [slot] = view.spec.slots;
+  const host = { id: scope.id, slot: slot.name, children: [m] };
+  scope.slots = new Map([[slot.name, host]]);
+  insert(parent, scope, m.id);
+  insert(host, m, null);
+  configure(scope, view, win, true, content);
+  return scope;
 }
 
 /** Remove a node and its subtree (the core removes the subtree). */
@@ -2600,13 +2654,13 @@ function contentOf(view, win) {
   const content = { known: NONE, show: null };
   if (typeof given !== 'function') {
     content.known = (given ?? []).map((v) => known(v, win));
-    content.show = (host) => reconcile(host, given ?? [], win, content.known);
+    content.show = (host) => reconcile(host, given ?? [], win, content.known, true);
     return content;
   }
   let host = null;
   let views;
   let scope;
-  const show = () => scope.run(() => reconcile(host, views, win, content.known));
+  const show = () => scope.run(() => reconcile(host, views, win, content.known, true));
   // It is mounted into the run that built it, which disposes it.
   followSlot(view, slot, given, win, (now) => {
     views = now;
@@ -2658,9 +2712,12 @@ function pathValues() {
  * that `claims` finds for it, and the others are mounted. Children move so
  * that only those outside the longest run that kept its order do.
  * `found`: what `known` says of each of them, if it was asked already.
+ * `settled`: `host` is a scope that was matched by the whole path of keys,
+ * so what is in it is matched too, whichever of them has which key now.
  */
-function reconcile(host, views, win, found = views.map((v) => known(v, win))) {
+function reconcile(host, views, win, found = views.map((v) => known(v, win)), settled = false) {
   const old = host.children;
+  settled &&= old.length === 1 && views.length === 1;
   const path = pathValues();
   for (const m of old) {
     m.key = path(keysOf(m));
@@ -2668,7 +2725,7 @@ function reconcile(host, views, win, found = views.map((v) => known(v, win))) {
   }
   const keys = found.map((v) => path(v.keys));
   const names = found.map(nameOf);
-  const stays = asTheyAre(old, found, keys, names);
+  const stays = settled || asTheyAre(old, found, keys, names);
   const from = stays ? null : claims(old, found, keys, names);
   const followedBy = stays ? null : arrange(host, from);
   const next = found.map(({ view, own, content, held: asked }, i) => {
@@ -2746,17 +2803,16 @@ function nameIn(m) {
 
 /**
  * What a view may be the next of a mounted child for: 0 where it is not of
- * its kind, or a scope around another kind; less for one with nothing of the
- * user's in it.
+ * its kind; less for one with nothing of the user's in it. The scopes around
+ * either do not count.
  */
 function worthOf(m, { view, inside }) {
+  if (inside) return worthOf(m, inside);
+  const within = passes(m.view) ? contentIn(m) : null;
+  if (within !== null) return worthOf(within, { view, inside });
   const old = m.view;
   const component = old instanceof Component || view instanceof Component;
   if (component ? old.spec !== view.spec : old.kind !== view.kind) return 0;
-  if (inside) {
-    const before = contentIn(m);
-    if (before) return worthOf(before, inside);
-  }
   return PLAIN.has(old.spec ? old.spec.name : old.kind) ? 1 : 2;
 }
 
@@ -3183,6 +3239,7 @@ export const __internals = {
   isReactive,
   maker,
   makeWindow,
+  mountApart,
   mountDetached,
   moveWindow,
   nodes,

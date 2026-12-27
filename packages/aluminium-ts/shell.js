@@ -804,7 +804,8 @@ export function showDialog(options) {
     // scope of the code that asks once that code runs.
     scope = win.scope.run(() => createScope());
     try {
-      content = scope.run(() => I.withWindow(win, () => I.mountDetached(I.slotView(options.content(dialog)), win)));
+      const mount = () => I.mountDetached(I.slotView(options.content(dialog)), win);
+      content = scope.run(() => I.withWindow(win, () => I.mountApart(mount)));
     } catch (e) {
       I.report('error in the content of a dialog', e);
     }

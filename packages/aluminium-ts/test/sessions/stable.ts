@@ -21,6 +21,7 @@ const form = (...rows: ReturnType<typeof ui.Field>[]) => ui.Form({}, ui.Section(
 const place = signal<string | null>('inbox');
 const late = (name: string, outer: string | undefined, key: string) =>
   ui.ControlSizeScope({ controlSize: 'small', key: outer }, built(() => ui.TextInput({ a11yLabel: name, key })));
+const small = (view: View, key?: string) => ui.ControlSizeScope({ controlSize: 'small', key }, view);
 const some = <T>(when: boolean, ...what: T[]): T[] => (when ? what : []);
 
 /** Each: what is shown while its change is not there, and while it is. */
@@ -112,6 +113,38 @@ const cases: Record<string, (changed: boolean) => ReturnType<typeof ui.Form>> = 
       height: 120,
       columns: [{ id: 'name', title: 'Name', cell: (row) => ({ view: row === 'one' ? kept : other }) }],
     }),
+  // The path is the same: a scope without a key is not in it.
+  'a key that moves to the scope': (changed) =>
+    small(ui.TextInput({ a11yLabel: 'Kept', key: changed ? undefined : 'a' }), changed ? 'a' : undefined),
+  'a key that moves between two scopes and the field': (changed) =>
+    Column(
+      Text('above'),
+      small(small(ui.TextInput({ a11yLabel: 'Kept', key: changed ? undefined : 'b' }), changed ? 'b' : 'a'), changed ? 'a' : undefined),
+    ),
+  'a field with a key in a scope now and then': (changed) => {
+    const kept = ui.TextInput({ a11yLabel: 'Kept', key: 'a' });
+    return Column(changed ? small(kept) : kept, other());
+  },
+  'a field without a key in a scope now and then': (changed) =>
+    ui.VStack({}, Text('above'), changed ? small(kept()) : kept(), other()),
+  'a field in two scopes, one of them built, now and then': (changed) =>
+    ui.VStack({}, changed ? small(built(() => small(kept()))) : kept(), Text('below')),
+  'a form in a scope now and then': (changed) => {
+    const rows = form(ui.Field({ label: 'Name', key: 'name' }, kept()), field('Other'));
+    return changed ? small(rows) : rows;
+  },
+  'a row in a scope now and then': (changed) =>
+    List(
+      () => (changed ? ['New', 'Kept'] : ['Kept', 'Gone']),
+      (row) => (changed ? small(input(row)) : input(row)),
+      (row) => row,
+    ),
+  'rows of one list key': (changed) =>
+    List(
+      () => (changed ? ['New', 'After', 'Kept'] : ['Kept', 'After']),
+      (row) => ui.TextInput({ a11yLabel: row, key: row }),
+      () => 7,
+    ),
   // The first of the two is the first again.
   'a key twice': (changed) =>
     List(
