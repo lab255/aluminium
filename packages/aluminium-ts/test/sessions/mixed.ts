@@ -10,6 +10,10 @@ interface Row {
   id: string;
   label: string;
   key?: string;
+  /** The key of its row in a keyed list, where that is not the id. */
+  row?: string;
+  /** The control of a form row is in a scope. */
+  small?: boolean;
   /** A theme, a control size and a theme around it, or some of them. */
   scopes?: ({ key?: string; late: boolean } | null)[];
 }
@@ -29,16 +33,17 @@ interface State {
 const state = signal<State | null>(null);
 let labels = new Map<string, Signal<string>>();
 
-function row({ kind, id, label: text, key }: Row): View {
+function row({ kind, id, label: text, key, small }: Row): View {
   const input = () => ui.TextInput({ a11yLabel: id });
+  const control = () => (small ? ui.ControlSizeScope({ controlSize: 'small' }, input()) : input());
   const own = signal(text);
   labels.set(id, own);
   const label = () => own.get();
   switch (kind) {
     case 'field':
-      return ui.Field({ label, key }, input());
+      return ui.Field({ label, key }, control());
     case 'content':
-      return ui.LabeledContent({ label, key }, input());
+      return ui.LabeledContent({ label, key }, control());
     case 'navigable':
       return ui.NavigableRow({ label, key });
     case 'input':
@@ -69,7 +74,7 @@ function shown({ list, parts }: State): View {
   labels = new Map();
   const rows = parts.flatMap((part) => part.rows);
   if (list === 'stack') return ui.VStack({}, ...rows.map(scoped));
-  if (list === 'keyed') return List(() => rows, scoped, ({ id }) => id);
+  if (list === 'keyed') return List(() => rows, scoped, ({ id, row }) => row ?? id);
   return ui.Form({}, ...parts.map(({ title, key, rows }) => ui.Section({ title, key }, ...rows.map(row))));
 }
 

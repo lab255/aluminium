@@ -8,16 +8,16 @@ use aluminium_core::components::layout::{ControlSizeScope, VStack};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
 use aluminium_core::WidgetKind;
-use serde_json::{json, Map, Value};
+use model::Texts;
+use serde_json::{json, Value};
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
 #[path = "model.rs"]
 mod model;
 
-const SEEDS: u64 = 80;
+const SEEDS: u64 = 120;
 const CHANGES: usize = 7;
 /// Few, so that some are on several rows. Sections and rows share them.
 const NAMES: [&str; 5] = ["", "Name", "Address", "City", "Phone"];
@@ -64,10 +64,17 @@ struct Item {
     id: String,
     label: String,
     key: Option<String>,
-    /// The scopes around it, outermost first. In a list whose rows are in
-    /// scopes the second is one of a control size, which TypeScript has a
-    /// node for, so it does not come and go.
+    /// The key of its row in a keyed list: now and then that of another.
+    row: String,
+    /// The scopes around it, outermost first; the second is one of a control
+    /// size. TypeScript has a node for that one, so where it comes or goes
+    /// what is in it is mounted again there (the model knows). Which row a
+    /// row without any key was is told by its nodes too, so in a list whose
+    /// rows are in scopes such a row always has that scope.
     scopes: [Option<Around>; 3],
+    /// Whether the control of a form row is in a scope of a control size.
+    /// Where that comes or goes the control is mounted again.
+    small: bool,
 }
 
 /// A scope around a view, and whether its content is a function.
@@ -104,7 +111,7 @@ struct State {
 
 impl State {
     fn random(rng: &mut Rng) -> State {
-        let list = [List::Form, List::Form, List::Stack, List::Keyed][rng.below(4)];
+        let list = [List::Form, List::Stack, List::Keyed][rng.below(3)];
         let mut state = State {
             list,
             scoped: list != List::Form && rng.below(3) > 0,
@@ -142,19 +149,35 @@ impl State {
             _ => IN_STACKS[rng.below(IN_STACKS.len())],
         };
         let scopes = match self.scoped {
-            true => [
-                self.scope(rng, false),
-                self.scope(rng, true),
-                self.scope(rng, false),
-            ],
+            true => std::array::from_fn(|_| self.scope(rng, false)),
             false => [None, None, None],
         };
-        Item {
+        let id = format!("f{}", self.next);
+        let others: Vec<&Item> = self.parts.iter().flat_map(|part| &part.rows).collect();
+        let row = match others.len() {
+            n if n > 0 && rng.below(3) == 0 => others[rng.below(n)].row.clone(),
+            _ => id.clone(),
+        };
+        let mut item = Item {
             scopes,
             kind,
-            id: format!("f{}", self.next),
+            id,
             label: rng.name(),
             key,
+            row,
+            small: self.list == List::Form && rng.below(3) == 0,
+        };
+        self.settle(&mut item);
+        item
+    }
+
+    /// A row without any key is always in a scope of a control size.
+    fn settle(&self, item: &mut Item) {
+        if self.scoped && item.scopes[1].is_none() && item.model(self.list).path.is_empty() {
+            item.scopes[1] = Some(Around {
+                key: None,
+                late: false,
+            });
         }
     }
 
@@ -167,17 +190,29 @@ impl State {
         Some(Around { key, late })
     }
 
-    /// Another key on a row or on a scope around it, a key less, or a scope
-    /// more or less.
+    /// Another key on a row or on a scope around it, a key less, a scope
+    /// more or less, or the same keys on others of them.
     fn change_keys(&mut self, rng: &mut Rng, part: usize, row: usize) {
-        let at = rng.below(if self.scoped { 4 } else { 1 });
+        let at = rng.below(if self.scoped { 12 } else { 1 });
         let key = self.key(rng);
-        let theme = self.scope(rng, false);
+        let scope = self.scope(rng, false);
         let row = &mut self.parts[part].rows[row];
         match at {
             0 => row.key = key,
-            2 => row.scopes[1].as_mut().expect("always one").key = key,
-            _ => row.scopes[at - 1] = theme,
+            1..=3 => row.scopes[at - 1] = scope,
+            // One without a key comes or goes: the path stays.
+            4..=9 => {
+                let which = [0, 2, 1, 1, 1, 1][at - 4];
+                match &row.scopes[which] {
+                    Some(scope) if scope.key.is_some() => {}
+                    Some(_) => row.scopes[which] = None,
+                    None => {
+                        let late = scope.is_some();
+                        row.scopes[which] = Some(Around { key: None, late });
+                    }
+                }
+            }
+            _ => row.move_a_key(rng),
         }
     }
 
@@ -191,6 +226,16 @@ impl State {
 
     /// Change some of it; whether that was labels alone.
     fn change(&mut self, rng: &mut Rng) -> bool {
+        let told = self.change_some(rng);
+        let mut parts = std::mem::take(&mut self.parts);
+        for row in parts.iter_mut().flat_map(|part| &mut part.rows) {
+            self.settle(row);
+        }
+        self.parts = parts;
+        told
+    }
+
+    fn change_some(&mut self, rng: &mut Rng) -> bool {
         let form = self.list == List::Form;
         if !form && rng.below(6) == 0 {
             self.list = match self.list {
@@ -230,8 +275,12 @@ impl State {
         let part = rng.below(self.parts.len());
         for _ in 0..1 + rng.below(3) {
             let count = self.parts[part].rows.len();
-            match rng.below(6) {
-                5 if count > 0 => {
+            match rng.below(8) {
+                6..=7 if count > 0 && form => {
+                    let row = &mut self.parts[part].rows[rng.below(count)];
+                    row.small = !row.small;
+                }
+                5..=7 if count > 0 => {
                     let row = rng.below(count);
                     self.change_keys(rng, part, row);
                 }
@@ -285,6 +334,12 @@ impl State {
                 };
                 value["scopes"] = row.scopes.iter().map(scope).collect();
             }
+            if self.list == List::Keyed && row.row != row.id {
+                value["row"] = json!(row.row);
+            }
+            if row.small {
+                value["small"] = json!(true);
+            }
             with_key(value, &row.key)
         };
         let part = |part: &Part| {
@@ -303,7 +358,7 @@ impl State {
             List::Stack => return VStack::new().children(rows.map(Item::view)).into(),
             List::Keyed => {
                 let rows: Vec<Item> = rows.cloned().collect();
-                let id = |row: &Item| row.id.clone();
+                let id = |row: &Item| row.row.clone();
                 return list_keyed(move || rows.clone(), id, |_, row| row.view());
             }
         }
@@ -322,7 +377,30 @@ fn input(id: &str) -> TextInput {
     TextInput::new().a11y_label(id)
 }
 
+/// The control of a form row.
+fn control(id: &str, small: bool) -> View {
+    match small {
+        true => ControlSizeScope::new(ControlSize::Small, input(id)).into(),
+        false => input(id).into(),
+    }
+}
+
 impl Item {
+    /// Give the key of the view or of a scope around it to the next one out
+    /// or in that has none: the path is the same.
+    fn move_a_key(&mut self, rng: &mut Rng) {
+        let scopes = self.scopes.iter_mut().flatten().map(|scope| &mut scope.key);
+        let mut keys: Vec<&mut Option<String>> = scopes.chain([&mut self.key]).collect();
+        let first = rng.below(keys.len());
+        for at in (0..keys.len() - 1).map(|i| (first + i) % (keys.len() - 1)) {
+            if keys[at].is_some() != keys[at + 1].is_some() {
+                let (outer, inner) = keys.split_at_mut(at + 1);
+                std::mem::swap(&mut *outer[at], &mut *inner[0]);
+                return;
+            }
+        }
+    }
+
     fn view(&self) -> View {
         let view: View = match self.kind {
             Kind::Input => input(&self.id).into(),
@@ -365,10 +443,12 @@ impl Item {
         let [outer, size, inner] = &self.scopes;
         let scopes = [outer, size, inner].into_iter().flatten();
         let keys = scopes.map(|scope| &scope.key).chain([&self.key]);
-        let row = (list == List::Keyed).then(|| self.id.clone());
+        let row = (list == List::Keyed).then(|| self.row.clone());
         model::Row {
             path: row.into_iter().chain(keys.flatten().cloned()).collect(),
             kind: format!("{:?}", self.kind),
+            sized: size.is_some(),
+            small: self.small,
             field: matches!(
                 self.kind,
                 Kind::Field | Kind::Content | Kind::Input | Kind::Box
@@ -378,7 +458,7 @@ impl Item {
     }
 
     fn add_to(section: Section, item: &Item) -> Section {
-        let (id, label) = (item.id.clone(), item.label.clone());
+        let (id, label, small) = (item.id.clone(), item.label.clone(), item.small);
         macro_rules! keyed {
             ($row:expr) => {
                 match &item.key {
@@ -388,10 +468,10 @@ impl Item {
             };
         }
         match item.kind {
-            Kind::Field => section.field(keyed!(Field::new(label, move || input(&id)))),
-            Kind::Content => {
-                section.content(keyed!(LabeledContent::new(label, move || input(&id))))
-            }
+            Kind::Field => section.field(keyed!(Field::new(label, move || control(&id, small)))),
+            Kind::Content => section.content(keyed!(LabeledContent::new(label, move || control(
+                &id, small
+            )))),
             _ => section.row(keyed!(NavigableRow::new(label, || {}))),
         }
     }
@@ -401,6 +481,7 @@ impl Item {
 pub fn script() -> String {
     let mut parts = Vec::new();
     let (mut kept, mut lost) = (0, 0);
+    let mut seen = model::Seen::default();
     for seed in 1..=SEEDS {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut state = State::random(&mut rng);
@@ -415,7 +496,8 @@ pub fn script() -> String {
         let shown = slot.get().expect("built");
         let mut steps = Vec::new();
         let mut relabel = false;
-        let mut before: Option<(State, BTreeMap<String, String>)> = None;
+        // What was in the fields, here and in TypeScript.
+        let mut before: Option<(State, [Texts; 2])> = None;
         for turn in 0..=CHANGES {
             if turn > 0 {
                 relabel = state.change(&mut rng);
@@ -433,19 +515,22 @@ pub fn script() -> String {
             let texts = inputs
                 .iter()
                 .map(|(_, name, text)| (name.clone(), text.clone()));
-            let texts: BTreeMap<String, String> = texts.collect();
-            if let Some((old, old_texts)) = before.take() {
+            let texts: Texts = texts.collect();
+            let mut there = texts.clone();
+            if let Some((old, [here_before, there_before])) = before.take() {
                 let same = old.list == state.list;
-                let told = model::check(&old.model(), old_texts, &state.model(), &texts, same);
-                told.unwrap_or_else(|e| panic!("seed {seed}, turn {turn}: {e}"));
+                let (was, is) = (old.model(), state.model());
+                there = model::in_typescript(&was, &here_before, &there_before, &is, &texts);
+                let mut check = |language, old_texts: Texts, texts: &Texts| {
+                    let told = model::check(language, &was, old_texts, &is, texts, same);
+                    let told = told
+                        .unwrap_or_else(|e| panic!("seed {seed}, turn {turn}, {language:?}: {e}"));
+                    seen.add(told);
+                };
+                check(model::Language::Rust, here_before, &texts);
+                check(model::Language::TypeScript, there_before, &there);
             }
             let mark = format!("s{turn}");
-            let typed = texts.into_iter().map(|(name, text)| match text.is_empty() {
-                true => (name.clone(), format!("{mark}.{name}")),
-                false => (name, text),
-            });
-            before = Some((state.clone(), typed.collect()));
-            let mut fields = Map::new();
             for (id, name, text) in inputs {
                 match text.is_empty() {
                     true => lost += 1,
@@ -454,14 +539,23 @@ pub fn script() -> String {
                 if text.is_empty() {
                     ui.type_text(id, &format!("{mark}.{name}"));
                 }
-                fields.insert(name, json!(text));
             }
-            steps.push(json!({ "check": "fields", "is": fields, "mark": mark }));
+            steps.push(json!({ "check": "fields", "is": there, "mark": mark }));
+            let typed = |texts: Texts| -> Texts {
+                let typed = texts.into_iter().map(|(name, text)| match text.is_empty() {
+                    true => (name.clone(), format!("{mark}.{name}")),
+                    false => (name, text),
+                });
+                typed.collect()
+            };
+            before = Some((state.clone(), [typed(texts), typed(there)]));
         }
         parts.push((format!("seed {seed}"), steps));
     }
     // Neither all kept nor all made again.
     assert!(kept > 500 && lost > 100, "{kept} kept, {lost} new");
+    // Each exception was met, and each case they are not to hide.
+    assert!(seen.each().iter().all(|n| *n >= 10), "{seen:?}");
     let mut out = String::from("[\n");
     for (i, (name, steps)) in parts.iter().enumerate() {
         let steps: Vec<String> = steps.iter().map(|step| format!("    {step}")).collect();
