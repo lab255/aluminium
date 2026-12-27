@@ -199,9 +199,7 @@ impl Tree {
             Op::Focus { id } => {
                 let key = self.owned(id)?;
                 if let Some(widget) = self.nodes[key].widget {
-                    if !self.pending_focus.contains(&widget) {
-                        self.pending_focus.push(widget);
-                    }
+                    self.ask_focus(super::store::FocusTarget::Widget(widget));
                 }
             }
         }

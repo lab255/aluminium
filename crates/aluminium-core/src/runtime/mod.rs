@@ -873,6 +873,7 @@ impl UiCore {
         context::release_parked(&self.inner);
         self.settle_focus();
         let mut inner = self.inner.borrow_mut();
+        modal_focus::drop_unreachable(&mut inner);
         let mut out = inner.tree.finish();
         inner.presentation.chrome.batches += 1;
         // The batch's animation, if any, covers the whole batch.

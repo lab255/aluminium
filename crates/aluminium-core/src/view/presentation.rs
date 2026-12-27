@@ -24,6 +24,15 @@ pub(crate) trait PresentationHost {
     fn presentation(&mut self) -> &mut PresentationState;
     /// Queue a mutation for the current batch.
     fn emit(&mut self, mutation: Mutation);
+    /// Request keyboard focus for a native toolbar's search field, in the
+    /// queue of the widgets' requests: behind an open dialog it waits.
+    /// `early`: see [`FocusHandle::take_early`](crate::runtime::FocusHandle).
+    fn focus_toolbar_item(
+        &mut self,
+        window: WindowId,
+        item: crate::protocol::ToolbarItemId,
+        early: Option<u64>,
+    );
     /// The window of a live widget, `None` once it is destroyed.
     fn widget_window(&self, id: WidgetId) -> Option<WindowId>;
     /// Whether the window exists and has not been closed.

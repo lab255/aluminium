@@ -258,6 +258,17 @@ pub(crate) struct TreeCell {
     pub origin: (f32, f32),
 }
 
+/// What a focus request is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FocusTarget {
+    Widget(WidgetId),
+    /// A native toolbar's search field.
+    ToolbarItem {
+        window: WindowId,
+        item: crate::protocol::ToolbarItemId,
+    },
+}
+
 /// IME state of one composing text input, from `TextEdit::composing`.
 #[derive(Default)]
 pub(crate) struct Composition {
@@ -380,8 +391,11 @@ pub(crate) struct Tree {
     /// What the layout pass knew of each node at the last layout (WS-9
     /// Phase D), so the next one visits only what changed.
     pub layout_memo: slotmap::SecondaryMap<LKey, crate::layout::NodeMemo>,
-    /// Focus requests to append after the batch's layout.
-    pub pending_focus: Vec<WidgetId>,
+    /// Focus requests to append after the batch's layout, each target once,
+    /// the latest last ([`Tree::ask_focus`]).
+    pub pending_focus: Vec<FocusTarget>,
+    /// Those of them made before their target was there, and when.
+    early_focus: Vec<(FocusTarget, u64)>,
     /// The widget with keyboard focus, as last reported by the backend.
     pub focused: Option<WidgetId>,
     /// How many commands that can move the keyboard focus the core has
@@ -740,6 +754,7 @@ impl Tree {
             text_policies: HashMap::new(),
             layout_memo: slotmap::SecondaryMap::new(),
             pending_focus: Vec::new(),
+            early_focus: Vec::new(),
             focused: None,
             focus_moves: 0,
             focus_left: false,
@@ -1322,7 +1337,7 @@ impl Tree {
             self.hidden_applied.remove(&id);
             self.composition.remove(&id);
             self.wanted_text.remove(&id);
-            self.pending_focus.retain(|w| *w != id);
+            self.pending_focus.retain(|t| *t != FocusTarget::Widget(id));
             if self.focused == Some(id) {
                 self.focused = None;
             }
@@ -1405,7 +1420,7 @@ impl Tree {
         self.hidden_applied.remove(&id);
         self.composition.remove(&id);
         self.wanted_text.remove(&id);
-        self.pending_focus.retain(|w| *w != id);
+        self.pending_focus.retain(|t| *t != FocusTarget::Widget(id));
         if self.focused == Some(id) {
             self.focused = None;
         }
@@ -2367,16 +2382,63 @@ impl Tree {
         removed
     }
 
+    /// Queue a focus request for the end of the batch. One made again counts
+    /// where it was made last.
+    pub(crate) fn ask_focus(&mut self, target: FocusTarget) {
+        self.ask_focus_at(target, None);
+    }
+
+    /// [`Self::ask_focus`]. `early`: the request was made before its target
+    /// was there, and when: it goes before those made after it, though their
+    /// targets were there first (a toolbar comes before its window's
+    /// content).
+    pub(crate) fn ask_focus_at(&mut self, target: FocusTarget, early: Option<u64>) {
+        self.pending_focus.retain(|t| *t != target);
+        self.early_focus.retain(|(t, _)| *t != target);
+        let later = |t: &FocusTarget| {
+            let mut all = self.early_focus.iter();
+            early.is_some_and(|at| all.any(|(e, other)| e == t && *other > at))
+        };
+        let place = self.pending_focus.iter().position(later);
+        let place = place.unwrap_or(self.pending_focus.len());
+        self.pending_focus.insert(place, target);
+        self.early_focus.extend(early.map(|at| (target, at)));
+    }
+
     /// Relayout if needed, append focus requests, and drain the batch.
     /// Only settled frames leave: see [`settled_frames_only`].
     pub(crate) fn finish(&mut self) -> Vec<Mutation> {
         self.relayout_if_dirty();
         // Focus requests go last, after the frames that place their targets.
         let focus = std::mem::take(&mut self.pending_focus);
-        for id in focus {
-            if self.widget_lookup.contains_key(&id) {
-                self.mutations.push(Mutation::Focus { id });
+        self.early_focus.clear();
+        let of = |target: &FocusTarget| match *target {
+            FocusTarget::Widget(id) => {
+                let key = self.widget_lookup.get(&id)?;
+                Some((self.nodes.get(*key)?.window, false))
             }
+            FocusTarget::ToolbarItem { window, .. } => {
+                self.window(window).map(|w| (Some(w.id), true))
+            }
+        };
+        let asked: Vec<_> = focus.iter().map(of).collect();
+        for (target, at) in focus.iter().zip(&asked) {
+            let Some((window, toolbar)) = at else {
+                continue;
+            };
+            // A backend may focus widgets after its toolbar's fields,
+            // whatever their order here: of the two kinds a window gets
+            // only the one asked for last.
+            let mut last = asked.iter().rev().flatten();
+            if last.find(|(w, _)| w == window) != Some(&(*window, *toolbar)) {
+                continue;
+            }
+            self.mutations.push(match *target {
+                FocusTarget::Widget(id) => Mutation::Focus { id },
+                FocusTarget::ToolbarItem { window, item } => {
+                    Mutation::FocusToolbarItem { window, item }
+                }
+            });
         }
         self.focus_moves += self.mutations.iter().filter(|m| moves_focus(m)).count() as u64;
         self.pending_creates.clear();

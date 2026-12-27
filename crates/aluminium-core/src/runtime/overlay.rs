@@ -15,6 +15,7 @@ use super::{CoreInner, HostRole};
 use crate::protocol::WindowId;
 use crate::reactive::{create_scope, dispose_scope, run_in_scope, signal, untrack, Scope, Signal};
 use crate::style::Style;
+use crate::tree::store::FocusTarget;
 use crate::view::{Column, ElementKind, View};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -143,7 +144,10 @@ impl OverlayMount {
         let elsewhere = tree
             .pending_focus
             .last()
-            .is_some_and(|id| !inner.widget_within(*id, host));
+            .is_some_and(|target| match target {
+                FocusTarget::Widget(id) => !inner.widget_within(*id, host),
+                FocusTarget::ToolbarItem { .. } => true,
+            });
         self.is_open() && !elsewhere && tree.focused.is_none_or(|id| inner.widget_within(id, host))
     }
 

@@ -35,8 +35,10 @@ pub struct FocusHandle {
 struct FocusSlot {
     /// The bound widget and the core that owns it.
     target: RefCell<Option<(WidgetId, Weak<RefCell<CoreInner>>)>>,
-    /// `focus()` was called while unbound: request focus on binding.
-    pending: Cell<bool>,
+    /// `focus()` was called while unbound: request focus on binding. When
+    /// that was, among such calls: what is bound first is not what was asked
+    /// for first.
+    pending: Cell<Option<u64>>,
     /// State a component keeps for the widget across rebuilds (see
     /// [`FocusHandle::take_carried`]).
     carry: RefCell<Option<Rc<dyn std::any::Any>>>,
@@ -49,6 +51,12 @@ struct FocusSlot {
     /// Told when the handle binds to a widget and when that widget goes.
     /// The mounted widget owns its handle, and so owns this.
     observer: RefCell<Option<Rc<dyn MountObserver>>>,
+}
+
+/// The next place among the calls of `focus()` on unbound handles.
+fn next_early() -> u64 {
+    thread_local!(static NEXT: Cell<u64> = const { Cell::new(0) });
+    NEXT.with(|next| next.replace(next.get() + 1))
 }
 
 /// Follows the widget a [`FocusHandle`] is bound to (a log view's
@@ -104,7 +112,7 @@ impl FocusHandle {
                 let action = self.slot.action.borrow().clone();
                 match action {
                     Some(focus) => focus(),
-                    None => self.slot.pending.set(true),
+                    None => self.slot.pending.set(Some(next_early())),
                 }
             }
         }
@@ -126,11 +134,18 @@ impl FocusHandle {
         }
     }
 
+    /// The request that waits for the handle to be bound, and when it was
+    /// made ([`Tree::ask_focus_early`](crate::tree::store::Tree)); it waits
+    /// no longer.
+    pub(crate) fn take_early(&self) -> Option<u64> {
+        self.slot.pending.take()
+    }
+
     /// Attach the handle to something that is not a widget, focused by
     /// `focus` (a native toolbar search field); `None` detaches it. A
     /// focus request made while neither is attached runs when one is.
     pub(crate) fn set_action(&self, focus: Option<Rc<dyn Fn()>>) {
-        let run = focus.clone().filter(|_| self.slot.pending.replace(false));
+        let run = focus.clone().filter(|_| self.slot.pending.take().is_some());
         *self.slot.action.borrow_mut() = focus;
         if let Some(run) = run {
             run();
@@ -477,6 +492,11 @@ fn blocked(inner: &CoreInner, window: crate::protocol::WindowId) -> bool {
 
 /// Queue a `Focus` mutation for the end of the current batch.
 pub(super) fn request_focus(core: &Rc<RefCell<CoreInner>>, id: WidgetId) {
+    request_focus_at(core, id, None);
+}
+
+/// [`request_focus`]; `early`: see [`FocusHandle::take_early`].
+fn request_focus_at(core: &Rc<RefCell<CoreInner>>, id: WidgetId, early: Option<u64>) {
     let mut inner = core.borrow_mut();
     // The tree sends requests for its own widgets only, after the frames
     // that place them. One its owner made outside is placed already.
@@ -489,9 +509,8 @@ pub(super) fn request_focus(core: &Rc<RefCell<CoreInner>>, id: WidgetId) {
         }
         return;
     }
-    if !inner.tree.pending_focus.contains(&id) {
-        inner.tree.pending_focus.push(id);
-    }
+    let target = crate::tree::store::FocusTarget::Widget(id);
+    inner.tree.ask_focus_at(target, early);
 }
 
 /// Bind `handle` to the mounted widget `id`, replacing whatever handle the
@@ -523,8 +542,8 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
     }
     if let Some(handle) = handle {
         *handle.slot.target.borrow_mut() = Some((id, Rc::downgrade(core)));
-        if handle.slot.pending.replace(false) {
-            request_focus(core, id);
+        if let Some(asked) = handle.take_early() {
+            request_focus_at(core, id, Some(asked));
         }
         let observer = handle.slot.observer.borrow().clone();
         if let Some(observer) = observer {

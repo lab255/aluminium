@@ -1280,6 +1280,100 @@ fn a_ring_stays_in_its_pane_and_its_tables_cell() {
     assert!(ring.origin.0 >= 0.0 && ring.origin.1 >= 0.0, "{ring:?}");
 }
 
+/// A classic scroll bar has a lane of its own: no room for a ring. Under an
+/// overlay bar there is.
+#[test]
+fn a_rings_room_ends_before_a_classic_scroll_bar() {
+    for (preset, theme, _) in ringed() {
+        for (gutter, scroll) in [
+            (17.0, ScrollMetrics::new(17.0, false)),
+            (0.0, ScrollMetrics::OVERLAY),
+        ] {
+            let metrics = Metrics {
+                scroll,
+                ..metrics(preset)
+            };
+            let mut ui = mount(metrics, theme.clone(), (500.0, 300.0), || {
+                let page = || {
+                    let page = Column::new()
+                        .align(Align::End)
+                        .padding((0.0, 20.0))
+                        .child(Switch::new().test_id("control"))
+                        .child(Surface::new().min_height(900.0));
+                    Scroll::new(page).grow()
+                };
+                ThemeScope::modify_with(|t| t.control_style = ControlStyle::Themed, page).into()
+            });
+            let control = id(&ui, "control");
+            ui.focus(control);
+            let (ring, own) = (ui.focus_ring().unwrap(), ui.absolute_frame(control));
+            assert_eq!(own.x + own.width, 500.0 - gutter, "{preset:?}");
+            let right = |r: Rect| own.x + r.x + r.width;
+            assert_eq!(right(ring.room), 500.0 - gutter, "{preset:?}: {ring:?}");
+            assert_eq!(right(ring.frame), 500.0 - gutter, "{preset:?}: {ring:?}");
+            assert_eq!(ring_sides(&ui, control)[0], OUT, "{preset:?}");
+        }
+    }
+}
+
+/// A backend's answer for its tables' rows.
+struct RowsAt(Option<f32>);
+
+impl aluminium_core::protocol::NativeGeometry for RowsAt {
+    fn scroll_offset(&self, _: WidgetId) -> Option<(f32, f32)> {
+        self.0.map(|y| (0.0, y))
+    }
+}
+
+/// A table's header is no room for a ring in a cell: the rows go under it.
+#[test]
+fn a_rings_room_in_a_cell_starts_under_the_tables_header() {
+    use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
+    for (preset, theme, _) in ringed() {
+        for headed in [true, false] {
+            let ui = ring_in(preset, &theme, move || {
+                let on = TableColumn::new("on", "On", |i: &u32| {
+                    let i = *i;
+                    TableCell::view(move || match i {
+                        0 => Checkbox::new("").test_id("control"),
+                        _ => Checkbox::new(""),
+                    })
+                });
+                Table::new(|| (0..50u32).collect(), |i: &u32| *i)
+                    .header(headed)
+                    .column(on)
+                    .into()
+            });
+            let snapshot = ui.core().theme_at(theme::ThemePlace::Window(W)).unwrap();
+            let body = snapshot.type_style(theme::TextRole::Body);
+            let header = match headed {
+                true => theme::table_header_height(snapshot.theme(), &body),
+                false => 0.0,
+            };
+            // The first row's cell, as high as the row, from the row's top.
+            let rest = ui.focus_ring().unwrap();
+            assert!(matches!(rest.clip, NativeParent::TableCell(_)));
+            assert_eq!((rest.origin.1, rest.room.y), (0.0, 0.0), "{rest:?}");
+            let height = rest.room.height;
+            // A backend says how far the rows are scrolled, less the header.
+            // The headless one does, and one with no answer is at rest.
+            for answer in [Some(-header), None] {
+                ui.core().set_native_geometry(RowsAt(answer));
+                assert_eq!(ui.focus_ring().unwrap(), rest, "{preset:?} {answer:?}");
+            }
+            // What is scrolled under the header is no room, point by point.
+            for scrolled in [1.0, 10.0, height - 1.0] {
+                ui.core()
+                    .set_native_geometry(RowsAt(Some(scrolled - header)));
+                let room = ui.focus_ring().unwrap().room;
+                let what = format!("{preset:?} header {header}, scrolled {scrolled}: {room:?}");
+                assert!((room.y - scrolled).abs() < 0.01, "{what}");
+                assert!((room.height - (height - scrolled)).abs() < 0.01, "{what}");
+            }
+        }
+    }
+}
+
 /// What else the ring round `control` lies on in part: labels, shapes and
 /// painting surfaces beside it.
 fn under_ring(ui: &HeadlessUi, control: WidgetId) -> Vec<(WidgetId, Rect)> {
