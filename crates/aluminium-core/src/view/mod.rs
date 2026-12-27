@@ -36,9 +36,11 @@ impl View {
     ///   and the second the second's. A debug build says so once.
     /// * On an only child, and on the view a [`Dyn`] builds, another key is
     ///   another view: change it to start over with a new widget.
-    /// * The last call wins, and it goes on the outermost view: one inside a
-    ///   [`ThemeScope`](crate::theme::ThemeScope) or a `Dyn` counts among
-    ///   what that builds.
+    /// * On one view the last call wins. A [`ThemeScope`] or a
+    ///   [`ControlSizeScope`] passes its content through: the view is told
+    ///   apart by all the keys around it and its own, in order, and if any
+    ///   of them changes, comes or goes it is another view. One in a `Dyn`
+    ///   or a container counts among what that builds.
     /// * The rows of a [`list_keyed`] go by the list's own key, and the
     ///   nodes of an ops client by their ids; a key adds nothing there.
     ///
@@ -52,14 +54,35 @@ impl View {
     ///     Column::new().children(fields).into()
     /// });
     /// ```
+    ///
+    /// [`ThemeScope`]: crate::theme::ThemeScope
+    /// [`ControlSizeScope`]: crate::components::layout::ControlSizeScope
     pub fn key(self, key: impl Into<ViewKey>) -> View {
-        self.at(Place::new(None, Some(key.into()), None))
+        let inner = self.place.as_ref().and_then(|place| place.inner.clone());
+        let place = Place {
+            above: None,
+            key: Some(key.into().around(inner.as_ref())),
+            inner,
+            name: None,
+            kind: None,
+        };
+        View {
+            place: Some(place.into()),
+            node: self.node,
+        }
     }
 
-    /// This view at `place` among its siblings.
-    pub(crate) fn at(mut self, place: std::rc::Rc<Place>) -> View {
-        self.place = Some(place);
-        self
+    /// This view at `place` among its siblings. A key the app gave it still
+    /// counts, inside the one of the place.
+    pub(crate) fn at(self, place: std::rc::Rc<Place>) -> View {
+        let keyed = |own: &std::rc::Rc<Place>| own.app_key().is_some();
+        View {
+            place: match self.place.filter(keyed) {
+                None => Some(place),
+                own => Place::of_scope(Some(place), own),
+            },
+            node: self.node,
+        }
     }
 
     /// The part `name` of a component's own list: it keeps its widget
@@ -73,7 +96,7 @@ impl View {
     pub(crate) fn place_of_wrapper(&self) -> Option<std::rc::Rc<Place>> {
         match self.stands_for() {
             Some(found) => Some(Place::new(None, Some(ViewKey::client(found.id())), None)),
-            None => self.place.clone(),
+            None => Place::of_scope(None, self.place.clone()),
         }
     }
 

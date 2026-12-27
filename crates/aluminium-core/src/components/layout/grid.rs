@@ -423,7 +423,9 @@ impl Grid {
 
 /// `cell` as one of the cells of `row`, by its own key if it has one.
 fn in_row(cell: View, row: &Rc<Place>) -> View {
+    // The app's goes along by itself (`View::at`).
     let key = cell.place.as_ref().and_then(|place| place.key.clone());
+    let key = key.filter(|key| !key.is_the_apps());
     cell.at(Place::new(Some(row), key, None))
 }
 

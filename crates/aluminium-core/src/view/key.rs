@@ -24,6 +24,9 @@ enum Key {
     Part(&'static str),
     Text(Rc<str>),
     Number(i128),
+    /// The keys of a view and of what is around it and passes it through (a
+    /// scope), the outermost first: at least two, none of them a path.
+    Path(Rc<[ViewKey]>),
 }
 
 impl ViewKey {
@@ -39,7 +42,20 @@ impl ViewKey {
 
     /// Whether the app wrote it, rather than a component or the core.
     pub(crate) fn is_the_apps(&self) -> bool {
-        matches!(self.0, Key::Text(_) | Key::Number(_))
+        matches!(self.0, Key::Text(_) | Key::Number(_) | Key::Path(_))
+    }
+
+    /// The key of something with this key around a view with the key
+    /// `inner`: both, each on its own.
+    pub(crate) fn around(&self, inner: Option<&ViewKey>) -> Self {
+        let Some(inner) = inner else {
+            return self.clone();
+        };
+        let keys = |key: &ViewKey| match &key.0 {
+            Key::Path(keys) => keys.to_vec(),
+            _ => vec![key.clone()],
+        };
+        ViewKey(Key::Path([keys(self), keys(inner)].concat().into()))
     }
 
     /// The client's node this is the key of.
@@ -59,6 +75,13 @@ impl std::fmt::Display for ViewKey {
             Key::Part(name) => f.write_str(name),
             Key::Text(text) => write!(f, "{text:?}"),
             Key::Number(number) => write!(f, "{number}"),
+            Key::Path(keys) => {
+                for (i, key) in keys.iter().enumerate() {
+                    let sep = if i > 0 { " > " } else { "" };
+                    write!(f, "{sep}{key}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -155,7 +178,11 @@ impl Shape {
 #[derive(Debug)]
 pub(crate) struct Place {
     pub above: Option<Rc<Place>>,
+    /// Of a view in scopes, the path of all their keys and its own.
     pub key: Option<ViewKey>,
+    /// The part of `key` that is of what the view passes through. A key the
+    /// view is given goes around it.
+    pub inner: Option<ViewKey>,
     /// What the user knows it by where the app gave no key: a form row's
     /// label, a section's title.
     pub name: Option<Rc<str>>,
@@ -175,6 +202,7 @@ impl Place {
         Rc::new(Place {
             above: above.cloned(),
             key,
+            inner: None,
             kind: name.map(|(kind, _)| kind),
             name: name
                 .map(|(_, text)| text)
@@ -186,6 +214,35 @@ impl Place {
     /// The last step, for the part `name` of `above`.
     pub(crate) fn part(above: &Rc<Place>, name: &'static str) -> Rc<Self> {
         Place::new(Some(above), Some(ViewKey::part(name)), None)
+    }
+
+    /// The place of a scope (`outer`, where it has one itself) around a view
+    /// at `inner`: that of the view, with the keys of both. Whether the view
+    /// was there when the scope was made or came later is all the same.
+    pub(crate) fn of_scope(
+        outer: Option<Rc<Place>>,
+        inner: Option<Rc<Place>>,
+    ) -> Option<Rc<Place>> {
+        let Some(inner) = inner else {
+            return outer;
+        };
+        let own = inner.app_key();
+        let place = outer.as_ref().unwrap_or(&inner);
+        let key = match &outer {
+            None => inner.key.clone(),
+            Some(outer) => match &outer.key {
+                None => own.cloned(),
+                Some(key) if key.client_id().is_some() => Some(key.clone()),
+                Some(key) => Some(key.around(own)),
+            },
+        };
+        Some(Rc::new(Place {
+            above: place.above.clone(),
+            key,
+            inner: own.cloned(),
+            name: place.name.clone(),
+            kind: place.kind,
+        }))
     }
 
     /// The key the app gave the last step.

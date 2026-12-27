@@ -310,7 +310,18 @@ struct RowsDriver<K, T> {
     /// Bumped to run the sweeper.
     sweep: Signal<u64>,
     render: Rc<dyn Fn(Memo<T>) -> View>,
-    prev: Rc<Vec<(K, usize)>>,
+    prev: Rc<RowKeys<K>>,
+}
+
+/// The keys of a [`list_keyed_with`]'s rows, each with its occurrence. A type
+/// of its own, as [`ListKeys`] is: the keys of one list are none of the
+/// other's, whatever they are.
+struct RowKeys<K>(Vec<(K, usize)>);
+
+impl<K> Default for RowKeys<K> {
+    fn default() -> Self {
+        RowKeys(Vec::new())
+    }
 }
 
 impl<K, T> KeyedDriver for RowsDriver<K, T>
@@ -345,8 +356,13 @@ where
         }
         let slots = self.keys.get(); // tracked: re-fires the host effect
         let plan = {
-            let previous: HashMap<&(K, usize), usize> =
-                self.prev.iter().enumerate().map(|(i, k)| (k, i)).collect();
+            let previous: HashMap<&(K, usize), usize> = self
+                .prev
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (k, i))
+                .collect();
             let rows = self.rows.borrow();
             slots
                 .iter()
@@ -364,7 +380,7 @@ where
                 })
                 .collect()
         };
-        self.prev = Rc::new(slots);
+        self.prev = Rc::new(RowKeys(slots));
         plan
     }
 }
@@ -375,7 +391,16 @@ struct ListDriver<K, I, KF, R> {
     items: I,
     key: KF,
     render: R,
-    prev: Rc<Vec<K>>,
+    prev: Rc<ListKeys<K>>,
+}
+
+/// The keys of a [`list_keyed`]'s rows (see [`RowKeys`]).
+struct ListKeys<K>(Vec<K>);
+
+impl<K> Default for ListKeys<K> {
+    fn default() -> Self {
+        ListKeys(Vec::new())
+    }
 }
 
 impl<T, K, I, KF, R> KeyedDriver for ListDriver<K, I, KF, R>
@@ -403,7 +428,7 @@ where
             // in order and any surplus mounts fresh.
             let mut pool: std::collections::HashMap<&K, std::collections::VecDeque<usize>> =
                 std::collections::HashMap::new();
-            for (i, k) in self.prev.iter().enumerate() {
+            for (i, k) in self.prev.0.iter().enumerate() {
                 pool.entry(k).or_default().push_back(i);
             }
             items
@@ -416,7 +441,7 @@ where
                 })
                 .collect()
         };
-        self.prev = Rc::new(keys);
+        self.prev = Rc::new(ListKeys(keys));
         plan
     }
 }

@@ -30,17 +30,6 @@ pub(super) struct Item {
     /// The client's node it stands for.
     pub client: Option<NodeId>,
     pub shape: Shape,
-    /// Of a mounted child: the keys of the views in the scopes around it
-    /// (`CoreInner::within`). Only a scope can have them again.
-    pub within: Vec<ViewKey>,
-}
-
-/// How the view `new` fits the mounted child `old`.
-fn fit_item(old: &Item, new: &Item) -> Fit {
-    if !old.within.is_empty() && new.shape != Shape::Unknown {
-        return None;
-    }
-    fit(old.shape, new.shape)
 }
 
 impl Item {
@@ -75,7 +64,7 @@ pub(super) fn claims(old: &[&Item], new: &[&Item]) -> Vec<Option<usize>> {
     let (olds, news) = (rest(old), rest(new));
     if old.iter().chain(new).all(|item| item.place.is_none()) {
         // An app's plain list, or a composite's own header and divider.
-        align(&olds, &news, |o, n| fit_item(old[o], new[n]))
+        align(&olds, &news, |o, n| fit(old[o].shape, new[n].shape))
             .into_iter()
             .for_each(|(o, n)| claims[n] = Some(o));
         return claims;
@@ -190,7 +179,7 @@ fn level(
         // A row is worth what the most in it is.
         let mut cells = o.items.iter().zip(&n.items);
         cells.try_fold(Match::Plain, |row, (o, n)| {
-            let cell = fit_item(old.items[*o], new.items[*n])?;
+            let cell = fit(old.items[*o].shape, new.items[*n].shape)?;
             Some(row.max(cell))
         })
     };
@@ -206,7 +195,7 @@ fn level(
             (true, true) => level(old, new, &before.items, &unit.items, depth + 1, claims),
             (false, false) => {
                 let (o, n) = (before.items[0], unit.items[0]);
-                if fit_item(old.items[o], new.items[n]).is_some() {
+                if fit(old.items[o].shape, new.items[n].shape).is_some() {
                     claims[n] = Some(o);
                 }
             }
@@ -497,7 +486,6 @@ mod tests {
             place: None,
             client: None,
             shape,
-            within: Vec::new(),
         }
     }
 

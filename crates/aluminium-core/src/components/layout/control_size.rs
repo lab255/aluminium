@@ -2,7 +2,9 @@
 
 use crate::protocol::{ControlSize, Prop};
 use crate::reactive::{provide_context, use_context};
-use crate::view::{ElementKind, KeyedDriver, KeyedView, ScopedView, View, ViewNode, ViewShape};
+use crate::view::{
+    ElementKind, KeyedDriver, KeyedView, Place, ScopedView, View, ViewNode, ViewShape,
+};
 use std::cell::RefCell;
 use std::mem::discriminant;
 use std::rc::Rc;
@@ -88,9 +90,13 @@ impl From<ControlSizeScope> for View {
             Content::Built(view) => Content::Built(inherit(view, size)),
             build => build,
         };
-        // It mounts in its content's place, and takes that over.
+        // It mounts in its content's place, and takes that over: a key goes
+        // around the content's own.
         let (inline, place, shape) = match &mut content {
-            Content::Built(view) => (view.stands_for(), view.place.take(), view.shape()),
+            Content::Built(view) => {
+                let place = Place::of_scope(None, view.place.take());
+                (view.stands_for(), place, view.shape())
+            }
             Content::Build(_) => (None, None, ViewShape::Unknown),
         };
         View {

@@ -5154,7 +5154,6 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
         "`None` is another widget than a native surface",
     ),
     ("Table.columns", "other cells"),
-    ("Table.header", "another table"),
     ("TextInput.controlStyle", "another tier"),
     ("TextInput.enabled", "a disabled input cannot have focus"),
     ("VStack.controlSize", "as for Grid"),

@@ -1609,7 +1609,9 @@ impl HeadlessUi {
             Some(text) => text.to_string(),
             None => base.unwrap_or_default(),
         };
-        w.text_selection = w.end_of_text(&w.text);
+        // Behind what was committed, or what was there before.
+        let end = w.text.chars().count();
+        w.text_selection = end..end;
         w.composing = false;
         let discarded = w.deferred_text.take().is_some();
         let text = w.text.clone();

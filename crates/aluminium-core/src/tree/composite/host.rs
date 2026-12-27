@@ -1439,7 +1439,8 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
     let ViewNode::Scoped(sv) = view.node else {
         return view;
     };
-    let (scope, mut child) = crate::runtime::mount::in_view_scope(sv, |child| child);
+    let (scope, mut child) =
+        crate::runtime::mount::in_view_scope(sv, crate::runtime::mount::resolved);
     let control = match &child.node {
         ViewNode::Element(el) => Some((
             ScopedControl::Kind(el.kind),
@@ -1449,7 +1450,7 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
         _ => None,
     };
     View {
-        place: child.place.take(),
+        place: crate::view::Place::of_scope(view.place, child.place.take()),
         node: ViewNode::Scoped(ScopedView {
             shape: child.shape(),
             inline: child.stands_for(),

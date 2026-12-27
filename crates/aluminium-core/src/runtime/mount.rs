@@ -12,8 +12,7 @@ use crate::protocol::Prop;
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
 use crate::view::{
-    Element, ElementKind, KeyedDriver, Place, ScopedView, StandsFor, View, ViewKey, ViewNode,
-    ViewShape,
+    Element, ElementKind, KeyedDriver, Place, ScopedView, StandsFor, View, ViewNode, ViewShape,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -35,6 +34,7 @@ pub(super) fn mount_view_at(
     parent: NodeId,
     at: Option<usize>,
 ) -> Option<NodeId> {
+    let view = resolved(view);
     let stands_for = view.stands_for();
     let roots = view.roots();
     let shape = view.shape();
@@ -63,19 +63,9 @@ pub(super) fn mount_view_at(
             host
         }
         ViewNode::Scoped(sv) => {
-            let mount = |child: View| {
-                let within = key_of(&child);
-                (within, mount_view_at(rc, child, parent, at))
-            };
-            let (within, node) = in_view_scope(sv, mount).1;
-            let node = node?;
+            let node = in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?;
             if let ViewShape::Control(kind) = shape {
                 rc.borrow_mut().controls.insert(node, kind);
-            }
-            if let Some(key) = within {
-                // Those of the scopes in it are there already.
-                let mut inner = rc.borrow_mut();
-                inner.within.entry(node).or_default().insert(0, key);
             }
             note_inline(rc, node, stands_for);
             note_place(rc, node, place);
@@ -95,10 +85,34 @@ pub(super) fn mount_view_at(
     Some(node)
 }
 
-/// The key the app gave `view`. A scope around a view that was there when it
-/// was made has taken over its key.
-pub(super) fn key_of(view: &View) -> Option<ViewKey> {
-    view.place.as_ref()?.app_key().cloned()
+/// `view` with the scopes around it built, once and each inside its reactive
+/// scope, so that it says what it is before it is matched: its place, with
+/// the path of all the keys in them, and the client's node it stands for. A
+/// control resolved at mount is the end of it: the app's view is the control.
+pub(crate) fn resolved(view: View) -> View {
+    let ViewNode::Scoped(sv) = view.node else {
+        return view;
+    };
+    if sv.control.is_some() || sv.scope.is_some() {
+        let node = ViewNode::Scoped(sv);
+        return View { node, ..view };
+    }
+    let known = sv.inline;
+    let (scope, mut child) = in_view_scope(sv, resolved);
+    let inline = match child.stands_for() {
+        found @ Some(StandsFor::Adopted(_)) => found,
+        found => known.or(found),
+    };
+    View {
+        place: Place::of_scope(view.place, child.place.take()),
+        node: ViewNode::Scoped(ScopedView {
+            shape: child.shape(),
+            build: Box::new(move || child),
+            scope: Some(scope),
+            control: None,
+            inline,
+        }),
+    }
 }
 
 /// Remember, for the next reconciliation, where the view mounted as `node`
