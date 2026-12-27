@@ -10,7 +10,7 @@ use crate::harness::Case;
 use aluminium_core::components::content::{Cell, Table, TableColumn};
 use aluminium_core::components::shell::{AlertAction, Dialog, Tab, Tabs};
 use aluminium_core::controls::Segmented;
-use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Mutation, Prop, SurfaceRole};
 use aluminium_core::theme::{DesignKit, Theme};
@@ -109,6 +109,10 @@ pub const CASES: &[Case] = &[
     (
         "polish_a_ring_in_a_tables_first_row_ends_at_the_header",
         a_ring_in_a_tables_first_row_ends_at_the_header,
+    ),
+    (
+        "polish_a_popover_in_a_scrolled_table_opens_under_its_cell",
+        a_popover_in_a_scrolled_table_opens_under_its_cell,
     ),
     (
         "polish_a_ring_in_a_scrolled_table_has_its_cells_room",
@@ -1543,6 +1547,61 @@ fn a_ring_in_a_tables_first_row_ends_at_the_header() {
                 "{got:?} round {at:?}, {room} under the header"
             );
         }
+    }
+}
+
+/// A popover anchored in a table's cell opens right under the cell, however
+/// far the rows are scrolled: the core places it from the table's answer.
+fn a_popover_in_a_scrolled_table_opens_under_its_cell() {
+    for scrolled_to in [0, 100] {
+        let mut driver = boot_with(
+            DesignKit::paper().build(),
+            || {
+                let more = |_: &u32| {
+                    Cell::view(|| {
+                        let anchor = FocusHandle::new();
+                        let a = anchor.clone();
+                        Button::new("More").focus_handle(&anchor).on_click(move || {
+                            drop(
+                                Popover::new(|| Text::new("Details").into())
+                                    .anchor(&a)
+                                    .show(),
+                            )
+                        })
+                    })
+                };
+                Table::new(|| (0..200).collect(), |i: &u32| *i)
+                    .label("Tasks")
+                    .column(TableColumn::new("more", "More", more))
+                    .into()
+            },
+            Appearance::Light,
+        );
+        let table = nth(&driver, WidgetKind::Table, 0);
+        driver.scroll_table(table, scrolled_to).expect("a scroll");
+        driver.pump(SETTLE);
+        let shown = |driver: &GtkTestDriver, which: &dyn Fn(&WidgetSnapshot) -> bool| {
+            let mut found: Vec<_> = driver
+                .widgets()
+                .into_iter()
+                .filter(|(id, _)| driver.snapshot(*id).is_some_and(|s| which(&s)))
+                .map(|(id, _)| (frame(driver, id), id))
+                .filter(|(at, _)| at.y > 40.0)
+                .collect();
+            found.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y));
+            found
+        };
+        let (at, more) = shown(&driver, &|s| s.a11y_role.as_deref() == Some("Button"))[2];
+        driver.perform(more, NativeAction::Click);
+        driver.pump(SETTLE);
+        let panel = shown(&driver, &|s| s.text.as_deref() == Some("Details"));
+        let (details, _) = panel.first().expect("the popover");
+        // (The panel's own gap and padding are between the two.)
+        let below = details.y - at.y - at.height;
+        assert!(
+            (0.0..32.0).contains(&below),
+            "scrolled to {scrolled_to}: {details:?} under {at:?}"
+        );
     }
 }
 
