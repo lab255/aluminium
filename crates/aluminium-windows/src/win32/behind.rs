@@ -46,12 +46,35 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// What is at the bottom, behind every layer.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Base {
     Color(Rgba),
     /// A snapshot (`Snapshot`), and where the window being painted is in
-    /// it.
-    Snapshot(HBITMAP, (i32, i32)),
+    /// it. Whoever keeps this keeps the picture, also once a newer one has
+    /// taken its place in the state.
+    Snapshot(Rc<Picture>, (i32, i32)),
+}
+
+/// A bitmap of our own, deleted with the last that holds it.
+pub(super) struct Picture {
+    bitmap: HBITMAP,
+    /// The window's face, for when the bitmap cannot be read.
+    face: Rgba,
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.bitmap == other.bitmap
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        // SAFETY: the bitmap is owned here and selected into no DC.
+        unsafe {
+            let _ = DeleteObject(self.bitmap.into());
+        }
+    }
 }
 
 /// One painted surface behind a window, in that window's client pixels.
@@ -112,7 +135,7 @@ pub(super) fn repaint_over(st: &State, id: WidgetId, was: Option<(i32, i32, i32,
 
 /// What a surface covers, printed.
 pub(super) struct Snapshot {
-    bitmap: HBITMAP,
+    picture: Rc<Picture>,
     /// What it was printed for: it is current only for the same.
     key: SnapshotKey,
 }
@@ -125,15 +148,6 @@ struct SnapshotKey {
     origin: (i32, i32),
     size: (i32, i32),
     backdrop: u64,
-}
-
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        // SAFETY: the bitmap is owned here and selected into no DC.
-        unsafe {
-            let _ = DeleteObject(self.bitmap.into());
-        }
-    }
 }
 
 /// The snapshots of the surfaces shown over other content, and those that
@@ -434,7 +448,7 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
     while let Some(w) = st.widgets.get(&current.0) {
         if own || current != id {
             if let Some(s) = st.snapshots.shown.get(&current.0) {
-                base = Base::Snapshot(s.bitmap, (dx, dy));
+                base = Base::Snapshot(s.picture.clone(), (dx, dy));
                 break;
             }
         }
@@ -732,18 +746,25 @@ impl Behind {
 
     /// Paint the base over `rect` of `hdc`.
     pub(super) fn paint_base(&self, hdc: HDC, rect: &RECT) {
-        match self.base {
-            // SAFETY: a brush of our own, deleted after the fill.
-            Base::Color(c) => unsafe {
-                let brush = CreateSolidBrush(colorref(c));
-                FillRect(hdc, rect, brush);
-                let _ = DeleteObject(brush.into());
-            },
-            // SAFETY: the snapshot's bitmap is alive (its owner is in the
-            // state) and selected only here, for the copy.
-            Base::Snapshot(bitmap, (x, y)) => unsafe {
+        // SAFETY: a brush of our own, deleted after the fill.
+        let fill = |c: Rgba| unsafe {
+            let brush = CreateSolidBrush(colorref(c));
+            FillRect(hdc, rect, brush);
+            let _ = DeleteObject(brush.into());
+        };
+        match &self.base {
+            Base::Color(c) => fill(*c),
+            // SAFETY: the picture owns its bitmap, which is selected only
+            // here, for the copy.
+            Base::Snapshot(picture, (x, y)) => unsafe {
                 let dc = CreateCompatibleDC(Some(hdc));
-                let old = SelectObject(dc, bitmap.into());
+                let old = SelectObject(dc, picture.bitmap.into());
+                if old.is_invalid() {
+                    // The DC holds a blank pixel instead.
+                    fill(picture.face);
+                    let _ = DeleteDC(dc);
+                    return;
+                }
                 let _ = BitBlt(
                     hdc,
                     rect.left,
@@ -751,8 +772,8 @@ impl Behind {
                     rect.right - rect.left,
                     rect.bottom - rect.top,
                     Some(dc),
-                    x,
-                    y,
+                    *x,
+                    *y,
                     SRCCOPY,
                 );
                 SelectObject(dc, old);
@@ -1041,9 +1062,9 @@ fn fingerprint(behind: &Behind) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let color = |c: Option<Rgba>| c.map(|c| (c.r, c.g, c.b, c.a));
-    match behind.base {
-        Base::Color(c) => color(Some(c)).hash(&mut h),
-        Base::Snapshot(bitmap, at) => (bitmap.0 as usize, at).hash(&mut h),
+    match &behind.base {
+        Base::Color(c) => color(Some(*c)).hash(&mut h),
+        Base::Snapshot(picture, at) => (picture.bitmap.0 as usize, at).hash(&mut h),
     }
     let mut outline = |r: &D2D_RECT_F, c: &CornerRadii| {
         [r.left, r.top, r.right, r.bottom]
@@ -1195,12 +1216,15 @@ impl Buffer {
         unsafe {
             let dc = CreateCompatibleDC(Some(like));
             let old = SelectObject(dc, bitmap.into());
-            Some(Buffer {
+            let selected = !old.is_invalid();
+            let buffer = Buffer {
                 dc,
                 old,
                 bitmap,
                 bits,
-            })
+            };
+            // Otherwise its paint would go nowhere, and a blank be copied.
+            selected.then_some(buffer)
         }
     }
 }
@@ -1270,7 +1294,7 @@ thread_local! {
 
 /// Everything surface `id` covers, printed.
 fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
-    let (behind, origin, size, below, key) = {
+    let (behind, origin, size, below, key, face) = {
         let st = shared.state.borrow();
         let w = st.widgets.get(&id.0)?;
         let (x, y, width, height) = rect_px(&st, w);
@@ -1307,13 +1331,16 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
             })
             .collect();
         let key = snapshot_key(&st, id)?;
-        (gather(&st, id, false), w.hwnd, (width, height), below, key)
+        let face = Palette::of(&st, w.window).face();
+        let behind = gather(&st, id, false);
+        (behind, w.hwnd, (width, height), below, key, face)
     };
     let orders = paint_orders(&shared.state.borrow());
     if size.0 <= 0 || size.1 <= 0 {
         return None;
     }
     let (bitmap, _) = bitmap(size.0, size.1)?;
+    let picture = Rc::new(Picture { bitmap, face });
     let mut at = RECT::default();
     let all = RECT {
         left: 0,
@@ -1327,6 +1354,10 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
     unsafe {
         let dc = CreateCompatibleDC(None);
         let old = SelectObject(dc, bitmap.into());
+        if old.is_invalid() {
+            let _ = DeleteDC(dc);
+            return None; // blank, it would hide what is there
+        }
         super::draw::paint_layers(shared, dc, &all, &behind);
         let _ = GetWindowRect(origin, &mut at);
         shared.printing.set(true);
@@ -1337,7 +1368,7 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
         SelectObject(dc, old);
         let _ = DeleteDC(dc);
     }
-    Some(Snapshot { bitmap, key })
+    Some(Snapshot { picture, key })
 }
 
 /// The children of each native parent with lifted children, in the order

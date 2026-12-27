@@ -11,7 +11,9 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{AccessibilityRole, Appearance, WidgetId, WidgetKind, WindowId};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS,
@@ -60,6 +62,10 @@ fn focus(driver: &mut Win32TestDriver, role: AccessibilityRole) -> WidgetId {
 
 /// The rings' windows in window 1, shown or not.
 fn rings(driver: &Win32TestDriver) -> Vec<HWND> {
+    rings_in(driver, W)
+}
+
+fn rings_in(driver: &Win32TestDriver, window: WindowId) -> Vec<HWND> {
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
         let mut name = [0u16; 64];
         // SAFETY: the buffer is valid for writes; `found` is the vector below,
@@ -73,7 +79,7 @@ fn rings(driver: &Win32TestDriver) -> Vec<HWND> {
         true.into()
     }
     let mut found: Vec<HWND> = Vec::new();
-    let window = driver.window_hwnd(W).unwrap();
+    let window = driver.window_hwnd(window).unwrap();
     // SAFETY: as above.
     unsafe {
         let to = LPARAM(&mut found as *mut Vec<HWND> as isize);
@@ -226,6 +232,7 @@ fn the_ring_takes_no_input_and_is_no_element() {
         Column::new()
             .padding(12.0)
             .child(Checkbox::new("Task"))
+            // Right below: the ring goes over its upper edge.
             .child(Button::new("Below").on_click(move || count.set(count.get() + 1)))
             .into()
     });
@@ -248,6 +255,159 @@ fn the_ring_takes_no_input_and_is_no_element() {
         let element = automation.ElementFromHandle(ring).unwrap();
         assert!(!element.CurrentIsControlElement().unwrap().as_bool());
         assert!(!element.CurrentIsContentElement().unwrap().as_bool());
+    }
+    // A click on the ring, where the button is under it, is the button's.
+    let button = driver.hwnd(super::tests::nth(&driver, WidgetKind::Button, 0));
+    let on = screen_rect(button.unwrap());
+    // SAFETY: a region of our own, filled from a live window and deleted.
+    let in_ring = |x: i32, y: i32| unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        GetWindowRgn(ring, region);
+        let inside = PtInRegion(region, x - r.left, y - r.top).as_bool();
+        let _ = DeleteObject(region.into());
+        inside
+    };
+    let x = (r.left.max(on.left) + r.right.min(on.right)) / 2;
+    let y = (on.top..r.bottom).find(|y| in_ring(x, *y));
+    let y = y.expect("the ring is over the button");
+    assert_eq!(Some(under(x, y)), button, "the button is under the ring");
+    let (right, bottom) = (x + 1, y + 1);
+    let (left, top) = (x, y);
+    super::tests_buttons::click(
+        &mut driver,
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        },
+    );
+    assert_eq!(pressed.get(), 1, "the button took the click");
+}
+
+/// Review round 2, finding 3: what a translucent surface covers is painted
+/// from a snapshot, which every step of an animation under it replaces. The
+/// ring in that surface shows the last one, as a ring made then does.
+#[test]
+fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
+    use aluminium_core::prelude::{show_overlay, with_animation, Animation, OverlayPlacement};
+    const RED: Rgba = Rgba::rgb(220, 30, 30);
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let blue = signal(false);
+    let mut driver = shown(move || {
+        let under = Surface::new()
+            .width(240.0)
+            .height(140.0)
+            .dynamic_background(move || if blue.get() { BLUE } else { RED });
+        let veil = Button::new("Veil").on_click(|| {
+            show_overlay(OverlayPlacement::Fill, || {
+                Surface::new()
+                    .background(Rgba::new(255, 255, 255, 80))
+                    .child(
+                        Column::new()
+                            .padding(60.0)
+                            .align(Align::Start)
+                            .child(Checkbox::new("Task")),
+                    )
+                    .into()
+            });
+        });
+        let turn = Button::new("Turn").on_click(move || {
+            with_animation(Animation::linear(400), || blue.set(true));
+        });
+        Column::new()
+            .padding(20.0)
+            .child(under)
+            .child(veil)
+            .child(turn)
+            .into()
+    });
+    driver.simulate_environment(Some(aluminium_core::protocol::Environment::default()));
+    let button = |driver: &Win32TestDriver, n| super::tests::nth(driver, WidgetKind::Button, n);
+    driver.perform(button(&driver, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    focus(&mut driver, AccessibilityRole::Checkbox);
+    let at = screen_rect(rings(&driver)[0]);
+    let pixels = |driver: &Win32TestDriver| {
+        let shot = Shot::at_screen(driver, at);
+        let all = (0..shot.h).flat_map(|y| (0..shot.w).map(move |x| (x, y)));
+        all.map(|(x, y)| shot.at(x, y)).collect::<Vec<u32>>()
+    };
+    let before = pixels(&driver);
+    driver.perform(button(&driver, 1), NativeAction::Click);
+    driver.run_for(std::time::Duration::from_millis(1200));
+    assert_eq!(rings(&driver).len(), 1, "the ring is still there");
+    let after = pixels(&driver);
+    assert_ne!(before, after, "the colour under the surface changed");
+    // One that is made now.
+    focus_cues(&mut driver, false);
+    assert!(rings(&driver).is_empty(), "the ring went");
+    focus_cues(&mut driver, true);
+    driver.pump(SETTLE);
+    let fresh = pixels(&driver);
+    let far = |(a, b): (&u32, &u32)| {
+        let by = |s: u32| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF);
+        by(16).max(by(8)).max(by(0)) > 6
+    };
+    let stale = after.iter().zip(&fresh).filter(|p| far(*p)).count();
+    assert_eq!(stale, 0, "pixels of an earlier step, or of none");
+    assert!(driver.take_error().is_none());
+}
+
+/// The focus goes to a control in another top-level window and back: the ring
+/// goes with it, and there is one at a time.
+#[test]
+fn the_ring_goes_with_the_focus_to_another_window() {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
+    const TWO: WindowId = WindowId(2);
+    let _serial = serial();
+    let window = |name: &'static str| {
+        let view = || {
+            let task = Checkbox::new("Task");
+            Column::new().padding(20.0).child(task).into()
+        };
+        Window::new(name, view).size(260.0, 160.0)
+    };
+    let app = App::new().window(window("One")).window(window("Two"));
+    let mut driver = Win32TestDriver::new(app).unwrap();
+    driver.pump(SETTLE);
+    for w in [W, TWO] {
+        // UIS_CLEAR, UISF_HIDEFOCUS: as the keyboard does.
+        // SAFETY: a plain notification to a live window of this thread.
+        unsafe {
+            let cues = Some(WPARAM(2 | (1 << 16)));
+            SendMessageW(driver.window_hwnd(w).unwrap(), WM_CHANGEUISTATE, cues, None);
+        }
+    }
+    let boxes = with_role(&driver, AccessibilityRole::Checkbox);
+    let of = |driver: &Win32TestDriver, w: WindowId| {
+        let st = driver.session().shared.state.borrow();
+        *boxes
+            .iter()
+            .find(|id| st.widgets[&id.0].window == w)
+            .unwrap()
+    };
+    for (step, (on, off)) in [(W, TWO), (TWO, W), (W, TWO), (TWO, W)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = of(&driver, on);
+        driver.perform(id, NativeAction::Focus);
+        driver.pump(SETTLE);
+        let here = rings_in(&driver, on);
+        assert_eq!(here.len(), 1, "step {step}: in the window with the focus");
+        assert!(rings_in(&driver, off).is_empty(), "step {step}: the other");
+        let (ring, control) = (screen_rect(here[0]), screen_rect(driver.hwnd(id).unwrap()));
+        // SAFETY: a plain query.
+        assert!(unsafe { IsWindowVisible(here[0]) }.as_bool(), "step {step}");
+        assert!(
+            ring.left < control.left && ring.top < control.top,
+            "step {step}: round the control, {ring:?} {control:?}"
+        );
     }
 }
 
