@@ -445,6 +445,7 @@ export function configureMenu(m, value, rows) {
 function chosenRows({ node, subject, keys }) {
   const m = I.nodes.get(node);
   if (!m?.menu || m.subject !== subject) return null;
+  m.heard = subject;
   if (m.rows) return m.rows.mayActOn(keys) ? m.rows.raws(keys) : null;
   // A sidebar's; a record without a key goes by its place.
   const keyOf = (record, i) => String(record.key ?? i);

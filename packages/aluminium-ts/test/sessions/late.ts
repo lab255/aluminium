@@ -1,10 +1,6 @@
 // What the user did before the core heard that the app went on to another
-// record: it is for the one they saw, or for nothing. For late.json, and for
-// rejected.json, where a batch of the app's is refused.
-import * as aluminium from 'aluminium';
+// record: it is for the one they saw, or for nothing. For late.json.
 import { Dyn, RowStore, run, signal, Text, ui } from 'aluminium';
-
-const { emit } = (aluminium as any).__internals;
 
 /** Two accounts whose records have the same keys. */
 const accounts = [0, 1].map(() => ({
@@ -59,11 +55,6 @@ run(
             item('Other foot', () => {
               other();
               foot.set(true);
-            }),
-            item('Broken switch', () => {
-              // The core refuses this, and with it the rest of the batch.
-              emit({ RemoveNode: { id: 987654321 } });
-              other();
             }),
           ],
         },

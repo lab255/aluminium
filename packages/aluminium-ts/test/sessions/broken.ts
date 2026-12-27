@@ -26,6 +26,8 @@ const sortBy = (a: Row, b: Row) => {
   return a.id < b.id ? -1 : 1;
 };
 const erase = (what: string) => ({ title: 'Erase', onInvoke: (keys: string[]) => last.set(`${++count}: ${what} ${at.peek()}/${keys.join(' ')}`) });
+/** The same for every row, so it says whose it is by being there. */
+const dot = () => Text('dot');
 /** A view in a row, which tells of its row too. */
 const view = (r: Row) => () => Text(`view of ${r.details?.name}`);
 const command = (title: string, onInvoke: () => void) => ({ id: `do.${title}`, title, onInvoke });
@@ -77,7 +79,7 @@ run(
         contextMenu: [erase('tabled')],
       }),
       // Without a menu nothing is done in the rows, and they go all the same.
-      ui.List({ label: 'Plain', items, key, row: (r) => `${name(r)} plain` }),
+      ui.List({ label: 'Plain', items, key, row: (r) => ({ title: `${name(r)} plain`, accessory: dot }) }),
       Dyn(() => Text(last.get())),
     ),
 );

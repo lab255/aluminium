@@ -339,7 +339,7 @@ async function listOfTwo(row = (title) => ({ title })) {
   const [at, menu, ran] = [signal(0), signal(true), []];
   const contextMenu = [{ title: 'Remove', onInvoke: (keys) => ran.push(`${at.peek()}/${keys.join('+')}`) }];
   await sent(() => shown.set(() => Text('')));
-  const list = Dyn(() => ui.List({ items: () => stores[at.get()], key: ({ name }) => name, row: ({ name }) => row(name, at), ...(menu.get() ? { contextMenu } : {}) }));
+  const list = Dyn(() => ui.List({ items: () => stores[at.get()], key: ({ name }) => name, row: (item) => row(item.name, at, item), ...(menu.get() ? { contextMenu } : {}) }));
   const first = await sent(() => shown.set(() => list));
   const node = first.find((op) => op.SetContextMenu).SetContextMenu.id;
   const chosen = (list, row_menu) => {
@@ -394,6 +394,97 @@ test('nor does it hear of a list that is gone again', async () => {
     shown.set(() => Text(''));
   });
   assert.deepEqual(props(now).filter((name) => name === 'subject'), []);
+});
+
+test('a row that cannot be shown is nothing of another store, where both have it', async () => {
+  const { stores, at } = await listOfTwo((name, at, { broken }) => {
+    if (broken) throw new Error('broken');
+    return { title: `${at.peek()} ${name}` };
+  });
+  const both = { name: 'bea', broken: true };
+  stores[1].update(1, () => both);
+  await sent(() => stores[0].update(1, () => both));
+  const now = JSON.stringify(await sent(() => at.set(1)));
+  assert.ok(now.includes('["key",{"Text":"bea"}],["title",{"Text":""}]'), now);
+  assert.equal(reported.splice(0).length, 2);
+});
+
+test('edits that failed in the middle are made once they can be', async () => {
+  const { stores, props } = await listOfTwo();
+  const late = {
+    get name() {
+      return this.is ?? assert.fail('no name yet');
+    },
+  };
+  const failed = await sent(() => {
+    batch(() => {
+      stores[0].insert(0, named('new'));
+      stores[0].push(late);
+    });
+  });
+  assert.deepEqual(props(failed), []);
+  assert.equal(reported.splice(0).length, 1);
+  const now = await sent(() => stores[0].update(3, (row) => Object.assign(row, { is: 'last' })));
+  assert.deepEqual(props(now), ['items', 'subject']);
+  assert.deepEqual(JSON.stringify(now).match(/(?<="title",{"Text":")\w+/g), ['new', 'ada', 'bea', 'last']);
+});
+
+const refused = { Rejected: { error: { UnknownNode: 987654321 } } };
+
+test('after a refusal the core has all rows before a menu can open for them', async () => {
+  // Nothing is sent for the refusal, all rows with the next thing that is.
+  const { stores, at, menu, props, chosen, node, ran } = await listOfTwo();
+  await sent(() => menu.set(false));
+  await sent(() => at.set(1));
+  assert.deepEqual(props(await sent(() => runtime.dispatch([refused]))), []);
+  const now = await sent(() => menu.set(true));
+  assert.deepEqual(props(now), ['items', 'subject']);
+  const { value } = now.findLast((op) => op.SetCompositeProp?.name === 'subject').SetCompositeProp;
+  runtime.dispatch([chosen(now, { node, subject: value.Int, keys: ['ada'] })]);
+  assert.deepEqual(ran, ['1/ada']);
+  // And from then on what changed.
+  assert.deepEqual(props(await sent(() => stores[1].push(named('cyd')))), ['rows']);
+  assert.equal(reported.splice(0).length, 1);
+});
+
+test('after a refusal an edit in the same store sends all rows once', async () => {
+  const { stores, props } = await listOfTwo();
+  runtime.dispatch([refused]);
+  assert.deepEqual(props(await sent(() => stores[0].push(named('cyd')))), ['items', 'subject']);
+  assert.deepEqual(props(await sent(() => stores[0].push(named('dan')))), ['rows']);
+  assert.equal(reported.splice(0).length, 1);
+});
+
+test('after a refusal nothing is sent for a list that is gone again', async () => {
+  const { at, node } = await listOfTwo();
+  runtime.dispatch([refused]);
+  const now = await sent(() => {
+    batch(() => at.set(1));
+    shown.set(() => Text(''));
+  });
+  // It goes with what it is in, so any op for it would be refused.
+  assert.ok(now.some((op) => op.RemoveNode));
+  const after = now.filter((op) => op.SetCompositeProp?.id === node);
+  assert.deepEqual(after, []);
+  assert.equal(reported.splice(0).length, 1);
+});
+
+test('of two switches on their way at a refusal neither is known to have arrived', async () => {
+  const { at, node, first, chosen, ran } = await listOfTwo();
+  const choose = (subject) => runtime.dispatch([chosen(first, { node, subject, keys: ['ada'] })]);
+  at.set(1);
+  await sent(() => at.set(0));
+  runtime.dispatch([refused]);
+  choose(1);
+  choose(2);
+  assert.deepEqual(ran, []);
+  // Not where the core named the last one since.
+  await sent(() => at.set(1));
+  choose(4);
+  runtime.dispatch([refused]);
+  choose(4);
+  assert.deepEqual(ran, ['1/ada', '1/ada']);
+  assert.equal(reported.splice(0).length, 2);
 });
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));

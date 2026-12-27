@@ -84,7 +84,8 @@ export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs
 /** Sessions of an app that fails, or whose ops do: `[name, app, errors reported]`. */
 export const FAILING = [
   ['broken', 'broken', 22],
-  ['rejected', 'late', 1],
+  ['rejected', 'rejected', 3],
+  ['unheard', 'rejected', 1],
 ];
 
 /** The scripted sessions of a host, and the alert an app quits under. */

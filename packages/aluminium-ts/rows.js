@@ -395,6 +395,9 @@ class Rows {
           this.other = false;
         } catch (e) {
           I.report(`error in the rows of ui.${view.spec.name}`, e);
+          // Part of what changed may be made here, and none of it is sent.
+          this.reader?.missed(touched);
+          this.m.unsure = true;
           this.leave();
         }
         fresh = false;
@@ -561,7 +564,14 @@ class Rows {
   }
 
   edits(list) {
-    if (list.length > 0) this.write('rows', list.join(','));
+    if (list.length === 0) return;
+    if (this.m.unsure) I.sendAgain(this.m);
+    else this.write('rows', list.join(','));
+  }
+
+  /** Every row, whatever the core has. */
+  sendAll() {
+    if (this.sent) this.write('items', records(this.shown, 0, this.shown.length));
   }
 
   /** The rows whose own signals changed. */

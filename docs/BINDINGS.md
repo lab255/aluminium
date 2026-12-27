@@ -254,14 +254,13 @@ from it.
   for something else from now on (another account's rows, another record's
   date). A menu, a calendar or a colour panel the user has open on it was for
   what it stood for, and closes with nothing chosen; a date or a colour typed
-  in a picker and not written yet is dropped. A binding that hands a node on sends it in
-  the batch with the new props, unless it knows that both are of the same
-  thing. The core takes it anywhere in the batch: nothing that a rebuild in
-  front of it keeps for the control goes to the node. Send it last all the
-  same. The core stops at the op it refuses, and a number it has must not be
-  ahead of what it shows. Every one means
-  something else, also with the number the node had; what that is for is
-  below.
+  in a picker and not written yet is dropped. A binding that hands a node on
+  sends it in the batch with the new props, unless it knows that both are of
+  the same thing. The core takes it anywhere in the batch: nothing that a
+  rebuild in front of it keeps for the control goes to the node. Send it last
+  all the same. The core stops at the op it refuses, and a number it has must
+  not be ahead of what it shows. Every one means something else, also with the
+  number the node had; what that is for is below.
 
   **Late events.** The core and the app run apart, so what the user did may
   reach the binding after it went on. Each `Node` event has the `subject` the
@@ -278,6 +277,12 @@ from it.
   * If the core refuses a batch, the `subject` at its end does not arrive. The
     binding's number is ahead, and those events of the node are dropped until
     the next `subject` that arrives. A refused batch is a bug in the binding.
+    From then on the core may show what the node was before, or a part of
+    both, so an edit of what the binding believes is there is not enough: the
+    next thing it sends for the node has to be all of it (`items`, not
+    `rows`), with a new `subject`, also where the node stands for the same.
+    If two were on their way at the refusal, the second may have arrived
+    without what the first one brought: neither number is right any more.
   * A binding that cannot tell whether a new value is another record or the
     next step of a drag sends no `subject`, and then the event is taken for
     the new one. That is a picker given a plain value in the npm package: it

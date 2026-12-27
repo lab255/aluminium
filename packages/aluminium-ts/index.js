@@ -537,16 +537,20 @@ function flushOps(within = false) {
       inTurn = false;
     }
   }
+  if (!within) {
+    for (const m of others) {
+      // One that is gone again is no node of the core's.
+      if (nodes.get(m.id) !== m) others.delete(m);
+      // What is told of another number has to show all that this is of.
+      else if (m.unsure) sendAgain(m);
+    }
+  }
   sendFocus();
   const ops = pending;
   pending = [];
   shell.settle(ops);
   if (!within) {
-    for (const m of others) {
-      // One that is gone again is no node of the core's.
-      if (nodes.get(m.id) !== m) continue;
-      ops.push({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
-    }
+    for (const m of others) ops.push({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
     others.clear();
   } else if (others.size > 0) schedule();
   sendBatch(ops);
@@ -1984,9 +1988,44 @@ function rowsFrom(m, name, source) {
  */
 function ofAnother(m) {
   if (m.keys.length > 0 || m.inKeyed) return;
+  renumber(m);
+}
+
+function renumber(m) {
   m.subject++;
   others.add(m);
   schedule();
+}
+
+/** Set a prop of the component `m`, which may be unsure (see `refused`). */
+function setProp(m, name, value) {
+  m.told?.set(name, value);
+  emit({ SetCompositeProp: { id: m.id, name, value } });
+  if (m.unsure && !others.has(m)) renumber(m);
+}
+
+/** Tell the core all that `m` shows, and that it is of something else: what
+ *  it has may be of what `m` was before. */
+function sendAgain(m) {
+  if (!others.has(m)) renumber(m);
+  m.unsure = false;
+  if (m.rows) m.rows.sendAll();
+  else for (const [name, value] of m.told) emit({ SetCompositeProp: { id: m.id, name, value } });
+}
+
+/**
+ * The core refused a batch, and nobody knows which: a node that goes on as
+ * something else may show what it was, or a part of both. What it is told next
+ * comes with all the rest (see `sendAgain`), and until then its events are
+ * dropped if they are not of its number. That may be the last of several which
+ * were on their way, after the one that was refused: then no number is right.
+ */
+function refused() {
+  for (const m of nodes.values()) {
+    if (!m.rows && !m.told) continue;
+    m.unsure = true;
+    if (m.subject - m.heard > 1) m.subject++;
+  }
 }
 
 /** What an event of a select or picker is of, where it is a choice or a value. */
@@ -2016,6 +2055,7 @@ function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
   const old = fresh ? null : m.view;
   m.view = view;
+  if (spec.name === 'Sidebar' || EDITED.has(spec.name)) m.told ??= new Map();
   if (old && editsAnother(old, view)) ofAnother(m);
 
   // Layout: one style, sent when it is not the one the node has.
@@ -2039,7 +2079,7 @@ function configureComponent(m, view, win, fresh, content) {
     for (const name of old.values.keys()) {
       if (view.values.has(name)) continue;
       if (m.sources.has(name)) m.sources.set(name, NO_ROWS);
-      emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
+      setProp(m, name, 'Null');
       if (name === NAMED_BY.get(spec.name)) m.name = undefined;
     }
     for (const wire of old.client.keys()) {
@@ -2064,7 +2104,7 @@ function configureComponent(m, view, win, fresh, content) {
           // made before the user's latest keystroke is dropped.
           emit({ SetText: { id: m.id, text: wire === 'Null' ? '' : wire.Text, seq: m.seq } });
         } else {
-          emit({ SetCompositeProp: { id: m.id, name, value: wire } });
+          setProp(m, name, wire);
         }
         first = false;
         // A label that changes by itself is another name from then on.
@@ -2426,6 +2466,9 @@ class M {
     this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
     this.inKeyed = false; // whether a scope round it has a part of that path
     this.subject = 0; // counts how often it went on as something else (see `ofAnother`)
+    this.heard = 0; // the last of those that the core has named
+    this.unsure = false; // whether the core may show what it was before (see `refused`)
+    this.told = undefined; // its props as they were sent last, where they may be another record's
     this.sources = new Map(); // where its rows come from, by prop
     this.key = undefined; // that path among its siblings, while they are matched
     this.name = undefined; // what it goes by without one, as it is shown
@@ -3123,6 +3166,7 @@ function call(m, slot, value) {
 function nodeEvent({ id, seq, subject, kind }) {
   const m = nodes.get(id);
   if (!m) return;
+  if (subject === m.subject) m.heard = subject;
   handlerWindow = m.win;
   if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
   if (kind === 'Clicked') return call(m, 'click');
@@ -3210,6 +3254,7 @@ function dispatch(events) {
       } else if (!event.Rejected) {
         shell.shellEvent(event);
       } else {
+        refused();
         rejectedRequests(event.Rejected.error);
         report('the core rejected an op batch (a bug in aluminium)', JSON.stringify(event.Rejected.error));
       }
@@ -3294,6 +3339,7 @@ export const __internals = {
   emitApart,
   emitRaw,
   emitSelection,
+  sendAgain,
   fillWindow,
   flushOps,
   flushTurn,

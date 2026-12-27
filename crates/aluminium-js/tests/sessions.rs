@@ -147,8 +147,8 @@ fn mixed() {
 /// for nothing, and the next one shows and reaches the same rows.
 #[test]
 fn rejected() {
-    let reported = play_with("rejected", "late");
-    assert_eq!(reported.len(), 1, "{reported:?}");
+    let reported = play_with("rejected", "rejected");
+    assert_eq!(reported.len(), 3, "{reported:?}");
 }
 
 /// Rows that cannot be shown are never the ones of another account.

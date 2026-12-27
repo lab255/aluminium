@@ -17,6 +17,7 @@
     {"check": "text", "is": "B 41 listed"},
     {"check": "text", "is": "B 41 plain"},
     {"check": "count", "of": "view of B 41", "is": 2},
+    {"check": "count", "of": "dot", "is": 1},
     {"cmd": "contextMenu", "label": "B 41 listed"},
     {"cmd": "choose", "path": ["Erase"]},
     {"check": "text", "is": "3: listed 1/41"},
@@ -28,6 +29,7 @@
     {"cmd": "menu", "path": ["Do", "Load details"]},
     {"check": "text", "is": "B 42 listed"},
     {"check": "text", "is": "B 42 plain"},
+    {"check": "count", "of": "dot", "is": 2},
     {"check": "count", "of": "view of B 42", "is": 2},
     {"cmd": "table", "of": "Table", "is": {"rows": [{"cells": ["B 41", ""]}, {"cells": ["B 42", ""]}]}}
   ] },
