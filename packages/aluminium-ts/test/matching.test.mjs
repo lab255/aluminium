@@ -45,9 +45,8 @@ const child = (key, name) => ({ view: { kind: 'textInput' }, key, name });
 const each = (n, make) => Array.from({ length: n }, (_, i) => make(i));
 
 function match(old, next) {
-  const views = next.map((c) => c.view);
   const [keys, names] = [next.map((c) => c.key), next.map((c) => c.name)];
-  return countSteps(() => __internals.claims(counted(old), counted(views), counted(keys), counted(names)));
+  return countSteps(() => __internals.claims(counted(old), counted(next), counted(keys), counted(names)));
 }
 
 const plain = (n) => each(n, () => child());

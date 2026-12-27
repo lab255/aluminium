@@ -12,9 +12,12 @@ console.warn = (...args: unknown[]) => {
 
 const input = (name: string) => ui.TextInput({ a11yLabel: name });
 const kept = () => input('Kept');
+const other = () => input('Other');
 const field = (label: string, key?: string) => ui.Field({ label, key }, input(label));
 const form = (...rows: ReturnType<typeof ui.Field>[]) => ui.Form({}, ui.Section({ title: 'Account' }, ...rows));
 const place = signal<string | null>('inbox');
+const late = (name: string, outer: string | undefined, key: string) =>
+  ui.ControlSizeScope({ controlSize: 'small', key: outer }, () => ui.TextInput({ a11yLabel: name, key }));
 const some = <T>(when: boolean, ...what: T[]): T[] => (when ? what : []);
 
 /** Each: what is shown while its change is not there, and while it is. */
@@ -92,6 +95,20 @@ const cases: Record<string, (changed: boolean) => ReturnType<typeof ui.Form>> = 
       (row) => input(row),
       (row) => row,
     ),
+  // The key is in what the scope builds, or half of it is.
+  'a scope that is built before another': (changed) =>
+    ui.VStack({}, ...some(changed, late('New', undefined, 'new')), late('Kept', undefined, 'kept')),
+  'a scope of the same key before another': (changed) =>
+    ui.VStack({}, ...some(changed, late('New', 'one', 'new')), late('Kept', 'one', 'kept')),
+  // Composed: a native one makes its cells anew with it. A cell's view goes by its function.
+  'a label for the table': (changed) =>
+    ui.Table({
+      label: changed ? 'Machines' : undefined,
+      items: ['one', 'two'],
+      key: (row) => row,
+      height: 120,
+      columns: [{ id: 'name', title: 'Name', cell: (row) => ({ view: row === 'one' ? kept : other }) }],
+    }),
   // The first of the two is the first again.
   'a key twice': (changed) =>
     List(
@@ -126,6 +143,26 @@ const renamed = Dyn(() => {
   return ui.Form({}, ui.Section({ title: 'Renamed' }, first, second, field));
 });
 
+/** A scope that is built before what is in front of it is mounted asks for the focus there. */
+const turn = signal(0);
+const asked = ui.TextInput.handle();
+const asks = Dyn(() => {
+  const now = turn.get();
+  const scope = ui.ControlSizeScope({ controlSize: 'small' }, () => {
+    if (now > 0) asked.focus();
+    return Text('asks');
+  });
+  return ui.VStack({}, ui.TextInput({ a11yLabel: `Turn ${now}`, key: now, handle: asked }), scope);
+});
+
+/** What is in a scope changes by itself: then the scope goes by the key there now. */
+const inner = signal('first');
+const scopes = signal(false);
+const byItself = Dyn(() => {
+  const own = ui.ControlSizeScope({ controlSize: 'small' }, () => ui.TextInput({ a11yLabel: 'By itself', key: inner.get() }));
+  return ui.VStack({}, ...some(scopes.get(), late('Another', undefined, 'first')), own);
+});
+
 run({ title: 'Stable', width: 700, height: 900 }, () =>
   ui.Page(
     {},
@@ -144,6 +181,11 @@ run({ title: 'Stable', width: 700, height: 900 }, () =>
     ui.Button({ label: 'Rename', onInvoke: () => own.set('Third') }),
     ui.Button({ label: 'Move', onInvoke: () => moved.set(!moved.peek()) }),
     renamed,
+    ui.Button({ label: 'Turn', onInvoke: () => turn.set(turn.peek() + 1) }),
+    asks,
+    ui.Button({ label: 'Inner', onInvoke: () => inner.set('second') }),
+    ui.Button({ label: 'Scopes', onInvoke: () => scopes.set(!scopes.peek()) }),
+    byItself,
     // Another case is another view: one of these for each.
     List(
       () => [names[at.get()]],

@@ -41,6 +41,7 @@
 //! | `number` | `id`, `value` | commits a number input's value | `null` |
 //! | `resize` | `window`, `width`, `height` (points, `0..=f32::MAX`) | resizes a window | `null` |
 //! | `close` | `window` | asks to close a window | `null` |
+//! | `nativeTables` | `on` | whether tables mounted from now on are the backend's (as at first) or composed, as on one without | `null` |
 //! | `timers` | `ms` | advances the core's timers | `null` |
 //! | `alerts` | | | the alerts asked for and not answered: `[{ title, message, window, behavior, buttons }]` |
 //! | `alert` | `title`, `button` (an index, a title, or `null`) | answers the alert with this title | `null` |
@@ -346,6 +347,12 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             let width = dimension(command, "width")?;
             let height = dimension(command, "height")?;
             ui.resize(window, width, height);
+        }
+        "nativeTables" => {
+            let on = field(command, "on")?.as_bool();
+            let mut capabilities = ui.core().capabilities();
+            capabilities.tables = on.ok_or("`on` must be a boolean")?;
+            ui.core().set_capabilities(capabilities);
         }
         "close" => ui.request_close(unblocked(ui, window(command)?)?),
         "timers" => {

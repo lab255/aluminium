@@ -489,7 +489,14 @@ export type Theme = 'system' | 'macos' | 'fluent' | 'adwaita' | 'aluminium' | De
  * Give one view, and all it holds, a theme of its own. It adds no view.
  * Changing the theme changes the look in place: nothing is mounted again.
  */
-export function ThemeScope(props: { theme: Dynamic<Theme> }, child: Child): View;
+export function ThemeScope(
+  props: {
+    theme: Dynamic<Theme>;
+    /** Tells the scope from its siblings, together with the keys of what is in it. */
+    key?: string | number;
+  },
+  child: Child,
+): View;
 
 // ---------------------------------------------------------------------------
 // Alerts.
