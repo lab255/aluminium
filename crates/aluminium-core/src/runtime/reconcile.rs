@@ -4,8 +4,8 @@ use super::held::{self, Held};
 use super::interaction;
 use super::matching::{self, Item};
 use super::mount::{
-    host_role, in_view_scope, mount_view, mount_view_at, note_inline, note_place, remove_node,
-    resolved, spawn_dyn_effect, spawn_keyed_effect, surface_props, unmount_tail,
+    host_role, in_view_scope, mount_view, mount_view_at, note_inline, note_place, resolved,
+    spawn_dyn_effect, spawn_keyed_effect, surface_props, unmount_tail,
 };
 use super::props::set_prop;
 use super::tree::store::{is_editable, prop_default};
@@ -13,6 +13,7 @@ use super::tree::NodeId;
 use super::{CoreInner, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::effect;
+use crate::steps;
 use crate::style::Style;
 use crate::view::{
     Element, ElementKind, ScopedView, StandsFor, View, ViewNode, ViewShape as Shape,
@@ -87,6 +88,7 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
         })
         .unzip();
     let children = rc.borrow().tree.children(host);
+    steps::count(children.len() + views.len());
     let (claims, clients) = {
         let inner = rc.borrow();
         let old: Vec<Item> = children.iter().map(|id| inner.item(*id)).collect();
@@ -114,9 +116,10 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
     let mut placed = Placed { last: None };
     for ((view, held), claim) in views.into_iter().zip(helds).zip(claims) {
         held.send();
+        let next = placed.end(&rc.borrow(), host);
         let view = match claim {
             None => view,
-            Some(index) => match try_patch(rc, children[index], view) {
+            Some(index) => match try_patch_at(rc, children[index], next, view) {
                 Ok(()) => {
                     placed.keep(&rc.borrow(), host, children[index]);
                     continue;
@@ -143,18 +146,22 @@ fn unmount_those(rc: &Rc<RefCell<CoreInner>>, host: NodeId, children: &[NodeId],
     let Some(first) = goes.iter().position(|goes| *goes) else {
         return;
     };
-    let untouched = || {
-        let inner = rc.borrow();
-        inner.tree.children(host) == children
-    };
-    if goes[first..].iter().all(|goes| *goes) && untouched() {
-        // The end of the list, at once.
-        return unmount_tail(rc, host, first);
-    }
-    for (child, _) in children.iter().zip(goes).filter(|(_, goes)| **goes) {
-        drop_child(rc, host, *child);
-    }
+    let gone = children[first..].iter().zip(&goes[first..]);
+    let gone = gone.filter(|(_, goes)| **goes).map(|(child, _)| *child);
+    unmount_at_once(&mut rc.borrow_mut(), host, gone);
     super::context::release_parked(rc);
+}
+
+/// Remove `gone` from among the children of `host`, together. One a patched
+/// element took meanwhile stays with that. As in `unmount_tail`, a slotted
+/// node outlives its place, for as long as its owner does.
+fn unmount_at_once(inner: &mut CoreInner, host: NodeId, gone: impl Iterator<Item = NodeId>) {
+    let Ok(host) = inner.tree.key(host) else {
+        return;
+    };
+    let gone = gone.filter_map(|id| inner.tree.key(id).ok()).collect();
+    let removed = inner.tree.remove_children(host, &gone);
+    inner.forget(removed);
 }
 
 /// The children of `host` if `views` plainly take them over one by one: the
@@ -191,7 +198,7 @@ fn patch_in_place(
 ) {
     let mut placed = Placed { last: None };
     for (index, (node, view)) in children.iter().zip(views).enumerate() {
-        let patched = try_patch(rc, *node, view);
+        let patched = try_patch_at(rc, *node, index, view);
         let Err(view) = patched else {
             placed.last = Some((*node, index));
             continue;
@@ -229,6 +236,23 @@ fn reconcile_panes(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>) 
     if !fell_back {
         unmount_tail(rc, host, new_len);
     }
+}
+
+/// [`try_patch`] of the child at `index` of its parent. What it mounts looks
+/// from there for the widget it goes before.
+fn try_patch_at(
+    rc: &Rc<RefCell<CoreInner>>,
+    node: NodeId,
+    index: usize,
+    view: View,
+) -> Result<(), Box<View>> {
+    {
+        let tree = &mut rc.borrow_mut().tree;
+        if let Ok(key) = tree.key(node) {
+            tree.nodes[key].index_seen = index;
+        }
+    }
+    try_patch(rc, node, view)
 }
 
 /// Attempt to reuse the existing node `key` for `view`. Returns the view
@@ -431,6 +455,7 @@ fn arrange(
     if placed.clone().is_sorted() {
         return;
     }
+    steps::count(children.len() + claims.len());
     let placed: Vec<NodeId> = placed.map(|index| children[index]).collect();
     // What no view has claimed, by the child it follows.
     let staying: HashSet<NodeId> = placed.iter().copied().collect();
@@ -482,7 +507,10 @@ impl Placed {
         };
         let children = &tree.nodes[host].children;
         let before = &children[..children.len().min(at + 1)];
-        let last = before.iter().rposition(|c| tree.nodes[*c].id == last);
+        let last = before.iter().rposition(|c| {
+            steps::count(1);
+            tree.nodes[*c].id == last
+        });
         last.map_or(at.min(before.len()), |at| at + 1)
     }
 
@@ -495,7 +523,10 @@ impl Placed {
             return; // removed while it was patched
         };
         let mut ahead = tree.nodes[host].children.iter().skip(end);
-        if let Some(ahead) = ahead.position(|child| *child == key) {
+        if let Some(ahead) = ahead.position(|child| {
+            steps::count(1);
+            *child == key
+        }) {
             self.last = Some((node, end + ahead));
         }
     }
@@ -722,7 +753,7 @@ pub(super) fn keyed_reconcile(
     for (from, view) in plan {
         let reusable = from.filter(|&i| i < old.len() && !used[i]);
         let slot = match reusable {
-            Some(i) => match try_patch(rc, old[i], view) {
+            Some(i) => match try_patch_at(rc, old[i], i, view) {
                 Ok(()) => {
                     used[i] = true;
                     Slot::Reused(i)
@@ -735,11 +766,8 @@ pub(super) fn keyed_reconcile(
     }
     {
         let mut inner = rc.borrow_mut();
-        for (i, &child) in old.iter().enumerate() {
-            if !used[i] {
-                remove_node(&mut inner, child);
-            }
-        }
+        let gone = old.iter().zip(&used).filter(|(_, used)| !**used);
+        unmount_at_once(&mut inner, host, gone.map(|(child, _)| *child));
         // Install the surviving children in their new order, then move
         // their native widgets to match.
         let old_index: Vec<usize> = slots

@@ -20,6 +20,7 @@
 //! between the rows of one grid.
 
 use super::tree::NodeId;
+use crate::steps;
 use crate::view::{Place, ViewKey, ViewShape as Shape};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -170,7 +171,7 @@ fn level(
         if o.kind().is_some() {
             // A component's row is one whatever cells it has now (the last
             // of a form has no separator).
-            count_step();
+            steps::count(1);
             return Some(Match::Kept);
         }
         if o.items.len() != n.items.len() {
@@ -242,7 +243,7 @@ fn by_name(from: &[Unit<'_>], to: &[Unit<'_>], pairs: &mut Pairs) {
     fn names<'a>(units: &[Unit<'a>]) -> HashMap<(Option<&'static str>, &'a str), Vec<usize>> {
         let mut names: HashMap<_, Vec<_>> = HashMap::new();
         for (i, unit) in units.iter().enumerate() {
-            count_step();
+            steps::count(1);
             if let Some(name) = unit.name() {
                 names.entry(name).or_default().push(i);
             }
@@ -277,7 +278,7 @@ fn by_order(
         }
         let end = (start..to.len())
             .find(|i| {
-                count_step();
+                steps::count(1);
                 matched[*i].is_some()
             })
             .unwrap_or(to.len());
@@ -285,7 +286,7 @@ fn by_order(
         let right = matched.get(end).copied().flatten();
         let after = left.map_or(0, |left| left + 1);
         let free = |i: &usize| {
-            count_step();
+            steps::count(1);
             !taken[*i]
         };
         let mut old: Vec<usize> = (after..from.len()).take_while(free).collect();
@@ -304,7 +305,7 @@ fn by_order(
             // The pairs are in order: each is behind the one before.
             let end = |list: &[usize], from: usize, pair: usize| {
                 let before = |i: &&usize| {
-                    count_step();
+                    steps::count(1);
                     **i != pair
                 };
                 from + list[from..].iter().take_while(before).count()
@@ -338,18 +339,6 @@ fn by_order(
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// What the matching looked at: a test counts it.
-    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Count one child looked at, in a test.
-fn count_step() {
-    #[cfg(test)]
-    STEPS.with(|steps| steps.set(steps.get() + 1));
-}
-
 /// The most comparisons [`align`] makes for the changed middle of a list.
 const MOST_COMPARED: usize = 1 << 16;
 
@@ -370,7 +359,7 @@ enum Match {
 
 /// How `new` fits the mounted child `old`.
 fn fit(old: Shape, new: Shape) -> Fit {
-    count_step();
+    steps::count(1);
     if !new.fits(old) {
         return None;
     }
@@ -716,13 +705,11 @@ mod tests {
             ),
         ];
         for (what, lists) in cases {
-            let steps = |n| {
+            let count = |n| {
                 let (old, new) = lists(n);
-                STEPS.with(|steps| steps.set(0));
-                claims(&old, &new);
-                STEPS.with(std::cell::Cell::get)
+                steps::of(|| drop(claims(&old, &new)))
             };
-            let (few, many) = (steps(FEW), steps(MANY));
+            let (few, many) = (count(FEW), count(MANY));
             assert!(few >= FEW, "{what}: {few} steps are not all of them");
             assert!(many <= 5 * few, "{what}: {few} steps, then {many}");
         }

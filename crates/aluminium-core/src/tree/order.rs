@@ -10,6 +10,7 @@ use slotmap::SlotMap;
 /// (the node itself if it is native). Native widgets' own content lives in
 /// another native parent, so the search never descends into it.
 pub(crate) fn first_widget(nodes: &SlotMap<LKey, Node>, key: LKey) -> Option<WidgetId> {
+    crate::steps::count(1);
     let node = &nodes[key];
     if node.widget.is_some() {
         return node.widget;
@@ -33,16 +34,24 @@ pub(crate) fn widgets_in(nodes: &SlotMap<LKey, Node>, key: LKey, out: &mut Vec<W
     }
 }
 
+/// The index of the child `key` of `parent`: mostly where it was last seen.
+fn index_of(nodes: &SlotMap<LKey, Node>, parent: LKey, key: LKey) -> usize {
+    let children = &nodes[parent].children;
+    let seen = nodes[key].index_seen;
+    if children.get(seen) == Some(&key) {
+        return seen;
+    }
+    let index = children.iter().rposition(|&c| c == key);
+    let index = index.expect("node is listed among its parent's children");
+    crate::steps::count(children.len() - index);
+    index
+}
+
 /// The native widget that follows the subtree at `key` in document order
 /// within the same native parent, or `None` when the subtree is last there.
 pub(crate) fn next_widget_after(nodes: &SlotMap<LKey, Node>, key: LKey) -> Option<WidgetId> {
     let parent = nodes[key].parent?;
-    // Fresh nodes are appended, so search from the end.
-    let index = nodes[parent]
-        .children
-        .iter()
-        .rposition(|&c| c == key)
-        .expect("node is listed among its parent's children");
+    let index = index_of(nodes, parent, key);
     first_widget_from(nodes, parent, index + 1)
 }
 

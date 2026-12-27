@@ -82,6 +82,9 @@ pub(crate) struct Node {
     pub explicit_pointer: Option<crate::protocol::PointerMask>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
+    /// Its index among its parent's children when that was last known. Only
+    /// where to look first.
+    pub index_seen: usize,
     /// The least width a number input needs, as the backend measured the
     /// control on screen (see [`Tree::set_measured_min_width`]).
     pub measured_min_width: Option<f32>,
@@ -1136,6 +1139,7 @@ impl Tree {
             explicit_focusable: None,
             explicit_pointer: None,
             layout_transparent: false,
+            index_seen: 0,
             overlay_layer: false,
             composite: false,
             slot_owner: None,
@@ -1241,6 +1245,7 @@ impl Tree {
             .expect("taffy insert_child_at_index");
         self.nodes[child].parent = Some(parent);
         self.nodes[parent].children.insert(index, child);
+        self.nodes[child].index_seen = index;
         self.layout_dirty = true;
         if self.nodes[parent].layout_transparent {
             self.refresh_layout_style(child);
@@ -1297,12 +1302,37 @@ impl Tree {
 
     /// Remove the children of `key` from index `start` on.
     pub(crate) fn remove_children_from(&mut self, key: LKey, start: usize) -> Removed {
-        let mut removed = Removed::default();
         let end = self.content_len(key);
         if start >= end {
+            return Removed::default();
+        }
+        let gone = self.nodes[key].children.drain(start..end).collect();
+        self.remove_drained(key, gone)
+    }
+
+    /// Remove those of the children of `key` that are among `goes`, with one
+    /// walk of the list.
+    pub(crate) fn remove_children(&mut self, key: LKey, goes: &HashSet<LKey>) -> Removed {
+        let children = std::mem::take(&mut self.nodes[key].children);
+        crate::steps::count(children.len());
+        let (gone, kept): (Vec<_>, Vec<_>) = children.iter().partition(|c| goes.contains(c));
+        self.nodes[key].children = kept;
+        self.remove_drained(key, gone)
+    }
+
+    /// Remove `gone`, which `key` lists no more as its children.
+    fn remove_drained(&mut self, key: LKey, gone: Vec<LKey>) -> Removed {
+        let mut removed = Removed::default();
+        if gone.is_empty() {
             return removed;
         }
-        let gone: Vec<LKey> = self.nodes[key].children.drain(start..end).collect();
+        // Taffy would search its own list for each.
+        let children = &self.nodes[key].children;
+        crate::steps::count(children.len());
+        let kept: Vec<taffy::NodeId> = children.iter().map(|c| self.nodes[*c].taffy).collect();
+        self.taffy
+            .set_children(self.nodes[key].taffy, &kept)
+            .expect("taffy set_children");
         for child in gone {
             self.remove_or_rescue(child, &mut removed);
         }
@@ -1321,6 +1351,7 @@ impl Tree {
         let mut removed = Removed::default();
         let parent = self.nodes[key].parent;
         if let Some(parent) = parent {
+            crate::steps::count(self.nodes[parent].children.len());
             self.nodes[parent].children.retain(|c| *c != key);
         }
         self.remove_subtree(key, &mut removed);
@@ -1423,6 +1454,7 @@ impl Tree {
         let Some(parent) = self.nodes[key].parent else {
             return removed;
         };
+        crate::steps::count(self.nodes[parent].children.len());
         self.nodes[parent].children.retain(|c| *c != key);
         self.unlink_taffy(key);
         self.nodes[key].parent = None;
@@ -2194,6 +2226,7 @@ impl Tree {
             self.nodes[host].children = order;
             self.layout_dirty = true;
         }
+        crate::steps::count(old_index.len());
         super::order::emit_reorders(self, host, &old_index);
     }
 
