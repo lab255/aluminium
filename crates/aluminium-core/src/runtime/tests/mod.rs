@@ -2,6 +2,7 @@
 //! per-call state, the build context) or a core driven directly.
 
 mod background;
+mod cells;
 mod controlled;
 mod emit_order;
 mod handle;

@@ -242,9 +242,11 @@ impl FocusHandle {
 
     /// The cell of the bound table whose content holds widget `id`.
     pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
-        let core = self.slot.target.borrow().as_ref()?.1.upgrade()?;
+        let (table, core) = self.slot.target.borrow().clone()?;
+        let core = core.upgrade()?;
         let inner = core.try_borrow().ok()?;
-        inner.tree.cell_of_widget(id)
+        let mut cells = inner.tree.cells_of_widget(id).into_iter();
+        cells.find(|cell| cell.table == table)
     }
 
     /// Mount `content` in hosted cell `cell` of the bound table, as a cell
@@ -424,7 +426,7 @@ impl FocusHandle {
 }
 
 /// The focusable, enabled and shown widgets of `key`'s subtree, in document
-/// order.
+/// order: those in the cells of a table after the table, as Tab goes.
 pub(super) fn collect_focusable(
     tree: &crate::tree::store::Tree,
     key: crate::tree::store::LKey,
@@ -464,6 +466,11 @@ pub(super) fn collect_focusable(
     }
     for child in &node.children {
         collect_focusable(tree, *child, out);
+    }
+    if let (K::Table, false, Some(table)) = (node.kind, disabled, node.widget) {
+        for cell in tree.cell_roots(table) {
+            collect_focusable(tree, cell, out);
+        }
     }
 }
 

@@ -181,7 +181,7 @@ fn inside(
 /// be on it. One a component made outside the tree (the editor in a
 /// table's cell) counts as its place in the tree does.
 fn can_hold(inner: &CoreInner, id: WidgetId) -> bool {
-    inner.window_of_widget(id).is_some() && inner.tree.can_hold_focus(id)
+    inner.window_of_widget(id).is_some() && inner.tree.can_hold_focus(id) && inner.shows_widget(id)
 }
 
 /// Whether `target` can take the focus: see [`can_hold`]; a search field
@@ -474,8 +474,14 @@ fn give_back(inner: &mut CoreInner) {
         if taken(inner) || followed {
             continue;
         }
-        if let Some(target) = to.resolve(inner) {
-            inner.tree.ask_focus(target);
+        match to.resolve(inner) {
+            // A component's own, as it would ask itself: the tree has no
+            // window for it.
+            Some(FocusTarget::Widget(id)) if !inner.tree.knows(id) => {
+                inner.tree.mutations.push(Mutation::Focus { id });
+            }
+            Some(target) => inner.tree.ask_focus(target),
+            None => {}
         }
     }
 }
