@@ -5,7 +5,7 @@
 use aluminium_core::components::shell::{ActionRole, Alert, AlertAction, Dialog};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Key, Modifiers, Mutation};
+use aluminium_core::protocol::{Key, Modifiers, Mutation, WidgetKind};
 use aluminium_core::view::{show_modal_overlay, show_overlay, OverlayPlacement};
 use aluminium_core::{App, FocusHandle, UiCore, WidgetId, Window, WindowId};
 use aluminium_testkit::polish::paint::focus_is_on_a_control;
@@ -804,6 +804,153 @@ fn closing_gives_the_focus_back_past_a_request_that_cannot_have_it() {
                     assert_eq!(keyboard(&ui), expected, "{what}");
                 }
             }
+        }
+    }
+}
+
+/// A field in a cell of a table is in what the table is in: a click on it
+/// in a dialog leaves the focus there, one hidden with the table loses it,
+/// and closing gives the focus back.
+#[test]
+fn a_field_in_a_tables_cell_is_in_the_dialog() {
+    use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
+    use aluminium_core::protocol::PointerButton;
+    use aluminium_core::view::Popover;
+    for preset in Preset::ALL {
+        for modal in [true, false] {
+            let hidden = signal(false);
+            let content = move || -> View {
+                let table = Table::new(|| vec![1u64, 2], |n| *n).column(TableColumn::new(
+                    "name",
+                    "Name",
+                    |n: &u64| {
+                        let name = format!("field {n}");
+                        TableCell::view(move || TextInput::new().test_id(name.clone()))
+                    },
+                ));
+                let table = Column::new().grow().child(table);
+                let table = table.hidden(move || hidden.get());
+                Column::new()
+                    .width(200.0)
+                    .height(160.0)
+                    .child(TextInput::new().test_id("name"))
+                    .child(table)
+                    .into()
+            };
+            let mut ui = on(preset, move || {
+                let open = FocusHandle::new();
+                let anchor = open.clone();
+                let button = Button::new("Open").test_id("open").focus_handle(&open);
+                button
+                    .on_click(move || match modal {
+                        true => drop(rename(content).show()),
+                        false => drop(Popover::new(content).anchor(&anchor).show()),
+                    })
+                    .into()
+            });
+            press(&mut ui, "open");
+            let what = format!("{preset} modal {modal}");
+            let first = focused(&ui);
+            let at = ui.absolute_frame(id(&ui, "field 2"));
+            let (x, y) = (at.x + at.width / 2.0, at.y + at.height / 2.0);
+            ui.pointer_down(W, x, y, PointerButton::Primary);
+            ui.pointer_up(W, x, y, PointerButton::Primary);
+            ui.flush();
+            assert_eq!(focused(&ui), "field 2", "{what}: clicked");
+            if modal {
+                hidden.set(true);
+                ui.flush();
+                assert_eq!(focused(&ui), first, "{what}: hidden with the table");
+            }
+            key(&mut ui, Key::Escape);
+            assert!(ui.find_by_test_id("name").is_none(), "{what}: closed");
+            assert_eq!(focused(&ui), "open", "{what}: given back");
+        }
+    }
+}
+
+/// A dialog opened from a control in a table's cell, whose row goes while the
+/// dialog is open: the focus stays in that table (whose other cells are built
+/// again with the rows), and does not go to the window's first control.
+#[test]
+fn a_row_that_goes_under_its_dialog_leaves_the_focus_to_its_table() {
+    use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
+    for preset in Preset::ALL {
+        let rows = signal(vec![1u64, 2, 3]);
+        let mut ui = on(preset, move || {
+            let table = Table::new(move || rows.get(), |n| *n).column(TableColumn::new(
+                "edit",
+                "Edit",
+                |n: &u64| {
+                    let name = format!("edit {n}");
+                    TableCell::view(move || {
+                        let button = Button::new("Edit").test_id(name.clone());
+                        button.on_click(|| drop(rename(|| Text::new("Name").into()).show()))
+                    })
+                },
+            ));
+            Column::new()
+                .child(Button::new("First").test_id("first"))
+                .child(Column::new().height(200.0).child(table))
+                .into()
+        });
+        press(&mut ui, "edit 2");
+        rows.set(vec![1, 3]);
+        ui.flush();
+        key(&mut ui, Key::Escape);
+        let at = ui.focused().map(|id| ui.widget(id).kind);
+        assert_eq!(at, Some(WidgetKind::Table), "{preset}");
+    }
+}
+
+/// A dialog opened from a widget a component made outside the tree, in
+/// something that is hidden while the dialog is open: closing does not give
+/// the focus to what cannot be seen.
+#[test]
+fn a_made_widget_that_is_hidden_gets_no_focus_back() {
+    use aluminium_core::protocol::{Event, NativeParent, Rect};
+    use aluminium_core::runtime::{OwnerReply, WidgetOwner};
+    struct Component;
+    impl WidgetOwner for Component {
+        fn event(&self, _: Event) -> OwnerReply {
+            OwnerReply::default()
+        }
+    }
+    for preset in Preset::ALL {
+        for hide in [false, true] {
+            let hidden = signal(false);
+            let mut ui = on(preset, move || {
+                let holder = Surface::new().test_id("holder").min_height(60.0);
+                let holder = Column::new().child(holder).hidden(move || hidden.get());
+                let shown = Button::new("Shown").test_id("shown");
+                let shown = shown.on_click(|| drop(rename(|| Text::new("Name").into()).show()));
+                Column::new().child(holder).child(shown).into()
+            });
+            let parent = NativeParent::SurfaceContent(id(&ui, "holder"));
+            let made = ui.core().reserve_widget_id(parent);
+            ui.core().set_widget_owner(made, Some(Rc::new(Component)));
+            ui.apply_mutations(vec![
+                Mutation::Create {
+                    id: made,
+                    kind: WidgetKind::TextInput,
+                    parent,
+                    props: Vec::new(),
+                    before: None,
+                },
+                Mutation::SetFrame {
+                    id: made,
+                    frame: Rect::new(0.0, 0.0, 80.0, 24.0),
+                },
+            ]);
+            ui.focus(made);
+            let shown = id(&ui, "shown");
+            ui.click_id(shown);
+            assert_ne!(ui.focused(), Some(made), "{preset}: in the dialog");
+            hidden.set(hide);
+            ui.flush();
+            key(&mut ui, Key::Escape);
+            let expected = if hide { shown } else { made };
+            assert_eq!(ui.focused(), Some(expected), "{preset} hidden {hide}");
         }
     }
 }

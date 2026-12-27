@@ -12,7 +12,8 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{CornerRadii, NativeParent, PointerButton, SystemColor, TextStyle};
 use aluminium_core::theme::{self, DesignKit, LayoutMetrics, Platform};
 use aluminium_core::{
-    App, Appearance, PlatformMetrics, Rect, UiCore, WidgetId, WidgetKind, Window, WindowId,
+    App, Appearance, Capabilities, PlatformMetrics, Rect, UiCore, WidgetId, WidgetKind, Window,
+    WindowId,
 };
 use aluminium_testkit::polish::paint::*;
 use aluminium_testkit::polish::{Preset, PresetMetrics, Violation};
@@ -78,10 +79,21 @@ fn mount(
     size: (f32, f32),
     view: impl Fn() -> View + 'static,
 ) -> HeadlessUi {
+    let able = aluminium_core::headless::headless_capabilities();
+    mount_with(able, metrics, theme, size, view)
+}
+
+fn mount_with(
+    able: Capabilities,
+    metrics: Metrics,
+    theme: Theme,
+    size: (f32, f32),
+    view: impl Fn() -> View + 'static,
+) -> HeadlessUi {
     let window = Window::new("t", view).size(size.0, size.1);
     let core = UiCore::new(App::new().theme(theme).window(window));
     core.set_metrics(metrics);
-    let mut ui = HeadlessUi::from_core(core, aluminium_core::headless::headless_capabilities());
+    let mut ui = HeadlessUi::from_core(core, able);
     let batch = ui.core().init();
     ui.apply_mutations(batch);
     ui
@@ -938,8 +950,23 @@ const OUT: f32 = 4.0;
 
 /// `view`'s "control" with the focus, in a 360 × 300 window.
 fn ring_in(preset: Preset, theme: &Theme, view: impl Fn() -> View + 'static) -> HeadlessUi {
+    ring_with(
+        aluminium_core::headless::headless_capabilities(),
+        preset,
+        theme,
+        view,
+    )
+}
+
+fn ring_with(
+    able: Capabilities,
+    preset: Preset,
+    theme: &Theme,
+    view: impl Fn() -> View + 'static,
+) -> HeadlessUi {
     let view = Rc::new(view);
-    let mut ui = mount(metrics(preset), theme.clone(), (360.0, 300.0), move || {
+    let size = (360.0, 300.0);
+    let mut ui = mount_with(able, metrics(preset), theme.clone(), size, move || {
         let view = view.clone();
         ThemeScope::modify_with(|t| t.control_style = ControlStyle::Themed, move || view()).into()
     });
@@ -1227,6 +1254,69 @@ fn a_ring_names_the_nearest_clip_and_has_the_room_of_all() {
     let ring = ui.focus_ring().unwrap();
     assert_eq!(ring.clip, NativeParent::SurfaceContent(card));
     assert_eq!((ring.room.y, ring.room.height), (2.0, height - 6.0));
+}
+
+/// A surface that a backend paints for its role alone cuts a ring as one
+/// with a background of its own does, also in a scroll view; without a role
+/// it paints nothing, and does not.
+#[test]
+fn a_ring_stays_in_a_surface_its_role_paints() {
+    use aluminium_core::protocol::SurfaceRole;
+    let roles = [
+        None,
+        Some(SurfaceRole::Group),
+        Some(SurfaceRole::Sidebar),
+        Some(SurfaceRole::Toolbar),
+        Some(SurfaceRole::Card),
+        Some(SurfaceRole::Banner),
+        Some(SurfaceRole::Popover),
+    ];
+    for (preset, theme, _) in ringed() {
+        for native in [true, false] {
+            for role in roles {
+                for scrolls in [false, true] {
+                    let mut able = aluminium_core::headless::headless_capabilities();
+                    able.surface_roles = native;
+                    let ui = ring_with(able, preset, &theme, move || {
+                        let surface = Surface::new().test_id("surface");
+                        let surface = match role {
+                            Some(role) => surface.role(role).border_width(0.0),
+                            None => surface,
+                        };
+                        let surface = surface.child(task());
+                        // Room beside it, which only the surface takes away.
+                        let page = Column::new().padding(20.0).child(surface);
+                        match scrolls {
+                            true => Column::new()
+                                .child(Scroll::new(page.child(Surface::new().min_height(900.0))))
+                                .into(),
+                            false => page.into(),
+                        }
+                    });
+                    let what = format!("{preset:?} {role:?} native {native} scrolls {scrolls}");
+                    let surface = id(&ui, "surface");
+                    let w = ui.widget(surface);
+                    let sent = w.chrome.surface_role;
+                    assert_eq!(sent, role.filter(|_| native), "{what}");
+                    if native {
+                        assert!(w.background.is_none() && w.border_width == 0.0, "{what}");
+                    }
+                    let ring = ui.focus_ring().unwrap();
+                    let [left, top, ..] = ring_sides(&ui, id(&ui, "control"));
+                    if role.is_some() {
+                        assert_eq!(ring.clip, NativeParent::SurfaceContent(surface), "{what}");
+                        assert_eq!((ring.room.x, ring.room.y), (0.0, 0.0), "{what}");
+                        assert_eq!(ring.room.height, w.frame.height, "{what}");
+                        assert_eq!(left, 0.0, "{what}");
+                        assert!(ring.frame.y >= 0.0, "{what}: {top} out at the top");
+                    } else {
+                        assert_ne!(ring.clip, NativeParent::SurfaceContent(surface), "{what}");
+                        assert_eq!((left, top), (OUT, OUT), "{what}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A pane of a split view and a table's cell cut what is in them, and a
