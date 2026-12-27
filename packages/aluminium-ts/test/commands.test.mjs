@@ -487,6 +487,21 @@ test('of two switches on their way at a refusal neither is known to have arrived
   assert.equal(reported.splice(0).length, 2);
 });
 
+test('a scope at the root of a window has its content fill it, and takes no layout', async () => {
+  const styles = (now) => now.flatMap(({ SetStyle: s }) => (s ? [[s.id, s.style.flex_grow, s.style.min_height]] : []));
+  for (const content of [Column(Text('')), () => Column(Text('')), () => [Column(Text(''))], () => scope(Column(Text(''))), Dyn(() => scope(Column(Text(''))))]) {
+    const now = await sent(() => shown.set(() => scope(content)));
+    const kinds = new Map(now.flatMap(({ CreateNode: c }) => (c ? [[c.id, c.kind]] : [])));
+    const filled = styles(now).filter(([, grow]) => grow === 1);
+    assert.ok(filled.some(([id]) => kinds.get(id) === 'Column'), JSON.stringify(now));
+    for (const [id, , height] of filled) {
+      assert.notEqual(typeof kinds.get(id), 'object', 'a scope');
+      assert.deepEqual(height, { Px: 0 });
+    }
+    await sent(() => shown.set(() => Text('')));
+  }
+});
+
 test('nothing else was reported', () => assert.deepEqual(reported, []));
 
 await run();

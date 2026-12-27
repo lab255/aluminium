@@ -158,6 +158,12 @@ fn broken() {
     assert_eq!(reported.len(), 22, "{reported:?}");
 }
 
+/// The core takes every kind wherever a view may be.
+#[test]
+fn placed() {
+    play("placed");
+}
+
 #[test]
 fn keyed() {
     play("keyed");

@@ -772,7 +772,7 @@ export function useWindow() {
  * own, so its `justify`, Spacers and growing children act on the whole
  * window. A Row or a single control keeps its content height. The rule
  * passes through a Dyn (its host column fills, and so does every view it
- * builds); a keyed List at the root is several siblings, which stack.
+ * builds) and a scope, which has the layout of its content; a keyed List at the root is several siblings, which stack.
  */
 function fillWindow(view) {
   if (view.kind === 'column' || view.kind === 'scroll' || view.kind === 'surface') {
@@ -781,20 +781,26 @@ function fillWindow(view) {
   if (view.kind === 'dyn') {
     const copy = filled(view);
     const build = view.builder;
-    copy.builder = () => {
-      const out = build();
-      // Leave anything that is not a view to the Dyn's own error report.
-      return out instanceof V || out instanceof Component ? fillWindow(out) : out;
-    };
+    // Anything that is not a view is left to the Dyn's own error report.
+    copy.builder = () => fillIfView(build());
+    return copy;
+  }
+  if (passes(view)) {
+    const copy = Object.assign(Object.create(Object.getPrototypeOf(view)), view);
+    const filling = (out) => (Array.isArray(out) ? out.map(fillIfView) : fillIfView(out));
+    copy.slots = new Map();
+    for (const [name, given] of view.slots) copy.slots.set(name, typeof given === 'function' ? () => filling(given()) : filling(given));
     return copy;
   }
   // A component that holds others is a column to its parent, as in Rust,
-  // except those laid out along a row.
-  if (view instanceof Component && view.spec.slots.some((s) => !s.aside) && !ROW_COMPONENTS.has(view.spec.name)) {
+  // except those laid out along a row, and those that take no layout.
+  if (view instanceof Component && view.spec.hasLayout && view.spec.slots.some((s) => !s.aside) && !ROW_COMPONENTS.has(view.spec.name)) {
     return filled(view);
   }
   return view;
 }
+
+const fillIfView = (out) => (out instanceof V || out instanceof Component ? fillWindow(out) : out);
 
 const ROW_COMPONENTS = new Set(['HStack', 'StatusBar']);
 
