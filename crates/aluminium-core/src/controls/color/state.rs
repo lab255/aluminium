@@ -71,6 +71,7 @@ struct Left {
     /// See the fields of [`Picker`].
     before: Hsva,
     pressed: Option<(WidgetId, Rgba)>,
+    took_return: bool,
 }
 
 /// One mounted picker.
@@ -281,6 +282,7 @@ impl Picker {
                         draft,
                         before: p.before.get(),
                         pressed: p.pressed.get(),
+                        took_return: p.took_return.get(),
                     })),
                     (Some(popup), None) => popup.close(),
                     (None, _) => {}
@@ -735,6 +737,7 @@ impl Picker {
                     self.before.set(left.before);
                 }
                 self.pressed.set(left.pressed);
+                self.took_return.set(left.took_return);
                 self.pop_up(Some(popup));
             }
             None => popup.close(),

@@ -3107,6 +3107,36 @@ fn an_open_flyout_closes_where_the_picker_is_of_something_else() {
     assert!(r.told.borrow().is_empty());
 }
 
+/// One Return is one thing: it applies the code typed and leaves the flyout
+/// open, also where the colour applied builds the picker again in between.
+#[test]
+fn return_applies_a_code_and_keeps_a_flyout_built_again_by_it() {
+    let (color, told) = (signal(BLUE), Told::default());
+    let log = told.clone();
+    let mut t = T::new(move || {
+        let log = log.clone();
+        crate::view::Dyn::new(move || {
+            let _ = color.get();
+            let log = log.clone();
+            ColorPicker::new(color)
+                .on_change(move |c| log.borrow_mut().push(c))
+                .test_id("c")
+                .into()
+        })
+        .into()
+    });
+    t.settle();
+    t.click("c");
+    assert!(t.is_open());
+    t.type_hex("#FF0000");
+    t.press(Key::Enter);
+    assert_eq!(color.get(), RED);
+    assert!(t.is_open(), "the next Return closes it");
+    t.press(Key::Enter);
+    assert!(!t.is_open());
+    assert_eq!((color.get(), &*told.borrow()), (RED, &vec![RED]));
+}
+
 /// A flyout anchored in a table's cell holds the cell's row once, however
 /// often it was taken over.
 #[test]
