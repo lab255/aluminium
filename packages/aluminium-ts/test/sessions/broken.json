@@ -1,0 +1,99 @@
+[
+  { "name": "each row and its menu are of the account", "do": [
+    {"check": "text", "is": "A 42 listed"},
+    {"check": "text", "is": "A 42 plain"},
+    {"check": "count", "of": "view of A 42", "is": 2},
+    {"cmd": "contextMenu", "label": "A 42 listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "1: listed 0/42"},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "2: tabled 0/42"}
+  ] },
+  { "name": "a row of the next account that cannot be shown is blank, and not the last one's", "do": [
+    {"cmd": "menu", "path": ["Do", "Switch"]},
+    {"check": "count", "of": "A 4", "is": 0},
+    {"cmd": "table", "of": "Table", "is": {"rows": [{"cells": ["B 41", ""]}, {"cells": ["", ""]}]}},
+    {"check": "text", "is": "B 41 listed"},
+    {"check": "text", "is": "B 41 plain"},
+    {"check": "count", "of": "view of B 41", "is": 2},
+    {"cmd": "contextMenu", "label": "B 41 listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "3: listed 1/41"},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "menu"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "4: tabled 1/42"}
+  ] },
+  { "name": "it is shown once it can be", "do": [
+    {"cmd": "menu", "path": ["Do", "Load details"]},
+    {"check": "text", "is": "B 42 listed"},
+    {"check": "text", "is": "B 42 plain"},
+    {"check": "count", "of": "view of B 42", "is": 2},
+    {"cmd": "table", "of": "Table", "is": {"rows": [{"cells": ["B 41", ""]}, {"cells": ["B 42", ""]}]}}
+  ] },
+  { "name": "in one account the last that could be shown stays", "do": [
+    {"cmd": "menu", "path": ["Do", "Lose details"]},
+    {"check": "text", "is": "B 42 listed"},
+    {"check": "text", "is": "B 42 plain"},
+    {"check": "count", "of": "view of B 42", "is": 2},
+    {"cmd": "table", "of": "Table", "is": {"rows": [{"cells": ["B 41", ""]}, {"cells": ["B 42", ""]}]}},
+    {"cmd": "contextMenu", "label": "B 42 listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "5: listed 1/42"}
+  ] },
+  { "name": "and does not go with it to the next", "do": [
+    {"cmd": "menu", "path": ["Do", "Switch"]},
+    {"check": "text", "is": "A 42 listed"},
+    {"check": "count", "of": "B 4", "is": 0},
+    {"cmd": "menu", "path": ["Do", "Lose details"]},
+    {"check": "text", "is": "A 42 listed"},
+    {"cmd": "menu", "path": ["Do", "Switch"]},
+    {"check": "count", "of": "A 4", "is": 0},
+    {"check": "text", "is": "B 41 listed"},
+    {"cmd": "menu", "path": ["Do", "Load details"]},
+    {"cmd": "menu", "path": ["Do", "Switch"]},
+    {"cmd": "menu", "path": ["Do", "Load details"]},
+    {"check": "text", "is": "A 42 listed"},
+    {"check": "text", "is": "A 42 plain"}
+  ] },
+  { "name": "without its items the last account's rows go", "do": [
+    {"cmd": "menu", "path": ["Do", "Switch without items"]},
+    {"check": "count", "of": "A 4", "is": 0},
+    {"check": "count", "of": "B 4", "is": 0},
+    {"cmd": "table", "of": "Table", "is": {"rows": []}},
+    {"cmd": "menu", "path": ["Do", "Mend"]},
+    {"check": "text", "is": "B 41 listed"},
+    {"check": "text", "is": "B 42 plain"},
+    {"cmd": "contextMenu", "label": "B 42 listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "6: listed 1/42"}
+  ] },
+  { "name": "and without an order those of the table", "do": [
+    {"cmd": "menu", "path": ["Do", "Switch without order"]},
+    {"check": "count", "of": "B 4", "is": 0},
+    {"cmd": "table", "of": "Table", "is": {"rows": []}},
+    {"check": "text", "is": "A 42 listed"},
+    {"cmd": "menu", "path": ["Do", "Mend"]},
+    {"cmd": "table", "of": "Table", "is": {"rows": [{"cells": ["A 41", ""]}, {"cells": ["A 42", ""]}]}},
+    {"cmd": "row", "of": "Table", "index": 0, "do": "menu"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "7: tabled 0/41"}
+  ] },
+  { "name": "and without a key", "do": [
+    {"cmd": "menu", "path": ["Do", "Switch without keys"]},
+    {"check": "count", "of": "A 4", "is": 0},
+    {"check": "count", "of": "B 4", "is": 0},
+    {"cmd": "table", "of": "Table", "is": {"rows": []}},
+    {"cmd": "menu", "path": ["Do", "Keys again"]},
+    {"check": "text", "is": "B 41 listed"},
+    {"check": "text", "is": "B 41 plain"},
+    {"cmd": "row", "of": "Table", "index": 0, "do": "menu"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "8: tabled 1/41"},
+    {"cmd": "menu", "path": ["Do", "Switch"]},
+    {"check": "text", "is": "A 41 listed"},
+    {"cmd": "contextMenu", "label": "A 41 listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "9: listed 0/41"}
+  ] }
+]

@@ -81,6 +81,12 @@ export async function playSession(open, name, app = name, errors = 0) {
 
 export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable', 'late', 'keyed', 'mixed'];
 
+/** Sessions of an app that fails, or whose ops do: `[name, app, errors reported]`. */
+export const FAILING = [
+  ['broken', 'broken', 22],
+  ['rejected', 'late', 1],
+];
+
 /** The scripted sessions of a host, and the alert an app quits under. */
 export async function runScriptedSessions(open, host) {
   for (const name of SCRIPTED) {
@@ -88,8 +94,10 @@ export async function runScriptedSessions(open, host) {
     console.log(`ok   ${host} ${name}`);
   }
 
-  await playSession(open, 'rejected', 'late', 1);
-  console.log(`ok   ${host} rejected`);
+  for (const [name, app, errors] of FAILING) {
+    await playSession(open, name, app, errors);
+    console.log(`ok   ${host} ${name}`);
+  }
   await playAlertQuit(open);
   console.log(`ok   ${host} alert-quit`);
 }

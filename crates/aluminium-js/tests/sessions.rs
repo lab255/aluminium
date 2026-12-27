@@ -143,12 +143,19 @@ fn mixed() {
 // `late.json` is not here: this engine runs on the UI thread and hears of what
 // the user did before they can do more, so no event of its is late.
 
-/// The core refuses a batch with a `subject`: until the next one the node's
-/// events are of nothing that the package knows.
+/// The core refuses a batch in the middle of a switch: what it still shows is
+/// for nothing, and the next one shows and reaches the same rows.
 #[test]
 fn rejected() {
     let reported = play_with("rejected", "late");
     assert_eq!(reported.len(), 1, "{reported:?}");
+}
+
+/// Rows that cannot be shown are never the ones of another account.
+#[test]
+fn broken() {
+    let reported = play_with("broken", "broken");
+    assert_eq!(reported.len(), 22, "{reported:?}");
 }
 
 #[test]

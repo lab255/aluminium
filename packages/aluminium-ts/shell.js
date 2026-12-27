@@ -452,9 +452,19 @@ function chosenRows({ node, subject, keys }) {
   return keys.every((key) => there.has(key)) ? keys : null;
 }
 
+/** Whether `menu` says for which rows a menu was opened. A host may be written
+ *  by hand. */
+const namesRows = ({ node, subject, keys }) =>
+  [node, subject].every((n) => Number.isSafeInteger(n) && n >= 0) && Array.isArray(keys) && keys.every((key) => typeof key === 'string');
+
 /** A command was chosen; one of a menu of rows is for those, or for nothing. */
 function commandEvent({ id, callback, window, row_menu: menu }) {
-  const keys = menu ? chosenRows(menu) : undefined;
+  const ofRows = menu !== undefined && menu !== null;
+  if (ofRows && !namesRows(menu)) {
+    I.report('a command from the core was lost (a bug in the host)', new Error(`the command '${id}' has the row_menu ${JSON.stringify(menu)}`));
+    return;
+  }
+  const keys = ofRows ? chosenRows(menu) : undefined;
   if (keys !== null) invoke(callback, window, `the command '${id}'`, keys);
 }
 
@@ -696,7 +706,7 @@ function send(what, by, win, make, gone) {
   const show = () => {
     const op = make();
     if (!op) return;
-    I.flushOps();
+    I.flushOps(true);
     I.host().send(JSON.stringify([op]));
   };
   I.act(what, by, () => (win?.afterOpen ? win.afterOpen.push(show) : show()), gone);

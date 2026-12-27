@@ -242,7 +242,7 @@ and they are reported with the result (§4).
 
 **A root of another kind.** If the old root is a component and the new one is
 a different component (a `ui.Page` became a `ui.NavigationSplit`), there is no
-op to swap it. Until wire 21 (`SetWindowRoot`, D7) the window is opened anew
+op to swap it. Until D7 (`SetWindowRoot`, a later wire version) the window is opened anew
 and the old one closed, and the result names it under `remounted`.
 
 **Window options.** Title, appearance, theme, commands and toolbar follow the
@@ -1069,7 +1069,7 @@ and in its tree: assume it shows everything the user sees. Input can do what
 the user can do in the app, including a "Delete" button. So:
 
 - **Private nodes.** A `SecureInput` is always private. Any view can be
-  marked (`private: true`; wire 21, D7). A private node has no `text` in the
+  marked (`private: true`; D7). A private node has no `text` in the
   tree, and `capture` paints its frame over, in the picture, before it
   returns. No right shows it: there are three rights, and none of them is
   "see what is private".

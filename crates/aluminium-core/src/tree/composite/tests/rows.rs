@@ -1722,3 +1722,53 @@ fn a_view_in_a_cell_has_the_theme_round_its_table() {
         assert_eq!(theme.theme().name, "Adwaita", "{way:?}");
     }
 }
+
+/// Rows that ask together, or end together, are told of in one event: if the
+/// node is of something else in between, the event would name one of the two.
+#[test]
+fn cells_of_two_subjects_are_told_of_apart() {
+    let mut ui = client_on(true, &[create(1, "List"), open(1)]);
+    heard(&mut ui);
+    let core = ui.core().clone();
+    let cell = |n: u32| {
+        let (widget, row) = (WidgetId(9), crate::protocol::RowId(0));
+        CellKey::new(widget, row, ColumnId(0), n)
+    };
+    let subject = |number| {
+        let op = prop(1, "subject", Value::Int(number));
+        core.apply_ops(&[op]).unwrap();
+    };
+    let want = |n: u32| {
+        // One callback for all: each it retires would come in between.
+        let request = crate::tree::CellRequest::new(cell(n), CallbackId(70));
+        core.want_cells(NodeId(1), vec![request]);
+    };
+    subject(1);
+    want(1);
+    want(2);
+    subject(2);
+    want(3);
+    subject(3);
+    core.release_cells(vec![cell(1)]);
+    core.release_cells(vec![cell(2)]);
+    subject(4);
+    core.release_cells(vec![cell(3)]);
+    let told: Vec<(&str, u64, usize)> = heard(&mut ui)
+        .iter()
+        .filter_map(|event| match event {
+            AppEvent::Node { subject, kind, .. } => match kind {
+                NodeEventKind::CellsWanted(cells) => Some(("wanted", *subject, cells.len())),
+                NodeEventKind::CellsReleased(cells) => Some(("ended", *subject, cells.len())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let apart = [
+        ("wanted", 1, 2),
+        ("wanted", 2, 1),
+        ("ended", 3, 2),
+        ("ended", 4, 1),
+    ];
+    assert_eq!(told, apart);
+}

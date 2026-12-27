@@ -16,13 +16,17 @@ globalThis[Symbol.for('aluminium.host')] = {
   teardown() {},
   platform: 'macos',
 };
-const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog } = await import('../index.js');
+const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, useWindow } = await import('../index.js');
 const { __internals: internals } = await import('../index.js');
 const { register } = await import('../shell.js');
 
 /** What is shown, made again for each test. */
 const shown = signal(() => Text(''));
-show({ title: 'one' }, () => Dyn(() => shown.get()()));
+let one;
+show({ title: 'one' }, () => {
+  one = useWindow();
+  return Dyn(() => shown.get()());
+});
 const beside = signal(() => Text(''));
 show({ title: 'two' }, () => Dyn(() => beside.get()()));
 runtime.loaded();
@@ -325,6 +329,71 @@ test('a choice in a menu that went is for nothing, also once there is another', 
     choose(0);
     assert.deepEqual(ran, ['ada'], `another store: ${other}`);
   }
+});
+
+const named = (name) => ({ name });
+
+/** Lists of two stores with the same keys, whose menu is there while `menu` is, and what they have the core do. */
+async function listOfTwo(row = (title) => ({ title })) {
+  const stores = [0, 1].map(() => new RowStore(['ada', 'bea'].map(named)));
+  const [at, menu, ran] = [signal(0), signal(true), []];
+  const contextMenu = [{ title: 'Remove', onInvoke: (keys) => ran.push(`${at.peek()}/${keys.join('+')}`) }];
+  await sent(() => shown.set(() => Text('')));
+  const list = Dyn(() => ui.List({ items: () => stores[at.get()], key: ({ name }) => name, row: ({ name }) => row(name, at), ...(menu.get() ? { contextMenu } : {}) }));
+  const first = await sent(() => shown.set(() => list));
+  const node = first.find((op) => op.SetContextMenu).SetContextMenu.id;
+  const chosen = (list, row_menu) => {
+    const [callback] = JSON.stringify(list.findLast((op) => op.SetCommands)).match(/(?<="callback":)\d+/);
+    return { Command: { id: 'remove', callback: Number(callback), window: 1, row_menu } };
+  };
+  /** What the props of the list are set to in `list`, in order. */
+  const props = (list) => list.flatMap(({ SetCompositeProp: p }) => (p?.id === node && ['items', 'rows', 'subject'].includes(p.name) ? [p.name] : []));
+  return { stores, at, menu, ran, node, first, chosen, props };
+}
+
+test('a command that does not say which rows it is for runs nothing, and the next one runs', async () => {
+  const { node, first, chosen, ran } = await listOfTwo();
+  const good = { node, subject: 0, keys: ['ada'] };
+  const bad = [
+    { ...good, keys: null },
+    { ...good, keys: 'ada' },
+    { ...good, keys: [1] },
+    { subject: 0, keys: ['ada'] },
+    { ...good, node: String(node) },
+    { ...good, subject: -1 },
+    { ...good, subject: 0.5 },
+    [],
+    0,
+    '',
+    false,
+  ];
+  for (const row_menu of bad) {
+    runtime.dispatch([chosen(first, row_menu), chosen(first, good)]);
+    assert.deepEqual(ran.splice(0), ['0/ada'], JSON.stringify(row_menu));
+    const [said, ...more] = reported.splice(0);
+    assert.deepEqual(more, []);
+    assert.equal(said, `a command from the core was lost (a bug in the host): the command 'remove' has the row_menu ${JSON.stringify(row_menu)}`);
+  }
+});
+
+test('the core hears last whose rows they are, also when a row asks for something at once', async () => {
+  const { at, props } = await listOfTwo((title, at) => {
+    if (at.peek() === 1) showToast({ message: title, window: one });
+    return { title: `${at.peek()} ${title}` };
+  });
+  const now = await sent(() => at.set(1));
+  assert.equal(now.filter((op) => op.ShowToast).length, 2);
+  assert.deepEqual(props(now), ['rows', 'subject']);
+  assert.equal(now.at(-1).SetCompositeProp?.name, 'subject');
+});
+
+test('nor does it hear of a list that is gone again', async () => {
+  const { at, props } = await listOfTwo();
+  const now = await sent(() => {
+    at.set(1);
+    shown.set(() => Text(''));
+  });
+  assert.deepEqual(props(now).filter((name) => name === 'subject'), []);
 });
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));

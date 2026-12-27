@@ -336,6 +336,8 @@ class Rows {
     this.byKey = new Map();
     this.sent = false;
     this.reader = null;
+    /** Whether the items are of another source than the rows shown. */
+    this.other = false;
     /** Rows whose record changed by itself: its signals did. */
     this.dirty = new Set();
     this.warned = false;
@@ -380,6 +382,7 @@ class Rows {
       } catch (e) {
         this.reader?.missed(touched);
         I.report(`error in the items of ui.${view.spec.name}`, e);
+        untrack(() => this.leave());
         return;
       }
       untrack(() => {
@@ -389,13 +392,25 @@ class Rows {
           this.sortedBy = compare.id;
           if (edits) this.replay(edits);
           else this.show(items, touched, { fresh, sort });
+          this.other = false;
         } catch (e) {
           I.report(`error in the rows of ui.${view.spec.name}`, e);
+          this.leave();
         }
         fresh = false;
         this.warn();
       });
     });
+  }
+
+  /** The items could not be shown. The rows stay as they are, unless those are
+   *  another source's: what is done in them would be done to this one's. */
+  leave() {
+    if (!this.other) return;
+    this.reader?.missed(new Set());
+    this.dirty.clear();
+    if (this.shown.length > 0) this.show([], new Set(), { fresh: false, sort: false });
+    this.other = false;
   }
 
   /** Whether `how` makes each row's record as the last view did. */
@@ -409,8 +424,19 @@ class Rows {
   /** The items now, followed: a store's, a signal's, a closure's or an array.
    *  A store that is the same as before keeps its reader, however it is given. */
   read(source) {
-    const items = source instanceof RowStore ? source : I.withWindow(this.m.win, () => I.read(source));
-    I.rowsFrom(this.m, 'items', { given: source, value: items, store: items instanceof RowStore });
+    const from = (items) => {
+      if (I.rowsFrom(this.m, 'items', { given: source, value: items, store: items instanceof RowStore })) this.other = true;
+    };
+    let items = source;
+    if (!(source instanceof RowStore)) {
+      try {
+        items = I.withWindow(this.m.win, () => I.read(source));
+      } catch (e) {
+        from(undefined); // which store it would have been, nobody knows
+        throw e;
+      }
+    }
+    from(items);
     if (items instanceof RowStore) {
       if (this.reader?.store !== items) {
         this.reader?.close();
@@ -464,11 +490,15 @@ class Rows {
 
   entry(item, { raw, key }) {
     // `views`: its factories; `core`: those the core has.
-    return { item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false };
+    // `failed`: its record is not of `item`, which could not be shown.
+    return { item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
   }
 
-  /** Make the record of `entry`. Whether it is another than the core has. */
-  make(entry) {
+  /** Make the record of `entry`. Whether it is another than the core has.
+   *  `other`: the one it has is of another source's row. */
+  make(entry, other = false) {
+    const had = entry.json;
+    if (other) entry.json = '';
     entry.followed?.dispose();
     entry.followed = null;
     entry.stale = false;
@@ -491,17 +521,21 @@ class Rows {
         }),
       );
     }
-    return this.took(entry, json);
+    this.took(entry, json);
+    return entry.json !== had;
   }
 
   try(entry) {
     entry.next = null;
+    entry.failed = false;
     try {
       return this.record(entry, this.how);
     } catch (e) {
+      entry.failed = true;
       I.report(`error in a row of ui.${this.view.spec.name}`, e);
       dropUnsent(entry, entry.next, entry.views);
-      entry.next = entry.views;
+      // The last one that was made of this row, if there is one.
+      entry.next = entry.json ? entry.views : null;
       return entry.json || this.blank(entry);
     }
   }
@@ -608,7 +642,7 @@ class Rows {
 
   /** Show `items`, whatever they were before. */
   show(items, touched, { fresh, sort }) {
-    const old = this.shown;
+    const { shown: old, other } = this;
     const next = [];
     const byKey = new Map();
     const changed = new Set();
@@ -621,10 +655,10 @@ class Rows {
       if (!entry) {
         entry = this.entry(item, name);
         this.make(entry);
-      } else if (fresh || entry.stale || entry.item !== item || touched.has(item)) {
+      } else if (fresh || entry.stale || entry.item !== item || touched.has(item) || (other && entry.failed)) {
         entry.item = item;
         entry.raw = name.raw;
-        if (this.make(entry)) changed.add(entry);
+        if (this.make(entry, other)) changed.add(entry);
       }
       byKey.set(name.key, entry);
       next.push(entry);

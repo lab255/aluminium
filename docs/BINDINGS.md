@@ -250,14 +250,16 @@ from it.
   reconciler patches only what changed.
   Every kind takes one more name, `subject`, with a number that the binding
   chooses, an `Int` that is not negative (since `PROTOCOL_VERSION` 22, the
-  current one; anything else is a `BadPropValue`): the node stays and stands for something
-  else from now on (another account's rows, another record's date). A menu, a
-  calendar or a colour panel the user has open on it was for what it stood
-  for, and closes with nothing chosen; a date or a colour typed in a picker
-  and not written yet is dropped. A binding that hands a node on sends it in
+  current one; anything else is a `BadPropValue`): the node stays and stands
+  for something else from now on (another account's rows, another record's
+  date). A menu, a calendar or a colour panel the user has open on it was for
+  what it stood for, and closes with nothing chosen; a date or a colour typed
+  in a picker and not written yet is dropped. A binding that hands a node on sends it in
   the batch with the new props, unless it knows that both are of the same
-  thing. Its place in the batch does not matter: nothing that a rebuild in
-  front of it keeps for the control goes to the node. Every one means
+  thing. The core takes it anywhere in the batch: nothing that a rebuild in
+  front of it keeps for the control goes to the node. Send it last all the
+  same. The core stops at the op it refuses, and a number it has must not be
+  ahead of what it shows. Every one means
   something else, also with the number the node had; what that is for is
   below.
 
@@ -273,7 +275,7 @@ from it.
   a row that is gone or disabled runs nothing. The npm package does this for
   the menus of rows, `Select` and the date, time and colour pickers. Two
   things follow:
-  * If the core refuses a batch before it comes to the `subject` in it, the
+  * If the core refuses a batch, the `subject` at its end does not arrive. The
     binding's number is ahead, and those events of the node are dropped until
     the next `subject` that arrives. A refused batch is a bug in the binding.
   * A binding that cannot tell whether a new value is another record or the

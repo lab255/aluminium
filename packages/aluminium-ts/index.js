@@ -505,13 +505,22 @@ function beforeFlush(who, f) {
   schedule();
 }
 
+/**
+ * The nodes that are of something else since the last batch (see `ofAnother`).
+ * The core hears of it after all the rest: it takes a batch in order, up to
+ * the op it refuses, and what is shown has to be of what the number says.
+ */
+const others = new Set();
+
 let turns = 0;
 let inTurn = false;
 
 /** The flush that runs what `beforeFlush` queued, by its number; else 0. */
 const flushTurn = () => (inTurn ? turns : 0);
 
-function flushOps() {
+/** Send what is queued. `within` a turn, the rest of it may still have rows to
+ *  write, so what says whose rows they are waits for the end. */
+function flushOps(within = false) {
   flushQueued = false;
   // What one of them queues for another waits for the next flush, and so
   // does the rest if one of them has what is queued sent at once (a toast).
@@ -532,6 +541,14 @@ function flushOps() {
   const ops = pending;
   pending = [];
   shell.settle(ops);
+  if (!within) {
+    for (const m of others) {
+      // One that is gone again is no node of the core's.
+      if (nodes.get(m.id) !== m) continue;
+      ops.push({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
+    }
+    others.clear();
+  } else if (others.size > 0) schedule();
   sendBatch(ops);
   const alone = apart;
   apart = [];
@@ -858,6 +875,7 @@ function stop() {
   shell.settleRequests(() => true);
   shell.clear();
   beforeNextFlush.clear();
+  others.clear();
   pending = [];
 }
 
@@ -921,7 +939,7 @@ export function registerFont(family, source, options = {}) {
   // A batch of its own, after what is already queued: a font the core
   // refuses (an unreadable file) is reported without dropping other ops.
   const send = () => {
-    flushOps();
+    flushOps(true);
     host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
   };
   act('registerFont()', null, send);
@@ -1950,11 +1968,14 @@ function sameSource(a, b) {
 /** No rows, where there were some: any that come later are others. */
 const NO_ROWS = { given: undefined, value: undefined, store: false };
 
-/** The rows of `m` (those of its prop `name`) come from `source` now. */
+/** The rows of `m` (those of its prop `name`) come from `source` now. Whether
+ *  that is another one: nothing made from the one before is for its rows. */
 function rowsFrom(m, name, source) {
   const before = m.sources.get(name);
   m.sources.set(name, source);
-  if (before !== undefined && m.menu && !sameSource(before, source)) ofAnother(m);
+  const another = before !== undefined && !sameSource(before, source);
+  if (another && m.menu) ofAnother(m);
+  return another;
 }
 
 /**
@@ -1964,7 +1985,8 @@ function rowsFrom(m, name, source) {
 function ofAnother(m) {
   if (m.keys.length > 0 || m.inKeyed) return;
   m.subject++;
-  emit({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
+  others.add(m);
+  schedule();
 }
 
 /** What an event of a select or picker is of, where it is a choice or a value. */

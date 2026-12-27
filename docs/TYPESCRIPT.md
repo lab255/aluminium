@@ -470,6 +470,13 @@ other rows. **Such a list needs a key for each source**: put it in a scope that
 has one (`ui.ControlSizeScope({ key: accountId }, list)`); `ui.Sidebar` takes the
 `key` itself.
 
+**A row that throws** (`row`, `cell`, `disabled` or `rowTestId`) is reported,
+and stays as it was shown last. In another collection there is no last one:
+the row is blank until it can be shown. If `items`, `key` or `sortBy` throws,
+the rows stay as they are, and all of them go if they are another
+collection's. A closure that throws and gave a `RowStore` before counts as
+another, as nobody knows which store it would have given.
+
 A picker or `ui.Select` that is open closes, and what is half typed is dropped,
 where its value is another `signal`, `computed` or `memo`. A value the user
 settled just before that, while the app was busy, is dropped too: neither the

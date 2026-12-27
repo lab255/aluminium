@@ -451,13 +451,15 @@ impl ShellOps {
         }
         let outbox = self.outbox();
         for (table, keys) in by_table {
+            let now = self.subject_of(table);
             if let Some(Outgoing::Event(AppEvent::Node {
                 id,
+                subject,
                 kind: NodeEventKind::CellsReleased(released),
                 ..
             })) = outbox.0.borrow_mut().last_mut()
             {
-                if *id == table {
+                if (*id, *subject) == (table, now) {
                     released.extend(keys);
                     continue;
                 }
@@ -465,7 +467,7 @@ impl ShellOps {
             outbox.event(AppEvent::Node {
                 id: table,
                 seq: 0,
-                subject: self.subject_of(table),
+                subject: now,
                 kind: NodeEventKind::CellsReleased(keys),
             });
         }
@@ -1773,15 +1775,18 @@ fn want(
     if sent.is_empty() {
         return;
     }
-    // Rows built together ask together.
+    // Rows built together ask together, unless the table is of something
+    // else by now.
     let outbox = inner.shell_ops.outbox();
+    let now = inner.shell_ops.subject_of(table);
     if let Some(Outgoing::Event(AppEvent::Node {
         id,
+        subject,
         kind: NodeEventKind::CellsWanted(wanted),
         ..
     })) = outbox.0.borrow_mut().last_mut()
     {
-        if *id == table {
+        if (*id, *subject) == (table, now) {
             wanted.extend(sent);
             return;
         }
@@ -1789,7 +1794,7 @@ fn want(
     outbox.event(AppEvent::Node {
         id: table,
         seq: 0,
-        subject: inner.shell_ops.subject_of(table),
+        subject: now,
         kind: NodeEventKind::CellsWanted(sent),
     });
 }
