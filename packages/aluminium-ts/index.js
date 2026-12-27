@@ -2668,29 +2668,51 @@ function reconcile(host, views, win, found = views.map((v) => known(v, win))) {
   }
   const keys = found.map((v) => path(v.keys));
   const names = found.map(nameOf);
-  const from = claims(old, found, keys, names);
+  const stays = asTheyAre(old, found, keys, names);
+  const from = stays ? null : claims(old, found, keys, names);
+  const followedBy = stays ? null : arrange(host, from);
+  const next = found.map(({ view, own, content, held: asked }, i) => {
+    if (asked !== null) for (const effect of asked) effect();
+    const before = old[stays ? i : from[i]];
+    const m = before === undefined ? mountInto(host, view, followedBy[i], win, content) : patch(host, before, view, win, content);
+    m.keys = own;
+    return m;
+  });
+  host.children = next;
+}
+
+/** Whether each child goes to the view in its place, which is most rebuilds: `claims` would say the same. */
+function asTheyAre(old, views, keys, names) {
+  if (old.length !== views.length) return false;
+  for (let i = 0; i < old.length; i++) {
+    const m = old[i];
+    if (m.key !== keys[i] || (m.key === undefined && (m.name !== names[i] || worthOf(m, views[i]) === 0))) return false;
+  }
+  return true;
+}
+
+/**
+ * Remove the children of `host` that no view takes, and move the others:
+ * `from` has the index of each view's. Gives what each new one goes before.
+ */
+function arrange(host, from) {
+  const old = host.children;
   const kept = new Set(from);
   old.forEach((child, i) => {
     if (!kept.has(i)) remove(child);
   });
   // Move them, the last first, so that what a child goes before is there.
   const stay = longestIncreasing(from);
-  const followedBy = new Array(views.length); // the next child that is kept
+  const followedBy = new Array(from.length); // the next child that is kept
   let before = null;
-  for (let i = views.length - 1; i >= 0; i--) {
+  for (let i = from.length - 1; i >= 0; i--) {
     followedBy[i] = before;
     if (from[i] < 0) continue;
     const m = old[from[i]];
     if (!stay.has(i)) insert(host, m, before);
     before = m.id;
   }
-  const next = found.map(({ view, own, content, held: asked }, i) => {
-    if (asked !== null) for (const effect of asked) effect();
-    const m = from[i] < 0 ? mountInto(host, view, followedBy[i], win, content) : patch(host, old[from[i]], view, win, content);
-    m.keys = own;
-    return m;
-  });
-  host.children = next;
+  return followedBy;
 }
 
 /** The prop a kind's nodes are known by where they have no key. */
@@ -2929,7 +2951,10 @@ function startKeyed(m, view, win) {
       // A row goes by the list's key for it, and then by its view's.
       const found = views.map((v, i) => {
         const row = known(v, win);
-        return { ...row, own: [keys[i], ...row.own], keys: [keys[i], ...row.keys] };
+        const same = row.keys === row.own;
+        row.own = row.own.length === 0 ? [keys[i]] : [keys[i], ...row.own];
+        row.keys = same ? row.own : [keys[i], ...row.keys];
+        return row;
       });
       reconcile(m, views, win, found);
     });
