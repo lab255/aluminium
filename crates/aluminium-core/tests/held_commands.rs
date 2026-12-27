@@ -4,6 +4,7 @@
 mod common;
 use aluminium_core::cells::CellGridHandle;
 use aluminium_core::components::content::{BuildRows, List, ListRow, RowsHandle};
+use aluminium_core::components::layout::ControlSizeScope;
 use aluminium_core::protocol::RowAlign;
 use aluminium_core::protocol::WidgetId;
 use aluminium_core::runtime::PanicPolicy;
@@ -26,6 +27,15 @@ fn rebuilt(build: impl Fn(u32) -> View + 'static) -> (HeadlessUi, Signal<u32>) {
         Dyn::new(move || build(turn.get())).into()
     });
     (ui, turn.get().unwrap())
+}
+
+thread_local! {
+    static SHARED: Cell<Option<Signal<u32>>> = const { Cell::new(None) };
+}
+
+/// A signal of the test's that outlives its builds.
+fn use_shared() -> Signal<u32> {
+    SHARED.with(|shared| shared.get()).expect("set by the test")
 }
 
 fn page(handle: &WebViewHandle) -> WebView {
@@ -451,4 +461,347 @@ fn the_text_of_a_scope_that_panics_is_dropped() {
     assert!(panicked.is_err());
     turn_to(&mut ui, turn, 2);
     assert_eq!(ui.widget(ui.only(WidgetKind::LogView)).text, "");
+}
+
+/// A row that is a web view, or one that is a scope whose builder asks of it.
+fn row(web: &WebViewHandle, key: u32) -> View {
+    let ask = web.clone();
+    match key % 2 {
+        0 => page(web).into(),
+        _ => asks(move || assert!(ask.post_message(format!("of {key}")))),
+    }
+}
+
+/// Every way to make a list goes by the same order and the same queue as
+/// views that are written out: a row that stays asks the widget of the new
+/// row in front of it, not that of the one that goes.
+#[test]
+fn a_row_that_stays_asks_the_widget_of_the_new_row_in_front() {
+    use aluminium_core::list_keyed_with;
+    type Show = fn(&WebViewHandle, Vec<u32>) -> View;
+    let ways: [(&str, Show); 5] = [
+        ("siblings", |web, keys| {
+            let rows = keys.into_iter().map(|key| row(web, key).key(key));
+            Column::new().children(rows).into()
+        }),
+        ("list", |web, keys| {
+            let web = web.clone();
+            list(
+                move || keys.clone(),
+                move |_, key| row(&web, *key).key(*key),
+            )
+        }),
+        ("list_keyed", |web, keys| {
+            let web = web.clone();
+            list_keyed(
+                move || keys.clone(),
+                |key| *key,
+                move |_, key| row(&web, *key),
+            )
+        }),
+        ("list_keyed_with", |web, keys| {
+            let web = web.clone();
+            let show = move |key: Memo<u32>| row(&web, key.get());
+            list_keyed_with(move || keys.clone(), |key| *key, show)
+        }),
+        ("a list_keyed in a control size", |web, keys| {
+            let web = web.clone();
+            let rows = list_keyed(
+                move || keys.clone(),
+                |key| *key,
+                move |_, key| row(&web, *key),
+            );
+            ControlSizeScope::new(ControlSize::Small, rows).into()
+        }),
+    ];
+    for (way, show) in ways {
+        let web = WebViewHandle::new();
+        let (mut ui, turn) = rebuilt(move |turn| show(&web, vec![[0, 2][turn as usize], 1]));
+        let old = ui.only(WidgetKind::WebView);
+        let batch = turn_to(&mut ui, turn, 1);
+        let new = ui.only(WidgetKind::WebView);
+        assert_ne!(old, new, "{way}");
+        assert_eq!(messages(&batch), [(new, "of 1".to_string())], "{way}");
+    }
+}
+
+/// The same where the list itself follows its items, and is not built again.
+#[test]
+fn a_list_that_follows_its_items_asks_the_widget_of_the_new_row() {
+    use aluminium_core::list_keyed_with;
+    for with in [false, true] {
+        let web = WebViewHandle::new();
+        let items = Rc::new(Cell::new(None));
+        let out = items.clone();
+        let mut ui = app(move || {
+            let keys = signal(vec![0, 1]);
+            out.set(Some(keys));
+            let web = web.clone();
+            match with {
+                true => list_keyed_with(
+                    move || keys.get(),
+                    |key| *key,
+                    move |key| row(&web, key.get()),
+                ),
+                false => list_keyed(
+                    move || keys.get(),
+                    |key| *key,
+                    move |_, key| row(&web, *key),
+                ),
+            }
+        });
+        items.get().unwrap().set(vec![2, 1]);
+        let batch = ui.core().flush();
+        ui.apply_mutations(batch.clone());
+        let new = ui.only(WidgetKind::WebView);
+        assert_eq!(messages(&batch), [(new, "of 1".to_string())], "{with}");
+    }
+}
+
+/// The rows a native list builds as they come on screen: what goes is taken
+/// down before the new are mounted, in order, each when its turn comes. The
+/// table asks for them while the batch is applied, so the log tells.
+#[test]
+fn a_row_on_screen_asks_the_widget_of_the_new_row_in_front() {
+    for after in [vec![2, 3], vec![2, 1], vec![2, 4, 3]] {
+        let log = LogHandle::new();
+        let items = Rc::new(Cell::new(None));
+        let out = items.clone();
+        let mut ui = app(move || {
+            let keys = signal(vec![0u32, 1]);
+            out.set(Some(keys));
+            let log = log.clone();
+            let show = move |key: &u32| {
+                let (ask, key) = (log.clone(), *key);
+                let view: View = match key {
+                    0 | 2 => LogView::new(&log).into(),
+                    _ => asks(move || ask.append(format!("of {key}\n"))),
+                };
+                ListRow::new(key.to_string()).accessory(view)
+            };
+            List::new(move || keys.get(), |key| *key, show)
+                .build_rows(BuildRows::Visible)
+                .into()
+        });
+        ui.flush();
+        ui.only(WidgetKind::Table);
+        let old = ui.only(WidgetKind::LogView);
+        assert_eq!(ui.widget(old).text, "of 1\n");
+        items.get().unwrap().set(after.clone());
+        ui.flush();
+        let new = ui.only(WidgetKind::LogView);
+        assert_ne!(old, new);
+        // One that stays is built again too, as what it holds may be new.
+        let text: String = after[1..].iter().map(|key| format!("of {key}\n")).collect();
+        assert_eq!(ui.widget(new).text, text);
+    }
+}
+
+/// A window opened by a builder is mounted by itself: its scopes have their
+/// turns in it, whatever becomes of the builder.
+#[test]
+fn a_window_opened_by_a_builder_sends_its_own_commands() {
+    use aluminium_core::runtime::open_window;
+    for panics in [false, true] {
+        let web = WebViewHandle::new();
+        let handle = web.clone();
+        let (ui, turn) = rebuilt(move |turn| {
+            if turn == 0 {
+                return Text::new("ready").into();
+            }
+            let web = web.clone();
+            let open = move || {
+                let web = web.clone();
+                open_window(Window::new("second", move || {
+                    let (asked, mounted) = (web.clone(), web.clone());
+                    let effect = move || {
+                        effect({
+                            let web = mounted.clone();
+                            move || assert!(web.post_message("mounted"))
+                        })
+                    };
+                    Column::new()
+                        .child(page(&web))
+                        .child(asks(move || assert!(asked.post_message("asked"))))
+                        .child(Dyn::new(move || {
+                            effect();
+                            Text::new("").into()
+                        }))
+                        .into()
+                }));
+                assert!(!panics, "the builder");
+            };
+            Column::new().child(asks(open)).into()
+        });
+        ui.core().set_panic_policy(PanicPolicy::Unwind);
+        let built = catch_unwind(AssertUnwindSafe(|| turn.set(1)));
+        assert_eq!(built.is_err(), panics);
+        assert!(handle.post_message("after"));
+        let batch = ui.core().flush();
+        assert_eq!(texts(&batch), ["asked", "mounted", "after"], "{panics}");
+    }
+}
+
+/// Two windows that follow one signal: each asks its own page.
+#[test]
+fn two_windows_rebuilt_together_keep_their_commands_apart() {
+    let turn = Rc::new(Cell::new(None));
+    let out = turn.clone();
+    let shown = [WebViewHandle::new(), WebViewHandle::new()];
+    let turns = move || match turn.get() {
+        Some(turn) => turn,
+        None => {
+            let made = signal(0);
+            turn.set(Some(made));
+            made
+        }
+    };
+    let window = move |at: usize| {
+        let (web, turns) = (shown[at].clone(), turns.clone());
+        Window::new(format!("window {at}"), move || {
+            let (web, turn) = (web.clone(), turns());
+            Dyn::new(move || {
+                let (now, ask) = (turn.get(), web.clone());
+                let asks = asks(move || _ = ask.post_message(format!("{at}.{now}")));
+                Column::new()
+                    .child(View::from(page(&web)).key(now))
+                    .child(asks)
+                    .into()
+            })
+            .into()
+        })
+    };
+    let mut ui = HeadlessUi::new(App::new().window(window(0)).window(window(1)));
+    ui.flush();
+    out.get().unwrap().set(1);
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch.clone());
+    let mut sent = messages(&batch);
+    sent.sort_by(|a, b| a.1.cmp(&b.1));
+    let ids = [sent[0].0, sent[1].0];
+    let windows = ids.map(|id| ui.window_of(id));
+    assert_ne!(windows[0], windows[1]);
+    let expected = [(ids[0], "0.1".to_string()), (ids[1], "1.1".to_string())];
+    assert_eq!(sent, expected);
+    assert!(ids
+        .iter()
+        .all(|id| ui.widget(*id).kind == WidgetKind::WebView));
+}
+
+/// A builder that writes what the list around it reads: the list is built
+/// again when this build is done, and only the last one's commands count for
+/// what is there then.
+#[test]
+fn a_scope_that_writes_what_its_list_reads_starts_the_rebuild_after_its_own() {
+    let web = WebViewHandle::new();
+    let items = Rc::new(Cell::new(None));
+    let out = items.clone();
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = log.clone();
+    let mut ui = app(move || {
+        let keys = signal(vec![0u32, 1]);
+        out.set(Some(keys));
+        let (web, log) = (web.clone(), log.clone());
+        list_keyed(
+            move || keys.get(),
+            |key| *key,
+            move |_, key| {
+                if key % 2 == 0 {
+                    return page(&web).into();
+                }
+                let (web, log) = (web.clone(), log.clone());
+                asks(move || {
+                    let now = keys.get_untracked();
+                    log.borrow_mut().push(format!("build {now:?}"));
+                    let end = (log.clone(), now.clone());
+                    on_cleanup(move || end.0.borrow_mut().push(format!("clean up {:?}", end.1)));
+                    let of = (log.clone(), now.clone());
+                    effect(move || {
+                        let read = keys.get();
+                        of.0.borrow_mut()
+                            .push(format!("effect of {:?} reads {read:?}", of.1));
+                    });
+                    web.post_message(format!("{now:?}"));
+                    if now == [2, 1] {
+                        keys.set(vec![4, 1]);
+                    }
+                })
+            },
+        )
+    });
+    seen.borrow_mut().clear();
+    items.get().unwrap().set(vec![2, 1]);
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch.clone());
+    let new = ui.only(WidgetKind::WebView);
+    let sent = messages(&batch);
+    assert_eq!(sent.last(), Some(&(new, "[4, 1]".to_string())), "{sent:?}");
+    assert_eq!(sent.len(), 2);
+    // One build is over before the next begins, and no effect of a build runs
+    // once that is cleaned up.
+    let log = seen.borrow();
+    for now in ["[0, 1]", "[2, 1]"] {
+        let over = log
+            .iter()
+            .position(|line| *line == format!("clean up {now}"));
+        let over = over.unwrap_or_else(|| panic!("{now} is not cleaned up: {log:?}"));
+        let late = log[over..]
+            .iter()
+            .filter(|line| line.contains(&format!("effect of {now}")));
+        assert_eq!(late.count(), 0, "{log:?}");
+        assert!(!log[over..].contains(&format!("build {now}")), "{log:?}");
+    }
+    assert!(log.contains(&"build [4, 1]".to_string()), "{log:?}");
+}
+
+/// While a builder runs, the views of the build before are still mounted:
+/// their effects are over and their handlers are not called.
+#[test]
+fn nothing_of_a_view_that_goes_runs_after_its_cleanup() {
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = log.clone();
+    let field = FocusHandle::new();
+    SHARED.with(|shared| shared.set(Some(signal(0))));
+    let (mut ui, turn) = rebuilt(move |turn| {
+        let shared = use_shared();
+        let say = {
+            let log = log.clone();
+            move |what: &str| log.borrow_mut().push(format!("{what} {turn}"))
+        };
+        let (cleanup, reads, focus, build) = (say.clone(), say.clone(), say.clone(), say);
+        on_cleanup(move || cleanup("clean up"));
+        let input = TextInput::new()
+            .focus_handle(&field)
+            .on_focus(move |_| focus("focus"))
+            .placeholder("");
+        let old = Column::new().child(input).child(Text::dynamic(move || {
+            reads("effect");
+            shared.get().to_string()
+        }));
+        let ask = field.clone();
+        let late = asks(move || {
+            build("build");
+            // What the effect of the one that goes reads, and what its
+            // handler would hear.
+            shared.set(turn);
+            ask.focus();
+        });
+        Column::new()
+            .child(View::from(old).key(turn))
+            .child(late)
+            .into()
+    });
+    ui.flush();
+    let old = ui.only(WidgetKind::TextInput);
+    ui.focus(old);
+    seen.borrow_mut().clear();
+    turn_to(&mut ui, turn, 1);
+    let log = seen.borrow();
+    let over = log.iter().position(|line| line == "clean up 0").unwrap();
+    let late: Vec<_> = log[over + 1..]
+        .iter()
+        .filter(|line| line.ends_with(" 0"))
+        .collect();
+    assert!(late.is_empty(), "{log:?}");
+    assert!(log.contains(&"effect 1".to_string()));
 }

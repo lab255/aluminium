@@ -443,7 +443,7 @@ fn best(old: &[usize], new: &[usize], fits: impl Fn(usize, usize) -> Fit) -> Vec
 
 /// Say once, in a debug build, that a list has a key twice.
 fn warn_twice(key: &ViewKey) {
-    if !cfg!(debug_assertions) || !key.is_the_apps() {
+    if !cfg!(debug_assertions) || !key.is_the_apps() || key.is_a_rows() {
         return;
     }
     static SAID: std::sync::Once = std::sync::Once::new();

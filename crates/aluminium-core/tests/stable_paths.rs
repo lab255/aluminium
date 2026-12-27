@@ -2,6 +2,8 @@
 //! meet (W6-Q).
 
 mod common;
+use aluminium_core::components::layout::ControlSizeScope;
+use aluminium_core::protocol::WidgetId;
 use common::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -197,4 +199,107 @@ fn the_caret_is_in_the_text_after_a_composition() {
         valid &= w.text_selection.end <= w.text.chars().count();
     }
     assert!(valid);
+}
+
+/// The path is what counts, not whose part of it a key is; and a scope
+/// without a key is not in it, whether there is one or not.
+#[test]
+fn an_editor_stays_while_its_path_does_whatever_scopes_there_are() {
+    type Build = fn() -> View;
+    fn field() -> View {
+        editor("field").into()
+    }
+    let ways: [(&str, Build); 9] = [
+        ("its own key", || field().key("A")),
+        ("a scope's key", || {
+            ThemeScope::modify(|_| {}, field()).key("A")
+        }),
+        ("a late scope's key", || {
+            ThemeScope::modify_with(|_| {}, field).key("A")
+        }),
+        ("in a scope", || {
+            ThemeScope::modify(|_| {}, field().key("A")).into()
+        }),
+        ("in a late scope", || {
+            ThemeScope::modify_with(|_| {}, || field().key("A")).into()
+        }),
+        ("in a control size", || {
+            ControlSizeScope::new(ControlSize::Small, field().key("A")).into()
+        }),
+        ("a control size's key", || {
+            ControlSizeScope::new(ControlSize::Small, field()).key("A")
+        }),
+        ("in both", || {
+            let sized = ControlSizeScope::new(ControlSize::Small, field().key("A"));
+            ThemeScope::modify(|_| {}, sized).into()
+        }),
+        ("in both, late", || {
+            let sized = || ControlSizeScope::new(ControlSize::Small, field()).key("A");
+            ThemeScope::modify_with(|_| {}, sized).into()
+        }),
+    ];
+    for (from, before) in ways {
+        for (to, after) in ways {
+            for alone in [true, false] {
+                let turn = Rc::new(Cell::new(None));
+                let out = turn.clone();
+                let mut ui = app(move || {
+                    let s = signal(false);
+                    out.set(Some(s));
+                    Dyn::new(move || {
+                        let view = if s.get() { after() } else { before() };
+                        match alone {
+                            true => view,
+                            false => Column::new().child(Text::new("")).child(view).into(),
+                        }
+                    })
+                    .into()
+                });
+                let id = ui.find_by_test_id("field").unwrap();
+                ui.focus(id);
+                ui.compose_text(id, "draft");
+                turn.get().unwrap().set(true);
+                ui.flush();
+                let now = ui.find_by_test_id("field");
+                assert_eq!(now, Some(id), "{from}, then {to}, alone: {alone}");
+                assert_eq!(ui.widget(id).text, "draft");
+            }
+        }
+    }
+}
+
+/// Rows of one list key are told apart by the whole path; only those that
+/// have all of it in common go by their order.
+#[test]
+fn rows_of_one_list_key_go_by_the_whole_path() {
+    let (mut ui, s) = harness(|i| {
+        let rows = [
+            vec!["A", "B", "B", "C"],
+            vec!["B", "C", "A", "B"],
+            vec!["B", "A"],
+        ];
+        list_keyed(
+            move || rows[i as usize].clone(),
+            |_| 7,
+            |_, key| editor("row").placeholder(*key).key(*key),
+        )
+    });
+    // The widgets, in the order of the list.
+    let fields = |ui: &HeadlessUi, name: &str| -> Vec<WidgetId> {
+        let order = ui.core().document_order().into_iter();
+        let mut all: Vec<_> = order.flat_map(|(_, ids)| ids).collect();
+        all.retain(|id| ui.widget(*id).placeholder == name);
+        all
+    };
+    ui.flush();
+    let before = ["A", "B", "C"].map(|name| fields(&ui, name));
+    assert_eq!(before[1].len(), 2);
+    ui.compose_text(before[0][0], "draft");
+    s.set(1);
+    ui.flush();
+    assert_eq!(["A", "B", "C"].map(|name| fields(&ui, name)), before);
+    s.set(2);
+    ui.flush();
+    assert_eq!(fields(&ui, "A"), before[0]);
+    assert_eq!(fields(&ui, "B"), before[1][..1]);
 }

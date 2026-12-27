@@ -531,7 +531,7 @@ struct InvalidRows {
 }
 
 impl crate::view::KeyedDriver for InvalidRows {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+    fn plan(&mut self) -> Vec<(crate::view::ViewKey, View)> {
         let mut rows = self.inner.borrow_mut().plan();
         for (_, view) in &mut rows {
             mark_invalid(view, &self.invalid);
@@ -561,7 +561,7 @@ struct GatedRows {
 }
 
 impl crate::view::KeyedDriver for GatedRows {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+    fn plan(&mut self) -> Vec<(crate::view::ViewKey, View)> {
         let mut rows = self.inner.borrow_mut().plan();
         for (_, view) in &mut rows {
             gate_enabled(view, &self.gate, self.dim);

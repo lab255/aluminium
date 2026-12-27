@@ -3,6 +3,9 @@
 
 use super::{ElementKind, View};
 use crate::runtime::tree::NodeId;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::rc::Rc;
 
 /// The key of a view among its siblings: a string or a whole number the app
@@ -24,6 +27,9 @@ enum Key {
     Part(&'static str),
     Text(Rc<str>),
     Number(i128),
+    /// A row of a keyed list: a number of its own for each key of each list,
+    /// handed on while a row has that key ([`RowIds`]).
+    Row(u64),
     /// The keys of a view and of what is around it and passes it through (a
     /// scope), the outermost first: at least two, none of them a path.
     Path(Rc<[ViewKey]>),
@@ -40,9 +46,22 @@ impl ViewKey {
         ViewKey(Key::Part(name))
     }
 
-    /// Whether the app wrote it, rather than a component or the core.
+    /// Whether the app gave it, rather than a component or the core.
     pub(crate) fn is_the_apps(&self) -> bool {
-        matches!(self.0, Key::Text(_) | Key::Number(_) | Key::Path(_))
+        matches!(
+            self.0,
+            Key::Text(_) | Key::Number(_) | Key::Row(_) | Key::Path(_)
+        )
+    }
+
+    /// Whether it is that of a keyed list's row, or in one: those may be
+    /// there twice.
+    pub(crate) fn is_a_rows(&self) -> bool {
+        match &self.0 {
+            Key::Row(_) => true,
+            Key::Path(keys) => keys[0].is_a_rows(),
+            _ => false,
+        }
     }
 
     /// The key of something with this key around a view with the key
@@ -67,6 +86,47 @@ impl ViewKey {
     }
 }
 
+/// The keys of the rows a keyed list shows, whatever type the app's are of.
+/// Each has a number that no key of another list has, so what is carried
+/// over from another kind of list, or from one with keys of another type,
+/// matches none of its rows.
+pub(crate) struct RowIds<K>(HashMap<K, u64>);
+
+impl<K> Default for RowIds<K> {
+    fn default() -> Self {
+        RowIds(HashMap::new())
+    }
+}
+
+impl<K: Eq + Hash + Clone> RowIds<K> {
+    /// The numbers for `keys`, those of `self` where it had them, and each
+    /// key as the matching takes it. Equal keys are one.
+    pub(crate) fn next<'a>(&self, keys: impl Iterator<Item = &'a K>) -> (Self, Vec<ViewKey>)
+    where
+        K: 'a,
+    {
+        thread_local! {
+            static ROWS: Cell<u64> = const { Cell::new(0) };
+        }
+        let mut next = HashMap::with_capacity(keys.size_hint().0);
+        let ids = keys.map(|key| {
+            let known = || self.0.get(key).copied();
+            let new = || ROWS.replace(ROWS.get() + 1);
+            let id = match next.get(key) {
+                Some(id) => *id,
+                None => {
+                    let id = known().unwrap_or_else(new);
+                    next.insert(key.clone(), id);
+                    id
+                }
+            };
+            ViewKey(Key::Row(id))
+        });
+        let ids = ids.collect();
+        (RowIds(next), ids)
+    }
+}
+
 /// As the app wrote it, for a message.
 impl std::fmt::Display for ViewKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -75,6 +135,7 @@ impl std::fmt::Display for ViewKey {
             Key::Part(name) => f.write_str(name),
             Key::Text(text) => write!(f, "{text:?}"),
             Key::Number(number) => write!(f, "{number}"),
+            Key::Row(row) => write!(f, "row {row}"),
             Key::Path(keys) => {
                 for (i, key) in keys.iter().enumerate() {
                     let sep = if i > 0 { " > " } else { "" };

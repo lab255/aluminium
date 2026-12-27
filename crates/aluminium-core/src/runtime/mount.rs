@@ -5,7 +5,7 @@
 use super::context::BuildContextGuard;
 use super::interaction;
 use super::props::set_prop;
-use super::reconcile::{keyed_reconcile, reconcile_children};
+use super::reconcile::reconcile_children;
 use super::tree::NodeId;
 use super::{CoreInner, Host, HostRole};
 use crate::protocol::Prop;
@@ -198,13 +198,15 @@ pub(super) fn spawn_keyed_effect(
         driver.borrow_mut().go_on_from(keys);
     }
     spawn_rebuild_effect(rc, host, move |rc, host| {
-        let plan = driver.borrow_mut().plan();
+        let rows = driver.borrow_mut().plan();
         let keys = driver.borrow().keys();
         // The app's keys are dropped with the core released.
         let before = rc.borrow_mut().list_keys.insert(host, keys);
         drop(before);
         let boundaries = driver.borrow().rows_are_boundaries();
-        keyed_reconcile(rc, host, plan);
+        // A row goes by the list's key for it, and then by its view's.
+        let row = |(key, view): (_, View)| view.at(Place::new(None, Some(key), None));
+        reconcile_children(rc, host, rows.into_iter().map(row).collect());
         if boundaries {
             // Rebuild boundaries lay out as if absent; reused rows already
             // are, fresh ones become so here.

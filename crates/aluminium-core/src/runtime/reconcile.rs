@@ -164,9 +164,9 @@ fn unmount_at_once(inner: &mut CoreInner, host: NodeId, gone: impl Iterator<Item
     inner.forget(removed);
 }
 
-/// The children of `host` if `views` plainly take them over one by one: the
-/// matching would find the same, only slower. It is what most rebuilds of
-/// most elements are.
+/// The children of `host` if `views` plainly take them over one by one, none
+/// of them with a key or each with the one it had: the matching would find
+/// the same, only slower. It is what most rebuilds of most elements are.
 fn as_they_are(inner: &CoreInner, host: NodeId, views: &[View]) -> Option<Vec<NodeId>> {
     let host = inner.tree.key(host).ok()?;
     let children = &inner.tree.nodes[host].children;
@@ -178,12 +178,19 @@ fn as_they_are(inner: &CoreInner, host: NodeId, views: &[View]) -> Option<Vec<No
             view.node,
             ViewNode::Element(_) | ViewNode::Dyn(_) | ViewNode::Keyed(_)
         );
-        whole && view.place.is_none() && view.stands_for().is_none()
+        whole && view.stands_for().is_none()
     };
     let children = children.iter().zip(views).map(|(child, view)| {
         let item = inner.item(inner.tree.nodes[*child].id);
-        let known = item.place.is_some() || item.client.is_some();
-        let same = !known && view.shape().fits(item.shape);
+        let place = match (&item.place, &view.place) {
+            (None, None) => true,
+            (Some(old), Some(new)) => {
+                let alone = old.above.is_none() && new.above.is_none();
+                alone && old.app_key().is_some() && old.key == new.key
+            }
+            _ => false,
+        };
+        let same = place && item.client.is_none() && view.shape().fits(item.shape);
         (plain(view) && same).then(|| inner.tree.nodes[*child].id)
     });
     children.collect()
@@ -729,69 +736,6 @@ fn patch_style(rc: &Rc<RefCell<CoreInner>>, key: NodeId, kind: ElementKind, styl
     let mut inner = rc.borrow_mut();
     if let Ok(k) = inner.tree.key(key) {
         inner.tree.set_style(k, kind, style);
-    }
-}
-
-/// Reconcile a keyed host: `plan` pairs each new slot with the old child
-/// index that carried the same key (if any). Reused subtrees are patched in
-/// place and moved, logically (taffy child order) and natively (`Reorder`
-/// for the widgets that change position), so native sibling order follows
-/// document order without recreating anything. New slots are mounted
-/// directly at their position, so their `Create`s carry the right `before`.
-pub(super) fn keyed_reconcile(
-    rc: &Rc<RefCell<CoreInner>>,
-    host: NodeId,
-    plan: Vec<(Option<usize>, View)>,
-) {
-    let old: Vec<NodeId> = rc.borrow().tree.children(host);
-    enum Slot {
-        Reused(usize),
-        Fresh(Box<View>),
-    }
-    let mut used = vec![false; old.len()];
-    let mut slots: Vec<Slot> = Vec::with_capacity(plan.len());
-    for (from, view) in plan {
-        let reusable = from.filter(|&i| i < old.len() && !used[i]);
-        let slot = match reusable {
-            Some(i) => match try_patch_at(rc, old[i], i, view) {
-                Ok(()) => {
-                    used[i] = true;
-                    Slot::Reused(i)
-                }
-                Err(view) => Slot::Fresh(view),
-            },
-            None => Slot::Fresh(Box::new(view)),
-        };
-        slots.push(slot);
-    }
-    {
-        let mut inner = rc.borrow_mut();
-        let gone = old.iter().zip(&used).filter(|(_, used)| !**used);
-        unmount_at_once(&mut inner, host, gone.map(|(child, _)| *child));
-        // Install the surviving children in their new order, then move
-        // their native widgets to match.
-        let old_index: Vec<usize> = slots
-            .iter()
-            .filter_map(|slot| match slot {
-                Slot::Reused(i) => Some(*i),
-                Slot::Fresh(_) => None,
-            })
-            .collect();
-        let tree = &mut inner.tree;
-        let reused = old_index
-            .iter()
-            .map(|&i| tree.key(old[i]).expect("reused node is live"))
-            .collect();
-        let host_key = tree.key(host).expect("keyed host is live");
-        tree.reorder_children(host_key, reused, &old_index);
-    }
-    super::context::release_parked(rc);
-    // Fresh views go straight to their slot; everything before it is
-    // already in place.
-    for (index, slot) in slots.into_iter().enumerate() {
-        if let Slot::Fresh(view) = slot {
-            mount_view_at(rc, *view, host, Some(index));
-        }
     }
 }
 
