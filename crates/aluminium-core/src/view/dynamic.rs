@@ -4,6 +4,7 @@
 use super::{Column, DynView, KeyedDriver, KeyedView, ScopedView, View, ViewNode};
 use crate::reactive::{create_scope, dispose_scope, effect, signal, Memo, Scope, Signal};
 use crate::style::{Align, Style};
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -114,7 +115,7 @@ where
                 items,
                 key,
                 render,
-                prev: Vec::new(),
+                prev: Rc::default(),
             })),
         }),
     }
@@ -215,7 +216,7 @@ where
                             doomed,
                             sweep,
                             render: Rc::new(render),
-                            prev: Vec::new(),
+                            prev: Rc::default(),
                         })),
                     }),
                 }
@@ -309,7 +310,7 @@ struct RowsDriver<K, T> {
     /// Bumped to run the sweeper.
     sweep: Signal<u64>,
     render: Rc<dyn Fn(Memo<T>) -> View>,
-    prev: Vec<(K, usize)>,
+    prev: Rc<Vec<(K, usize)>>,
 }
 
 impl<K, T> KeyedDriver for RowsDriver<K, T>
@@ -319,6 +320,15 @@ where
 {
     fn rows_are_boundaries(&self) -> bool {
         true
+    }
+
+    fn keys(&self) -> Rc<dyn Any> {
+        self.prev.clone()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn Any>) -> bool {
+        let keys = keys.downcast().map(|keys| self.prev = keys);
+        keys.is_ok()
     }
 
     fn plan(&mut self) -> Vec<(Option<usize>, View)> {
@@ -353,7 +363,7 @@ where
                 })
                 .collect()
         };
-        self.prev = slots;
+        self.prev = Rc::new(slots);
         plan
     }
 }
@@ -364,16 +374,25 @@ struct ListDriver<K, I, KF, R> {
     items: I,
     key: KF,
     render: R,
-    prev: Vec<K>,
+    prev: Rc<Vec<K>>,
 }
 
 impl<T, K, I, KF, R> KeyedDriver for ListDriver<K, I, KF, R>
 where
-    K: Eq + std::hash::Hash + Clone,
+    K: Eq + std::hash::Hash + Clone + 'static,
     I: Fn() -> Vec<T>,
     KF: Fn(&T) -> K,
     R: Fn(usize, &T) -> View,
 {
+    fn keys(&self) -> Rc<dyn Any> {
+        self.prev.clone()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn Any>) -> bool {
+        let keys = keys.downcast().map(|keys| self.prev = keys);
+        keys.is_ok()
+    }
+
     fn plan(&mut self) -> Vec<(Option<usize>, View)> {
         let items = (self.items)(); // tracked read: re-fires the host effect
         let keys: Vec<K> = items.iter().map(|item| (self.key)(item)).collect();
@@ -395,7 +414,7 @@ where
                 })
                 .collect()
         };
-        self.prev = keys;
+        self.prev = Rc::new(keys);
         plan
     }
 }

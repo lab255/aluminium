@@ -542,6 +542,14 @@ impl crate::view::KeyedDriver for InvalidRows {
     fn rows_are_boundaries(&self) -> bool {
         self.inner.borrow().rows_are_boundaries()
     }
+
+    fn keys(&self) -> Rc<dyn std::any::Any> {
+        self.inner.borrow().keys()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool {
+        self.inner.borrow_mut().go_on_from(keys)
+    }
 }
 
 /// A keyed list whose rows are gated as they are built (see
@@ -563,6 +571,14 @@ impl crate::view::KeyedDriver for GatedRows {
 
     fn rows_are_boundaries(&self) -> bool {
         self.inner.borrow().rows_are_boundaries()
+    }
+
+    fn keys(&self) -> Rc<dyn std::any::Any> {
+        self.inner.borrow().keys()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool {
+        self.inner.borrow_mut().go_on_from(keys)
     }
 }
 

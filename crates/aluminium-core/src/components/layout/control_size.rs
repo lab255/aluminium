@@ -204,4 +204,12 @@ impl KeyedDriver for Inheriting {
     fn rows_are_boundaries(&self) -> bool {
         self.inner.borrow().rows_are_boundaries()
     }
+
+    fn keys(&self) -> Rc<dyn std::any::Any> {
+        self.inner.borrow().keys()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool {
+        self.inner.borrow_mut().go_on_from(keys)
+    }
 }

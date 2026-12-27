@@ -155,13 +155,20 @@ pub(super) fn spawn_keyed_effect(
     host: NodeId,
     driver: Rc<RefCell<dyn KeyedDriver>>,
 ) {
-    // Only this driver's first plan may lack key memory (a fresh mount, or
-    // a fresh driver after an ancestor rebuilt the host). Later, a plan
-    // with no matches means every old key left: those rows are destroyed,
-    // never reused by position for unrelated items.
-    let first = std::cell::Cell::new(true);
+    // After an ancestor rebuilt the host this is another driver, which goes
+    // on from the keys of the one before. Only if those were of another type
+    // does its first plan lack key memory. Otherwise a plan with no matches
+    // means every old key left: those rows are destroyed, never reused by
+    // position for unrelated items.
+    let before = rc.borrow().list_keys.get(&host).cloned();
+    let known = before.is_some_and(|keys| driver.borrow_mut().go_on_from(keys));
+    let first = std::cell::Cell::new(!known);
     spawn_rebuild_effect(rc, host, move |rc, host| {
         let plan = driver.borrow_mut().plan();
+        let keys = driver.borrow().keys();
+        // The app's keys are dropped with the core released.
+        let before = rc.borrow_mut().list_keys.insert(host, keys);
+        drop(before);
         let boundaries = driver.borrow().rows_are_boundaries();
         keyed_reconcile(rc, host, plan, first.replace(false));
         if boundaries {

@@ -102,6 +102,8 @@ pub(crate) struct CoreInner {
     /// Where a mounted view said it is among its siblings
     /// ([`View::key`](crate::view::View::key)), by its node.
     places: HashMap<NodeId, Rc<crate::view::Place>>,
+    /// The keys of each keyed list's rows, as its driver has them.
+    list_keys: HashMap<NodeId, Rc<dyn std::any::Any>>,
     /// Nodes that publish the width layout gave them
     /// ([`Interaction::shown_width`](crate::view::Interaction)).
     shown_widths: Vec<(NodeId, crate::reactive::Signal<f32>)>,
@@ -230,6 +232,8 @@ impl CoreInner {
         for node in removed.nodes {
             self.hosts.remove(&node);
             self.places.remove(&node);
+            let keys = self.list_keys.remove(&node);
+            self.presentation.park(keys);
         }
         for id in removed.widgets {
             // App closures (and what they capture) are dropped once the
@@ -420,6 +424,7 @@ impl UiCore {
             keyboard_platform: None,
             hosts: HashMap::new(),
             places: HashMap::new(),
+            list_keys: HashMap::new(),
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),
             press: None,

@@ -464,10 +464,9 @@ List(
   removals, and reorders; a pure reorder emits only `SetFrame`s. Reordering
   is expressed entirely through layout — the protocol has no move/reorder
   mutation and doesn't need one, since frames determine visual order.
-  Limits: duplicate keys pair up in order (surplus rows mount fresh) but
-  defeat identity tracking; and when an *outer* `Dyn` rebuilds around a
-  keyed list, the key memory lives in the rebuilt closure and is lost, so
-  that one rebuild degrades to the positional pass before keying resumes.
+  That holds when an *outer* `Dyn` builds the list again, too, with other
+  items at the same time. Duplicate keys pair up in order (surplus rows mount
+  fresh) but defeat identity tracking.
 * `list_keyed_with(items, key, |row: Memo<T>| view)` (Rust only for now):
   keyed like `list_keyed`, but each row gets its item as a `Memo<T>`, in
   the style of Solid's `<For>`. When an item's value changes and its key

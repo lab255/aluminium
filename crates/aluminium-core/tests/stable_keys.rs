@@ -216,3 +216,48 @@ fn labels_that_swap() {
         assert_eq!(now, first, "keyed: {keyed}");
     }
 }
+
+/// A keyed list that is built again by what it is in, with other items at
+/// the same time, goes on from the keys it had.
+#[test]
+fn a_keyed_list_keeps_its_rows_when_it_is_built_again() {
+    fn row(name: &&'static str) -> View {
+        TextInput::new().test_id(name.to_string()).into()
+    }
+    type Build = fn(Vec<&'static str>) -> View;
+    let lists: [(&str, Build); 2] = [
+        ("list_keyed", |names| {
+            list_keyed(move || names.clone(), |name| *name, |_, name| row(name))
+        }),
+        ("list_keyed_with", |names| {
+            let name = |name: Memo<&'static str>| row(&name.get_untracked());
+            list_keyed_with(move || names.clone(), |name| *name, name)
+        }),
+    ];
+    for (what, list) in lists {
+        let slot = std::rc::Rc::new(std::cell::Cell::new(None));
+        let to = slot.clone();
+        let mut ui = app(move || {
+            let names = signal(vec!["a", "kept", "b"]);
+            to.set(Some(names));
+            Dyn::new(move || list(names.get())).into()
+        });
+        let names: Signal<Vec<&'static str>> = slot.get().expect("built");
+        let kept = ui.find_by_test_id("kept").expect("the field");
+        ui.focus(kept);
+        ui.type_text(kept, "draft");
+        for now in [vec!["kept", "b"], vec!["new", "b", "kept"]] {
+            names.set(now.clone());
+            ui.flush();
+            assert_eq!(ui.find_by_test_id("kept"), Some(kept), "{what}, {now:?}");
+            assert_eq!(ui.focused(), Some(kept), "{what}, {now:?}");
+            assert_eq!(ui.widget(kept).text, "draft", "{what}, {now:?}");
+        }
+        // Rows of which none is left give their widgets to no other.
+        names.set(vec!["other"]);
+        ui.flush();
+        let other = ui.find_by_test_id("other").expect("a row");
+        assert_ne!(other, kept, "{what}");
+        assert_eq!(ui.widget(other).text, "", "{what}");
+    }
+}

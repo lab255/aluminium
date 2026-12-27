@@ -460,10 +460,18 @@ pub(crate) struct KeyedView {
 /// Runtime-facing face of a keyed list ([`list_keyed`]). Each call re-reads
 /// the item source (tracking it for the hosting effect) and returns, per new
 /// slot, the previous run's child index that carried the same key (if any)
-/// alongside the freshly rendered view. The driver owns the key memory, so
-/// key types never cross into the untyped runtime.
+/// alongside the freshly rendered view. The runtime sees the keys only as
+/// what one driver of a host hands on to the next.
 pub(crate) trait KeyedDriver {
     fn plan(&mut self) -> Vec<(Option<usize>, View)>;
+
+    /// The keys of the last plan, for the driver that takes this one's place
+    /// when what the list is in is built again.
+    fn keys(&self) -> Rc<dyn std::any::Any>;
+
+    /// Go on from the keys of the driver before. Those of another type are
+    /// another list's; whether they were taken.
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) -> bool;
 
     /// Each planned row is a rebuild boundary only, to be laid out as if
     /// absent (`list_keyed_with`).

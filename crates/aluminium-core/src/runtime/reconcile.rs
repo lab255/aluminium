@@ -257,9 +257,6 @@ fn patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(), Box
             })
         }
         ViewNode::Keyed(kv) if role == HostRole::Keyed => {
-            // A fresh driver has no key memory; its first plan degrades to
-            // the positional pass — the soundest reuse available when the
-            // keyed host itself was rebuilt by an ancestor.
             spawn_keyed_effect(rc, key, kv.driver);
             Ok(())
         }
@@ -727,8 +724,8 @@ fn patch_style(rc: &Rc<RefCell<CoreInner>>, key: NodeId, kind: ElementKind, styl
 /// document order without recreating anything. New slots are mounted
 /// directly at their position, so their `Create`s carry the right `before`.
 ///
-/// `first_plan` is true for a driver's first plan, the only one that can
-/// lack key memory.
+/// `first_plan` is true for the first plan of a driver that does not know
+/// the keys of the rows that are there.
 pub(super) fn keyed_reconcile(
     rc: &Rc<RefCell<CoreInner>>,
     host: NodeId,
@@ -736,10 +733,10 @@ pub(super) fn keyed_reconcile(
     first_plan: bool,
 ) {
     let old: Vec<NodeId> = rc.borrow().tree.children(host);
-    // No key memory at all (a fresh driver after an ancestor rebuilt this
-    // host): the positional pass is the soundest reuse. A driver that has
-    // planned before and matched nothing saw every old key leave, so its
-    // new items mount fresh (below) and the old rows are destroyed.
+    // No key memory at all (an ancestor built another list here, with keys
+    // of another type): the pass by order is the soundest reuse. A driver
+    // that knows the old keys and matched nothing saw every one leave, so
+    // its new items mount fresh (below) and the old rows are destroyed.
     if first_plan && !old.is_empty() && plan.iter().all(|(from, _)| from.is_none()) {
         let views = plan.into_iter().map(|(_, view)| view).collect();
         return reconcile_children(rc, host, views);
