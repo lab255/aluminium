@@ -9,6 +9,7 @@ use crate::reactive::{
     batch, create_scope, effect, memo, run_in_scope, scope_is_alive, signal, untrack,
     without_scope, Scope, Signal,
 };
+use crate::runtime::context::CURRENT_CORE;
 use crate::runtime::mount::{set_host, spawn_rebuild_effect};
 use crate::runtime::reconcile::reconcile_children;
 use crate::runtime::tree::store::{outer_field, LKey, Removed};
@@ -818,9 +819,57 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         queue: RefCell::new(Vec::new()),
         streamed,
         kept: RefCell::new(HashMap::new()),
+        on_another: RefCell::new(None),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
     Ok(())
+}
+
+/// The prop every kind takes with which a client says that the node, though
+/// it stays, stands for something else from now on (`Op::SetCompositeProp`).
+/// It has no value.
+pub(crate) const SUBJECT: &str = "subject";
+
+/// Run `f` when the client says that its node `id` stands for something else.
+pub(crate) fn on_another_subject(id: NodeId, f: Rc<dyn Fn()>) {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone());
+    let Some(core) = core.and_then(|core| core.upgrade()) else {
+        return;
+    };
+    let state = core.borrow().composite.composites.get(&id).cloned();
+    if let Some(state) = state {
+        let before = state.on_another.replace(Some(f));
+        drop(before);
+    }
+}
+
+/// The composite `state` stands for something else: what the user opened on it
+/// acts on what it stood for, so that closes, with nothing chosen.
+fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState) {
+    let menu = {
+        let inner = rc.borrow();
+        let widget = inner.presentation.menu_widget();
+        widget.filter(|widget| is_part_of(&inner, *widget, state.id))
+    };
+    if let Some(widget) = menu {
+        let handle = crate::runtime::context::host_handle(rc);
+        crate::view::presentation::close_menu_of(&handle, widget);
+    }
+    let close = state.on_another.borrow().clone();
+    if let Some(close) = close {
+        batch(|| close());
+    }
+}
+
+/// Whether `widget` is in what the composite `id` renders.
+fn is_part_of(inner: &CoreInner, widget: WidgetId, id: NodeId) -> bool {
+    let tree = &inner.tree;
+    let node = tree.node_of(widget).and_then(|node| tree.key(node).ok());
+    let mut nodes = std::iter::successors(node, |node| tree.nodes[*node].parent);
+    nodes.any(|node| {
+        let node = tree.nodes[node].id;
+        node == id || inner.composite.is_root_of(node, id)
+    })
 }
 
 fn set_prop(
@@ -830,6 +879,10 @@ fn set_prop(
     value: Value,
 ) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
+    if name == SUBJECT {
+        another_subject(rc, &state);
+        return Ok(());
+    }
     let Some(spec) = state.spec.prop(name) else {
         return Err(OpError::UnknownProp {
             id,

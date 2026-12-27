@@ -58,6 +58,8 @@ pub(crate) struct CompositeState {
     pub streamed: Signal<u64>,
     /// Objects the kind keeps across renders ([`Composite::keep`]).
     pub kept: RefCell<HashMap<std::any::TypeId, Rc<dyn std::any::Any>>>,
+    /// Closes what the node's picker has open ([`super::host::SUBJECT`]).
+    pub on_another: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 /// A text kind's edit count as the client sees it: it outlives the native

@@ -1176,6 +1176,46 @@ fn an_open_row_menu_keeps_what_it_was_opened_for() {
     }
 }
 
+/// The client hands the node on to other rows with the same keys, and says so:
+/// the open menu closes, though the new one would read the same. Without the
+/// word it goes on, as the node stands for what it stood for.
+#[test]
+fn an_open_row_menu_closes_when_its_node_stands_for_other_rows() {
+    for way in WAYS {
+        let (kind, build_rows, tables) = way;
+        for (title, tell) in [(Some("ada"), true), (Some("ada"), false), (None, true)] {
+            let at = format!("{way:?}, on {title:?}, told {tell}");
+            let mut ops = vec![
+                commands(vec![command("stop", 5)]),
+                create(1, kind),
+                prop(1, "buildRows", text(build_rows)),
+                items(kind, &["ada", "bea"]),
+                menu_of(1, &["stop"]),
+            ];
+            if kind == "Table" {
+                ops.push(name_column());
+            }
+            ops.push(open(1));
+            let mut ui = client_on(tables, &ops);
+            assert!(context_click(&mut ui, title), "{at}");
+            let item = ui.context_menu_item(&["stop"]).expect("a menu").id;
+            heard(&mut ui);
+            let subject = tell.then(|| prop(1, "subject", Value::Null));
+            let mut ops: Vec<Op> = subject.into_iter().collect();
+            ops.push(items(kind, &["ada", "bea"]));
+            apply(&mut ui, &ops);
+            assert_eq!(ui.context_menu.is_none(), tell, "{at}");
+            if tell {
+                let window = ui.windows.keys().next().copied();
+                ui.deliver(Event::MenuAction { item, window });
+                let events = heard(&mut ui);
+                let ran = events.iter().any(|e| matches!(e, AppEvent::Command { .. }));
+                assert!(!ran, "{at}: {events:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn only_a_kind_that_shows_a_menu_takes_one() {
     let ui = client(&[

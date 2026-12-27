@@ -8,6 +8,7 @@ use crate::components::shell::{
     Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab, Tabs,
     TabsStyle,
 };
+use crate::controls::Model;
 use crate::protocol::Icon;
 use crate::theme::WidthRange;
 use crate::tree::composite::PropDefault;
@@ -201,7 +202,7 @@ pub(crate) static SIDEBAR: CompositeSpec =
         if let Some(menu) = c.row_menu() {
             sidebar = sidebar.context_menu(move |key: String| menu(vec![key]));
         }
-        sidebar.into()
+        sidebar.build(Some(Model::Client(c.id())))
     })
     .doc(
         "Sections of destinations with one selection. Reports `Selected` with the \

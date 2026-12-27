@@ -2712,7 +2712,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 20: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 21: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2751,7 +2751,8 @@ described with [tables](#tables-pickers-and-cell-grids-wave-6) and fonts.
 Version 20 (W6-L2) lets a `SetToolbar` repeat the ids of items that stay, which
 the backend must then keep ([Toolbars](#toolbars)): the encoding of
 `SetToolbar` is as it was, so **a backend outside this repository has to be
-changed by hand**.
+changed by hand**. Version 21 (W6-Q) changes nothing for a backend: every
+composite kind takes `subject` in the ops ([BINDINGS.md](BINDINGS.md)).
 A message with any other version is refused
 with a version error.
 

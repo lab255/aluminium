@@ -224,6 +224,12 @@ pub(super) fn build(
         gone: Cell::new(false),
     });
     picker.follow_app();
+    let p = Rc::downgrade(&picker);
+    model.on_another(move || {
+        if let Some(p) = p.upgrade() {
+            p.cancel();
+        }
+    });
     if native {
         return native::build(&picker, has_palette, common);
     }

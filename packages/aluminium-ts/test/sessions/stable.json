@@ -639,5 +639,132 @@
     { "cmd": "click", "label": "Drop ada" },
     { "cmd": "choose", "path": ["Delete"], "refused": true },
     { "check": "text", "is": "did 3: ada, size 1" }
+  ] },
+  { "name": "an open menu of a list with the rows of another signal", "do": [
+    { "cmd": "contextMenu", "label": "Mate ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a table with the rows of another signal", "do": [
+    { "cmd": "row", "of": "Team", "index": 0, "do": "menu", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a sidebar with the rows of another signal", "do": [
+    { "cmd": "contextMenu", "label": "Nav ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a list with the rows of another store", "do": [
+    { "cmd": "click", "label": "Form" },
+    { "cmd": "contextMenu", "label": "Mate ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a table with the rows of another store", "do": [
+    { "cmd": "row", "of": "Team", "index": 0, "do": "menu", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a sidebar with the rows of another store", "do": [
+    { "cmd": "contextMenu", "label": "Nav ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a list with the rows of another array", "do": [
+    { "cmd": "click", "label": "Form" },
+    { "cmd": "contextMenu", "label": "Mate ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a table with the rows of another array", "do": [
+    { "cmd": "row", "of": "Team", "index": 0, "do": "menu", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a sidebar with the rows of another array", "do": [
+    { "cmd": "contextMenu", "label": "Nav ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a list that says nothing of its rows", "do": [
+    { "cmd": "click", "label": "Form" },
+    { "cmd": "contextMenu", "label": "Mate ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a table that says nothing of its rows", "do": [
+    { "cmd": "row", "of": "Team", "index": 0, "do": "menu", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "an open menu of a sidebar that says nothing of its rows", "do": [
+    { "cmd": "contextMenu", "label": "Nav ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true }
+  ] },
+  { "name": "a key says that a list is the same", "do": [
+    { "cmd": "click", "label": "Keys" },
+    { "cmd": "contextMenu", "label": "Mate ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "choose", "path": ["Remove"] },
+    { "check": "text", "is": "did team 1: ann, size 1" }
+  ] },
+  { "name": "a key says that a sidebar is the same", "do": [
+    { "cmd": "contextMenu", "label": "Nav ann", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "choose", "path": ["Remove"] },
+    { "check": "text", "is": "did team 1: ann, size 1" }
+  ] },
+  { "name": "the open menu of a select of another signal", "do": [
+    { "cmd": "pointer", "label": "Team size", "phase": "down" },
+    { "cmd": "pointer", "label": "Team size", "phase": "up" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Few" }, { "title": "Many" }] } },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Few" }, { "title": "Many" }] } },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Many"], "refused": true }
+  ] },
+  { "name": "an open colour panel of another signal", "do": [
+    { "cmd": "pointer", "label": "Team colour", "phase": "down" },
+    { "cmd": "pointer", "label": "Team colour", "phase": "up" },
+    { "cmd": "focus", "label": "Hue" },
+    { "cmd": "click", "label": "Same team" },
+    { "cmd": "focus", "label": "Hue" },
+    { "cmd": "click", "label": "Other team" },
+    { "cmd": "focus", "label": "Hue", "refused": true }
   ] }
 ]

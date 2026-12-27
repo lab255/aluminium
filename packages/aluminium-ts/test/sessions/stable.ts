@@ -1,6 +1,6 @@
 // What the app did not change keeps its widget: a field someone is composing
 // in, while what is around it changes and changes back, for stable.json.
-import { Column, Dyn, List, run, signal, Text, TextInput, ui, createHandle } from 'aluminium';
+import { Column, Dyn, List, RowStore, run, signal, Text, TextInput, ui, createHandle } from 'aluminium';
 import type { View } from 'aluminium';
 
 const warnings = signal<string[]>([]);
@@ -243,7 +243,7 @@ const size = signal(0);
 const menus = Dyn(() => {
   const now = turned.get();
   const rows = {
-    items: people.get(),
+    items: people,
     key: (name: string) => name,
     contextMenu: [{ title: verb.get(), onInvoke: (names: string[]) => did.set(`${now}: ${names.join(' ')}`) }],
   };
@@ -261,7 +261,56 @@ const menus = Dyn(() => {
   );
 });
 
-run({ title: 'Stable', width: 700, height: 1400 }, () =>
+/** Two teams whose rows have the same keys, in each form that rows come in. */
+const pair = () => ['ann', 'bob'];
+const teams = [0, 1].map(() => ({
+  signal: signal(pair()),
+  store: new RowStore(pair()),
+  array: pair(),
+  closure: () => pair(),
+  size: signal(0),
+  colour: signal('#336699'),
+}));
+const nav = () => pair().map((key) => ({ key, title: `Nav ${key}` }));
+const navs = [0, 1].map(() => ({ signal: signal(nav()), store: undefined, array: nav(), closure: nav }));
+const forms = ['signal', 'store', 'array', 'closure'] as const;
+const formAt = signal(0);
+const team = signal(0);
+const again = signal(0);
+const keyed = signal(false);
+/** What is open here is of one team: a rebuild leaves it, the other team closes it. */
+const mates = Dyn(() => {
+  const now = team.get() % 2;
+  const form = forms[formAt.get() % forms.length];
+  again.get();
+  const rows = {
+    items: form === 'closure' ? () => pair() : teams[now][form],
+    key: (name: string) => name,
+    contextMenu: [{ title: 'Remove', onInvoke: (gone: string[]) => did.set(`team ${now}: ${gone.join(' ')}`) }],
+  };
+  const key = (name: string) => (keyed.get() ? name : undefined);
+  return ui.VStack(
+    {},
+    // The key of a list is its rows', so its own goes round it.
+    small(ui.List({ ...rows, label: 'Mates', row: (name) => ({ title: `Mate ${name}` }) }), key('mates')),
+    ui.Table({
+      ...rows,
+      label: 'Team',
+      height: 120,
+      columns: [{ id: 'name', title: 'Name', cell: (name) => ({ text: name }) }],
+    }),
+    ui.Sidebar({
+      key: key('nav'),
+      height: 120,
+      items: form === 'closure' ? () => nav() : (navs[now][form] ?? navs[now].signal),
+      contextMenu: rows.contextMenu,
+    }),
+    ui.Select({ a11yLabel: 'Team size', items: ['Few', 'Many'], selected: teams[now].size, controlStyle: 'themed' }),
+    ui.ColorPicker({ a11yLabel: 'Team colour', value: teams[now].colour }),
+  );
+});
+
+run({ title: 'Stable', width: 700, height: 2400 }, () =>
   ui.Page(
     {},
     Dyn(() => Text(`case ${names[at.get()]}`)),
@@ -289,8 +338,13 @@ run({ title: 'Stable', width: 700, height: 1400 }, () =>
     ui.Button({ label: 'Again', onInvoke: () => turned.set(turned.peek() + 1) }),
     ui.Button({ label: 'Insert', onInvoke: () => people.set([`new ${people.peek().length}`, ...people.peek()]) }),
     ui.Button({ label: 'Drop ada', onInvoke: () => people.set(people.peek().filter((name) => name !== 'ada')) }),
+    ui.Button({ label: 'Form', onInvoke: () => formAt.set(formAt.peek() + 1) }),
+    ui.Button({ label: 'Other team', onInvoke: () => team.set(team.peek() + 1) }),
+    ui.Button({ label: 'Same team', onInvoke: () => again.set(again.peek() + 1) }),
+    ui.Button({ label: 'Keys', onInvoke: () => keyed.set(!keyed.peek()) }),
     ui.Button({ label: 'Another verb', onInvoke: () => verb.set('Delete') }),
     menus,
+    mates,
     Dyn(() => Text(`did ${did.get()}, size ${size.get()}`)),
     Dyn(() => Text(`${day.get()} ${colour.get()} ${second.get()}`)),
     // Another case is another view: one of these for each.

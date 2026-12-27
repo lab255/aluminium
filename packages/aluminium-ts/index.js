@@ -1926,11 +1926,44 @@ function unsetClientProp(wire) {
 /** The kinds whose menu is opened for rows, whose keys its handlers get. */
 const ROW_MENUS = new Set(['List', 'Table', 'Sidebar']);
 
+/** The signal or the items by which the components with something to open
+ *  tell what they are of. */
+const SUBJECTS = new Map([
+  ['List', (view) => view.rows.props.items],
+  ['Table', (view) => view.rows.props.items],
+  ['Sidebar', (view) => view.values.get('items')],
+  ['Select', (view) => view.values.get('selected')],
+  ...['DatePicker', 'TimePicker', 'DateTimePicker', 'ColorPicker'].map((name) => [name, (view) => view.values.get('value')]),
+]);
+
+/**
+ * Whether `view`, which takes the node `m` of `old`, is of something else:
+ * what the user has open there was for that, and closes. A key of the app's
+ * says that it is the same; so does the same signal, store or array of rows.
+ * In doubt a menu closes. A picker given its value as it is goes on, as it
+ * shows a new one at each step of a drag.
+ */
+function ofAnother(m, old, view) {
+  const { name } = view.spec;
+  const subject = SUBJECTS.get(name);
+  if (!subject || m.keys.length > 0 || m.inKeyed) return false;
+  const [before, now] = [subject(old), subject(view)];
+  const same = Object.is(before, now);
+  if (ROW_MENUS.has(name)) {
+    const footer = Object.is(old.values.get('footer'), view.values.get('footer')); // a sidebar's
+    return old.menu !== undefined && !(same && footer);
+  }
+  const isSignal = (value) => typeof value === 'object' && value !== null && typeof value.set === 'function';
+  if (name === 'Select') return !(same && isSignal(now));
+  return !same && (isSignal(before) || isSignal(now));
+}
+
 /** Apply the component `view` to the node `m`: see `configure`. */
 function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
   const old = fresh ? null : m.view;
   m.view = view;
+  if (old && ofAnother(m, old, view)) emit({ SetCompositeProp: { id: m.id, name: 'subject', value: 'Null' } });
 
   // Layout: one style, sent when it is not the one the node has.
   const style = { ...view.style };
@@ -2005,6 +2038,7 @@ function configureComponent(m, view, win, fresh, content) {
       host = { id: m.id, slot: slot.name, children: [] };
       m.slots.set(slot.name, host);
     }
+    host.keyed = passes(view) && (view.key !== undefined || m.keys.length > 0 || m.inKeyed);
     if (content) content.show(host);
     else if (typeof views === 'function') startSlot(host, view, slot, views, win);
     else reconcile(host, views || [], win);
@@ -2333,6 +2367,7 @@ class M {
     this.seq = 0;
     this.on = view.on;
     this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
+    this.inKeyed = false; // whether a scope round it has a part of that path
     this.key = undefined; // that path among its siblings, while they are matched
     this.name = undefined; // what it goes by without one, as it is shown
     this.label = ''; // a plain view's accessible name, as it is shown
@@ -2700,6 +2735,7 @@ function reconcile(host, views, win, found = views.map((v) => known(v, win)), se
   const next = found.map(({ view, own, content, held: asked }, i) => {
     if (asked !== null) for (const effect of asked) effect();
     const before = old[stays ? i : from[i]];
+    if (before !== undefined) before.inKeyed = host.keyed === true;
     const m = before === undefined ? mountInto(host, view, followedBy[i], win, content) : patch(host, before, view, win, content);
     m.keys = own;
     return m;

@@ -245,6 +245,13 @@ from it.
   the composite is shown are kept. No re-render, theme or new widget takes
   one again; any other prop re-renders the composite, and the
   reconciler patches only what changed.
+  Every kind takes one more name, `subject` (since `PROTOCOL_VERSION` 21,
+  the current one), with any value: the node stays and stands for something
+  else from now on (another account's rows, another record's date). A menu, a calendar or a colour panel the user has open on
+  it was for what it stood for, and closes with nothing chosen; a date or a
+  colour typed in a picker and not written yet is dropped. A binding
+  that hands a node on sends it before the new props, unless it knows that
+  both are of the same thing.
 * **Widget props**: `SetProp` on a composite sets a prop of the view it
   builds, if the kind takes it: its names are the schema's `clientProps`.
   Every kind with a view of its own takes `Hidden`; one that builds a

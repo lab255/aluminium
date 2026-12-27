@@ -452,8 +452,15 @@ signal and leave the object as it is.
 
 The handlers of a row menu get the keys of the rows it was opened for: the
 selection when the row is in it, and otherwise that row. The menu stays open
-while the rows change around those. It closes when one of them goes; over a
-native table, only once the table is built again.
+while the rows change around those, and closes when one of them goes or is
+disabled. Row keys tell rows apart only within one collection, so when the
+component around the list renders again, the menu stays open only if the list has
+the same `items`: the same signal, store or array. Pass the signal or store
+itself (`items: people`, not `people.get()`), or put a list that switches its
+source in a scope with a `key` for each source
+(`ui.ControlSizeScope({ key: accountId }, list)`; `ui.Sidebar` takes the `key`
+itself). A picker or `ui.Select` that is open closes in the same way where its
+signal is another one.
 
 ### Cell grids
 
@@ -524,6 +531,13 @@ text: `'2026-12-24'`, `'18:30'`, `'2026-12-24T18:30'`. A date that does not
 exist, or has a time zone, is an error that names the prop. `ui.ColorPicker`
 reports the hex code, and whether the change is final: a drag reports each
 step before the user lets go.
+
+A picker given a plain value (`value: colour.get()`) keeps an open panel and
+what is half typed when its component renders again, as each step of a drag may
+render it. Another value drops what was half typed, and the same one does not.
+So one that can show another record needs a `key` for each
+(`ui.ColorPicker({ key: record.id, value: record.colour })`), or a signal of the
+record's own.
 
 ```ts
 import { run, Shape, signal, Surface, Text, ui } from 'aluminium';

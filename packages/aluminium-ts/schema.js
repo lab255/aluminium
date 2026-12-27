@@ -6910,7 +6910,7 @@ export const schema = {
     "OptionAsMeta",
     "Figures"
   ],
-  "protocolVersion": 20,
+  "protocolVersion": 21,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [

@@ -319,6 +319,11 @@ pub(crate) struct PresentationState {
 }
 
 impl PresentationState {
+    /// The widget whose context menu is open.
+    pub(crate) fn menu_widget(&self) -> Option<WidgetId> {
+        self.context_menu.as_ref().map(|shown| shown.widget)
+    }
+
     /// Whether an alert (of `window`, or of the app) or a context menu is
     /// open: what a cell grid handing its focus on must not take it from
     /// (W6-D).
@@ -882,6 +887,12 @@ fn close_context_menu(handle: &HostHandle, which: impl Fn(&ShownContextMenu) -> 
     if let Some(scope) = scope {
         dispose_scope(scope);
     }
+}
+
+/// Take down the context menu of `widget`, if it is open: what that shows is
+/// another thing now.
+pub(crate) fn close_menu_of(handle: &HostHandle, widget: WidgetId) {
+    close_context_menu(handle, |shown| shown.widget == widget);
 }
 
 /// The scope of an opening of `widget`'s menu goes. If that menu is still

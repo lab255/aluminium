@@ -242,6 +242,12 @@ pub(super) fn build(
     });
     picker.note_terms();
     picker.follow_app();
+    let p = Rc::downgrade(&picker);
+    model.on_another(move || {
+        if let Some(p) = p.upgrade() {
+            p.cancel();
+        }
+    });
     let view = match native {
         Some(style) => native::build(&picker, style, common),
         None if inline => calendar::in_page(&picker, common),

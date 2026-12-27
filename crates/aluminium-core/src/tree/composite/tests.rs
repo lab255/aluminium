@@ -2460,6 +2460,77 @@ fn a_date_pickers_re_render_keeps_what_the_user_was_typing() {
     assert!(dump(&ui).contains("1998"), "{}", dump(&ui));
 }
 
+/// A node that stands for something else keeps nothing of what the user was
+/// doing in it: its panel closes, a date half typed is dropped, and the client
+/// hears of no value.
+#[test]
+fn a_picker_drops_what_was_not_written_when_it_stands_for_something_else() {
+    for update in ["Live", "OnCommit"] {
+        let mut c = Colours::open(&[("update", text(update))]);
+        c.key(Key::ArrowUp);
+        c.told();
+        c.set("subject", Value::Null);
+        assert!(!c.is_open(), "{update}");
+        c.set("value", text("#CC3333"));
+        assert!(c.told().is_empty(), "{update}");
+        assert!(dump(&c.ui).contains("#CC3333"), "{update}");
+    }
+}
+
+/// So does another value of the app's under what is half typed, with or
+/// without a word that it is of something else: the next key is of the new
+/// value, and the client hears nothing of the old.
+#[test]
+fn another_value_drops_what_was_half_typed_in_a_picker() {
+    for told in [true, false] {
+        let mut ui = client(&[
+            create(1, "DatePicker"),
+            prop(1, "value", text("2026-03-31")),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::VALUE | EventMask::TEXT,
+            },
+            create(100, "VStack"),
+            slot(100, "children", 1),
+            open(100),
+        ]);
+        ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+        ui.flush();
+        let press = |ui: &mut HeadlessUi, key| {
+            ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+            ui.flush();
+        };
+        press(&mut ui, Key::Character('1'));
+        press(&mut ui, Key::Character('9'));
+        ui.core().take_app_events();
+        let subject = told.then(|| prop(1, "subject", Value::Null));
+        let mut ops: Vec<Op> = subject.into_iter().collect();
+        ops.push(prop(1, "value", text("2024-05-06")));
+        ui.core().apply_ops(&ops).unwrap();
+        ui.flush();
+        press(&mut ui, Key::ArrowRight);
+        assert!(ui.core().take_app_events().is_empty(), "told {told}");
+        assert!(dump(&ui).contains("2024"), "{}", dump(&ui));
+
+        let mut c = Colours::open(&[]);
+        let hex = c.part("Hex").expect("the hex field");
+        c.ui.focus(hex);
+        c.ui.type_text(hex, "#ff");
+        c.apply(&[]);
+        c.told();
+        let mut ops = ops[..usize::from(told)].to_vec();
+        ops.push(prop(1, "value", text("#CC3333")));
+        c.apply(&ops);
+        if !told {
+            assert!(c.is_open(), "a plain value goes on");
+            assert_eq!(c.ui.widget(hex).text, "#CC3333");
+            c.key(Key::Enter);
+        }
+        assert!(c.told().is_empty(), "told {told}");
+        assert!(dump(&c.ui).contains("#CC3333"), "told {told}");
+    }
+}
+
 /// `Focus` on a picker in the page reaches the square, on the part the
 /// arrow keys left it on.
 #[test]
@@ -3567,6 +3638,40 @@ fn holds(widget: &crate::headless::FakeWidget, prop: &Prop) -> bool {
         Prop::AccessibilitySelected(b) => widget.chrome.a11y_selected == *b,
         Prop::AccessibilityRequired(b) => widget.chrome.a11y_required == *b,
         other => panic!("not read back: {other:?}"),
+    }
+}
+
+/// `subject` is the same word for every kind, so none has a prop, an alias or
+/// a widget prop of its own by that name, which would never be written.
+#[test]
+fn no_kind_has_a_prop_called_subject() {
+    let word = super::host::SUBJECT;
+    for spec in registry() {
+        let own = spec.prop(word).is_some();
+        let widgets = spec.client_props.iter();
+        let widgets = widgets.filter(|name| name.eq_ignore_ascii_case(word));
+        assert!(!own && widgets.count() == 0, "{}", spec.name);
+    }
+}
+
+/// Every kind takes it, with any value, when it is made and when it is shown,
+/// and sends the backend nothing for it.
+#[test]
+fn every_kind_takes_subject() {
+    for spec in registry() {
+        let made = [create(1, spec.name), prop(1, "subject", Value::Null)];
+        let core = UiCore::new(App::new());
+        core.init();
+        let taken = core.apply_ops(&made);
+        assert!(taken.is_ok(), "{}: {taken:?}", spec.name);
+
+        let mut ui = client(&filled(spec));
+        for value in [Value::Null, Value::Bool(true), text("another")] {
+            let batch = apply_and_take(&mut ui, &[prop(1, "subject", value)]);
+            assert!(batch.is_empty(), "{}: {batch:?}", spec.name);
+        }
+        let other = ui.core().apply_ops(&[prop(1, "subjects", Value::Null)]);
+        assert!(other.is_err(), "{}: only that word", spec.name);
     }
 }
 

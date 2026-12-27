@@ -21,8 +21,19 @@ pub(crate) enum Model {
     /// The signal the app gave it.
     Signal(SignalKey),
     /// The value of a client's node, whose own signal is a new one each
-    /// time the kind is built.
+    /// time the kind is built. The client says so when the node is of
+    /// something else ([`Model::on_another`]).
     Client(NodeId),
+}
+
+impl Model {
+    /// Have `f` run when the client says that its node, which stays, stands
+    /// for something else from now on, before it hears of what that is.
+    pub(crate) fn on_another(self, f: impl Fn() + 'static) {
+        if let Model::Client(id) = self {
+            crate::tree::composite::host::on_another_subject(id, Rc::new(f));
+        }
+    }
 }
 
 /// A themed control's interaction state: hovered, pressed (a pointer press

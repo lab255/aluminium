@@ -901,6 +901,9 @@ not written yet, and the day the calendar's keyboard focus is on, with its
 month. It goes on only in a picker of the same signal. Where the value, the
 limits, or the parts shown or their order changed in that rebuild, the app's
 value stands. A day that new limits rule out gives way to the chosen one.
+A picker of one signal that can show another record needs a key for each
+(`.key(record_id)`): the same signal says that it is the same, and a value the
+two records share does not even drop what was half typed.
 
 An open calendar stays open through such a rebuild, with its month, its
 focus and its place, for the picker of the same signal that takes over the
@@ -1044,7 +1047,7 @@ that rebuild, the app's colour stands.
 An open panel stays open through such a rebuild, in the middle of a drag too,
 for the picker of the same signal that takes over the widget; Escape still
 goes back to the colour from before it opened. It closes where there is none,
-as an open calendar does. So with
+as an open calendar does, and needs a key for each record as that does. So with
 `ColorUpdate::Live` the `Dyn` around the picker may read its colour. Each change
 then builds all that is in it, so where that is much, keep the picker outside.
 
