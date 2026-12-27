@@ -14,7 +14,7 @@ use super::{Column, ElementBuilder, Row, Surface, View, ViewNode};
 use crate::protocol::{ButtonRole, Key, Prop, Rect, Size, SurfaceRole, WindowId};
 use crate::runtime::modal_focus::ModalFocus;
 use crate::runtime::overlay::{mount_overlay, OverlayMount};
-use crate::runtime::FocusHandle;
+use crate::runtime::{held, FocusHandle};
 use crate::style::{Align, Dim, Justify, Style};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -150,7 +150,9 @@ struct StatusPopover {
 impl OverlayHandle {
     /// Take the overlay down (its widgets are destroyed). A popover gives
     /// focus back ([`FocusOnClose`]) and runs its `on_dismiss`, once. Does
-    /// nothing once closed.
+    /// nothing once closed. Called while a scope is built, it closes at once,
+    /// and the focus goes back at the scope's turn, after the views in front
+    /// of it are mounted.
     pub fn close(&self) {
         if let Some(popover) = &self.window {
             if !popover.closed.replace(true) {
@@ -932,6 +934,9 @@ impl Popover {
     /// `on_dismiss` does not run. Scroll the anchor into view first
     /// ([`FocusHandle::scroll_to_visible`]) and show it once it is.
     ///
+    /// Shown while something is built, it goes by where the anchor was before
+    /// the rebuild.
+    ///
     /// [`WindowPlacement::StatusItem`]: crate::protocol::WindowPlacement::StatusItem
     /// [`Capabilities::status_item_popover`]: crate::Capabilities::status_item_popover
     pub fn show(self) -> OverlayHandle {
@@ -1070,9 +1075,17 @@ impl Popover {
         *slot.borrow_mut() = Some(handle.clone());
         // An anchor in a table's hosted cell: its row stays built while
         // the popover is open, though it scrolls out of view.
-        if let Some(widget) = anchor_focus.and_then(|a| a.widget()) {
+        if let Some(anchor) = anchor_focus {
             let open = handle.clone();
-            crate::runtime::hold_anchor(widget, Rc::new(move || open.is_open()));
+            let keep = move || {
+                if let Some(widget) = anchor.widget() {
+                    crate::runtime::hold_anchor(widget, Rc::new(move || open.is_open()));
+                }
+            };
+            match held::early() {
+                true => held::hold(keep),
+                false => keep(),
+            }
         }
         handle
     }

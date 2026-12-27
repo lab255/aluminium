@@ -22,7 +22,7 @@ use crate::protocol::{
 };
 use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
 use crate::rows::{Info, Out, Overscan, RowContent, RowSource, RowStore, RowsCore};
-use crate::runtime::{FocusHandle, OwnerReply, WidgetOwner};
+use crate::runtime::{held, FocusHandle, OwnerReply, WidgetOwner};
 use crate::theme::{use_theme, Length, Space, TextRole};
 use crate::view::{Element, ElementKind, Menu, View, ViewNode};
 use std::borrow::Cow;
@@ -306,13 +306,29 @@ impl<K: 'static> RowsHandle<K> {
     /// Scroll so the row of `key` shows, aligned as `align` says. A list
     /// that builds every row brings it into view (`Nearest`). Returns
     /// whether the row is in a mounted list.
-    pub fn scroll_to(&self, key: &K, align: RowAlign) -> bool {
+    ///
+    /// Called while a scope is built
+    /// ([`ThemeScope::new_with`](crate::ThemeScope::new_with)), it is done at the
+    /// scope's turn, after the views in front of it are mounted, and `true`
+    /// only means that it was taken.
+    pub fn scroll_to(&self, key: &K, align: RowAlign) -> bool
+    where
+        K: Clone,
+    {
+        if held::early() {
+            let (rows, key) = (self.clone(), key.clone());
+            held::hold(move || {
+                rows.scroll_to(&key, align);
+            });
+            return true;
+        }
         let target = self.0.target.borrow().as_ref().and_then(Weak::upgrade);
         target.is_some_and(|t| t.scroll_to(key, align))
     }
 
     /// The rows in view, as indexes; the whole list where every row is
-    /// built.
+    /// built. While something is built, those from before the rebuild; what
+    /// reads them runs again when they change.
     pub fn visible_rows(&self) -> Memo<Range<usize>> {
         let visible = self.0.visible;
         memo(move || visible.get())

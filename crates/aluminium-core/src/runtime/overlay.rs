@@ -186,6 +186,11 @@ impl OverlayMount {
     /// Ask for focus on the widget that had it when the overlay was
     /// shown, if it is still there.
     pub(crate) fn refocus_opener(&self) {
+        if super::held::early() {
+            // The opener may be about to go.
+            let mount = self.clone();
+            return super::held::hold(move || mount.refocus_opener());
+        }
         let (Some(id), Some(core)) = (self.opener, self.core.upgrade()) else {
             return;
         };

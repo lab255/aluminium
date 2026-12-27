@@ -1,5 +1,6 @@
 //! Reconciliation: patch live subtrees against freshly built views.
 
+use super::held::{self, Held};
 use super::interaction;
 use super::matching::{self, Item};
 use super::mount::{
@@ -66,7 +67,10 @@ impl Drop for ReusedText {
 /// The scopes around the views are built first, each once and all before
 /// anything is matched, so that every view says what it is: the path of its
 /// keys, and which of the client's nodes it stands for. What the views hold
-/// is built as each is patched or mounted, after all those before it.
+/// is built as each is patched or mounted, after all those before it. So a
+/// scope's builder runs before the views in front of it are mounted and
+/// before what goes is unmounted; what it asks of a handle waits for the
+/// scope's turn ([`held`]).
 pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>) {
     if rc.borrow().tree.kind(host) == Some(ElementKind::SplitView) {
         return reconcile_panes(rc, host, views);
@@ -75,7 +79,13 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
     if let Some(children) = children {
         return patch_in_place(rc, host, &children, views);
     }
-    let views: Vec<View> = views.into_iter().map(resolved).collect();
+    let (views, helds): (Vec<View>, Vec<Held>) = views
+        .into_iter()
+        .map(|view| match view.node {
+            ViewNode::Scoped(_) => held::during(|| resolved(view)),
+            _ => (view, Held::default()),
+        })
+        .unzip();
     let children = rc.borrow().tree.children(host);
     let (claims, clients) = {
         let inner = rc.borrow();
@@ -102,7 +112,8 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
     // Everything before a view is in its place when its turn comes. A client
     // node removed meanwhile mounts nothing, and leaves no gap.
     let mut placed = Placed { last: None };
-    for (view, claim) in views.into_iter().zip(claims) {
+    for ((view, held), claim) in views.into_iter().zip(helds).zip(claims) {
+        held.send();
         let view = match claim {
             None => view,
             Some(index) => match try_patch(rc, children[index], view) {

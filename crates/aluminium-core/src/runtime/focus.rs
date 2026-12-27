@@ -104,7 +104,16 @@ impl FocusHandle {
     /// the current mutation batch; the backend reports the change with
     /// `FocusChanged`. Called before the widget is mounted, the request
     /// waits for it.
+    ///
+    /// Called while a scope is built ([`ThemeScope::new_with`](crate::ThemeScope::new_with),
+    /// what a `Form` or a list builds), it is done at the scope's turn, after
+    /// the views in front of it are mounted: with the widget the handle has
+    /// then.
     pub fn focus(&self) {
+        if super::held::early() {
+            let handle = self.clone();
+            return super::held::hold(move || handle.focus());
+        }
         let target = self.slot.target.borrow().clone();
         match target.and_then(|(id, core)| Some((id, core.upgrade()?))) {
             Some((id, core)) => request_focus(&core, id),
@@ -123,6 +132,10 @@ impl FocusHandle {
     /// waits for a later mount. For focus the core gives back on its own,
     /// which must not land later on a widget remounted meanwhile.
     pub(crate) fn focus_if_mounted(&self) {
+        if super::held::early() {
+            let handle = self.clone();
+            return super::held::hold(move || handle.focus_if_mounted());
+        }
         let live = self
             .slot
             .target
@@ -155,7 +168,8 @@ impl FocusHandle {
     /// Scroll the bound widget into view in every scroll view containing
     /// it (`Mutation::ScrollToVisible`, applied after the batch so its
     /// frame is current). Does nothing while unbound. For keyboard
-    /// navigation in lists.
+    /// navigation in lists. While a scope is built it waits for the scope's
+    /// turn, as [`focus`](Self::focus) does.
     pub fn scroll_to_visible(&self) {
         self.emit(|id| crate::protocol::Mutation::ScrollToVisible { id });
     }
@@ -167,13 +181,36 @@ impl FocusHandle {
     /// The effects of signal writes made before the call (a prop the same
     /// handler set) run first, so their mutations precede this one, as in
     /// the program.
-    pub(crate) fn emit(&self, make: impl FnOnce(WidgetId) -> crate::protocol::Mutation) -> bool {
+    ///
+    /// While a scope is built before its turn, the mutation waits for that
+    /// ([`held`](super::held)), and `true` means that it was taken.
+    pub(crate) fn emit(
+        &self,
+        make: impl FnOnce(WidgetId) -> crate::protocol::Mutation + 'static,
+    ) -> bool {
         self.emit_if(|_| true, make)
     }
 
     /// [`emit`](Self::emit), where the widget's backend has what `has`
     /// asks for; `false` (and nothing sent) where it has not.
     pub(crate) fn emit_if(
+        &self,
+        has: impl FnOnce(&crate::protocol::Capabilities) -> bool + 'static,
+        make: impl FnOnce(WidgetId) -> crate::protocol::Mutation + 'static,
+    ) -> bool {
+        if super::held::early() {
+            let handle = self.clone();
+            super::held::hold(move || {
+                handle.emit_now(has, make);
+            });
+            return true;
+        }
+        self.emit_now(has, make)
+    }
+
+    /// [`emit_if`](Self::emit_if), never held: whether it was sent. For what
+    /// a widget's owner sends on its own.
+    pub(crate) fn emit_now(
         &self,
         has: impl FnOnce(&crate::protocol::Capabilities) -> bool,
         make: impl FnOnce(WidgetId) -> crate::protocol::Mutation,
@@ -263,7 +300,8 @@ impl FocusHandle {
 
     /// Whether the bound widget has keyboard focus, as last reported by the
     /// backend. Not reactive: read it in a handler, or use `.on_focus()` to
-    /// track focus in a signal.
+    /// track focus in a signal. While something is built it tells of before
+    /// the rebuild.
     pub fn is_focused(&self) -> bool {
         let target = self.slot.target.borrow();
         match target.as_ref() {
@@ -321,7 +359,8 @@ impl FocusHandle {
         (next != id).then_some(next)
     }
 
-    /// The widget this handle is bound to, if it is mounted.
+    /// The widget this handle is bound to, if it is mounted. While something
+    /// is built, the one from before the rebuild.
     pub fn widget(&self) -> Option<WidgetId> {
         self.slot.target.borrow().as_ref().map(|(id, _)| *id)
     }
