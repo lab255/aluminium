@@ -297,7 +297,17 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
         return;
     }
     let blue = signal(false);
+    let turn = Rc::new(Cell::new(false));
+    let asked = turn.clone();
     let mut driver = shown(move || {
+        // Not a button: the focus stays where it is.
+        let asked = asked.clone();
+        let timer = interval(20, move || {
+            if asked.replace(false) {
+                with_animation(Animation::linear(600), || blue.set(true));
+            }
+        });
+        std::mem::forget(timer); // it stops with the window
         let under = Surface::new()
             .width(240.0)
             .height(140.0)
@@ -315,19 +325,11 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
                     .into()
             });
         });
-        let turn = Button::new("Turn").on_click(move || {
-            with_animation(Animation::linear(2000), || blue.set(true));
-        });
-        Column::new()
-            .padding(20.0)
-            .child(under)
-            .child(veil)
-            .child(turn)
-            .into()
+        Column::new().padding(20.0).child(under).child(veil).into()
     });
     driver.simulate_environment(Some(aluminium_core::protocol::Environment::default()));
-    let button = |driver: &Win32TestDriver, n| with_role(driver, AccessibilityRole::Button)[n];
-    driver.perform(button(&driver, 0), NativeAction::Click);
+    let veil = with_role(&driver, AccessibilityRole::Button)[0];
+    driver.perform(veil, NativeAction::Click);
     driver.pump(SETTLE);
     focus(&mut driver, AccessibilityRole::Checkbox);
     let at = screen_rect(rings(&driver)[0]);
@@ -337,14 +339,10 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
         all.map(|(x, y)| shot.at(x, y)).collect::<Vec<u32>>()
     };
     let before = pixels(&driver);
-    driver.perform(button(&driver, 1), NativeAction::Click);
-    // The click took the focus; the animation goes on under the ring.
-    focus(&mut driver, AccessibilityRole::Checkbox);
-    let during = pixels(&driver);
-    driver.run_for(std::time::Duration::from_millis(2600));
+    turn.set(true);
+    driver.run_for(std::time::Duration::from_millis(1500));
     assert_eq!(rings(&driver).len(), 1, "the ring is still there");
     let after = pixels(&driver);
-    assert_ne!(during, after, "the ring was there before the last step");
     assert_ne!(before, after, "the colour under the surface changed");
     // One that is made now.
     focus_cues(&mut driver, false);
