@@ -333,6 +333,13 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
             ui.focus(id);
         }
         "focused" => return Ok(json!(ui.focused().map(|id| id.0))),
+        "editing" => {
+            let editing = |id: WidgetId| {
+                let w = &ui.widgets[&id];
+                json!({ "id": id.0, "label": w.a11y_label, "text": w.text, "composing": w.composing })
+            };
+            return Ok(json!(ui.focused().map(editing)));
+        }
         "adjust" => {
             let id = named(ui, command, RANGE)?;
             ui.adjust_accessibility(id, number(command, "value")?);

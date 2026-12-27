@@ -68,7 +68,7 @@ export async function playSession(open, name) {
   }
 }
 
-export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept'];
+export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable'];
 
 /** The scripted sessions of a host, and the alert an app quits under. */
 export async function runScriptedSessions(open, host) {

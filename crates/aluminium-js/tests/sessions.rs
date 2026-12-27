@@ -132,6 +132,12 @@ fn inputs() {
     play("inputs");
 }
 
+/// What the app did not change keeps its widget.
+#[test]
+fn stable() {
+    play("stable");
+}
+
 #[test]
 fn an_alert_is_answered_when_the_app_quits() {
     let ScriptApp { app, errors, .. } = load_app(&session("alert-quit.ts")).expect("load");

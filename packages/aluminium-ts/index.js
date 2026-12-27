@@ -1499,7 +1499,7 @@ export function Show(cond, view) {
 
 /**
  * One view per item of a reactive list, stacked vertically. Without `key`
- * the rows are reconciled by position. With `key(item, index)`, a row
+ * the rows are matched in order. With `key(item, index)`, a row
  * whose key survives keeps its nodes (and native widgets) through
  * insertions, removals and reorders; moved rows are moved, not rebuilt.
  */
@@ -1508,7 +1508,7 @@ export function List(items, render, key) {
   const v = new V('keyed');
   v.items = items;
   v.render = render;
-  v.key = key;
+  v.keyOf = key; // not `key`, which is what a view goes by among its siblings
   return v;
 }
 
@@ -1966,11 +1966,11 @@ function configureComponent(m, view, win, fresh) {
     let host = m.slots.get(slot.name);
     if (!host) {
       if (views === undefined) continue;
-      host = { id: m.id, slot: slot.name, children: [], keys: null };
+      host = { id: m.id, slot: slot.name, children: [] };
       m.slots.set(slot.name, host);
     }
     if (typeof views === 'function') startSlot(host, view, slot, views, win);
-    else reconcileSlot(host, views || [], win);
+    else reconcile(host, views || [], win);
   }
 
   if (view.adapter) view.adapter.configure(m, view, win, fresh);
@@ -1993,15 +1993,8 @@ function startSlot(host, view, slot, builder, win) {
     } catch (e) {
       report(`error in the children of ui.${view.spec.name}`, e);
     }
-    untrack(() => reconcileSlot(host, views, win));
+    untrack(() => reconcile(host, views, win));
   });
-}
-
-/** By key where every child has one, else by position. */
-function reconcileSlot(host, views, win) {
-  const keys = views.map((v) => v.key);
-  if (views.length > 0 && keys.every((k) => k !== undefined)) reconcileKeyed(host, keys, views, win);
-  else reconcile(host, views, win);
 }
 
 function componentEvent(m, seq, kind) {
@@ -2288,7 +2281,8 @@ class M {
     this.children = [];
     this.seq = 0;
     this.on = view.on;
-    this.keys = null; // keyed hosts: the key of each child
+    this.key = undefined; // among its siblings
+    this.name = undefined; // what it goes by without one
     this.mask = 0; // the events the node listens for
     this.win = win;
     this.theme = null; // the theme set on the node, as JSON
@@ -2502,16 +2496,210 @@ function forget(m) {
   if (m.handle) m.handle._detach(m);
 }
 
-/** Reconcile `parent`'s children with `views`, by position. */
-function reconcile(parent, views, win) {
-  const old = parent.children;
-  const next = [];
-  const shared = Math.min(old.length, views.length);
-  for (let i = 0; i < shared; i++) next.push(patch(parent, old[i], views[i], win));
-  for (let i = shared; i < old.length; i++) remove(old[i]);
-  for (let i = shared; i < views.length; i++) next.push(mountInto(parent, views[i], null, win));
-  parent.children = next;
-  parent.keys = null;
+/**
+ * Reconcile `host`'s children with `views`: each view takes over the child
+ * that `claims` finds for it, and the others are mounted. Children move so
+ * that only those outside the longest run that kept its order do.
+ */
+function reconcile(host, views, win, keys = views.map((v) => v.key ?? undefined)) {
+  const old = host.children;
+  const names = views.map(nameOf);
+  const from = claims(old, views, keys, names);
+  const kept = new Set(from);
+  old.forEach((child, i) => {
+    if (!kept.has(i)) remove(child);
+  });
+  // Move them, the last first, so that what a child goes before is there.
+  const stay = longestIncreasing(from);
+  const followedBy = new Array(views.length); // the next child that is kept
+  let before = null;
+  for (let i = views.length - 1; i >= 0; i--) {
+    followedBy[i] = before;
+    if (from[i] < 0) continue;
+    const m = old[from[i]];
+    if (!stay.has(i)) insert(host, m, before);
+    before = m.id;
+  }
+  const next = views.map((view, i) => {
+    const m = from[i] < 0 ? mountInto(host, view, followedBy[i], win) : patch(host, old[from[i]], view, win);
+    m.key = keys[i];
+    m.name = names[i];
+    return m;
+  });
+  host.children = next;
+}
+
+/** The prop a kind's nodes are known by where they have no key. */
+const NAMED_BY = new Map([
+  ['Field', 'label'],
+  ['LabeledContent', 'label'],
+  ['NavigableRow', 'label'],
+  ['Section', 'title'],
+]);
+
+/** What a form's row or section goes by without a key: its label or title. */
+function nameOf(view) {
+  if (!(view instanceof Component) || !NAMED_BY.has(view.spec.name)) return undefined;
+  const value = view.values.get(NAMED_BY.get(view.spec.name));
+  try {
+    const name = isReactive(value) ? untrack(() => read(value)) : value;
+    return typeof name === 'string' && name !== '' ? name : undefined;
+  } catch {
+    return undefined; // reported where it is shown
+  }
+}
+
+/** Whether a view may be the next of a mounted child: of its kind. */
+function alike(m, view) {
+  const old = m.view;
+  if (old instanceof Component || view instanceof Component) return old.spec === view.spec;
+  return old.kind === view.kind;
+}
+
+/** Kinds with nothing of the user's in them: less is lost with one. */
+const PLAIN = new Set(['text', 'divider', 'spacer', 'image', 'progressBar', 'Text', 'Divider', 'Image', 'Icon', 'ProgressBar', 'ProgressView']);
+
+/**
+ * For each of `views`, the index of the child of `old` it takes over, or -1.
+ * The rule is the core's (crates/aluminium-core/src/runtime/matching.rs): by
+ * key; without one by name, where as many on each side have it; and then in
+ * order, between the neighbours that matched, by kind.
+ */
+function claims(old, views, keys, names) {
+  const from = new Array(views.length).fill(-1);
+  const taken = new Array(old.length).fill(false);
+  const add = (o, n) => {
+    from[n] = o;
+    taken[o] = true;
+  };
+  const keyed = (n) => keys[n] !== undefined;
+  const pool = new Map();
+  old.forEach((m, o) => {
+    if (m.key === undefined) return;
+    if (!pool.has(m.key)) pool.set(m.key, []);
+    pool.get(m.key).push(o);
+  });
+  const seen = new Set();
+  keys.forEach((key, n) => {
+    if (key === undefined) return;
+    if (seen.has(key)) warnTwice(key);
+    seen.add(key);
+    const free = pool.get(key);
+    // Of one key twice, the first is the first and the second the second.
+    if (free && free.length) add(free.shift(), n);
+  });
+
+  const named = (list) => {
+    const at = new Map();
+    list.forEach((name, i) => {
+      if (name === undefined) return;
+      if (at.has(name)) at.get(name).push(i);
+      else at.set(name, [i]);
+    });
+    return at;
+  };
+  const oldNames = named(old.map((m) => (m.key === undefined ? m.name : undefined)));
+  for (const [name, now] of named(names.map((name, n) => (keyed(n) ? undefined : name)))) {
+    const before = oldNames.get(name);
+    if (before?.length === now.length) now.forEach((n, i) => add(before[i], n));
+  }
+
+  const worth = (o, n) => {
+    if (!alike(old[o], views[n])) return 0;
+    const { spec, kind } = old[o].view;
+    return PLAIN.has(spec ? spec.name : kind) ? 1 : 2;
+  };
+  const matched = [...from];
+  const gone = [...taken];
+  for (let start = 0; start < views.length; start++) {
+    if (matched[start] >= 0) continue;
+    let end = start;
+    while (end < views.length && matched[end] < 0) end++;
+    // What was after the one before these, or before the one after them.
+    let between = [];
+    for (let o = start > 0 ? matched[start - 1] + 1 : 0; o < old.length && !gone[o]; o++) between.push(o);
+    if (between.length === 0 && end < views.length) {
+      for (let o = matched[end] - 1; o >= 0 && !gone[o]; o--) between.unshift(o);
+    }
+    between = between.filter((o) => !taken[o] && old[o].key === undefined);
+    const fresh = [];
+    for (let n = start; n < end; n++) if (!keyed(n)) fresh.push(n);
+    for (const [o, n] of align(between, fresh, worth)) add(o, n);
+    start = end;
+  }
+  // What has no name either is told by its order alone. One that has is not:
+  // a field that left and another that came elsewhere are two fields.
+  const left = [];
+  old.forEach((m, o) => {
+    if (!taken[o] && m.key === undefined && m.name === undefined) left.push(o);
+  });
+  const rest = [];
+  from.forEach((o, n) => {
+    if (o < 0 && !keyed(n) && names[n] === undefined) rest.push(n);
+  });
+  for (const [o, n] of align(left, rest, worth)) add(o, n);
+  return from;
+}
+
+/** The most comparisons `align` makes for the changed middle of a list. */
+const MOST_COMPARED = 1 << 16;
+
+/**
+ * The most of `old` and `next` that pair up in order: first of what is worth
+ * most, then of the rest. `worth(o, n)` is 0 for two that cannot.
+ */
+function align(old, next, worth) {
+  const pairs = [];
+  let start = 0;
+  let oldEnd = old.length;
+  let nextEnd = next.length;
+  while (start < oldEnd && start < nextEnd && worth(old[start], next[start]) > 0) {
+    pairs.push([old[start], next[start]]);
+    start++;
+  }
+  while (oldEnd > start && nextEnd > start && worth(old[oldEnd - 1], next[nextEnd - 1]) > 0) {
+    pairs.push([old[--oldEnd], next[--nextEnd]]);
+  }
+  const rows = oldEnd - start;
+  const columns = nextEnd - start;
+  if (rows === 0 || columns === 0) return pairs;
+  if (rows * columns > MOST_COMPARED) {
+    // Too many to search: what is in the same place.
+    for (let i = 0; i < Math.min(rows, columns); i++) {
+      if (worth(old[start + i], next[start + i]) > 0) pairs.push([old[start + i], next[start + i]]);
+    }
+    return pairs;
+  }
+  // The longest common subsequence, one of worth 2 counting for more than
+  // all of worth 1 together.
+  const most = new Uint32Array((rows + 1) * (columns + 1));
+  const at = (o, n) => o * (columns + 1) + n;
+  const both = (o, n) => {
+    const w = worth(old[start + o], next[start + n]);
+    return w === 0 ? 0 : (w === 2 ? Math.min(rows, columns) + 1 : 1) + most[at(o + 1, n + 1)];
+  };
+  for (let o = rows - 1; o >= 0; o--) {
+    for (let n = columns - 1; n >= 0; n--) {
+      most[at(o, n)] = Math.max(both(o, n), most[at(o + 1, n)], most[at(o, n + 1)]);
+    }
+  }
+  for (let o = 0, n = 0; o < rows && n < columns; ) {
+    const here = most[at(o, n)];
+    if (here === 0) break;
+    if (both(o, n) === here) pairs.push([old[start + o++], next[start + n++]]);
+    else if (most[at(o + 1, n)] === here) o++;
+    else n++;
+  }
+  return pairs;
+}
+
+let warnedTwice = false;
+
+/** Say once that a list has a key twice. */
+function warnTwice(key) {
+  if (warnedTwice) return;
+  warnedTwice = true;
+  console.warn(`the key ${JSON.stringify(key)} is on two views of one list, so they are told apart by their order alone: a key must be unique among its siblings`);
 }
 
 function startDyn(m, view, win) {
@@ -2541,7 +2729,7 @@ function startKeyed(m, view, win) {
     try {
       ({ items, keys, views } = withWindow(win, () => {
         const items = Array.from(view.items());
-        const keys = items.map((item, i) => view.key(item, i));
+        const keys = items.map((item, i) => view.keyOf(item, i));
         const views = items.map((item, i) => toView(view.render(item, i)));
         return { items, keys, views };
       }));
@@ -2550,49 +2738,8 @@ function startKeyed(m, view, win) {
       report('error in List builder', e);
       return;
     }
-    untrack(() => reconcileKeyed(m, keys, views, win));
+    untrack(() => reconcile(m, views, win, keys));
   });
-}
-
-/**
- * Reconcile a keyed host: rows whose key survives are patched in place,
- * new keys mount, vanished keys are removed, and rows are moved so that
- * only those outside the longest run that kept its order move.
- */
-function reconcileKeyed(host, keys, views, win) {
-  const oldChildren = host.children;
-  const oldKeys = host.keys || [];
-  const pool = new Map();
-  oldKeys.forEach((k, i) => {
-    if (!pool.has(k)) pool.set(k, []);
-    pool.get(k).push(i);
-  });
-  // Old position reused by each new row, or -1.
-  const from = keys.map((k) => {
-    const free = pool.get(k);
-    return free && free.length ? free.shift() : -1;
-  });
-  const kept = new Set(from.filter((i) => i >= 0));
-  oldChildren.forEach((child, i) => {
-    if (!kept.has(i)) remove(child);
-  });
-  const stay = longestIncreasing(from);
-  const next = new Array(keys.length);
-  let before = null;
-  for (let i = keys.length - 1; i >= 0; i--) {
-    let node;
-    if (from[i] < 0) {
-      node = mountInto(host, views[i], before, win);
-    } else {
-      node = oldChildren[from[i]];
-      if (!stay.has(i)) insert(host, node, before);
-      node = patch(host, node, views[i], win);
-    }
-    next[i] = node;
-    before = node.id;
-  }
-  host.children = next;
-  host.keys = keys;
 }
 
 /** Indexes (into `seq`) of a longest strictly increasing run of non-negative values. */

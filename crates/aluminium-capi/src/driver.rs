@@ -30,6 +30,7 @@
 //! | `click` | `label` | clicks the button with this text, native or drawn | `null` |
 //! | `clickId` | `id` | clicks the widget | `null` |
 //! | `type` | `label` or `id`, `text` | replaces an input's text, as typed | `null` |
+//! | `compose` | `label` or `id`, `text` | an input method composes: the input's text is this, of which some is marked | `null` |
 //! | `submit` | `label` or `id` | presses Enter in an input | `null` |
 //! | `key` | `window`, `key`, `modifiers` (as on the wire: `"Enter"` or `{"Character":"s"}`, shift 1, control 2, alt 4, meta 8) | presses a key in a window | `null` |
 //! | `toggle` | `label` or `id` | flips the checkbox with this text or accessible name | `null` |
@@ -69,6 +70,7 @@
 //! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
 //! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |
 //! | `focused` | | | the focused widget, or `null` |
+//! | `editing` | | | of the focused widget its `id`, `label`, `text` and whether some of that is being composed (`composing`), or `null` |
 //! | `adjust` | `label` or `id`, `value` | an assistive technology sets a range | `null` |
 //!
 //! A `label` or `of` names a widget among those the command can act on; one
@@ -277,6 +279,10 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
         "type" => {
             let id = parts::named(ui, command, parts::EDITOR)?;
             ui.type_text(id, text(command, "text")?);
+        }
+        "compose" => {
+            let id = parts::named(ui, command, parts::EDITOR)?;
+            ui.compose_text(id, text(command, "text")?);
         }
         "submit" => {
             let id = parts::named(ui, command, parts::EDITOR)?;

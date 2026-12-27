@@ -1022,7 +1022,7 @@ export function Show(cond: () => boolean, view: () => Child): DynBuilder;
 /**
  * One view per item of a reactive list, stacked vertically. Every row
  * re-renders when `items()` changes and is patched in place. Without `key`
- * rows are matched by position; with `key(item, index)`, a row whose key
+ * rows are matched in order; with `key(item, index)`, a row whose key
  * survives keeps its native widgets through insertions, removals and
  * reorders (moved rows are moved, not rebuilt).
  */
