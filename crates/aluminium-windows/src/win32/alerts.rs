@@ -70,9 +70,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DestroyWindow, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW,
-    IsChild, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, SetWindowsHookExW,
-    UnhookWindowsHookEx, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_TYPEMASK, GA_ROOT, GWL_STYLE, HHOOK,
-    IDCANCEL, MSG, MSGF_DIALOGBOX, WH_MSGFILTER, WM_CHAR, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
+    IsChild, PeekMessageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
+    SetWindowsHookExW, UnhookWindowsHookEx, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_TYPEMASK, GA_ROOT,
+    GWL_STYLE, HHOOK, IDCANCEL, MSG, MSGF_DIALOGBOX, PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE,
+    PM_QS_POSTMESSAGE, PM_REMOVE, WH_MSGFILTER, WM_CHAR, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
     WM_KEYUP, WM_LBUTTONDOWN, WM_NULL,
 };
 
@@ -989,12 +990,10 @@ struct KeyRules {
     /// A task dialog's button does not tell its id, only the notification of
     /// its press does ([`DialogKeys::refuses`]).
     destructive: Vec<i32>,
-    /// Return went down, and the press it makes has not come yet: a task
-    /// dialog posts itself one (`TDM_CLICK_BUTTON`), which arrives after
-    /// whatever was in the queue, the key's release too.
+    /// The message the dialog's loop handled last is Return. The press it
+    /// made, if any, is in the queue ([`take_back_return`]), or was refused
+    /// already ([`DialogKeys::refuses`]).
     returned: bool,
-    /// The message the dialog's loop is on is Return or its press.
-    returning: bool,
     /// The task dialog, once created. Its loop runs the keys of dialogs
     /// opened meanwhile through the filter too (a file chooser's).
     dialog: Option<isize>,
@@ -1031,7 +1030,6 @@ impl DialogKeys {
                 moved: false,
                 destructive,
                 returned: false,
-                returning: false,
                 dialog: None,
             })
         });
@@ -1058,10 +1056,11 @@ impl DialogKeys {
     }
 
     /// Whether the press of `button`, an id, in the innermost dialog must do
-    /// nothing (`TDN_BUTTON_CLICKED`): it is destructive, and Return pressed
-    /// it.
+    /// nothing (`TDN_BUTTON_CLICKED`): it is destructive, and the dialog is
+    /// still handling the Return that pressed it. One that it posted instead
+    /// never gets here ([`take_back_return`]).
     pub(super) fn refuses(button: i32) -> bool {
-        let refuses = |r: &KeyRules| r.returning && r.destructive.contains(&button);
+        let refuses = |r: &KeyRules| r.returned && r.destructive.contains(&button);
         KEY_RULES.with_borrow(|rules| rules.last().is_some_and(refuses))
     }
 }
@@ -1143,28 +1142,86 @@ fn note_focus(msg: &MSG) {
     });
 }
 
-/// The dialog's loop is about to handle `msg`: is what it presses Return's?
-fn note_return(msg: &MSG) {
-    let pressed = msg.message == WM_KEYDOWN || msg.message == WM_LBUTTONDOWN;
-    let enter = msg.message == WM_KEYDOWN && msg.wParam.0 == usize::from(VK_RETURN.0);
-    let click = msg.message == TDM_CLICK_BUTTON.0 as u32;
+/// A task dialog does not press its button while it handles Return: it posts
+/// itself the press (`TDM_CLICK_BUTTON`, with the button's id), behind
+/// whatever else was in the queue. Here its loop has got `msg`, the first
+/// message since. The queue has kept its order and held no press when Return
+/// went in ([`press_waiting`]), so the first one there now is Return's, no
+/// matter what comes before it: one of a `Destructive` button is taken out.
+/// True when that press is `msg` itself.
+fn take_back_return(msg: &MSG) -> bool {
+    let after_return = KEY_RULES.with_borrow_mut(|rules| {
+        let rules = rules.last_mut()?;
+        let returned = std::mem::take(&mut rules.returned);
+        let dialog = rules.dialog.filter(|_| returned)?;
+        Some((HWND(dialog as *mut _), rules.destructive.clone()))
+    });
+    let Some((dialog, destructive)) = after_return else {
+        return false;
+    };
+    let destroys = |press: &MSG| destructive.contains(&(press.wParam.0 as i32));
+    if msg.hwnd == dialog && msg.message == TDM_CLICK_BUTTON.0 as u32 {
+        return destroys(msg);
+    }
+    if press_waiting(dialog, PM_NOREMOVE).is_some_and(|press| destroys(&press)) {
+        press_waiting(dialog, PM_REMOVE);
+    }
+    false
+}
+
+/// The first press posted to `dialog` that its loop has not got yet.
+fn press_waiting(dialog: HWND, how: PEEK_MESSAGE_REMOVE_TYPE) -> Option<MSG> {
+    let press = TDM_CLICK_BUTTON.0 as u32;
+    let mut msg = MSG::default();
+    // Posted messages only: no other thread's call is let in meanwhile.
+    // SAFETY: msg is valid for writes; filtered to this window and message.
+    let found = unsafe {
+        let how = how | PM_QS_POSTMESSAGE;
+        PeekMessageW(&mut msg, Some(dialog), press, press, how)
+    };
+    // A `WM_QUIT` passes every filter.
+    (found.as_bool() && msg.message == press).then_some(msg)
+}
+
+/// The dialog's loop is about to handle `msg`. True for a Return that comes
+/// too late: a button is pressed already, by Space, the pointer or another
+/// Return, and the dialog has yet to hear of it.
+fn note_return(msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wParam.0 != usize::from(VK_RETURN.0) {
+        return false;
+    }
+    let dialog = KEY_RULES.with_borrow(|rules| rules.last().and_then(|r| r.dialog));
+    // SAFETY: a plain query.
+    let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+    if dialog != Some(key(root)) {
+        return false;
+    }
+    if press_waiting(root, PM_NOREMOVE).is_some() {
+        return true;
+    }
     KEY_RULES.with_borrow_mut(|rules| {
         if let Some(rules) = rules.last_mut() {
-            rules.returning = enter || (click && rules.returned);
-            rules.returned = enter || (rules.returned && !click && !pressed);
+            rules.returned = true;
         }
     });
+    false
 }
 
 unsafe extern "system" fn dialog_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == MSGF_DIALOGBOX as i32 && lparam.0 != 0 && !ROUTING.get() {
         // SAFETY: for WH_MSGFILTER, lparam points at the MSG being filtered.
         let msg = unsafe { *(lparam.0 as *const MSG) };
+        let taken_back = take_back_return(&msg);
         note_focus(&msg);
+        if taken_back {
+            return LRESULT(1);
+        }
         if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && filter_key(&msg) {
             return LRESULT(1);
         }
-        note_return(&msg);
+        if note_return(&msg) {
+            return LRESULT(1);
+        }
     }
     // SAFETY: passing the hook on.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

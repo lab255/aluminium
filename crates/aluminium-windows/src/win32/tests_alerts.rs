@@ -436,6 +436,90 @@ fn return_on_a_focused_destructive_button_presses_nothing_and_space_presses_it()
     }
 }
 
+/// Review round 2, finding 1: a task dialog posts itself the press that Return
+/// makes, behind what is in the queue already. Whatever comes in between,
+/// Return on a `Destructive` button presses nothing, and Space and the pointer
+/// press it, right after a refused Return too. All of it is in the queue
+/// before the dialog's loop gets any.
+#[test]
+fn a_return_with_more_keys_behind_it_never_presses_a_destructive_button() {
+    use super::tests_drawn_alerts::key;
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetFocus, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+    const RETURN: u16 = VK_RETURN.0;
+    const SPACE: u16 = VK_SPACE.0;
+    /// Stands for a click of the pointer.
+    const CLICK: u16 = 0;
+    let _serial = serial();
+    let results = Results::default();
+    let mut driver = start(alert_app(results.clone(), 1, false));
+    // SAFETY: a plain query.
+    let focus = || unsafe { GetFocus() };
+    // What is typed at once, first the button it is typed on (Delete is 0,
+    // Keep 1), and the answer.
+    let cases: [(usize, &[u16], Option<usize>); 9] = [
+        (0, &[RETURN, VK_SHIFT.0], None),
+        (0, &[RETURN, VK_TAB.0], None),
+        (0, &[RETURN, u16::from(b'X')], None),
+        (0, &[RETURN, RETURN, VK_SHIFT.0], None),
+        (0, &[RETURN, SPACE], Some(0)),
+        (0, &[RETURN, VK_SHIFT.0, SPACE], Some(0)),
+        (0, &[RETURN, CLICK], Some(0)),
+        (0, &[SPACE, RETURN, VK_SHIFT.0], Some(0)),
+        (1, &[RETURN, VK_SHIFT.0], Some(1)),
+    ];
+    for (on, typed, answer) in cases {
+        let what = format!("{typed:?} on button {on}");
+        results.borrow_mut().clear();
+        driver.hold_next_alert();
+        driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+        driver.pump(SETTLE * 4);
+        assert!(driver.alert_dialog().is_some(), "{what}: no alert");
+        let keep = focus();
+        if on == 0 {
+            key(&mut driver, VK_TAB.0);
+            assert_ne!(focus(), keep, "{what}: Tab reaches Delete");
+        }
+        let button = focus();
+        let post = |message: u32, wparam: usize, lparam: isize| {
+            // SAFETY: a post to a live window of this thread.
+            unsafe { PostMessageW(Some(button), message, WPARAM(wparam), LPARAM(lparam)) }.unwrap()
+        };
+        for vk in typed {
+            if *vk == CLICK {
+                let mut r = RECT::default();
+                // SAFETY: a plain query on a live window.
+                unsafe { GetClientRect(button, &mut r) }.unwrap();
+                let middle = ((r.bottom / 2) << 16 | (r.right / 2)) as isize;
+                post(WM_LBUTTONDOWN, 1, middle);
+                post(WM_LBUTTONUP, 0, middle);
+            } else {
+                post(WM_KEYDOWN, usize::from(*vk), 1);
+                post(WM_KEYUP, usize::from(*vk), 0xC000_0001u32 as isize);
+            }
+        }
+        driver.run_for(SETTLE * 6);
+        let wanted: Vec<_> = answer.into_iter().map(Some).collect();
+        assert_eq!(*results.borrow(), wanted, "{what}");
+        assert_eq!(driver.alert_dialog().is_some(), answer.is_none(), "{what}");
+        if answer.is_none() {
+            // Still there for one that may press it.
+            if focus() != button {
+                key(&mut driver, VK_TAB.0);
+            }
+            assert_eq!(focus(), button, "{what}: Delete again");
+            key(&mut driver, SPACE);
+            driver.run_for(SETTLE * 4);
+            assert_eq!(*results.borrow(), [Some(0)], "{what}: then Space");
+        }
+    }
+}
+
 /// Without a default nothing is chosen at first, so Return does nothing on
 /// the button that the focus starts on; once Tab has moved it to one that is
 /// not `Destructive`, that button takes Return.
