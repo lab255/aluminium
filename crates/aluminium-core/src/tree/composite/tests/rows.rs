@@ -305,6 +305,47 @@ fn a_view_that_comes_after_its_row_left_is_disposed() {
     }
 }
 
+/// A page of the client's goes with a list further down in it, inside a node
+/// that is no composite. That detaches the list first: what is in the cells
+/// of its native table ends before the table does.
+#[test]
+fn a_list_whose_page_goes_ends_its_views_first() {
+    for build_rows in ["All", "Visible"] {
+        // A detail is a view of the core's own in a native row.
+        let mut item = view_row("List", "a", 71);
+        if let Value::Record(fields) = &mut item {
+            fields.push(("detail".into(), text("12")));
+        }
+        let ops = [
+            create(1, "List"),
+            prop(1, "buildRows", text(build_rows)),
+            listed(vec![item]),
+            create(2, "VStack"),
+            slot(2, "children", 1),
+            column(3),
+            insert(3, 2),
+            create(4, "Page"),
+            slot(4, "children", 3),
+            create(5, "VStack"),
+            slot(5, "children", 4),
+            open(5),
+        ];
+        let mut ui = client_on(true, &ops);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "the view");
+        assert!(ui.has_text("the view"), "{build_rows}");
+        // The headless backend refuses to destroy a widget around another.
+        apply(&mut ui, &[Op::RemoveNode { id: NodeId(4) }]);
+        let (more, released, _) = cells(&heard(&mut ui));
+        assert_eq!(
+            (more, released),
+            (vec![], vec![wanted[0].0]),
+            "{build_rows}"
+        );
+        assert!(!ui.has_text("the view"), "{build_rows}");
+    }
+}
+
 #[test]
 fn a_replaced_row_has_its_view_built_anew() {
     for way in WAYS {

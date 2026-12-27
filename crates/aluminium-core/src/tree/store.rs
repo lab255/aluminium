@@ -1470,18 +1470,8 @@ impl Tree {
             self.retired.insert(node.id);
         }
         if let Some(id) = node.widget {
-            // A table's cell roots go first: their widgets are inside it.
             if node.kind == ElementKind::Table {
-                let cells: Vec<LKey> = self
-                    .cells
-                    .iter()
-                    .filter(|c| c.cell.table == id)
-                    .map(|c| c.root)
-                    .collect();
-                self.cells.retain(|c| c.cell.table != id);
-                for root in cells {
-                    self.remove_subtree(root, removed);
-                }
+                self.remove_cells(id, removed);
             }
             self.mutations.push(Mutation::Destroy { id });
             self.widget_lookup.remove(&id);
@@ -1508,6 +1498,22 @@ impl Tree {
         if let Some(parent) = parent {
             self.taffy.mark_dirty(parent).expect("taffy mark_dirty");
             self.layout_dirty = true;
+        }
+    }
+
+    /// Remove what is mounted in the cells of `table`, which goes: its cell
+    /// roots are nobody's children, and their widgets are inside it.
+    fn remove_cells(&mut self, table: WidgetId, removed: &mut Removed) {
+        let of_it = |c: &TreeCell| c.cell.table == table;
+        let roots: Vec<LKey> = self
+            .cells
+            .iter()
+            .filter(|c| of_it(c))
+            .map(|c| c.root)
+            .collect();
+        self.cells.retain(|c| !of_it(c));
+        for root in roots {
+            self.remove_subtree(root, removed);
         }
     }
 
@@ -1566,6 +1572,9 @@ impl Tree {
             props.push(Prop::Text(text.clone()));
         }
         self.nodes[key].create_props = sent_on_create(props);
+        if self.nodes[key].kind == ElementKind::Table {
+            self.remove_cells(id, removed);
+        }
         self.mutations.push(Mutation::Destroy { id });
         self.pending_creates.remove(&id);
         self.widget_lookup.remove(&id);
