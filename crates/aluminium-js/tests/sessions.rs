@@ -151,6 +151,14 @@ fn rejected() {
     assert_eq!(reported.len(), 3, "{reported:?}");
 }
 
+/// Each refusal comes with a toast or a font in the turn, which the core has in
+/// a batch of its own; it cannot read the font either.
+#[test]
+fn turned() {
+    let reported = play_with("turned", "rejected");
+    assert_eq!(reported.len(), 9, "{reported:?}");
+}
+
 /// Rows that cannot be shown are never the ones of another account.
 #[test]
 fn broken() {

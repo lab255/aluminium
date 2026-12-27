@@ -257,10 +257,14 @@ from it.
   in a picker and not written yet is dropped. A binding that hands a node on
   sends it in the batch with the new props, unless it knows that both are of
   the same thing. The core takes it anywhere in the batch: nothing that a
-  rebuild in front of it keeps for the control goes to the node. Send it last
-  all the same. The core stops at the op it refuses, and a number it has must
-  not be ahead of what it shows. Every one means something else, also with the
-  number the node had; what that is for is below.
+  rebuild in front of it keeps for the control goes to the node. What it is
+  sent with does matter: **a `subject` goes only in a batch that holds all that
+  changes in what the node shows under it, and last in there.** The core stops
+  at the op it refuses and goes on with the next batch, so with the rows in one
+  batch and their `subject` in a later one, a refusal of the first would leave
+  the old rows under the new number, and a choice in them would reach the new
+  ones. Every one means something else, also with the number the node had; what
+  that is for is below.
 
   **Late events.** The core and the app run apart, so what the user did may
   reach the binding after it went on. Each `Node` event has the `subject` the
@@ -281,8 +285,10 @@ from it.
     both, so an edit of what the binding believes is there is not enough: the
     next thing it sends for the node has to be all of it (`items`, not
     `rows`), with a new `subject`, also where the node stands for the same.
-    If two were on their way at the refusal, the second may have arrived
-    without what the first one brought: neither number is right any more.
+    A `subject` that was on its way at the refusal may have arrived without
+    what was sent before it, another `subject` or edits of the rows. If the
+    node has not named it yet, it proves nothing, and its events are dropped
+    too.
   * A binding that cannot tell whether a new value is another record or the
     next step of a drag sends no `subject`, and then the event is taken for
     the new one. That is a picker given a plain value in the npm package: it

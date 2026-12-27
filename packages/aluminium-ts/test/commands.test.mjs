@@ -8,16 +8,22 @@ import { test, run } from './harness.mjs';
 
 let runtime;
 let ops = [];
+/** The same ops, by batch. */
+let batches = [];
 const reported = [];
 globalThis[Symbol.for('aluminium.host')] = {
   attach: (to) => (runtime = to),
-  send: (batch) => ops.push(...JSON.parse(batch)),
+  send: (batch) => {
+    const all = JSON.parse(batch);
+    batches.push(all);
+    ops.push(...all);
+  },
   report: (context, error) => reported.push(`${context}: ${error.message}`),
   teardown() {},
   platform: 'macos',
 };
-const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, useWindow } = await import('../index.js');
-const { __internals: internals } = await import('../index.js');
+const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, registerFont, useWindow } = await import('../index.js');
+const { __internals: internals, __coverage: coverage } = await import('../index.js');
 const { register } = await import('../shell.js');
 
 /** What is shown, made again for each test. */
@@ -36,6 +42,7 @@ runtime.start();
 async function sent(call) {
   runtime.dispatch([]);
   ops = [];
+  batches = [];
   call();
   runtime.dispatch([]);
   return ops;
@@ -387,6 +394,67 @@ test('the core hears last whose rows they are, also when a row asks for somethin
   assert.equal(now.at(-1).SetCompositeProp?.name, 'subject');
 });
 
+test('the rows of another store and their number are of one batch, whatever is asked for in between', async () => {
+  const asks = [() => showToast({ message: 'there', window: one }), () => registerFont('None', '/no/such/font.ttf')];
+  for (const ask of asks) {
+    const { stores, at, props } = await listOfTwo((title, at) => ({ title: `${at.peek()} ${title}` }));
+    // Outside a handler, each write is seen to at once.
+    const now = await sent(() => {
+      stores[0].push(named('cyd'));
+      at.set(1);
+      ask();
+      stores[1].push(named('dan'));
+      ask();
+    });
+    assert.deepEqual(props(now), ['rows', 'rows', 'rows', 'subject']);
+    const own = batches.filter((batch) => props(batch).length > 0);
+    assert.deepEqual(own.length, 1);
+    assert.equal(batches.length, 3);
+  }
+});
+
+test('what is asked for in the turn does not hold back a list that went', async () => {
+  const { at, node } = await listOfTwo((title, at) => ({ title: `${at.peek()} ${title}` }));
+  await sent(() => {
+    at.set(1);
+    shown.set(() => Text(''));
+    showToast({ message: 'there', window: one });
+  });
+  const removed = batches.findIndex((batch) => batch.some((op) => op.RemoveNode));
+  const after = batches.slice(removed + 1).flat();
+  assert.deepEqual(after.filter((op) => op.SetCompositeProp?.id === node), []);
+});
+
+// Those that were made have callbacks, which the core never has to give back.
+test('rows that fail to come hold nothing', async () => {
+  for (const edits of [false, true]) {
+    const lost = {
+      get name() {
+        throw new Error('no name');
+      },
+    };
+    const stores = [new RowStore([named('ada')]), new RowStore([])];
+    const at = signal(0);
+    const list = ui.List({ items: () => stores[at.get()], key: ({ name }) => name, row: ({ name }) => ({ title: name, accessory: name === 'ada' ? undefined : () => Text(name) }) });
+    await sent(() => shown.set(() => Text('')));
+    await sent(() => shown.set(() => list));
+    const counts = [];
+    for (let i = 0; i < 4; i++) {
+      if (edits) {
+        await sent(() => stores[0].splice(1, 0, [named(`new ${i}`), lost]));
+        await sent(() => stores[0].splice(1, 2));
+      } else {
+        stores[1].setAll([named(`new ${i}`), lost]);
+        await sent(() => at.set(1));
+        await sent(() => at.set(0));
+      }
+      counts.push(coverage.held().callbacks);
+    }
+    assert.deepEqual(new Set(counts.slice(1)).size, 1, `${edits ? 'edits' : 'another store'}: ${counts}`);
+    assert.equal(reported.splice(0).length, 4);
+  }
+});
+
 test('nor does it hear of a list that is gone again', async () => {
   const { at, props } = await listOfTwo();
   const now = await sent(() => {
@@ -500,6 +568,27 @@ test('a scope at the root of a window has its content fill it, and takes no layo
     }
     await sent(() => shown.set(() => Text('')));
   }
+});
+
+test('edits on their way before the switch at a refusal make its number no proof', async () => {
+  const { stores, at, node, first, chosen, ran } = await listOfTwo();
+  const choose = (subject) => runtime.dispatch([chosen(first, { node, subject, keys: ['ada'] })]);
+  await sent(() => stores[0].push(named('cyd')));
+  await sent(() => at.set(1));
+  runtime.dispatch([refused]);
+  choose(1);
+  assert.deepEqual(ran, []);
+  // The core named that number before the refusal: all before it arrived.
+  await sent(() => stores[1].push(named('cyd')));
+  await sent(() => stores[1].push(named('dan')));
+  const last = 3;
+  await sent(() => at.set(0));
+  choose(last + 1);
+  assert.deepEqual(ran.splice(0), ['0/ada']);
+  runtime.dispatch([refused]);
+  choose(last + 1);
+  assert.deepEqual(ran, ['0/ada']);
+  assert.equal(reported.splice(0).length, 2);
 });
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));

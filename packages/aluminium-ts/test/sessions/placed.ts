@@ -89,7 +89,7 @@ run(
     ),
 );
 run(window('Root'), () => Dyn(() => now.get()()));
-run(window('Scope'), () => ui.ControlSizeScope(small, () => now.get()()));
+run(window('Scope'), () => ui.ControlSizeScope(small, (() => now.get()()) as any));
 run(window('Both'), () => Dyn(() => ui.ControlSizeScope(small, now.get()())));
 for (const [name, kind] of Object.entries(kinds)) {
   run(window(name), kind);

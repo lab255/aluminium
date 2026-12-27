@@ -507,8 +507,9 @@ function beforeFlush(who, f) {
 
 /**
  * The nodes that are of something else since the last batch (see `ofAnother`).
- * The core hears of it after all the rest: it takes a batch in order, up to
- * the op it refuses, and what is shown has to be of what the number says.
+ * The core hears of it after all the rest and in the same batch: it takes a
+ * batch in order, up to the op it refuses, and each batch by itself. What is
+ * shown has to be of what the number says.
  */
 const others = new Set();
 
@@ -518,8 +519,14 @@ let inTurn = false;
 /** The flush that runs what `beforeFlush` queued, by its number; else 0. */
 const flushTurn = () => (inTurn ? turns : 0);
 
+/** Whether the queued `op` writes what one of `others` shows. */
+function ofOthers(op) {
+  return others.has(nodes.get(op.rowsOf ?? op.SetCompositeProp?.id));
+}
+
 /** Send what is queued. `within` a turn, the rest of it may still have rows to
- *  write, so what says whose rows they are waits for the end. */
+ *  write, so what says whose rows they are waits for the end, and with it the
+ *  rows that are queued already. */
 function flushOps(within = false) {
   flushQueued = false;
   // What one of them queues for another waits for the next flush, and so
@@ -546,13 +553,17 @@ function flushOps(within = false) {
     }
   }
   sendFocus();
-  const ops = pending;
+  let ops = pending;
   pending = [];
+  if (within && others.size > 0) {
+    pending = ops.filter(ofOthers);
+    ops = ops.filter((op) => !ofOthers(op));
+  }
   shell.settle(ops);
   if (!within) {
     for (const m of others) ops.push({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
     others.clear();
-  } else if (others.size > 0) schedule();
+  }
   sendBatch(ops);
   const alone = apart;
   apart = [];
@@ -1998,9 +2009,22 @@ function ofAnother(m) {
 }
 
 function renumber(m) {
+  if (m.edited) m.loose = true;
+  m.edited = false;
   m.subject++;
   others.add(m);
   schedule();
+}
+
+/** The core named the number of `m`: what came before it has arrived. */
+function heard(m) {
+  m.heard = m.subject;
+  m.loose = false;
+}
+
+/** Edits of the rows of `m` are queued. Those that come with a number are of the same batch. */
+function edited(m) {
+  if (!others.has(m)) m.edited = true;
 }
 
 /** Set a prop of the component `m`, which may be unsure (see `refused`). */
@@ -2023,14 +2047,15 @@ function sendAgain(m) {
  * The core refused a batch, and nobody knows which: a node that goes on as
  * something else may show what it was, or a part of both. What it is told next
  * comes with all the rest (see `sendAgain`), and until then its events are
- * dropped if they are not of its number. That may be the last of several which
- * were on their way, after the one that was refused: then no number is right.
+ * dropped if they are not of its number. That one may have arrived without what
+ * was sent before it, which was refused (another number, or edits of rows that
+ * it counts on): then no number is right.
  */
 function refused() {
   for (const m of nodes.values()) {
     if (!m.rows && !m.told) continue;
     m.unsure = true;
-    if (m.subject - m.heard > 1) m.subject++;
+    if (m.subject - m.heard > 1 || m.loose) m.subject++;
   }
 }
 
@@ -2473,6 +2498,8 @@ class M {
     this.inKeyed = false; // whether a scope round it has a part of that path
     this.subject = 0; // counts how often it went on as something else (see `ofAnother`)
     this.heard = 0; // the last of those that the core has named
+    this.edited = false; // whether edits of its rows were sent that no number came with
+    this.loose = false; // whether some were on their way at its last number
     this.unsure = false; // whether the core may show what it was before (see `refused`)
     this.told = undefined; // its props as they were sent last, where they may be another record's
     this.sources = new Map(); // where its rows come from, by prop
@@ -3172,7 +3199,7 @@ function call(m, slot, value) {
 function nodeEvent({ id, seq, subject, kind }) {
   const m = nodes.get(id);
   if (!m) return;
-  if (subject === m.subject) m.heard = subject;
+  if (subject === m.subject) heard(m);
   handlerWindow = m.win;
   if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
   if (kind === 'Clicked') return call(m, 'click');
@@ -3346,6 +3373,8 @@ export const __internals = {
   emitRaw,
   emitSelection,
   sendAgain,
+  heard,
+  edited,
   fillWindow,
   flushOps,
   flushTurn,

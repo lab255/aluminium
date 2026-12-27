@@ -86,6 +86,7 @@ export const FAILING = [
   ['broken', 'broken', 22],
   ['rejected', 'rejected', 3],
   ['unheard', 'rejected', 1],
+  ['turned', 'rejected', 9],
 ];
 
 /** The scripted sessions of a host, and the alert an app quits under. */

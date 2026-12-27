@@ -398,6 +398,7 @@ class Rows {
           // Part of what changed may be made here, and none of it is sent.
           this.reader?.missed(touched);
           this.m.unsure = true;
+          this.strays();
           this.leave();
         }
         fresh = false;
@@ -414,6 +415,12 @@ class Rows {
     this.dirty.clear();
     if (this.shown.length > 0) this.show([], new Set(), { fresh: false, sort: false });
     this.other = false;
+  }
+
+  /** Rows that were made for edits which failed before they were shown. */
+  strays() {
+    const shown = new Set(this.shown);
+    for (const entry of this.byKey.values()) if (!shown.has(entry)) this.drop(entry);
   }
 
   /** Whether `how` makes each row's record as the last view did. */
@@ -566,7 +573,10 @@ class Rows {
   edits(list) {
     if (list.length === 0) return;
     if (this.m.unsure) I.sendAgain(this.m);
-    else this.write('rows', list.join(','));
+    else {
+      this.write('rows', list.join(','));
+      I.edited(this.m);
+    }
   }
 
   /** Every row, whatever the core has. */
@@ -658,9 +668,18 @@ class Rows {
     const changed = new Set();
     const known = this.byKey.size > 0 ? this.byKey : null;
     const taken = (key) => byKey.has(key);
+    const keyOf = (item, i) => {
+      try {
+        return this.keyOf(item, i, taken);
+      } catch (e) {
+        // The rows made for these items are none: the core never has them.
+        for (const entry of next) if (known?.get(entry.key) !== entry) this.release(entry);
+        throw e;
+      }
+    };
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      const name = this.keyOf(item, i, taken);
+      const name = keyOf(item, i);
       let entry = known?.get(name.key);
       if (!entry) {
         entry = this.entry(item, name);

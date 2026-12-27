@@ -1,8 +1,9 @@
 // The core refuses a batch in the middle of a switch to another account, so
 // it shows what it had, or a part of what is new. For rejected.json, and for
-// unheard.json, where the app goes on before it hears of the refusal.
+// unheard.json, where the app goes on before it hears of the refusal, and for
+// turned.json, where it asks for something else in the turn of the switch.
 import * as aluminium from 'aluminium';
-import { computed, Dyn, RowStore, run, signal, Text, ui } from 'aluminium';
+import { batch, computed, Dyn, registerFont, RowStore, run, showToast, signal, Text, ui, useWindow, type WindowHandle } from 'aluminium';
 
 const { beforeFlush, emit } = (aluminium as any).__internals;
 
@@ -30,6 +31,17 @@ const feet = ['A', 'Shared'].map((name) => [{ key: '7', title: `${name} foot` }]
 const foot = computed(() => feet[Math.min(at.get(), 1)]);
 
 const refused = { RemoveNode: { id: 987654321 } };
+let window: WindowHandle;
+/** What another window shows of the account: it is built before the rows. */
+const inspecting = signal(0);
+async function midTurn(go: () => void, ask: () => void) {
+  await null;
+  batch(() => {
+    inspecting.set(inspecting.peek() + 1);
+    go();
+  });
+  ask();
+}
 /** To each account, with a batch the core takes, or refuses at its start or its end. */
 const ways: Record<string, (go: () => void) => void> = {
   Go: (go) => go(),
@@ -41,8 +53,18 @@ const ways: Record<string, (go: () => void) => void> = {
     go();
     beforeFlush('the test', () => emit(refused));
   },
+  // What is asked for sends what is queued at once, in the middle of the turn.
+  'Refused, a toast': (go) => midTurn(go, () => showToast({ window, message: 'At another account' })),
+  // The core reads no such file, and says so by itself.
+  'Refused, a font': (go) => midTurn(go, () => registerFont('None', '/no/such/font.ttf')),
 };
 
+run({ title: 'Inspector', width: 200, height: 100 }, () =>
+  Dyn(() => {
+    if (inspecting.get() > 0) emit(refused);
+    return Text(`${inspecting.get()} inspected`);
+  }),
+);
 run(
   {
     title: 'Rejected',
@@ -67,8 +89,9 @@ run(
       ],
     },
   },
-  () =>
-    ui.Page(
+  () => {
+    window = useWindow();
+    return ui.Page(
       {},
       ui.List({ label: 'List', items: () => accounts[at.get()].store, key: (r) => r.id, row: (r) => `${r.name} listed`, contextMenu: menuOf('listed') }),
       ui.Table({
@@ -84,5 +107,6 @@ run(
       Dyn(() => ui.Select({ a11yLabel: 'Size', items: ['Small', 'Large'], selected: accounts[at.get()].size, controlStyle: 'themed' })),
       Dyn(() => Text(last.get())),
       Dyn(() => Text(accounts.map(({ size }) => size.get()).join(' '))),
-    ),
+    );
+  },
 );
