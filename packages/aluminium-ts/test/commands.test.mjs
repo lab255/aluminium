@@ -17,6 +17,8 @@ globalThis[Symbol.for('aluminium.host')] = {
   platform: 'macos',
 };
 const { run: show, signal, batch, ui, Column, Dyn, List, Text, onCleanup, effect, showDialog } = await import('../index.js');
+const { __internals: internals } = await import('../index.js');
+const { register } = await import('../shell.js');
 
 /** What is shown, made again for each test. */
 const shown = signal(() => Text(''));
@@ -198,6 +200,62 @@ test('a scope that writes what its list reads starts the next build after its ow
   }
   assert.ok(log.includes('build 4,1'), log.join('; '));
 });
+
+/** A page, a scope that asks it to start, and a closure with one that asks it to render. */
+const startsUp = (web) => () => {
+  const asks = (text) => () =>
+    scope(() => {
+      web.postMessage(text);
+      return Text(text);
+    });
+  return Column(page(web), asks('initialize')(), Dyn(asks('render')));
+};
+// Each kind of root of its own. An app cannot open a window once it runs, nor
+// does the core ask for a cell while something is built; that both go through
+// the same boundary as a dialog is what counts here.
+const roots = {
+  'a window': (build) => {
+    const options = { title: 'three' };
+    internals.openWindow(internals.createWindow(options), options, build);
+  },
+  'a dialog': (build) => void showDialog({ title: 'Dialog', content: build }),
+  "a list's cell": (build, list) => {
+    const factory = register({ build });
+    const cell = { table: 900, row: 1, column: 0, mount: 1 };
+    runtime.dispatch([{ Node: { id: list, seq: 0, kind: { CellsWanted: [{ cell, factory }] } } }]);
+  },
+};
+for (const [what, open] of Object.entries(roots)) {
+  test(`${what} opened by a scope of a row that stays has its own turns`, async () => {
+    for (const throws of [false, true]) {
+      const [own, web] = [ui.WebView.handle(), ui.WebView.handle()];
+      const opens = signal(false);
+      const rows = ui.List({ items: ['one'], key: (row) => row, row: (row) => ({ title: row }) });
+      let list = 0;
+      const row = (now) =>
+        scope(() => {
+          if (now) {
+            own.postMessage('before');
+            open(startsUp(web), list);
+            own.postMessage('after');
+            if (throws) throw new Error('the builder');
+          }
+          return Text('');
+        });
+      await sent(() => shown.set(() => Text('')));
+      const first = await sent(() => shown.set(() => Column(page(own), rows, List(() => [opens.get()], row, () => 'preview'))));
+      list = first.find(({ CreateNode: c }) => c?.kind.Composite === rows.spec.tag).CreateNode.id;
+      const now = await sent(() => opens.set(true));
+      const [fresh, ...more] = made(now);
+      assert.deepEqual(more, []);
+      const texts = (inside) => messages(now).flatMap(([id, text]) => ((id === fresh) === inside ? [text] : []));
+      assert.deepEqual(texts(true), ['initialize', 'render']);
+      assert.deepEqual(texts(false), throws ? [] : ['before', 'after']);
+      assert.equal(reported.splice(0).length, throws ? 1 : 0);
+      assert.equal(messages(await sent(() => own.postMessage('later'))).length, 1);
+    }
+  });
+}
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));
 

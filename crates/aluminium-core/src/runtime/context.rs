@@ -24,12 +24,15 @@ thread_local! {
 /// appearance signals, and the core. Entered while a window's UI is built
 /// (at `init`, when a window opens, and on every `Dyn` rebuild) and
 /// restored when dropped, on unwind too, so a builder that panics cannot
-/// leave a stale window or core current on this thread.
+/// leave a stale window or core current on this thread. The commands a scope
+/// around it holds back are suspended meanwhile ([`held::apart`](super::held::apart)).
 pub(super) struct BuildContextGuard {
     size: Option<Signal<Size>>,
     appearance: Option<Signal<Appearance>>,
     core: Option<Weak<RefCell<CoreInner>>>,
     _window: CurrentWindowGuard,
+    /// What is asked of handles in here is not the opener's.
+    _queue: super::held::Restore,
 }
 
 impl BuildContextGuard {
@@ -45,6 +48,7 @@ impl BuildContextGuard {
             appearance: CURRENT_APPEARANCE.with(|slot| slot.replace(appearance)),
             core: CURRENT_CORE.with(|slot| slot.replace(Some(Rc::downgrade(core)))),
             _window: window_guard,
+            _queue: super::held::apart(),
         }
     }
 }

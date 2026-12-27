@@ -33,7 +33,7 @@ thread_local! {
 }
 
 /// Puts the queue of the builder around this one back, also on unwind.
-struct Restore(Option<Held>);
+pub(super) struct Restore(Option<Held>);
 
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -42,6 +42,16 @@ impl Drop for Restore {
         let own = QUEUE.try_with(|queue| queue.replace(outer));
         drop(own);
     }
+}
+
+/// Nothing is held until this is dropped, whatever builder runs around it.
+/// What has a root of its own (a window, an overlay, a table's cell) is
+/// mounted there and then, also when a scope that is built early opens it, so
+/// its commands have their turns in it, and stay if that builder panics.
+/// [`BuildContextGuard`](super::context::BuildContextGuard) has one, so
+/// nothing is built with a root of its own without.
+pub(super) fn apart() -> Restore {
+    Restore(QUEUE.with(|queue| queue.replace(None)))
 }
 
 /// Run `build` before its turn. Returns what it asked of handles, too.

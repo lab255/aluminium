@@ -805,3 +805,83 @@ fn nothing_of_a_view_that_goes_runs_after_its_cleanup() {
     assert!(late.is_empty(), "{log:?}");
     assert!(log.contains(&"effect 1".to_string()));
 }
+
+/// Something with a root of its own that a scope of a row that stays opens:
+/// a page, a scope that asks it to start, and a `Dyn` with one that asks it
+/// to render.
+fn starts_up(web: &WebViewHandle) -> View {
+    let (first, then) = (web.clone(), web.clone());
+    let render = Dyn::new(move || {
+        let web = then.clone();
+        asks(move || assert!(web.post_message("render")))
+    });
+    Column::new()
+        .child(page(web))
+        .child(asks(move || assert!(first.post_message("initialize"))))
+        .child(render)
+        .into()
+}
+
+/// Each kind of root of its own: what is asked in there goes out in order and
+/// at once, and stays if the builder that opened it panics; and the opener
+/// has its own queue back. (A table's cell: `runtime/tests/cells.rs`.)
+#[test]
+fn what_has_a_root_of_its_own_has_its_own_turns() {
+    use aluminium_core::runtime::open_window;
+    use aluminium_core::view::{show_modal_overlay, show_overlay, OverlayPlacement, Popover};
+    type Open = fn(WebViewHandle);
+    let kinds: [(&str, Open); 4] = [
+        ("a window", |web| {
+            open_window(Window::new("second", move || starts_up(&web)));
+        }),
+        ("an overlay", |web| {
+            show_overlay(OverlayPlacement::Center, move || starts_up(&web));
+        }),
+        ("a modal overlay", |web| {
+            show_modal_overlay(OverlayPlacement::Center, move || starts_up(&web));
+        }),
+        ("a popover", |web| {
+            Popover::new(move || starts_up(&web)).show();
+        }),
+    ];
+    for (what, open) in kinds {
+        for panics in [false, true] {
+            let (own, web) = (WebViewHandle::new(), WebViewHandle::new());
+            let (inner, after) = (web.clone(), own.clone());
+            let turn = Rc::new(Cell::new(None));
+            let out = turn.clone();
+            let ui = app(move || {
+                let turn = signal(false);
+                out.set(Some(turn));
+                let (web, own, first) = (inner.clone(), own.clone(), own.clone());
+                let row = move |_: usize, opens: &bool| {
+                    let (web, own, opens) = (web.clone(), own.clone(), *opens);
+                    asks(move || {
+                        if opens {
+                            own.post_message("before");
+                            open(web.clone());
+                            own.post_message("after");
+                            assert!(!panics, "the builder");
+                        }
+                    })
+                };
+                Column::new()
+                    .child(page(&first))
+                    .child(list_keyed(move || vec![turn.get()], |_| "preview", row))
+                    .into()
+            });
+            ui.core().set_panic_policy(PanicPolicy::Unwind);
+            let turn: Signal<bool> = turn.get().unwrap();
+            let built = catch_unwind(AssertUnwindSafe(|| turn.set(true)));
+            assert_eq!(built.is_err(), panics, "{what}");
+            let mut expected = vec!["initialize", "render"];
+            if !panics {
+                expected.extend(["before", "after"]);
+            }
+            let sent = texts(&ui.core().flush());
+            assert_eq!(sent, expected, "{what}, {panics}");
+            assert!(after.post_message("later"));
+            assert_eq!(texts(&ui.core().flush()), ["later"], "{what}, {panics}");
+        }
+    }
+}

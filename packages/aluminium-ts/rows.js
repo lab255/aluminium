@@ -1009,7 +1009,7 @@ function buildCell(m, cell, id) {
   const scope = m.win.scope.run(() => createScope());
   let content = null;
   I.guard(`error in a cell of ui.${m.view.spec.name}`, () => {
-    content = scope.run(() => I.withWindow(m.win, () => I.mountDetached(I.slotView(build()), m.win)));
+    content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(build()), m.win));
   });
   m.cells ??= new Map();
   m.cells.set(cellName(cell), { scope, content });

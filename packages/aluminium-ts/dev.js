@@ -922,7 +922,7 @@ export function install(host) {
   function rootView(win, name, scope, root) {
     rootOf = name;
     try {
-      return scope.run(() => I.withWindow(win, () => I.buildRoot(root)));
+      return I.buildApart(scope, win, () => I.buildRoot(root));
     } finally {
       rootOf = null;
     }
@@ -1018,7 +1018,7 @@ export function install(host) {
     // The windows that open first: an app with none ends.
     for (const { win, options, view, opens } of plans) {
       if (!opens) continue;
-      win.scope.run(() => I.withWindow(win, () => I.showWindow(win, options, view)));
+      I.buildApart(win.scope, win, () => I.showWindow(win, options, view));
       shows(win, options);
     }
     for (const plan of plans) if (!plan.opens) ignored.push(...patchWindow(plan));
@@ -1048,18 +1048,16 @@ export function install(host) {
     if (wire.appearance !== old.appearance) {
       I.emit({ SetWindowAppearance: { window: win.id, appearance: wire.appearance } });
     }
-    scope.run(() =>
-      I.withWindow(win, () => {
-        const root = win.rootNode;
-        if (view instanceof I.Component) I.configure(root, view, win, false);
-        else I.reconcile(root, [I.fillWindow(view)], win);
-        if (options.theme !== undefined) I.followTheme(win, options.theme);
-        else if (win.themed) I.emit({ SetTheme: { target: { Window: win.id }, theme: 'Inherit' } });
-        win.themed = options.theme !== undefined;
-        shell.declareToolbar(win, options.toolbar);
-        I.opened(win);
-      }),
-    );
+    I.buildApart(scope, win, () => {
+      const root = win.rootNode;
+      if (view instanceof I.Component) I.configure(root, view, win, false);
+      else I.reconcile(root, [I.fillWindow(view)], win);
+      if (options.theme !== undefined) I.followTheme(win, options.theme);
+      else if (win.themed) I.emit({ SetTheme: { target: { Window: win.id }, theme: 'Inherit' } });
+      win.themed = options.theme !== undefined;
+      shell.declareToolbar(win, options.toolbar);
+      I.opened(win);
+    });
     return Object.keys(wire)
       .filter((name) => name !== 'title' && name !== 'appearance' && JSON.stringify(wire[name]) !== JSON.stringify(old[name]))
       .map((name) => `window ${win.id}: ${name.replace(/_([a-z])/g, (_, c) => c.toUpperCase())}`);

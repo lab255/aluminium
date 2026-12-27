@@ -106,14 +106,16 @@ function actOn(what, by, effect) {
 }
 
 /**
- * Mount something with a root of its own (a dialog), which a scope may show
- * while it is built: what is asked of handles there is no part of the scope.
+ * Build something with a root of its own in the window `win`: a window's
+ * content, a dialog's, a table's cell. A scope that is built early may ask
+ * for it, but what is asked of handles in there is no part of that scope: it
+ * has its turns there, and stays if the scope's builder throws.
  */
-function mountApart(mount) {
+function buildApart(scope, win, build) {
   const outer = heldBack;
   heldBack = null;
   try {
-    return mount();
+    return scope.run(() => withWindow(win, build));
   } finally {
     heldBack = outer;
   }
@@ -656,17 +658,15 @@ function buildRoot(root) {
 }
 
 function openWindow(win, options, root) {
-  win.scope.run(() =>
-    withWindow(win, () => {
-      let view = null;
-      try {
-        view = dev === null ? buildRoot(root) : dev.root(win, () => buildRoot(root));
-      } catch (e) {
-        report('error while building the UI root', e);
-      }
-      showWindow(win, options, view);
-    }),
-  );
+  buildApart(win.scope, win, () => {
+    let view = null;
+    try {
+      view = dev === null ? buildRoot(root) : dev.root(win, () => buildRoot(root));
+    } catch (e) {
+      report('error while building the UI root', e);
+    }
+    showWindow(win, options, view);
+  });
 }
 
 /** Open the window with `view` in it, or empty; in its scope. */
@@ -3182,6 +3182,7 @@ export const __internals = {
   actOn,
   alertOptions,
   beforeFlush,
+  buildApart,
   buildRoot,
   claims,
   busyWindow,
@@ -3189,6 +3190,7 @@ export const __internals = {
   component,
   componentEvent,
   configure,
+  createWindow,
   declareCommands,
   declared,
   dev: () => dev,
@@ -3209,13 +3211,13 @@ export const __internals = {
   isReactive,
   maker,
   makeWindow,
-  mountApart,
   mountDetached,
   moveWindow,
   nodes,
   num,
   onCleanup,
   opened,
+  openWindow,
   patchable,
   primary,
   propsOf,
@@ -3390,7 +3392,7 @@ export const __coverage = {
       rootNode: null,
     };
     try {
-      win.scope.run(() => withWindow(win, () => forget(mountDetached(toView(view), win))));
+      buildApart(win.scope, win, () => forget(mountDetached(toView(view), win)));
       return JSON.parse(batchJson(pending));
     } finally {
       pending = saved;
