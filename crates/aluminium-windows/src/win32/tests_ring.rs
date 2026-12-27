@@ -291,6 +291,7 @@ fn the_ring_takes_no_input_and_is_no_element() {
 #[test]
 fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
     use aluminium_core::prelude::{show_overlay, with_animation, Animation, OverlayPlacement};
+    use aluminium_core::IntervalHandle;
     const RED: Rgba = Rgba::rgb(220, 30, 30);
     let _serial = serial();
     if high_contrast() {
@@ -300,14 +301,18 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
     let turn = Rc::new(Cell::new(false));
     let asked = turn.clone();
     let mut driver = shown(move || {
-        // Not a button: the focus stays where it is.
+        // Not a button: the focus stays where it is. The timer ends with that,
+        // as what an event changes brings the ring up to date too.
         let asked = asked.clone();
-        let timer = interval(20, move || {
+        let timer = Rc::new(std::cell::RefCell::new(None::<IntervalHandle>));
+        let own = timer.clone();
+        let started = interval(20, move || {
             if asked.replace(false) {
+                own.borrow().iter().for_each(IntervalHandle::cancel);
                 with_animation(Animation::linear(600), || blue.set(true));
             }
         });
-        std::mem::forget(timer); // it stops with the window
+        timer.replace(Some(started));
         let under = Surface::new()
             .width(240.0)
             .height(140.0)
