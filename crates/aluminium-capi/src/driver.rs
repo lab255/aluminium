@@ -70,7 +70,8 @@
 //! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
 //! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |
 //! | `focused` | | | the focused widget, or `null` |
-//! | `editing` | | | of the focused widget its `id`, `label`, `text` and whether some of that is being composed (`composing`), or `null` |
+//! | `editing` | | | of the focused widget its `id`, `label`, `text` whether some of that is being composed (`composing`) and the characters selected (`selection`: `[start, end]`), or `null` |
+//! | `caret` | `label` or `id`, `start`, `end` (optional) | selects characters of a text input, or puts the caret at `start` | `null` |
 //! | `adjust` | `label` or `id`, `value` | an assistive technology sets a range | `null` |
 //!
 //! A `label` or `of` names a widget among those the command can act on; one
@@ -283,6 +284,17 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
         "compose" => {
             let id = parts::named(ui, command, parts::EDITOR)?;
             ui.compose_text(id, text(command, "text")?);
+        }
+        "caret" => {
+            let id = parts::named(ui, command, parts::EDITOR)?;
+            let at = |name| -> Result<Option<usize>, String> {
+                let value = command.get(name).filter(|value| !value.is_null());
+                let count = value.map(|v| v.as_u64().ok_or(format!("`{name}` must be a count")));
+                Ok(count.transpose()?.map(|count| count as usize))
+            };
+            let start = at("start")?.ok_or("`start` is missing")?;
+            let end = at("end")?.unwrap_or(start);
+            ui.select_text(id, start..end);
         }
         "submit" => {
             let id = parts::named(ui, command, parts::EDITOR)?;

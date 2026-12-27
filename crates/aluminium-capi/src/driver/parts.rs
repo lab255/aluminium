@@ -336,7 +336,9 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
         "editing" => {
             let editing = |id: WidgetId| {
                 let w = &ui.widgets[&id];
-                json!({ "id": id.0, "label": w.a11y_label, "text": w.text, "composing": w.composing })
+                let selection = [w.text_selection.start, w.text_selection.end];
+                json!({ "id": id.0, "label": w.a11y_label, "text": w.text, "composing": w.composing,
+                    "selection": selection })
             };
             return Ok(json!(ui.focused().map(editing)));
         }
