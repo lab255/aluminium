@@ -197,6 +197,8 @@ pub struct RowsCore<K> {
     grown: HashMap<RowId, Grown>,
     /// Widgets hosted in rows, to the row: what pins their row.
     hosted_widgets: HashMap<WidgetId, RowId>,
+    /// The hosted widget each such pin is for, as last set.
+    holders: HashMap<(RowId, Pin), WidgetId>,
     /// Whether Return would activate a row now (`TableActivates`), as
     /// last sent.
     activates: bool,
@@ -247,6 +249,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             columns: vec![ColumnId(1)],
             grown: HashMap::new(),
             hosted_widgets: HashMap::new(),
+            holders: HashMap::new(),
             activates: false,
             can_activate: false,
             stats: Stats::default(),
@@ -1220,6 +1223,24 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }
     }
 
+    /// Pin the row of hosted widget `widget` for it, or unpin it.
+    fn hold(&mut self, widget: WidgetId, why: Pin, on: bool, out: &mut Vec<Out>) {
+        if let Some(row) = self.row_of_widget(widget) {
+            self.holders.insert((row, why), widget);
+            self.pin(row, why, on, out);
+        }
+    }
+
+    /// Unpin the rows pinned for widgets that are gone (not `there`): a
+    /// destroyed widget sends no event that would.
+    pub fn unpin_gone(&mut self, there: impl Fn(WidgetId) -> bool, out: &mut Vec<Out>) {
+        let mut gone: Vec<_> = self.holders.extract_if(|_, w| !there(*w)).collect();
+        gone.sort_unstable();
+        for ((row, why), _) in gone {
+            self.pin(row, why, false, out);
+        }
+    }
+
     /// Whether rows wait for [`RowsCore::settle`].
     pub fn has_settling(&self) -> bool {
         !self.settling.is_empty()
@@ -1426,26 +1447,18 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             Event::ColumnResized { .. } | Event::ColumnMoved { .. } => fx.columns_changed = true,
             // What the hosted widgets report pins their rows.
             Event::FocusChanged { id, focused } => {
-                if let Some(row) = self.row_of_widget(*id) {
-                    self.pin(row, Pin::Focus, *focused, out);
-                }
+                self.hold(*id, Pin::Focus, *focused, out);
             }
             Event::TextEdited(edit) => {
-                if let Some(row) = self.row_of_widget(edit.id) {
-                    self.pin(row, Pin::Marked, edit.composing, out);
-                }
+                self.hold(edit.id, Pin::Marked, edit.composing, out);
             }
-            Event::Pointer(e) => {
-                if let Some(row) = self.row_of_widget(e.id) {
-                    match e.phase {
-                        PointerPhase::Down => self.pin(row, Pin::Pointer, true, out),
-                        PointerPhase::Up | PointerPhase::Cancel => {
-                            self.pin(row, Pin::Pointer, false, out)
-                        }
-                        _ => {}
-                    }
+            Event::Pointer(e) => match e.phase {
+                PointerPhase::Down => self.hold(e.id, Pin::Pointer, true, out),
+                PointerPhase::Up | PointerPhase::Cancel => {
+                    self.hold(e.id, Pin::Pointer, false, out)
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
         if fx.selection_changed {

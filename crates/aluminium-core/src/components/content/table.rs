@@ -914,6 +914,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     /// The content of `changed` is not what was measured: size their rows
     /// again.
     fn hosted_changed(self: &Rc<Self>, changed: &[crate::protocol::CellKey]) {
+        self.unpin_gone();
+        self.settle(false);
         let mut out = Vec::new();
         self.size_rows(Some(&changed.iter().map(|c| c.row).collect()), &mut out);
         if !out.is_empty() {
@@ -1429,6 +1431,14 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.apply(out);
     }
 
+    /// Unpin the rows of hosted widgets destroyed since.
+    fn unpin_gone(self: &Rc<Self>) {
+        let mut out = Vec::new();
+        let there = |id| self.handle.cell_of_widget(id).is_some();
+        self.core.borrow_mut().unpin_gone(there, &mut out);
+        self.apply(out);
+    }
+
     /// Build the rows waiting to settle (`now`), and if rows still wait,
     /// arm a timer to: focus that leaves the table brings it no event.
     fn settle(self: &Rc<Self>, now: bool) {
@@ -1464,6 +1474,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         // pins (focus arriving in their row pins it again first).
         let settle = self.core.borrow().has_settling();
         self.unpin_closed_popovers();
+        self.unpin_gone();
         // A widget in a hosted cell: the core learns its row.
         let hosted = match &event {
             Event::FocusChanged { id, .. }
