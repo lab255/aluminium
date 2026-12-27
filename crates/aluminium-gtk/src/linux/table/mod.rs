@@ -1486,6 +1486,19 @@ impl Table {
         host.canvas().clone()
     }
 
+    /// What the cells host, in reading order: by row, then by column. Rows
+    /// out of view count too, as a field there keeps the focus.
+    pub(crate) fn hosts_in_order(&self) -> Vec<Canvas> {
+        let inner = self.inner.borrow();
+        let mut hosts: Vec<_> = inner.hosts.iter().collect();
+        hosts.sort_by_key(|(key, _)| {
+            let (row, column) = (key.row, key.column);
+            let at = (inner.state.index_of(row), inner.state.column_at(column));
+            (at, key.mount)
+        });
+        hosts.into_iter().map(|(_, h)| h.canvas().clone()).collect()
+    }
+
     /// The rows' point at the table's top-left corner (`NativeGeometry`):
     /// how far they are scrolled, less the header above them.
     pub(crate) fn scroll_offset(&self) -> (f32, f32) {

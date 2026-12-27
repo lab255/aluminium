@@ -115,6 +115,22 @@ pub const CASES: &[Case] = &[
         a_popover_in_a_scrolled_table_opens_under_its_cell,
     ),
     (
+        "polish_a_field_in_a_modals_table_has_the_keys",
+        a_field_in_a_modals_table_has_the_keys,
+    ),
+    (
+        "polish_a_field_in_a_dialogs_table_has_the_keys",
+        a_field_in_a_dialogs_table_has_the_keys,
+    ),
+    (
+        "polish_a_cells_button_has_its_shortcut_and_return",
+        a_cells_button_has_its_shortcut_and_return,
+    ),
+    (
+        "polish_a_ring_in_a_native_card_stays_in_the_card",
+        a_ring_in_a_native_card_stays_in_the_card,
+    ),
+    (
         "polish_a_ring_in_a_scrolled_table_has_its_cells_room",
         a_ring_in_a_scrolled_table_has_its_cells_room,
     ),
@@ -1757,6 +1773,220 @@ fn a_mounted_number_input_is_measured_again() {
         drop(rules);
         driver.pump(SETTLE);
         assert_eq!(check(&driver, "without them"), font, "and back");
+    }
+}
+
+/// A table with a field in the cells of its second column.
+fn field_table() -> Table<u32, u32> {
+    Table::new(|| (0..3).collect(), |i: &u32| *i)
+        .label("Machines")
+        .column(TableColumn::new("name", "Name", |i: &u32| {
+            Cell::text(format!("Machine {i}"))
+        }))
+        .column(TableColumn::new("note", "Note", |_: &u32| {
+            Cell::view(TextInput::new)
+        }))
+}
+
+/// The fields inside `within` from the top down, and what is in the first
+/// field that is not.
+fn fields_in(driver: &GtkTestDriver, within: WidgetId) -> (Vec<WidgetId>, String) {
+    let outer = driver.native_widget(within).expect("the surface");
+    let kinds = driver.widgets().into_iter();
+    let fields = kinds.filter(|(_, kind)| *kind == WidgetKind::TextInput);
+    let (mut inside, outside): (Vec<_>, Vec<_>) = fields.map(|(id, _)| id).partition(|id| {
+        let field = driver.native_widget(*id).expect("a field");
+        field.is_ancestor(&outer)
+    });
+    inside.sort_by(|a, b| frame(driver, *a).y.total_cmp(&frame(driver, *b).y));
+    let behind = outside.first().and_then(|id| driver.snapshot(*id)?.text);
+    (inside, behind.unwrap_or_default())
+}
+
+/// A real click in the middle of `id`.
+fn click(driver: &mut GtkTestDriver, id: WidgetId) {
+    let at = frame(driver, id);
+    let (x, y) = (at.width / 2.0, at.height / 2.0);
+    driver.pointer_move(id, x, y).expect("the pointer");
+    driver.pointer_button(1, true).expect("a press");
+    driver.pointer_button(1, false).expect("a release");
+    driver.pump(SETTLE);
+}
+
+/// The second field in `modal`'s table takes a click and what is typed; Tab
+/// goes out of its cell and back; and nothing is typed into what is behind.
+fn a_cells_field_has_the_keys(driver: &mut GtkTestDriver, modal: WidgetId) {
+    let text = |driver: &GtkTestDriver, id| driver.snapshot(id).and_then(|s| s.text);
+    let field = fields_in(driver, modal).0[1];
+    click(driver, field);
+    assert_eq!(driver.focused(), Some(field), "the click");
+    driver.type_text(MAIN, "ab");
+    driver.pump(SETTLE);
+    assert_eq!(text(driver, field).as_deref(), Some("ab"), "typed");
+    for there in [true, false] {
+        driver.tab(MAIN, there);
+        driver.pump(SETTLE);
+        let now = driver.focused().expect("a focus");
+        assert_ne!(now, field, "Tab, forwards: {there}");
+        let outer = driver.native_widget(modal).expect("the surface");
+        let at = driver.native_widget(now).expect("its widget");
+        assert!(at.is_ancestor(&outer), "Tab left the modal: {there}");
+        driver.tab(MAIN, !there);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(field), "and back: {there}");
+    }
+    driver.key_press(MAIN, Key::End, Modifiers::NONE);
+    driver.type_text(MAIN, "c");
+    driver.pump(SETTLE);
+    assert_eq!(text(driver, field).as_deref(), Some("abc"));
+    assert_eq!(fields_in(driver, modal).1, "", "behind the modal");
+}
+
+/// In a modal surface.
+fn a_field_in_a_modals_table_has_the_keys() {
+    let mut driver = boot(
+        || {
+            VStack::new()
+                .child(TextInput::new())
+                .child(
+                    Surface::new()
+                        .background(Rgba::rgb(230, 230, 230))
+                        .width(360.0)
+                        .height(260.0)
+                        .child(
+                            VStack::new()
+                                .align(Align::Stretch)
+                                .grow()
+                                .child(field_table()),
+                        ),
+                )
+                .into()
+        },
+        Appearance::Light,
+    );
+    let modal = nth(&driver, WidgetKind::Surface, 0);
+    driver.apply_mutations(vec![Mutation::SetProp {
+        id: modal,
+        prop: Prop::Modal(true),
+    }]);
+    driver.pump(SETTLE);
+    a_cells_field_has_the_keys(&mut driver, modal);
+    // The field behind keeps the focus GTK gave it, and gets no key.
+    let kinds = driver.widgets().into_iter();
+    let mut fields = kinds.filter(|(_, kind)| *kind == WidgetKind::TextInput);
+    let outer = driver.native_widget(modal).expect("the surface");
+    let behind = fields.find(|(id, _)| {
+        let field = driver.native_widget(*id).expect("a field");
+        !field.is_ancestor(&outer)
+    });
+    let behind = behind.expect("the field behind").0;
+    driver.native_widget(behind).expect("it").grab_focus();
+    driver.pump(SETTLE);
+    driver.type_text(MAIN, "x");
+    driver.pump(SETTLE);
+    assert_eq!(fields_in(&driver, modal).1, "", "behind the modal");
+}
+
+/// And in a dialog, whose focus the core looks after.
+fn a_field_in_a_dialogs_table_has_the_keys() {
+    let mut driver = with_dialog(|| {
+        let table = || {
+            let rows = VStack::new().align(Align::Stretch).grow();
+            let sized = Surface::new().width(320.0).height(160.0);
+            sized.child(rows.child(field_table()))
+        };
+        Dialog::new("Machines", table).action(AlertAction::cancel())
+    });
+    // The dialog's own surface is what the table's canvases are in.
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let table = driver.native_widget(table).expect("the table");
+    let surfaces = driver.widgets().into_iter();
+    let surfaces = surfaces.filter(|(_, kind)| *kind == WidgetKind::Surface);
+    let around = surfaces.map(|(id, _)| id).filter(|id| {
+        let surface = driver.native_widget(*id).expect("a surface");
+        table.is_ancestor(&surface)
+    });
+    let area = |id: &WidgetId| {
+        let at = frame(&driver, *id);
+        at.width * at.height
+    };
+    let modal = around.max_by(|a, b| area(a).total_cmp(&area(b)));
+    let modal = modal.expect("the dialog");
+    a_cells_field_has_the_keys(&mut driver, modal);
+    // Escape in the cell is the dialog's.
+    driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
+    driver.pump(SETTLE);
+    let mut left = driver.widgets().into_iter();
+    assert!(!left.any(|(_, kind)| kind == WidgetKind::Table), "Escape");
+    assert_eq!(on(&driver), "Open", "the focus goes back");
+}
+
+/// A button in a cell has its own shortcut, and Return as the default
+/// button, as anywhere in the window; the first row's before the others'.
+fn a_cells_button_has_its_shortcut_and_return() {
+    let pressed = signal(Vec::<(u32, &str)>::new());
+    let mut driver = boot(
+        move || {
+            let button = move |i: u32, what: &'static str| {
+                let push = move || pressed.update(|p| p.push((i, what)));
+                Button::new(what).on_click(push)
+            };
+            Table::new(|| (0..3).collect(), |i: &u32| *i)
+                .label("Machines")
+                .column(TableColumn::new("go", "Go", move |i: &u32| {
+                    let i = *i;
+                    let shortcut = Shortcut::new(Key::Character('g'), Modifiers::CONTROL);
+                    Cell::view(move || button(i, "Go").shortcut(shortcut))
+                }))
+                .column(TableColumn::new("ok", "OK", move |i: &u32| {
+                    let i = *i;
+                    Cell::view(move || button(i, "OK").role(ButtonRole::Default))
+                }))
+                .into()
+        },
+        Appearance::Light,
+    );
+    driver.key_press(MAIN, Key::Character('g'), Modifiers::CONTROL);
+    driver.pump(SETTLE);
+    assert_eq!(pressed.get(), [(0, "Go")]);
+    driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(pressed.get(), [(0, "Go"), (0, "OK")]);
+}
+
+/// The ring of a check box flush with a native card stays inside the card,
+/// whose outline is the platform's and not the app's.
+fn a_ring_in_a_native_card_stays_in_the_card() {
+    let page = |focus: bool| {
+        let mut driver = boot_with(
+            DesignKit::paper().build(),
+            || {
+                VStack::new()
+                    .padding(32.0)
+                    .align(Align::Start)
+                    .child(
+                        Surface::new()
+                            .role(SurfaceRole::Card)
+                            .child(Checkbox::new("In a card")),
+                    )
+                    .into()
+            },
+            Appearance::Light,
+        );
+        if focus {
+            driver.tab(MAIN, true);
+        }
+        driver.pump(SETTLE);
+        driver
+    };
+    let (plain, ringed) = (page(false), page(true));
+    let card = frame(&ringed, nth(&ringed, WidgetKind::Surface, 0));
+    let at = frame(&ringed, ringed.focused().expect("the check box"));
+    assert_eq!((card.x, card.y), (at.x, at.y), "flush: {card:?} {at:?}");
+    for side in ring_sides(&Shot::of(&plain), &Shot::of(&ringed), at) {
+        // (On its edge, of which the card's outline hides a point.)
+        let side = side.expect("a side");
+        assert!((-1.1..0.1).contains(&side), "{side} out of {card:?}");
     }
 }
 

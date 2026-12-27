@@ -346,7 +346,8 @@ pub(super) fn widget_for(state: &State, widget: &gtk4::Widget) -> Option<WidgetI
 }
 
 /// The core widgets of `window` in document order: a depth-first walk of
-/// the native tree, read from GTK, through scroll content and surfaces.
+/// the native tree, read from GTK, through scroll content, surfaces, split
+/// panes and the cells of tables, in the order of the headless reference.
 /// `visible_only` skips hidden widgets and everything inside them.
 pub(super) fn document_order(
     shared: &Shared,
@@ -391,13 +392,18 @@ fn walk(
                 }),
             );
         }
-        for parent in parents {
-            if let Some(content) = entry.native.child_canvas(parent) {
-                if visible_only && !content.is_visible() {
-                    continue;
-                }
-                walk(state, &content, visible_only, out);
+        let mut contents: Vec<_> = parents
+            .into_iter()
+            .filter_map(|parent| entry.native.child_canvas(parent))
+            .collect();
+        if let super::native::Native::Table(table) = &entry.native {
+            contents.extend(table.hosts_in_order());
+        }
+        for content in contents {
+            if visible_only && !content.is_visible() {
+                continue;
             }
+            walk(state, &content, visible_only, out);
         }
     }
 }
