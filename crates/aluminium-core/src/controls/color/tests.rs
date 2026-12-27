@@ -3106,3 +3106,34 @@ fn an_open_flyout_closes_where_the_picker_is_of_something_else() {
     assert_eq!((r.color.get(), r.other.get()), (BLUE, BLUE));
     assert!(r.told.borrow().is_empty());
 }
+
+/// A flyout anchored in a table's cell holds the cell's row once, however
+/// often it was taken over.
+#[test]
+fn a_flyout_built_again_in_a_cell_holds_its_row_once() {
+    use crate::components::content::{table, Cell as TableCell, Table, TableColumn};
+    let (n, color) = (signal(0u32), signal(BLUE));
+    let mut t = T::new(move || {
+        let cell = move |_: &u32| {
+            TableCell::view(move || {
+                crate::view::Dyn::new(move || {
+                    let _ = n.get();
+                    ColorPicker::new(color).test_id("c").into()
+                })
+            })
+        };
+        Table::new(|| vec![0u32], |row: &u32| *row)
+            .column(TableColumn::new("color", "Color", cell))
+            .into()
+    });
+    t.settle();
+    t.click("c");
+    assert!(t.is_open());
+    assert_eq!(table::HELD.with(Cell::get), 1);
+    for _ in 0..4 {
+        n.update(|n| *n += 1);
+        t.settle();
+        assert!(t.is_open());
+        assert_eq!(table::HELD.with(Cell::get), 1);
+    }
+}

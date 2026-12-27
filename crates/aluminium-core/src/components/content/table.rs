@@ -693,6 +693,12 @@ type RowPred<T> = Rc<dyn Fn(&T) -> bool>;
 type RowText<T> = Rc<dyn Fn(&T) -> String>;
 pub(crate) type ViewFn = Rc<dyn Fn() -> View>;
 
+#[cfg(test)]
+thread_local! {
+    /// How many popovers the table that was last told of one holds rows for.
+    pub(crate) static HELD: StdCell<usize> = const { StdCell::new(0) };
+}
+
 struct Native<T: 'static, K: 'static> {
     core: RefCell<RowsCore<K>>,
     /// A sorted store's rows in the order shown, as store indexes.
@@ -1410,11 +1416,18 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let Some(cell) = self.handle.cell_of_widget(widget) else {
             return;
         };
+        // A popover that goes on for a control built again is held already.
+        let held = |(row, held): &(_, _)| *row == cell.row && Rc::ptr_eq(held, &open);
+        if self.popovers.borrow().iter().any(held) {
+            return;
+        }
         let mut out = Vec::new();
         self.core
             .borrow_mut()
             .pin(cell.row, crate::rows::core::Pin::Popover, true, &mut out);
         self.popovers.borrow_mut().push((cell.row, open));
+        #[cfg(test)]
+        HELD.with(|held| held.set(self.popovers.borrow().len()));
         self.apply(out);
     }
 

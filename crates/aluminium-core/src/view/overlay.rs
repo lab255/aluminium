@@ -139,6 +139,9 @@ pub struct OverlayHandle {
     window: Option<Rc<StatusPopover>>,
     /// The side of its anchor a flyout opened on.
     edge: Option<Edge>,
+    /// Whether a popover is still shown, for the table that keeps its
+    /// anchor's row: the same for all the handles it goes on with.
+    held: Option<Rc<dyn Fn() -> bool>>,
 }
 
 /// A flyout left open by a control that went ([`OverlayHandle::leave`]).
@@ -761,6 +764,7 @@ pub fn show_overlay(
         focus: None,
         window: None,
         edge: None,
+        held: None,
     }
 }
 
@@ -822,6 +826,7 @@ pub(crate) fn show_modal(
             focus: None,
             window: None,
             edge: None,
+            held: None,
         };
     }
     let modal = super::chrome::supports(
@@ -857,6 +862,7 @@ pub(crate) fn show_modal(
         focus: None,
         window: None,
         edge: None,
+        held: None,
     }
 }
 
@@ -1030,6 +1036,7 @@ impl Popover {
                 focus: None,
                 window: None,
                 edge: None,
+                held: None,
             };
         };
         // An anchor scrolled out of view: a popover pointing at what the
@@ -1041,6 +1048,7 @@ impl Popover {
                 focus: None,
                 window: None,
                 edge: None,
+                held: None,
             };
         }
         let size = window_size_signal(window);
@@ -1128,28 +1136,35 @@ impl Popover {
                 .child(place(panel.into(), &placement, window, size, extent))
                 .into()
         });
-        let mount = match open {
+        let (mount, held) = match open {
             Some(open) => {
                 open.mount.go_on_with(body);
-                open.mount
+                (open.mount, open.held)
             }
-            None => mount_overlay(fill(), body, None).expect("the window has an overlay layer"),
+            None => {
+                let mount = mount_overlay(fill(), body, None);
+                (mount.expect("the window has an overlay layer"), None)
+            }
         };
+        let held = held.unwrap_or_else(|| {
+            let mount = mount.clone();
+            Rc::new(move || mount.is_open())
+        });
         let handle = OverlayHandle {
             mount,
             on_close: on_dismiss,
             focus: Some((anchor_focus.clone(), focus_on_close)),
             window: None,
             edge: Some(edge),
+            held: Some(held.clone()),
         };
         *slot.borrow_mut() = Some(handle.clone());
         // An anchor in a table's hosted cell: its row stays built while
         // the popover is open, though it scrolls out of view.
         if let Some(anchor) = anchor_focus {
-            let open = handle.clone();
             let keep = move || {
                 if let Some(widget) = anchor.widget() {
-                    crate::runtime::hold_anchor(widget, Rc::new(move || open.is_open()));
+                    crate::runtime::hold_anchor(widget, held);
                 }
             };
             match held::early() {
@@ -1237,6 +1252,7 @@ fn show_on_status_item(
         focus: None,
         window: Some(state.clone()),
         edge: None,
+        held: None,
     };
     match crate::runtime::try_open_window(window) {
         Ok(window) => *state.window.borrow_mut() = Some(window),
