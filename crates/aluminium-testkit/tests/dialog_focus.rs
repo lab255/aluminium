@@ -703,6 +703,111 @@ fn the_last_request_made_before_the_window_opens_wins() {
     }
 }
 
+/// Closing gives the focus back unless what was asked for before, in the same
+/// batch, can take it as the batch ends: a search field or a widget that is
+/// disabled, or disabled or removed after the request, cannot.
+#[test]
+fn closing_gives_the_focus_back_past_a_request_that_cannot_have_it() {
+    use aluminium_core::view::{FocusOnClose, Popover, Toolbar, ToolbarItem};
+    use std::cell::RefCell;
+    type Close = Box<dyn Fn()>;
+    for preset in Preset::ALL {
+        for surface in ["dialog", "at an anchor", "without one", "to another"] {
+            for target in ["search", "field"] {
+                for way in ["enabled", "disabled", "disabled after", "removed after"] {
+                    if (target, way) == ("search", "removed after") {
+                        continue;
+                    }
+                    let (enabled, there) = (signal(true), signal(true));
+                    let [open, field, search, other] = std::array::from_fn(|_| FocusHandle::new());
+                    let ask = match target {
+                        "search" => search.clone(),
+                        _ => field.clone(),
+                    };
+                    let shown: Rc<RefCell<Option<Close>>> = Rc::default();
+                    let slot = shown.clone();
+                    let body = move || {
+                        let (slot, anchor, to) = (slot.clone(), open.clone(), other.clone());
+                        let field = field.clone();
+                        let name = || TextInput::new().test_id("name").autofocus().into();
+                        let show = move || {
+                            let popover = Popover::new(name);
+                            if surface == "dialog" {
+                                let dialog = rename(name).show();
+                                *slot.borrow_mut() = Some(Box::new(move || dialog.close()));
+                                return;
+                            }
+                            let popover = match surface {
+                                "at an anchor" => popover.anchor(&anchor),
+                                "without one" => popover,
+                                _ => popover
+                                    .anchor(&anchor)
+                                    .focus_on_close(FocusOnClose::To(to.clone())),
+                            };
+                            let shown = popover.show();
+                            *slot.borrow_mut() = Some(Box::new(move || shown.close()));
+                        };
+                        Column::new()
+                            .child(
+                                Button::new("Open")
+                                    .test_id("open")
+                                    .focus_handle(&open)
+                                    .on_click(show),
+                            )
+                            .child(TextInput::new().test_id("other").focus_handle(&other))
+                            .child(Dyn::new(move || -> View {
+                                match there.get() {
+                                    true => TextInput::new()
+                                        .test_id("field")
+                                        .focus_handle(&field)
+                                        .enabled(move || enabled.get())
+                                        .into(),
+                                    false => Text::new("Gone").into(),
+                                }
+                            }))
+                            .into()
+                    };
+                    let window = Window::new("t", body).size(500.0, 400.0).toolbar(move || {
+                        let item = ToolbarItem::search("Search").focus_handle(&search);
+                        Toolbar::new().item(item.enabled(move || enabled.get()))
+                    });
+                    let core = UiCore::new(App::new().theme(preset.theme()).window(window));
+                    core.set_metrics(PresetMetrics::new(preset));
+                    let able = aluminium_core::headless::headless_capabilities();
+                    let mut ui = HeadlessUi::from_core(core, able);
+                    let batch = ui.core().init();
+                    ui.apply_mutations(batch);
+
+                    press(&mut ui, "open");
+                    let what = format!("{preset} {surface}, {target} {way}");
+                    assert_eq!(keyboard(&ui), "name", "{what}");
+                    if way == "disabled" {
+                        enabled.set(false);
+                        ui.flush();
+                    }
+                    let close = shown.borrow_mut().take().expect("shown");
+                    aluminium_core::reactive::batch(|| {
+                        ask.focus();
+                        match way {
+                            "disabled after" => enabled.set(false),
+                            "removed after" => there.set(false),
+                            _ => {}
+                        }
+                        close();
+                    });
+                    ui.flush();
+                    let expected = match (way, surface) {
+                        ("enabled", _) => target,
+                        (_, "to another") => "other",
+                        _ => "open",
+                    };
+                    assert_eq!(keyboard(&ui), expected, "{what}");
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Return on a destructive action
 

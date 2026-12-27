@@ -3272,7 +3272,8 @@ impl HeadlessUi {
         self.scroll_offsets.borrow_mut().insert(scroll, (x, y));
     }
 
-    /// How far `scroll` is scrolled ([`HeadlessUi::scroll_to`]); `(0, 0)`
+    /// How far `scroll` is scrolled ([`HeadlessUi::scroll_to`]), or a table as
+    /// [`NativeGeometry::scroll_offset`] has it; `(0, 0)`
     /// until it is.
     pub fn scroll_offset(&self, scroll: WidgetId) -> (f32, f32) {
         self.scroll_offsets
@@ -3320,8 +3321,11 @@ impl HeadlessUi {
             if !(x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height) {
                 continue;
             }
-            let hit = self
-                .content_parents(id)
+            let content = match y < f.y + self.header_of(id) {
+                true => Vec::new(),
+                false => self.content_parents(id),
+            };
+            let hit = content
                 .into_iter()
                 .rev()
                 .filter(|c| !self.parent_hides(*c))

@@ -266,7 +266,7 @@ impl HeadlessTable {
     /// Where the row clicked last is now; `None` if it is gone. A row that
     /// was held is known by its id; the edits tell where a placeholder or a
     /// row released since went.
-    fn clicked_row(&self) -> Option<u32> {
+    pub(crate) fn clicked_row(&self) -> Option<u32> {
         let clicked = self.clicked?;
         if let Some(index) = clicked.id.and_then(|id| self.index_of(id)) {
             return Some(index);
@@ -978,7 +978,8 @@ impl HeadlessUi {
     }
 
     /// Where cell `key`'s content box starts, in its table's coordinates:
-    /// the column's leading edge and the row's top, less the scroll offset.
+    /// the column's leading edge and the row's top, less the scroll offset,
+    /// under the header.
     pub(super) fn cell_origin(&self, key: CellKey) -> (f32, f32) {
         let Some(table) = self.tables.get(&key.table) else {
             return (0.0, 0.0);
@@ -987,7 +988,14 @@ impl HeadlessUi {
         let y = table
             .index_of(key.row)
             .map_or(0.0, |i| table.top_of(i) - table.offset);
-        (x, y as f32)
+        (x, (table.shown_header() + y) as f32)
+    }
+
+    /// The height of table `id`'s header; 0 without one, and for any other
+    /// widget. A row scrolled up goes under it, out of the pointer's reach.
+    pub(super) fn header_of(&self, id: WidgetId) -> f32 {
+        let table = self.tables.get(&id);
+        table.map_or(0.0, |t| t.shown_header() as f32)
     }
 
     /// A table prop: true if `prop` was one (and is consumed).
@@ -1176,10 +1184,10 @@ impl HeadlessUi {
     }
 
     /// Where a widget hosted in a table cell is, directly or inside other
-    /// hosted widgets: its frame in the table's coordinates (the row's
-    /// place plus the frame in its cell), and whether its row is inside the
-    /// table's clip. A host whose row is out of view stays mapped and is
-    /// moved outside the clip.
+    /// hosted widgets: its frame in the table's viewport, which starts under
+    /// the header (the row's place plus the frame in its cell), and whether
+    /// its row is inside the table's clip. A host whose row is out of view
+    /// stays mapped and is moved outside the clip.
     pub fn host_placement(&self, id: WidgetId) -> Option<(Rect, bool)> {
         let key = self.cell_around(self.widgets.get(&id)?.parent)?;
         let table = self.tables.get(&key.table)?;
@@ -1191,7 +1199,7 @@ impl HeadlessUi {
         let mut frame = self.absolute_frame(id);
         let origin = self.absolute_frame(key.table);
         frame.x -= origin.x;
-        frame.y -= origin.y;
+        frame.y -= origin.y + self.header_of(key.table);
         Some((frame, inside))
     }
 
@@ -1298,7 +1306,8 @@ impl HeadlessUi {
             let t = self.table(id);
             let row = index.map(|i| RowRef::new(i, t.row(i).map(|r| r.id)));
             let y = index.map_or(t.top_of(t.count) as f32 + 1.0, |i| t.top_of(i) as f32 + 1.0)
-                - t.offset() as f32;
+                - t.offset() as f32
+                + t.shown_header() as f32;
             (t.revision, row, y)
         };
         let w = &self.widgets[&id];
@@ -1414,11 +1423,15 @@ impl HeadlessUi {
         }
     }
 
-    /// The row of table `id` at `at` in the window; none in a gap or below
-    /// the last row.
+    /// The row of table `id` at `at` in the window; none in a gap, below
+    /// the last row or on the header.
     fn row_under(&self, id: WidgetId, at: (f32, f32)) -> Option<u32> {
         let table = self.tables.get(&id)?;
-        let y = f64::from(self.local(id, at.0, at.1).1) + table.offset;
+        let y = f64::from(self.local(id, at.0, at.1).1) - table.shown_header();
+        if y < 0.0 {
+            return None;
+        }
+        let y = y + table.offset;
         let index = table.index_at(y);
         let top = table.top_of(index);
         let inside =

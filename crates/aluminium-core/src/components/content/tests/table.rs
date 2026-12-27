@@ -2186,6 +2186,26 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
     let body = theme.type_style(crate::theme::TextRole::Body);
     let header = crate::theme::table_header_height(theme.theme(), &body);
     let (ax, ay) = (t.x + cell.x, t.y + header + cell.y);
+    // The button is there on screen too, and takes the press.
+    let shown_at = ui.absolute_frame(button);
+    assert!(
+        (shown_at.x - ax).abs() < 0.01 && (shown_at.y - ay).abs() < 0.01,
+        "{shown_at:?} at {ax},{ay}"
+    );
+    let (mx, my) = (ax + cell.width / 2.0, ay + cell.height / 2.0);
+    assert_eq!(ui.hit_test(crate::WindowId(1), mx, my), Some(button));
+    // The header covers the rows scrolled under it, and a press beside the
+    // button is of its row.
+    let w = crate::WindowId(1);
+    ui.scroll_table_to(table, 500);
+    assert_eq!(ui.hit_test(w, mx, t.y + header / 2.0), Some(table));
+    let primary = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(w, t.x + 4.0, t.y + header / 2.0, primary);
+    ui.pointer_up(w, t.x + 4.0, t.y + header / 2.0, primary);
+    assert_eq!(ui.table(table).clicked_row(), None, "the header is no row");
+    ui.pointer_down(w, t.x + 4.0, my, primary);
+    ui.pointer_up(w, t.x + 4.0, my, primary);
+    assert_eq!(ui.table(table).clicked_row(), Some(row));
     ui.click(&format!("Info {row}"));
     let details = ui.find_by_test_id("details").expect("popover shown");
     assert_eq!(ui.widget(details).text, format!("Details {row}"));

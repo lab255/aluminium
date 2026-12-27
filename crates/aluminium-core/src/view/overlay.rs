@@ -165,17 +165,19 @@ impl OverlayHandle {
             return;
         }
         let refocus = self.mount.holds_focus();
+        let elsewhere = self.mount.asked_elsewhere();
         if self.mount.close() {
             if refocus {
                 self.mount.give_focus_back();
-                match &self.focus {
-                    // Only to a widget mounted now: a request queued on an
-                    // unbound handle would take focus later, from wherever
-                    // the user has put it, when the widget remounts.
-                    Some((Some(anchor), FocusOnClose::Anchor)) => anchor.focus_if_mounted(),
-                    Some((None, FocusOnClose::Anchor)) => self.mount.refocus_opener(),
-                    Some((_, FocusOnClose::To(target))) => target.focus_if_mounted(),
-                    Some((_, FocusOnClose::Leave)) | None => {}
+                if let Some(focus) = &self.focus {
+                    // What was asked for meanwhile has it, but only the end
+                    // of the batch tells whether that can take it.
+                    if elsewhere {
+                        let (mount, focus) = (self.mount.clone(), focus.clone());
+                        self.mount.or_else(move || refocus_after(&mount, &focus));
+                    } else {
+                        refocus_after(&self.mount, focus);
+                    }
                 }
             }
             if let Some(f) = &self.on_close {
@@ -192,7 +194,10 @@ impl OverlayHandle {
     /// Whether the keyboard focus is on nothing, and nothing has asked for
     /// it, while the overlay is shown: what had it there is gone.
     pub(crate) fn lost_focus(&self) -> bool {
-        self.window.is_none() && self.mount.holds_focus() && !self.mount.has_focus()
+        self.window.is_none()
+            && self.mount.holds_focus()
+            && !self.mount.has_focus()
+            && !self.mount.focus_moves_on()
     }
 
     /// Whether the overlay is still shown.
@@ -201,6 +206,18 @@ impl OverlayHandle {
             Some(popover) => !popover.closed.get(),
             None => self.mount.is_open(),
         }
+    }
+}
+
+/// Give the focus back that a popover, just closed, had. Only to a widget
+/// mounted now: a request queued on an unbound handle would take focus later,
+/// from wherever the user has put it, when the widget remounts.
+fn refocus_after(mount: &OverlayMount, (anchor, to): &(Option<FocusHandle>, FocusOnClose)) {
+    match (anchor, to) {
+        (Some(anchor), FocusOnClose::Anchor) => anchor.focus_if_mounted(),
+        (None, FocusOnClose::Anchor) => mount.refocus_opener(),
+        (_, FocusOnClose::To(target)) => target.focus_if_mounted(),
+        (_, FocusOnClose::Leave) => {}
     }
 }
 
