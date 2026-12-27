@@ -43,6 +43,17 @@ async function step(session, s) {
     case 'text':
       assert.ok(texts(session).includes(s.is), `no ${JSON.stringify(s.is)} in ${JSON.stringify(texts(session))}`);
       return;
+    // The text in each field of an accessible name, and nothing in those
+    // that are new, which are then given one: `mark`, with the name.
+    case 'fields': {
+      const { widgets } = session.command({ cmd: 'dump' });
+      const fields = widgets.filter((w) => w.kind === 'TextInput' && w.a11yLabel !== 'State');
+      assert.deepEqual(Object.fromEntries(fields.map((w) => [w.a11yLabel, w.text])), s.is);
+      for (const { a11yLabel: label, text } of fields) {
+        if (text === '') await session.act({ cmd: 'type', label, text: `${s.mark}.${label}` });
+      }
+      return;
+    }
     case 'count':
       assert.equal(texts(session).filter((t) => t.includes(s.of)).length, s.is, JSON.stringify(texts(session)));
       return;
@@ -68,7 +79,7 @@ export async function playSession(open, name) {
   }
 }
 
-export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable'];
+export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable', 'keyed', 'mixed'];
 
 /** The scripted sessions of a host, and the alert an app quits under. */
 export async function runScriptedSessions(open, host) {

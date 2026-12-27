@@ -7,6 +7,9 @@ use aluminium_js::{load_app, ScriptApp, ScriptUi};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+#[path = "sessions/mixed.rs"]
+mod mixed;
+
 fn session(file: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/aluminium-ts/test/sessions")
@@ -39,6 +42,24 @@ fn check(ui: &mut ScriptUi, step: &Value) {
             let of = step["of"].as_str().expect("a text");
             let count = texts.iter().filter(|t| t.contains(of)).count();
             assert_eq!(json!(count), step["is"], "{texts:?}");
+        }
+        "fields" => {
+            let dump = act(ui, &json!({ "cmd": "dump" })).expect("a dump");
+            let widgets = dump["widgets"].as_array().expect("widgets").iter();
+            let fields = widgets.filter(|w| w["kind"] == "TextInput" && w["a11yLabel"] != "State");
+            let fields: Vec<(String, Value)> = fields
+                .map(|w| {
+                    let name = w["a11yLabel"].as_str().expect("a name");
+                    (name.to_string(), w["text"].clone())
+                })
+                .collect();
+            let shown: serde_json::Map<_, _> = fields.iter().cloned().collect();
+            assert_eq!(Value::Object(shown), step["is"]);
+            for (label, _) in fields.iter().filter(|(_, text)| text == "") {
+                let mark = format!("{}.{label}", step["mark"].as_str().expect("a mark"));
+                let step = json!({ "cmd": "type", "label": label, "text": mark });
+                act(ui, &step).expect("typed");
+            }
         }
         other => panic!("unknown check {other}"),
     }
@@ -89,6 +110,32 @@ fn play(name: &str) {
         }
     }
     assert!(errors.is_empty(), "{:?}", errors.messages());
+}
+
+/// The same random changes of a form or a list, made with the core's own
+/// builders and with the package, keep the same fields: the script has what
+/// is in each field of the builders' app.
+#[test]
+fn mixed() {
+    let script = mixed::script();
+    let path = session("mixed.json");
+    if std::env::var_os("ALUMINIUM_BLESS").is_some() {
+        std::fs::write(&path, &script).expect("write the script");
+    }
+    let committed = std::fs::read_to_string(&path).expect("the script");
+    // As values: the order of an object's fields goes by serde_json's features.
+    let value = |script: &str| serde_json::from_str::<Value>(script).expect("JSON");
+    assert!(
+        value(&committed) == value(&script),
+        "mixed.json is not what the core's builders do: look at what changed, then run \
+         ALUMINIUM_BLESS=1 cargo test -p aluminium-js --test sessions mixed"
+    );
+    play("mixed");
+}
+
+#[test]
+fn keyed() {
+    play("keyed");
 }
 
 #[test]

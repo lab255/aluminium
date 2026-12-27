@@ -14,6 +14,7 @@ const input = (name: string) => ui.TextInput({ a11yLabel: name });
 const kept = () => input('Kept');
 const field = (label: string, key?: string) => ui.Field({ label, key }, input(label));
 const form = (...rows: ReturnType<typeof ui.Field>[]) => ui.Form({}, ui.Section({ title: 'Account' }, ...rows));
+const place = signal<string | null>('inbox');
 const some = <T>(when: boolean, ...what: T[]): T[] => (when ? what : []);
 
 /** Each: what is shown while its change is not there, and while it is. */
@@ -43,6 +44,30 @@ const cases: Record<string, (changed: boolean) => ReturnType<typeof ui.Form>> = 
     ),
   'a title for the section': (changed) =>
     ui.Form({}, ui.Section({ title: changed ? 'Account' : null }, ui.Field({ label: 'Name' }, kept()))),
+  // One of each called "Account": each is its own.
+  'a section and a field of one name': (changed) => {
+    const both = [ui.Section({ title: 'Account' }, ui.Field({ label: 'Name' }, kept())), ui.Field({ label: 'Account' }, input('Own'))];
+    return ui.Form({}, ...(changed ? both.reverse() : both));
+  },
+  'a label for the content': (changed) => form(ui.LabeledContent({ label: changed ? 'Name' : '' }, kept())),
+  'a footer for the sidebar': (changed) =>
+    ui.Sidebar({
+      selected: place,
+      items: [{ key: 'inbox', title: 'Inbox' }],
+      footer: changed ? [{ key: 'trash', title: 'Trash' }] : [],
+      footerAction: kept(),
+    }),
+  // Every prop of a plain view that can be taken back.
+  'props of a plain view': (changed) => {
+    const field = TextInput().accessibilityLabel('Kept');
+    if (!changed) return field;
+    return field
+      .tooltip('As on your card')
+      .prop('AccessibilityHelp', 'As on your card')
+      .prop('AccessibilityIdentifier', 'card')
+      .prop('AccessibilityHidden', true)
+      .prop('AccessibilitySelected', true);
+  },
   'a label for the field': (changed) => form(ui.Field({ label: changed ? 'Name' : '' }, kept())),
   'a title for the group': (changed) => ui.Group({ title: changed ? 'Account' : null }, kept()),
   'a banner': (changed) => ui.VStack({}, ...some(changed, ui.Text({ text: 'Offline' })), kept(), ui.Button({ label: 'Save' })),
@@ -90,6 +115,17 @@ const slots = ui.Form(
   ]),
 );
 
+/** A field whose label changes by itself, and is then found by the new one. */
+const own = signal('First');
+const moved = signal(false);
+const renamed = Dyn(() => {
+  const field = ui.Field({ label: () => own.get() }, input('Renamed'));
+  const second = ui.Field({ label: 'Second' }, input('Second field'));
+  if (!moved.get()) return ui.Form({}, ui.Section({ title: 'Renamed' }, field, second));
+  const first = ui.Field({ label: 'First' }, input('New first'));
+  return ui.Form({}, ui.Section({ title: 'Renamed' }, first, second, field));
+});
+
 run({ title: 'Stable', width: 700, height: 900 }, () =>
   ui.Page(
     {},
@@ -105,6 +141,9 @@ run({ title: 'Stable', width: 700, height: 900 }, () =>
     }),
     ui.Button({ label: 'Rows', onInvoke: () => rows.set(!rows.peek()) }),
     slots,
+    ui.Button({ label: 'Rename', onInvoke: () => own.set('Third') }),
+    ui.Button({ label: 'Move', onInvoke: () => moved.set(!moved.peek()) }),
+    renamed,
     // Another case is another view: one of these for each.
     List(
       () => [names[at.get()]],
