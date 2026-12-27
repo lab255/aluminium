@@ -71,6 +71,10 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
     if rc.borrow().tree.kind(host) == Some(ElementKind::SplitView) {
         return reconcile_panes(rc, host, views);
     }
+    let children = as_they_are(&rc.borrow(), host, &views);
+    if let Some(children) = children {
+        return patch_in_place(rc, host, &children, views);
+    }
     let mut old = OldChildren::new(&rc.borrow(), host);
     let mut claims = old.claims(&views);
     if old.no_clients {
@@ -142,6 +146,52 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
     }
     let none = vec![false; old.children.len()];
     old.unmount_except(rc, host, &none, false);
+}
+
+/// The children of `host` if `views` plainly take them over one by one: the
+/// matching would find the same, only slower. It is what most rebuilds of
+/// most elements are.
+fn as_they_are(inner: &CoreInner, host: NodeId, views: &[View]) -> Option<Vec<NodeId>> {
+    let host = inner.tree.key(host).ok()?;
+    let children = &inner.tree.nodes[host].children;
+    if children.len() != views.len() {
+        return None;
+    }
+    let plain = |view: &View| {
+        let whole = matches!(
+            view.node,
+            ViewNode::Element(_) | ViewNode::Dyn(_) | ViewNode::Keyed(_)
+        );
+        whole && view.place.is_none() && view.stands_for().is_none()
+    };
+    let children = children.iter().zip(views).map(|(child, view)| {
+        let item = inner.item(inner.tree.nodes[*child].id);
+        let same = item.place.is_none() && item.client.is_none() && view.shape().fits(item.shape);
+        (plain(view) && same).then(|| inner.tree.nodes[*child].id)
+    });
+    children.collect()
+}
+
+/// Patch each of `children` with its view, or mount the view in its place.
+fn patch_in_place(
+    rc: &Rc<RefCell<CoreInner>>,
+    host: NodeId,
+    children: &[NodeId],
+    views: Vec<View>,
+) {
+    let mut placed = Placed { last: None };
+    for (index, (node, view)) in children.iter().zip(views).enumerate() {
+        let Err(view) = try_patch(rc, *node, view) else {
+            placed.last = Some((*node, index));
+            continue;
+        };
+        drop_child(rc, host, *node);
+        super::context::release_parked(rc);
+        let at = placed.end(&rc.borrow(), host);
+        if let Some(node) = mount_view_at(rc, *view, host, Some(at)) {
+            placed.last = Some((node, at));
+        }
+    }
 }
 
 /// Reconcile the panes of a split view. They are fixed for its widget, so
