@@ -647,6 +647,8 @@ pub(super) fn place_hosts(shared: &Rc<Shared>, id: WidgetId) {
         }
     }
     super::frames::flush_frames(shared);
+    // The ring of a control in one is a window of its own beside it.
+    super::list_focus::update(shared);
 }
 
 /// The scroll offset the core frames a hosted cell's window rectangle

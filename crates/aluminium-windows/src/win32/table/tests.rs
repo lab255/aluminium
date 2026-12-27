@@ -56,6 +56,15 @@ pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
     tables.tables[&id].state.offset()
 }
 
+/// Scroll table `id` to `to` points, as the wheel does.
+pub(in super::super) fn scroll_to(
+    shared: &std::rc::Rc<super::super::state::Shared>,
+    id: WidgetId,
+    to: f64,
+) {
+    super::input::scroll(shared, id, super::input::Scroll::To(to));
+}
+
 /// Table `id` shows its focus ring no longer, as after a press of the pointer.
 pub(in super::super) fn hide_ring(driver: &Win32TestDriver, id: WidgetId) {
     let shared = &driver.session().shared;

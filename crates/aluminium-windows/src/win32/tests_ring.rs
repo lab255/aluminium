@@ -11,6 +11,7 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{AccessibilityRole, Appearance, WidgetId, WidgetKind, WindowId};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS,
@@ -18,7 +19,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, IsWindowVisible, WindowFromPoint,
+    EnumChildWindows, GetClassNameW, GetClientRect, IsWindowVisible, WindowFromPoint,
 };
 
 use super::appearance::high_contrast;
@@ -495,4 +496,112 @@ fn a_clamped_side_follows_each_scroll_step() {
         tops.dedup();
         assert!(tops.len() > 2, "it never moved: {tops:?}");
     }
+}
+
+/// The ring of a checkbox in a table's first row goes with each scroll step.
+/// The header's lower edge clamps its top, and never cuts it while the box is
+/// whole.
+#[test]
+fn the_ring_in_a_tables_first_row_stays_below_the_header() {
+    use aluminium_core::components::content::{Cell, Table, TableColumn};
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let view = || {
+        Table::new(|| (0..40u32).collect(), |i: &u32| *i)
+            .label("Tasks")
+            .column(TableColumn::new("done", "Done", |_: &u32| {
+                // Room above, which the header takes step by step.
+                Cell::view(|| Column::new().padding(12.0).child(Checkbox::new("Task")))
+            }))
+            .into()
+    };
+    for scale in [1.0, 2.0] {
+        let mut driver = shown(view);
+        driver.simulate_scale(W, scale).unwrap();
+        driver.pump(SETTLE);
+        let table = super::tests::nth(&driver, WidgetKind::Table, 0);
+        let body = screen_rect(super::table::tests::rows_window(&driver, table).0);
+        // Views whose rows are out of view are kept outside the body.
+        let top = |id: &WidgetId| screen_rect(driver.hwnd(*id).unwrap()).top;
+        let boxes = with_role(&driver, AccessibilityRole::Checkbox);
+        let first = *boxes.iter().find(|id| top(id) >= body.top).unwrap();
+        driver.perform(first, NativeAction::Focus);
+        focus_cues(&mut driver, true);
+        driver.pump(SETTLE);
+        let hwnd = driver.hwnd(first).unwrap();
+        let shared = driver.session().shared.clone();
+        let metrics = Theme::fluent().metrics;
+        let mut whole = 0;
+        for to in [0, 1, 2, 4, 6, 8, 10, 12, 14, 9, 5, 3, 0] {
+            super::table::tests::scroll_to(&shared, table, f64::from(to));
+            driver.pump(std::time::Duration::from_millis(40));
+            let what = format!("at {to}, scale {scale}");
+            let control = screen_rect(hwnd);
+            let ring = screen_rect(rings(&driver)[0]);
+            let core = driver.core().focus_ring(first, &metrics).unwrap().frame;
+            let px = |v: f32| (v * scale).round() as i32;
+            assert_eq!(ring.top - control.top, px(core.y), "{what}");
+            assert_eq!(ring.left - control.left, px(core.x), "{what}");
+            let bottom = px(core.y + core.height);
+            assert_eq!(ring.bottom - control.top, bottom, "{what}");
+            if control.top >= body.top {
+                whole += 1;
+                assert!(
+                    ring.top >= body.top,
+                    "{what}: the header cuts {} px of the ring",
+                    body.top - ring.top
+                );
+            }
+        }
+        assert!(whole > 4, "scale {scale}: the box was whole {whole} times");
+    }
+}
+
+/// A classic scroll bar's gutter is no room for a ring: the side beside it
+/// moves in.
+#[test]
+fn the_ring_beside_a_classic_scroll_bar_stays_clear_of_it() {
+    let _serial = serial();
+    if high_contrast() {
+        return;
+    }
+    let view = || {
+        let tall = Column::new()
+            .align(Align::End)
+            .child(Surface::new().height(20.0))
+            .child(Checkbox::new("Task"))
+            .child(Surface::new().height(400.0));
+        Scroll::new(tall)
+            .scroll_bars(ScrollBars::Classic)
+            .height(120.0)
+            .into()
+    };
+    // At the screen's own scale: a simulated one does not widen Windows' bar.
+    let mut driver = shown(view);
+    let id = focus(&mut driver, AccessibilityRole::Checkbox);
+    let scroll = super::tests::nth(&driver, WidgetKind::Scroll, 0);
+    let mut inside = RECT::default();
+    let mut corner = POINT::default();
+    // SAFETY: plain queries on a live window.
+    unsafe {
+        let hwnd = driver.hwnd(scroll).unwrap();
+        let _ = GetClientRect(hwnd, &mut inside);
+        let _ = ClientToScreen(hwnd, &mut corner);
+    }
+    let edge = corner.x + inside.right;
+    let control = screen_rect(driver.hwnd(id).unwrap());
+    assert!(
+        edge - control.right < 4,
+        "the box ends {} px before the bar, which is {} px wide",
+        edge - control.right,
+        screen_rect(driver.hwnd(scroll).unwrap()).right - edge
+    );
+    let ring = screen_rect(rings(&driver)[0]);
+    assert!(
+        ring.right <= edge,
+        "{} px of the ring are under the bar",
+        ring.right - edge
+    );
 }
