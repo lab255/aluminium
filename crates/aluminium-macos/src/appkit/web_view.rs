@@ -137,7 +137,7 @@ pub(super) struct WebView {
     pub(super) url: String,
     /// The URL of the last load that failed, or of the page whose process
     /// ended for good, until a page commits: what a reload loads.
-    failed: Option<String>,
+    failed: Option<(String, Load)>,
     /// `Prop::MaxRestarts`.
     max_restarts: u32,
     /// How often in a row the page was loaded again after its process
@@ -215,7 +215,7 @@ define_class!(
                 web.document_ready = false;
                 web.failed = None;
                 let load = if web.target.is_some() && web.targets(navigation) {
-                    std::mem::take(&mut web.target_load)
+                    std::mem::replace(&mut web.target_load, Load::Restore)
                 } else {
                     Load::Page
                 };
@@ -255,9 +255,6 @@ define_class!(
             error: &NSError,
         ) {
             let failure = self.failure(error);
-            if let Some(failure) = &failure {
-                self.with_web(|web| web.failed = Some(failure.url.clone()));
-            }
             // The page shown before is still shown. Unless another load
             // is starting (a newer `Url` cancels the one before it), the
             // messages that waited go to it if it had loaded; with no
@@ -267,6 +264,10 @@ define_class!(
                 if !web.targets(navigation) {
                     // Not the app's latest load, which is still coming.
                     return None;
+                }
+                if let Some(failure) = &failure {
+                    let load = if web.target.is_some() { web.target_load } else { Load::Page };
+                    web.failed = Some((failure.url.clone(), load));
                 }
                 web.target = None;
                 // SAFETY: a plain property read on the main thread.
@@ -359,9 +360,7 @@ define_class!(
                 (origin.protocol().to_string(), origin.host().to_string(), origin.port())
             };
             let message = self.with_web(|web| {
-                let sender = !web.provisional
-                    && (web.target.is_none() || web.target_load == Load::Page)
-                    && web.bridge.matches_frame(&scheme, &host, port);
+                let sender = web.bridge.matches_frame(&scheme, &host, port);
                 web.bridge.receive(sender, &text)
             });
             if let Some(Some(message)) = message {
@@ -445,7 +444,7 @@ impl WebDelegate {
             web.target = None;
             web.loaded = true;
             let queued = std::mem::take(&mut web.queued);
-            Some((web.view.clone(), web.deliveries(queued)))
+            Some((web.view.clone(), web.bridge.finish(queued)))
         });
         if let Some(Some((view, queued))) = ready {
             for message in queued {
@@ -569,6 +568,8 @@ impl WebView {
     fn load(&mut self, url: &str) {
         self.url = url.to_string();
         self.restarts = 0;
+        self.failed = None;
+        self.bridge.declare(url);
         self.open(url, Load::Declare);
     }
 
@@ -576,7 +577,7 @@ impl WebView {
     fn open(&mut self, url: &str, load: Load) {
         let Some(ns) = super::services::ns_url(url) else {
             eprintln!("aluminium-macos: WebView: not a URL: {url:?}");
-            self.failed = Some(url.to_string());
+            self.failed = Some((url.to_string(), load));
             // The caller may hold the state: it reports this when it no
             // longer does (`report_pending`).
             let id = self.delegate.ivars().id;
@@ -585,7 +586,24 @@ impl WebView {
                 Some(WebViewFailure::new(id, url, WebViewFailureReason::Other).detail("not a URL"));
             return;
         };
-        self.expected.push_back(url_string(&ns));
+        let address = url_string(&ns);
+        self.expected.push_back(address.clone());
+        if load == Load::Declare {
+            // WebKit can return a navigation for a fragment change without
+            // starting a load. Keep the current document ready in that case.
+            // SAFETY: a plain property read on the main thread.
+            let current = unsafe { self.view.URL() }.map(|u| url_string(&u));
+            if !self.provisional
+                && current.is_some_and(|u| {
+                    address.split_once('#').is_some_and(|(base, _)| {
+                        same_url(base, u.split('#').next().unwrap_or_default())
+                    })
+                })
+            {
+                self.start(&ns);
+                return;
+            }
+        }
         // The page shown is on its way out: a message posted from here on
         // waits for the new page's `didFinish`, as the contract has it.
         self.loaded = false;
@@ -604,6 +622,14 @@ impl WebView {
         }
     }
 
+    fn retry_kind(&self) -> Load {
+        if self.target.is_some() {
+            self.target_load
+        } else {
+            Load::Restore
+        }
+    }
+
     /// The process showing the page ended: load the page again, or, when
     /// that was done often enough, stay blank; then the page's URL.
     fn process_ended(&mut self) -> Option<String> {
@@ -616,11 +642,7 @@ impl WebView {
                 .filter(|url| !url.is_empty())
                 .unwrap_or_else(|| self.url.clone()),
         };
-        let load = if self.target.is_some() && self.target_load == Load::Declare {
-            Load::Declare
-        } else {
-            Load::Restore
-        };
+        let load = self.retry_kind();
         self.bridge.clear();
         self.provisional = false;
         self.loaded = false;
@@ -641,7 +663,7 @@ impl WebView {
         self.expected.clear();
         // For a page that is gone; never a later one's.
         self.queued.clear();
-        self.failed = Some(url.clone());
+        self.failed = Some((url.clone(), load));
         Some(url)
     }
 
@@ -660,8 +682,11 @@ impl WebView {
                 self.target_load = Load::Restore;
             }
             None => {
-                let url = self.failed.take().unwrap_or_else(|| self.url.clone());
-                self.open(&url, Load::Restore);
+                let (url, load) = self
+                    .failed
+                    .take()
+                    .unwrap_or_else(|| (self.url.clone(), self.retry_kind()));
+                self.open(&url, load);
             }
         }
     }

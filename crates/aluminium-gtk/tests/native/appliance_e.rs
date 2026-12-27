@@ -61,6 +61,26 @@ pub const CASES: &[Case] = &[
         web_a_script_title_change_is_reported,
     ),
     (
+        "web_a_split_response_exchanges_messages",
+        web_a_split_response_exchanges_messages,
+    ),
+    (
+        "web_messages_wait_across_sign_in",
+        web_messages_wait_across_sign_in,
+    ),
+    (
+        "web_the_page_can_save_until_commit",
+        web_the_page_can_save_until_commit,
+    ),
+    (
+        "web_a_failed_page_navigation_remains_a_page_on_reload",
+        web_a_failed_page_navigation_remains_a_page_on_reload,
+    ),
+    (
+        "web_a_failed_declaration_can_be_reloaded",
+        web_a_failed_declaration_can_be_reloaded,
+    ),
+    (
         "web_messages_stay_with_the_declared_document",
         web_messages_stay_with_the_declared_document,
     ),
@@ -799,39 +819,117 @@ fn web_a_script_title_change_is_reported() {
     assert_eq!(*w.titles.borrow(), ["Page a", "Changed"]);
 }
 
+#[path = "../../../aluminium-web-bridge/tests/common/mod.rs"]
+mod bridge_tests;
+
+impl bridge_tests::Browser for Web {
+    fn load(&mut self, address: String) {
+        self.set_url(&address);
+    }
+    fn script(&mut self, js: &str) {
+        self.js(js);
+    }
+    fn post(&mut self, text: &'static str) {
+        Web::post(self, text);
+    }
+    fn reload(&mut self) {
+        let handle = self.handle.clone();
+        ui_now(&mut self.driver, move || {
+            assert!(handle.reload());
+        });
+    }
+    fn failed(&self) -> bool {
+        self.driver.web_view_failures_reported(self.web) > 0
+    }
+    fn pump(&mut self) {
+        self.driver.pump(Duration::from_millis(20));
+    }
+    fn loaded(&mut self, name: &str) {
+        self.wait_title(name);
+    }
+    fn messages(&self) -> Vec<String> {
+        self.messages.borrow().clone()
+    }
+    fn received(&self) -> Vec<String> {
+        self.driver.page_messages(self.web).unwrap()
+    }
+}
+
+fn web_a_split_response_exchanges_messages() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::split_response(&mut w);
+    }
+}
+
+fn web_messages_wait_across_sign_in() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::sign_in(&mut w);
+    }
+}
+
+fn web_the_page_can_save_until_commit() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::leaving(&mut w);
+    }
+}
+
+fn web_a_failed_page_navigation_remains_a_page_on_reload() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::failed_page(&mut w);
+    }
+}
+
+fn web_a_failed_declaration_can_be_reloaded() {
+    let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
+        return;
+    };
+    let file = pages().join("retry.html");
+    let _ = std::fs::remove_file(&file);
+    w.set_url(&url("retry"));
+    let web = w.web;
+    assert!(pump_until(&mut w.driver, WEB, |d| d
+        .web_view_failures_reported(web)
+        == 1));
+    w.driver.pump(Duration::from_millis(500));
+    std::fs::write(&file, page("retry")).unwrap();
+    bridge_tests::Browser::reload(&mut w);
+    w.wait_title("Page retry");
+    w.js("aluminium.postMessage('retried'), 'ok'");
+    assert!(pump_until(&mut w.driver, WEB, |_| !w
+        .messages
+        .borrow()
+        .is_empty()));
+    assert_eq!(*w.messages.borrow(), ["retried"]);
+}
+
 fn web_messages_stay_with_the_declared_document() {
     let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
         return;
     };
-    // Keep the navigation provisional. The view's URI may change before
-    // the old document goes away.
-    use std::io::{Read, Write};
-    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    server.set_nonblocking(true).unwrap();
-    let address = server.local_addr().unwrap();
-    w.js(&format!("location.href = 'http://{address}/b'; ''"));
-    let start = Instant::now();
-    let mut response = loop {
-        if let Ok((stream, _)) = server.accept() {
-            break stream;
-        }
-        assert!(start.elapsed() < WEB, "no request");
-        w.driver.pump(Duration::from_millis(20));
-    };
-    response.set_nonblocking(false).unwrap();
-    response.set_read_timeout(Some(WEB)).unwrap();
-    assert!(response.read(&mut [0; 2048]).unwrap() > 0);
-    w.js("window.aluminium.postMessage('during navigation'); ''");
-    w.post("queued");
-    let body = page("b");
-    write!(response, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    drop(response);
-    w.wait_title("Page b");
-    w.js("window.aluminium.postMessage('from page'); ''");
+    w.set_url("data:text/html,hello");
+    let web = w.web;
+    assert!(pump_until(&mut w.driver, WEB, |d| d
+        .web_view_url(web)
+        .as_deref()
+        == Some("data:text/html,hello")));
+    w.wait_title("");
+    w.js("aluminium.postMessage('from data'), 'ok'");
     w.post("from app");
+    assert!(pump_until(&mut w.driver, WEB, |d| d
+        .page_messages(web)
+        .is_some_and(|m| !m.is_empty())));
+    w.js("location.href = 'about:blank', 'ok'");
+    assert!(pump_until(&mut w.driver, WEB, |_| w
+        .navigated
+        .borrow()
+        .iter()
+        .any(|u| u == "about:blank")));
+    w.wait_title("");
+    w.js("aluminium.postMessage('from blank'), 'ok'");
+    w.post("to blank");
     w.driver.pump(Duration::from_millis(300));
-    assert!(w.got().is_empty());
-    assert!(w.messages.borrow().is_empty());
+    assert_eq!(w.driver.page_messages(web).unwrap(), ["from app"]);
+    assert_eq!(*w.messages.borrow(), ["from data"]);
 }
 
 fn web_messages_travel_both_ways_in_order() {

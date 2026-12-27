@@ -2316,13 +2316,21 @@ Without it, the core shows the URL as a label.
   before the page's scripts run. `window.aluminium.postMessage(string)`
   reports `WebViewMessage { id, message }`. `PostWebMessage { id, message }`
   calls `window.aluminium.onmessage(message)` if the page has set it.
-  Both directions require the main frame and the origin (scheme, host and
-  effective port) committed by the app's latest `Url` load after redirects.
-  A navigation allowed by policy does not change that origin. For pages
-  without a shared origin, including `about:blank`, `data:` and local files,
-  the grant belongs to the loaded document. Other messages are logged and
-  dropped. Messages are delivered in order, and one sent before the page loads
-  waits for it.
+  Both directions require the main frame and a trusted document. The
+  HTTP(S) origin (scheme, host and effective port) of the app's latest
+  `Url` stays trusted, including on return from another site. A redirect
+  of that load also establishes the landing origin if both addresses use
+  their default ports, the hosts match with or without a leading `www.`,
+  and the scheme is unchanged or goes from HTTP to HTTPS. Both origins
+  last until the next `Url`. Navigation policy alone grants no access.
+  For `about:blank`, `data:`, local files and custom schemes only the
+  app-loaded document counts. A page-initiated reload ends that grant,
+  even if the app then calls `reload()`.
+  The current document can send through `pagehide` until the next commit.
+  Messages waiting for the app across a redirect to a separate sign-in
+  site stay queued, in order, for the next trusted document. Messages to
+  or from an already loaded untrusted page are dropped, with one log line
+  per document.
 * **Failures.** A main-frame load that fails reports
   `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and
   the page before it stays. `reason` is a `WebViewFailureReason`; `detail` is

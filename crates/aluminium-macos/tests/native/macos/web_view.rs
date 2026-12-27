@@ -2,7 +2,7 @@
 //! through the core, new windows denied unless allowed (and then loaded
 //! in place), title changes, and messages both ways.
 //!
-//! Pages are local files in a fresh temporary directory: no network. Links
+//! Pages are local files or loopback HTTP responses. Links
 //! are clicked with real mouse events at the link's position on screen.
 
 use std::cell::RefCell;
@@ -50,8 +50,32 @@ pub const TESTS: &[(&str, fn())] = &[
         a_script_title_change_is_reported,
     ),
     (
-        "web_view::messages_follow_the_app_redirect_but_not_a_page_navigation",
-        messages_follow_the_app_redirect_but_not_a_page_navigation,
+        "web_view::a_split_response_exchanges_messages",
+        a_split_response_exchanges_messages,
+    ),
+    (
+        "web_view::messages_wait_across_sign_in",
+        messages_wait_across_sign_in,
+    ),
+    (
+        "web_view::the_page_can_save_until_commit",
+        the_page_can_save_until_commit,
+    ),
+    (
+        "web_view::a_fragment_change_keeps_the_bridge",
+        a_fragment_change_keeps_the_bridge,
+    ),
+    (
+        "web_view::a_failed_declaration_can_be_reloaded",
+        a_failed_declaration_can_be_reloaded,
+    ),
+    (
+        "web_view::a_failed_page_navigation_remains_a_page_on_reload",
+        a_failed_page_navigation_remains_a_page_on_reload,
+    ),
+    (
+        "web_view::an_interrupted_declaration_can_be_reloaded",
+        an_interrupted_declaration_can_be_reloaded,
     ),
     (
         "web_view::the_app_can_exchange_messages_with_its_data_document",
@@ -504,68 +528,109 @@ fn a_script_title_change_is_reported() {
     );
 }
 
-/// Keep the response pending until the test has exercised the provisional load.
-fn request(p: &mut Page, server: &std::net::TcpListener) -> std::net::TcpStream {
-    use std::io::Read;
-    server.set_nonblocking(true).unwrap();
-    let start = std::time::Instant::now();
-    loop {
-        if let Ok((mut stream, _)) = server.accept() {
-            stream.set_nonblocking(false).unwrap();
-            stream.set_read_timeout(Some(WAIT)).unwrap();
-            let mut buf = [0; 2048];
-            assert!(stream.read(&mut buf).unwrap() > 0);
-            return stream;
-        }
-        assert!(start.elapsed() < WAIT, "no request");
-        p.driver.pump(Duration::from_millis(20));
+#[path = "../../../../aluminium-web-bridge/tests/common/mod.rs"]
+mod bridge_tests;
+
+impl bridge_tests::Browser for Page {
+    fn load(&mut self, address: String) {
+        let url = self.url;
+        self.run(move || url.set(address.clone()));
+    }
+    fn script(&mut self, js: &str) {
+        self.js(js);
+    }
+    fn post(&mut self, text: &'static str) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.post_message(text)));
+    }
+    fn reload(&mut self) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.reload()));
+    }
+    fn failed(&self) -> bool {
+        self.driver.web_view_failures_reported(self.id) == Some(1)
+    }
+    fn pump(&mut self) {
+        self.driver.pump(Duration::from_millis(20));
+    }
+    fn loaded(&mut self, name: &str) {
+        self.wait_loaded(&format!("/{name}"));
+    }
+    fn messages(&self) -> Vec<String> {
+        self.seen.messages.borrow().clone()
+    }
+    fn received(&self) -> Vec<String> {
+        self.driver.page_messages(self.id).unwrap()
     }
 }
 
-fn messages_follow_the_app_redirect_but_not_a_page_navigation() {
-    use std::io::Write;
-    use std::net::TcpListener;
-    let mut p = open(None);
-    let first = TcpListener::bind("127.0.0.1:0").unwrap();
-    let second = TcpListener::bind("127.0.0.1:0").unwrap();
-    let entry = format!("http://{}/entry", first.local_addr().unwrap());
-    let site = format!("http://{}/home", second.local_addr().unwrap());
-    let url = p.url;
-    p.run(move || url.set(entry.clone()));
-    write!(
-        request(&mut p, &first),
-        "HTTP/1.1 302 Found\r\nLocation: {site}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    )
-    .unwrap();
-    let mut response = request(&mut p, &second);
-    let handle = p.handle.clone();
-    p.run(move || assert!(handle.post_message("waiting")));
-    let body = page("home");
-    write!(response, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    drop(response);
-    let seen = p.seen.clone();
-    assert!(p
-        .driver
-        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
-    assert_eq!(*seen.messages.borrow(), ["home:waiting"]);
+fn a_split_response_exchanges_messages() {
+    bridge_tests::split_response(&mut open(None));
+}
+fn messages_wait_across_sign_in() {
+    bridge_tests::sign_in(&mut open(None));
+}
+fn the_page_can_save_until_commit() {
+    bridge_tests::leaving(&mut open(None));
+}
 
-    // The first port belongs to the declared URL, but not the committed site.
-    p.js(&format!(
-        "location.href = 'http://{}/away', 'ok'",
-        first.local_addr().unwrap()
-    ));
-    let mut response = request(&mut p, &first);
-    p.js("window.aluminium.postMessage('during navigation'), 'ok'");
-    let handle = p.handle.clone();
-    p.run(move || assert!(handle.post_message("queued")));
-    let body = page("away");
-    write!(response, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    drop(response);
-    p.wait_loaded("/away");
-    p.js("window.aluminium.postMessage('from away'), 'ok'");
+fn a_fragment_change_keeps_the_bridge() {
+    let mut p = open(None);
+    let (url, address) = (p.url, format!("{}#settings", p.url()));
+    p.run(move || url.set(address.clone()));
     p.settle(Duration::from_millis(300));
-    assert_eq!(*seen.messages.borrow(), ["home:waiting"]);
-    assert_eq!(p.driver.page_messages(p.id).unwrap(), ["waiting"]);
+    assert_eq!(p.js("location.hash"), "#settings");
+    p.js("aluminium.postMessage('settings'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    let seen = p.seen.clone();
+    p.driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() == 2);
+    assert_eq!(*seen.messages.borrow(), ["settings", "a:from app"]);
+}
+
+fn a_failed_declaration_can_be_reloaded() {
+    let mut p = open(None);
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    let id = p.id;
+    let failed = p
+        .driver
+        .pump_until(WAIT, |d| d.web_view_failures_reported(id).unwrap_or(0) > 0);
+    assert!(
+        failed,
+        "requests {:?}, navigated {:?}",
+        p.seen.requests, p.seen.navigated
+    );
+    std::fs::write(p.dir.join("missing.html"), page("retry")).unwrap();
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.reload()));
+    p.wait_loaded("missing.html");
+    p.js("aluminium.postMessage('retried'), 'ok'");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["retried"]);
+}
+
+fn a_failed_page_navigation_remains_a_page_on_reload() {
+    bridge_tests::failed_page(&mut open(None));
+}
+
+fn an_interrupted_declaration_can_be_reloaded() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let mut p = open(None);
+    let id = p.id;
+    let address = file_url(&p.dir, "b.html");
+    p.driver.apply(vec![
+        Mutation::SetProp {
+            id,
+            prop: Prop::Url(address),
+        },
+        Mutation::ReloadWebView { id },
+    ]);
+    p.wait_loaded("b.html");
+    p.js("aluminium.postMessage('reloaded'), 'ok'");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["reloaded"]);
 }
 
 fn the_app_can_exchange_messages_with_its_data_document() {

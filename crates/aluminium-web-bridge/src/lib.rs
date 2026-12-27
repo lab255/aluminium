@@ -3,6 +3,7 @@
 //! navigation, independently of whether its page may exchange messages.
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use url::{Origin, Url};
 
 /// The main-frame document start script. The engine supplies the transport.
@@ -32,8 +33,12 @@ pub enum Load {
 
 #[derive(Default)]
 pub struct Bridge {
-    trusted: Option<Url>,
+    declared: Option<Url>,
+    moved: Option<Origin>,
+    opaque_live: bool,
     document: Option<Document>,
+    waiting: Vec<String>,
+    logged: Cell<bool>,
 }
 
 struct Document {
@@ -42,69 +47,108 @@ struct Document {
 }
 
 impl Bridge {
-    /// Commit the final address, after redirects. Non-network URLs (including
-    /// local files) have document scope. Never compare two opaque origins
-    /// by their serialization, even for two loads of the same URL.
+    /// Record the app's address before following redirects. The document
+    /// on screen keeps its own key until the next commit.
+    pub fn declare(&mut self, address: &str) {
+        self.declared = parse(address);
+        self.moved = None;
+        // A fragment change on a local page need not produce a commit.
+        self.opaque_live = self.opaque_live
+            && self
+                .document
+                .as_ref()
+                .zip(self.declared.as_ref())
+                .is_some_and(|(doc, url)| same_document_address(&doc.url, url));
+        self.waiting.clear();
+    }
+
+    /// Only a redirect of the app's load can add a second network origin.
+    /// Other schemes have document scope, including local files.
+    fn accepts(&mut self, url: &Url, load: Load) -> bool {
+        let Some(declared) = &self.declared else {
+            return false;
+        };
+        if let Some(site) = network_origin(declared) {
+            let Some(origin) = network_origin(url) else {
+                return false;
+            };
+            if site == origin {
+                return true;
+            }
+            if load == Load::Declare && site_move(declared, url) {
+                self.moved = Some(origin.clone());
+            }
+            return self.moved.as_ref() == Some(&origin);
+        }
+        self.opaque_live = match load {
+            Load::Declare => declared == url,
+            Load::Restore => self.opaque_live && same_document_address(declared, url),
+            Load::Page => false,
+        };
+        self.opaque_live
+    }
+
     pub fn commit(&mut self, address: &str, load: Load) -> String {
-        self.document = None;
-        // An opaque grant ends when the page goes elsewhere, even if a
-        // later load or automatic restart happens to use the same address.
-        if load == Load::Declare
-            || (load == Load::Page
-                && self
-                    .trusted
-                    .as_ref()
-                    .is_some_and(|u| network_origin(u).is_none()))
-        {
-            self.trusted = None;
-        }
-        let mut key = String::new();
-        let mut expected = String::new();
-        if let Ok(mut url) = Url::parse(address) {
-            url.set_fragment(None);
-            let origin = network_origin(&url);
-            if load == Load::Declare {
-                self.trusted = Some(url.clone());
-            }
-            if self.trusted.as_ref().is_some_and(|trusted| match &origin {
-                Some(site) => network_origin(trusted).as_ref() == Some(site),
-                None => load != Load::Page && &url == trusted,
-            }) {
-                expected = origin.map_or_else(|| url.to_string(), |o| o.ascii_serialization());
-                // Only the main frame gets this commit's key. In particular,
-                // WebKitGTK reports no frame on its script-message signal.
-                let mut bytes = [0; 16];
-                if getrandom::fill(&mut bytes).is_ok() {
-                    let random = u128::from_ne_bytes(bytes);
-                    key = format!("{random:032x}");
-                    self.document = Some(Document {
-                        url,
-                        key: key.clone(),
-                    });
-                }
+        self.clear();
+        let Some(url) = parse(address) else {
+            self.opaque_live = false;
+            return self.binding();
+        };
+        if self.accepts(&url, load) {
+            // Each committed main frame gets a fresh document key.
+            let mut bytes = [0; 16];
+            if getrandom::fill(&mut bytes).is_ok() {
+                let key = format!("{:032x}", u128::from_ne_bytes(bytes));
+                self.document = Some(Document { url, key });
             }
         }
+        self.binding()
+    }
+
+    fn binding(&self) -> String {
+        let Some(doc) = &self.document else {
+            return "this.__aluminiumBind?.('', '')".into();
+        };
+        let expected = network_origin(&doc.url)
+            .map_or_else(|| doc.url.to_string(), |o| o.ascii_serialization());
         format!(
             "this.__aluminiumBind?.('{}', {})",
-            key,
+            doc.key,
             js_string(&expected)
         )
+    }
+
+    /// Document-start scripts can run after commit on a streamed response.
+    /// Repeat the same binding before delivering the queue, in script order.
+    /// Messages already waiting for the app survive a sign-in detour.
+    pub fn finish(&mut self, mut queued: Vec<String>) -> Vec<String> {
+        let mut scripts = vec![self.binding()];
+        if self.document.is_none() && self.declared.as_ref().and_then(network_origin).is_some() {
+            self.waiting.append(&mut queued);
+            return scripts;
+        }
+        let waiting = std::mem::take(&mut self.waiting);
+        scripts.extend(
+            waiting
+                .into_iter()
+                .chain(queued)
+                .filter_map(|m| self.delivery(&m)),
+        );
+        scripts
     }
 
     /// No current document (process exit or engine error page).
     pub fn clear(&mut self) {
         self.document = None;
+        self.logged.set(false);
     }
 
     /// Match an engine URL (WebView2 message source or WebKitGTK view URI).
     pub fn matches_url(&self, address: &str) -> bool {
         self.document.as_ref().is_some_and(|doc| {
-            Url::parse(address).is_ok_and(|mut url| {
-                url.set_fragment(None);
-                match &network_origin(&doc.url) {
-                    Some(origin) => network_origin(&url).as_ref() == Some(origin),
-                    None => url == doc.url,
-                }
+            parse(address).is_some_and(|url| match &network_origin(&doc.url) {
+                Some(origin) => network_origin(&url).as_ref() == Some(origin),
+                None => same_document_address(&doc.url, &url),
             })
         })
     }
@@ -133,20 +177,22 @@ impl Bridge {
             .filter(|_| sender_matches)
             .and_then(|doc| text.strip_prefix(&doc.key));
         if message.is_none() {
-            eprintln!(
-                "aluminium: web message dropped (sender outside declared origin or document)"
-            );
+            self.log_drop();
         }
         message
+    }
+
+    fn log_drop(&self) {
+        if !self.logged.replace(true) {
+            eprintln!("aluminium: web message dropped (outside trusted origin or document)");
+        }
     }
 
     /// Check again inside the destination document. Script evaluation is
     /// asynchronous and a different document may be current by then.
     pub fn delivery(&self, message: &str) -> Option<String> {
         let Some(doc) = &self.document else {
-            eprintln!(
-                "aluminium: web message dropped (recipient outside declared origin or document)"
-            );
+            self.log_drop();
             return None;
         };
         Some(format!(
@@ -155,6 +201,32 @@ impl Bridge {
             js_string(message)
         ))
     }
+}
+
+fn parse(address: &str) -> Option<Url> {
+    let mut url = Url::parse(address).ok()?;
+    url.set_fragment(None);
+    Some(url)
+}
+
+fn same_document_address(a: &Url, b: &Url) -> bool {
+    // A local document can update its query using the history API.
+    // The key still identifies this particular load of the file.
+    if a.scheme() == "file" && b.scheme() == "file" {
+        return a[..url::Position::AfterPath] == b[..url::Position::AfterPath];
+    }
+    a == b
+}
+
+/// Both addresses are HTTP(S). The URL parser elides explicit default ports.
+fn site_move(from: &Url, to: &Url) -> bool {
+    let (Some(a), Some(b)) = (from.host_str(), to.host_str()) else {
+        return false;
+    };
+    from.port().is_none()
+        && to.port().is_none()
+        && (from.scheme() == to.scheme() || (from.scheme() == "http" && to.scheme() == "https"))
+        && a.strip_prefix("www.").unwrap_or(a) == b.strip_prefix("www.").unwrap_or(b)
 }
 
 fn network_origin(url: &Url) -> Option<Origin> {
@@ -194,6 +266,7 @@ mod tests {
     #[test]
     fn only_the_declared_tuple_exchanges_messages() {
         let mut b = Bridge::default();
+        b.declare("https://EXAMPLE.org:443/a");
         b.commit("https://EXAMPLE.org:443/a", Load::Declare);
         assert!(b.matches_frame("https", "example.org", 0));
         assert!(b.matches_frame("https", "example.org", 443));
@@ -225,11 +298,13 @@ mod tests {
     #[test]
     fn a_new_declaration_changes_the_origin_but_a_restart_does_not() {
         let mut b = Bridge::default();
+        b.declare("https://one.test/");
         b.commit("https://one.test/", Load::Declare);
         b.commit("https://two.test/", Load::Page);
         b.clear();
         b.commit("https://two.test/", Load::Restore);
         assert!(b.delivery("message").is_none());
+        b.declare("https://two.test/");
         b.commit("https://two.test/", Load::Declare);
         assert!(b.delivery("message").is_some());
         b.commit("https://one.test/", Load::Page);
@@ -245,6 +320,7 @@ mod tests {
             "custom:opaque",
         ] {
             let mut b = Bridge::default();
+            b.declare(url);
             b.commit(url, Load::Declare);
             let text = posted(&b);
             assert!(b.matches_url(&format!("{url}#fragment")));
@@ -255,6 +331,7 @@ mod tests {
             assert!(!b.matches_url(url));
             b.commit(url, Load::Restore);
             assert!(b.delivery("message").is_none());
+            b.declare(url);
             b.commit(url, Load::Declare);
             assert_eq!(b.receive(true, &text), None);
             assert_eq!(b.receive(true, &posted(&b)), Some("hello"));
@@ -266,8 +343,10 @@ mod tests {
         let mut b = Bridge::default();
         let mut other = Bridge::default();
         let url = "http://[::1]:50000/";
+        b.declare(url);
         b.commit(url, Load::Declare);
         assert!(b.matches_frame("http", "[::1]", 50000));
+        other.declare(url);
         other.commit(url, Load::Declare);
         let late = posted(&b);
         assert_eq!(other.receive(true, &late), None);
@@ -276,5 +355,95 @@ mod tests {
         assert_eq!(b.receive(true, "hello"), None);
         b.clear();
         assert!(b.delivery("message").is_none());
+    }
+
+    #[test]
+    fn a_site_move_keeps_both_origins_until_the_next_declaration() {
+        for (start, landing) in [
+            ("https://example.com", "https://www.example.com"),
+            ("https://www.example.com", "https://example.com"),
+            ("http://example.com:80", "https://example.com:443"),
+            ("http://example.com", "https://www.example.com"),
+        ] {
+            let mut b = Bridge::default();
+            b.declare(start);
+            b.commit(start, Load::Declare);
+            b.commit(landing, Load::Page);
+            assert!(b.delivery("before the redirect").is_none());
+            b.declare(start);
+            b.commit(landing, Load::Declare);
+            assert!(b.delivery("hello").is_some());
+            b.commit(start, Load::Page);
+            assert_eq!(b.receive(true, &posted(&b)), Some("hello"));
+            b.commit(landing, Load::Page);
+            assert!(b.delivery("again").is_some());
+            b.declare("https://other.test");
+            b.commit("https://other.test", Load::Declare);
+            b.commit(landing, Load::Page);
+            assert!(b.delivery("hello").is_none());
+        }
+    }
+
+    #[test]
+    fn a_redirect_elsewhere_leaves_only_the_declared_origin() {
+        for (start, landing) in [
+            ("https://example.com", "http://example.com"),
+            ("https://example.com", "https://login.example.com"),
+            ("https://example.com", "https://www.example.com:8443"),
+            ("https://example.com:8443", "https://www.example.com"),
+            ("https://example.com", "https://www.www.example.com"),
+            ("https://www.example.com", "https://www.www.example.com"),
+            ("https://example.com", "data:text/html,hi"),
+            ("https://example.com", "about:blank"),
+            ("https://example.com", "https://login.test"),
+        ] {
+            let mut b = Bridge::default();
+            b.declare(start);
+            b.commit(landing, Load::Declare);
+            assert!(b.delivery("hello").is_none(), "{start} to {landing}");
+            assert_eq!(b.receive(true, "hi"), None);
+            let held = b.finish(vec!["waiting".into()]);
+            assert!(!held.iter().any(|script| script.contains("waiting")));
+            b.commit(start, Load::Page);
+            let ready = b.finish(vec!["later".into()]);
+            assert!(ready[1].contains("waiting"));
+            assert!(ready[2].contains("later"));
+            assert_eq!(b.receive(true, &posted(&b)), Some("hello"));
+            b.commit(landing, Load::Page);
+            assert!(b.delivery("again").is_none());
+        }
+    }
+
+    #[test]
+    fn a_file_keeps_its_key_when_the_query_changes() {
+        let mut b = Bridge::default();
+        let file = "file:///a.html?v=1";
+        b.declare(file);
+        b.commit(file, Load::Declare);
+        let text = posted(&b);
+        assert_eq!(
+            b.receive(b.matches_url("file:///a.html?v=2#title"), &text),
+            Some("hello")
+        );
+        assert!(!b.matches_url("file:///b.html?v=2"));
+        b.declare("file:///a.html?v=2#title");
+        b.commit("file:///a.html?v=2#title", Load::Restore);
+        assert!(b.delivery("after a fragment and app reload").is_some());
+        b.commit("file:///a.html?v=2", Load::Page);
+        assert_eq!(b.receive(true, &text), None);
+    }
+
+    #[test]
+    fn drops_are_reported_once_per_document() {
+        let mut b = Bridge::default();
+        for url in ["https://one.example", "https://two.example"] {
+            b.commit(url, Load::Page);
+            assert!(!b.logged.get());
+            for _ in 0..3 {
+                assert!(b.receive(false, "hi").is_none());
+                assert!(b.delivery("hello").is_none());
+                assert!(b.logged.get());
+            }
+        }
     }
 }

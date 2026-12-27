@@ -4,10 +4,20 @@ Source changes needed when upgrading Aluminium across a breaking change.
 
 ## Web view messages
 
-Messages now travel only between the app and the main frame at the origin
-of the app's URL after redirects. Allowing navigation to another site does
-not enable messages there. For a page without a shared origin, including
-a local file, only the document the app loaded can exchange messages.
+Web view messages use the origin of the URL the app declares. The main
+frame can leave that origin and return. If the app's own load redirects,
+the landing origin is trusted too only when both URLs use their default
+ports, the hosts match with or without a leading `www.`, and the scheme
+stays the same or changes from HTTP to HTTPS.
+
+**If your URL lands permanently on any other site, declare that site's
+address.** A separate sign-in site can neither send nor receive messages.
+Messages waiting for the app stay queued until a trusted document loads.
+
+For local files, `data:`, `about:blank` and custom schemes, access belongs
+to the document the app loaded. A page-initiated reload ends that access.
+Calling the app's `reload()` afterward does not restore it. Set a new
+`Url` to load a document with access again.
 
 ## Non-exhaustive types and `ColorValue`
 

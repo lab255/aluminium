@@ -54,8 +54,9 @@
 //!   for one load, named when it is queued: the newest URL the host asked
 //!   for, else the navigation under way, else the next load. It is posted
 //!   when that load finishes and dropped if that load fails or is
-//!   superseded (another navigation starts before it does), never handed
-//!   to a different page. A same-document change (a new fragment) raises
+//!   superseded (another navigation starts before it does). Messages
+//!   waiting across a sign-in go to the next trusted document.
+//!   A same-document change (a new fragment) raises
 //!   no `NavigationStarting`: its `SourceChanged` retires the host's
 //!   request and delivers what waited for it. While an error page is shown
 //!   messages are dropped.
@@ -308,7 +309,7 @@ struct View {
     /// The URL of the navigation under way, for a failure's report.
     navigating_url: Option<String>,
     /// The address that failed last, which a reload loads again.
-    failed_url: Option<String>,
+    failed_url: Option<(String, Load)>,
     /// The view gave up on a page whose process ended: its controller is
     /// hidden, so it shows nothing, until a new URL or a reload.
     blanked: bool,
@@ -388,6 +389,21 @@ impl View {
         }
     }
 
+    /// Before commit a reload or a new controller must resume the host
+    /// request itself. The engine may still show the previous page.
+    fn pending_request(&self) -> Option<(String, Load)> {
+        if let Some(r) = self.host_requests.back() {
+            return Some((r.url.clone(), r.load));
+        }
+        if self.current.is_some() && self.current_load == Load::Declare {
+            return self.last_url.clone().map(|url| (url, Load::Declare));
+        }
+        if self.failed {
+            return self.failed_url.clone();
+        }
+        None
+    }
+
     /// Back to before the controller existed, keeping what the app asked
     /// for: its URL, and the messages waiting for the load it starts again
     /// with (the newest the host asked for, else a navigation that had
@@ -397,7 +413,9 @@ impl View {
     fn reset(&mut self) -> Option<ICoreWebView2Controller> {
         let resumed = match (self.host_requests.back(), self.current) {
             (Some(request), _) => Target::Request(request.id),
-            (None, Some(navigation)) if self.committed => Target::Navigation(navigation),
+            (None, Some(navigation)) if self.committed || self.current_load == Load::Declare => {
+                Target::Navigation(navigation)
+            }
             _ => Target::NextLoad,
         };
         let before = self.queue.len();
@@ -419,8 +437,13 @@ impl View {
         self.loaded_at = None;
         self.bridge.clear();
         if self.initial_url.is_none() {
-            self.initial_url.clone_from(&self.last_url);
-            self.initial_load = self.host_requests.back().map_or(Load::Restore, |r| r.load);
+            if let Some((url, load)) = self.pending_request() {
+                self.initial_url = Some(url);
+                self.initial_load = load;
+            } else {
+                self.initial_url.clone_from(&self.last_url);
+                self.initial_load = Load::Restore;
+            }
         }
         self.host_requests.clear();
         self.current = None;
@@ -949,14 +972,18 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
             None => {
                 v.stage = Stage::Exhausted;
                 v.failed = true;
-                v.failed_url = v.initial_url.clone().or_else(|| v.last_url.clone());
+                let url = v
+                    .initial_url
+                    .clone()
+                    .or_else(|| v.last_url.clone())
+                    .unwrap_or_default();
+                v.failed_url = Some((url.clone(), v.initial_load));
                 // A page that was up lost its process; a view that never
                 // had one has no engine that works.
                 let reason = match v.had_page {
                     true => WebViewFailureReason::ProcessEnded,
                     false => WebViewFailureReason::EngineUnavailable,
                 };
-                let url = v.failed_url.clone().unwrap_or_default();
                 lost = Some(WebViewFailure::new(id, url, reason).detail(why));
                 let dropped = std::mem::take(&mut v.queue).len();
                 if dropped > 0 {
@@ -1111,9 +1138,11 @@ fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
             v.loaded_at = None;
             (webview, None)
         } else {
-            let url = source(&webview);
+            let (url, load) = v
+                .pending_request()
+                .unwrap_or_else(|| (source(&webview), Load::Restore));
             v.failed = true;
-            v.failed_url = Some(url.clone());
+            v.failed_url = Some((url.clone(), load));
             v.blanked = true;
             if let Some(controller) = &v.controller {
                 // SAFETY: a controller of this thread.
@@ -1142,7 +1171,18 @@ fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
 /// Reload the page `webview` shows as the host's own load, as `navigate`
 /// starts one: a reload the app asked for and an automatic restart are
 /// never put to the app's navigation policy.
-fn reload_own(shared: &Shared, id: WidgetId, webview: &ICoreWebView2) {
+fn reload_own(shared: &Rc<Shared>, id: WidgetId, webview: &ICoreWebView2) {
+    let pending = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .and_then(View::pending_request);
+    if let Some((url, load)) = pending {
+        navigate(shared, id, url, load);
+        return;
+    }
     let url = source(webview);
     let request = {
         let mut web = shared.appliance.web.borrow_mut();
@@ -1182,7 +1222,7 @@ pub(super) fn set_max_restarts(shared: &Shared, id: WidgetId, max: u32) {
 pub(super) fn reload(shared: &Rc<Shared>, id: WidgetId) {
     enum Then {
         Start,
-        Navigate(String),
+        Navigate(String, Load),
         Reload(ICoreWebView2),
         Nothing,
     }
@@ -1194,13 +1234,13 @@ pub(super) fn reload(shared: &Rc<Shared>, id: WidgetId) {
         v.retries = 0;
         if v.stage == Stage::Exhausted {
             v.stage = Stage::Waiting;
-            if let Some(url) = v.failed_url.take() {
+            if let Some((url, load)) = v.failed_url.take() {
                 v.initial_url = Some(url);
-                v.initial_load = Load::Restore;
+                v.initial_load = load;
             }
             Then::Start
-        } else if let Some(url) = v.failed_url.take().filter(|_| v.failed || v.blanked) {
-            Then::Navigate(url)
+        } else if let Some((url, load)) = v.failed_url.take().filter(|_| v.failed || v.blanked) {
+            Then::Navigate(url, load)
         } else {
             match v.webview.clone() {
                 Some(webview) => Then::Reload(webview),
@@ -1210,7 +1250,7 @@ pub(super) fn reload(shared: &Rc<Shared>, id: WidgetId) {
     };
     match then {
         Then::Start => start(shared, id),
-        Then::Navigate(url) => navigate(shared, id, url, Load::Restore),
+        Then::Navigate(url, load) => navigate(shared, id, url, load),
         Then::Reload(webview) => reload_own(shared, id, &webview),
         Then::Nothing => {}
     }
@@ -1434,6 +1474,12 @@ pub(super) fn set_url(shared: &Rc<Shared>, id: WidgetId, url: String) {
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
+        v.bridge.declare(&url);
+        // Only the latest Url may establish a redirect destination.
+        v.current_load = Load::Page;
+        for earlier in &mut v.host_requests {
+            earlier.load = Load::Page;
+        }
         v.last_url = Some(url.clone());
         v.retries = 0;
         v.failed_url = None;
@@ -1496,7 +1542,7 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String, load: Load) {
                 v.host_requests.retain(|r| r.id != request);
                 v.drop_waiting(Target::Request(request), "could not start");
                 v.failed = true;
-                v.failed_url = Some(url.clone());
+                v.failed_url = Some((url.clone(), load));
             }
         }
         let failure = WebViewFailure::new(id, url, WebViewFailureReason::Other)
@@ -1746,7 +1792,8 @@ fn content_loading(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2Content
         }
         v.webview.clone().map(|w| {
             let url = source(&w);
-            let script = v.bridge.commit(&url, std::mem::take(&mut v.current_load));
+            let load = std::mem::replace(&mut v.current_load, Load::Restore);
+            let script = v.bridge.commit(&url, load);
             (w, url, script)
         })
     };
@@ -1860,7 +1907,8 @@ fn navigation_completed(
             v.failed_url = None;
             v.loaded_at.get_or_insert_with(Instant::now);
             let messages = v.take(target);
-            v.webview.clone().map(|w| (w, messages))
+            let scripts = v.bridge.finish(messages);
+            v.webview.clone().map(|w| (w, scripts))
         } else {
             // Failed after it committed: no page of ours is shown (an
             // error page loaded instead). Failed before (refused,
@@ -1876,7 +1924,7 @@ fn navigation_completed(
                     WebViewFailure::new(id, url.clone(), reason)
                         .detail(format!("WebView2 web error status {}", status.0)),
                 );
-                v.failed_url = Some(url);
+                v.failed_url = Some((url, v.current_load));
             }
             None
         }
@@ -1884,9 +1932,9 @@ fn navigation_completed(
     if let Some(failure) = failure {
         report_failure(shared, failure);
     }
-    if let Some((webview, queue)) = flush {
-        for message in queue {
-            post_now(shared, id, &webview, &message);
+    if let Some((webview, scripts)) = flush {
+        for script in scripts {
+            evaluate(&webview, &script);
         }
     }
 }
@@ -1951,9 +1999,7 @@ fn message_received(
             let Some(v) = web.views.get(&id.0) else {
                 return;
             };
-            let sender = v.host_requests.is_empty()
-                && (v.current.is_none() || v.committed)
-                && v.bridge.matches_url(&uri);
+            let sender = v.bridge.matches_url(&uri);
             v.bridge.receive(sender, &text).map(str::to_owned)
         };
         if let Some(message) = message {

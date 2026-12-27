@@ -3,7 +3,7 @@
 //! unless allowed (and then loaded in place), title changes, messages both
 //! ways, and keyboard focus in the page.
 //!
-//! Pages are local files in a fresh temporary directory: no network.
+//! Pages are local files or loopback HTTP responses.
 //! Links are clicked with real mouse input at the link's position. Where
 //! the WebView2 runtime is absent the tests check that the capability is
 //! off and stop, except on CI, where the runtime is expected (the hosted
@@ -562,6 +562,120 @@ fn a_script_title_change_is_reported() {
         "titles: {:?}",
         p.seen.titles.borrow()
     );
+}
+
+#[path = "../../../aluminium-web-bridge/tests/common/mod.rs"]
+mod bridge_tests;
+
+impl bridge_tests::Browser for Page {
+    fn load(&mut self, address: String) {
+        let url = self.url;
+        self.run(move || url.set(address.clone()));
+    }
+    fn script(&mut self, js: &str) {
+        self.js(js);
+    }
+    fn post(&mut self, text: &'static str) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.post_message(text)));
+    }
+    fn reload(&mut self) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.reload()));
+    }
+    fn failed(&self) -> bool {
+        self.driver.web_view_failures_reported(self.id) > 0
+    }
+    fn pump(&mut self) {
+        self.driver.pump(Duration::from_millis(20));
+    }
+    fn loaded(&mut self, name: &str) {
+        self.wait_loaded(&format!("/{name}"));
+    }
+    fn messages(&self) -> Vec<String> {
+        self.seen.messages.borrow().clone()
+    }
+    fn received(&self) -> Vec<String> {
+        self.driver.page_messages(self.id).unwrap()
+    }
+}
+
+#[test]
+fn a_split_response_exchanges_messages() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::split_response(&mut open(None));
+    }
+}
+
+#[test]
+fn messages_wait_across_sign_in() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::sign_in(&mut open(None));
+    }
+}
+
+#[test]
+fn the_page_can_save_until_commit() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::leaving(&mut open(None));
+    }
+}
+
+#[test]
+fn a_failed_page_navigation_remains_a_page_on_reload() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::failed_page(&mut open(None));
+    }
+}
+
+#[test]
+fn a_failed_declaration_can_be_reloaded() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    let id = p.id;
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.web_view_failures_reported(id) == 1));
+    std::fs::write(p.dir.join("missing.html"), page("retry")).unwrap();
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.reload()));
+    p.wait_loaded("missing.html");
+    p.js("aluminium.postMessage('retried'), 'ok'");
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(*p.seen.messages.borrow(), ["retried"]);
+}
+
+#[test]
+fn the_app_can_exchange_messages_with_its_data_document() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let url = p.url;
+    p.run(move || url.set("data:text/html,hello".to_owned()));
+    p.wait_loaded("data:text/html,hello");
+    p.js("aluminium.postMessage('from data'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    let id = p.id;
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| !m.is_empty())));
+    assert_eq!(p.driver.page_messages(id).unwrap(), ["from app"]);
+    assert_eq!(*p.seen.messages.borrow(), ["from data"]);
 }
 
 #[test]
