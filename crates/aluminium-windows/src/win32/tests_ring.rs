@@ -316,7 +316,7 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
             });
         });
         let turn = Button::new("Turn").on_click(move || {
-            with_animation(Animation::linear(400), || blue.set(true));
+            with_animation(Animation::linear(2000), || blue.set(true));
         });
         Column::new()
             .padding(20.0)
@@ -338,9 +338,13 @@ fn the_ring_shows_the_last_step_of_what_is_animated_under_its_surface() {
     };
     let before = pixels(&driver);
     driver.perform(button(&driver, 1), NativeAction::Click);
-    driver.run_for(std::time::Duration::from_millis(1200));
+    // The click took the focus; the animation goes on under the ring.
+    focus(&mut driver, AccessibilityRole::Checkbox);
+    let during = pixels(&driver);
+    driver.run_for(std::time::Duration::from_millis(2600));
     assert_eq!(rings(&driver).len(), 1, "the ring is still there");
     let after = pixels(&driver);
+    assert_ne!(during, after, "the ring was there before the last step");
     assert_ne!(before, after, "the colour under the surface changed");
     // One that is made now.
     focus_cues(&mut driver, false);
