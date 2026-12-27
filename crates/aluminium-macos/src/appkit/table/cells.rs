@@ -43,6 +43,8 @@ pub(in super::super) struct Paint {
     pub(super) icon: f64,
     /// The header's height: `theme::table_header_height`.
     pub(super) header: f64,
+    /// Whether the rows are a sidebar's, with its inset.
+    pub(super) sidebar: bool,
     measurer: crate::measure::MacTextMeasurer,
 }
 
@@ -56,8 +58,9 @@ impl Paint {
     /// where AppKit draws the header's titles, as in a native table. A
     /// list (no header) keeps the theme's inset, as the composed rows it
     /// matches (`lists-pair`).
-    pub(super) fn new(theme: ThemeSnapshot, under_header: bool) -> Self {
+    pub(super) fn new(theme: ThemeSnapshot, under_header: bool, sidebar: bool) -> Self {
         let th = theme.theme();
+        let inset = f64::from(aluminium_core::theme::row_inset(th, sidebar));
         let body = theme.type_style(TextRole::Body);
         let footnote = theme.type_style(TextRole::Footnote);
         let font = |s: &aluminium_core::theme::TypeStyle, figures: Figures| {
@@ -75,16 +78,13 @@ impl Paint {
             detail_line: line(&detail_style),
             title_style,
             detail_style,
-            lead: if under_header {
-                NATIVE_LEAD
-            } else {
-                f64::from(th.space(Space::Sm))
-            },
-            pad: f64::from(th.space(Space::Sm)),
+            lead: if under_header { NATIVE_LEAD } else { inset },
+            pad: inset,
             gap: f64::from(th.space(Space::Control)),
             icon: f64::from(th.layout.row_icon_size),
             header: f64::from(aluminium_core::theme::table_header_height(th, &body)),
             measurer,
+            sidebar,
             theme,
         }
     }

@@ -27,7 +27,7 @@
 //!   `Default` button last (drawn emphasised; Return chooses it), the
 //!   others between in their given order. The reported index is always
 //!   into the buttons as sent. With no `Default` button Return does
-//!   nothing. Escape, and closing the dialog, choose the
+//!   nothing, nor does it on a focused `Destructive` one. Escape, and closing the dialog, choose the
 //!   `Cancel` button when there is one, otherwise complete with no button.
 //!   libadwaita draws a `Destructive` button with its destructive
 //!   appearance and the `Default` button as suggested; GTK's alert dialog
@@ -53,7 +53,7 @@ use aluminium_core::protocol::{
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -190,24 +190,108 @@ pub(super) fn request(shared: &Rc<Shared>, request: AlertRequest) {
     pump_all(shared);
 }
 
-/// Return does nothing in an alert with no `Default` button: GTK would
-/// activate the focused one, which the user never chose as the answer.
-/// Space still presses the focused button, and Escape answers.
-fn ignore_return(dialog: &gtk4::Widget) {
+/// What Return may press in an alert. GTK would activate the focused
+/// button, whichever it is; here:
+///
+/// * never a `Destructive` one: Space presses it;
+/// * with no `Default` button, nothing until the user has moved the focus
+///   with the keyboard: where it is at opening is GTK's choice, not theirs.
+///   Then the button they moved to.
+///
+/// Escape answers as ever.
+fn guard_return(dialog: &gtk4::Widget, buttons: &[AlertButton], order: &[usize]) {
+    let has_default = buttons.iter().any(|b| b.role == ButtonRole::Default);
+    let roles: Vec<ButtonRole> = order.iter().map(|&i| buttons[i].role).collect();
+    // Whether a key has moved the focus.
+    let moved = Rc::new(Cell::new(false));
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    keys.connect_key_pressed(|_, key, _, _| {
-        let enter = matches!(
-            key,
-            gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter | gtk4::gdk::Key::ISO_Enter
-        );
-        if enter {
-            glib::Propagation::Stop
-        } else {
+    keys.connect_key_pressed(move |keys, key, _, _| {
+        use gtk4::gdk::Key;
+        let root = keys.widget().and_then(|w| w.root());
+        let focus = root.as_ref().and_then(|r| r.focus());
+        if let Some(root) = root.filter(|_| moves_focus(key) && !moved.get()) {
+            // GTK moves it on this key, or not at all: look once it is done
+            // with the key, before anything else can happen.
+            let (root, moved) = (root.downgrade(), moved.clone());
+            let from = focus.as_ref().map(|w| w.downgrade());
+            glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                if let Some(root) = root.upgrade() {
+                    let left = root.focus() != from.as_ref().and_then(|w| w.upgrade());
+                    moved.set(moved.get() || left);
+                }
+                glib::ControlFlow::Break
+            });
+        }
+        if !matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter) {
+            return glib::Propagation::Proceed;
+        }
+        let button = focus.and_then(|w| w.downcast::<gtk4::Button>().ok());
+        let role = button.and_then(|b| role_of(&b, &roles));
+        let presses = match role {
+            Some(ButtonRole::Destructive) => false,
+            Some(_) => has_default || moved.get(),
+            // Not on a button: the default's, if there is one.
+            None => has_default,
+        };
+        if presses {
             glib::Propagation::Proceed
+        } else {
+            glib::Propagation::Stop
         }
     });
     dialog.add_controller(keys);
+}
+
+/// The role of `button` in an alert whose buttons have `roles`, in their
+/// order on screen: by the response it gives, never by its title, which two
+/// may share.
+fn role_of(button: &gtk4::Button, roles: &[ButtonRole]) -> Option<ButtonRole> {
+    // GTK's own alert is still its message dialog, whose responses are the
+    // buttons' positions.
+    #[allow(deprecated)]
+    if let Some(dialog) = button
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Dialog>().ok())
+    {
+        return match dialog.response_for_widget(button) {
+            gtk4::ResponseType::Other(position) => roles.get(usize::from(position)).copied(),
+            _ => None,
+        };
+    }
+    // libadwaita says a button's response only by the appearance the
+    // response was given (`build_dialog`).
+    match () {
+        _ if drawn_as(button, "destructive") => Some(ButtonRole::Destructive),
+        _ if drawn_as(button, "suggested") => Some(ButtonRole::Default),
+        _ if button.ancestor(gtk4::CheckButton::static_type()).is_some() => None,
+        _ => Some(ButtonRole::Normal),
+    }
+}
+
+/// Whether libadwaita gave `button` the class of an `appearance`:
+/// `suggested` in libadwaita 1.5 (Ubuntu 24.04), `suggested-action` since.
+fn drawn_as(button: &gtk4::Button, appearance: &str) -> bool {
+    button.has_css_class(appearance) || button.has_css_class(&format!("{appearance}-action"))
+}
+
+/// Whether GTK may move the focus on `key`.
+fn moves_focus(key: gtk4::gdk::Key) -> bool {
+    use gtk4::gdk::Key;
+    matches!(
+        key,
+        Key::Tab
+            | Key::KP_Tab
+            | Key::ISO_Left_Tab
+            | Key::Left
+            | Key::KP_Left
+            | Key::Right
+            | Key::KP_Right
+            | Key::Up
+            | Key::KP_Up
+            | Key::Down
+            | Key::KP_Down
+    )
 }
 
 /// The on-screen order of `buttons`: Cancel first, Default last.
@@ -245,7 +329,6 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         // The window closed since: nothing is owed.
         return;
     }
-    let has_default = buttons.iter().any(|b| b.role == ButtonRole::Default);
     match style {
         AlertStyle::Informational | AlertStyle::Warning | AlertStyle::Critical => {}
         other => aluminium_core::unhandled!("gtk", "AlertStyle", &other),
@@ -266,9 +349,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         };
         if fits_inside(build, parent) {
             let dialog = build();
-            if !has_default {
-                ignore_return(dialog.upcast_ref());
-            }
+            guard_return(dialog.upcast_ref(), &buttons, &order);
             present_adw(
                 shared,
                 id,
@@ -302,9 +383,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
             &titles,
             suppression.as_ref(),
         );
-        if !has_default {
-            ignore_return(dialog.upcast_ref());
-        }
+        guard_return(dialog.upcast_ref(), &buttons, &order);
         present_adw_window(
             shared,
             id,
@@ -400,8 +479,8 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         .into_iter()
         .filter_map(|w| w.downcast::<gtk4::Window>().ok())
         .find(|w| !before.contains(w) && w.transient_for() == parent);
-    if let (Some(dialog), false) = (&dialog_window, has_default) {
-        ignore_return(dialog.upcast_ref());
+    if let Some(dialog) = &dialog_window {
+        guard_return(dialog.upcast_ref(), &buttons, &order);
     }
     *keep.borrow_mut() = dialog_window.clone();
     if let (Modality::Sheet(owner), Some(dialog)) = (&modality, &dialog_window) {
@@ -556,10 +635,6 @@ fn build_dialog(
         // It chooses nothing: Return still chooses the default button, as
         // it does from anywhere else in the alert (Escape is the dialog's
         // own, whatever has focus).
-        let default = order
-            .iter()
-            .position(|&i| buttons[i].role == ButtonRole::Default)
-            .map(|p| titles[p].clone());
         let keys = gtk4::EventControllerKey::new();
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let weak = dialog.downgrade();
@@ -571,10 +646,8 @@ fn build_dialog(
             if !enter {
                 return glib::Propagation::Proceed;
             }
-            if let (Some(dialog), Some(default)) = (weak.upgrade(), default.as_deref()) {
-                if let Some(button) = response_button(dialog.upcast_ref(), default) {
-                    button.emit_clicked();
-                }
+            if let Some(button) = weak.upgrade().and_then(|d| default_button(d.upcast_ref())) {
+                button.emit_clicked();
             }
             glib::Propagation::Stop
         });
@@ -600,22 +673,18 @@ fn build_dialog(
     dialog
 }
 
-/// The response button titled `title` in libadwaita's `dialog`.
+/// The button of the default response in libadwaita's `dialog`: the one
+/// drawn as suggested.
 #[cfg(feature = "libadwaita")]
-fn response_button(dialog: &gtk4::Widget, title: &str) -> Option<gtk4::Button> {
-    let mut child = dialog.first_child();
-    while let Some(widget) = child {
-        if let Ok(button) = widget.clone().downcast::<gtk4::Button>() {
-            if button.label().as_deref() == Some(title) {
-                return Some(button);
-            }
-        }
-        if let Some(found) = response_button(&widget, title) {
-            return Some(found);
-        }
-        child = widget.next_sibling();
-    }
-    None
+fn default_button(dialog: &gtk4::Widget) -> Option<gtk4::Button> {
+    let children = std::iter::successors(dialog.first_child(), |w| w.next_sibling());
+    children.into_iter().find_map(|widget| {
+        let button = widget.downcast_ref::<gtk4::Button>();
+        button
+            .filter(|b| drawn_as(b, "suggested"))
+            .cloned()
+            .or_else(|| default_button(&widget))
+    })
 }
 
 /// The narrowest libadwaita draws an alert (its floating sheet's fixed

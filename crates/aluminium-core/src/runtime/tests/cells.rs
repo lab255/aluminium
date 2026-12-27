@@ -8,7 +8,7 @@ use crate::reactive::signal;
 use crate::runtime::context::{hold_anchor, CurrentCoreGuard};
 use crate::runtime::focus::collect_focusable;
 use crate::theme::Theme;
-use crate::view::{Button, Column, Scroll, Surface, TextInput};
+use crate::view::{Button, Column, Dyn, Scroll, Surface, Text, TextInput};
 use crate::{App, FocusHandle, View, Window, WindowId};
 use std::rc::Rc;
 
@@ -72,6 +72,104 @@ fn a_table_in_a_cell_holds_the_row_it_is_in() {
             assert_eq!(ui.focused(), Some(field));
         }
     }
+}
+
+/// A field destroyed with the focus on it, alone in its table's cell or with
+/// the inner table it is in, holds no row: the row shows new data, at once
+/// or when the user comes back to it.
+#[test]
+fn a_destroyed_field_holds_no_row() {
+    for (nested, away) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("nested {nested}, away {away}");
+        let (version, there) = (signal(0u32), signal(true));
+        let mut ui = run(Theme::macos(), 400.0, 300.0, move || {
+            let rows = move || (0..200u32).map(|row| (row, version.get())).collect();
+            let cell = move |(row, version): &(u32, u32)| {
+                let (row, version) = (*row, *version);
+                Cell::view(move || {
+                    let field = move || -> View {
+                        let field = move || TextInput::new().test_id(format!("field {row}"));
+                        match (there.get(), nested) {
+                            (false, _) => Text::new("no field").into(),
+                            (true, false) => field().into(),
+                            (true, true) => {
+                                let table = Table::new(|| vec![0u32], |at: &u32| *at);
+                                let table =
+                                    table.column(TableColumn::new("f", "F", move |_: &u32| {
+                                        Cell::view(field)
+                                    }));
+                                Column::new().width(200.0).height(80.0).child(table).into()
+                            }
+                        }
+                    };
+                    let text = Text::new(format!("row {row} version {version}"));
+                    let field = Column::new()
+                        .width(200.0)
+                        .height(80.0)
+                        .child(Dyn::new(field));
+                    Column::new().child(text).child(field)
+                })
+            };
+            Table::new(rows, |row: &(u32, u32)| row.0)
+                .column(TableColumn::new("rows", "Rows", cell))
+                .into()
+        });
+        let outer = tables(&ui)
+            .into_iter()
+            .max_by_key(|t| ui.table(*t).rows().count());
+        let outer = outer.expect("a table");
+        let field = ui.find_by_test_id("field 0").expect("built");
+        ui.focus(field);
+        ui.flush();
+        there.set(false);
+        ui.flush();
+        assert!(!ui.widgets.contains_key(&field), "{what}: gone");
+        if away {
+            ui.scroll_table_to(outer, 150);
+            assert!(!ui.has_text("row 0 version 0"), "{what}: let go");
+        }
+        version.set(1);
+        ui.flush();
+        if away {
+            ui.scroll_table_to(outer, 0);
+        }
+        assert!(ui.has_text("row 0 version 1"), "{what}");
+        assert!(!ui.has_text("row 0 version 0"), "{what}: no old data");
+    }
+}
+
+/// One widget of a row destroyed leaves the row to the focus on another.
+#[test]
+fn a_destroyed_widget_leaves_the_row_to_the_focused_one() {
+    let there = signal(true);
+    let mut ui = run(Theme::macos(), 400.0, 300.0, move || {
+        let cell = move |row: &u32| {
+            let row = *row;
+            Cell::view(move || {
+                let first = move || -> View {
+                    match there.get() {
+                        true => TextInput::new().test_id(format!("first {row}")).into(),
+                        false => Text::new("gone").into(),
+                    }
+                };
+                let second = TextInput::new().test_id(format!("second {row}"));
+                Column::new().child(Dyn::new(first)).child(second)
+            })
+        };
+        Table::new(|| (0..200u32).collect::<Vec<_>>(), |row: &u32| *row)
+            .column(TableColumn::new("rows", "Rows", cell))
+            .into()
+    });
+    let first = ui.find_by_test_id("first 0").expect("built");
+    let second = ui.find_by_test_id("second 0").expect("built");
+    ui.focus(first);
+    ui.focus(second);
+    there.set(false);
+    ui.flush();
+    assert!(!ui.widgets.contains_key(&first));
+    let table = tables(&ui)[0];
+    ui.scroll_table_to(table, 150);
+    assert_eq!(ui.focused(), Some(second), "still held");
 }
 
 /// An anchor in a cell is out of view when its table is scrolled past it, or

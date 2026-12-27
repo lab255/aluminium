@@ -82,6 +82,9 @@ pub(crate) struct Node {
     pub explicit_pointer: Option<crate::protocol::PointerMask>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
+    /// The least width a number input needs, as the backend measured the
+    /// control on screen (see [`Tree::set_measured_min_width`]).
+    pub measured_min_width: Option<f32>,
     /// The core's overlay layer in an ops client's window: the last child
     /// of its root, and none of the content's (see [`Tree::content_len`]).
     pub overlay_layer: bool,
@@ -959,6 +962,24 @@ impl Tree {
         }
     }
 
+    /// The backend measured the number input `widget`: it needs `width`,
+    /// instead of what the metrics say of every one. The frame of a themed
+    /// field holds that and its own padding.
+    pub(crate) fn set_measured_min_width(&mut self, widget: WidgetId, width: f32) {
+        let mut next = self.widget_lookup.get(&widget).copied();
+        while let Some(key) = next {
+            let node = &mut self.nodes[key];
+            let frame = node.style.control_kind == Some(WidgetKind::NumberInput);
+            if (frame || node.kind == ElementKind::NumberInput)
+                && node.measured_min_width.replace(width) != Some(width)
+            {
+                self.refresh_layout_style(key);
+                self.refresh_transparent_parent(key);
+            }
+            next = self.nodes[key].parent.filter(|_| !frame);
+        }
+    }
+
     pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
         self.widget_lookup.get(&widget).map(|k| self.nodes[*k].id)
     }
@@ -1095,6 +1116,7 @@ impl Tree {
             veiled: None,
             client_layer: None,
             client_outer: None,
+            measured_min_width: None,
             style: style.clone(),
             create_props: Vec::new(),
             listen: EventMask::NONE,
@@ -1894,6 +1916,9 @@ impl Tree {
             .parent
             .is_some_and(|p| self.nodes[p].kind == ElementKind::Row);
         let mut style = layout::to_taffy(kind, &node.style, &*self.metrics);
+        if let Some(width) = node.measured_min_width {
+            layout::apply_measured_min_width(&mut style, &node.style, width);
+        }
         if kind == ElementKind::Scroll {
             let bars = crate::protocol::ScrollBars::of(&node.applied_props);
             style.scrollbar_width = self.measurer.scrollbar_inset_for(bars);

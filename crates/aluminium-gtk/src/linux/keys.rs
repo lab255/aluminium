@@ -79,8 +79,8 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         // The Menu key asks for the focused widget's context menu (not
         // one behind a modal surface).
         if keyval == gdk::Key::Menu && !composing(&shared, window) {
-            let modal = topmost_modal(&shared, window);
-            if request_context_menu(&shared, window, modal.as_ref()) {
+            let scope = scope(&shared, window);
+            if request_context_menu(&shared, window, scope.as_ref()) {
                 return glib::Propagation::Stop;
             }
         }
@@ -289,22 +289,22 @@ pub(super) fn on_key(
     // widgets behind it are inert. A focused control outside it gets no key
     // (the key goes on to the modal's roles), and key equivalents and
     // button roles stay inside it.
-    let modal = topmost_modal(shared, window);
+    let scope = scope(shared, window);
+    let modal = scope.as_ref().map(|s| s.modal);
+    let reaches = |id| scope.as_ref().is_none_or(|s| s.holds(id));
     // WS-6E: a focused web or log view (never reported focused) has first
     // claim on the keys it owns, as a focused control does.
     if let Some((id, kind)) = focus::focused_content_view(shared, window) {
-        let reachable = modal.as_ref().is_none_or(|m| inside(shared, id, m));
-        if reachable && content_view_owns(kind, key, modifiers) {
+        if reaches(id) && content_view_owns(kind, key, modifiers) {
             return false;
         }
     }
-    let focused = focused_in(shared, window)
-        .filter(|(id, _)| modal.as_ref().is_none_or(|m| inside(shared, *id, m)));
+    let focused = focused_in(shared, window).filter(|(id, _)| reaches(*id));
     // Shift-F10, like the Menu key, asks for the focused widget's context
     // menu: not one behind a modal surface.
     if key == Key::F(10)
         && modifiers == Modifiers::SHIFT
-        && request_context_menu(shared, window, modal.as_ref())
+        && request_context_menu(shared, window, scope.as_ref())
     {
         return true;
     }
@@ -313,7 +313,7 @@ pub(super) fn on_key(
     let return_to_focused =
         key == Key::Enter && plain && shared.core.return_key() == ReturnKey::FocusedControl;
     if let Some((id, kind)) = focused {
-        let (focusable, clickable, disabled, entry_widget) = {
+        let (focusable, clickable, disabled, destructive, entry_widget) = {
             let state = shared.state.borrow();
             let Some(entry) = state.widgets.get(&id) else {
                 return false;
@@ -337,9 +337,13 @@ pub(super) fn on_key(
                 entry.state.focusable,
                 entry.state.clickable,
                 entry.state.disabled,
+                entry.state.button_role == ButtonRole::Destructive,
                 entry_widget,
             )
         };
+        // In a dialog, Return on what destroys something does nothing: the
+        // author made another button the default, or none. Space presses it.
+        let keeps_return = return_to_focused && destructive && modal.is_some();
         let text_entry = matches!(
             kind,
             WidgetKind::TextInput
@@ -400,6 +404,7 @@ pub(super) fn on_key(
                 // GTK clicks or toggles the focused control.
                 return false;
             }
+            WidgetKind::Button if keeps_return => return true,
             WidgetKind::Button if return_to_focused => {
                 // The focused push button owns Return: clicked at once
                 // (`clicked`, as for a key equivalent), and the default
@@ -415,7 +420,10 @@ pub(super) fn on_key(
                 // a click, key equivalent or button role.
                 // Nor does one whose handler showed or closed a modal: it
                 // must not then click this surface behind a new dialog.
-                if shared.core.key_consumed() || topmost_modal(shared, window) != modal {
+                if keeps_return
+                    || shared.core.key_consumed()
+                    || topmost_modal(shared, window) != modal
+                {
                     return true;
                 }
                 // The reply may have hidden, disabled or destroyed the
@@ -452,7 +460,7 @@ pub(super) fn on_key(
     // `clicked` at once, which reports `Clicked`. (`activate` would
     // animate a press and emit it from a timeout, after the key event has
     // been handled.)
-    if let Some(target) = equivalent_target(shared, window, modal.as_ref(), key, modifiers) {
+    if let Some(target) = equivalent_target(shared, window, scope.as_ref(), key, modifiers) {
         target.click(shared);
         return true;
     }
@@ -460,71 +468,120 @@ pub(super) fn on_key(
     if super::menu::shortcut(shared, window, key, modifiers) {
         return true;
     }
-    if let Some(target) = role_target(shared, window, modal.as_ref(), key, modifiers) {
+    if let Some(target) = role_target(shared, window, scope.as_ref(), key, modifiers) {
         target.click(shared);
         return true;
     }
-    // A control behind a modal surface gets no key from GTK either (it
-    // would click a focused button with Space or type into an entry);
-    // Tab still moves focus, which the protocol does not trap. This asks
-    // GTK's own focus widget, not the reported focus: a web or log view
-    // (never reported focused) behind the modal gets no key either.
-    if modal
-        .as_ref()
-        .is_some_and(|m| native_focus_outside(shared, window, m))
-    {
-        return key != Key::Tab;
+    // The widgets may have changed since: what a handler above did.
+    if let Some(scope) = self::scope(shared, window) {
+        let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+        if key == Key::Tab && shift_only {
+            return tab_into_modal(shared, window, &scope, plain);
+        }
+        // A control behind a modal surface gets no key from GTK either (it
+        // would click a focused button with Space or type into an entry).
+        // This asks GTK's own focus widget, not the reported focus: a web or
+        // log view (never reported focused) behind the modal gets no key
+        // either.
+        let focus = native_focus(shared, window);
+        if focus.is_some_and(|(_, id)| !id.is_some_and(|id| scope.holds(id))) {
+            return true;
+        }
     }
     key == Key::Enter && plain
 }
 
-/// `Capabilities::modal_surfaces`: the native root of the topmost (last in
-/// document order) visible `Prop::Modal` surface of `window`.
-fn topmost_modal(shared: &Shared, window: WindowId) -> Option<gtk4::Widget> {
-    let order = focus::document_order(shared, window, true);
-    let state = shared.state.borrow();
-    order.iter().rev().find_map(|id| {
-        let entry = state.widgets.get(id)?;
-        entry.state.modal.then(|| entry.native.root())
-    })
+/// What the keyboard reaches while a modal surface is up
+/// (`Capabilities::modal_surfaces`).
+struct Scope {
+    /// The topmost modal surface of the window: the last in document order.
+    modal: WidgetId,
+    /// It, what is in it, and what is above it: visible widgets, in document
+    /// order. An overlay opened from a dialog (a popover) comes after it,
+    /// and has the keyboard first. The content and the window's own chrome
+    /// (a header bar) are behind.
+    reach: Vec<WidgetId>,
 }
 
-/// Whether GTK's focus widget in `window` is outside `modal` (no focus
-/// widget is not outside).
-fn native_focus_outside(shared: &Shared, window: WindowId, modal: &gtk4::Widget) -> bool {
-    let Some(gtk_window) = shared
-        .state
-        .borrow()
-        .windows
-        .get(&window)
-        .map(|w| w.window.clone())
-    else {
-        return false;
+impl Scope {
+    fn holds(&self, id: WidgetId) -> bool {
+        self.reach.contains(&id)
+    }
+}
+
+/// The scope of `window`'s keys, if a visible `Prop::Modal` surface limits
+/// it.
+fn scope(shared: &Shared, window: WindowId) -> Option<Scope> {
+    let mut order = focus::document_order(shared, window, true);
+    let modal = {
+        let state = shared.state.borrow();
+        let is_modal = |id: &WidgetId| state.widgets.get(id).is_some_and(|e| e.state.modal);
+        order.iter().rposition(is_modal)?
     };
-    gtk4::prelude::RootExt::focus(&gtk_window)
-        .is_some_and(|focus| &focus != modal && !focus.is_ancestor(modal))
+    let reach = order.split_off(modal);
+    Some(Scope {
+        modal: reach[0],
+        reach,
+    })
 }
 
-/// Whether widget `id` is `modal` or inside it.
-fn inside(shared: &Shared, id: WidgetId, modal: &gtk4::Widget) -> bool {
+/// The topmost modal surface of `window`.
+fn topmost_modal(shared: &Shared, window: WindowId) -> Option<WidgetId> {
+    scope(shared, window).map(|scope| scope.modal)
+}
+
+/// GTK's focus widget in `window`, and the core's widget it is in.
+fn native_focus(shared: &Shared, window: WindowId) -> Option<(gtk4::Widget, Option<WidgetId>)> {
     let state = shared.state.borrow();
-    state.widgets.get(&id).is_some_and(|entry| {
-        let root = entry.native.root();
-        &root == modal || root.is_ancestor(modal)
-    })
+    let gtk_window = state.windows.get(&window)?.window.clone();
+    let focus = gtk4::prelude::RootExt::focus(&gtk_window)?;
+    let id = focus::widget_for(&state, &focus);
+    Some((focus, id))
+}
+
+/// Tab under a modal surface, where GTK's own walk would leave it: from
+/// what is behind it (the content, a header-bar button) or from nowhere into
+/// it, and from the last stop of an overlay above it too. In the modal
+/// itself GTK's walk goes round (`Canvas`), and this leaves it to that.
+fn tab_into_modal(shared: &Rc<Shared>, window: WindowId, scope: &Scope, forward: bool) -> bool {
+    let (modal, gtk_window) = {
+        let state = shared.state.borrow();
+        let native = state.widgets.get(&scope.modal).map(|e| &e.native);
+        let Some(Native::Surface { canvas, .. }) = native else {
+            return false;
+        };
+        let Some(entry) = state.windows.get(&window) else {
+            return false;
+        };
+        (canvas.clone(), entry.window.clone())
+    };
+    let root: gtk4::Widget = modal.clone().upcast();
+    let above = match native_focus(shared, window) {
+        Some((focus, _)) if focus == root || focus.is_ancestor(&root) => return false,
+        Some((focus, Some(id))) if scope.holds(id) => Some(focus),
+        _ => None,
+    };
+    // As GTK does for a Tab it handles.
+    gtk4::prelude::GtkWindowExt::set_focus_visible(&gtk_window, true);
+    // The overlay: what holds the focus, next to what holds the modal.
+    let overlay = above.and_then(|focus| {
+        let up = std::iter::successors(Some(focus), |w| w.parent());
+        up.take_while(|w| !root.is_ancestor(w)).last()
+    });
+    let moved = overlay.is_some_and(|o| o.child_focus(super::canvas::tab(forward)));
+    if !moved {
+        modal.enter(forward);
+    }
+    true
 }
 
 /// The Menu key or Shift-F10: ask for the context menu of the focused
 /// widget of `window`, at its centre, when it has one. `true` when asked.
-fn request_context_menu(
-    shared: &Rc<Shared>,
-    window: WindowId,
-    modal: Option<&gtk4::Widget>,
-) -> bool {
+fn request_context_menu(shared: &Rc<Shared>, window: WindowId, scope: Option<&Scope>) -> bool {
     let Some((id, _)) = focused_in(shared, window) else {
         return false;
     };
-    if modal.is_some_and(|m| !inside(shared, id, m)) {
+    if scope.is_some_and(|s| !s.holds(id)) {
         return false;
     }
     let target = {
@@ -595,24 +652,23 @@ fn still_focused(shared: &Shared, id: WidgetId) -> bool {
     has_focus && focus::can_take_focus(entry)
 }
 
-/// The visible widgets of `window` in document order, only those inside
-/// `modal` when there is one.
-fn in_order(shared: &Shared, window: WindowId, modal: Option<&gtk4::Widget>) -> Vec<WidgetId> {
-    let mut order = focus::document_order(shared, window, true);
-    if let Some(modal) = modal {
-        order.retain(|id| inside(shared, *id, modal));
+/// The visible widgets of `window` in document order, only those in `scope`
+/// when there is one.
+fn in_order(shared: &Shared, window: WindowId, scope: Option<&Scope>) -> Vec<WidgetId> {
+    match scope {
+        Some(scope) => scope.reach.clone(),
+        None => focus::document_order(shared, window, true),
     }
-    order
 }
 
-/// The visible, enabled buttons of `window` (inside `modal` when there is
-/// one), in document order.
+/// The visible, enabled buttons of `window` (in `scope` when there is one),
+/// in document order.
 fn buttons(
     shared: &Shared,
     window: WindowId,
-    modal: Option<&gtk4::Widget>,
+    scope: Option<&Scope>,
 ) -> Vec<(super::WidgetState, gtk4::Button)> {
-    let order = in_order(shared, window, modal);
+    let order = in_order(shared, window, scope);
     let state = shared.state.borrow();
     order
         .iter()
@@ -669,12 +725,12 @@ fn pressable_surface(entry: &super::WidgetEntry) -> bool {
 fn equivalent_target(
     shared: &Shared,
     window: WindowId,
-    modal: Option<&gtk4::Widget>,
+    scope: Option<&Scope>,
     key: Key,
     modifiers: Modifiers,
 ) -> Option<Target> {
     let shortcut = Shortcut::new(key, modifiers);
-    let order = in_order(shared, window, modal);
+    let order = in_order(shared, window, scope);
     let state = shared.state.borrow();
     order.into_iter().find_map(|id| {
         let entry = state.widgets.get(&id)?;
@@ -698,7 +754,7 @@ fn equivalent_target(
 fn role_target(
     shared: &Shared,
     window: WindowId,
-    modal: Option<&gtk4::Widget>,
+    scope: Option<&Scope>,
     key: Key,
     modifiers: Modifiers,
 ) -> Option<Target> {
@@ -708,7 +764,7 @@ fn role_target(
         _ => return None,
     };
     let surface = {
-        let order = in_order(shared, window, modal);
+        let order = in_order(shared, window, scope);
         let state = shared.state.borrow();
         order.into_iter().rev().find(|id| {
             state
@@ -720,7 +776,7 @@ fn role_target(
     if let Some(id) = surface {
         return Some(Target::Surface(id));
     }
-    buttons(shared, window, modal)
+    buttons(shared, window, scope)
         .into_iter()
         .find(|(state, _)| state.button_role == role)
         .map(|(_, button)| Target::Button(button))
@@ -747,8 +803,8 @@ pub(super) fn refresh_defaults(shared: &Shared) {
         .collect();
     for (id, window) in windows {
         // Behind a modal surface the window's default button is inert.
-        let modal = topmost_modal(shared, id);
-        let order = in_order(shared, id, modal.as_ref());
+        let scope = scope(shared, id);
+        let order = in_order(shared, id, scope.as_ref());
         let default = {
             let state = shared.state.borrow();
             order.iter().find_map(|id| {

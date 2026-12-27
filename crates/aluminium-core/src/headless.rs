@@ -2219,8 +2219,10 @@ impl HeadlessUi {
     ///    topmost first, then a native button, in document order.
     ///
     /// While a modal surface (`Prop::Modal`) is shown in `window`, every
-    /// step considers only the widgets inside the topmost one: a focused
-    /// control behind it gets no key, which goes on to step 3. A handler
+    /// step considers only the topmost one, the widgets inside it, and those
+    /// after it in document order, which are above it (a popover opened from
+    /// a dialog): a focused control behind it gets no key, which goes on to
+    /// step 3. A handler
     /// that shows or closes a modal while the key is dispatched ends the
     /// dispatch: one key has one owner.
     ///
@@ -2240,12 +2242,16 @@ impl HeadlessUi {
         let plain = modifiers.is_empty();
         // While a modal surface is shown, the widgets behind it are inert:
         // a focused control outside it gets no key (it falls through to
-        // the modal's roles), and equivalents and roles stay inside it.
+        // the modal's roles), and equivalents and roles stay in reach.
         let modal = self.topmost_modal(window);
+        let mut in_reach = self.widgets_in_order(window);
+        if let Some(at) = modal.and_then(|m| in_reach.iter().position(|id| *id == m)) {
+            in_reach.drain(..at);
+        }
         let focused = self.focused.filter(|id| {
             self.widgets.contains_key(id)
                 && self.window_of(*id) == window
-                && modal.is_none_or(|modal| self.is_inside(*id, modal))
+                && (modal.is_none() || in_reach.contains(id))
         });
         // A focused toolbar search field is a text field: it takes typing,
         // editing keys and Return (which searches) before anything else.
@@ -2391,8 +2397,8 @@ impl HeadlessUi {
             return None;
         }
         let mut in_order = self.widgets_in_order(window);
-        if let Some(modal) = modal {
-            in_order.retain(|id| self.is_inside(*id, modal));
+        if let Some(at) = modal.and_then(|m| in_order.iter().position(|id| *id == m)) {
+            in_order.drain(..at);
         }
         // Role surfaces (a popover's scrim, a themed default or cancel
         // button): visible, enabled and clickable ones only, the topmost

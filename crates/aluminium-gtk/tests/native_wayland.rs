@@ -9,7 +9,7 @@
 //! one does: `WLR_BACKENDS=headless sway`), whose output it rescales with
 //! `swaymsg`. Without one it is skipped (it is not part of CI). The output
 //! is `ALUMINIUM_SWAY_OUTPUT`, `HEADLESS-1` by default. The activation
-//! token test also needs `wtype` (a headless Sway has no keyboard) and
+//! token test and the focus ring's also need `wtype` (a headless Sway has no keyboard) and
 //! Sway's default `focus_on_window_activation`, `urgent`, or `smart`.
 
 #[cfg(target_os = "linux")]
@@ -600,6 +600,94 @@ mod wayland {
             content.height()
         );
     }
+
+    fn type_key(key: &str) {
+        let typed = std::process::Command::new("wtype")
+            .args(["-k", key])
+            .status()
+            .expect("wtype");
+        assert!(typed.success(), "wtype -k {key}");
+    }
+
+    /// The focus ring from real keys, at 125 %: round a rounded surface with
+    /// nothing of it in the corner, then round a list's selected row.
+    pub fn a_ring_follows_the_keyboard() {
+        const GREY: Rgba = Rgba::rgb(200, 200, 200);
+        let mut driver = GtkTestDriver::new(
+            App::new().window(
+                Window::new("Ring", || {
+                    let row = |i: &u32| ListRow::new(format!("Row {i}"));
+                    VStack::new()
+                        .padding(40.0)
+                        .gap(20.0)
+                        .align(Align::Start)
+                        .child(
+                            Surface::new()
+                                .background(GREY)
+                                .corner_radius(16.0)
+                                .width(120.0)
+                                .height(40.0)
+                                .on_click(|| {})
+                                .focusable(true),
+                        )
+                        .child(
+                            List::new(|| (0..3u32).collect::<Vec<_>>(), |i: &u32| *i, row)
+                                .label("Rows")
+                                .selection(signal(None::<u32>)),
+                        )
+                        .into()
+                })
+                .size(300.0, 300.0),
+            ),
+        )
+        .expect("GTK driver");
+        set_output_scale(1.25);
+        // A keyboard that stays: the window is not active without one.
+        let mut keyboard = std::process::Command::new("wtype")
+            .args(["-s", "20000"])
+            .spawn()
+            .expect("wtype");
+        run(&mut driver, Duration::from_millis(600), || true);
+        assert_eq!(driver.scale(MAIN), Some(1.25), "the compositor's scale");
+        assert_eq!(driver.focus_ring(), None, "nothing has the focus yet");
+
+        type_key("Tab");
+        run(&mut driver, Duration::from_millis(400), || true);
+        let surface = driver.focused().expect("Tab focuses the surface");
+        assert_eq!(driver.focus_ring(), Some(surface));
+        let capture = driver.capture(MAIN).expect("a capture");
+        let content = driver.content_root(MAIN).expect("the content");
+        let widget = driver.native_widget(surface).expect("the surface");
+        let at = widget.compute_bounds(&content).expect("bounds");
+        let pixel = |x: f32, y: f32| {
+            let device = |v: f32| (v * 1.25) as usize;
+            capture
+                .pixel(device(at.x() + x), device(at.y() + y))
+                .expect("a pixel")
+        };
+        let grey = |c: Rgba| {
+            [c.r, c.g, c.b].iter().all(|v| v.abs_diff(200) <= 12) // rounding
+        };
+        assert_eq!(pixel(0.5, 0.5).a, 0, "nothing in the corner");
+        let arc = 16.0 - 15.0 * std::f32::consts::FRAC_1_SQRT_2;
+        for (x, y, on) in [(60.0, 1.0, true), (arc, arc, true), (60.0, 4.0, false)] {
+            let c = pixel(x, y);
+            assert_eq!(!grey(c), on, "the ring at ({x}, {y}): {c:?}");
+        }
+
+        type_key("Tab");
+        run(&mut driver, Duration::from_millis(400), || true);
+        let list = driver.focused().expect("the list");
+        assert_ne!(list, surface);
+        assert_eq!(driver.focus_ring(), Some(list), "nothing is selected");
+        type_key("Down");
+        run(&mut driver, Duration::from_millis(400), || true);
+        assert_eq!(driver.focused(), Some(list), "the list keeps the focus");
+        let row = driver.focus_ring().expect("a ring");
+        assert_ne!(row, list, "round the selected row");
+        let _ = keyboard.kill();
+        let _ = keyboard.wait();
+    }
 }
 
 fn main() {
@@ -629,6 +717,10 @@ fn main() {
             (
                 "a_capture_is_in_device_pixels_at_a_fractional_scale",
                 wayland::a_capture_is_in_device_pixels_at_a_fractional_scale,
+            ),
+            (
+                "a_ring_follows_the_keyboard",
+                wayland::a_ring_follows_the_keyboard,
             ),
             (
                 "focus_after_a_tray_click_uses_the_hosts_token",

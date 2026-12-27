@@ -19,6 +19,12 @@ mod visible_edges;
 #[path = "native/cell_grid.rs"]
 mod cell_grid;
 
+// POL-3G: a card's shadow at a real 2× surface.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "native/polish.rs"]
+mod polish;
+
 #[cfg(target_os = "linux")]
 mod hidpi {
     use aluminium_core::inspect::BackendTestDriver;
@@ -153,9 +159,22 @@ mod hidpi {
 fn main() {
     #[cfg(target_os = "linux")]
     {
+        // GTK has one scale for as long as it runs, so what is looked at in
+        // another one has a process of its own.
+        let parts: harness::Case = *polish::CASES
+            .iter()
+            .find(|(name, _)| *name == "polish_round_parts_are_whole_at_every_scale")
+            .expect("the case");
+        if std::env::args().any(|arg| arg == "--at-3x") {
+            std::env::set_var("GDK_SCALE", "3");
+            std::process::exit(harness::run(&[parts]));
+        }
+        let mut thrice = std::process::Command::new(std::env::current_exe().expect("this test"));
+        let thrice = thrice.args(std::env::args().skip(1)).arg("--at-3x");
+        let thrice = thrice.status().expect("the cases at 3x");
         // Before GTK opens the display.
         std::env::set_var("GDK_SCALE", "2");
-        std::process::exit(harness::run(&[
+        let twice = harness::run(&[
             (
                 "scale_two_is_reported_and_laid_out_in_points",
                 hidpi::scale_two_is_reported_and_laid_out_in_points,
@@ -173,7 +192,10 @@ fn main() {
             cell_grid::HIDPI_CASES[1],
             cell_grid::HIDPI_CASES[2],
             cell_grid::HIDPI_CASES[3],
-        ]));
+            polish::CASES[0],
+            parts,
+        ]);
+        std::process::exit(twice.max(i32::from(!thrice.success())));
     }
     #[cfg(not(target_os = "linux"))]
     println!("native GTK tests run on Linux only");

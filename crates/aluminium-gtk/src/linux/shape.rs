@@ -48,6 +48,10 @@ mod imp {
         pub(super) paint: Cell<ShapePaint>,
         /// Drawn in the fill's place while set. It does not animate.
         pub(super) gradient: RefCell<Option<LinearGradient>>,
+        /// The exact (fractional) frame size its canvas gave it. The path
+        /// is scaled to that, not to the whole-pixel allocation, whose far
+        /// edges the frame cuts off.
+        pub(super) exact_size: Cell<Option<(f32, f32)>>,
     }
 
     #[glib::object_subclass]
@@ -79,7 +83,8 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let obj = self.obj();
-            let (width, height) = (obj.width() as f32, obj.height() as f32);
+            let allocated = (obj.width() as f32, obj.height() as f32);
+            let (width, height) = self.exact_size.get().unwrap_or(allocated);
             let path = self.path.borrow();
             let Some(path) = path.as_ref() else {
                 return;
@@ -234,6 +239,14 @@ glib::wrapper! {
 impl Shape {
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    /// See [`imp::Shape::exact_size`].
+    pub(crate) fn set_exact_size(&self, size: Option<(f32, f32)>) {
+        if self.imp().exact_size.replace(size) != size {
+            // GTK paints again by itself only for another allocation.
+            self.queue_draw();
+        }
     }
 
     pub(crate) fn set_path(&self, path: ShapePath) {

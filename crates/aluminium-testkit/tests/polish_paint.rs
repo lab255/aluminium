@@ -662,6 +662,42 @@ fn a_themed_number_input_has_room_for_its_editors_parts() {
     holds("themed", number_inputs_are_whole(&ui, W, SPIN));
 }
 
+/// A backend that measures the control on screen says what that one needs:
+/// more digits, a larger font or the app's stylesheet make it wider.
+#[test]
+fn a_number_input_is_as_wide_as_the_backend_measured_it() {
+    for style in [ControlStyle::Native, ControlStyle::Themed] {
+        let mut ui = spinning(600.0, move || {
+            ThemeScope::modify_with(
+                move |t| t.control_style = style,
+                || {
+                    Row::new()
+                        .child(hours().width(72.0).test_id("measured"))
+                        .child(hours().width(72.0).test_id("other"))
+                        .child(hours().min_width(50.0).width(50.0).test_id("own"))
+                },
+            )
+            .into()
+        });
+        let ids = ["measured", "other", "own"].map(|name| id(&ui, name));
+        let width = |ui: &HeadlessUi, i: usize| ui.widget(ids[i]).frame.width;
+        let before = [0, 1, 2].map(|i| width(&ui, i));
+        for i in [0, 2] {
+            ui.core().set_number_input_min_width(ids[i], 200.0);
+        }
+        ui.flush();
+        assert_eq!(width(&ui, 0), 200.0, "{style:?}: the editor");
+        assert_eq!(width(&ui, 1), before[1], "{style:?}: only that one");
+        if style == ControlStyle::Native {
+            // (A themed one's is its frame's; the editor in it is cut.)
+            assert_eq!(width(&ui, 2), before[2], "the app's own wins");
+        }
+        ui.core().set_number_input_min_width(ids[0], 90.0);
+        ui.flush();
+        assert!(width(&ui, 0) < 200.0, "{style:?}: and narrower again");
+    }
+}
+
 #[test]
 fn a_number_input_keeps_its_parts_in_a_narrow_row_or_form() {
     let ui = spinning(320.0, || {
@@ -2037,6 +2073,65 @@ fn an_edited_page_is_the_page_opened_so() {
                 all_frames(&fresh),
                 "run {run}, edit {edit}: {kinds:?} {texts:?} {height}"
             );
+        }
+    }
+}
+
+/// The same for a number input the backend measured: it changes no prop, and
+/// its row is laid out alone, beside a thumb or not, as on a page that was
+/// opened with that minimum.
+#[test]
+fn a_measured_number_input_is_laid_out_as_on_a_page_opened_so() {
+    fn page(height: f32, least: [Option<f32>; 3]) -> View {
+        let input = |i: usize, asks: Dim| {
+            let input = NumberInput::new(0.0, 9.0).test_id(["a", "b", "c"][i]);
+            let input = match asks {
+                Dim::Percent(p) => input.width_percent(p),
+                _ => input.width(72.0),
+            };
+            match least[i] {
+                Some(least) => input.min_width(least),
+                None => input,
+            }
+        };
+        let words = "one two three four five six seven ".repeat(3);
+        Scroll::new(
+            Column::new()
+                .child(input(0, Dim::Px(72.0)))
+                .child(
+                    Row::new()
+                        .child(Text::new(words).wrap().grow())
+                        .child(input(1, Dim::Px(72.0))),
+                )
+                .child(
+                    Surface::new()
+                        .padding(4.0)
+                        .child(input(2, Dim::Percent(100.0))),
+                )
+                .child(Surface::new().height(height)),
+        )
+        .into()
+    }
+    for height in [60.0, 280.0, 900.0] {
+        let mut ui = thumbed(move || page(height, [None; 3]));
+        let ids = ["a", "b", "c"].map(|name| id(&ui, name));
+        let mut least = [None; 3];
+        for (i, width) in [
+            (0, 200.0),
+            (1, 300.0),
+            (2, 495.0),
+            (0, 495.0),
+            (1, 90.0),
+            (0, 520.0),
+            (2, 80.0),
+            (1, 460.0),
+            (0, 60.0),
+        ] {
+            ui.core().set_number_input_min_width(ids[i], width);
+            ui.flush();
+            least[i] = Some(width);
+            let fresh = thumbed(move || page(height, least));
+            assert_eq!(all_frames(&ui), all_frames(&fresh), "{height}: {least:?}");
         }
     }
 }

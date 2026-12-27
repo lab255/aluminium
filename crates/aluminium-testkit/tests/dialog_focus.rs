@@ -1230,3 +1230,38 @@ fn return_never_presses_a_themed_destructive_button() {
         assert_eq!(ran.get(), 1, "{preset}: Space");
     }
 }
+
+/// A popover opened from a dialog is above it: the first Escape closes the
+/// popover, wherever the focus is, and the second the dialog.
+#[test]
+fn escape_closes_the_topmost_thing_first() {
+    for preset in DRAWN {
+        for in_the_field in [true, false] {
+            let mut ui = opened(preset, || {
+                Dialog::new("Edit", || {
+                    let anchor = FocusHandle::new();
+                    let a = anchor.clone();
+                    let show = move || {
+                        let field = || TextInput::new().test_id("field").into();
+                        drop(aluminium_core::Popover::new(field).anchor(&a).show())
+                    };
+                    let more = Button::new("More").focus_handle(&anchor).test_id("more");
+                    more.on_click(show)
+                })
+            });
+            press(&mut ui, "more");
+            let field = id(&ui, "field");
+            let from = if in_the_field { field } else { id(&ui, "more") };
+            ui.focus(from);
+            key(&mut ui, Key::Escape);
+            let case = format!("{preset:?}, in the field: {in_the_field}");
+            assert_eq!(ui.find_by_test_id("field"), None, "{case}: the popover");
+            assert!(
+                ui.find_by_test_id("more").is_some(),
+                "{case}: not the dialog"
+            );
+            key(&mut ui, Key::Escape);
+            assert_eq!(ui.find_by_test_id("more"), None, "{case}: the dialog");
+        }
+    }
+}

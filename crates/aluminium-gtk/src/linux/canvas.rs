@@ -40,7 +40,9 @@
 //! allocation, which can reach up to one device pixel past a fractional
 //! frame's far edge.
 
-use aluminium_core::protocol::Rect;
+use super::shape::Shape;
+use aluminium_core::protocol::{CornerRadii, Rect};
+use aluminium_core::theme::Band;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::graphene;
@@ -73,8 +75,7 @@ pub(crate) struct ShadowStyle {
 }
 
 /// The rounded outline of a `width` × `height` box with `radii` (top left,
-/// top right, bottom right, bottom left), scaled down as CSS does when
-/// adjacent radii overlap.
+/// top right, bottom right, bottom left), fitted to it by the core's rule.
 pub(crate) fn outline(
     x: f32,
     y: f32,
@@ -82,27 +83,88 @@ pub(crate) fn outline(
     height: f32,
     radii: [f32; 4],
 ) -> gsk::RoundedRect {
-    let [tl, tr, br, bl] = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
-    let fit = |extent: f32, a: f32, b: f32| {
-        if a + b > extent && a + b > 0.0 {
-            extent / (a + b)
-        } else {
-            1.0
-        }
-    };
-    let f = fit(width, tl, tr)
-        .min(fit(width, bl, br))
-        .min(fit(height, tl, bl))
-        .min(fit(height, tr, br))
-        .max(0.0);
-    let corner = |r: f32| graphene::Size::new(r * f, r * f);
+    let [tl, tr, br, bl] = radii;
+    let fitted = CornerRadii::new(tl, tr, br, bl).fitted(width, height);
+    let corner = |r: f32| graphene::Size::new(r, r);
     gsk::RoundedRect::new(
         graphene::Rect::new(x, y, width.max(0.0), height.max(0.0)),
-        corner(tl),
-        corner(tr),
-        corner(br),
-        corner(bl),
+        corner(fitted.top_left),
+        corner(fitted.top_right),
+        corner(fitted.bottom_right),
+        corner(fitted.bottom_left),
     )
+}
+
+/// A focus ring to paint on a surface (`ring` says where and how).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct RingPaint {
+    /// Where it is among the children of the canvas, over them all, or
+    /// `None` for round the surface itself, with the corners it has.
+    pub spot: Option<RingSpot>,
+    /// The ring, then its keyline.
+    pub strokes: Vec<(Band, gdk::RGBA)>,
+}
+
+/// Where the ring of a control in a canvas is, in its coordinates.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct RingSpot {
+    /// The ring's outer edge.
+    pub frame: Rect,
+    /// Its corners, as [`SurfaceStyle::radii`].
+    pub radii: [f32; 4],
+    /// What it is cut to, if that is not all of it.
+    pub room: Option<Rect>,
+}
+
+impl RingPaint {
+    /// Draw the ring of a control in the canvas.
+    fn draw_spot(&self, snapshot: &gtk4::Snapshot, spot: &RingSpot) {
+        if let Some(r) = spot.room {
+            snapshot.push_clip(&graphene::Rect::new(r.x, r.y, r.width, r.height));
+        }
+        self.draw(snapshot, spot.frame, spot.radii);
+        if spot.room.is_some() {
+            snapshot.pop();
+        }
+    }
+
+    fn draw(&self, snapshot: &gtk4::Snapshot, frame: Rect, radii: [f32; 4]) {
+        let [tl, tr, br, bl] = radii;
+        let radii = CornerRadii::new(tl, tr, br, bl).fitted(frame.width, frame.height);
+        // A box smaller than a band is deep is all ring.
+        let middle = (frame.width.min(frame.height) / 2.0).max(0.0);
+        for (band, color) in &self.strokes {
+            let depth = band.outer.clamp(0.0, middle);
+            let width = band.width().min(middle - depth);
+            if width <= 0.0 {
+                continue;
+            }
+            let radii = radii.inset(depth);
+            let outline = outline(
+                frame.x + depth,
+                frame.y + depth,
+                frame.width - 2.0 * depth,
+                frame.height - 2.0 * depth,
+                [
+                    radii.top_left,
+                    radii.top_right,
+                    radii.bottom_right,
+                    radii.bottom_left,
+                ],
+            );
+            snapshot.append_border(&outline, &[width; 4], &[*color; 4]);
+        }
+    }
+}
+
+/// The corners of a surface: its style's, or the stylesheet's for a role it
+/// draws (`adw::ROLE_CSS_RULES`; libadwaita's `card`), which no longer has
+/// an API to read them with.
+fn corners(canvas: &Canvas, style: &SurfaceStyle) -> [f32; 4] {
+    match crate::linux::adw::role_radius(canvas.upcast_ref()) {
+        Some(radius) if style.radii == [0.0; 4] => [radius; 4],
+        _ => style.radii,
+    }
 }
 
 type ResizeHandler = std::rc::Rc<dyn Fn(i32, i32)>;
@@ -165,6 +227,14 @@ fn paint_height(widget: &gtk4::Widget, height: f32) -> f32 {
     bottom.clamp(0.0, height)
 }
 
+/// The direction of Tab, or of Shift-Tab.
+pub(crate) fn tab(forward: bool) -> gtk4::DirectionType {
+    match forward {
+        true => gtk4::DirectionType::TabForward,
+        false => gtk4::DirectionType::TabBackward,
+    }
+}
+
 /// The action that presses a clickable surface.
 const PRESS_ACTION: &str = "surface.press";
 
@@ -183,13 +253,24 @@ mod imp {
         pub(super) on_resize: RefCell<Option<ResizeHandler>>,
         pub(super) last_size: Cell<Option<(i32, i32)>>,
         /// The exact (fractional) frame size this canvas was given by its
-        /// parent canvas, which bounds where it takes hits.
+        /// parent canvas, which bounds where it takes hits and what it
+        /// paints: an outline round the whole-pixel allocation would have
+        /// its far edges cut off by the frame.
         pub(super) exact_size: Cell<Option<(f32, f32)>>,
         /// What the `surface.press` action does (a clickable surface).
         pub(super) on_press: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
         /// Disabled while it stays sensitive, to keep the keyboard (a
         /// focusable surface: a calendar's day the arrows reach).
         pub(super) disabled: Cell<bool>,
+        /// A modal surface (`Prop::Modal`): Tab goes round inside it.
+        pub(super) modal: Cell<bool>,
+        /// The focus ring on this surface, and the surface with the focus
+        /// (itself, or the list this is a row of): it shows while that one
+        /// has `:focus-visible`, GTK's own answer to whether the keyboard
+        /// or the pointer moved the focus.
+        pub(super) ring: RefCell<Option<(RingPaint, glib::WeakRef<super::Canvas>)>>,
+        /// The surface with this one's ring.
+        pub(super) rung: glib::WeakRef<super::Canvas>,
     }
 
     #[glib::object_subclass]
@@ -229,18 +310,10 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for Canvas {
-        fn request_mode(&self) -> gtk4::SizeRequestMode {
-            gtk4::SizeRequestMode::ConstantSize
-        }
-
-        fn focus(&self, direction: gtk4::DirectionType) -> bool {
-            let forward = match direction {
-                gtk4::DirectionType::TabForward => true,
-                gtk4::DirectionType::TabBackward => false,
-                // Arrow-key focus movement keeps GTK's geometric search.
-                _ => return self.parent_focus(direction),
-            };
+    impl Canvas {
+        /// Move the focus on from where it is in this canvas, or into it.
+        /// `false` past its last stop.
+        fn next_stop(&self, direction: gtk4::DirectionType, forward: bool) -> bool {
             let obj = self.obj();
             // A focusable canvas sits in the loop before its children.
             let own_stop = obj.is_focusable() && obj.is_sensitive();
@@ -276,13 +349,7 @@ mod imp {
                 None => &children[..],
             };
             for widget in candidates {
-                // Labels are never Tab stops (a selectable label is
-                // focusable in GTK, but not in the contract's loop), and a
-                // popover is a window of its own.
-                if widget.is::<gtk4::Label>()
-                    || widget.is::<gtk4::Popover>()
-                    || !widget.is_visible()
-                {
+                if skipped(widget) {
                     continue;
                 }
                 if widget.child_focus(direction) {
@@ -294,6 +361,84 @@ mod imp {
                 return obj.grab_focus();
             }
             false
+        }
+    }
+
+    /// Focus the first stop in `widget` (the last one backwards), wherever
+    /// the focus is now.
+    pub(super) fn enter(
+        widget: &gtk4::Widget,
+        direction: gtk4::DirectionType,
+        forward: bool,
+    ) -> bool {
+        if skipped(widget) {
+            return false;
+        }
+        let canvas = widget.is::<super::Canvas>();
+        let stop = || canvas && widget.is_focusable() && widget.is_sensitive();
+        if forward && stop() {
+            return widget.grab_focus();
+        }
+        if canvas || holds_a_canvas(widget) {
+            let mut children: Vec<gtk4::Widget> = children(widget).collect();
+            if !forward {
+                children.reverse();
+            }
+            let mut children = children.iter();
+            return children.any(|child| enter(child, direction, forward))
+                || (!forward && stop() && widget.grab_focus());
+        }
+        widget.child_focus(direction)
+    }
+
+    fn children(widget: &gtk4::Widget) -> impl Iterator<Item = gtk4::Widget> {
+        std::iter::successors(widget.first_child(), |w| w.next_sibling())
+    }
+
+    /// GTK's own container of canvases (a scroll view, a split view).
+    fn holds_a_canvas(widget: &gtk4::Widget) -> bool {
+        children(widget).any(|w| w.is::<super::Canvas>() || holds_a_canvas(&w))
+    }
+
+    /// Labels are never Tab stops (a selectable label is focusable in GTK,
+    /// but not in the contract's loop), and a popover is a window of its own.
+    fn skipped(widget: &gtk4::Widget) -> bool {
+        widget.is::<gtk4::Label>() || widget.is::<gtk4::Popover>() || !widget.is_visible()
+    }
+
+    impl WidgetImpl for Canvas {
+        fn state_flags_changed(&self, old: &gtk4::StateFlags) {
+            self.parent_state_flags_changed(old);
+            let changed = *old ^ self.obj().state_flags();
+            if changed.contains(gtk4::StateFlags::FOCUS_VISIBLE) {
+                if let Some(rung) = self.rung.upgrade() {
+                    rung.queue_draw();
+                }
+            }
+        }
+
+        fn request_mode(&self) -> gtk4::SizeRequestMode {
+            gtk4::SizeRequestMode::ConstantSize
+        }
+
+        fn focus(&self, direction: gtk4::DirectionType) -> bool {
+            let forward = match direction {
+                gtk4::DirectionType::TabForward => true,
+                gtk4::DirectionType::TabBackward => false,
+                // Arrow-key focus movement keeps GTK's geometric search.
+                _ => return self.parent_focus(direction),
+            };
+            if self.next_stop(direction, forward) {
+                return true;
+            }
+            // Past a modal surface's last stop comes its first, not what is
+            // behind it. The focus stays where it is if that is the only one.
+            let obj = self.obj();
+            let inside = obj.has_focus() || obj.focus_child().is_some();
+            self.modal.get() && inside && {
+                enter(obj.upcast_ref(), direction, forward);
+                true
+            }
         }
 
         fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
@@ -342,7 +487,10 @@ mod imp {
                 let frame = frame.unwrap_or_default();
                 // GTK expects a measure before every allocation; the size
                 // request cache makes repeat calls cheap.
-                let _ = widget.measure(gtk4::Orientation::Horizontal, -1);
+                let (least, ..) = widget.measure(gtk4::Orientation::Horizontal, -1);
+                if let Some(spin) = widget.downcast_ref::<gtk4::SpinButton>() {
+                    crate::linux::number::allocated(spin, least);
+                }
                 let _ = widget.measure(gtk4::Orientation::Vertical, -1);
                 let transform =
                     gsk::Transform::new().translate(&graphene::Point::new(frame.x, frame.y));
@@ -355,11 +503,16 @@ mod imp {
                 );
                 // A canvas child takes hits only inside its frame, not in
                 // the rest of its whole-pixel allocation.
+                // Nor does it, or a shape, paint there.
+                let exact = Some((frame.width, frame.height));
                 if let Some(canvas) = widget.downcast_ref::<super::Canvas>() {
-                    canvas
-                        .imp()
-                        .exact_size
-                        .set(Some((frame.width, frame.height)));
+                    if canvas.imp().exact_size.replace(exact) != exact {
+                        // GTK paints again by itself only for another
+                        // allocation.
+                        canvas.queue_draw();
+                    }
+                } else if let Some(shape) = widget.downcast_ref::<Shape>() {
+                    shape.set_exact_size(exact);
                 }
             }
         }
@@ -375,7 +528,9 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let obj = self.obj();
-            let bounds = graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
+            let allocated = (obj.width() as f32, obj.height() as f32);
+            let (width, height) = self.exact_size.get().unwrap_or(allocated);
+            let bounds = graphene::Rect::new(0.0, 0.0, width, height);
             let surface = self.surface.get();
             let outline =
                 surface.map(|s| super::outline(0.0, 0.0, bounds.width(), bounds.height(), s.radii));
@@ -421,22 +576,35 @@ mod imp {
                     }
                 }
                 // Whatever a child draws outside its frame is clipped: the
-                // frame is the contract, not a hint. A native popover's
-                // shadow and hairline are outside its frame by design (its
-                // own content is clipped to its outline).
-                let reach = if widget.has_css_class("alu-role-popover") {
-                    crate::linux::adw::POPOVER_REACH
-                } else {
-                    0.0
-                };
+                // frame is the contract, not a hint. But the theme's own
+                // shadow round a card or a popover is outside it by design,
+                // and all of it is painted, however far it reaches: GTK
+                // clips what is in such a surface to its outline, so
+                // nothing else gets out.
+                if crate::linux::adw::casts_own_shadow(&widget) {
+                    obj.snapshot_child(&widget, snapshot);
+                    continue;
+                }
                 snapshot.push_clip(&graphene::Rect::new(
-                    frame.x - reach,
-                    frame.y - reach,
-                    frame.width.max(0.0) + 2.0 * reach,
-                    paint_height(&widget, frame.height.max(0.0)) + 2.0 * reach,
+                    frame.x,
+                    frame.y,
+                    frame.width.max(0.0),
+                    paint_height(&widget, frame.height.max(0.0)),
                 ));
                 obj.snapshot_child(&widget, snapshot);
                 snapshot.pop();
+            }
+            let ring = self.ring.borrow();
+            let shown = |focused: &glib::WeakRef<super::Canvas>| {
+                let visible = gtk4::StateFlags::FOCUS_VISIBLE;
+                focused
+                    .upgrade()
+                    .is_some_and(|f| f.state_flags().contains(visible))
+            };
+            let ring = ring.as_ref().filter(|(_, focused)| shown(focused));
+            // Over the children, and clipped as they are.
+            if let Some((ring, spot)) = ring.and_then(|(r, _)| Some((r, r.spot.as_ref()?))) {
+                ring.draw_spot(snapshot, spot);
             }
             if let (Some(style), Some(outline)) = (surface, &outline) {
                 snapshot.pop();
@@ -445,6 +613,11 @@ mod imp {
                 if let (Some(color), true) = (style.border, style.border_width > 0.0) {
                     let w = style.border_width;
                     snapshot.append_border(outline, &[w; 4], &[color; 4]);
+                }
+                // The focus ring is over everything.
+                if let Some((ring, _)) = ring.filter(|(ring, _)| ring.spot.is_none()) {
+                    let whole = Rect::new(0.0, 0.0, width, height);
+                    ring.draw(snapshot, whole, corners(&obj, &style));
                 }
             }
         }
@@ -465,8 +638,35 @@ impl Canvas {
         self.imp().disabled.set(disabled);
     }
 
+    /// Focus its first stop, or its last one backwards. `false` with none.
+    pub(crate) fn enter(&self, forward: bool) -> bool {
+        let direction = tab(forward);
+        imp::enter(self.upcast_ref(), direction, forward)
+    }
+
+    /// Keep Tab inside the canvas, or let it leave.
+    pub(crate) fn set_modal(&self, modal: bool) {
+        self.imp().modal.set(modal);
+    }
+
     pub(crate) fn is_disabled(&self) -> bool {
         self.imp().disabled.get()
+    }
+
+    /// Show `ring` on this surface while `focused` has the keyboard's focus.
+    pub(crate) fn put_ring(&self, ring: RingPaint, focused: &Canvas) {
+        self.imp()
+            .ring
+            .replace(Some((ring, ObjectExt::downgrade(focused))));
+        focused.imp().rung.set(Some(self));
+        self.queue_draw();
+    }
+
+    /// Take the ring off that [`put_ring`](Self::put_ring) put on.
+    pub(crate) fn take_ring_off(&self, focused: &Canvas) {
+        self.imp().ring.take();
+        focused.imp().rung.set(None);
+        self.queue_draw();
     }
 }
 

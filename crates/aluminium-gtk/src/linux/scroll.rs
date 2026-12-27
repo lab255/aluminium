@@ -27,6 +27,7 @@ impl NativeGeometry for GtkGeometry {
                 scrolled.hadjustment().value() as f32,
                 scrolled.vadjustment().value() as f32,
             )),
+            Native::Table(table) => Some(table.scroll_offset()),
             _ => None,
         }
     }

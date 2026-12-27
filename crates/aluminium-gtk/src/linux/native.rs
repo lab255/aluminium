@@ -402,6 +402,12 @@ fn build(
             scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
             let content = Canvas::new();
             scrolled.set_child(Some(&content));
+            let weak = Rc::downgrade(shared);
+            scrolled.vadjustment().connect_value_changed(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    super::ring::scrolled(&shared);
+                }
+            });
             Native::Scroll { scrolled, content }
         }
         WidgetKind::TextArea => {
@@ -535,6 +541,8 @@ fn build(
                 }
             });
             refuse::guard_text(shared, id, field.widget());
+            field.watch_width(shared, id);
+            super::number::changed(shared, id);
             Native::Spin(field)
         }
         // The orientation is provisional: every `SetFrame` re-infers it
