@@ -1216,6 +1216,46 @@ fn an_open_row_menu_closes_when_its_node_stands_for_other_rows() {
     }
 }
 
+/// Wherever the word stands among the ops of the batch, those that build the
+/// rows again too.
+#[test]
+fn a_row_menu_closes_wherever_subject_stands_in_the_batch() {
+    for way in WAYS {
+        let (kind, build_rows, tables) = way;
+        for told in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let mut ops = vec![
+                commands(vec![command("stop", 5)]),
+                create(1, kind),
+                prop(1, "buildRows", text(build_rows)),
+                items(kind, &["ada", "bea"]),
+                menu_of(1, &["stop"]),
+            ];
+            if kind == "Table" {
+                ops.push(name_column());
+            }
+            ops.extend([
+                create(2, "ControlSizeScope"),
+                prop(2, "controlSize", text("Regular")),
+                slot(2, "content", 1),
+                open(2),
+            ]);
+            let mut ui = client_on(tables, &ops);
+            assert!(context_click(&mut ui, Some("ada")));
+            let mut ops = vec![
+                prop(2, "controlSize", text("Small")),
+                items(kind, &["ada", "bea"]),
+                prop(1, "label", text("People")),
+            ];
+            if let Some(at) = told {
+                ops.insert(at, prop(1, "subject", Value::Null));
+            }
+            apply(&mut ui, &ops);
+            let closed = ui.context_menu.is_none();
+            assert_eq!(closed, told.is_some(), "{way:?}, told {told:?}");
+        }
+    }
+}
+
 #[test]
 fn only_a_kind_that_shows_a_menu_takes_one() {
     let ui = client(&[

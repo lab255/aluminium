@@ -51,8 +51,8 @@ pub(super) struct Choice {
 struct Draft {
     /// The picker it is of.
     of: Weak<Picker>,
-    /// What it edits: the draft is for no other.
-    model: Model,
+    /// What it edits ([`Picker::edits`]): the draft is for no other.
+    edits: (Model, u64),
     /// What the app had, and whether an alpha could be chosen: with another
     /// of either the app's colour stands.
     known: Rgba,
@@ -109,6 +109,8 @@ pub(super) struct Picker {
     /// has to hear the picker's again where that is another.
     heard: Signal<()>,
     model: Model,
+    /// See [`Model::subjects`].
+    subjects: Rc<Cell<u64>>,
     source: Rc<dyn Fn() -> Rgba>,
     /// Sets the app's signal; [`Picker::write`] is what calls it.
     store: Rc<dyn Fn(Rgba)>,
@@ -207,6 +209,7 @@ pub(super) fn build(
         test_id,
         heard: signal(()),
         model,
+        subjects: model.subjects(),
         source,
         store,
         report,
@@ -376,6 +379,12 @@ impl Picker {
 
     pub fn model(&self) -> Model {
         self.model
+    }
+
+    /// What it edits, by which one that takes its place knows its own: also
+    /// where a client's node stands for something else since.
+    fn edits(&self) -> (Model, u64) {
+        (self.model, self.subjects.get())
     }
 
     /// When the app hears of a colour (tracked).
@@ -589,7 +598,7 @@ impl Picker {
     fn draft(self: &Rc<Self>) -> Option<Draft> {
         Some(Draft {
             of: Rc::downgrade(self),
-            model: self.model,
+            edits: self.edits(),
             known: self.known.get(),
             alpha: self.alpha.try_get()?,
             color: self.color.try_get()?,
@@ -606,7 +615,7 @@ impl Picker {
     /// did.
     fn go_on(self: &Rc<Self>, draft: &Draft) -> bool {
         let own = Weak::ptr_eq(&draft.of, &Rc::downgrade(self));
-        let same = draft.model == self.model
+        let same = draft.edits == self.edits()
             && draft.known == self.known.get()
             && draft.alpha == self.alpha.get_untracked();
         if own || !same || !self.is_enabled() {
@@ -735,7 +744,7 @@ impl Picker {
             return;
         };
         let left = left.downcast::<Left>().ok();
-        let left = left.filter(|left| left.draft.model == self.model);
+        let left = left.filter(|left| left.draft.edits == self.edits());
         let usable = self.is_enabled() && self.width.get_untracked() > 0.0;
         match left.filter(|_| usable) {
             Some(left) => {

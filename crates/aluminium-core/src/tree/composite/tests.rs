@@ -2477,6 +2477,112 @@ fn a_picker_drops_what_was_not_written_when_it_stands_for_something_else() {
     }
 }
 
+/// Where `subject` stands in a batch says nothing. In front of a scope that
+/// builds the picker again, behind it, or behind the new value: the panel
+/// closes and nothing half typed goes to the new one.
+#[test]
+fn subject_may_stand_anywhere_in_a_batch() {
+    /// What there is after `ops`, on a control with something half typed.
+    /// The client may send them in two parts, at `cut`, with no frame between.
+    fn after(kind: &str, ops: &[Op], cut: usize) -> (String, Vec<AppEvent>) {
+        let first = match kind {
+            "ColorPicker" => "#336699",
+            _ => "2026-03-31",
+        };
+        let mut ui = client(&[
+            create(1, kind),
+            prop(1, "value", text(first)),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::VALUE | EventMask::TEXT,
+            },
+            create(2, "ControlSizeScope"),
+            prop(2, "controlSize", text("Regular")),
+            slot(2, "content", 1),
+            create(100, "VStack"),
+            slot(100, "children", 2),
+            open(100),
+        ]);
+        let press = |ui: &mut HeadlessUi, key| {
+            ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+            ui.flush();
+        };
+        ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+        ui.flush();
+        if kind == "ColorPicker" {
+            press(&mut ui, Key::Space);
+            let hex = ui.widgets.iter();
+            let mut hex = hex.filter(|(_, w)| w.accessible_name() == Some("Hex"));
+            let hex = *hex.next().expect("the hex field").0;
+            ui.focus(hex);
+            ui.type_text(hex, "#ff0000");
+        } else {
+            press(&mut ui, Key::Character('1'));
+        }
+        ui.flush();
+        ui.core().take_app_events();
+        for ops in [&ops[..cut], &ops[cut..]] {
+            ui.core().apply_ops(ops).unwrap();
+        }
+        ui.flush();
+        for key in [Key::Enter, Key::ArrowRight] {
+            press(&mut ui, key);
+        }
+        ui.run_until_idle(std::time::Duration::from_secs(1))
+            .unwrap();
+        let events = ui.core().take_app_events();
+        let values = events.into_iter().filter(|e| {
+            let AppEvent::Node { id, .. } = e else {
+                return false;
+            };
+            *id == NodeId(1)
+        });
+        (dump(&ui), values.collect())
+    }
+
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
+    };
+    for kind in ["ColorPicker", "DatePicker"] {
+        // The same value: nothing else tells that it is of another record.
+        let (same, other) = match kind {
+            "ColorPicker" => ("#336699", "#CC3333"),
+            _ => ("2026-03-31", "2024-05-06"),
+        };
+        for turn in 0..40 {
+            let mut ops = vec![
+                prop(2, "controlSize", text("Small")),
+                prop(1, "value", text([same, other][turn % 2])),
+                set(1, Prop::AccessibilityLabel("Other".into())),
+            ];
+            // One that takes the focus away, which is when a code is applied.
+            if turn % 4 > 1 {
+                ops.push(prop(1, "enabled", Value::Bool(false)));
+            }
+            for i in (1..ops.len()).rev() {
+                ops.swap(i, below(i + 1));
+            }
+            let subject = || prop(1, "subject", Value::Null);
+            let mut first = ops.clone();
+            first.insert(0, subject());
+            let expected = after(kind, &first, 0);
+            assert!(expected.1.is_empty(), "{kind}: {:?}", expected.1);
+            // Once or twice, anywhere.
+            for _ in 0..=below(2) {
+                ops.insert(below(ops.len() + 1), subject());
+            }
+            for cut in [0, below(ops.len() + 1)] {
+                let now = after(kind, &ops, cut);
+                assert_eq!(now, expected, "{kind}, cut at {cut}: {ops:?}");
+            }
+        }
+    }
+}
+
 /// So does another value of the app's under what is half typed, with or
 /// without a word that it is of something else: the next key is of the new
 /// value, and the client hears nothing of the old.

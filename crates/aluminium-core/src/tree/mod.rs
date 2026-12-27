@@ -565,8 +565,9 @@ pub enum Op {
     /// Every kind takes `subject`, whatever its value: the node stays, and
     /// stands for something else from now on. What the user has open on it
     /// (the menu of its rows, a select's choices, a picker's flyout) was for
-    /// what it stood for, and closes with nothing chosen. Send it before the
-    /// props of the new one.
+    /// what it stood for, and closes with nothing chosen. Send it in the batch
+    /// that has the props of the new one, at any place: nothing that a
+    /// rebuild in front of it keeps for the control goes to the node.
     SetCompositeProp {
         id: NodeId,
         name: String,

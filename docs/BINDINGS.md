@@ -247,11 +247,16 @@ from it.
   reconciler patches only what changed.
   Every kind takes one more name, `subject` (since `PROTOCOL_VERSION` 21,
   the current one), with any value: the node stays and stands for something
-  else from now on (another account's rows, another record's date). A menu, a calendar or a colour panel the user has open on
-  it was for what it stood for, and closes with nothing chosen; a date or a
-  colour typed in a picker and not written yet is dropped. A binding
-  that hands a node on sends it before the new props, unless it knows that
-  both are of the same thing.
+  else from now on (another account's rows, another record's date). A menu, a
+  calendar or a colour panel the user has open on it was for what it stood
+  for, and closes with nothing chosen; a date or a colour typed in a picker
+  and not written yet is dropped. A binding that hands a node on sends it in
+  the batch with the new props, unless it knows that both are of the same
+  thing. Its place in the batch does not matter: nothing that a rebuild in
+  front of it keeps for the control goes to the node. What the user did
+  before the batch may still arrive after it was made: a binding whose
+  handlers read its own state checks a choice against that state before it
+  runs one.
 * **Widget props**: `SetProp` on a composite sets a prop of the view it
   builds, if the kind takes it: its names are the schema's `clientProps`.
   Every kind with a view of its own takes `Hidden`; one that builds a

@@ -820,6 +820,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         streamed,
         kept: RefCell::new(HashMap::new()),
         on_another: RefCell::new(None),
+        subjects: Rc::default(),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
     Ok(())
@@ -830,22 +831,32 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
 /// It has no value.
 pub(crate) const SUBJECT: &str = "subject";
 
+/// The composite `id` of the core that is current.
+fn current_composite(id: NodeId) -> Option<Rc<CompositeState>> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone());
+    let core = core.and_then(|core| core.upgrade())?;
+    let state = core.borrow().composite.composites.get(&id).cloned();
+    state
+}
+
 /// Run `f` when the client says that its node `id` stands for something else.
 pub(crate) fn on_another_subject(id: NodeId, f: Rc<dyn Fn()>) {
-    let core = CURRENT_CORE.with(|slot| slot.borrow().clone());
-    let Some(core) = core.and_then(|core| core.upgrade()) else {
-        return;
-    };
-    let state = core.borrow().composite.composites.get(&id).cloned();
-    if let Some(state) = state {
+    if let Some(state) = current_composite(id) {
         let before = state.on_another.replace(Some(f));
         drop(before);
     }
 }
 
+/// How often the client has said that its node `id` stands for something
+/// else, as that goes on.
+pub(crate) fn subjects_of(id: NodeId) -> Option<Rc<Cell<u64>>> {
+    current_composite(id).map(|state| state.subjects.clone())
+}
+
 /// The composite `state` stands for something else: what the user opened on it
 /// acts on what it stood for, so that closes, with nothing chosen.
 fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState) {
+    state.subjects.set(state.subjects.get() + 1);
     let menu = {
         let inner = rc.borrow();
         let widget = inner.presentation.menu_widget();

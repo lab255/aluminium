@@ -60,6 +60,8 @@ pub(crate) struct CompositeState {
     pub kept: RefCell<HashMap<std::any::TypeId, Rc<dyn std::any::Any>>>,
     /// Closes what the node's picker has open ([`super::host::SUBJECT`]).
     pub on_another: RefCell<Option<Rc<dyn Fn()>>>,
+    /// How often the client said that the node stands for something else.
+    pub subjects: Rc<Cell<u64>>,
 }
 
 /// A text kind's edit count as the client sees it: it outlives the native
