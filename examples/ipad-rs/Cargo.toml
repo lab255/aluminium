@@ -12,7 +12,7 @@ name = "ipad-rs"
 path = "src/main.rs"
 
 [dependencies]
-aluminium-core = { workspace = true }
+aluminium = { workspace = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 aluminium-mobile = { path = "../../crates/aluminium-mobile" }

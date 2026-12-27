@@ -14,19 +14,19 @@
 //! Run in the simulator: examples/ipad-rs/run-simulator.sh
 
 #[cfg(target_os = "ios")]
-fn main() {
+fn main() -> Result<(), aluminium::AluError> {
     aluminium_mobile::launch(app::app())
 }
 
 #[cfg(not(target_os = "ios"))]
-fn main() {
-    eprintln!("ipad-rs runs on iOS: see examples/ipad-rs/run-simulator.sh");
+fn main() -> Result<(), aluminium::AluError> {
+    use aluminium::AppExt;
+    app::app().run()
 }
 
-#[cfg(any(target_os = "ios", test))]
 mod app {
-    use aluminium_core::components::PageScroll;
-    use aluminium_core::prelude::*;
+    use aluminium::components::PageScroll;
+    use aluminium::prelude::*;
 
     /// Enough rows to overflow an iPad in either orientation.
     const ROWS: usize = 60;
@@ -144,7 +144,7 @@ mod app {
 
     #[cfg(test)]
     mod tests {
-        use aluminium_core::headless::HeadlessUi;
+        use aluminium::headless::HeadlessUi;
 
         #[test]
         fn the_window_mounts() {
