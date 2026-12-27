@@ -3234,3 +3234,63 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     assert!(checked > 3, "C was over A in only {checked} steps");
     assert!(driver.take_error().is_none());
 }
+
+/// A field in a table's cell, in a modal surface or a dialog, gets the keys
+/// typed after a click on it: nothing behind the topmost modal surface gets
+/// any, and a cell's views count as in the table.
+#[test]
+fn a_field_in_a_cell_of_a_modal_table_gets_the_keys_after_a_click() {
+    use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
+    use aluminium_core::components::shell::{Dialog, DialogHandle};
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let _serial = serial();
+    let table = || -> View {
+        let rows = Table::new(|| (0..3u32).collect(), |i: &u32| *i)
+            .label("Notes")
+            .column(TableColumn::new("note", "Note", |_: &u32| {
+                TableCell::view(TextInput::new)
+            }));
+        Surface::new().width(260.0).height(160.0).child(rows).into()
+    };
+    for in_dialog in [true, false] {
+        let what = if in_dialog {
+            "a dialog"
+        } else {
+            "a modal surface"
+        };
+        let shown: Rc<RefCell<(Option<DialogHandle>, Option<OverlayHandle>)>> = Rc::default();
+        let keep = shown.clone();
+        let mut driver = start(window(move || {
+            let mut keep = keep.borrow_mut();
+            match in_dialog {
+                _ if keep.0.is_some() || keep.1.is_some() => {}
+                true => keep.0 = Some(Dialog::new("Notes", table).show()),
+                false => keep.1 = Some(show_modal_overlay(OverlayPlacement::Center, table)),
+            }
+            TextInput::new().into()
+        }));
+        driver.pump(SETTLE);
+        let hosted: Vec<WidgetId> = {
+            let st = driver.session().shared.state.borrow();
+            let in_cell =
+                |id: &WidgetId| matches!(st.widgets[&id.0].parent, NativeParent::TableCell(_));
+            driver.widgets().into_iter().filter(in_cell).collect()
+        };
+        let top = |id: &WidgetId| screen_rect(driver.hwnd(*id).unwrap()).top;
+        let field = *hosted
+            .iter()
+            .max_by_key(|id| top(id))
+            .expect("a cell's field");
+        super::tests_buttons::click_on(&mut driver, field);
+        assert_eq!(driver.focused(), Some(field), "{what}: the click");
+        for c in ['h', 'i'] {
+            driver
+                .key_press(WindowId(1), Key::Character(c), Modifiers::NONE)
+                .unwrap();
+        }
+        let text = driver.snapshot(field).unwrap().text;
+        assert_eq!(text.as_deref(), Some("hi"), "{what}");
+    }
+}
