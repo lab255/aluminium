@@ -568,5 +568,36 @@
     { "cmd": "click", "label": "Scopes" },
     { "cmd": "editing", "is": { "label": "By itself", "text": "draftあ", "composing": true, "selection": [2, 4] } }] },
   { "name": "a key twice is told of once", "do": [
-    { "check": "text", "is": "1 warnings" }] }
+    { "check": "text", "is": "1 warnings" }] },
+  { "name": "an open calendar", "do": [
+    { "cmd": "pointer", "label": "Open calendar", "phase": "down" },
+    { "cmd": "pointer", "label": "Open calendar", "phase": "up" },
+    { "cmd": "key", "window": 1, "key": "ArrowRight", "modifiers": 0 },
+    { "cmd": "editing", "is": { "label": "16 December 2026" } },
+    { "cmd": "click", "label": "Around" },
+    { "cmd": "editing", "is": { "label": "16 December 2026" } },
+    { "cmd": "click", "label": "Around" },
+    { "cmd": "editing", "is": { "label": "16 December 2026" } },
+    { "cmd": "key", "window": 1, "key": "Space", "modifiers": 0 },
+    { "check": "text", "is": "2026-12-16 #336699 #336699" }
+  ] },
+  { "name": "an open colour panel, in a drag", "do": [
+    { "cmd": "pointer", "label": "Paint", "phase": "down" },
+    { "cmd": "pointer", "label": "Paint", "phase": "up" },
+    { "cmd": "pointer", "label": "Hue", "phase": "down" },
+    { "check": "text", "is": "2026-12-16 #339999 #336699" },
+    { "cmd": "click", "label": "Around" },
+    { "cmd": "pointer", "label": "Hue", "phase": "move", "dx": 30 },
+    { "cmd": "pointer", "label": "Hue", "phase": "up", "dx": 30 },
+    { "check": "text", "is": "2026-12-16 #334499 #336699" },
+    { "cmd": "key", "window": 1, "key": "Escape", "modifiers": 0 },
+    { "check": "text", "is": "2026-12-16 #336699 #336699" }
+  ] },
+  { "name": "a picker of something else does not get the panel", "do": [
+    { "cmd": "pointer", "label": "Paint", "phase": "down" },
+    { "cmd": "pointer", "label": "Paint", "phase": "up" },
+    { "cmd": "focus", "label": "Hue" },
+    { "cmd": "click", "label": "Around" },
+    { "cmd": "focus", "label": "Hue", "refused": true }
+  ] }
 ]

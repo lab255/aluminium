@@ -217,6 +217,23 @@ const byItself = Dyn(() => {
   return ui.VStack({}, ...some(scopes.get(), late('Another', undefined, 'first')), own);
 });
 
+/** Pickers, whose popups stay open while what is around them changes. */
+const around = signal(0);
+const day = signal('2026-12-15');
+const colour = signal('#336699');
+const second = signal('#336699');
+const pickers = Dyn(() => {
+  const now = around.get();
+  return ui.VStack(
+    {},
+    ...some(now % 2 === 1, ui.Text({ text: 'A banner' })),
+    ui.Field({ label: 'Due' }, ui.DatePicker({ value: day })),
+    now < 4
+      ? ui.ColorPicker({ a11yLabel: 'Paint', key: 'first', value: colour })
+      : ui.ColorPicker({ a11yLabel: 'Paint', key: 'second', value: second }),
+  );
+});
+
 run({ title: 'Stable', width: 700, height: 900 }, () =>
   ui.Page(
     {},
@@ -240,6 +257,9 @@ run({ title: 'Stable', width: 700, height: 900 }, () =>
     ui.Button({ label: 'Inner', onInvoke: () => inner.set('second') }),
     ui.Button({ label: 'Scopes', onInvoke: () => scopes.set(!scopes.peek()) }),
     byItself,
+    ui.Button({ label: 'Around', onInvoke: () => around.set(around.peek() + 1) }),
+    pickers,
+    Dyn(() => Text(`${day.get()} ${colour.get()} ${second.get()}`)),
     // Another case is another view: one of these for each.
     List(
       () => [names[at.get()]],

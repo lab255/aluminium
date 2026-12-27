@@ -871,15 +871,13 @@ month. It goes on only in a picker of the same signal. Where the value, the
 limits, or the parts shown or their order changed in that rebuild, the app's
 value stands. A day that new limits rule out gives way to the chosen one.
 
-An open calendar does not survive such a rebuild: like any state built inside
-a `Dyn`, it goes with it. So keep the picker outside the `Dyn` that reads its
-value:
-
-```rust
-Column::new()
-    .child(DatePicker::new(due))
-    .child(Dyn::new(move || summary(due.get())))   // not around the picker
-```
+An open calendar stays open through such a rebuild, with its month, its
+focus and its place, for the picker of the same signal that takes over the
+widget ([What keeps its widget](REACTIVITY.md#what-keeps-its-widget)). It
+closes, without a choice, where there is none: the picker is gone, is of
+another signal, is disabled or hidden, or has no pop-up calendar any more. In
+TypeScript a picker is of the same value while its component keeps its
+widget. To have it close, give the picker another `key`.
 
 **Keys.**
 
@@ -1012,15 +1010,12 @@ colour not committed yet and a hex code half typed. It goes on only in a
 picker of the same signal. Where the app's colour or `.alpha(..)` changed in
 that rebuild, the app's colour stands.
 
-An open panel does not survive such a rebuild: like any state built inside a
-`Dyn`, it goes with it. With `ColorUpdate::Live` that would be at the first
-change, so keep the picker outside the `Dyn` that reads its colour:
-
-```rust
-Column::new()
-    .child(ColorPicker::new(accent))
-    .child(Dyn::new(move || preview(accent.get())))   // not around the picker
-```
+An open panel stays open through such a rebuild, in the middle of a drag too,
+for the picker of the same signal that takes over the widget; Escape still
+goes back to the colour from before it opened. It closes where there is none,
+as an open calendar does. So with `ColorUpdate::Live` the `Dyn` around the
+picker may read its colour. Each change then builds all that is in it, so
+where that is much, keep the picker outside.
 
 **Answering a colour.** `on_change` may set the signal to another colour, or
 to the one it had. The picker shows the answer and does not report it back.

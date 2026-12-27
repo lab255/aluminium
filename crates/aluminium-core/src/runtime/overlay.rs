@@ -12,11 +12,12 @@ use super::modal_focus::{ModalFocus, ModalState, ReturnTo};
 use super::mount::{insert_node, set_host, spawn_dyn_effect};
 use super::tree::NodeId;
 use super::{CoreInner, HostRole};
-use crate::protocol::WindowId;
+use crate::protocol::{WidgetId, WindowId};
 use crate::reactive::{create_scope, dispose_scope, run_in_scope, signal, untrack, Scope, Signal};
 use crate::style::Style;
 use crate::tree::store::FocusTarget;
 use crate::view::{Column, ElementKind, View};
+use std::any::Any;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -86,16 +87,40 @@ pub(crate) fn forget_window(
     chrome.overlays.retain(|r| r.window != window);
 }
 
+/// Makes what an overlay shows.
+type Content = Rc<dyn Fn() -> View>;
+
+/// The flyout of a control that an ancestor's rebuild took away, until the
+/// end of the batch: for the control that has taken over its widget by then.
+pub(crate) struct LeftOpen {
+    /// The widget of the control.
+    of: WidgetId,
+    /// Its flyout, which only `view::overlay` knows more of.
+    flyout: RefCell<Option<Box<dyn Any>>>,
+}
+
+impl LeftOpen {
+    /// The flyout, once.
+    fn take<F: 'static>(&self) -> Option<F> {
+        let flyout = self.flyout.take()?;
+        flyout.downcast::<F>().ok().map(|flyout| *flyout)
+    }
+}
+
 /// A shown overlay, as `view::overlay` holds it.
 #[derive(Clone)]
 pub(crate) struct OverlayMount {
     core: Weak<RefCell<CoreInner>>,
+    window: Option<WindowId>,
+    /// What it shows, which the overlay's own effect holds: it reaches this
+    /// mount.
+    content: Weak<RefCell<Content>>,
     /// `None` for a mount that was never shown, which owns no signal.
     open: Option<Signal<bool>>,
     /// The overlay's host node.
     host: Option<NodeId>,
     /// The widget focused when it was shown.
-    opener: Option<crate::protocol::WidgetId>,
+    opener: Option<WidgetId>,
     /// A modal one's: where closing it returns the focus to.
     returns: Option<Rc<ReturnTo>>,
 }
@@ -106,6 +131,8 @@ impl OverlayMount {
     pub(crate) fn closed() -> Self {
         Self {
             core: Weak::new(),
+            window: None,
+            content: Weak::new(),
             open: None,
             host: None,
             opener: None,
@@ -191,7 +218,14 @@ impl OverlayMount {
             let mount = self.clone();
             return super::held::hold(move || mount.refocus_opener());
         }
-        let (Some(id), Some(core)) = (self.opener, self.core.upgrade()) else {
+        if let Some(id) = self.opener {
+            self.refocus(id);
+        }
+    }
+
+    /// Ask for focus on the widget `id`, if it is still there.
+    pub(crate) fn refocus(&self, id: WidgetId) {
+        let Some(core) = self.core.upgrade() else {
             return;
         };
         let live = core
@@ -200,6 +234,78 @@ impl OverlayMount {
         if live {
             super::focus::request_focus(&core, id);
         }
+    }
+
+    /// End the reactive scope of what the overlay shows, whose widgets stay
+    /// as they are: [`OverlayMount::go_on_with`] makes them another
+    /// content's, or [`OverlayMount::close`] takes them down. Between the
+    /// two nothing in them follows anything.
+    fn suspend(&self) {
+        let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
+            return;
+        };
+        let scope = core.try_borrow_mut().ok().and_then(|mut inner| {
+            let host = inner.hosts.get_mut(&host)?;
+            host.scope.take()
+        });
+        if let Some(scope) = scope {
+            dispose_scope(scope);
+        }
+    }
+
+    /// Show `content` from now on, patched over what is shown.
+    pub(crate) fn go_on_with(&self, content: Content) {
+        let Some(slot) = self.content.upgrade() else {
+            return;
+        };
+        let before = slot.replace(content);
+        drop(before);
+        if let Some(open) = self.open.filter(|open| open.try_get() == Some(true)) {
+            open.update(|_| {});
+        }
+    }
+
+    /// The control with the widget `of` goes, and leaves `flyout`, which
+    /// this overlay shows, for the one that takes over the widget
+    /// ([`left_open`]). If none has by the end of the batch `close` gets it
+    /// back. Whether it could be left.
+    pub(crate) fn leave_open<F: 'static>(
+        &self,
+        of: WidgetId,
+        flyout: F,
+        close: fn(F),
+    ) -> Result<(), F> {
+        let (Some(window), Some(core)) = (self.window, self.core.upgrade()) else {
+            return Err(flyout);
+        };
+        if core.try_borrow_mut().is_err() {
+            return Err(flyout);
+        }
+        self.suspend();
+        let left = Rc::new(LeftOpen {
+            of,
+            flyout: RefCell::new(Some(Box::new(flyout))),
+        });
+        let mut inner = core.borrow_mut();
+        let all = &mut inner.presentation.chrome.left_open;
+        all.retain(|left| left.strong_count() > 0);
+        all.push(Rc::downgrade(&left));
+        let not_taken = move || {
+            if let Some(flyout) = left.take() {
+                close(flyout);
+            }
+        };
+        // Behind what the new controls ask for as they are built.
+        let weak = self.core.clone();
+        let last = move || {
+            if let Some(core) = weak.upgrade() {
+                core.borrow_mut()
+                    .presentation
+                    .defer(window, Box::new(not_taken));
+            }
+        };
+        inner.presentation.defer(window, Box::new(last));
+        Ok(())
     }
 
     /// Give the focus of a modal overlay, just closed, back at the end of
@@ -215,12 +321,26 @@ impl OverlayMount {
     }
 }
 
+/// The flyout left open for the control that has the widget `of` now
+/// ([`OverlayMount::leave_open`]).
+pub(crate) fn left_open<F: 'static>(of: WidgetId) -> Option<F> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?;
+    let core = core.upgrade()?;
+    let left: Vec<Rc<LeftOpen>> = {
+        let inner = core.try_borrow().ok()?;
+        let all = inner.presentation.chrome.left_open.iter();
+        all.filter_map(Weak::upgrade).collect()
+    };
+    let left = left.iter().filter(|left| left.of == of);
+    left.filter_map(|left| left.take()).next()
+}
+
 /// Show `content` in the current window's overlay layer, in a host styled
 /// `style`; a modal one with its focus. `None` outside a window's build or
 /// events.
 pub(crate) fn mount_overlay(
     style: Style,
-    content: Rc<dyn Fn() -> View>,
+    content: Content,
     modal: Option<ModalFocus>,
 ) -> Option<OverlayMount> {
     let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow())?;
@@ -242,18 +362,22 @@ pub(crate) fn mount_overlay(
     if let Ok(mut inner) = rc.try_borrow_mut() {
         inner.tree.focus_moves += 1;
     }
+    let content = Rc::new(RefCell::new(content));
+    let shown = Rc::downgrade(&content);
     let (scope, (host, open)) = run_in_scope(window_scope, || {
         create_scope(|| {
             let open = signal(true);
             let host = insert_node(&rc, ElementKind::Column, &style, Vec::new(), layer, None);
             set_host(&rc, host, HostRole::Dyn);
             // Built once: reads while building do not rebuild it, so its
-            // local state lives as long as the overlay.
+            // local state lives as long as the overlay, or until another
+            // content takes over its widgets.
             spawn_dyn_effect(
                 &rc,
                 host,
                 Rc::new(move || {
                     if open.get() {
+                        let content = content.borrow().clone();
                         untrack(|| content())
                     } else {
                         Column::new().into()
@@ -277,6 +401,8 @@ pub(crate) fn mount_overlay(
         });
     Some(OverlayMount {
         core: Rc::downgrade(&rc),
+        window: Some(window),
+        content: shown,
         open: Some(open),
         host: Some(host),
         opener,

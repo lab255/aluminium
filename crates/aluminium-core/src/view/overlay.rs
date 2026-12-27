@@ -137,6 +137,14 @@ pub struct OverlayHandle {
     focus: Option<(Option<FocusHandle>, FocusOnClose)>,
     /// A status item's popover: its own window, not the overlay layer.
     window: Option<Rc<StatusPopover>>,
+    /// The side of its anchor a flyout opened on.
+    edge: Option<Edge>,
+}
+
+/// A flyout left open by a control that went ([`OverlayHandle::leave`]).
+struct Left {
+    popup: OverlayHandle,
+    state: Rc<dyn std::any::Any>,
 }
 
 /// A status item's popover window, as its handle sees it.
@@ -188,6 +196,34 @@ impl OverlayHandle {
         }
     }
 
+    /// The control whose popover this is goes, in an ancestor's rebuild:
+    /// leave it open, with `state`, for the control that takes over the
+    /// widget of its anchor ([`left_to`]). If none has by the end of the
+    /// batch it closes.
+    pub(crate) fn leave(mut self, state: Rc<dyn std::any::Any>) {
+        let anchor = self.focus.as_ref().and_then(|(anchor, _)| anchor.clone());
+        let Some(widget) = anchor.and_then(|anchor| anchor.widget()) else {
+            return self.close();
+        };
+        if let Some((_, to @ FocusOnClose::Anchor)) = &mut self.focus {
+            // The handle may be bound to nothing by then.
+            let (back, mount) = (FocusHandle::new(), self.mount.clone());
+            back.set_action(Some(Rc::new(move || mount.refocus(widget))));
+            *to = FocusOnClose::To(back);
+        }
+        let mount = self.mount.clone();
+        let left = Left { popup: self, state };
+        let close = |left: Left| left.popup.close();
+        if let Err(left) = mount.leave_open(widget, left, close) {
+            close(left);
+        }
+    }
+
+    /// The side of its anchor it opened on, for a flyout.
+    pub(crate) fn edge(&self) -> Option<Edge> {
+        self.edge
+    }
+
     /// Whether the keyboard focus is on something in it.
     pub(crate) fn has_focus(&self) -> bool {
         self.window.is_none() && self.mount.has_focus()
@@ -209,6 +245,14 @@ impl OverlayHandle {
             None => self.mount.is_open(),
         }
     }
+}
+
+/// The popover that was left open ([`OverlayHandle::leave`]) by the control
+/// before the one that now has the widget of `anchor`, and what it left with
+/// it. For the end of the batch, once `anchor` is bound.
+pub(crate) fn left_to(anchor: &FocusHandle) -> Option<(OverlayHandle, Rc<dyn std::any::Any>)> {
+    let left: Left = crate::runtime::overlay::left_open(anchor.widget()?)?;
+    Some((left.popup, left.state))
 }
 
 /// Give the focus back that a popover, just closed, had. Only to a widget
@@ -404,14 +448,20 @@ impl PopoverFit {
     /// The edge of `anchor` where a popover whose content is of size
     /// `wanted` fits in the current window: below, above, or beside it
     /// (where it can move along the anchor's side). Where it fits nowhere,
-    /// the higher of below and above.
-    pub fn new(anchor: &FocusHandle, wanted: Rc<dyn Fn() -> (f32, f32)>) -> Self {
+    /// the higher of below and above. One that is open already is on `edge`,
+    /// and stays there while that has the room.
+    pub fn new(
+        anchor: &FocusHandle,
+        wanted: Rc<dyn Fn() -> (f32, f32)>,
+        edge: Option<Edge>,
+    ) -> Self {
         let window = current_window();
         let extent = Extent::told(wanted.clone());
         let wanted = crate::reactive::untrack(|| wanted());
         let placed = window.and_then(|window| anchor_rect(anchor, window));
         let at = placed.map(|(at, size)| {
-            let edge = preferred(at, size, fitting_edge(at, size, wanted));
+            let edge = edge.unwrap_or_else(|| fitting_edge(at, size, wanted));
+            let edge = preferred(at, size, edge);
             fitted(at, size, edge, extent.wanted(), true)
         });
         PopoverFit {
@@ -710,6 +760,7 @@ pub fn show_overlay(
         on_close: None,
         focus: None,
         window: None,
+        edge: None,
     }
 }
 
@@ -770,6 +821,7 @@ pub(crate) fn show_modal(
             on_close: None,
             focus: None,
             window: None,
+            edge: None,
         };
     }
     let modal = super::chrome::supports(
@@ -804,6 +856,7 @@ pub(crate) fn show_modal(
         on_close: None,
         focus: None,
         window: None,
+        edge: None,
     }
 }
 
@@ -940,6 +993,14 @@ impl Popover {
     /// [`WindowPlacement::StatusItem`]: crate::protocol::WindowPlacement::StatusItem
     /// [`Capabilities::status_item_popover`]: crate::Capabilities::status_item_popover
     pub fn show(self) -> OverlayHandle {
+        self.show_over(None)
+    }
+
+    /// [`show`](Self::show), in place of what the popover `open` shows if
+    /// there is one: what is the same in both keeps its widget, and with it
+    /// the keyboard focus and a press of the pointer. The handle to `open`
+    /// is done with.
+    pub(crate) fn show_over(self, open: Option<OverlayHandle>) -> OverlayHandle {
         let Popover {
             content,
             anchor,
@@ -968,16 +1029,18 @@ impl Popover {
                 on_close: None,
                 focus: None,
                 window: None,
+                edge: None,
             };
         };
         // An anchor scrolled out of view: a popover pointing at what the
         // user cannot see is worse than none, so it does not open.
-        if anchor.as_ref().is_some_and(anchor_scrolled_out) {
+        if open.is_none() && anchor.as_ref().is_some_and(anchor_scrolled_out) {
             return OverlayHandle {
                 mount: OverlayMount::closed(),
                 on_close: None,
                 focus: None,
                 window: None,
+                edge: None,
             };
         }
         let size = window_size_signal(window);
@@ -1065,12 +1128,19 @@ impl Popover {
                 .child(place(panel.into(), &placement, window, size, extent))
                 .into()
         });
-        let mount = mount_overlay(fill(), body, None).expect("the window has an overlay layer");
+        let mount = match open {
+            Some(open) => {
+                open.mount.go_on_with(body);
+                open.mount
+            }
+            None => mount_overlay(fill(), body, None).expect("the window has an overlay layer"),
+        };
         let handle = OverlayHandle {
             mount,
             on_close: on_dismiss,
             focus: Some((anchor_focus.clone(), focus_on_close)),
             window: None,
+            edge: Some(edge),
         };
         *slot.borrow_mut() = Some(handle.clone());
         // An anchor in a table's hosted cell: its row stays built while
@@ -1166,6 +1236,7 @@ fn show_on_status_item(
         on_close: on_dismiss,
         focus: None,
         window: Some(state.clone()),
+        edge: None,
     };
     match crate::runtime::try_open_window(window) {
         Ok(window) => *state.window.borrow_mut() = Some(window),

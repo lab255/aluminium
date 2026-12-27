@@ -41,7 +41,7 @@ pub(super) fn in_page(p: &Rc<Picker>, common: Common) -> View {
         let mut column = Column::new()
             .gap(Space::Related)
             .align(Align::Start)
-            .child(build(&q, false));
+            .child(build(&q, Shown::InPage));
         let mut under = Vec::<View>::new();
         if q.has_time {
             under.push(time_field(&q));
@@ -154,7 +154,21 @@ pub(super) fn size(p: &Picker) -> (f32, f32) {
     (width, side * (WEEKS + 2) as f32)
 }
 
-pub(super) fn build(p: &Rc<Picker>, popup: bool) -> View {
+/// Where a calendar is built.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Shown {
+    InPage,
+    /// In a flyout, which opens with it.
+    Opened,
+    /// In a flyout, over the calendar of the picker before this one, which
+    /// had the keyboard focus or not.
+    GoesOn {
+        focused: bool,
+    },
+}
+
+pub(super) fn build(p: &Rc<Picker>, shown: Shown) -> View {
+    let popup = shown != Shown::InPage;
     let q = p.clone();
     let first = memo(move || {
         let cursor = q.cursor.get();
@@ -259,7 +273,15 @@ pub(super) fn build(p: &Rc<Picker>, popup: bool) -> View {
     if popup {
         // After the panel's own request for the focus, so that it wins.
         let m = month.clone();
-        crate::runtime::after_batch(move || m.focus_cursor());
+        crate::runtime::after_batch(move || {
+            let focuses = match shown {
+                Shown::GoesOn { focused } => focused && m.p.lost_focus(),
+                _ => true,
+            };
+            if focuses {
+                m.focus_cursor();
+            }
+        });
     } else {
         let m = month.clone();
         p.handle.set_action(Some(Rc::new(move || m.focus_cursor())));
@@ -347,7 +369,7 @@ fn follow_rebuild(month: &Rc<Month>) {
         for handle in &m.cells {
             let draft = handle.take_carried();
             if handle.is_focused() && !m.p.is_gone() {
-                m.p.go_on(draft);
+                m.p.go_on_with(draft);
             }
         }
     });

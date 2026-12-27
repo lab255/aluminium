@@ -3,7 +3,9 @@
 use crate::style::{Dim, Style};
 use crate::theme::ThemeHandle;
 use crate::view::overlay::{popover_room, PopoverFit};
-use crate::view::{ElementBuilder, FocusHandle, Popover, ScopedView, Scroll, View, ViewNode};
+use crate::view::{
+    ElementBuilder, FocusHandle, OverlayHandle, Popover, ScopedView, Scroll, View, ViewNode,
+};
 use std::rc::Rc;
 
 /// A popover of the control `anchor`, which is under `theme`, with what
@@ -13,14 +15,17 @@ use std::rc::Rc;
 /// It opens where content of `size` fits, and is as wide while it is open.
 /// What is higher than the window leaves room for scrolls: a flyout never
 /// runs past the window, whose edge would cut it off.
+///
+/// To be shown over `open`, if there is one, it stays on its side.
 pub(super) fn popover(
     theme: &ThemeHandle,
     anchor: &FocusHandle,
     size: impl Fn() -> (f32, f32) + 'static,
     build: impl Fn() -> View + 'static,
+    open: Option<&OverlayHandle>,
 ) -> Popover {
     let size: Rc<dyn Fn() -> (f32, f32)> = Rc::new(size);
-    let fit = PopoverFit::new(anchor, size.clone());
+    let fit = PopoverFit::new(anchor, size.clone(), open.and_then(OverlayHandle::edge));
     let edge = fit.edge;
     let (theme, height) = (theme.clone(), Rc::new(fit.height()));
     let (content, build) = (size.clone(), Rc::new(build));

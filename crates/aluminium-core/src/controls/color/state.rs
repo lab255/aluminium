@@ -65,6 +65,14 @@ struct Draft {
     dragging: Option<Part>,
 }
 
+/// What a picker with an open flyout leaves the one that goes on with it.
+struct Left {
+    draft: Draft,
+    /// See the fields of [`Picker`].
+    before: Hsva,
+    pressed: Option<(WidgetId, Rgba)>,
+}
+
 /// One mounted picker.
 pub(super) struct Picker {
     pub theme: ThemeHandle,
@@ -219,7 +227,12 @@ pub(super) fn build(
         return native::build(&picker, has_palette, common);
     }
     match props.style {
-        ColorPickerStyle::Automatic | ColorPickerStyle::Well => well::build(&picker, common),
+        ColorPickerStyle::Automatic | ColorPickerStyle::Well => {
+            let p = picker.clone();
+            let view = well::build(&picker, common);
+            crate::runtime::after_batch(move || p.go_on_open());
+            view
+        }
         ColorPickerStyle::Inline => panel::in_page(&picker, common),
         ColorPickerStyle::Swatches => swatches::in_page(&picker, common),
     }
@@ -256,12 +269,22 @@ impl Picker {
             }
         });
 
-        // The flyout goes with the picker: nothing would take a choice.
+        // The flyout goes with the picker, unless another takes its place:
+        // nothing would take a choice.
         let weak = Rc::downgrade(self);
         on_cleanup(move || {
             if let Some(p) = weak.upgrade() {
                 p.gone.set(true);
-                p.close_popup();
+                let popup = p.popup.borrow_mut().take();
+                match (popup, untrack(|| p.draft())) {
+                    (Some(popup), Some(draft)) => popup.leave(Rc::new(Left {
+                        draft,
+                        before: p.before.get(),
+                        pressed: p.pressed.get(),
+                    })),
+                    (Some(popup), None) => popup.close(),
+                    (None, _) => {}
+                }
             }
         });
     }
@@ -571,14 +594,15 @@ impl Picker {
     }
 
     /// Go on with `draft`, if it is another picker's of the same model: a
-    /// rebuild can put a picker of something else in this place.
-    fn go_on(self: &Rc<Self>, draft: &Draft) {
+    /// rebuild can put a picker of something else in this place. Whether it
+    /// did.
+    fn go_on(self: &Rc<Self>, draft: &Draft) -> bool {
         let own = Weak::ptr_eq(&draft.of, &Rc::downgrade(self));
         let same = draft.model == self.model
             && draft.known == self.known.get()
             && draft.alpha == self.alpha.get_untracked();
         if own || !same || !self.is_enabled() {
-            return;
+            return false;
         }
         batch(|| {
             self.show(draft.color);
@@ -592,6 +616,7 @@ impl Picker {
                 self.dragging.set(draft.dragging);
             }
         });
+        true
     }
 
     /// The focus came to `part` or left it.
@@ -689,13 +714,49 @@ impl Picker {
             return;
         }
         self.start_afresh();
+        self.pop_up(None);
+    }
+
+    /// Go on with the flyout that the picker before this one had open, if
+    /// this one has its widget and edits the same.
+    fn go_on_open(self: &Rc<Self>) {
+        if self.gone.get() {
+            return;
+        }
+        let Some((popup, left)) = crate::view::overlay::left_to(&self.handle) else {
+            return;
+        };
+        let left = left.downcast::<Left>().ok();
+        let left = left.filter(|left| left.draft.model == self.model);
+        let usable = self.is_enabled() && self.width.get_untracked() > 0.0;
+        match left.filter(|_| usable) {
+            Some(left) => {
+                if self.go_on(&left.draft) {
+                    self.before.set(left.before);
+                }
+                self.pressed.set(left.pressed);
+                self.pop_up(Some(popup));
+            }
+            None => popup.close(),
+        }
+    }
+
+    /// Show the flyout, in place of the one in `over` if there is one.
+    fn pop_up(self: &Rc<Self>, over: Option<OverlayHandle>) {
+        let shown = match &over {
+            None => panel::Shown::Opened,
+            Some(over) => panel::Shown::GoesOn {
+                focused: over.has_focus(),
+            },
+        };
         let (p, q) = (self.clone(), self.clone());
         let (escaped, dismissed) = (Rc::downgrade(self), Rc::downgrade(self));
         let popup = flyout::popover(
             &self.theme,
             &self.handle,
             move || panel::popup_size(&q),
-            move || panel::popped_up(&p),
+            move || panel::popped_up(&p, shown),
+            over.as_ref(),
         )
         .on_escape(move || {
             if let Some(p) = escaped.upgrade() {
@@ -710,7 +771,7 @@ impl Picker {
                 }
             }
         })
-        .show();
+        .show_over(over);
         if popup.is_open() {
             *self.popup.borrow_mut() = Some(popup);
         }
@@ -732,6 +793,13 @@ impl Picker {
 
     pub fn is_open(&self) -> bool {
         self.popup.borrow().is_some()
+    }
+
+    /// Whether what had the keyboard focus in the flyout is gone, and
+    /// nothing asks for it.
+    pub fn lost_focus(&self) -> bool {
+        let popup = self.popup.borrow().clone();
+        popup.is_some_and(|popup| popup.lost_focus())
     }
 
     fn close_popup(&self) {
