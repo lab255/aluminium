@@ -359,6 +359,14 @@ About keys:
   language, goes by its order. The rows of a `Grid` have no name: they go by
   their key and then their order.
 
+What is open over a view goes with it. The calendar or colour panel of a
+picker stays open, with what the user has done in it, where the view that takes
+over the widget edits the same signal (in TypeScript: is the same component; give
+it another `key` where it is for something else). The menu of a row or of a
+drawn select stays open while it reads the same
+([Menus](WIDGETS.md#menus)). To close one with the change, give the view
+another key.
+
 A view whose child was found is patched onto it, unless the old node has a
 prop applied that the new build does not give and that has no default (a
 conditional `.bold()` behind an `if`): reuse would freeze the stale value, so
@@ -407,7 +415,7 @@ the mount, is sent at once.
 
 #### What is still mounted again
 
-Some things still mount their content again:
+Some things still mount their content again, or close:
 
 * the panes of a `SplitView`, which are fixed for its native widget and go by
   position (one with another key is replaced, by itself);
@@ -418,6 +426,8 @@ Some things still mount their content again:
 * `Page::scroll` when it changes: the scroll view is the native parent of all
   that is in it, and the protocol has no way to give a widget another parent;
 * a text input that loses its accessible name: it is taken for another input;
+* the open context menu of a plain widget, which closes when a `Dyn` builds the
+  widget again: nothing tells whether it still acts on the same thing;
 * in TypeScript, all that is in a `ControlSizeScope` where that scope comes or
   goes: it is a node there, and the protocol cannot move what is mounted into
   one or out of it. In Rust it adds no node, and its content stays;

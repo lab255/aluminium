@@ -7,7 +7,9 @@ use crate::protocol::{
     WindowId,
 };
 use crate::reactive::Signal;
-use crate::view::presentation::{HostHandle, PresentationHost, PresentationState};
+use crate::view::presentation::{
+    ContextMenuSource, HostHandle, MenuKind, PresentationHost, PresentationState,
+};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -174,6 +176,13 @@ impl PresentationHost for CoreInner {
     }
     fn emit(&mut self, mutation: Mutation) {
         self.tree.mutations.push(mutation);
+    }
+    fn menu_source(&self, id: WidgetId, kind: MenuKind) -> Option<ContextMenuSource> {
+        let handlers = self.handlers.get(&id)?;
+        match kind {
+            MenuKind::Context => handlers.context_menu.clone(),
+            MenuKind::Select => handlers.own_menu().cloned(),
+        }
     }
     fn focus_toolbar_item(
         &mut self,

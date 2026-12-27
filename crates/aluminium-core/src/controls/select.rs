@@ -5,10 +5,11 @@ use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
 use super::indicator::{glyph, items_prop, selected_prop, Choice, ChoiceEvents};
 use super::shell::{control_box, Shell};
-use super::state::{Machine, Painter};
+use super::state::{Machine, Model, Painter};
 use crate::protocol::{AccessibilityRole, ControlSize, Prop};
 use crate::style::Align;
 use crate::theme::{use_theme, Space, Theme};
+use crate::view::presentation::{ContextMenuSource, MenuKind, MenuSubject};
 use crate::view::{Element, Menu, MenuItem, Reactive, Row, Text, View};
 use std::rc::Rc;
 
@@ -36,11 +37,18 @@ pub(super) fn from_element(mut el: Element) -> View {
         })
         .unwrap_or(Reactive::Static(true)),
     };
+    let client = common.interaction.client.map(Model::Client);
+    let model = client.or_else(|| el.handlers.chooses());
     let events = ChoiceEvents::take(&mut el);
-    build(props, events, common)
+    build(props, events, common, model)
 }
 
-fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
+fn build(
+    props: SelectProps,
+    events: ChoiceEvents,
+    mut common: Common,
+    model: Option<Model>,
+) -> View {
     let theme = use_theme();
     let enabled = reader(props.enabled);
     let machine = Machine::new(enabled);
@@ -78,19 +86,20 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
         .get_or_insert_with(crate::view::FocusHandle::new)
         .clone();
     let open_choice = choice.clone();
-    // The menu belongs to this build of the control: disposing it (a
-    // rebuild, even one that keeps the widget) retires an open menu.
-    let owner = crate::reactive::current_scope();
-    let open = Rc::new(move || {
-        let Some(widget) = handle.widget() else {
-            return;
-        };
-        let y = super::frame_of(widget).map_or(0.0, |f| f.height);
-        let choice = open_choice.clone();
+    let source = {
+        let choice = open_choice;
         // The section's gate as well as its own (review r1 #2).
-        let enabled = gate.clone();
-        let source = crate::view::presentation::ContextMenuSource {
-            build: Rc::new(move || {
+        let enabled = gate;
+        ContextMenuSource {
+            build: Rc::new(move |open| {
+                // An open menu goes on with a control that chooses for the
+                // same model, and is not disabled now.
+                if let Some(open) = open {
+                    let same = model.is_some() && open.downcast_ref() == Some(&model);
+                    if !same || !crate::reactive::untrack(|| enabled()) {
+                        return (Menu::new(""), open.clone());
+                    }
+                }
                 let items = (choice.items)();
                 let current = choice.current();
                 let mut menu = Menu::new("");
@@ -111,15 +120,28 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
                     };
                     menu = menu.item(MenuItem::new(item, commit).checked(index == current));
                 }
-                menu
+                (menu, Rc::new(model) as MenuSubject)
             }),
-            owner,
+            // An open menu goes with this build of the control, unless the
+            // one that takes over the widget is of the same model and items.
+            owner: crate::reactive::current_scope(),
             mounted: None,
+        }
+    };
+    let own_menu = source.clone();
+    let open = Rc::new(move || {
+        let Some(widget) = handle.widget() else {
+            return;
         };
+        let y = super::frame_of(widget).map_or(0.0, |f| f.height);
+        let source = source.clone();
         if let Some(Some(handle)) = crate::runtime::with_current_host(|host, _, handle| {
             host.widget_window(widget).map(|_| handle)
         }) {
-            crate::view::presentation::context_menu_requested(&handle, widget, source, 0.0, y);
+            let kind = MenuKind::Select;
+            crate::view::presentation::context_menu_requested(
+                &handle, widget, kind, source, 0.0, y,
+            );
         }
     });
     let shell = Shell {
@@ -138,6 +160,9 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
         .child(chevron);
     let mut surface = shell.build(vec![row.into()], Some(&painter), true);
     choice.expose(crate::view::ElementBuilder::el_mut(&mut surface));
+    crate::view::ElementBuilder::el_mut(&mut surface)
+        .handlers
+        .part = Some(Rc::new(crate::view::PartHandlers::Menu(own_menu)));
     {
         let style = &mut crate::view::ElementBuilder::el_mut(&mut surface).style;
         style.align_items = Some(Align::Stretch);

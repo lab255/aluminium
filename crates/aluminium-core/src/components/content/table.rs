@@ -1931,11 +1931,20 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         el.handlers.context_menu = Some(crate::view::presentation::ContextMenuSource {
             // What the row asked about acts on, or the selection (the Menu
             // key); an empty menu shows none.
-            build: Rc::new(move || match native.menu_target.take() {
-                Some(None) => Menu::new(""),
-                Some(Some(keys)) => menu(keys),
-                None => menu(native.targets()),
-            }),
+            build: {
+                let rows = native.clone();
+                crate::view::presentation::menu_of_rows(
+                    move || match native.menu_target.take() {
+                        Some(target) => target,
+                        None => Some(native.targets()),
+                    },
+                    move |key| {
+                        let index = rows.index_of(key);
+                        index.is_some_and(|i| rows.core.borrow_mut().is_enabled(i, &*rows))
+                    },
+                    menu,
+                )
+            },
             owner: crate::reactive::current_scope(),
             mounted: None,
         });

@@ -1150,24 +1150,29 @@ fn an_open_row_menu_keeps_what_it_was_opened_for() {
         let cyd = Value::List(vec![row(kind, "cyd")]);
         let insert = [("at", Value::Int(1)), ("insert", cyd)];
         apply(&mut ui, &[edit(&insert)]);
-        // Composed rows are built again when one is inserted, and take the
-        // menu with them, in Rust too.
-        let open = ui.context_menu_item(&["stop"]).is_some();
-        assert_eq!(open, rust_menu_outlives_an_insert(way), "{way:?}");
-        assert_eq!(open, tables && build_rows == "Visible", "{way:?}");
-        if !open {
-            assert_eq!(cells(&heard(&mut ui)).2, [5], "{way:?}: it goes");
-            continue;
+        // It reads the same and stays, in Rust too. Composed rows are built
+        // again when one is inserted, and give it the newest handlers, for
+        // the row it was opened on.
+        assert!(ui.context_menu_item(&["stop"]).is_some(), "{way:?}");
+        assert!(rust_menu_outlives_an_insert(way), "{way:?}");
+        let again = !(tables && build_rows == "Visible");
+        let events = heard(&mut ui);
+        let shown = if again { 6 } else { 5 };
+        if again {
+            assert_eq!(menus_for(&events), [["ada"]], "{way:?}");
+            assert_eq!(cells(&events).2, [5], "{way:?}: 6 is on screen");
+        } else {
+            assert_eq!(events, [], "{way:?}: 5 is on screen");
         }
-        assert_eq!(heard(&mut ui), [], "{way:?}: 5 is on screen");
         ui.choose_context_menu_item(&["stop"]).unwrap();
         let events = heard(&mut ui);
         let ran = events.iter().find_map(|e| match e {
             AppEvent::Command { callback, .. } => Some(callback.0),
             _ => None,
         });
-        assert_eq!(ran, Some(5), "{way:?}: the one shown");
-        assert_eq!(cells(&events).2, [5], "{way:?}: and then it goes");
+        assert_eq!(ran, Some(shown), "{way:?}: the one shown");
+        let gone: &[u64] = if again { &[] } else { &[5] };
+        assert_eq!(cells(&events).2, gone, "{way:?}: and then it goes");
     }
 }
 

@@ -232,6 +232,18 @@ created) are dropped when it closes, whether an item was chosen or not, and
 when the widget is removed, so an item's `enabled` closure may read the
 widget's own signals.
 
+An open menu is a snapshot. When a `Dyn` around it builds its view again:
+
+* the menu of rows (`List`, `Table`, `Sidebar`) stays open while the new menu
+  for the rows it was opened on reads the same: entries, titles, enabled and
+  checked. A choice runs the new handler, for those rows, wherever they are now
+  and whatever is selected by then;
+* the menu of a drawn `Select` stays open for the same signal (`bind`), with
+  the same items and choice;
+* any other closes, and so does one of a row that is gone or disabled. A menu
+  on a plain widget is among them: only the app knows what it acts on, and the
+  widget may show something else now. Keep it outside the `Dyn`, or use a list.
+
 ## Kind → native control
 
 | Kind | AppKit (macOS) | GTK 4 (Linux) | Win32 (Windows) | UIKit (iOS) |

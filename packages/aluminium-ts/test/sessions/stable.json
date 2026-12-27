@@ -599,5 +599,45 @@
     { "cmd": "focus", "label": "Hue" },
     { "cmd": "click", "label": "Around" },
     { "cmd": "focus", "label": "Hue", "refused": true }
+  ] },
+  { "name": "an open row menu of a list", "do": [
+    { "cmd": "contextMenu", "label": "Person ada", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Again" },
+    { "cmd": "click", "label": "Insert" },
+    { "cmd": "choose", "path": ["Remove"] },
+    { "check": "text", "is": "did 1: ada, size 0" }
+  ] },
+  { "name": "an open row menu of a native table", "do": [
+    { "cmd": "row", "of": "Native", "index": 1, "do": "menu", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Again" },
+    { "cmd": "click", "label": "Insert" },
+    { "cmd": "choose", "path": ["Remove"] },
+    { "check": "text", "is": "did 2: ada, size 0" }
+  ] },
+  { "name": "the open menu of a select", "do": [
+    { "cmd": "pointer", "label": "Size", "phase": "down" },
+    { "cmd": "pointer", "label": "Size", "phase": "up" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Small" }, { "title": "Large" }] } },
+    { "cmd": "click", "label": "Again" },
+    { "cmd": "choose", "path": ["Large"] },
+    { "check": "text", "is": "did 2: ada, size 1" }
+  ] },
+  { "name": "an open row menu whose rows are built again closes where it would read otherwise", "do": [
+    { "cmd": "contextMenu", "label": "Person ada", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Another verb" },
+    { "cmd": "contextItems", "is": { "items": [{ "title": "Remove" }] } },
+    { "cmd": "click", "label": "Insert" },
+    { "cmd": "contextItems", "is": null },
+    { "cmd": "choose", "path": ["Remove"], "refused": true },
+    { "cmd": "choose", "path": ["Delete"], "refused": true },
+    { "cmd": "contextMenu", "label": "Person ada", "is": { "items": [{ "title": "Delete" }] } },
+    { "cmd": "choose", "path": ["Delete"] },
+    { "check": "text", "is": "did 3: ada, size 1" }
+  ] },
+  { "name": "an open row menu closes with its row", "do": [
+    { "cmd": "contextMenu", "label": "Person ada", "is": { "items": [{ "title": "Delete" }] } },
+    { "cmd": "click", "label": "Drop ada" },
+    { "cmd": "choose", "path": ["Delete"], "refused": true },
+    { "check": "text", "is": "did 3: ada, size 1" }
   ] }
 ]

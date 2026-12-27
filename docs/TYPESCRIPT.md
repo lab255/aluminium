@@ -451,7 +451,9 @@ where one holds state that must survive (a focused editor), let it read a
 signal and leave the object as it is.
 
 The handlers of a row menu get the keys of the rows it was opened for: the
-selection when the row is in it, and otherwise that row.
+selection when the row is in it, and otherwise that row. The menu stays open
+while the rows change around those. It closes when one of them goes; over a
+native table, only once the table is built again.
 
 ### Cell grids
 
@@ -610,7 +612,9 @@ run({
   field gives it another `id`.
   Two fields without signals that look alike are told apart by `id`.
 * **A menu that is open is a snapshot.** Choosing an item runs the handler
-  it was shown with, even if the app has replaced or disabled it since. The
+  it was shown with, even if the app has replaced or disabled it since. (Where
+  the core builds the rows of a list again, the open menu goes on with the
+  newest handlers, or closes if its entries are others by then.) The
   package lets go of old handlers when no menu can call them any more.
 * A handler cannot refuse what caused it, as the UI thread does not wait for
   it. What the UI thread must know before it acts is a prop: `enabled`,

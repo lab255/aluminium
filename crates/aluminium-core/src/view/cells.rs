@@ -550,7 +550,7 @@ fn build(grid: CellGrid) -> View {
     };
     if let Some(menu) = menu {
         el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
-            build: menu,
+            build: super::presentation::menu_of_widget(move || menu()),
             owner: crate::reactive::current_scope(),
             mounted: None,
         });

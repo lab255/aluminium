@@ -1068,6 +1068,11 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         self.disabled.borrow().contains(key)
     }
 
+    /// Whether the row `key` is there, and not disabled.
+    fn may_act_on(&self, key: &K) -> bool {
+        self.index_of(key).is_some() && !self.is_disabled(key)
+    }
+
     /// `keys` without the disabled rows.
     fn enabled_only(&self, mut keys: Vec<K>) -> Vec<K> {
         let disabled = self.disabled.borrow();
@@ -2166,8 +2171,12 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         surface = surface.on_key_press(move |key, modifiers| state.key_down(key, modifiers));
     }
     if let Some(menu) = context_menu {
-        let state = state.clone();
-        surface = surface.context_menu(move || menu(state.targets()));
+        let (state, rows) = (state.clone(), state.clone());
+        surface = surface.context_menu_of(crate::view::presentation::menu_of_rows(
+            move || Some(state.targets()),
+            move |key| rows.may_act_on(key),
+            menu,
+        ));
     }
     let surface = paint_list(surface, list_style);
     tagged(surface, tags::LIST).into()
@@ -2800,16 +2809,13 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         });
     }
     if let Some(menu) = context_menu {
-        let (state, key) = (state.clone(), key.clone());
-        surface = surface.context_menu(move || {
-            // A disabled row has no menu: the app's builder is not asked
-            // (an empty menu is not shown).
-            let targets = state.targets_for(&key);
-            if targets.is_empty() {
-                return Menu::new("");
-            }
-            menu(targets)
-        });
+        let (state, key, rows) = (state.clone(), key.clone(), state.clone());
+        surface = surface.context_menu_of(crate::view::presentation::menu_of_rows(
+            // A disabled row has no menu: the app's builder is not asked.
+            move || Some(state.targets_for(&key)).filter(|targets| !targets.is_empty()),
+            move |key| rows.may_act_on(key),
+            menu,
+        ));
     }
     let mut surface = row_prop(
         surface,

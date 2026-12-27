@@ -2090,7 +2090,7 @@ pub enum Mutation {
     },
     /// Take down the context menu `opening` of widget `id` if it is still
     /// shown, reporting nothing: the core has dropped its handlers (the
-    /// view that owned them was rebuilt).
+    /// view that owned them was rebuilt, and has another menu now).
     CloseContextMenu {
         id: WidgetId,
         opening: u64,

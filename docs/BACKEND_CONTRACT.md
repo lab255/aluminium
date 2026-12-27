@@ -1369,6 +1369,10 @@ submenus included.
 * With no menu open, a shortcut uses the state at the time of the key press.
 * Tie the release to the platform's own end of tracking, and to the
   teardown of what the menu belongs to, so that no update waits for good.
+* What the menu was opened on may be built again meanwhile. Where the new
+  menu reads the same, the core keeps the open one, with the ids it has, and
+  a choice runs the new build's handler: the backend hears nothing. Where it
+  reads otherwise (another entry, title or state), the core closes it.
 * Removing what the menu belongs to is not a change to hold back: a
   context menu whose widget goes and the menu of a removed status item
   close at once, and run nothing. Quitting closes any open menu.
@@ -1443,7 +1447,8 @@ replaces the one on screen; the old opening ends with it (the core has
 already dropped it, so nothing needs to be reported for it, and a late
 `ContextMenuClosed` naming it is ignored). `Mutation::CloseContextMenu
 { id, opening }` asks the backend to take that opening down (the core
-retired it, for example because the widget was rebuilt in place); close it
+retired it, for example because the widget was rebuilt in place and its menu
+reads otherwise now); close it
 if it is still shown or pending in the batch, and report nothing. If
 widget `id` is hidden while its menu is shown, close the menu and deliver
 `ContextMenuClosed`. If it is destroyed, close the menu and report nothing:

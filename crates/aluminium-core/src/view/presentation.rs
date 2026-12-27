@@ -7,7 +7,7 @@ use super::menu::{self, MenuBar, MenuOwner, RegisteredItem};
 use crate::metrics::CalendarLocale;
 use crate::protocol::{
     AlertAnswer, AlertOptions, AlertPresentation, AnimationCurve, Capabilities, Environment,
-    MenuItemId, Mutation, WidgetId, WindowId,
+    MenuItemId, Mutation, NativeMenu, WidgetId, WindowId,
 };
 use crate::reactive::{
     batch, create_scope, dispose_scope, effect, on_cleanup, run_in_scope, scope_is_alive, signal,
@@ -35,6 +35,8 @@ pub(crate) trait PresentationHost {
     );
     /// The window of a live widget, `None` once it is destroyed.
     fn widget_window(&self, id: WidgetId) -> Option<WindowId>;
+    /// The menu a live widget has now.
+    fn menu_source(&self, id: WidgetId, kind: MenuKind) -> Option<ContextMenuSource>;
     /// Whether the window exists and has not been closed.
     fn window_is_open(&self, window: WindowId) -> bool;
     /// What the backend declared it supports.
@@ -93,6 +95,67 @@ struct ShownContextMenu {
     scope: Scope,
     /// Where its theme is found (see [`ContextMenuSource::mounted`]).
     themed: Option<Scope>,
+    kind: MenuKind,
+    /// What the user sees, which does not change.
+    native: NativeMenu,
+    /// The id before that of its first item.
+    ids_from: u64,
+    subject: MenuSubject,
+    /// `scope` is gone: at the end of the batch the widget's new menu takes
+    /// it over, or it closes ([`go_on`]).
+    left: bool,
+}
+
+/// Which of a widget's menus.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MenuKind {
+    /// Its context menu.
+    Context,
+    /// The one it opens as a control: a drawn select's.
+    Select,
+}
+
+/// What an opening of a menu acts on: a list's rows, by their keys.
+pub(crate) type MenuSubject = Rc<dyn Any>;
+
+/// Builds a menu for what the user asks about now, and tells what that is;
+/// or, given the subject of a menu that is open, builds it again for that:
+/// an empty one if that is gone.
+pub(crate) type MenuBuild = Rc<dyn Fn(Option<&MenuSubject>) -> (menu::Menu, MenuSubject)>;
+
+/// The menu the app gave a widget, which tells nothing of what it acts on.
+/// The view that takes over the widget may be of something else (rows without
+/// keys go by their order), so an open one is never built again.
+pub(crate) fn menu_of_widget(menu: impl Fn() -> menu::Menu + 'static) -> MenuBuild {
+    Rc::new(move |open| {
+        let menu = match open {
+            None => menu(),
+            Some(_) => menu::Menu::new(""),
+        };
+        (menu, Rc::new(()))
+    })
+}
+
+/// The menu of rows: those `asked` about now, `None` for none, or those it
+/// was opened on while all of them are still `there`.
+pub(crate) fn menu_of_rows<K: Clone + 'static>(
+    asked: impl Fn() -> Option<Vec<K>> + 'static,
+    there: impl Fn(&K) -> bool + 'static,
+    menu: Rc<dyn Fn(Vec<K>) -> menu::Menu>,
+) -> MenuBuild {
+    Rc::new(move |subject| {
+        let rows = match subject {
+            None => asked(),
+            Some(subject) => {
+                let rows = subject.downcast_ref::<Vec<K>>();
+                rows.filter(|rows| rows.iter().all(&there)).cloned()
+            }
+        };
+        match rows {
+            Some(rows) => (menu(rows.clone()), Rc::new(rows)),
+            None => (menu::Menu::new(""), Rc::new(())),
+        }
+    })
 }
 
 /// What the app gave a widget for its context menu: the builder, and the
@@ -100,7 +163,7 @@ struct ShownContextMenu {
 /// inside that one, so it is disposed with the widget's.
 #[derive(Clone)]
 pub(crate) struct ContextMenuSource {
-    pub build: Rc<dyn Fn() -> menu::Menu>,
+    pub build: MenuBuild,
     pub owner: Option<Scope>,
     /// The scope the widget was mounted in, inside every `ThemeScope`
     /// around it. `owner` is not: a scope's child is usually built before
@@ -554,6 +617,7 @@ pub(crate) fn menu_action_window(
 pub(crate) fn context_menu_requested(
     handle: &HostHandle,
     widget: WidgetId,
+    kind: MenuKind,
     source: ContextMenuSource,
     x: f32,
     y: f32,
@@ -573,67 +637,173 @@ pub(crate) fn context_menu_requested(
         return;
     };
     let themed = source.themed();
-    let build = || {
-        create_scope(|| {
-            let menu = crate::reactive::untrack(|| (source.build)());
-            let mut items = Vec::new();
-            let native = menu::lower(menu, MenuOwner::Context(widget), &ids, handle, &mut items);
-            // When the scope that built the widget goes (the widget is
-            // removed, or a rebuild reuses its id for a new view), this
-            // opening goes with it. If the widget is still there, the
-            // popup is taken down too.
-            if let Some(scope) = crate::reactive::current_scope() {
-                let handle = handle.clone();
-                on_cleanup(move || {
-                    handle(&mut |host| {
-                        let state = host.presentation();
-                        let Some(opening) = state
-                            .context_menu
-                            .as_ref()
-                            .filter(|c| c.scope == scope)
-                            .map(|c| c.opening)
-                        else {
-                            return;
-                        };
-                        state.drop_context_menu();
-                        if host.widget_window(widget).is_some() {
-                            host.emit(Mutation::CloseContextMenu {
-                                id: widget,
-                                opening,
-                            });
-                        }
-                    });
-                });
-            }
-            (native, items)
-        })
-    };
-    let (scope, (native, mut items)) = match source.owner.filter(|s| scope_is_alive(*s)) {
-        Some(owner) => run_in_scope(owner, build),
-        None => build(),
-    };
-    if native.entries.is_empty() {
-        dispose_scope(scope);
+    let mut made = MadeMenu::build(handle, widget, &source, None, &ids);
+    if made.native.entries.is_empty() {
+        dispose_scope(made.scope);
         return;
     }
     handle(&mut |host| {
         let state = host.presentation();
-        state.menu_items.extend(items.drain(..));
+        state.menu_items.extend(made.items.drain(..));
         state.next_opening += 1;
         let opening = state.next_opening;
         state.context_menu = Some(ShownContextMenu {
             widget,
             opening,
-            scope,
+            scope: made.scope,
             themed,
+            kind,
+            native: made.native.clone(),
+            ids_from: made.ids_from,
+            subject: made.subject.clone(),
+            left: false,
         });
         host.emit(Mutation::ShowContextMenu {
             id: widget,
-            menu: native.clone(),
+            menu: made.native.clone(),
             x,
             y,
             opening,
         });
+    });
+}
+
+/// A widget's menu, built in a scope of its own.
+struct MadeMenu {
+    scope: Scope,
+    native: NativeMenu,
+    ids_from: u64,
+    items: Vec<(MenuItemId, RegisteredItem)>,
+    subject: MenuSubject,
+}
+
+impl MadeMenu {
+    /// Build the menu of `widget`, for `subject` if it is open already, with
+    /// the item ids after `ids`.
+    fn build(
+        handle: &HostHandle,
+        widget: WidgetId,
+        source: &ContextMenuSource,
+        subject: Option<&MenuSubject>,
+        ids: &Rc<Cell<u64>>,
+    ) -> Self {
+        let build = || {
+            create_scope(|| {
+                let (menu, subject) = crate::reactive::untrack(|| (source.build)(subject));
+                let mut items = Vec::new();
+                let ids_from = ids.get();
+                let owner = MenuOwner::Context(widget);
+                let native = menu::lower(menu, owner, ids, handle, &mut items);
+                // When the scope that built the widget goes (the widget is
+                // removed, or a rebuild gives it to a new view), the handlers
+                // of this opening go with it.
+                if let Some(scope) = crate::reactive::current_scope() {
+                    let handle = handle.clone();
+                    on_cleanup(move || scope_left(&handle, widget, scope));
+                }
+                (native, ids_from, items, subject)
+            })
+        };
+        let (scope, (native, ids_from, items, subject)) =
+            match source.owner.filter(|s| scope_is_alive(*s)) {
+                Some(owner) => run_in_scope(owner, build),
+                None => build(),
+            };
+        MadeMenu {
+            scope,
+            native,
+            ids_from,
+            items,
+            subject,
+        }
+    }
+}
+
+/// The scope of an opening of `widget`'s menu goes. If that menu is still
+/// shown, and the widget there, the end of the batch tells what becomes of
+/// it.
+fn scope_left(handle: &HostHandle, widget: WidgetId, scope: Scope) {
+    handle(&mut |host| {
+        let window = host.widget_window(widget);
+        let state = host.presentation();
+        let shown = state.context_menu.as_mut().filter(|c| c.scope == scope);
+        let Some(shown) = shown else {
+            return;
+        };
+        let Some(window) = window else {
+            state.drop_context_menu();
+            return;
+        };
+        shown.left = true;
+        let opening = shown.opening;
+        state.unregister(MenuOwner::Context(widget));
+        let handle = handle.clone();
+        // Behind what the rebuild itself asked for the end of the batch.
+        let last = move || {
+            handle(&mut |host| {
+                let handle = handle.clone();
+                let go_on = move || go_on(&handle, opening);
+                host.presentation().defer(window, Box::new(go_on));
+            });
+        };
+        state.defer(window, Box::new(last));
+    });
+}
+
+/// What was built anew in the batch has the widget whose menu `opening`
+/// shows. The user sees a snapshot: where the new menu, for what this one was
+/// opened on, reads the same, it stays open with the new handlers; else it
+/// closes.
+fn go_on(handle: &HostHandle, opening: u64) {
+    let mut left = None;
+    handle(&mut |host| {
+        let shown = host.presentation().context_menu.as_ref();
+        let Some(shown) = shown.filter(|c| c.opening == opening && c.left) else {
+            return;
+        };
+        let (widget, kind) = (shown.widget, shown.kind);
+        let (subject, ids) = (shown.subject.clone(), Rc::new(Cell::new(shown.ids_from)));
+        left = Some((widget, subject, ids, host.menu_source(widget, kind)));
+    });
+    let Some((widget, subject, ids, source)) = left else {
+        return;
+    };
+    // With the ids the open menu has, so that the two compare as a whole.
+    let made = source.map(|source| {
+        let made = MadeMenu::build(handle, widget, &source, Some(&subject), &ids);
+        (made, source.themed())
+    });
+    let mut dispose = None;
+    if let Some((mut made, themed)) = made {
+        dispose = Some(made.scope);
+        handle(&mut |host| {
+            let state = host.presentation();
+            let shown = state.context_menu.as_mut();
+            let shown = shown.filter(|c| c.opening == opening && c.native == made.native);
+            if let Some(shown) = shown {
+                dispose = None;
+                shown.scope = made.scope;
+                shown.themed = themed;
+                shown.left = false;
+                state.menu_items.extend(made.items.drain(..));
+            }
+        });
+    }
+    if let Some(scope) = dispose {
+        dispose_scope(scope);
+    }
+    handle(&mut |host| {
+        let state = host.presentation();
+        let shown = state.context_menu.as_ref();
+        if shown.is_some_and(|c| c.opening == opening && c.left) {
+            state.drop_context_menu();
+            if host.widget_window(widget).is_some() {
+                host.emit(Mutation::CloseContextMenu {
+                    id: widget,
+                    opening,
+                });
+            }
+        }
     });
 }
 

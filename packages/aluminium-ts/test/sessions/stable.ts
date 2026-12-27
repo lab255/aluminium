@@ -234,7 +234,34 @@ const pickers = Dyn(() => {
   );
 });
 
-run({ title: 'Stable', width: 700, height: 900 }, () =>
+/** Rows, and a select, whose menus stay open while what they read stays. */
+const people = signal(['ada', 'bea', 'cyd']);
+const verb = signal('Remove');
+const turned = signal(0);
+const did = signal('nothing');
+const size = signal(0);
+const menus = Dyn(() => {
+  const now = turned.get();
+  const rows = {
+    items: people.get(),
+    key: (name: string) => name,
+    contextMenu: [{ title: verb.get(), onInvoke: (names: string[]) => did.set(`${now}: ${names.join(' ')}`) }],
+  };
+  return ui.VStack(
+    {},
+    ...some(now % 2 === 1, ui.Text({ text: 'Another banner' })),
+    ui.List({ ...rows, label: 'People', row: (name) => ({ title: `Person ${name}` }) }),
+    ui.Table({
+      ...rows,
+      label: 'Native',
+      height: 120,
+      columns: [{ id: 'name', title: 'Name', cell: (name) => ({ text: name }) }],
+    }),
+    ui.Select({ a11yLabel: 'Size', items: ['Small', 'Large'], selected: size, controlStyle: 'themed' }),
+  );
+});
+
+run({ title: 'Stable', width: 700, height: 1400 }, () =>
   ui.Page(
     {},
     Dyn(() => Text(`case ${names[at.get()]}`)),
@@ -259,6 +286,12 @@ run({ title: 'Stable', width: 700, height: 900 }, () =>
     byItself,
     ui.Button({ label: 'Around', onInvoke: () => around.set(around.peek() + 1) }),
     pickers,
+    ui.Button({ label: 'Again', onInvoke: () => turned.set(turned.peek() + 1) }),
+    ui.Button({ label: 'Insert', onInvoke: () => people.set([`new ${people.peek().length}`, ...people.peek()]) }),
+    ui.Button({ label: 'Drop ada', onInvoke: () => people.set(people.peek().filter((name) => name !== 'ada')) }),
+    ui.Button({ label: 'Another verb', onInvoke: () => verb.set('Delete') }),
+    menus,
+    Dyn(() => Text(`did ${did.get()}, size ${size.get()}`)),
     Dyn(() => Text(`${day.get()} ${colour.get()} ${second.get()}`)),
     // Another case is another view: one of these for each.
     List(

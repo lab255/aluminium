@@ -277,6 +277,20 @@ impl PathBuilder {
 }
 
 impl Surface {
+    /// [`context_menu`](Self::context_menu), for a menu that acts on more
+    /// than the surface: a list's rows.
+    pub(crate) fn context_menu_of(mut self, build: super::presentation::MenuBuild) -> Self {
+        let el = self.el_mut();
+        el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
+            build,
+            owner: crate::reactive::current_scope(),
+            // Known at mount.
+            mounted: None,
+        });
+        el.push_static_prop(Prop::ContextMenu(true));
+        self
+    }
+
     /// A drop shadow behind the surface, following its corner radii.
     /// Animatable.
     pub fn shadow(mut self, shadow: Shadow) -> Self {
@@ -434,7 +448,7 @@ macro_rules! pointer_methods {
                 // The menu's scope will live inside the scope building this
                 // widget, so it goes when the widget does.
                 el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
-                    build: Rc::new(menu),
+                    build: super::presentation::menu_of_widget(menu),
                     owner: crate::reactive::current_scope(),
                     // Known at mount.
                     mounted: None,

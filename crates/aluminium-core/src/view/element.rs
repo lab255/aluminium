@@ -114,7 +114,8 @@ pub(crate) struct Handlers {
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
-    /// What only a native picker or a part of a press area has.
+    /// What only a picker, a select or a part of a press area
+    /// has.
     pub part: Option<Rc<PartHandlers>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
@@ -122,9 +123,13 @@ pub(crate) struct Handlers {
 }
 
 /// What few elements have, behind the one pointer the others pay for it.
-/// None is both.
+/// None is two of them.
 pub(crate) enum PartHandlers {
     Picker(PickerHandlers),
+    /// What a select was bound to.
+    Chooses(crate::controls::Model),
+    /// The menu a drawn select opens itself.
+    Menu(super::presentation::ContextMenuSource),
     /// The press area this is the surface or a target of.
     Press(Rc<PressArea>),
 }
@@ -256,14 +261,29 @@ impl Handlers {
     pub(crate) fn picker(&self) -> Option<&PickerHandlers> {
         match self.part.as_deref()? {
             PartHandlers::Picker(picker) => Some(picker),
-            PartHandlers::Press(_) => None,
+            _ => None,
         }
     }
 
     pub(crate) fn press_area(&self) -> Option<&Rc<PressArea>> {
         match self.part.as_deref()? {
             PartHandlers::Press(area) => Some(area),
-            PartHandlers::Picker(_) => None,
+            _ => None,
+        }
+    }
+
+    /// What the select with these handlers edits, where that is known.
+    pub(crate) fn chooses(&self) -> Option<crate::controls::Model> {
+        match self.part.as_deref()? {
+            PartHandlers::Chooses(model) => Some(*model),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn own_menu(&self) -> Option<&super::presentation::ContextMenuSource> {
+        match self.part.as_deref()? {
+            PartHandlers::Menu(source) => Some(source),
+            _ => None,
         }
     }
 
