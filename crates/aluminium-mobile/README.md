@@ -18,7 +18,7 @@ Platform-behavior notes (all documented in `src/ios.rs`):
 
 * `Mutation::Quit` is a **no-op** — iOS apps must not self-terminate (no
   supported exit API; App Review rejects `exit()`); the OS owns process
-  lifetime. `CloseWindow` hides the `UIWindow`.
+  lifetime. `CloseWindow` removes the `UIWindow`.
 * `CreateWindow` sizes are ignored; iOS dictates geometry. The core receives
   the real size via `WindowResized` on the first layout pass.
 * `WidgetKind::Checkbox` is composed (UIKit has no checkbox): a container
@@ -49,9 +49,15 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   color; the 1 pt frame is the line, so orientation flips need no restyle.
 * Scene lifecycle, with one scene: UIKit stops an app linked with the iOS 27
   SDK at launch if it does not use scenes, so the backend names its own scene
-  delegate. The app's `Info.plist` needs no `UIApplicationSceneManifest`; if
-  it has one, `UIApplicationSupportsMultipleScenes` must be false and it must
-  list no scene configurations.
+  delegate. Keep the `UIApplicationSceneManifest` key in the app's
+  `Info.plist`, with `UIApplicationSupportsMultipleScenes` false and no scene
+  configurations, as `examples/ipad-rs/Info.plist` has it: no test covers a
+  launch without it.
+* Only an ordinary application scene gets the windows. An external display's
+  scene, which iOS before 27 connects by itself, is left empty, and a second
+  application scene does not take the windows while the first is connected.
+  Every window fills the one scene, the newest on top. This decision and the
+  keyboard's overlap are in `src/rules.rs`, with tests that run on any host.
 
 ## Known gaps
 
@@ -63,7 +69,9 @@ What the core protocol has and this backend does not do yet:
 * **Ignored:** `Create`'s `before` and `Reorder` (a view added later is always
   last), `Hidden`, accessibility props other than the identifier, button styles
   and roles, control sizes, numeric font weights, font families, context
-  menus, `CloseWindow` beyond hiding.
+  menus.
+* **Untested on a real system event:** an external display connecting, the
+  system disconnecting and replacing the scene, and a floating keyboard.
 * **Drawn as an empty view:** `Surface` (its children show, its background,
   border and clicks do not), `SecureInput`, `Shape`, `SplitView`, `WebView`,
   `LogView`, `Table`, `DatePicker`, `ColorWell`, `CellGrid`.

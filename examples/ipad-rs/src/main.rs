@@ -7,6 +7,9 @@
 //! * The rows scroll, and a button in the last one is reachable only by
 //!   scrolling. So is the text input below it, which the keyboard must not
 //!   cover.
+//! * The amount can no longer be edited once the count is 3, also while it
+//!   is being edited.
+//! * Another window opens above this one.
 //!
 //! Run in the simulator: examples/ipad-rs/run-simulator.sh
 
@@ -35,6 +38,7 @@ mod app {
     fn ui() -> View {
         let count = signal(0i64);
         let name = signal(String::new());
+        let amount = signal(0.0);
         let size = use_window_size();
         let breakpoint = use_breakpoint();
         Page::new()
@@ -64,6 +68,21 @@ mod app {
                             .child(
                                 Text::dynamic(move || format!("Count: {}", count.get()))
                                     .test_id("count"),
+                            )
+                            .child(
+                                NumberInput::new(0.0, 100.0)
+                                    .bind(amount)
+                                    .enabled(move || count.get() < 3)
+                                    .test_id("amount"),
+                            )
+                            .child(
+                                Text::dynamic(move || format!("Amount: {}", amount.get()))
+                                    .test_id("amount-shown"),
+                            )
+                            .child(
+                                Button::new("Open a window")
+                                    .test_id("open")
+                                    .on_click(open_second),
                             ),
                     )
                     .child(
@@ -86,6 +105,20 @@ mod app {
                     .child(Scroll::new(rows(count)).grow().test_id("rows")),
             )
             .into()
+    }
+
+    fn open_second() {
+        open_window(Window::new("Second window", || {
+            let window = WindowHandle::current();
+            Page::new()
+                .child(Text::new("Second window").text_style(TextRole::LargeTitle))
+                .child(Button::new("Close").test_id("close").on_click(move || {
+                    if let Some(window) = &window {
+                        window.close()
+                    }
+                }))
+                .into()
+        }));
     }
 
     fn rows(count: Signal<i64>) -> View {

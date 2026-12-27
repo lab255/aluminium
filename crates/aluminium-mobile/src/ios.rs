@@ -12,8 +12,10 @@
 //!   scene connects, that delegate picks the core back up, applies the
 //!   initial mutation batch, and shows the window(s). UIKit stops an app
 //!   built with the iOS 27 SDK that does not use scenes.
-//! * There is one scene. If the system discards it and connects a new one,
-//!   the windows move to the new one with their state.
+//! * There is one scene. If the system disconnects it and connects a new one,
+//!   the windows move to the new one with their state. Any other scene (an
+//!   external display's, or a second one while the first is connected) is
+//!   left empty.
 //! * Each `CreateWindow` becomes a `UIWindow` filling the scene, whose root
 //!   `AluminiumRootViewController` hosts a single plain *content* `UIView`
 //!   pinned to the safe area. All `NativeParent::Window` widgets are
@@ -45,8 +47,8 @@
 //!   gesture and the OS suspends/terminates the process. `Quit` therefore
 //!   only marks the batch as final; the run loop keeps serving the (now
 //!   windowless) app until the OS reclaims it.
-//! * **`CloseWindow`** hides the `UIWindow` (`setHidden(true)`); the process
-//!   keeps running, matching the point above.
+//! * **`CloseWindow`** removes the `UIWindow` and makes the newest window left
+//!   key; the process keeps running, matching the point above.
 //! * **Checkbox** — UIKit has no checkbox control. `WidgetKind::Checkbox` is
 //!   composed as a container `UIControl` holding a `UISwitch` plus an
 //!   adjacent `UILabel`. The shared layout engine sizes a checkbox as
@@ -107,6 +109,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
+use crate::rules::{self, SceneUse, ScreenRect};
 use aluminium_core::{
     AluError, App, Appearance, Backend, Capabilities, ColorValue, ControlMetrics, ControlSize,
     DefaultMetrics, Event, ImageFit, Mutation, NativeParent, PlatformMetrics, Prop, Rect, Rgba,
@@ -133,9 +136,9 @@ use objc2_ui_kit::{
     UIKeyboardWillChangeFrameNotification, UILabel, UIMenu, UIMenuElement, UIMenuElementState,
     UIProgressView, UIScene, UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate,
     UISceneSession, UIScrollView, UIScrollViewDelegate, UISlider, UIStepper, UISwitch,
-    UITextBorderStyle, UITextField, UITextInputTraits, UITextView, UITextViewDelegate,
-    UITraitEnvironment, UIView, UIViewContentMode, UIViewController, UIWindow, UIWindowScene,
-    UIWindowSceneDelegate,
+    UITextBorderStyle, UITextField, UITextView, UITextViewDelegate, UITraitEnvironment, UIView,
+    UIViewContentMode, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIWindowSceneSessionRoleApplication,
 };
 
 /// Width of the leading "checkbox chrome" column, mirroring the core's
@@ -168,8 +171,10 @@ thread_local! {
     static PENDING_CORE: RefCell<Option<UiCore>> = const { RefCell::new(None) };
 
     /// The running backend, from the first scene on. UIKit makes a new scene
-    /// delegate per scene, so none of them can own it.
-    static RUNNING: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+    /// delegate per scene, so none of them can own it. Leaked: `exit` runs
+    /// this thread's destructors, which must not release UIKit objects while
+    /// the process is being torn down.
+    static RUNNING: Cell<Option<&'static Rc<Shared>>> = const { Cell::new(None) };
 }
 
 // ---------------------------------------------------------------------------
@@ -363,6 +368,8 @@ struct WindowEntry {
     window: Retained<UIWindow>,
     controller: Retained<RootViewController>,
     content: Retained<UIView>,
+    /// Whether it has been shown: a window is, after the batch that made it.
+    shown: Cell<bool>,
 }
 
 /// All backend state, shared (via `Rc`) between the app delegate, the view
@@ -370,8 +377,9 @@ struct WindowEntry {
 struct Shared {
     core: UiCore,
     mtm: MainThreadMarker,
-    /// The connected scene, which new windows are created in.
-    scene: RefCell<Retained<UIWindowScene>>,
+    /// The connected scene, which new windows are created in. `None` between
+    /// the system disconnecting one and connecting the next.
+    scene: RefCell<Option<Retained<UIWindowScene>>>,
     widgets: RefCell<HashMap<u64, WidgetEntry>>,
     windows: RefCell<HashMap<u32, WindowEntry>>,
     /// Reverse map from a control's object address to its widget id, for
@@ -421,6 +429,19 @@ fn ui_font(size: f32, bold: bool) -> Retained<UIFont> {
 /// does exactly that and never uses scientific notation.
 fn format_number(value: f64) -> String {
     value.to_string()
+}
+
+/// `field.setKeyboardType(kind)`. UITextField answers the text input traits
+/// by forwarding them, so its class has no such method, and in debug builds
+/// objc2's own `setKeyboardType` panics for that reason.
+fn set_keyboard_type(field: &UITextField, kind: UIKeyboardType) {
+    type Send = unsafe extern "C-unwind" fn(*const UITextField, objc2::runtime::Sel, isize);
+    // SAFETY: the declared signature of `setKeyboardType:` (a void method
+    // taking an NSInteger enum), which UITextField documents it answers.
+    unsafe {
+        let send: Send = std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        send(field, sel!(setKeyboardType:), kind.0);
+    }
 }
 
 /// Show `value` in a `NumberInput`'s field. Programmatic `setText:` fires no
@@ -480,7 +501,7 @@ impl Shared {
         let shared = Rc::new(Shared {
             core,
             mtm,
-            scene: RefCell::new(scene),
+            scene: RefCell::new(Some(scene)),
             widgets: RefCell::new(HashMap::new()),
             windows: RefCell::new(HashMap::new()),
             by_ptr: RefCell::new(HashMap::new()),
@@ -516,6 +537,7 @@ impl Shared {
             let Some(event) = event else { break };
             let batch = self.core.handle_event(event);
             self.apply(batch);
+            self.show_new_windows();
         }
         self.dispatching.set(false);
     }
@@ -567,9 +589,16 @@ impl Shared {
                 }
                 Mutation::Destroy { id } => self.destroy_widget(id),
                 Mutation::CloseWindow { window } => {
-                    let windows = self.windows.borrow();
-                    if let Some(entry) = windows.get(&window.0) {
+                    // Out of the map first: UIKit may call back.
+                    let closed = self.windows.borrow_mut().remove(&window.0);
+                    if let Some(entry) = closed {
                         entry.window.setHidden(true);
+                        // The event being handled may come from inside it.
+                        let _ = Retained::autorelease_ptr(entry.window);
+                        let _ = Retained::autorelease_ptr(entry.controller);
+                        if let Some((_, next)) = self.shown_windows().last() {
+                            next.makeKeyWindow();
+                        }
                     } else {
                         debug_assert!(false, "CloseWindow for unknown {window:?}");
                     }
@@ -599,7 +628,13 @@ impl Shared {
 
     fn create_window(self: &Rc<Self>, id: WindowId, title: &str) {
         let mtm = self.mtm;
-        let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &self.scene.borrow());
+        let scene = self.scene.borrow().clone();
+        let window = match scene {
+            Some(scene) => UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &scene),
+            // Between scenes: the next one takes it.
+            #[allow(deprecated)]
+            None => UIWindow::initWithFrame(UIWindow::alloc(mtm), CGRect::ZERO),
+        };
         let controller = RootViewController::new(
             mtm,
             RootControllerIvars {
@@ -642,6 +677,7 @@ impl Shared {
                 window,
                 controller,
                 content,
+                shown: Cell::new(false),
             },
         );
     }
@@ -843,7 +879,7 @@ impl Shared {
                 // NumbersAndPunctuation rather than DecimalPad: the decimal
                 // pad has no minus key, which would make negative ranges
                 // untypeable.
-                field.setKeyboardType(UIKeyboardType::NumbersAndPunctuation);
+                set_keyboard_type(&field, UIKeyboardType::NumbersAndPunctuation);
                 let stepper = UIStepper::initWithFrame(UIStepper::alloc(mtm), CGRect::ZERO);
                 // Adopt the native footprint (~94×32 pt); set_frame reads
                 // these bounds back to scale/center the stepper.
@@ -1107,6 +1143,22 @@ impl Shared {
     /// Apply one prop to one widget, ignoring props that don't apply to the
     /// widget's kind (per the backend contract).
     fn apply_prop(self: &Rc<Self>, id: WidgetId, prop: Prop) {
+        if let Prop::Enabled(enabled) = prop {
+            // Disabling a number field that is being edited ends the edit,
+            // which commits it (`numberCommitted:`) before `setEnabled`
+            // returns. That reads `widgets`, so nothing is borrowed here.
+            let number = match self.widgets.borrow().get(&id.0).map(|e| &e.native) {
+                Some(NativeWidget::NumberInput { field, stepper, .. }) => {
+                    Some((field.clone(), stepper.clone()))
+                }
+                _ => None,
+            };
+            if let Some((field, stepper)) = number {
+                field.setEnabled(enabled);
+                stepper.setEnabled(enabled);
+                return;
+            }
+        }
         let mut widgets = self.widgets.borrow_mut();
         let Some(entry) = widgets.get_mut(&id.0) else {
             debug_assert!(false, "SetProp for unknown widget {id}");
@@ -1460,10 +1512,7 @@ impl Shared {
                         debug_assert!(false, "NumberInput step must be positive, got {step}");
                     }
                 }
-                Prop::Enabled(enabled) => {
-                    field.setEnabled(enabled);
-                    stepper.setEnabled(enabled);
-                }
+                // Enabled is applied above, with nothing borrowed.
                 _ => {}
             },
             NativeWidget::Divider(_) | NativeWidget::Placeholder(_) => {}
@@ -1682,22 +1731,62 @@ impl Shared {
         }
     }
 
-    /// Show every created window; called once after the initial batch so the
-    /// first paint is fully laid out. The first window becomes key.
-    fn show_windows(&self) {
+    /// The windows on screen, oldest first. Retained copies, so that no
+    /// borrow is held while UIKit, which may call back, works on them.
+    fn shown_windows(&self) -> Vec<(u32, Retained<UIWindow>)> {
         let windows = self.windows.borrow();
-        let mut ids: Vec<u32> = windows.keys().copied().collect();
-        ids.sort_unstable();
-        for (i, wid) in ids.iter().enumerate() {
-            let entry = &windows[wid];
-            if i == 0 {
-                entry.window.makeKeyAndVisible();
-            } else {
-                // One scene for now: extra windows stack above the first,
-                // full-screen.
-                entry.window.setHidden(false);
-            }
+        let mut shown: Vec<_> = windows
+            .iter()
+            .filter(|(_, entry)| entry.shown.get())
+            .map(|(id, entry)| (*id, entry.window.clone()))
+            .collect();
+        shown.sort_unstable_by_key(|(id, _)| *id);
+        shown
+    }
+
+    /// Show the windows created since the last call, once their batch is
+    /// applied, so that the first paint is fully laid out. Each fills the
+    /// one scene, above the older ones, and the newest is key.
+    fn show_new_windows(&self) {
+        if self.scene.borrow().is_none() {
+            return;
         }
+        let mut new: Vec<_> = {
+            let windows = self.windows.borrow();
+            let new = windows
+                .iter()
+                .filter(|(_, entry)| !entry.shown.replace(true));
+            new.map(|(id, entry)| (*id, entry.window.clone())).collect()
+        };
+        new.sort_unstable_by_key(|(id, _)| *id);
+        for (_, window) in new {
+            window.makeKeyAndVisible();
+        }
+    }
+
+    /// The scene is gone: let go of it. The windows stay, off screen.
+    fn detach_scene(&self) {
+        self.scene.replace(None);
+        for (_, window) in self.shown_windows() {
+            window.setWindowScene(None);
+        }
+    }
+
+    /// A new scene replaces the one that is gone: its windows come back in
+    /// the same order, the newest key.
+    fn attach_scene(&self, scene: &UIWindowScene) {
+        self.scene.replace(Some(Retained::from(scene)));
+        let windows: Vec<_> = {
+            let windows = self.windows.borrow();
+            windows.values().map(|entry| entry.window.clone()).collect()
+        };
+        for window in windows {
+            window.setWindowScene(Some(scene));
+        }
+        for (_, window) in self.shown_windows() {
+            window.makeKeyAndVisible();
+        }
+        self.show_new_windows();
     }
 }
 
@@ -1988,9 +2077,11 @@ define_class!(
             );
             {
                 let windows = state.windows.borrow();
-                if let Some(entry) = windows.get(&window_id) {
-                    entry.content.setFrame(content_frame);
-                }
+                // Closed, and on its way out.
+                let Some(entry) = windows.get(&window_id) else {
+                    return;
+                };
+                entry.content.setFrame(content_frame);
             }
             // SAFETY: a plain getter.
             let scale = unsafe { view.traitCollection().displayScale() };
@@ -2029,26 +2120,28 @@ define_class!(
 );
 
 impl RootViewController {
-    /// How far a docked keyboard covers `view` from the bottom. A hidden
-    /// keyboard is below the window; a floating or undocked one, which
-    /// leaves the bottom free, takes no space.
+    /// How far a docked keyboard covers `view` from the bottom (see
+    /// [`rules::keyboard_overlap`]).
     fn keyboard_overlap(&self, view: &UIView) -> CGFloat {
-        let (Some(window), keyboard) = (view.window(), self.ivars().keyboard.get()) else {
+        let Some(window) = view.window() else {
             return 0.0;
         };
-        if keyboard.size.height <= 0.0 {
+        let Some(scene) = window.windowScene() else {
             return 0.0;
-        }
-        // From no window: from screen coordinates.
-        let keyboard = window.convertRect_fromWindow(keyboard, None);
-        let keyboard = view.convertRect_fromView(keyboard, Some(&window));
-        let height = view.bounds().size.height;
-        let docked = keyboard.origin.y + keyboard.size.height >= height - 1.0;
-        if docked {
-            (height - keyboard.origin.y).clamp(0.0, height)
-        } else {
-            0.0
-        }
+        };
+        let rect = |r: CGRect| ScreenRect {
+            x: r.origin.x,
+            y: r.origin.y,
+            width: r.size.width,
+            height: r.size.height,
+        };
+        let in_window = view.convertRect_toView(view.bounds(), Some(&window));
+        rules::keyboard_overlap(
+            rect(self.ivars().keyboard.get()),
+            rect(scene.screen().bounds()),
+            // To no window: to screen coordinates.
+            rect(window.convertRect_toWindow(in_window, None)),
+        )
     }
 
     fn new(mtm: MainThreadMarker, ivars: RootControllerIvars) -> Retained<Self> {
@@ -2083,8 +2176,12 @@ define_class!(
                 None,
                 &session.role(),
             );
-            // SAFETY: SceneDelegate conforms to UIWindowSceneDelegate.
-            unsafe { configuration.setDelegateClass(Some(SceneDelegate::class())) };
+            // An external display's scene gets no delegate, so no content:
+            // the display then mirrors the iPad.
+            if is_application(session) {
+                // SAFETY: SceneDelegate conforms to UIWindowSceneDelegate.
+                unsafe { configuration.setDelegateClass(Some(SceneDelegate::class())) };
+            }
             configuration
         }
     }
@@ -2107,25 +2204,31 @@ define_class!(
         fn scene_will_connect(
             &self,
             scene: &UIScene,
-            _session: &UISceneSession,
+            session: &UISceneSession,
             _options: &UISceneConnectionOptions,
         ) {
             let Some(scene) = scene.downcast_ref::<UIWindowScene>() else {
                 return;
             };
-            if let Some(state) = RUNNING.with(|slot| slot.borrow().clone()) {
-                // The system discarded the scene and made a new one.
-                *state.scene.borrow_mut() = Retained::from(scene);
-                for entry in state.windows.borrow().values() {
-                    entry.window.setWindowScene(Some(scene));
-                }
-                return;
+            let running = RUNNING.get();
+            let connected = running.map(|state| state.scene.borrow().is_some());
+            match (
+                rules::scene_use(is_application(session), connected),
+                running,
+            ) {
+                (SceneUse::Start, _) => {}
+                (SceneUse::Reattach, Some(state)) => return state.attach_scene(scene),
+                (SceneUse::Reattach, None) | (SceneUse::Ignore, _) => return,
             }
             let core = PENDING_CORE
                 .with(|slot| slot.borrow_mut().take())
                 .expect("IosBackend::run stores the UiCore before UIApplicationMain");
-            let state = Shared::new(core, Retained::from(scene), self.mtm());
-            RUNNING.with(|slot| *slot.borrow_mut() = Some(state.clone()));
+            let state: &'static Rc<Shared> = Box::leak(Box::new(Shared::new(
+                core,
+                Retained::from(scene),
+                self.mtm(),
+            )));
+            RUNNING.set(Some(state));
 
             // Contract order: measurer was installed in run(); now build the
             // UI, apply the initial batch, then show the window(s). The
@@ -2134,12 +2237,31 @@ define_class!(
             let batch = state.core.init();
             state.dispatching.set(true);
             state.apply(batch);
+            state.show_new_windows();
             state.dispatching.set(false);
             state.pump();
-            state.show_windows();
+        }
+
+        #[unsafe(method(sceneDidDisconnect:))]
+        fn scene_did_disconnect(&self, scene: &UIScene) {
+            let Some(state) = RUNNING.get() else { return };
+            let scene: *const UIScene = scene;
+            let ours = state.scene.borrow().as_ref().is_some_and(|ours| {
+                let ours: &UIScene = ours;
+                std::ptr::eq(ours, scene)
+            });
+            if ours {
+                state.detach_scene();
+            }
         }
     }
 );
+
+/// Whether `session` is an ordinary application one, which takes touches.
+fn is_application(session: &UISceneSession) -> bool {
+    // SAFETY: a valid constant exported by UIKit.
+    *session.role() == *unsafe { UIWindowSceneSessionRoleApplication }
+}
 
 // ---------------------------------------------------------------------------
 // Public entry points
@@ -2251,10 +2373,10 @@ fn capabilities() -> Capabilities {
 ///   int main(int argc, char *argv[]) { aluminium_main(); }
 ///   ```
 ///
-/// The app's `Info.plist` needs no `UIApplicationSceneManifest`: the backend
-/// names its own scene delegate. If it has one,
-/// `UIApplicationSupportsMultipleScenes` must be false and it must list no
-/// scene configurations.
+/// Keep the `UIApplicationSceneManifest` key in the app's `Info.plist`, with
+/// `UIApplicationSupportsMultipleScenes` false and no scene configurations
+/// (the backend names its own scene delegate): no test covers a launch
+/// without it.
 ///
 /// # Panics
 ///

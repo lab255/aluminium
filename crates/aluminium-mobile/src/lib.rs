@@ -68,6 +68,8 @@
 
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod rules;
 
 #[cfg(target_os = "ios")]
 pub use ios::{launch, IosBackend};

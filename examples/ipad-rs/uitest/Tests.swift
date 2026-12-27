@@ -69,6 +69,38 @@ final class Tests: XCTestCase {
         XCTAssertLessThanOrEqual(last.frame.maxY, keyboard.frame.minY)
     }
 
+    func testDisablingANumberFieldBeingEdited() {
+        let field = app.textFields["amount"].exists
+            ? app.textFields["amount"] : app.otherElements["amount"].textFields.firstMatch
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        // The field starts at 0; the caret may be on either side of it.
+        app.keyboards.keys["5"].firstMatch.tap()
+        XCTAssertEqual(text("amount-shown"), "Amount: 0", "not committed yet")
+        for _ in 0..<3 { app.buttons["add"].tap() }
+        XCTAssertEqual(text("count"), "Count: 3")
+        XCTAssertFalse(field.isEnabled)
+        waitFor("the edit is committed") { self.text("amount-shown") != "Amount: 0" }
+        shot("10-number-disabled")
+    }
+
+    func testAWindowOpenedLater() {
+        app.buttons["open"].tap()
+        let close = app.buttons["close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(close.isHittable)
+        XCTAssertFalse(app.buttons["add"].exists && app.buttons["add"].isHittable)
+        sleep(1)
+        shot("11-second-window")
+        close.tap()
+        waitFor("the first window is back") { self.app.buttons["add"].isHittable }
+        // It is key again: it takes typing.
+        app.textFields["name"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        app.keyboards.keys["H"].tap()
+        XCTAssertEqual(text("greeting"), "Hello, H.")
+    }
+
     func testRotation() {
         let portrait = text("size")
         app.buttons["add"].tap()
