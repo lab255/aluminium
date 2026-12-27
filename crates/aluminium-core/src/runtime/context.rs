@@ -554,17 +554,16 @@ pub(crate) fn hold_anchor(widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
     else {
         return;
     };
-    let owner = {
+    let owners: Vec<_> = {
         let Ok(inner) = core.try_borrow() else {
             return;
         };
-        inner
-            .tree
-            .cell_of_widget(widget)
-            .and_then(|cell| inner.owners.owner(cell.table))
+        let cells = inner.tree.cells_of_widget(widget);
+        let owner = |cell: crate::protocol::CellKey| inner.owners.owner(cell.table);
+        cells.into_iter().filter_map(owner).collect()
     };
-    if let Some(owner) = owner {
-        owner.anchor_held(widget, open);
+    for owner in owners {
+        owner.anchor_held(widget, open.clone());
     }
 }
 

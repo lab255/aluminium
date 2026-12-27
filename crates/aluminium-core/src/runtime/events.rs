@@ -134,9 +134,11 @@ impl UiCore {
                 .inner
                 .borrow()
                 .tree
-                .cell_of_widget(*id)
-                .map(|cell| (cell.table, event.clone())),
-            _ => None,
+                .cells_of_widget(*id)
+                .into_iter()
+                .map(|cell| (cell.table, event.clone()))
+                .collect(),
+            _ => Vec::new(),
         };
         if self.is_client_event(&event) {
             let window = self.event_window(&event);
@@ -159,7 +161,7 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
-        if let Some((table, event)) = hosted {
+        for (table, event) in hosted {
             let _ = self.route_to_owner(table, event);
         }
         let flow = match owned {
@@ -1001,6 +1003,15 @@ impl CoreInner {
         match self.place_in_tree(id) {
             Some(Place::Widget(w)) => self.tree.widget_within(w, ancestor),
             _ => false,
+        }
+    }
+
+    /// Whether what widget `id` is in is shown, also for one a component
+    /// made outside the tree.
+    pub(crate) fn shows_widget(&self, id: WidgetId) -> bool {
+        match self.place_in_tree(id) {
+            Some(Place::Widget(w)) => self.tree.shows(w),
+            place => place.is_some(),
         }
     }
 

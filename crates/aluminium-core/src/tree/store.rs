@@ -816,8 +816,8 @@ impl Tree {
     }
 
     /// Whether the live widget `widget` is scrolled out of view: its box
-    /// on screen ([`Self::window_rect`]) misses the box of a scroll view it
-    /// is in, which is that scroll view's visible region. A widget not laid
+    /// on screen ([`Self::window_rect`]) misses the box of a scroll view or
+    /// table it is in, which is that one's visible region. A widget not laid
     /// out is not.
     pub(crate) fn scrolled_out(&self, widget: WidgetId) -> bool {
         let (Some(rect), Some(&start)) =
@@ -831,19 +831,27 @@ impl Tree {
                 || rect.y >= view.y + view.height
                 || rect.y + rect.height <= view.y
         };
-        let mut key = self.nodes.get(start).and_then(|n| n.parent);
+        let mut key = self.around(start);
         while let Some(k) = key {
             let Some(node) = self.nodes.get(k) else {
                 return false;
             };
-            if node.kind == ElementKind::Scroll {
-                if let Some(view) = node.widget.and_then(|w| self.window_rect(w)) {
-                    if misses(view) {
-                        return true;
-                    }
+            // A table whose backend does not say how far it is scrolled has
+            // its rows anywhere.
+            let clips = |w: &WidgetId| match node.kind {
+                ElementKind::Scroll => true,
+                ElementKind::Table => {
+                    let geometry = self.geometry.as_ref();
+                    geometry.is_some_and(|g| g.scroll_offset(*w).is_some())
+                }
+                _ => false,
+            };
+            if let Some(view) = node.widget.filter(clips).and_then(|w| self.window_rect(w)) {
+                if misses(view) {
+                    return true;
                 }
             }
-            key = node.parent;
+            key = self.around(k);
         }
         false
     }
@@ -873,14 +881,31 @@ impl Tree {
         {
             return false;
         }
+        self.shown(key)
+    }
+
+    /// Whether widget `id` is one of the tree's, not one a component made.
+    pub(crate) fn knows(&self, id: WidgetId) -> bool {
+        self.widget_lookup.contains_key(&id)
+    }
+
+    /// Whether neither `key` nor anything it is in is hidden.
+    fn shown(&self, key: LKey) -> bool {
         let mut at = Some(key);
         while let Some(node) = at.and_then(|key| self.nodes.get(key)) {
             if node.hidden {
                 return false;
             }
-            at = node.parent;
+            at = at.and_then(|key| self.around(key));
         }
         true
+    }
+
+    /// [`Self::shown`], for a widget of the tree.
+    pub(crate) fn shows(&self, widget: WidgetId) -> bool {
+        self.widget_lookup
+            .get(&widget)
+            .is_some_and(|key| self.shown(*key))
     }
 
     /// Whether the live widget `widget` is `ancestor` or inside it.
@@ -895,11 +920,23 @@ impl Tree {
             if key == target {
                 return true;
             }
-            match self.nodes.get(key).and_then(|n| n.parent) {
-                Some(parent) => key = parent,
+            match self.around(key) {
+                Some(outer) => key = outer,
                 None => return false,
             }
         }
+    }
+
+    /// What `key` is in: its parent, or for the root of a table's cell,
+    /// which has none, the table. Every walk outwards that is about what the
+    /// user sees goes by this; `Node::parent` alone is for layout and native
+    /// parents, for which each cell is a root of its own.
+    pub(crate) fn around(&self, key: LKey) -> Option<LKey> {
+        let node = self.nodes.get(key)?;
+        node.parent.or_else(|| {
+            let cell = self.cells.iter().find(|c| c.root == key)?;
+            self.widget_lookup.get(&cell.cell.table).copied()
+        })
     }
 
     /// Give widget `widget`'s node a natural height (`None`: its kind's
@@ -2280,16 +2317,33 @@ impl Tree {
         (size.width.ceil(), size.height.ceil())
     }
 
-    /// The table cell whose root holds widget `id`, if one does.
-    pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
+    /// The table cells widget `id` is in, the innermost first: more than one
+    /// in a table in a table's cell.
+    pub(crate) fn cells_of_widget(&self, id: WidgetId) -> Vec<crate::protocol::CellKey> {
+        let mut cells = Vec::new();
         if self.cells.is_empty() {
-            return None;
+            return cells;
         }
-        let mut key = *self.widget_lookup.get(&id)?;
-        while let Some(parent) = self.nodes[key].parent {
-            key = parent;
+        let mut at = self.widget_lookup.get(&id).copied();
+        while let Some(key) = at {
+            at = self.around(key);
+            if self.nodes[key].parent.is_none() {
+                let cell = self.cells.iter().find(|c| c.root == key);
+                cells.extend(cell.map(|c| c.cell));
+            }
         }
-        self.cells.iter().find(|c| c.root == key).map(|c| c.cell)
+        cells
+    }
+
+    /// The roots of the cells of `table`, in reading order.
+    pub(crate) fn cell_roots(&self, table: WidgetId) -> Vec<LKey> {
+        let of_table = |c: &&TreeCell| c.cell.table == table;
+        let mut cells: Vec<_> = self.cells.iter().filter(of_table).collect();
+        cells.sort_by(|a, b| {
+            let ((ax, ay), (bx, by)) = (a.origin, b.origin);
+            ay.total_cmp(&by).then(ax.total_cmp(&bx))
+        });
+        cells.into_iter().map(|c| c.root).collect()
     }
 
     /// The table cells whose content changed since it was last laid out or

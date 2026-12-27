@@ -101,8 +101,24 @@ unscrolled. `None`
 means the widget is gone, has no frame yet, or the core is in the middle of
 something: keep the ring there is until the next batch.
 
-**A surface that paints nothing** (no background, border, material, shadow or
-corners) clips its children, but not the ring: it is there for layout or
+**A surface with a role** (`Prop::SurfaceRole`) is a clip by that alone:
+only a backend with `surface_roles` is sent one, and paints it itself.
+
+| Role | A clip, because the backend draws |
+|---|---|
+| `Group`, `Card` | a filled, rounded box (libadwaita's `card`) |
+| `Popover` | a filled, rounded panel with a shadow |
+| `Sidebar` | a fill or the sidebar material, square (`sidebar-pane`) |
+| `Toolbar` | the header bar's fill, square |
+| `Banner` | a fill: square on GNOME, rounded on macOS |
+
+All six count, on every backend alike; what differs is the look. Without the
+capability a role is the theme's background, which is a clip as well. Its room
+is the surface's whole frame: no GNOME role draws a border inside that. A
+backend that does has to be asked for its width first.
+
+**A surface that paints nothing** (no role, background, border, material,
+shadow or corners) clips its children, but not the ring: it is there for layout or
 input only, and a ring that ended there would end at nothing. `clip` never
 names one. A backend that nests its children in it must paint the ring in
 `clip` instead.
@@ -236,7 +252,7 @@ cell or header**, or tables and lists drift apart.
 | W2 | Two swatches' rings have 2 points between them, inside the same press area: 1 at each side, and both below, so that the grid starts on the theme's step. A press anywhere in that area is of the colour it went down on, and a palette that changes meanwhile cancels it. The colour keeps the theme's radius (Fluent 2) and the ring is concentric (4). AppKit's are as they were | `a_swatchs_ring_is_clear_of_the_next_one` (core) |
 | W5, rails and square | The colours end inside the border with round corners of their own | `the_pickers_colours_follow_their_frames_corners` (core) |
 | W6, W7 | On Windows and GNOME the core no longer draws a focused button, checkbox, radio, switch or slider a border in the ring's colour. The backend draws the whole ring, and only while the window shows focus cues | `a_windows_or_gnome_controls_focus_is_drawn_once`, `a_ring_is_round_what_a_control_paints_…` |
-| Ring outside checkboxes, switches and radio buttons | Rule 1: `UiCore::focus_ring` | `a_rings_side_without_room_moves_in_alone`, `a_ring_is_cut_with_a_control_scrolled_half_away`, `a_ring_names_the_nearest_clip_…`, `a_ring_stays_in_its_pane_…`, `a_rings_room_ends_before_a_classic_scroll_bar`, `a_rings_room_in_a_cell_…`, `the_kits_forms_and_lists_leave_a_ring_its_room` |
+| Ring outside checkboxes, switches and radio buttons | Rule 1: `UiCore::focus_ring` | `a_rings_side_without_room_moves_in_alone`, `a_ring_is_cut_with_a_control_scrolled_half_away`, `a_ring_names_the_nearest_clip_…`, `a_ring_stays_in_its_pane_…`, `a_ring_stays_in_a_surface_its_role_paints`, `a_rings_room_ends_before_a_classic_scroll_bar`, `a_rings_room_in_a_cell_…`, `the_kits_forms_and_lists_leave_a_ring_its_room` |
 | W8 | Under a contrast theme every outline and divider is the text's colour | `a_contrast_themes_outlines_are_its_texts_colour` (core) |
 | Segments' press area | Rule 6. The track takes a press in the 2 points round its painted segments for the segment there, so what is pressed is as high as the control: 32 on Windows, 34 on GNOME, and 24, or what its text needs (27 with Fluent's), for `ControlSize::Small`, which an author has to ask for. No new surface | `a_segments_target_is_as_high_as_its_track` |
 | Radii | Rule 3, fitted once | `a_surfaces_radii_arrive_fitted_in_proportion` |

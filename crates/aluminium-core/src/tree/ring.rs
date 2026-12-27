@@ -3,7 +3,7 @@
 
 use super::store::{LKey, Node};
 use super::Tree;
-use crate::protocol::{ColorValue, CornerRadii, NativeParent, Prop, Rect, WidgetId};
+use crate::protocol::{ColorValue, CornerRadii, NativeParent, Prop, Rect, SurfaceRole, WidgetId};
 use crate::theme::{rings_its_parts, rings_outside};
 use crate::view::ElementKind;
 
@@ -61,14 +61,32 @@ fn radii(node: &Node, frame: Rect) -> CornerRadii {
     radii.unwrap_or_default().fitted(frame.width, frame.height)
 }
 
+/// Whether a backend with [`Capabilities::surface_roles`], the only one that
+/// is sent roles, fills a surface for `role` by itself, so that its edge can
+/// be seen. All do for each there is, as the theme's look for a role on the
+/// others has a background too; a new role has to be decided on here.
+///
+/// [`Capabilities::surface_roles`]: crate::Capabilities::surface_roles
+fn fills(role: SurfaceRole) -> bool {
+    match role {
+        // A rounded box: libadwaita's `card`.
+        SurfaceRole::Group | SurfaceRole::Card => true,
+        // A rounded panel with a shadow.
+        SurfaceRole::Popover => true,
+        // Square and filled, with no outline besides.
+        SurfaceRole::Sidebar | SurfaceRole::Toolbar | SurfaceRole::Banner => true,
+    }
+}
+
 /// Whether surface `node` can be seen to clip what is in it: it has an
-/// outline of its own. Every surface clips its children, but one that
-/// paints nothing and is square is there for layout or input only, and a
-/// ring that ended at it would end at nothing.
+/// outline of its own, or one its role gives it. Every surface clips its
+/// children, but one that paints nothing and is square is there for layout
+/// or input only, and a ring that ended at it would end at nothing.
 fn clips(node: &Node) -> bool {
     paints(node)
         || node.applied_props.iter().any(|p| match p {
             Prop::Material(material) => material.is_some(),
+            Prop::SurfaceRole(role) => role.is_some_and(fills),
             Prop::Shadow(shadow) => shadow.is_some(),
             Prop::CornerRadius(r) => *r > 0.0,
             Prop::CornerRadii(r) => *r != CornerRadii::all(0.0),
