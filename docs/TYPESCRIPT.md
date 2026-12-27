@@ -315,10 +315,26 @@ run({ title: 'Names' }, () => {
 });
 ```
 
-A child whose key survives keeps its native widget, with its focus and
-typed text, wherever it moves; one whose key goes is removed, and its
-signals and handlers with it. Children without keys are rebuilt when the
-closure runs again.
+A child whose key survives keeps its native widget, with its focus, typed
+text and a composition in progress, wherever it moves; one whose key goes is
+removed, and its signals and handlers with it. The children of a `Dyn`'s view
+are matched in the same way, and the rows of a form, the cells of a grid and
+the rows of a `List`: see [What keeps its widget](REACTIVITY.md#what-keeps-its-widget).
+
+Without keys, a row of a form goes by its `label` and a section by its
+`title`, and everything else by its order and kind. So one that comes or goes
+leaves the others alone, but of several of one kind in a row (three text
+fields) only a key tells which one left. Three things to know:
+
+* A `key` belongs to its list of siblings. It is unique there, may be on some
+  of them only, and never matches a key in another list. Of two children with
+  one key the first is the first and the second the second, and the console
+  says so once.
+* In a form the label wins: where two rows swap their labels, their fields
+  swap places too. Give the rows a `key` if the fields are to stay and only
+  the labels to change.
+* On an only child, another `key` makes another view. Use it where one `Dyn`
+  shows different pages or records: `ui.Page({ key: page.get() }, …)`.
 
 **Handles** act on a component from outside its props:
 `handle: createHandle()` for any, with `focus()`; `ui.LogView.handle()`
@@ -1242,8 +1258,8 @@ Rust-only surface with no TS equivalent: `width_percent`, and what the tree-ops 
 * **No JSX.** Builder calls only.
 * **Rebuilds patch, keys move.** A `Dyn` re-run patches the existing
   widgets where the new view has the same kind and props (so focus and
-  typed text survive) and rebuilds the rest. `List(items, render)` matches
-  rows by position; give it `key(item, index)` and a row whose key survives
+  typed text survive) and mounts the rest. `List(items, render)` matches
+  rows in order; give it `key(item, index)` and a row whose key survives
   keeps its widgets through insertions, removals and reorders. `Show`'s
   false branch mounts an empty `Column`.
 * **Builder-scoped state dies on rebuild.** Signals and effects created
@@ -1333,22 +1349,15 @@ Within `ui`:
 
 * A widget prop cannot undo what its component sets: an empty `a11yLabel`
   or `tooltip`, or `a11yHidden: false`, means "not given".
-* The rows of a `ui.Form` or `ui.Section`, the cells of a `ui.Grid`, the
-  panes of a `ui.SplitView` and other children a component builds something
-  around are matched by position, keys or not. Adding, removing or moving
-  one gives the controls after it to their neighbours or mounts them again.
-  In a form, a removed field can move the focus to its neighbour, and so
-  put typing into the wrong field. A
-  `Field`'s `error`, `help` and `subtitle` can come and go freely if they
-  are given from the start (as a closure that returns `''`).
+* The panes of a `ui.SplitView` are matched by position, keys or not: they
+  are fixed for its native widget. Another number of panes mounts it again.
 * A percentage `minHeight` does nothing yet, on any component; `height`
   takes one, and so do the widths.
 * A prop that changes what a component is made of mounts its content again:
-  `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
-  becomes empty or stops being; `scroll` of `ui.Page`; `role` of
+  `scroll` of `ui.Page` (the scroll view is the native parent of all in it,
+  and a widget cannot change its native parent); `role` of
   `ui.Surface` to or from `'None'` (`'Group'` is the default, unlike
-  Rust's `Surface::new()`); `autosave` of a split; `label` of `ui.Sidebar`,
-  and of a `ui.Table` the platform does not draw, when it comes or goes;
+  Rust's `Surface::new()`); `autosave` of a split;
   `controlSize` of a stack, grid or page that is itself in a cell of a
   `ui.Grid`.
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of

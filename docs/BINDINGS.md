@@ -267,13 +267,11 @@ from it.
   that comes, changes or goes on a composite leaves the native widgets in it
   and in its slots mounted, with their focus and text (a hidden or disabled
   control gives up the focus). So do the kind's own props, except those that
-  change what it is made of: a `Group`'s or `Section`'s `title`, and a
-  `Field`'s or `LabeledContent`'s `label`, between empty and not; a `Page`'s
-  `scroll`; a `Surface`'s `role` to or from `None`; a split's `autosave`; a
+  change what it is made of: a `Page`'s `scroll` (the scroll view is the
+  native parent of all in it, and no op moves a widget to another); a `Surface`'s `role` to or from `None`; a split's `autosave`; a
   `Table`'s `columns` and `header`; a `List`'s `buildRows`; a control's
   `controlStyle`; and the `controlSize` of a stack, `Grid` or `Page` that is
-  itself in a cell of a `Grid`. A `Sidebar`, and a `Table` drawn by the
-  core, get a new widget when their `label` comes or goes. A theme that
+  itself in a cell of a `Grid`. A theme that
   changes the tier of a control (native or drawn) gives it a new widget,
   with its value and focus.
 * **Slots** are filled with `InsertSlotChild`. A composite in a slot is read
@@ -290,10 +288,10 @@ from it.
   composite fills its first slot. `RemoveNode` on a slotted node takes it
   out of the slot. Putting a child into a slot, moving one or removing one
   leaves the other children mounted: each is matched by its node id, a
-  composite as well as a primitive. Two cases are matched by position
-  instead, and may mount again what comes after the change: children a
-  component builds something around (the rows of a `Form`, the cells of a
-  `Grid`), and the panes of a `SplitView`.
+  composite as well as a primitive, also where the component builds
+  something around the child (the rows of a `Form`, the cells of a `Grid`,
+  which may move from one row to another). The exception is the panes of a
+  `SplitView`, which are fixed for its native widget and matched by position.
 * **Events** come back as `AppEvent::Node` for the composite's id, when the
   binding listens for them: `INVOKED`, `SELECTION` (for `Selected`),
   `ACTIVATED`, `DISMISSED`, and `CONTENT` (split, navigation, title and

@@ -197,6 +197,13 @@ Grid::new()
     .row([GridItem::new(Text::new("Email:")), GridItem::new(TextInput::new())])
 ```
 
+When a grid is built again with other rows, each row that is still there keeps
+its cells' widgets. Rows are matched in order, a row by what its cells are;
+where several rows are alike and one comes, goes or moves, know them by a
+key: `Grid::keyed_row(key, cells)`, and `GridItem::key` for a cell among the
+others of its row. See
+[What keeps its widget](REACTIVITY.md#what-keeps-its-widget).
+
 `.collapse(GridCollapse::Stack)` makes a grid stack when it is too narrow
 for its columns: while the grid's own width is less than its columns'
 minimum widths plus the gaps between them, its cells lay out as one

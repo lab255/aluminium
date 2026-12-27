@@ -284,22 +284,74 @@ signal read *in its body* changes. The previous subtree's *reactive* state —
 effects, signals, `on_cleanup`s created inside the builder — is disposed via
 its scope and built anew, exactly as if the subtree had been unmounted. The
 *native* side is cheaper: the runtime diffs the freshly built views against
-the existing widget tree **positionally** and reuses whatever still matches.
+the existing widget tree and reuses whatever still matches.
 
-The reuse rule, precisely: child *i* of the new build is patched onto child
-*i* of the old tree when (a) both are the same element kind (`Text` onto
-`Text`, `Row` onto `Row`, a nested `Dyn` onto a nested `Dyn`, …) and (b) the
-new element supplies every prop the old node has ever applied — a
-conditional prop that disappeared this build (say a `.bold()` behind an
-`if`) disqualifies the node, because reuse would freeze the stale value. A
+### What keeps its widget
+
+**What the app did not change keeps its widget**, and with it the focus, the
+caret, the undo history, a composition in progress and the scroll position.
+Each view of a new build looks for the child it takes over among the old
+children of the same parent:
+
+1. **By key.** `View::key` in Rust, the `key` prop in TypeScript. A key
+   matches an equal key and nothing else, wherever the child is now.
+2. **By name**, without a key: a form row goes by its label and a section by
+   its title, where as many of the old rows have it as of the new.
+3. **By order**, the rest: between the neighbours that did match, a view takes
+   over a child of the same element kind (`Text` onto `Text`, `Row` onto
+   `Row`, a nested `Dyn` onto a nested `Dyn`). Where not all can, those the
+   user may have something in (a field, a scroll view, a box) go before
+   texts, dividers and images.
+
+What finds no child is mounted, by itself: the ones after it are not touched.
+A child no view takes is unmounted.
+
+So a banner that comes, a row that goes and a heading that becomes a button
+leave the fields around them alone, with no key. What order cannot tell is
+which of several alike left: of three text fields in a `Column`, two remain,
+and they are taken for the first two. Give such children a key:
+
+```rust
+let field = |name: &str| View::from(TextInput::new().placeholder(name)).key(name);
+```
+
+About keys:
+
+* A key belongs to its list of siblings: the children of one container, the
+  rows of one section, the cells of one grid row. It is unique there; one in
+  another list is another key, so a view never moves to another parent.
+* Of two siblings with one key the first takes over the first and the second
+  the second, and a debug build says so once.
+* Keyed and unkeyed siblings mix: a view without a key never takes over the
+  widget of one with a key.
+* On an only child, and on the view a `Dyn` builds, another key means another
+  view. Give a page a key where one `Dyn` shows different pages, or the editor
+  of a record the record's id: otherwise controls that are alike keep what the
+  user typed, and the page its scroll position, from one to the next.
+* The label wins in a form. Two rows whose labels swap are taken for two rows
+  that changed places, and their fields go along. If only the labels changed,
+  a key on each row settles it. A label with a count in it, or one in another
+  language, goes by its order. The rows of a `Grid` have no name: they go by
+  their key and then their order.
+
+A view whose child was found is patched onto it, unless the old node has a
+prop applied that the new build does not give and that has no default (a
+conditional `.bold()` behind an `if`): reuse would freeze the stale value, so
+the node is replaced. A tooltip, an accessibility prop, a control size or a
+context menu that is not given any more is reset. A
 patched node keeps its native widget and layout node; its style is re-set
 only if changed, each prop goes through an equality cutoff (identical values
 emit nothing), event handlers are rebound to the new closures, its dynamic
 props get fresh effects, and its children reconcile recursively. Nested
 `Dyn`s reuse their host and reconcile on their next run, so reuse cascades.
-At the **first mismatch**, the old children from that position on are
-destroyed and the rest of the new build mounts fresh — the guarantee is a
-*prefix* guarantee, not a diff of arbitrary edits.
+
+Some things still mount their content again:
+
+* the panes of a `SplitView`, which are fixed for its native widget and go by
+  position;
+* `Page::scroll` when it changes: the scroll view is the native parent of all
+  that is in it, and the protocol has no way to give a widget another parent;
+* a text input that loses its accessible name: it is taken for another input.
 
 Two consequences worth internalizing:
 
@@ -308,9 +360,10 @@ Two consequences worth internalizing:
 * Reuse preserves *widget* identity, not *state* identity. Signals created
   inside the builder still die on every rebuild — keep long-lived state
   outside (see "Scopes and ownership"). Native-local state (an input's
-  caret, focus) survives only because the widget survives; under positional
-  reuse it stays with the *position*, not the row's data. If rows carry
-  native-local state and the list reorders or filters, use `list_keyed`.
+  caret, focus) survives only because the widget survives; among rows alike
+  and without keys it goes by their *order*, not the row's data. If rows
+  carry native-local state and the list reorders or filters, use
+  `list_keyed`.
 
 Which of the two granularities fires is decided purely by **where the read
 happens**:
@@ -394,9 +447,9 @@ List(
   and because the placeholder is a different element kind, the native
   widgets are rebuilt on every flip too. If you need state to survive, own
   it outside the `show`.
-* `list(items, render)`: one view per item, stacked in a `Column`. It is
-  **positionally reconciled**: when `items()` changes, row `i`'s new view
-  patches row `i`'s old widgets under the reuse rule above. Filtering a
+* `list(items, render)`: one view per item, stacked in a `Column`. Its rows
+  are **matched in order**: when `items()` changes, rows of one kind are
+  patched onto the old ones under the reuse rule above. Filtering a
   list down to a subset therefore destroys only the rows past the new
   length and creates nothing; a keystroke that filters 300 visually
   identical rows emits a handful of `SetProp`s instead of 300 destroys and
