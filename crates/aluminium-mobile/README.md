@@ -47,10 +47,11 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   loss — unparseable input reverts the display and emits nothing.
 * `WidgetKind::Divider` is a `UIView` filled with the platform separator
   color; the 1 pt frame is the line, so orientation flips need no restyle.
-* Scene lifecycle, with one scene: the app's `Info.plist` declares a
-  `UIApplicationSceneManifest` with `UIApplicationSupportsMultipleScenes`
-  false, and the backend names its own scene delegate. UIKit stops an app
-  linked with the iOS 27 SDK at launch if it does not use scenes.
+* Scene lifecycle, with one scene: UIKit stops an app linked with the iOS 27
+  SDK at launch if it does not use scenes, so the backend names its own scene
+  delegate. The app's `Info.plist` needs no `UIApplicationSceneManifest`; if
+  it has one, `UIApplicationSupportsMultipleScenes` must be false and it must
+  list no scene configurations.
 
 ## Known gaps
 
@@ -154,8 +155,7 @@ exported `extern "C"` symbol — see the `launch` rustdoc for both patterns).
 
 3. `project.yml` (xcodegen): an `application` target with `main.m` as the
    only source; link `libmy_app.a` plus `UIKit.framework`; add an
-   `Info.plist` with the scene manifest above (see
-   `examples/ipad-rs/Info.plist`).
+   `Info.plist` (see `examples/ipad-rs/Info.plist`).
 4. `xcodegen && open MyApp.xcodeproj`, then build & run.
 
 ### What to verify first on a simulator

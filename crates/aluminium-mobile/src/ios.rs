@@ -2251,9 +2251,10 @@ fn capabilities() -> Capabilities {
 ///   int main(int argc, char *argv[]) { aluminium_main(); }
 ///   ```
 ///
-/// The app's `Info.plist` must declare a `UIApplicationSceneManifest` with
-/// `UIApplicationSupportsMultipleScenes` false and no scene configurations:
-/// the backend names its own scene delegate.
+/// The app's `Info.plist` needs no `UIApplicationSceneManifest`: the backend
+/// names its own scene delegate. If it has one,
+/// `UIApplicationSupportsMultipleScenes` must be false and it must list no
+/// scene configurations.
 ///
 /// # Panics
 ///
