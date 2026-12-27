@@ -8,7 +8,7 @@
 //!    of its parts. A key matches an equal key and nothing else. Of equal
 //!    keys in one list the first matches the first, and so on.
 //! 2. **Name.** Without a key: a form row's label, a section's title. Only
-//!    where one row on each side has it.
+//!    where as many rows on each side have it, the first for the first.
 //! 3. **Order.** The rest, between the neighbours that did match, and only
 //!    with a child of the same kind.
 //!
@@ -220,21 +220,21 @@ fn by_key(from: &[Unit<'_>], to: &[Unit<'_>], pairs: &mut Pairs) {
 }
 
 fn by_name(from: &[Unit<'_>], to: &[Unit<'_>], pairs: &mut Pairs) {
-    /// The index of each name, `None` for one there twice.
-    fn names<'a>(units: &[Unit<'a>]) -> HashMap<&'a str, Option<usize>> {
-        let mut names = HashMap::new();
+    fn names<'a>(units: &[Unit<'a>]) -> HashMap<&'a str, Vec<usize>> {
+        let mut names: HashMap<_, Vec<_>> = HashMap::new();
         for (i, unit) in units.iter().enumerate() {
             if let Some(name) = unit.name() {
-                let once = names.entry(name).and_modify(|index| *index = None);
-                once.or_insert(Some(i));
+                names.entry(name).or_default().push(i);
             }
         }
         names
     }
     let from = names(from);
-    for (name, index) in names(to) {
-        if let (Some(new), Some(Some(old))) = (index, from.get(name)) {
-            pairs.add(*old, new);
+    for (name, new) in names(to) {
+        if let Some(old) = from.get(name).filter(|old| old.len() == new.len()) {
+            for (old, new) in old.iter().zip(new) {
+                pairs.add(*old, new);
+            }
         }
     }
 }
@@ -543,15 +543,17 @@ mod tests {
     }
 
     #[test]
-    fn a_name_stands_in_for_a_key_where_it_is_the_only_one() {
+    fn a_name_stands_in_for_a_key() {
         let old = named(&["Name", "Email"]);
         let new = named(&["Phone", "Email", "Name"]);
         assert_eq!(matched(&old, &new), [None, Some(1), Some(0)]);
-        // Two of one name go by order between their neighbours.
+        // Two of one name are the first and the second of it.
         let old = named(&["A", "Address", "Address", "B"]);
         let new = named(&["New", "A", "Address", "Address", "B"]);
         let kept = [None, Some(0), Some(1), Some(2), Some(3)];
         assert_eq!(matched(&old, &new), kept);
+        let new = named(&["New", "Address", "Address"]);
+        assert_eq!(matched(&old[2..6], &new), [None, Some(0), Some(1)]);
     }
 
     #[test]
