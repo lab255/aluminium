@@ -203,7 +203,9 @@ One exception keeps program order: a handle that sends to its widget
 directly (`WebViewHandle::post_message`, `LogHandle::append`) first runs the
 effects queued by the writes before it. `url.set(next); web.post_message(m)`
 sets the page's address before posting the message, as written; a write
-after the call is still batched.
+after the call is still batched. In the builder of a scope
+(`ThemeScope::new_with`, a component given a function) a command waits, as
+[below](#the-order-of-a-rebuild).
 
 ## Scopes and ownership
 
@@ -293,8 +295,10 @@ caret, the undo history, a composition in progress and the scroll position.
 Each view of a new build looks for the child it takes over among the old
 children of the same parent:
 
-1. **By key.** `View::key` in Rust, the `key` prop in TypeScript. A key
-   matches an equal key and nothing else, wherever the child is now.
+1. **By key.** `View::key` in Rust, the `key` prop in TypeScript. What counts
+   is the *path*: every key from the outermost scope around the view to the
+   view's own, in order. A path matches an equal whole path and nothing else,
+   wherever the child is now.
 2. **By name**, without a key: a form row goes by its label and a section by
    its title, where as many of the old ones have it as of the new. A name
    counts among one kind: a section, a `Field` and a `NavigableRow` that are
@@ -329,8 +333,14 @@ About keys:
   widget of one with a key.
 * Keys of another type match nothing: a `list_keyed` whose keys were numbers
   and are now texts mounts all its rows new.
-* A key holds inside whatever passes the view through: a `ThemeScope`, a
-  `ControlSizeScope`, a pane. What such a scope builds later counts too.
+* What passes a view through (a `ThemeScope`, a `ControlSizeScope`) has a key
+  of its own beside the view's, and neither replaces the other. A path of
+  which any part changes, or that gains or loses a key, is another one, and
+  mounts new. A scope without a key adds nothing. It makes no difference
+  whether a scope is given its view or a function that builds it.
+* Each way to make a list has keys of its own kind: the rows of a
+  `list_keyed` never match those of a `list_keyed_with`, nor the children of
+  a stack with the same keys.
 * On an only child, and on the view a `Dyn` builds, another key means another
   view. Give a page a key where one `Dyn` shows different pages, or the editor
   of a record the record's id: otherwise controls that are alike keep what the
@@ -355,6 +365,34 @@ only if changed, each prop goes through an equality cutoff (identical values
 emit nothing), event handlers are rebound to the new closures, its dynamic
 props get fresh effects, and its children reconcile recursively. Nested
 `Dyn`s reuse their host and reconcile on their next run, so reuse cascades.
+
+#### The order of a rebuild
+
+A `Dyn` that runs again goes through these steps:
+
+1. the `on_cleanup`s of its last build run;
+2. its builder runs, and then the builders of all the scopes among the
+   views it gave, since what they build has part in the matching;
+3. the views are matched, and the widgets that no view takes are unmounted;
+4. the views are patched or mounted, in order.
+
+So in step 2 the widgets of before are still there, and nothing new is. What
+the builder of a scope asks of a handle then (`focus`, `post_message`,
+`append`, `scroll_to` and all others that act on a widget) is held, and done
+at the scope's turn in step 4, when the views in front of it are mounted:
+
+* The widget is looked up then, so the command reaches the new one. The
+  commands go out in the order they were given, also from scopes in scopes.
+* A `bool` that tells whether a command was sent is `true` for "taken". If
+  there is no widget at the scope's turn, or the scope is never mounted, the
+  command is dropped.
+* What is read through a handle (`is_focused`, a position) is as it was
+  before the rebuild. Read it in a handler or an effect instead.
+
+A command from anywhere else, an event handler or an effect that runs after
+the mount, is sent at once.
+
+#### What is still mounted again
 
 Some things still mount their content again:
 

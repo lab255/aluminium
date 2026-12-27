@@ -52,13 +52,16 @@ function row({ kind, id, label: text, key }: Row): View {
   }
 }
 
+/** Content that is built with the scope: JavaScript may give a function here, which the types do not offer. */
+const built = (view: () => View) => view as unknown as View;
+
 /** A row in the scopes it has. */
 function scoped(of: Row): View {
   const [outer, size, inner] = of.scopes ?? [];
   const themed = (view: View, scope?: { key?: string } | null) =>
     scope ? ui.ThemeScope({ theme: 'system', key: scope.key }, view) : view;
   const view = themed(row(of), inner);
-  const sized = !size ? view : ui.ControlSizeScope({ controlSize: 'small', key: size.key }, size.late ? () => view : view);
+  const sized = !size ? view : ui.ControlSizeScope({ controlSize: 'small', key: size.key }, size.late ? built(() => view) : view);
   return themed(sized, outer);
 }
 

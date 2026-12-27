@@ -1,6 +1,7 @@
 // What the app did not change keeps its widget: a field someone is composing
 // in, while what is around it changes and changes back, for stable.json.
-import { Column, Dyn, List, run, signal, Text, TextInput, ui } from 'aluminium';
+import { Column, Dyn, List, run, signal, Text, TextInput, ui, createHandle } from 'aluminium';
+import type { View } from 'aluminium';
 
 const warnings = signal<string[]>([]);
 const warn = console.warn;
@@ -10,6 +11,8 @@ console.warn = (...args: unknown[]) => {
   else warn(...args);
 };
 
+/** Content that is built with the scope: JavaScript may give a function here, which the types do not offer. */
+const built = (view: () => View) => view as unknown as View;
 const input = (name: string) => ui.TextInput({ a11yLabel: name });
 const kept = () => input('Kept');
 const other = () => input('Other');
@@ -17,7 +20,7 @@ const field = (label: string, key?: string) => ui.Field({ label, key }, input(la
 const form = (...rows: ReturnType<typeof ui.Field>[]) => ui.Form({}, ui.Section({ title: 'Account' }, ...rows));
 const place = signal<string | null>('inbox');
 const late = (name: string, outer: string | undefined, key: string) =>
-  ui.ControlSizeScope({ controlSize: 'small', key: outer }, () => ui.TextInput({ a11yLabel: name, key }));
+  ui.ControlSizeScope({ controlSize: 'small', key: outer }, built(() => ui.TextInput({ a11yLabel: name, key })));
 const some = <T>(when: boolean, ...what: T[]): T[] => (when ? what : []);
 
 /** Each: what is shown while its change is not there, and while it is. */
@@ -145,13 +148,14 @@ const renamed = Dyn(() => {
 
 /** A scope that is built before what is in front of it is mounted asks for the focus there. */
 const turn = signal(0);
-const asked = ui.TextInput.handle();
+const asked = createHandle();
 const asks = Dyn(() => {
   const now = turn.get();
-  const scope = ui.ControlSizeScope({ controlSize: 'small' }, () => {
+  const content = built(() => {
     if (now > 0) asked.focus();
     return Text('asks');
   });
+  const scope = ui.ControlSizeScope({ controlSize: 'small' }, content);
   return ui.VStack({}, ui.TextInput({ a11yLabel: `Turn ${now}`, key: now, handle: asked }), scope);
 });
 
@@ -159,7 +163,7 @@ const asks = Dyn(() => {
 const inner = signal('first');
 const scopes = signal(false);
 const byItself = Dyn(() => {
-  const own = ui.ControlSizeScope({ controlSize: 'small' }, () => ui.TextInput({ a11yLabel: 'By itself', key: inner.get() }));
+  const own = ui.ControlSizeScope({ controlSize: 'small' }, built(() => ui.TextInput({ a11yLabel: 'By itself', key: inner.get() })));
   return ui.VStack({}, ...some(scopes.get(), late('Another', undefined, 'first')), own);
 });
 

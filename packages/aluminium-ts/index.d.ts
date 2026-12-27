@@ -435,7 +435,12 @@ export type ThemeColor = ColorTokenName | Color | { light: HexColor; dark: HexCo
 /** A component's length: points, a theme token, or a token times a factor. */
 export type LengthValue = number | LengthTokenName | readonly [token: LengthTokenName, factor: number];
 
-/** Acts on the component it is given to, as its `handle` prop. */
+/**
+ * Acts on the component it is given to, as its `handle` prop. What is asked
+ * of it in a function that builds the content of a `ui.ControlSizeScope`
+ * (JavaScript may give it one) waits until the views in front of the scope are mounted, and goes to the
+ * component that has the handle then, or waits for one that gets it.
+ */
 export interface Handle {
   /**
    * Give the component's control the keyboard. Before the component is

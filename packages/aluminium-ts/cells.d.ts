@@ -102,7 +102,8 @@ export interface CellGridHandle extends Handle {
   /**
    * Write to the grid. What is written while the UI still draws the last
    * frame goes with the next one, in order. If `write` throws, nothing of
-   * it is written.
+   * it is written. In a function that builds the content of a scope `write`
+   * is called at the scope's turn, as for every {@link Handle}.
    */
   update(write: (frame: CellFrame) => void): void;
   /**
