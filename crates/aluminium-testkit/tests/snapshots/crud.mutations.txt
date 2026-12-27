@@ -74,9 +74,9 @@ SetFrame { id: WidgetId(24), frame: Rect { x: 2.0, y: 114.0, width: 216.0, heigh
 SetFrame { id: WidgetId(25), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height: 19.0 } }
 # step 5: Click on "New Contact"
 > Clicked { id: WidgetId(19) }
+Destroy { id: WidgetId(17) }
 Destroy { id: WidgetId(18) }
 Destroy { id: WidgetId(19) }
-Destroy { id: WidgetId(17) }
 Create { id: WidgetId(26), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(27), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(28), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
@@ -215,9 +215,9 @@ SetFrame { id: WidgetId(57), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height:
 # step 19: Focus on Surface[0]
 # step 20: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+Destroy { id: WidgetId(47) }
 Destroy { id: WidgetId(48) }
 Destroy { id: WidgetId(49) }
-Destroy { id: WidgetId(47) }
 Create { id: WidgetId(58), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(59), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(60), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
@@ -319,9 +319,9 @@ SetFrame { id: WidgetId(79), frame: Rect { x: 387.0, y: 234.0, width: 107.0, hei
 # step 32: Focus on Surface[0]
 # step 33: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+Destroy { id: WidgetId(77) }
 Destroy { id: WidgetId(78) }
 Destroy { id: WidgetId(79) }
-Destroy { id: WidgetId(77) }
 Create { id: WidgetId(80), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Name"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(81), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 10 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(82), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }
