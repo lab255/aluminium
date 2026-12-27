@@ -27,15 +27,16 @@ new_key_type! {
 /// looked up in are of this type, so a look costs next to nothing.
 pub(crate) type ByNode<T> = HashMap<NodeId, T, BuildHasherDefault<NodeHasher>>;
 
-/// Spreads the ids of nodes, which are counted up by the core or by the app
-/// itself: nothing is guarded against ids chosen to collide.
+/// Spreads the ids of nodes. An app's client may number them as it likes, in
+/// steps or with a field in the high bits, so every bit of an id counts for
+/// the ends of the hash, which are what a map goes by. Nothing is guarded
+/// against ids chosen to collide.
 #[derive(Default)]
 pub(crate) struct NodeHasher(u64);
 
 impl Hasher for NodeHasher {
     fn finish(&self) -> u64 {
-        // The high bits are the good ones; a map takes both ends.
-        self.0 ^ (self.0 >> 32)
+        self.0
     }
 
     fn write(&mut self, bytes: &[u8]) {
@@ -45,8 +46,55 @@ impl Hasher for NodeHasher {
     }
 
     fn write_u64(&mut self, id: u64) {
-        // 2^64 divided by the golden ratio.
-        self.0 = (self.0.rotate_left(5) ^ id).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // Two rounds of a shift, which brings the high bits down, and a
+        // product, which takes the low ones up. One round leaves
+        // ids in steps in clusters.
+        const SPREAD: u64 = 0xD6E8_FEB8_6659_FD93;
+        let mut mixed = self.0 ^ id;
+        mixed = (mixed ^ (mixed >> 32)).wrapping_mul(SPREAD);
+        mixed = (mixed ^ (mixed >> 32)).wrapping_mul(SPREAD);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+}
+
+#[cfg(test)]
+mod node_hasher_tests {
+    use super::{ByNode, NodeId};
+    use std::collections::HashMap;
+    use std::hash::BuildHasher;
+
+    /// However an app numbers its nodes, a look finds the one at once: few
+    /// share the bits that choose the place in a map (the low ones), and few
+    /// of those the bits compared there (the top seven).
+    #[test]
+    fn ids_in_a_pattern_are_spread() {
+        const MANY: u64 = 1 << 15;
+        let steps = (0..=48).map(|by| (format!("i << {by}"), 1u64 << by));
+        let odd = [3, 1000, 0x0001_0001, 0x0001_0000_0001, 0x9E37_79B9];
+        let odd = odd.map(|by| (format!("i * {by:#x}"), by));
+        for (what, by) in steps.chain(odd) {
+            for base in [0, NodeId::RESERVED, u64::from(u32::MAX) << 16] {
+                let ids = (0..MANY).map(|i| base ^ i.wrapping_mul(by));
+                let hasher = ByNode::<()>::default().hasher().clone();
+                let mut places: HashMap<u64, Vec<u64>> = HashMap::new();
+                for id in ids {
+                    let hash = hasher.hash_one(NodeId(id));
+                    // A map of so many has twice as many places.
+                    let place = hash & (2 * MANY - 1);
+                    places.entry(place).or_default().push(hash >> 57);
+                }
+                let most = places.values().map(Vec::len).max().unwrap_or(0);
+                assert!(most <= 12, "{what} from {base:#x}: {most} at one place");
+                assert!(places.len() as u64 > MANY / 4 * 3, "{what} from {base:#x}");
+                let same = |tops: &Vec<u64>| {
+                    let mut tops = tops.clone();
+                    tops.sort_unstable();
+                    tops.windows(2).filter(|two| two[0] == two[1]).count()
+                };
+                let same: usize = places.values().map(same).sum();
+                assert!(same < MANY as usize / 32, "{what} from {base:#x}: {same}");
+            }
+        }
     }
 }
 
