@@ -2316,7 +2316,12 @@ Without it, the core shows the URL as a label.
   before the page's scripts run. `window.aluminium.postMessage(string)`
   reports `WebViewMessage { id, message }`. `PostWebMessage { id, message }`
   calls `window.aluminium.onmessage(message)` if the page has set it.
-  Messages are delivered in order, and one sent before the page loads
+  Both directions require the main frame and the origin (scheme, host and
+  effective port) committed by the app's latest `Url` load after redirects.
+  A navigation allowed by policy does not change that origin. For pages
+  without a shared origin, including `about:blank`, `data:` and local files,
+  the grant belongs to the loaded document. Other messages are logged and
+  dropped. Messages are delivered in order, and one sent before the page loads
   waits for it.
 * **Failures.** A main-frame load that fails reports
   `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and

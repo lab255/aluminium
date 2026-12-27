@@ -2554,6 +2554,14 @@ fn web_view() -> Scenario {
                 .into()
         })
     })
+    // about:blank has document scope. Exercise both message directions
+    // on the app's own document before navigating to another one.
+    .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
+    .expect_shown("web message ping")
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
+    .click("Post")
+    // The page received the app's message.
+    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
     .web_navigate(Locator::nth(WidgetKind::WebView, 0), PAGE)
     .expect_shown(&format!("web navigated {PAGE}"))
     // Denied by the app's policy: nothing loads.
@@ -2564,12 +2572,6 @@ fn web_view() -> Scenario {
     .expect_shown(&format!("web navigated {PAGE}"))
     .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
     .expect_shown("web title Page")
-    .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
-    .expect_shown("web message ping")
-    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
-    .click("Post")
-    // The page received the app's message.
-    .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
 }
 
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose

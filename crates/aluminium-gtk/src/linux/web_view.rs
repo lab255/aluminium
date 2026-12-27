@@ -68,29 +68,6 @@ pub(crate) const AVAILABLE: bool = cfg!(feature = "webkit");
 #[cfg(feature = "webkit")]
 pub(crate) use imp::*;
 
-/// `s` as a JavaScript string literal: JSON escaping, plus the two line
-/// separators JSON allows raw but JavaScript source does not.
-#[cfg_attr(not(feature = "webkit"), allow(dead_code))]
-pub(crate) fn js_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// `url` with every non-ASCII character percent-encoded as UTF-8, as
 /// WebKit's URL parser encodes it in a path, query or fragment.
 #[cfg_attr(not(feature = "webkit"), allow(dead_code))]
@@ -162,11 +139,13 @@ impl Loads {
     }
 
     /// `LoadEvent::Started`.
-    pub(crate) fn started(&mut self) {
-        if self.outstanding.as_ref().is_some_and(|o| o.decided) {
+    pub(crate) fn started(&mut self) -> bool {
+        let requested = self.outstanding.as_ref().is_some_and(|o| o.decided);
+        if requested {
             self.outstanding = None;
         }
         self.loading = true;
+        requested
     }
 
     /// `LoadEvent::Committed`, with the view's URL then.
@@ -209,11 +188,12 @@ pub(crate) fn without_fragment(url: &str) -> &str {
 #[cfg(feature = "webkit")]
 mod imp {
     use super::super::{dispatch, Shared};
-    use super::{encode_non_ascii, js_string, Loads};
+    use super::{encode_non_ascii, Loads};
     use aluminium_core::protocol::{
         Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
         DEFAULT_WEB_VIEW_RESTARTS,
     };
+    use aluminium_web_bridge::{Bridge, Load};
     use gtk4::gio;
     use gtk4::glib;
     use gtk4::prelude::*;
@@ -243,16 +223,6 @@ mod imp {
     /// The test driver's handler for what the page received (module docs).
     const RECEIVED: &str = "aluminiumReceived";
 
-    /// Defines `window.aluminium` before the page's own scripts run.
-    const BRIDGE: &str = r#"(function () {
-  if (window.aluminium) { return; }
-  var handler = window.webkit.messageHandlers.aluminium;
-  window.aluminium = {
-    onmessage: null,
-    postMessage: function (message) { handler.postMessage(String(message)); }
-  };
-})();"#;
-
     /// A navigation held until the core decides it.
     struct Held {
         decision: webkit6::PolicyDecision,
@@ -270,6 +240,10 @@ mod imp {
         expected: VecDeque<String>,
         /// Which page waiting messages are for.
         loads: Loads,
+        bridge: Bridge,
+        /// The newest expected request and the load WebKit actually started.
+        requested: Load,
+        provisional: Option<Load>,
         /// Messages waiting for the page to finish loading, in order.
         queued: Vec<String>,
         /// The title last reported.
@@ -306,6 +280,12 @@ mod imp {
     }
 
     impl WebState {
+        fn request(&mut self, wanted: &str, load: Load) {
+            self.expected.push_back(wanted.to_owned());
+            self.loads.request(wanted);
+            self.requested = load;
+        }
+
         fn fresh() -> Self {
             WebState {
                 max_restarts: DEFAULT_WEB_VIEW_RESTARTS,
@@ -323,7 +303,7 @@ mod imp {
         pub(crate) fn new(shared: &Rc<Shared>, id: WidgetId) -> Self {
             let manager = webkit6::UserContentManager::new();
             manager.add_script(&webkit6::UserScript::new(
-                BRIDGE,
+                &aluminium_web_bridge::webkit_script(),
                 webkit6::UserContentInjectedFrames::TopFrame,
                 webkit6::UserScriptInjectionTime::Start,
                 &[],
@@ -343,10 +323,22 @@ mod imp {
                 });
             }
 
-            let weak = Rc::downgrade(shared);
+            let (weak, st, page) = (Rc::downgrade(shared), state.clone(), view.downgrade());
             manager.connect_script_message_received(Some(HANDLER), move |_, value| {
-                let message = value.to_str().to_string();
-                send(&weak, Event::WebViewMessage { id, message });
+                let Some(view) = page.upgrade() else { return };
+                let text = value.to_str();
+                let message = {
+                    let state = st.borrow();
+                    // The view URI can already name the provisional destination.
+                    // Wait for commit and require that document's main-frame key.
+                    let sender = state.provisional.is_none()
+                        && state.loads.outstanding.is_none()
+                        && view.uri().is_some_and(|uri| state.bridge.matches_url(&uri));
+                    state.bridge.receive(sender, &text).map(str::to_owned)
+                };
+                if let Some(message) = message {
+                    send(&weak, Event::WebViewMessage { id, message });
+                }
             });
 
             let (weak, st) = (Rc::downgrade(shared), state.clone());
@@ -421,8 +413,7 @@ mod imp {
                 state.url = url.to_string();
                 state.restarts = 0;
                 let wanted = normalize(url);
-                state.expected.push_back(wanted.clone());
-                state.loads.request(&wanted);
+                state.request(&wanted, Load::Declare);
             }
             self.view.load_uri(url);
         }
@@ -447,22 +438,21 @@ mod imp {
                 .map(|u| u.to_string())
                 .filter(|u| !u.is_empty());
             match (failed, shown) {
-                (Some(url), _) => self.open(&url),
+                (Some(url), _) => self.open(&url, Load::Restore),
                 // The app's own reload, as its `Url` is: never put to its
                 // navigation policy.
                 (None, Some(url)) => {
                     {
                         let mut state = self.state.borrow_mut();
                         let wanted = normalize(&url);
-                        state.expected.push_back(wanted.clone());
-                        state.loads.request(&wanted);
+                        state.request(&wanted, Load::Restore);
                     }
                     self.view.reload();
                 }
                 (None, None) => {
                     let url = self.state.borrow().url.clone();
                     if !url.is_empty() {
-                        self.open(&url);
+                        self.open(&url, Load::Restore);
                     }
                 }
             }
@@ -470,12 +460,11 @@ mod imp {
 
         /// Load `url` as the app's own (not asked about), keeping the app's
         /// `Url`.
-        fn open(&self, url: &str) {
+        fn open(&self, url: &str, load: Load) {
             {
                 let mut state = self.state.borrow_mut();
                 let wanted = normalize(url);
-                state.expected.push_back(wanted.clone());
-                state.loads.request(&wanted);
+                state.request(&wanted, load);
             }
             self.view.load_uri(url);
         }
@@ -518,7 +507,7 @@ mod imp {
             if held.new_window {
                 held.decision.ignore();
                 if allow {
-                    self.load(&held.url);
+                    self.open(&held.url, Load::Page);
                 }
             } else if allow {
                 held.decision.use_();
@@ -591,22 +580,17 @@ mod imp {
 
     /// Hand `messages` to the page, in order.
     fn deliver(view: &webkit6::WebView, state: &RefCell<WebState>, messages: Vec<String>) {
-        state.borrow_mut().delivered += messages.len();
         for message in messages {
-            deliver_one(view, &message);
+            let Some(script) = state.borrow().bridge.delivery(&message) else {
+                continue;
+            };
+            state.borrow_mut().delivered += 1;
+            evaluate(view, &script);
         }
     }
 
-    /// Call `window.aluminium.onmessage(message)` in the page, if set.
-    fn deliver_one(view: &webkit6::WebView, message: &str) {
-        let script = format!(
-            "(function (m) {{ var a = window.aluminium; if (!a) {{ return; }} \
-             var r = window.webkit.messageHandlers.{RECEIVED}; \
-             if (r) {{ r.postMessage(String(m)); }} \
-             if (typeof a.onmessage === 'function') {{ a.onmessage(m); }} }})({});",
-            js_string(message)
-        );
-        view.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |result| {
+    fn evaluate(view: &webkit6::WebView, script: &str) {
+        view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |result| {
             if let Err(error) = result {
                 eprintln!("aluminium-gtk: delivering a web message failed: {error}");
             }
@@ -706,11 +690,11 @@ mod imp {
             }
             // The page is gone; its messages never reach a later one.
             state.queued.clear();
+            state.bridge.clear();
             if state.restarts < state.max_restarts {
                 state.restarts += 1;
                 let wanted = normalize(&url);
-                state.expected.push_back(wanted.clone());
-                state.loads.request(&wanted);
+                state.request(&wanted, Load::Restore);
                 true
             } else {
                 false
@@ -749,26 +733,36 @@ mod imp {
     ) {
         match event {
             webkit6::LoadEvent::Started => {
-                state.borrow_mut().loads.started();
+                let mut state = state.borrow_mut();
+                state.provisional = Some(if state.loads.started() {
+                    std::mem::take(&mut state.requested)
+                } else {
+                    Load::Page
+                });
             }
             webkit6::LoadEvent::Committed => {
                 let url = view.uri().map(|u| u.to_string()).unwrap_or_default();
-                {
+                let script = {
                     let mut state = state.borrow_mut();
                     state.loads.committed(&normalize(&url));
+                    let load = state.provisional.take().unwrap_or_default();
                     if state.failed.as_deref() == Some(url.as_str()) {
                         // WebKit's error page for the load that failed:
                         // no navigation, and a reload tries the address.
+                        state.bridge.clear();
                         return;
                     }
                     // A page came: a reload loads it, not what failed.
                     state.failed = None;
-                }
+                    state.bridge.commit(&url, load)
+                };
+                evaluate(view, &script);
                 send(shared, Event::WebViewNavigated { id, url });
             }
             webkit6::LoadEvent::Finished => {
                 let queued = {
                     let mut state = state.borrow_mut();
+                    state.provisional = None;
                     if state.failed.is_none() {
                         state.loaded_at = Some(Instant::now());
                     }
@@ -1015,13 +1009,6 @@ mod tests {
         assert!(loads.failed_drops());
         loads.request(C);
         assert!(!loads.failed_drops(), "a newer load is outstanding");
-    }
-
-    #[test]
-    fn js_strings_escape_quotes_newlines_and_separators() {
-        assert_eq!(js_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
-        assert_eq!(js_string("\u{2028}"), "\"\\u2028\"");
-        assert_eq!(js_string("\u{1}"), "\"\\u0001\"");
     }
 
     #[test]

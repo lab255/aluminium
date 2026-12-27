@@ -20,6 +20,7 @@ aluminium = { workspace = true }
 windows = { workspace = true, features = ["Win32_System_ProcessStatus"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+aluminium-web-bridge = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",

@@ -2,6 +2,13 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Web view messages
+
+Messages now travel only between the app and the main frame at the origin
+of the app's URL after redirects. Allowing navigation to another site does
+not enable messages there. For a page without a shared origin, including
+a local file, only the document the app loaded can exchange messages.
+
 ## Non-exhaustive types and `ColorValue`
 
 Several public types are now `#[non_exhaustive]`, so new fields and variants

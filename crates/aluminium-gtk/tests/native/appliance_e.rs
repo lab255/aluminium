@@ -61,6 +61,10 @@ pub const CASES: &[Case] = &[
         web_a_script_title_change_is_reported,
     ),
     (
+        "web_messages_stay_with_the_declared_document",
+        web_messages_stay_with_the_declared_document,
+    ),
+    (
         "web_messages_travel_both_ways_in_order",
         web_messages_travel_both_ways_in_order,
     ),
@@ -793,6 +797,41 @@ fn web_a_script_title_change_is_reported() {
         w.titles.borrow().last().map(String::as_str) == Some("Changed")
     }));
     assert_eq!(*w.titles.borrow(), ["Page a", "Changed"]);
+}
+
+fn web_messages_stay_with_the_declared_document() {
+    let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
+        return;
+    };
+    // Keep the navigation provisional. The view's URI may change before
+    // the old document goes away.
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let address = server.local_addr().unwrap();
+    w.js(&format!("location.href = 'http://{address}/b'; ''"));
+    let start = Instant::now();
+    let mut response = loop {
+        if let Ok((stream, _)) = server.accept() {
+            break stream;
+        }
+        assert!(start.elapsed() < WEB, "no request");
+        w.driver.pump(Duration::from_millis(20));
+    };
+    response.set_nonblocking(false).unwrap();
+    response.set_read_timeout(Some(WEB)).unwrap();
+    assert!(response.read(&mut [0; 2048]).unwrap() > 0);
+    w.js("window.aluminium.postMessage('during navigation'); ''");
+    w.post("queued");
+    let body = page("b");
+    write!(response, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    drop(response);
+    w.wait_title("Page b");
+    w.js("window.aluminium.postMessage('from page'); ''");
+    w.post("from app");
+    w.driver.pump(Duration::from_millis(300));
+    assert!(w.got().is_empty());
+    assert!(w.messages.borrow().is_empty());
 }
 
 fn web_messages_travel_both_ways_in_order() {

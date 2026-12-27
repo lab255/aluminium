@@ -565,6 +565,25 @@ fn a_script_title_change_is_reported() {
 }
 
 #[test]
+fn messages_stay_with_the_declared_document() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    p.driver
+        .web_navigate(p.id, "about:blank")
+        .expect("navigate");
+    p.wait_loaded("about:blank");
+    p.js("window.aluminium.postMessage('from blank'); 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.driver.page_messages(p.id), Some(Vec::new()));
+    assert!(p.seen.messages.borrow().is_empty());
+}
+
+#[test]
 fn messages_travel_both_ways_in_order() {
     let _serial = serial();
     if !runtime() {

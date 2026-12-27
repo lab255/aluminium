@@ -50,6 +50,18 @@ pub const TESTS: &[(&str, fn())] = &[
         a_script_title_change_is_reported,
     ),
     (
+        "web_view::messages_follow_the_app_redirect_but_not_a_page_navigation",
+        messages_follow_the_app_redirect_but_not_a_page_navigation,
+    ),
+    (
+        "web_view::the_app_can_exchange_messages_with_its_data_document",
+        the_app_can_exchange_messages_with_its_data_document,
+    ),
+    (
+        "web_view::messages_stay_with_the_declared_document",
+        messages_stay_with_the_declared_document,
+    ),
+    (
         "web_view::messages_travel_both_ways_in_order",
         messages_travel_both_ways_in_order,
     ),
@@ -490,6 +502,98 @@ fn a_script_title_change_is_reported() {
         "titles: {:?}",
         p.seen.titles.borrow()
     );
+}
+
+/// Keep the response pending until the test has exercised the provisional load.
+fn request(p: &mut Page, server: &std::net::TcpListener) -> std::net::TcpStream {
+    use std::io::Read;
+    server.set_nonblocking(true).unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        if let Ok((mut stream, _)) = server.accept() {
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            let mut buf = [0; 2048];
+            assert!(stream.read(&mut buf).unwrap() > 0);
+            return stream;
+        }
+        assert!(start.elapsed() < WAIT, "no request");
+        p.driver.pump(Duration::from_millis(20));
+    }
+}
+
+fn messages_follow_the_app_redirect_but_not_a_page_navigation() {
+    use std::io::Write;
+    use std::net::TcpListener;
+    let mut p = open(None);
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    let entry = format!("http://{}/entry", first.local_addr().unwrap());
+    let site = format!("http://{}/home", second.local_addr().unwrap());
+    let url = p.url;
+    p.run(move || url.set(entry.clone()));
+    write!(
+        request(&mut p, &first),
+        "HTTP/1.1 302 Found\r\nLocation: {site}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = request(&mut p, &second);
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("waiting")));
+    let body = page("home");
+    write!(response, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    drop(response);
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(*seen.messages.borrow(), ["home:waiting"]);
+
+    // The first port belongs to the declared URL, but not the committed site.
+    p.js(&format!(
+        "location.href = 'http://{}/away', 'ok'",
+        first.local_addr().unwrap()
+    ));
+    let mut response = request(&mut p, &first);
+    p.js("window.aluminium.postMessage('during navigation'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("queued")));
+    let body = page("away");
+    write!(response, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    drop(response);
+    p.wait_loaded("/away");
+    p.js("window.aluminium.postMessage('from away'), 'ok'");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*seen.messages.borrow(), ["home:waiting"]);
+    assert_eq!(p.driver.page_messages(p.id).unwrap(), ["waiting"]);
+}
+
+fn the_app_can_exchange_messages_with_its_data_document() {
+    let mut p = open(None);
+    let url = p.url;
+    p.run(move || url.set("data:text/html,hello".to_owned()));
+    p.wait_loaded("data:text/html,hello");
+    p.js("window.aluminium.postMessage('from data'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    let id = p.id;
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| !m.is_empty())));
+    assert_eq!(p.driver.page_messages(id).unwrap(), ["from app"]);
+    assert_eq!(*p.seen.messages.borrow(), ["from data"]);
+}
+
+fn messages_stay_with_the_declared_document() {
+    let mut p = open(None);
+    p.js("location.href = 'about:blank', 'ok'");
+    p.wait_loaded("about:blank");
+    p.js("window.aluminium.postMessage('from blank'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.driver.page_messages(p.id), Some(Vec::new()));
+    assert!(p.seen.messages.borrow().is_empty());
 }
 
 fn messages_travel_both_ways_in_order() {

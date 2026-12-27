@@ -52,6 +52,7 @@ use aluminium_core::protocol::{
     Event, NavigationKind, NavigationRequest, Prop, WebViewFailure, WebViewFailureReason, WidgetId,
     DEFAULT_WEB_VIEW_RESTARTS,
 };
+use aluminium_web_bridge::{Bridge, Load};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -75,16 +76,6 @@ const HANDLER: &str = "aluminium";
 
 /// The test driver's handler for what the page received (module docs).
 const RECEIVED: &str = "aluminiumReceived";
-
-/// Defines `window.aluminium` before the page's own scripts run.
-const BRIDGE: &str = r#"(function () {
-  if (window.aluminium) { return; }
-  var handler = window.webkit.messageHandlers.aluminium;
-  window.aluminium = {
-    onmessage: null,
-    postMessage: function (message) { handler.postMessage(String(message)); }
-  };
-})();"#;
 
 /// The key path observed for title changes.
 const TITLE: &str = "title";
@@ -114,6 +105,8 @@ pub(super) struct WebView {
     /// The navigation of the app's latest `Url` load until it finishes or
     /// fails: messages queued meanwhile are that page's.
     target: Option<Retained<WKNavigation>>,
+    target_load: Load,
+    bridge: Bridge,
     /// A main-frame navigation has started and not yet committed.
     provisional: bool,
     /// The current page has finished loading and no load is starting:
@@ -213,18 +206,24 @@ define_class!(
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.with_web(|web| {
+        fn did_commit(&self, web_view: &WKWebView, navigation: Option<&WKNavigation>) {
+            // SAFETY: a plain property read on the main thread.
+            let url = unsafe { web_view.URL() }.map(|u| url_string(&u)).unwrap_or_default();
+            let bind = self.with_web(|web| {
                 web.provisional = false;
                 web.loaded = false;
                 web.document_ready = false;
                 web.failed = None;
+                let load = if web.target.is_some() && web.targets(navigation) {
+                    std::mem::take(&mut web.target_load)
+                } else {
+                    Load::Page
+                };
+                web.bridge.commit(&url, load)
             });
-            // SAFETY: a plain property read on the main thread.
-            let url = unsafe { web_view.URL() }
-                .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
+            if let Some(script) = bind {
+                evaluate(web_view, &script);
+            }
             self.dispatch(|id| Event::WebViewNavigated { id, url });
         }
 
@@ -283,11 +282,11 @@ define_class!(
                     );
                     return None;
                 }
-                Some((web.view.clone(), queued))
+                Some((web.view.clone(), web.deliveries(queued)))
             });
             if let Some(Some((view, queued))) = ready {
                 for message in queued {
-                    deliver(&view, &message);
+                    evaluate(&view, &message);
                 }
             }
             self.report(failure);
@@ -340,8 +339,9 @@ define_class!(
             message: &WKScriptMessage,
         ) {
             // SAFETY: plain property reads on the main thread.
-            let (main, body) = unsafe { (message.frameInfo().isMainFrame(), message.body()) };
-            if !main {
+            let (frame, body) = unsafe { (message.frameInfo(), message.body()) };
+            // SAFETY: a plain property read on the main thread.
+            if !unsafe { frame.isMainFrame() } {
                 return;
             }
             let Ok(text) = body.downcast::<NSString>() else {
@@ -353,7 +353,20 @@ define_class!(
                 self.with_web(|web| web.received.push(text));
                 return;
             }
-            self.dispatch(|id| Event::WebViewMessage { id, message: text });
+            // SAFETY: read the sending frame's security origin on the main thread.
+            let (scheme, host, port) = unsafe {
+                let origin = frame.securityOrigin();
+                (origin.protocol().to_string(), origin.host().to_string(), origin.port())
+            };
+            let message = self.with_web(|web| {
+                let sender = !web.provisional
+                    && (web.target.is_none() || web.target_load == Load::Page)
+                    && web.bridge.matches_frame(&scheme, &host, port);
+                web.bridge.receive(sender, &text)
+            });
+            if let Some(Some(message)) = message {
+                self.dispatch(|id| Event::WebViewMessage { id, message: message.to_owned() });
+            }
         }
     }
 
@@ -431,11 +444,12 @@ impl WebDelegate {
             }
             web.target = None;
             web.loaded = true;
-            Some((web.view.clone(), std::mem::take(&mut web.queued)))
+            let queued = std::mem::take(&mut web.queued);
+            Some((web.view.clone(), web.deliveries(queued)))
         });
         if let Some(Some((view, queued))) = ready {
             for message in queued {
-                deliver(&view, &message);
+                evaluate(&view, &message);
             }
         }
     }
@@ -485,7 +499,7 @@ pub(super) fn create_web_view(
         let controller = configuration.userContentController();
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
             WKUserScript::alloc(mtm),
-            &NSString::from_str(BRIDGE),
+            &NSString::from_str(&aluminium_web_bridge::webkit_script()),
             WKUserScriptInjectionTime::AtDocumentStart,
             true,
         );
@@ -523,6 +537,8 @@ pub(super) fn create_web_view(
         next_navigation: 0,
         expected: VecDeque::new(),
         target: None,
+        target_load: Load::Page,
+        bridge: Bridge::default(),
         provisional: false,
         loaded: false,
         document_ready: false,
@@ -542,15 +558,22 @@ pub(super) fn create_web_view(
 }
 
 impl WebView {
+    fn deliveries(&self, queued: Vec<String>) -> Vec<String> {
+        queued
+            .into_iter()
+            .filter_map(|m| self.bridge.delivery(&m))
+            .collect()
+    }
+
     /// Load the app's `Url`.
     fn load(&mut self, url: &str) {
         self.url = url.to_string();
         self.restarts = 0;
-        self.open(url);
+        self.open(url, Load::Declare);
     }
 
     /// Load `url` without asking the core.
-    fn open(&mut self, url: &str) {
+    fn open(&mut self, url: &str, load: Load) {
         let Some(ns) = super::services::ns_url(url) else {
             eprintln!("aluminium-macos: WebView: not a URL: {url:?}");
             self.failed = Some(url.to_string());
@@ -566,6 +589,7 @@ impl WebView {
         // The page shown is on its way out: a message posted from here on
         // waits for the new page's `didFinish`, as the contract has it.
         self.loaded = false;
+        self.target_load = load;
         self.target = self.start(&ns);
     }
 
@@ -592,6 +616,12 @@ impl WebView {
                 .filter(|url| !url.is_empty())
                 .unwrap_or_else(|| self.url.clone()),
         };
+        let load = if self.target.is_some() && self.target_load == Load::Declare {
+            Load::Declare
+        } else {
+            Load::Restore
+        };
+        self.bridge.clear();
         self.provisional = false;
         self.loaded = false;
         self.document_ready = false;
@@ -605,7 +635,7 @@ impl WebView {
         if self.restarts < self.max_restarts {
             self.restarts += 1;
             eprintln!("aluminium-macos: WebView: the page's process ended; loading it again");
-            self.open(&url);
+            self.open(&url, load);
             return None;
         }
         self.expected.clear();
@@ -627,10 +657,11 @@ impl WebView {
                 self.loaded = false;
                 // SAFETY: as above.
                 self.target = unsafe { self.view.reload() };
+                self.target_load = Load::Restore;
             }
             None => {
                 let url = self.failed.take().unwrap_or_else(|| self.url.clone());
-                self.open(&url);
+                self.open(&url, Load::Restore);
             }
         }
     }
@@ -692,21 +723,10 @@ impl WebView {
 
 use objc2::Message;
 
-/// Call the page's `window.aluminium.onmessage` with `message`, first
-/// logging it to the test driver's handler where there is one (module
-/// docs) once the page's bridge is there to take it.
-fn deliver(view: &WKWebView, message: &str) {
-    let script = format!(
-        "(function (m) {{ if (!window.aluminium) {{ return; }} \
-         var log = window.webkit.messageHandlers.{RECEIVED}; \
-         if (log) {{ log.postMessage(m); }} \
-         if (typeof window.aluminium.onmessage === 'function') {{ window.aluminium.onmessage(m); }} \
-         }})({});",
-        js_string(message)
-    );
+fn evaluate(view: &WKWebView, script: &str) {
     // SAFETY: evaluating a script on the main thread, with no completion
     // handler.
-    unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
+    unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
 }
 
 /// What an `NSError` of a failed load is to the app; `None` for a load that
@@ -780,28 +800,6 @@ fn canonical_url(url: &str) -> String {
         Some(user) => format!("{scheme}://{user}@{host}{path}"),
         None => format!("{scheme}://{host}{path}"),
     }
-}
-
-/// `text` as a JavaScript string literal.
-pub(super) fn js_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            // Line terminators in JavaScript, though not in JSON.
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// Apply a prop that concerns web views.
@@ -994,9 +992,10 @@ impl Shared {
         let now = {
             let mut st = self.state.borrow_mut();
             match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
-                Some(NativeWidget::WebView(web)) if web.loaded && web.queued.is_empty() => {
-                    Some((web.view.clone(), message))
-                }
+                Some(NativeWidget::WebView(web)) if web.loaded && web.queued.is_empty() => web
+                    .bridge
+                    .delivery(&message)
+                    .map(|script| (web.view.clone(), script)),
                 Some(NativeWidget::WebView(web)) => {
                     web.queued.push(message);
                     None
@@ -1009,14 +1008,15 @@ impl Shared {
             }
         };
         if let Some((view, message)) = now {
-            deliver(&view, &message);
+            evaluate(&view, &message);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{js_string, same_url};
+    use super::same_url;
+    use aluminium_web_bridge::js_string;
 
     #[test]
     fn host_urls_match_as_webkit_reports_them() {
