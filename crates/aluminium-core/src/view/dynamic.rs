@@ -2,7 +2,7 @@
 //! `list_keyed_with`.
 
 use super::key::RowIds;
-use super::{Column, DynView, KeyedDriver, KeyedView, ScopedView, View, ViewKey, ViewNode};
+use super::{Column, DynView, KeyedDriver, KeyedView, ScopedView, View, ViewNode};
 use crate::reactive::{create_scope, dispose_scope, effect, signal, Memo, Scope, Signal};
 use crate::style::{Align, Style};
 use std::any::Any;
@@ -344,7 +344,7 @@ where
         }
     }
 
-    fn plan(&mut self) -> Vec<(ViewKey, View)> {
+    fn plan(&mut self) -> Vec<View> {
         // The rows whose key left are still referenced by their old views:
         // the host has run those views' cleanups (it disposed its previous
         // subtree before planning), but reconciliation, after this plan,
@@ -356,10 +356,10 @@ where
             self.sweep.update(|n| *n = n.wrapping_add(1));
         }
         let slots = self.keys.get(); // tracked: re-fires the host effect
-        let (ids, keys) = self.ids.0.next(slots.iter());
+        let (ids, places) = self.ids.0.next(slots.iter());
         self.ids = Rc::new(NthIds(ids));
         let rows = self.rows.borrow();
-        let views = slots.iter().map(|slot| match rows.get(slot) {
+        let view = |slot| match rows.get(slot) {
             Some(row) => {
                 let (render, memo) = (self.render.clone(), row.memo);
                 Dyn::new(move || render(memo)).into()
@@ -367,8 +367,10 @@ where
             // Unreachable: `sync_rows` makes a row for every key before
             // publishing it.
             None => Column::new().into(),
-        });
-        keys.into_iter().zip(views).collect()
+        };
+        let rows = slots.iter().zip(places);
+        rows.map(|(slot, place)| View::at(view(slot), place))
+            .collect()
     }
 }
 
@@ -398,13 +400,13 @@ where
         }
     }
 
-    fn plan(&mut self) -> Vec<(ViewKey, View)> {
+    fn plan(&mut self) -> Vec<View> {
         let items = (self.items)(); // tracked read: re-fires the host effect
         let keys: Vec<K> = items.iter().map(|item| (self.key)(item)).collect();
-        let (ids, keys) = self.ids.next(keys.iter());
+        let (ids, places) = self.ids.next(keys.iter());
         self.ids = Rc::new(ids);
-        let views = items.iter().enumerate();
-        let views = views.map(|(i, item)| (self.render)(i, item));
-        keys.into_iter().zip(views).collect()
+        let rows = items.iter().enumerate().zip(places);
+        rows.map(|((i, item), place)| (self.render)(i, item).at(place))
+            .collect()
     }
 }

@@ -22,7 +22,7 @@
 use super::tree::NodeId;
 use crate::steps;
 use crate::view::{Place, ViewKey, ViewShape as Shape};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 /// A child of the list, old or new.
@@ -68,6 +68,9 @@ pub(super) fn claims(old: &[&Item], new: &[&Item]) -> Vec<Option<usize>> {
         align(&olds, &news, |o, n| fit(old[o].shape, new[n].shape))
             .into_iter()
             .for_each(|(o, n)| claims[n] = Some(o));
+        return claims;
+    }
+    if by_keys_alone(old, new, &mut claims) {
         return claims;
     }
     level(
@@ -218,23 +221,63 @@ impl Pairs {
     }
 }
 
+/// Match two lists all of whose items have a key of the app's and are in no
+/// row (a keyed list): what [`level`] would find, without what it needs for
+/// the others. `false` where they are not.
+fn by_keys_alone(old: &[&Item], new: &[&Item], claims: &mut [Option<usize>]) -> bool {
+    let alone = |item: &&Item| {
+        let place = item.place.as_ref();
+        item.client().is_none() && place.is_some_and(|p| p.above.is_none() && p.key.is_some())
+    };
+    if !old.iter().chain(new).all(alone) {
+        return false;
+    }
+    let kind = |item: &Item| item.place.as_ref().and_then(|place| place.kind);
+    fn key<'a>(item: &&'a Item) -> Option<&'a ViewKey> {
+        item.place.as_ref()?.key.as_ref()
+    }
+    pair_keys(old.iter().map(key), new.iter().map(key), |o, n| {
+        if kind(old[o]) == kind(new[n]) && fit(old[o].shape, new[n].shape).is_some() {
+            claims[n] = Some(o);
+        }
+    });
+    true
+}
+
 fn by_key(from: &[Unit<'_>], to: &[Unit<'_>], pairs: &mut Pairs) {
-    let mut keys: HashMap<&ViewKey, VecDeque<usize>> = HashMap::new();
-    for (i, unit) in from.iter().enumerate() {
-        if let Some(key) = unit.key() {
-            keys.entry(key).or_default().push_back(i);
+    let (from, to) = (from.iter().map(Unit::key), to.iter().map(Unit::key));
+    pair_keys(from, to, |old, new| pairs.add(old, new));
+}
+
+/// Pair each key of `to` with an equal one of `from`: of several the first
+/// with the first, the second with the second.
+fn pair_keys<'a>(
+    from: impl DoubleEndedIterator<Item = Option<&'a ViewKey>> + ExactSizeIterator,
+    to: impl ExactSizeIterator<Item = Option<&'a ViewKey>>,
+    mut add: impl FnMut(usize, usize),
+) {
+    /// The first of `from` that is left, and whether `to` had the key.
+    type Left = (Option<usize>, bool);
+    let mut keys: HashMap<&ViewKey, Left> = HashMap::with_capacity(from.len());
+    // The next with the same key.
+    let mut after: Vec<Option<usize>> = vec![None; from.len()];
+    for (i, key) in from.enumerate().rev() {
+        if let Some(key) = key {
+            let left = keys.entry(key).or_default();
+            after[i] = left.0.replace(i);
         }
     }
-    let mut seen = HashSet::new();
-    for (i, unit) in to.iter().enumerate() {
-        let Some(key) = unit.key() else {
+    for (i, key) in to.enumerate() {
+        let Some(key) = key else {
             continue;
         };
-        if !seen.insert(key) {
+        let (left, seen) = keys.entry(key).or_default();
+        if std::mem::replace(seen, true) {
             warn_twice(key);
         }
-        if let Some(found) = keys.get_mut(key).and_then(VecDeque::pop_front) {
-            pairs.add(found, i);
+        if let Some(found) = *left {
+            *left = after[found];
+            add(found, i);
         }
     }
 }

@@ -19,7 +19,6 @@ use crate::view::{
     Element, ElementKind, ScopedView, StandsFor, View, ViewNode, ViewShape as Shape,
 };
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 thread_local! {
@@ -80,13 +79,21 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
     if let Some(children) = children {
         return patch_in_place(rc, host, &children, views);
     }
-    let (views, helds): (Vec<View>, Vec<Held>) = views
+    let is_scope = |view: &View| matches!(view.node, ViewNode::Scoped(_));
+    let (views, helds): (Vec<View>, Vec<Held>) = match views.iter().any(is_scope) {
+        true => views
+            .into_iter()
+            .map(|view| match is_scope(&view) {
+                true => held::during(|| resolved(view)),
+                false => (view, Held::default()),
+            })
+            .unzip(),
+        false => (views, Vec::new()),
+    };
+    let helds = helds
         .into_iter()
-        .map(|view| match view.node {
-            ViewNode::Scoped(_) => held::during(|| resolved(view)),
-            _ => (view, Held::default()),
-        })
-        .unzip();
+        .map(Some)
+        .chain(std::iter::repeat_with(|| None));
     let children = rc.borrow().tree.children(host);
     steps::count(children.len() + views.len());
     let (claims, clients) = {
@@ -115,7 +122,9 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
     // node removed meanwhile mounts nothing, and leaves no gap.
     let mut placed = Placed { last: None };
     for ((view, held), claim) in views.into_iter().zip(helds).zip(claims) {
-        held.send();
+        if let Some(held) = held {
+            held.send();
+        }
         let next = placed.end(&rc.borrow(), host);
         let view = match claim {
             None => view,
@@ -463,38 +472,30 @@ fn arrange(
         return;
     }
     steps::count(children.len() + claims.len());
-    let placed: Vec<NodeId> = placed.map(|index| children[index]).collect();
-    // What no view has claimed, by the child it follows.
-    let staying: HashSet<NodeId> = placed.iter().copied().collect();
-    let mut behind: HashMap<Option<NodeId>, Vec<NodeId>> = HashMap::new();
-    let mut before = None;
-    for &id in children {
-        match staying.contains(&id) {
-            true => before = Some(id),
-            false => behind.entry(before).or_default().push(id),
-        }
-    }
-    let mut order = behind.remove(&None).unwrap_or_default();
-    for id in placed {
-        order.push(id);
-        order.extend(behind.remove(&Some(id)).unwrap_or_default());
-    }
+    let mut claimed = vec![false; children.len()];
+    placed.clone().for_each(|index| claimed[index] = true);
     let mut inner = rc.borrow_mut();
     let tree = &mut inner.tree;
     let Ok(host_key) = tree.key(host) else {
         return;
     };
-    // Where each was among those that are still there.
-    let is_there = |id: &NodeId| {
-        let key = tree.key(*id).ok()?;
-        (tree.nodes[key].parent == Some(host_key)).then_some(key)
-    };
-    let there = children.iter().filter(|id| is_there(id).is_some());
-    let index: HashMap<NodeId, usize> = there.copied().zip(0..).collect();
-    let (keys, from): (Vec<_>, Vec<_>) = order
-        .into_iter()
-        .filter_map(|id| Some((is_there(&id)?, index[&id])))
-        .unzip();
+    // Those that are still there, each with its place among them.
+    let mut count = 0;
+    let there: Vec<_> = children
+        .iter()
+        .map(|id| {
+            let key = tree.key(*id).ok()?;
+            let is_there = tree.nodes[key].parent == Some(host_key);
+            is_there.then(|| {
+                count += 1;
+                (key, count - 1)
+            })
+        })
+        .collect();
+    let unclaimed_from = |start: usize| (start..children.len()).take_while(|i| !claimed[*i]);
+    let behind = placed.flat_map(|index| std::iter::once(index).chain(unclaimed_from(index + 1)));
+    let order = unclaimed_from(0).chain(behind);
+    let (keys, from): (Vec<_>, Vec<_>) = order.filter_map(|index| there[index]).unzip();
     tree.reorder_children(host_key, keys, &from);
 }
 

@@ -459,12 +459,12 @@ pub(crate) struct KeyedView {
 
 /// Runtime-facing face of a keyed list ([`list_keyed`]). Each call re-reads
 /// the item source (tracking it for the hosting effect) and returns the
-/// rows: each one's key, and the freshly rendered view. The rows are then
+/// rows, freshly rendered. Each is at the place its key gives it, so they are
 /// matched and mounted as any siblings are, by the path that begins with the
 /// row's key. The app's own keys the runtime sees only as what one driver of
 /// a host hands on to the next.
 pub(crate) trait KeyedDriver {
-    fn plan(&mut self) -> Vec<(super::ViewKey, View)>;
+    fn plan(&mut self) -> Vec<View>;
 
     /// The keys of the last plan, for the driver that takes this one's place
     /// when what the list is in is built again.

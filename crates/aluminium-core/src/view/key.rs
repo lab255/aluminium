@@ -87,10 +87,10 @@ impl ViewKey {
 }
 
 /// The keys of the rows a keyed list shows, whatever type the app's are of.
-/// Each has a number that no key of another list has, so what is carried
+/// Each has a place with a number that no key of another list has, so what is carried
 /// over from another kind of list, or from one with keys of another type,
 /// matches none of its rows.
-pub(crate) struct RowIds<K>(HashMap<K, u64>);
+pub(crate) struct RowIds<K>(HashMap<K, Rc<Place>>);
 
 impl<K> Default for RowIds<K> {
     fn default() -> Self {
@@ -99,9 +99,9 @@ impl<K> Default for RowIds<K> {
 }
 
 impl<K: Eq + Hash + Clone> RowIds<K> {
-    /// The numbers for `keys`, those of `self` where it had them, and each
-    /// key as the matching takes it. Equal keys are one.
-    pub(crate) fn next<'a>(&self, keys: impl Iterator<Item = &'a K>) -> (Self, Vec<ViewKey>)
+    /// The places for `keys`, those of `self` where it had them, together and
+    /// for each key. Equal keys have one.
+    pub(crate) fn next<'a>(&self, keys: impl Iterator<Item = &'a K>) -> (Self, Vec<Rc<Place>>)
     where
         K: 'a,
     {
@@ -109,21 +109,17 @@ impl<K: Eq + Hash + Clone> RowIds<K> {
             static ROWS: Cell<u64> = const { Cell::new(0) };
         }
         let mut next = HashMap::with_capacity(keys.size_hint().0);
-        let ids = keys.map(|key| {
-            let known = || self.0.get(key).copied();
-            let new = || ROWS.replace(ROWS.get() + 1);
-            let id = match next.get(key) {
-                Some(id) => *id,
-                None => {
-                    let id = known().unwrap_or_else(new);
-                    next.insert(key.clone(), id);
-                    id
-                }
-            };
-            ViewKey(Key::Row(id))
+        let new = || {
+            let row = ViewKey(Key::Row(ROWS.replace(ROWS.get() + 1)));
+            Place::new(None, Some(row), None)
+        };
+        let places = keys.map(|key| {
+            let known = || self.0.get(key).cloned();
+            let place = next.entry(key.clone());
+            place.or_insert_with(|| known().unwrap_or_else(new)).clone()
         });
-        let ids = ids.collect();
-        (RowIds(next), ids)
+        let places = places.collect();
+        (RowIds(next), places)
     }
 }
 

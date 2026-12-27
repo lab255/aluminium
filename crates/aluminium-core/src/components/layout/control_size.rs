@@ -3,7 +3,7 @@
 use crate::protocol::{ControlSize, Prop};
 use crate::reactive::{provide_context, use_context};
 use crate::view::{
-    ElementKind, KeyedDriver, KeyedView, Place, ScopedView, View, ViewKey, ViewNode, ViewShape,
+    ElementKind, KeyedDriver, KeyedView, Place, ScopedView, View, ViewNode, ViewShape,
 };
 use std::cell::RefCell;
 use std::mem::discriminant;
@@ -199,13 +199,13 @@ struct Inheriting {
 }
 
 impl KeyedDriver for Inheriting {
-    fn plan(&mut self) -> Vec<(ViewKey, View)> {
+    fn plan(&mut self) -> Vec<View> {
         let size = self.size;
         self.inner
             .borrow_mut()
             .plan()
             .into_iter()
-            .map(|(key, view)| (key, inherit(view, size)))
+            .map(|view| inherit(view, size))
             .collect()
     }
 

@@ -204,9 +204,7 @@ pub(super) fn spawn_keyed_effect(
         let before = rc.borrow_mut().list_keys.insert(host, keys);
         drop(before);
         let boundaries = driver.borrow().rows_are_boundaries();
-        // A row goes by the list's key for it, and then by its view's.
-        let row = |(key, view): (_, View)| view.at(Place::new(None, Some(key), None));
-        reconcile_children(rc, host, rows.into_iter().map(row).collect());
+        reconcile_children(rc, host, rows);
         if boundaries {
             // Rebuild boundaries lay out as if absent; reused rows already
             // are, fresh ones become so here.

@@ -12,6 +12,7 @@ use crate::style::Style;
 use crate::view::ElementKind;
 use slotmap::{new_key_type, SlotMap};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 /// Told a widget's frame and its window's scale whenever a layout places it
@@ -20,6 +21,33 @@ pub(crate) type FrameObserver = Rc<dyn Fn(Rect, f32)>;
 
 new_key_type! {
     pub(crate) struct LKey;
+}
+
+/// Something for each of some nodes. The two that every patched node is
+/// looked up in are of this type, so a look costs next to nothing.
+pub(crate) type ByNode<T> = HashMap<NodeId, T, BuildHasherDefault<NodeHasher>>;
+
+/// Spreads the ids of nodes, which are counted up by the core or by the app
+/// itself: nothing is guarded against ids chosen to collide.
+#[derive(Default)]
+pub(crate) struct NodeHasher(u64);
+
+impl Hasher for NodeHasher {
+    fn finish(&self) -> u64 {
+        // The high bits are the good ones; a map takes both ends.
+        self.0 ^ (self.0 >> 32)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, id: u64) {
+        // 2^64 divided by the golden ratio.
+        self.0 = (self.0.rotate_left(5) ^ id).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
 }
 
 /// A node in the logical tree. Every node has a taffy node; only native
@@ -335,7 +363,7 @@ pub(crate) struct ClientTimer {
 pub(crate) struct Tree {
     pub taffy: taffy::TaffyTree<MeasureCtx>,
     pub nodes: SlotMap<LKey, Node>,
-    pub ids: HashMap<NodeId, LKey>,
+    pub ids: ByNode<LKey>,
     pub widget_lookup: HashMap<WidgetId, LKey>,
     pub windows: Vec<TreeWindow>,
     /// Table cells' roots (W6-C).
@@ -734,7 +762,7 @@ impl Tree {
                 taffy
             },
             nodes: SlotMap::with_key(),
-            ids: HashMap::new(),
+            ids: ByNode::default(),
             widget_lookup: HashMap::new(),
             windows: Vec::new(),
             cells: Vec::new(),

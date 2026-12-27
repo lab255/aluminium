@@ -101,7 +101,7 @@ pub(crate) struct CoreInner {
     hosts: HashMap<NodeId, Host>,
     /// Where a mounted view said it is among its siblings
     /// ([`View::key`](crate::view::View::key)), by its node.
-    places: HashMap<NodeId, Rc<crate::view::Place>>,
+    places: tree::store::ByNode<Rc<crate::view::Place>>,
     /// The control that a node is, for one whose tier was resolved as it was
     /// mounted: the node may be a composition, or a rebuild host if the tier
     /// follows the theme.
@@ -429,7 +429,7 @@ impl UiCore {
             tree: Tree::new(),
             keyboard_platform: None,
             hosts: HashMap::new(),
-            places: HashMap::new(),
+            places: tree::store::ByNode::default(),
             controls: HashMap::new(),
             list_keys: HashMap::new(),
             next_node: NodeId::RESERVED,

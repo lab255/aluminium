@@ -76,15 +76,18 @@ impl View {
 
     /// This view at `place` among its siblings. A key the app gave it still
     /// counts, inside the one of the place.
-    pub(crate) fn at(self, place: std::rc::Rc<Place>) -> View {
+    pub(crate) fn at(mut self, place: std::rc::Rc<Place>) -> View {
+        self.put_at(place);
+        self
+    }
+
+    /// [`View::at`] of a view that stays where it is in memory: it is large.
+    pub(crate) fn put_at(&mut self, place: std::rc::Rc<Place>) {
         let keyed = |own: &std::rc::Rc<Place>| own.app_key().is_some();
-        View {
-            place: match self.place.filter(keyed) {
-                None => Some(place),
-                own => Place::of_scope(Some(place), own),
-            },
-            node: self.node,
-        }
+        self.place = match self.place.take().filter(keyed) {
+            None => Some(place),
+            own => Place::of_scope(Some(place), own),
+        };
     }
 
     /// The part `name` of a component's own list: it keeps its widget
