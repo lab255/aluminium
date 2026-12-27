@@ -165,6 +165,9 @@ fn choose(ui: &mut HeadlessUi, app: &Rowed) -> String {
 /// A change of an app of rows.
 type Change = (&'static str, fn(&Rowed));
 
+/// One, and whether the menu or its choice is still good after it.
+type Checked = (&'static str, bool, fn(&Rowed));
+
 #[test]
 fn a_row_menu_stays_open_while_what_it_reads_stays() {
     let changes: [Change; 6] = [
@@ -765,7 +768,7 @@ fn open_below(ui: &mut HeadlessUi, below: bool) -> u64 {
 /// rows it acts on all the same, and only with those.
 #[test]
 fn a_menu_opened_below_the_rows_closes_with_one_of_its_rows() {
-    let changes: [(&str, bool, fn(&Rowed)); 7] = [
+    let changes: [Checked; 7] = [
         ("a row goes", false, |a| {
             a.store.splice(0..1, []);
         }),
@@ -835,7 +838,7 @@ fn a_menu_of_a_native_row_closes_with_one_of_its_rows() {
 /// nothing is done to the others either.
 #[test]
 fn a_choice_that_is_late_for_one_of_its_rows_runs_nothing() {
-    let changes: [(&str, bool, fn(&Rowed)); 4] = [
+    let changes: [Checked; 4] = [
         ("a row goes", false, |a| {
             a.store.splice(0..1, []);
         }),
