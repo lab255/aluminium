@@ -319,7 +319,8 @@ chevron chrome, one row tall). Widgets that no text measurement can size
 get default frame sizes, also from `PlatformMetrics`, when the style
 leaves their size auto. With `DefaultMetrics` (the headless backend, and
 any backend that reports nothing) they are: `TextInput` 180×24, `Slider`
-180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Switch` 54×24,
+180×24, `TextArea` 240×96, `ProgressBar` 180×12,
+`Switch` 54×24 (44×20 for Small and 64×28 for Large),
 `NumberInput` 200×24, and `Image` 100×100. The 24pt input heights are the
 natural AppKit control height at its 13pt body font; a `font_size` above
 the body size on a `TextInput`/`NumberInput` adds ~1.2pt of height per font
@@ -383,13 +384,11 @@ slider stays 10pt and a 200pt one shrinks to the platform minimum (24pt),
 never to 0. An explicit `.min_width(..)`/`.min_height(..)` wins outright,
 0 included, as an opt-out. A percentage size gets no floor. A divider's 1pt thickness is always its minimum along its
 stack's axis, whatever the metrics report. `DefaultMetrics` reports
-1×1 for a `Divider` (it stays visible in a crowded row), 54×24 for a
-`Switch` (it does not scale), 24×24 for a `Slider` (one knob), and the
+1×1 for a `Divider` (it stays visible in a crowded row), the natural size for
+a `Switch` (it does not scale), 24×24 for a `Slider` (one knob), and the
 natural bezel height for text fields (24) and progress bars (12).
-`DefaultMetrics` holds the original AppKit constants listed above, so a
-backend that reports nothing lays out exactly as before. A control is
-sized from the metrics for its `.control_size(..)` (regular by default);
-`DefaultMetrics` reports the same metrics for every size.
+A control takes the metrics for its `.control_size(..)` (Regular by default).
+`DefaultMetrics` uses Regular metrics for every size except on switches.
 
 `Divider` is special-cased on its parent stack's axis: 1 pt thick along
 the main axis and stretched across the cross axis, so it is full-width in

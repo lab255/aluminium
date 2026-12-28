@@ -987,11 +987,13 @@ impl Shared {
                             NativeWidget::DatePicker(picker) => picker.frame_in(slot),
                             _ => slot,
                         };
-                        (
-                            entry.view().retain(),
-                            matches!(entry.widget, NativeWidget::Switch(_)),
-                            rect,
-                        )
+                        let is_switch = if let NativeWidget::Switch(switch) = &entry.widget {
+                            switch.slot.set(Some(slot));
+                            true
+                        } else {
+                            false
+                        };
+                        (entry.view().retain(), is_switch, rect)
                     })
                 };
                 match view {

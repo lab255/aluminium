@@ -17,6 +17,10 @@ use super::common::{driver, find_text, only};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "metrics::a_switch_fits_on_first_display_and_when_only_the_size_changes",
+        a_switch_fits_on_first_display_and_when_only_the_size_changes,
+    ),
+    (
         "metrics::a_select_with_a_long_item_is_as_wide_as_appkit_fits_it",
         a_select_with_a_long_item_is_as_wide_as_appkit_fits_it,
     ),
@@ -200,7 +204,51 @@ fn buttons_and_toggles_get_their_fitting_size_at_each_control_size() {
     }
 }
 
-/// Text fields, sliders and switches keep their default widths but take
+/// The first measurement and a later control-size prop without a
+/// SetFrame both need the switch's new fitting size.
+fn a_switch_fits_on_first_display_and_when_only_the_size_changes() {
+    use super::common::SETTLE;
+    use aluminium_core::protocol::{Mutation, Prop};
+    use aluminium_core::{DefaultMetrics, PlatformMetrics};
+
+    let mut driver = driver(App::new().window(Window::new("Switch", || {
+        Column::new()
+            .padding(16.0)
+            .child(
+                Switch::new()
+                    .control_size(ControlSize::Small)
+                    .width(91.0)
+                    .height(37.0),
+            )
+            .into()
+    })));
+    let id = only(&driver, WidgetKind::Switch);
+    let switch = driver.view(id).unwrap();
+    let check = |driver: &MacosTestDriver, size| {
+        let frame = switch.frame();
+        let fit = switch.fittingSize();
+        assert_eq!(frame.size, fit, "{size:?}");
+        assert_eq!(frame.origin.x, 16.0 + ((91.0 - fit.width) / 2.0).round());
+        assert_eq!(frame.origin.y, 16.0 + ((37.0 - fit.height) / 2.0).round());
+        let metrics = driver.control_metrics(WidgetKind::Switch, size);
+        assert_eq!(metrics.default_width, Some(fit.width.ceil() as f32));
+        assert_eq!(metrics.default_height, Some(fit.height.ceil() as f32));
+        let reference = DefaultMetrics.control_metrics(WidgetKind::Switch, size);
+        assert_eq!(metrics.default_width, reference.default_width);
+        assert_eq!(metrics.default_height, reference.default_height);
+    };
+    check(&driver, ControlSize::Small);
+    for size in [ControlSize::Large, ControlSize::Regular, ControlSize::Small] {
+        driver.apply(vec![Mutation::SetProp {
+            id,
+            prop: Prop::ControlSize(size),
+        }]);
+        driver.pump(SETTLE);
+        check(&driver, size);
+    }
+}
+
+/// Text fields and sliders keep their default widths but take
 /// AppKit's height for the control.
 fn fixed_controls_get_their_fitting_height() {
     let app = App::new().window(Window::new("Fixed", || {

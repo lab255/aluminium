@@ -475,14 +475,14 @@ impl Default for CalendarLocale {
 /// them, and so does any backend that never calls
 /// [`UiCore::set_metrics`](crate::UiCore::set_metrics).
 ///
-/// `ControlSize` is ignored: every size gets the regular metrics. It
-/// reports [`Platform::MacOS`] and the macOS starting layout metrics on
-/// every host, so headless layout is the same everywhere.
+/// Controls use regular metrics except for switches, which AppKit cannot
+/// stretch to a different size. These metrics report [`Platform::MacOS`]
+/// on every host, so headless layout is the same everywhere.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct DefaultMetrics;
 
 impl PlatformMetrics for DefaultMetrics {
-    fn control_metrics(&self, kind: WidgetKind, _size: ControlSize) -> ControlMetrics {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         match kind {
             // Native label cells pad the text horizontally (AppKit's
             // NSTextFieldCell insets 2pt per side); without this, labels
@@ -554,10 +554,16 @@ impl PlatformMetrics for DefaultMetrics {
             WidgetKind::TextArea => ControlMetrics::fixed(240.0, 96.0),
             WidgetKind::Image => ControlMetrics::fixed(100.0, 100.0),
             WidgetKind::ProgressBar => ControlMetrics::fixed(180.0, 12.0).with_min_size(0.0, 12.0),
-            // NSSwitch's natural 54×24 footprint; backends may centre the
-            // native control inside this frame.
-            // NSSwitch does not scale, so its footprint is also its minimum.
-            WidgetKind::Switch => ControlMetrics::fixed(54.0, 24.0).with_min_size(54.0, 24.0),
+            // NSSwitch cannot stretch. Its settled fitting size is also
+            // its minimum at the requested control size.
+            WidgetKind::Switch => {
+                let (width, height) = match size {
+                    ControlSize::Small => (44.0, 20.0),
+                    ControlSize::Regular => (54.0, 24.0),
+                    ControlSize::Large => (64.0, 28.0),
+                };
+                ControlMetrics::fixed(width, height).with_min_size(width, height)
+            }
             // A divider is drawn 1pt thick and must stay visible however
             // crowded its stack is.
             WidgetKind::Divider => ControlMetrics::default().with_min_size(1.0, 1.0),

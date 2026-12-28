@@ -211,7 +211,7 @@ impl MacMetrics {
             }
             WidgetKind::Switch => {
                 let switch = NSSwitch::new(mtm);
-                switch.setControlSize(control_size);
+                super::button::set_switch_size(&switch, control_size);
                 let fit = switch.fittingSize();
                 if fit.width > 0.0 && fit.height > 0.0 {
                     default.with_default_size(

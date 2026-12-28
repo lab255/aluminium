@@ -57,12 +57,12 @@ window 1 "Controls" 960x640
         Switch #82 [114,89 54x24] unchecked
         Switch #83 [259,89 54x24] unchecked
         Switch #84 [404,89 54x24] disabled unchecked
-        Switch #85 [550,89 54x24] unchecked
+        Switch #85 [550,91 44x20] unchecked
         Label #86 "Switch on" [10,124 72x19]
         Switch #87 [114,121 54x24] checked
         Switch #88 [259,121 54x24] checked
         Switch #89 [404,121 54x24] disabled checked
-        Switch #90 [550,121 54x24] checked
+        Switch #90 [550,123 44x20] checked
         Label #91 "Radio" [10,180 42x19]
         RadioGroup #92 [114,153 60x73] selected=0
         RadioGroup #93 [259,153 60x73] selected=0

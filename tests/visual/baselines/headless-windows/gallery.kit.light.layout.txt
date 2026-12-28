@@ -84,12 +84,12 @@ window 1 "Design kit" 960x640
         Switch #252 [114,89 54x24] unchecked
         Switch #253 [259,89 54x24] unchecked
         Switch #254 [404,89 54x24] disabled unchecked
-        Switch #255 [550,89 54x24] unchecked
+        Switch #255 [550,91 44x20] unchecked
         Label #256 "Switch on" [10,124 72x19]
         Switch #257 [114,121 54x24] checked
         Switch #258 [259,121 54x24] checked
         Switch #259 [404,121 54x24] disabled checked
-        Switch #260 [550,121 54x24] checked
+        Switch #260 [550,123 44x20] checked
         Label #261 "Radio" [10,180 42x19]
         RadioGroup #262 [114,153 60x73] selected=0
         RadioGroup #263 [259,153 60x73] selected=0
