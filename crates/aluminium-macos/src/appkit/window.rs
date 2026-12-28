@@ -730,6 +730,11 @@ define_class!(
                 self.reveal_focus_moves(responder);
             }
             depth.set(depth.get() + 1);
+            if depth.get() == 1 {
+                if let Some(target) = responder.and_then(|r| r.downcast_ref::<NSView>()) {
+                    self.dismiss_calendar_before_focus(target);
+                }
+            }
             // SAFETY: the superclass implementation, same arguments.
             let made: bool = unsafe { msg_send![super(self), makeFirstResponder: responder] };
             depth.set(depth.get() - 1);
@@ -915,6 +920,29 @@ impl AluWindow {
             *slot = None; // it comes once
         }
         late
+    }
+
+    // Moving the first responder before dismissing the calendar can
+    // leave the panel visible, or prevent the next click reopening it.
+    // Keep the dismissal inside the outer focus move: ordering the
+    // panel out can itself change the first responder.
+    fn dismiss_calendar_before_focus(&self, target: &NSView) {
+        let Some(shared) = self.ivars().shared.upgrade() else {
+            return;
+        };
+        let current = shared.state.borrow().focused;
+        let Some(picker) = current.and_then(|id| shared.date_picker(id)) else {
+            return;
+        };
+        // The reported focus is app-wide. Another window can move its
+        // own first responder while the calendar still has the keyboard.
+        let in_this_window = |view: &NSView| {
+            view.window()
+                .is_some_and(|w| std::ptr::eq(&*w, self as &NSWindow))
+        };
+        if in_this_window(&picker) && in_this_window(target) && !target.isDescendantOf(&picker) {
+            super::pickers::close_calendar_in(&picker);
+        }
     }
 
     /// `responder` is about to become first responder. A widget of ours, or

@@ -22,15 +22,34 @@ const [command, ...rest] = process.argv.slice(2);
 const exec = promisify(execFile);
 
 /** The process whose app is in front: the one that has the keyboard. */
-async function front() {
+async function foreground(includeName = false) {
   const { stdout } = await exec('lsappinfo', ['front']);
-  const { stdout: info } = await exec('lsappinfo', ['info', '-only', 'pid', stdout.trim()]);
-  return Number(/\bpid\s*=\s*(\d+)/.exec(info)?.[1]);
+  const asn = stdout.trim();
+  const fields = includeName ? ['-only', 'name', '-only', 'pid'] : ['-only', 'pid'];
+  const { stdout: info } = await exec('lsappinfo', ['info', ...fields, asn]);
+  return { asn, info: info.trim(), pid: Number(/\bpid\s*=\s*(\d+)/.exec(info)?.[1]) };
+}
+
+async function front() {
+  return (await foreground()).pid;
 }
 
 async function nameOf(pid) {
-  const { stdout } = await exec('ps', ['-o', 'pid=,ppid=,args=', '-p', String(pid)]).catch(() => ({ stdout: `${pid}, which ended` }));
+  const { stdout } = await exec('ps', ['-o', 'pid=,ppid=,comm=', '-p', String(pid)]).catch(() => ({ stdout: `${pid}, which ended` }));
   return stdout.trim();
+}
+
+// Include the launch chain on timeout without running extra commands while
+// sampling the keyboard. Log executable names only, never other apps' arguments.
+async function describeFront() {
+  const { asn, info, pid } = await foreground(true);
+  const chain = [];
+  for (let current = pid; current > 0 && chain.length < 32;) {
+    const row = await nameOf(current);
+    chain.push(row);
+    current = Number(row.split(/\s+/)[1]);
+  }
+  return [`front ${asn} ${info}`, ...chain].join('\n');
 }
 
 const children = [];
@@ -45,7 +64,12 @@ function start(...args) {
 async function until(what, check, ms = 60_000) {
   const end = Date.now() + ms;
   while (!(await check())) {
-    assert.ok(Date.now() < end, `waited too long for ${what}`);
+    if (Date.now() >= end) {
+      const [gallery, editor] = children;
+      const apps = editor ? `dev pid ${gallery.pid}, editor pid ${editor.pid}` : `dev pid ${gallery.pid}`;
+      const detail = await describeFront().catch(error => error.message);
+      assert.fail(`waited too long for ${what} (${apps})\n${detail}`);
+    }
     await sleep(20);
   }
 }

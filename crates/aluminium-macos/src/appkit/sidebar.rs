@@ -54,8 +54,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSResponder, NSSplitView, NSSplitViewController,
-    NSSplitViewDidResizeSubviewsNotification, NSSplitViewItem, NSSplitViewItemUnspecifiedDimension,
-    NSView, NSViewController, NSWindow, NSWindowStyleMask,
+    NSSplitViewDidResizeSubviewsNotification, NSSplitViewItem, NSSplitViewItemBehavior,
+    NSSplitViewItemUnspecifiedDimension, NSView, NSViewController, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -65,6 +65,52 @@ use super::app::Shared;
 use super::split::AluSplitView;
 use super::widget::NativeWidget;
 use super::window::FlippedView;
+
+define_class!(
+    // SAFETY: the controller uses AppKit's initializer and has no ivars.
+    #[unsafe(super(NSSplitViewController, NSViewController, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumSplitViewController"]
+    struct SplitController;
+
+    impl SplitController {
+        // SAFETY: both action signatures match NSSplitViewController.
+        #[unsafe(method(toggleSidebar:))]
+        fn toggle_sidebar(&self, sender: Option<&AnyObject>) {
+            self.before_toggle(NSSplitViewItemBehavior::Sidebar);
+            // SAFETY: pass the original sender to AppKit.
+            let _: () = unsafe { msg_send![super(self), toggleSidebar: sender] };
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(toggleInspector:))]
+        fn toggle_inspector(&self, sender: Option<&AnyObject>) {
+            self.before_toggle(NSSplitViewItemBehavior::Inspector);
+            // SAFETY: pass the original sender to AppKit.
+            let _: () = unsafe { msg_send![super(self), toggleInspector: sender] };
+        }
+    }
+);
+
+impl SplitController {
+    /// Menu actions and toolbar toggles animate the first matching item
+    /// directly, without a SplitPanes update until after the collapse.
+    fn before_toggle(&self, behavior: NSSplitViewItemBehavior) {
+        if let Some(item) = self
+            .splitViewItems()
+            .iter()
+            .find(|item| item.behavior() == behavior)
+        {
+            before_collapse(&item, self.mtm());
+        }
+    }
+}
+
+fn before_collapse(item: &NSSplitViewItem, mtm: MainThreadMarker) {
+    if !item.isCollapsed() {
+        super::pickers::close_calendar_in(&item.viewController(mtm).view());
+    }
+}
 
 pub(super) struct WindowHostIvars {
     /// The window's root, laid out where the core's content area is.
@@ -481,7 +527,10 @@ impl Shared {
         let mtm = self.state.borrow().mtm;
         let model = split.model();
         let full_size = style == WindowStyle::FullSizeContent;
-        let controller = NSSplitViewController::new(mtm);
+        // SAFETY: use the same initializer as NSSplitViewController::new.
+        let controller: Retained<SplitController> =
+            unsafe { msg_send![SplitController::alloc(mtm), init] };
+        let controller = controller.into_super();
         let containers = split.panes();
         let mut items = Vec::new();
         for (pane, container) in model.iter().zip(&containers) {
@@ -747,6 +796,7 @@ fn apply_items(
         limits(item, pane, i);
         item.setCanCollapse(pane.collapsible);
         if item.isCollapsed() != pane.collapsed {
+            before_collapse(item, controller.mtm());
             item.setCollapsed(pane.collapsed);
         }
     }

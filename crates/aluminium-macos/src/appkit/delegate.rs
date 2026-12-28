@@ -220,7 +220,7 @@ define_class!(
         fn alu_system_fonts_changed(&self, _notification: &NSNotification) {
             if let Some(shared) = self.ivars().shared.upgrade() {
                 if let Some(metrics) = &shared.metrics {
-                    metrics.clear();
+                    metrics.cache.clear();
                 }
                 for measurer in &shared.text_measurers {
                     measurer.clear();
