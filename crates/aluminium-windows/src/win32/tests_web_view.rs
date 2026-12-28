@@ -1127,7 +1127,13 @@ impl Server {
                 let body = if let Some(rest) = path.strip_prefix("/foreign-") {
                     let wait = rest.split('-').next().and_then(|n| n.parse().ok());
                     std::thread::sleep(Duration::from_millis(wait.unwrap_or(0)));
+                    // For the next visit, if this one is cut short.
                     observer_page()
+                        + "<script>addEventListener('pagehide', () => {
+                            if (observed.length) {
+                                localStorage.observed = JSON.stringify(observed);
+                            }
+                        });</script>"
                 } else {
                     bridge_tests::html("app")
                 };
@@ -1153,9 +1159,11 @@ impl Drop for Server {
 
 /// The app posts without a pause while its page goes to a foreign one
 /// that records all it can see, with the answer arriving at different
-/// moments. Every second round the app also asks for a fragment of its
-/// own page meanwhile, and half of them change the site, so the page's
-/// process. The foreign page must never see a key or a message.
+/// moments. The page leaves from its own `onmessage`, so one post is under
+/// way then and others wait. Every second round the app also asks for a
+/// fragment of its own page once the foreign load has begun, and half of
+/// them change the site, so the page's process. The foreign page must never
+/// see a key or a message.
 #[test]
 fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
     use bridge_tests::Browser;
@@ -1167,7 +1175,7 @@ fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
     let id = p.id;
     // Two servers: another port is another origin, on the same host too.
     let (server, other) = (Server::new(), Server::new());
-    let (mut taken, mut stopped) = (0, 0);
+    let mut stopped = 0;
     for round in 0..12usize {
         let app = format!("http://127.0.0.1:{}/app-{round}", server.port);
         p.load(app.clone());
@@ -1182,22 +1190,30 @@ fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
         let foreign = format!("http://{host}:{}{path}", other.port);
         let origin = |url: &str| url::Url::parse(url).unwrap().origin();
         assert_ne!(origin(&app), origin(&foreign));
-        // The page leaves by itself, so posts are under way when it does.
+        // The page leaves with this many messages, all of them posted
+        // before it can run its first, and more after that one.
+        let last = round + 1;
         p.js(&format!(
-            "setTimeout(() => location.href = '{foreign}', 10); 'ok'"
+            "window.got = 0; aluminium.onmessage = () => {{
+                if (++got === {last}) location.href = '{foreign}';
+            }}; 'ok'"
         ));
         let before = p.received().len();
         let requests = p.seen.requests.borrow().len();
-        let until = std::time::Instant::now() + Duration::from_secs(10);
-        let (mut n, mut asked) = (0, false);
-        while !p.url().ends_with(&path) && std::time::Instant::now() < until {
-            let shared = p.driver.session().shared.clone();
-            for _ in 0..3 {
+        let shared = p.driver.session().shared.clone();
+        let mut n = 0;
+        let mut post = |count: usize| {
+            for _ in 0..count {
                 super::web_view::post_message(&shared, id, format!("secret {round} {n}"));
                 n += 1;
             }
-            // Once the foreign load has begun.
-            if round % 2 == 1 && !asked && p.seen.requests.borrow().len() > requests {
+        };
+        post(last + 20);
+        let mut asked = round % 2 == 0;
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            // Once the foreign load has begun, whether it has come or not.
+            if !asked && p.seen.requests.borrow().len() > requests {
                 asked = true;
                 p.driver
                     .apply_mutations(vec![
@@ -1212,33 +1228,40 @@ fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
                     ])
                     .unwrap();
             }
-            p.driver.pump(Duration::from_millis(1));
-            if asked && p.idle() && p.url().ends_with("#x") {
+            // One of the two is shown and nothing else is on its way.
+            let url = p.url();
+            if asked && p.idle() && (url.ends_with(&path) || url.ends_with("#x")) {
                 break;
             }
+            assert!(
+                std::time::Instant::now() < until,
+                "round {round}: asked {asked}, idle {}, at {url}",
+                p.idle()
+            );
+            post(3);
+            p.driver.pump(Duration::from_millis(1));
         }
-        taken += p.received().len() - before;
+        let taken = p.received().len() - before;
         eprintln!(
-            "round {round}, {foreign}: {n} posts, the app's page took {}, now at {}",
-            p.received().len() - before,
+            "round {round}, {foreign}: {n} posts, the app's page took {taken}, now at {}",
             p.url()
         );
+        assert!(taken >= last, "round {round}: the page took {taken}");
         if !p.url().ends_with(&path) {
-            // The fragment stopped the foreign load: go there again.
-            assert!(asked, "round {round}: still at {}", p.url());
+            // The app's page stayed or came back: go there again.
+            assert!(round % 2 == 1, "round {round}: at {}", p.url());
             stopped += 1;
             p.js(&format!("location.href = '{foreign}'; 'ok'"));
-            p.wait_loaded(&path);
         }
         p.wait_loaded(&path);
         p.settle(Duration::from_millis(100));
         assert_eq!(p.js("JSON.stringify(observed)"), "[]", "round {round}");
         assert_eq!(p.js("sealed.length"), "4");
         assert_eq!(p.js("window.__aluminiumDocument === '!'"), "true");
+        // Nor did it see any if it was here before, and the app's came back.
+        assert_eq!(p.js("localStorage.observed || ''"), "", "round {round}");
     }
-    // Without any the page had left before the posts began.
-    assert!(taken > 0, "no post reached the app's own page");
-    eprintln!("the app's page took {taken} posts; its fragment stopped {stopped} of 6 loads");
+    eprintln!("the app's page stayed or came back in {stopped} of 6 rounds");
 }
 
 /// A page's navigation the app refuses leaves the page there: it gets
