@@ -819,6 +819,8 @@ struct AfterBatch {
     scroll: Vec<WidgetId>,
     /// Panels taken down with their window, still owed a completion.
     cancelled_dialogs: Vec<u64>,
+    /// Rows held for sliders the batch destroyed, let go.
+    let_go: Vec<Event>,
     quit: bool,
 }
 
@@ -850,6 +852,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
             shared,
             Event::FileDialogFinished(FileDialogResult::cancelled(id)),
         );
+    }
+    for event in after.let_go {
+        dispatch(shared, event);
     }
     if after.quit {
         quit(shared);
@@ -1025,6 +1030,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             // and its pointer capture ends silently.
             menu::forget_widget(shared, id);
             animate::forget(shared, id);
+            after.let_go.extend(table::slider_goes(shared, id));
             let removed = {
                 let mut state = shared.state.borrow_mut();
                 let removed = state.widgets.remove(&id);

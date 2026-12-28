@@ -1,7 +1,7 @@
 //! The backend trait implemented by each platform crate.
 
 use crate::error::AluError;
-use crate::protocol::{MenuItemId, Mutation, StatusItemId};
+use crate::protocol::{Event, MenuItemId, Mutation, RowId, StatusItemId, WidgetId};
 use crate::runtime::UiCore;
 
 /// A platform backend: owns the native event loop and applies mutation
@@ -85,6 +85,52 @@ impl HeldMenuUpdates {
     }
 }
 
+/// The sliders in the cells of tables that the pointer drags, for a backend
+/// that reports them (`Event::RowHeld`). A drag ends with its release, or
+/// with its slider: the core may take that away in the middle of it, and a
+/// slider that is gone may never say that it was released. Each call returns
+/// what to report.
+#[derive(Default, Debug)]
+pub struct SliderDrags(Vec<(WidgetId, WidgetId, RowId)>);
+
+impl SliderDrags {
+    /// `slider`, in row `row` of `table`, is dragged.
+    pub fn begin(&mut self, slider: WidgetId, table: WidgetId, row: RowId) -> Option<Event> {
+        if self.0.iter().any(|(s, ..)| *s == slider) {
+            return None;
+        }
+        let known = self.holds(table, row);
+        self.0.push((slider, table, row));
+        (!known).then_some(Event::RowHeld {
+            id: table,
+            row,
+            held: true,
+        })
+    }
+
+    /// `slider` was let go, or is being destroyed.
+    pub fn end(&mut self, slider: WidgetId) -> Option<Event> {
+        let at = self.0.iter().position(|(s, ..)| *s == slider)?;
+        let (_, table, row) = self.0.remove(at);
+        (!self.holds(table, row)).then_some(Event::RowHeld {
+            id: table,
+            row,
+            held: false,
+        })
+    }
+
+    /// The pointer let go of whatever it had in `table`.
+    pub fn end_in(&mut self, table: WidgetId) -> Vec<Event> {
+        let of = self.0.iter().filter(|(_, t, _)| *t == table);
+        let sliders: Vec<_> = of.map(|(slider, ..)| *slider).collect();
+        sliders.into_iter().filter_map(|s| self.end(s)).collect()
+    }
+
+    fn holds(&self, table: WidgetId, row: RowId) -> bool {
+        self.0.iter().any(|(_, t, r)| (*t, *r) == (table, row))
+    }
+}
+
 /// Report a protocol value a backend does not handle.
 ///
 /// Every protocol enum is `#[non_exhaustive]`, so a backend's `match` on one
@@ -147,11 +193,36 @@ fn first_unhandled_report(
 
 #[cfg(test)]
 mod tests {
-    use super::{first_unhandled_report, HeldMenuUpdates};
+    use super::{first_unhandled_report, HeldMenuUpdates, SliderDrags};
     use crate::protocol::{
-        MenuItemId, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, Prop, StatusItemId,
-        WidgetId,
+        Event, MenuItemId, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, Prop, RowId,
+        StatusItemId, WidgetId,
     };
+
+    /// A slider that goes in the middle of its drag lets go of its row, and
+    /// the next drag in that row is reported again.
+    #[test]
+    fn a_drag_ends_with_its_release_or_with_its_slider() {
+        let (table, other) = (WidgetId(1), WidgetId(2));
+        let (old, new, beside) = (WidgetId(3), WidgetId(4), WidgetId(5));
+        let row = RowId(7);
+        let held = |id, held| Event::RowHeld { id, row, held };
+        let mut drags = SliderDrags::default();
+        assert_eq!(drags.begin(old, table, row), Some(held(table, true)));
+        assert_eq!(drags.begin(old, table, row), None, "said once");
+        assert_eq!(drags.end(beside), None, "another slider went");
+        assert_eq!(drags.end(old), Some(held(table, false)));
+        assert_eq!(drags.end(old), None, "its release, late");
+        assert_eq!(drags.end_in(table), []);
+        // The slider there is now.
+        assert_eq!(drags.begin(new, table, row), Some(held(table, true)));
+        // One more in the row holds it too, one in another table that.
+        assert_eq!(drags.begin(beside, table, row), None);
+        assert_eq!(drags.begin(old, other, row), Some(held(other, true)));
+        assert_eq!(drags.end(new), None);
+        assert_eq!(drags.end_in(table), [held(table, false)]);
+        assert_eq!(drags.end_in(other), [held(other, false)]);
+    }
 
     #[test]
     fn held_menu_updates_keep_the_latest_of_each_in_order() {

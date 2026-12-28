@@ -105,6 +105,7 @@ export type AppEvent =
   | { Node: {
     id: NodeId;
     seq: number;
+    subject: number;
     kind: NodeEventKind;
   } }
   | { Window: {
@@ -134,6 +135,7 @@ export type AppEvent =
     id: string;
     callback: CallbackId;
     window: WindowId | null;
+    row_menu: RowMenuChoice | null;
   } }
   | { CallbacksRetired: {
     callbacks: CallbackId[];
@@ -1111,6 +1113,12 @@ export interface RowLook {
   background: ColorValue;
   title: ColorValue;
   detail: ColorValue;
+}
+
+export interface RowMenuChoice {
+  node: NodeId;
+  subject: number;
+  keys: string[];
 }
 
 export type RowSeparators =

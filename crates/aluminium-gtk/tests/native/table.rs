@@ -58,6 +58,10 @@ pub const CASES: &[Case] = &[
         a_hosted_slider_mid_drag_holds_its_row,
     ),
     (
+        "table_a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row",
+        a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row,
+    ),
+    (
         "table_atspi_reaches_row_5000_of_a_table",
         atspi_reaches_row_5000_of_a_table,
     ),
@@ -643,6 +647,61 @@ fn a_hosted_slider_mid_drag_holds_its_row() {
         pump_until(&mut d, Duration::from_secs(5), |d| gone(d, slider)),
         "the row was not let go"
     );
+}
+
+/// A slider that goes in the middle of its drag lets go of its row at once,
+/// and the drag of the one that is there next holds the row again.
+fn a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row() {
+    let there = signal(true);
+    let mut d = boot(
+        App::new().window(
+            Window::new("Levels", move || {
+                Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                    .label("Levels")
+                    .column(TableColumn::new("level", "Level", move |_: &u32| {
+                        Cell::view(move || {
+                            Dyn::new(move || match there.get() {
+                                true => Slider::new(0.0, 100.0).into(),
+                                false => Text::new("none").into(),
+                            })
+                        })
+                    }))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let held = |d: &GtkTestDriver| {
+        d.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::RowHeld { held, .. } => Some(*held),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for round in 0..2 {
+        let slider = nth(&d, WidgetKind::Slider, 1);
+        let widget = d.native_widget(slider).unwrap();
+        let (w, h) = (widget.width() as f32, widget.height() as f32);
+        d.clear_events();
+        d.pointer_move_over(&widget, w * 0.2, h / 2.0).unwrap();
+        d.pointer_button(1, true).unwrap();
+        d.pump(Duration::from_millis(50));
+        d.pointer_move_over(&widget, w * 0.6, h / 2.0).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(held(&d), [true], "round {round}");
+        there.set(false);
+        d.flush();
+        assert!(!d.widgets().iter().any(|(w, _)| *w == slider));
+        assert_eq!(held(&d), [true, false], "round {round}");
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(held(&d), [true, false], "round {round}");
+        there.set(true);
+        d.flush();
+        d.pump(SETTLE);
+    }
 }
 
 // ---------------------------------------------------------------------------

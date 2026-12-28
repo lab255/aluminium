@@ -1,0 +1,8 @@
+[
+  { "name": "every kind is a root, a root in a scope and a child, in the place of each plain view", "do": [
+    {"check": "text", "is": "0 kinds, without none"},
+    {"cmd": "menu", "path": ["Do", "All"]},
+    {"cmd": "flush"},
+    {"check": "text", "is": "47 kinds, without none"}
+  ] }
+]

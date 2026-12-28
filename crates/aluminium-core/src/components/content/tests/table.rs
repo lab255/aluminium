@@ -3278,3 +3278,53 @@ fn a_repeated_key_warns_once() {
     assert_eq!(repeated.len(), 1, "{warnings:?}");
     assert!(repeated[0].contains("\"Machines\""), "{}", repeated[0]);
 }
+
+/// Two collections whose rows have the same keys, and the app goes from one
+/// to the other while a control of a row has the focus: a table (and a list)
+/// is built for the other, so no row keeps a control of the first.
+#[test]
+fn a_focused_hosted_control_does_not_stay_in_another_collection() {
+    for list in [false, true] {
+        let stores = ["red", "green"].map(|name| {
+            let mut rows = vms(3);
+            rows[1].name = name.into();
+            RowStore::new(rows)
+        });
+        let at = signal(0usize);
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            let stores = stores.clone();
+            crate::view::Dyn::new(move || {
+                let store = &stores[at.get()];
+                let input = |vm: &Vm| TextInput::new().bind(signal(vm.name.clone()));
+                if list {
+                    return List::from_store(
+                        store,
+                        |vm: &Vm| vm.id,
+                        move |vm| ListRow::new(format!("row {}", vm.id)).accessory(input(vm)),
+                    )
+                    .build_rows(BuildRows::Visible)
+                    .into();
+                }
+                Table::from_store(store, |vm: &Vm| vm.id)
+                    .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                        let vm = vm.clone();
+                        Cell::view(move || input(&vm))
+                    }))
+                    .into()
+            })
+            .into()
+        });
+        for (from, to) in [("red", "green"), ("green", "red"), ("red", "green")] {
+            let input = ui.find_by_text(from).expect("the input of the row");
+            ui.focus(input);
+            ui.type_text(input, &format!("{from} draft"));
+            ui.focus(input);
+            at.update(|n| *n = 1 - *n);
+            ui.flush();
+            assert!(ui.find_by_text(to).is_some(), "{to}, list: {list}");
+            for old in [from.to_string(), format!("{from} draft")] {
+                assert!(ui.find_by_text(&old).is_none(), "{old}, list: {list}");
+            }
+        }
+    }
+}
