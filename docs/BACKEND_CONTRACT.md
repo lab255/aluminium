@@ -2865,6 +2865,15 @@ list-item roles), and `Table` a table (`AccessibilityRole::Table`) of rows
 | `Event::LocateRow` | turn an id, a name or an identifier into a position |
 | `Event::RowMenuRequested`, `RowHeld`, `TableTypeSelect`, `ColumnResized`, `ColumnMoved`, `SortRequested` | a context menu, a native interaction the core cannot see, type-select text, column changes, a header click (the core picks the direction) |
 
+Every column's width in `TableModel` is the width to draw it at: the core
+shares the table's width among the flexible columns, so a backend adds
+nothing and stretches no column (GTK's `expand` stays off). It tells the
+core what the columns cannot have with
+`PlatformMetrics::table_inset(style, look)`: its own style's padding, its
+border, a scroll bar that takes room beside the rows. While the user
+drags a border it sends `ColumnResized`; the core answers with the widths of the
+other columns. The header is `theme::table_header_height` tall.
+
 **Identity and revisions.** A model holds at most `u32::MAX` rows, so a
 `RowRange` ends at or before `u32::MAX` (`RowRange::new` refuses one that
 would not; a decoded one that does is a core bug). A `RowId` lasts as long as its key is in the
@@ -3388,6 +3397,7 @@ In-process additions a backend may override, with their defaults:
 | Addition | Default |
 |---|---|
 | `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
+| `PlatformMetrics::table_inset(TableStyle, Option<&TableLook>) -> f32` | the scroll bar's reserved width. AppKit adds its style's padding, GTK its look's border |
 | `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour. AppKit (`NSLocale`, `NSDateFormatter`), Win32 (`GetLocaleInfoEx`) and GTK (`LC_TIME`) give the user's |
 | `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00. The three desktop backends give the user's local time |
 | `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, presented, frame_times}` | a missing readback |

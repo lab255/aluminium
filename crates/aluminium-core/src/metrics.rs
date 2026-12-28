@@ -11,8 +11,8 @@
 use crate::controls::Patterns;
 pub use crate::controls::{CalendarNames, CalendarWords};
 use crate::protocol::{
-    Appearance, ControlSize, Date, DateTime, FontMetrics, Rgba, Size, SystemColor, TextStyle, Time,
-    WidgetKind,
+    Appearance, ControlSize, Date, DateTime, FontMetrics, Rgba, Size, SystemColor, TableLook,
+    TableStyle, TextStyle, Time, WidgetKind,
 };
 use crate::protocol::{DateParts, DateStyle};
 use crate::style::{Edges, DEFAULT_FONT_SIZE};
@@ -333,6 +333,17 @@ pub trait PlatformMetrics {
     /// the narrower viewport.
     fn scroll_metrics(&self) -> ScrollMetrics {
         ScrollMetrics::OVERLAY
+    }
+
+    /// The points of a table's width its columns cannot have, both sides
+    /// together: the padding the platform's own `style` puts round the rows
+    /// (AppKit's inset style), or what a table drawn with a `look` keeps
+    /// for its border, and a scroll bar that takes room beside them. A
+    /// table's flexible columns share the rest. Defaults to the scroll
+    /// bar's.
+    fn table_inset(&self, style: TableStyle, look: Option<&TableLook>) -> f32 {
+        let _ = (style, look);
+        self.scroll_metrics().reserved()
     }
 
     /// How the user's locale writes dates and times and starts its week,

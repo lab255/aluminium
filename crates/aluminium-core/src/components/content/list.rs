@@ -2014,6 +2014,8 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
                 look.map(|l| in_box(&theme, l))
             })
         },
+        // Its one column fills the table.
+        shown_width: None,
     });
     // In the list's box, the rows inset as the composed list's are
     // (`inset`): they fall at the same frames either way.

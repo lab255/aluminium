@@ -1014,15 +1014,27 @@ fn an_atspi_client_scrolling_the_bar_reaches_the_core() {
     assert!((100..200).contains(&top), "half way: {top}");
 }
 
-/// With overlay scrolling off (classic scroll bars that take width), the
-/// table still scrolls, selects and draws whole rows; the last column ends
-/// inside the rows' area.
+/// With overlay scrolling off (`gtk-overlay-scrolling`, the user's setting:
+/// classic scroll bars that take width), the table still scrolls, selects
+/// and draws whole rows; the last column ends inside the rows' area.
 fn scrolls_and_selects_with_overlay_scrolling_off() {
+    /// The setting is every test's: put it back, also after a failure.
+    struct Restore(gtk4::Settings, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.0.set_gtk_overlay_scrolling(self.1);
+        }
+    }
+    let settings = gtk4::Settings::default().expect("GTK settings");
+    let _restore = Restore(settings.clone(), settings.is_gtk_overlay_scrolling());
+    settings.set_gtk_overlay_scrolling(false);
     let (mut d, id) = three_hundred();
     let scrolled = d.table_scrolled(id).unwrap();
-    scrolled.set_overlay_scrolling(false);
     d.pump(SETTLE);
-    assert!(!scrolled.is_overlay_scrolling());
+    assert!(
+        !scrolled.vscrollbar().has_css_class("overlay-indicator"),
+        "the scroll bar stands beside the rows"
+    );
     assert!(d.wheel_table(id, 4).unwrap());
     let top = assert_scrolled(&mut d, id, "wheel, overlay scrolling off");
     d.click_table_row(id, top + 1, Modifiers::NONE).unwrap();
@@ -1033,6 +1045,14 @@ fn scrolls_and_selects_with_overlay_scrolling_off() {
     let columns = d.table_text_columns(id).unwrap();
     let bar = scrolled.vscrollbar();
     let rows_right = scrolled.width() as f32 - bar.width() as f32;
+    // The columns fill the rows' area to the scroll bar and no further.
+    let across = scrolled.hadjustment();
+    assert!(
+        (across.upper() - across.page_size()).abs() < 1.0,
+        "the columns are {} wide in {}",
+        across.upper(),
+        across.page_size()
+    );
     for column in &columns {
         for (_, _, end) in &column.cells {
             assert!(

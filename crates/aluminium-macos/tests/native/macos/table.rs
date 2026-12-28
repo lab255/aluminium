@@ -90,6 +90,10 @@ pub const TESTS: &[(&str, fn())] = &[
         the_first_row_starts_under_the_header_as_in_a_plain_table,
     ),
     (
+        "table::flexible_columns_end_at_the_tables_edge",
+        flexible_columns_end_at_the_tables_edge,
+    ),
+    (
         "table::a_context_click_asks_for_the_rows_menu",
         a_context_click_asks_for_the_rows_menu,
     ),
@@ -1233,6 +1237,33 @@ fn the_first_row_starts_under_the_header_as_in_a_plain_table() {
             plain,
             "kit {kit}, {style:?}: scrolled back"
         );
+    }
+}
+
+/// The flexible columns share the table's width in every style AppKit
+/// draws, so the last one ends at its edge and nothing scrolls sideways,
+/// in a wider window too.
+fn flexible_columns_end_at_the_tables_edge() {
+    for (kit, style) in STYLES.into_iter().flat_map(|s| [(false, s), (true, s)]) {
+        let mut d = driver(styled(kit, style));
+        let id = table_of(&d);
+        let table = table_view(&d, id);
+        for width in [420.0, 640.0, 333.0] {
+            d.window(W)
+                .unwrap()
+                .setContentSize(objc2_foundation::NSSize::new(width, 400.0));
+            d.pump(SETTLE);
+            let clip = table.enclosingScrollView().unwrap().contentView().bounds();
+            assert_eq!(clip.size.width, width, "the window");
+            // The document is the columns and the style's padding.
+            assert_eq!(
+                table.frame().size.width,
+                width,
+                "kit {kit}, {style:?} at {width}"
+            );
+            let widths: Vec<f64> = table.tableColumns().iter().map(|c| c.width()).collect();
+            println!("kit {kit}, {style:?} at {width}: {widths:?}");
+        }
     }
 }
 

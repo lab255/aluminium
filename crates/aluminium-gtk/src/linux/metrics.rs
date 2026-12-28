@@ -46,8 +46,8 @@ use super::palette::Palette;
 use super::props::{LARGE_CLASS, SMALL_CLASS};
 use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, DateParts, DateStyle, Rect, Rgba, Size, SystemColor, TextMeasurer,
-    TextStyle, WidgetKind,
+    Appearance, ControlSize, DateParts, DateStyle, Rect, Rgba, Size, SystemColor, TableLook,
+    TableStyle, TextMeasurer, TextStyle, WidgetKind,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::theme::{LayoutMetrics, Platform};
@@ -187,6 +187,20 @@ impl PlatformMetrics for Metrics {
         } else {
             Platform::Linux
         }
+    }
+
+    /// A look's border is a CSS border round the rows, and with overlay
+    /// scrolling off (the `gtk-overlay-scrolling` setting) a scroll bar
+    /// stands beside them. Its room is kept also while the rows fit, so the
+    /// columns do not move as rows come and go.
+    fn table_inset(&self, _: TableStyle, look: Option<&TableLook>) -> f32 {
+        let border = look.map_or(0.0, |l| 2.0 * l.border_width.max(0.0));
+        let overlay = gtk4::Settings::default().is_none_or(|s| s.is_gtk_overlay_scrolling());
+        if overlay || matches!(&*self.0, Table::CoreDefault) {
+            return border;
+        }
+        let bar = gtk4::Scrollbar::new(gtk4::Orientation::Vertical, None::<&gtk4::Adjustment>);
+        border + bar.measure(gtk4::Orientation::Horizontal, -1).1 as f32
     }
 
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {

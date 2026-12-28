@@ -985,12 +985,10 @@ impl Table {
             column.set_title(Some(&spec.title));
             column.set_resizable(spec.resizable);
             if spec.width > 0.0 {
-                // A flexible column (one that may grow past its width)
-                // shares the width the others leave, as GNOME's tables'
-                // name columns do, so the rows span the table; a fixed
-                // one keeps its width.
-                let grows = spec.max.is_none_or(|max| max > spec.width + 0.5);
-                column.set_expand(grows);
+                // The core has shared the table's width among the flexible
+                // columns: GTK adds nothing, or a column the user made
+                // narrower would grow back.
+                column.set_expand(false);
                 column.set_fixed_width(spec.width.round() as i32);
             } else {
                 column.set_fixed_width(-1);

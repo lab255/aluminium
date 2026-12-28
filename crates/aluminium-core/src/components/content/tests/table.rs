@@ -1835,7 +1835,8 @@ fn a_row_settles_before_its_views_fill_it() {
 fn a_row_holds_its_views_as_they_grow_and_shrink() {
     for (tables, columns) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
         let long = signal(true);
-        let window = Window::new("T", filled(columns, long)).size(480.0, 400.0);
+        // Narrow, so the columns that share it wrap the long text.
+        let window = Window::new("T", filled(columns, long)).size(100.0 * columns as f32, 400.0);
         let app = App::new().window(window);
         let mut ui = match tables {
             true => HeadlessUi::new(app),
@@ -3576,4 +3577,134 @@ fn a_selection_set_with_rows_that_refuse_it_is_cleared() {
         ui.click_row(table, 3);
         assert_eq!(selection.get(), Some(3), "{target}");
     }
+}
+
+/// A table of a flexible name, a fixed count and a flexible note.
+fn three_columns(layout: Signal<TableLayout>) -> crate::view::View {
+    let flexible = |ideal| TableColumnWidth::Flexible {
+        min: Some(Length::Points(60.0)),
+        ideal: Some(Length::Points(ideal)),
+        max: None,
+    };
+    Table::new(|| vms(30), |vm: &Vm| vm.id)
+        .column(
+            TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                .width(flexible(100.0)),
+        )
+        .column(
+            TableColumn::new("cpu", "CPU", |vm: &Vm| Cell::text(vm.cpu.to_string()))
+                .width(TableColumnWidth::Fixed(Length::Points(80.0))),
+        )
+        .column(
+            TableColumn::new("note", "Note", |vm: &Vm| Cell::text(vm.name.clone()))
+                .width(flexible(200.0)),
+        )
+        .reorderable_columns(true)
+        .layout(layout)
+        .into()
+}
+
+fn sent_widths(ui: &HeadlessUi) -> Vec<f32> {
+    let model = ui.table(the_table(ui)).model.clone().unwrap();
+    model.columns.iter().map(|c| c.width).collect()
+}
+
+/// The docs' promise: flexible columns share the width the others leave,
+/// at the table's first size and at each later one, so the last column ends
+/// at the table's edge (W6-BF: they kept their ideal widths).
+#[test]
+fn flexible_columns_share_the_width_left() {
+    let layout = signal(TableLayout::default());
+    let mut ui = run(macos(), 480.0, 400.0, move || three_columns(layout));
+    let window = crate::protocol::WindowId(1);
+    let wide = ui.widgets[&the_table(&ui)].frame.width;
+    assert_eq!(wide, 480.0);
+    assert_eq!(sent_widths(&ui), [150.0, 80.0, 250.0]);
+    ui.resize(window, 600.0, 400.0);
+    assert_eq!(sent_widths(&ui), [210.0, 80.0, 310.0]);
+    ui.resize(window, 300.0, 400.0);
+    let widths = sent_widths(&ui);
+    assert_eq!(widths.iter().sum::<f32>(), 300.0, "{widths:?}");
+    assert!(widths.iter().all(|w| *w >= 60.0), "{widths:?}");
+    // No room for every least width: the table scrolls sideways.
+    ui.resize(window, 150.0, 400.0);
+    assert_eq!(sent_widths(&ui), [60.0, 80.0, 60.0]);
+    ui.resize(window, 480.0, 400.0);
+    assert_eq!(sent_widths(&ui), [150.0, 80.0, 250.0], "as at first");
+}
+
+/// The width a user gives a column stays, in the layout and in a new table
+/// width; the flexible ones make room for it.
+#[test]
+fn a_column_the_user_resized_keeps_its_width() {
+    let layout = signal(TableLayout::default());
+    let mut ui = run(macos(), 480.0, 400.0, move || three_columns(layout));
+    let (window, table) = (crate::protocol::WindowId(1), the_table(&ui));
+    let resize = |ui: &mut HeadlessUi, column, width| {
+        ui.deliver(Event::ColumnResized {
+            id: table,
+            column: ColumnId(column),
+            width,
+        });
+    };
+    resize(&mut ui, 1, 200.0);
+    assert_eq!(layout.get().widths, [("name".to_string(), 200.0)]);
+    assert_eq!(sent_widths(&ui), [200.0, 80.0, 200.0]);
+    ui.resize(window, 600.0, 400.0);
+    assert_eq!(sent_widths(&ui), [200.0, 80.0, 320.0]);
+    // The last one narrower: the first stays, and so does the free room.
+    resize(&mut ui, 3, 100.0);
+    assert_eq!(sent_widths(&ui), [200.0, 80.0, 100.0]);
+    // The app forgets both: shared as at first.
+    layout.set(TableLayout::default());
+    ui.flush();
+    assert_eq!(sent_widths(&ui), [210.0, 80.0, 310.0]);
+    // A layout the app kept from before.
+    let mut kept = TableLayout::default();
+    kept.widths.push(("note".into(), 150.0));
+    kept.order = vec!["note".into(), "cpu".into(), "name".into()];
+    layout.set(kept);
+    ui.flush();
+    assert_eq!(sent_widths(&ui), [150.0, 80.0, 370.0], "in its order");
+}
+
+/// The padding a platform's own table style puts round its rows is not the
+/// columns' to share, nor is a scroll bar beside them.
+#[test]
+fn flexible_columns_leave_the_platforms_padding() {
+    use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics, ScrollMetrics};
+    use crate::protocol::{
+        Appearance, ControlSize, Rgba, SystemColor, TableLook, TableStyle, TextStyle,
+    };
+    struct Padded;
+    impl PlatformMetrics for Padded {
+        fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+            DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> crate::theme::Platform {
+            crate::theme::Platform::MacOS
+        }
+        fn scroll_metrics(&self) -> ScrollMetrics {
+            ScrollMetrics::new(15.0, false)
+        }
+        fn table_inset(&self, _: TableStyle, look: Option<&TableLook>) -> f32 {
+            let padding = if look.is_some() { 0.0 } else { 32.0 };
+            padding + self.scroll_metrics().reserved()
+        }
+    }
+    let room = |theme: Theme| {
+        let layout = signal(TableLayout::default());
+        let window = Window::new("t", move || three_columns(layout)).size(480.0, 400.0);
+        let ui = HeadlessUi::with_metrics(App::new().window(window).theme(theme), Padded);
+        sent_widths(&ui).iter().sum::<f32>()
+    };
+    assert_eq!(room(macos()), 480.0 - 32.0 - 15.0, "AppKit's own style");
+    let kit = crate::theme::DesignKit::aluminium().build();
+    assert_eq!(room(kit), 480.0 - 15.0, "drawn");
 }
