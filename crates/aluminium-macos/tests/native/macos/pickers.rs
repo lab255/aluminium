@@ -1432,6 +1432,8 @@ fn drawn_from_to(shot: &WindowCapture, scale: f64, y: f64) -> (f64, f64) {
 /// are. AppKit draws the stepper 4pt outside the frame of a subclass that
 /// overrides a mouse method.
 fn fields_line_up_with_text_fields() {
+    use aluminium_core::protocol::{DateParts, DateStyle};
+
     let mut driver = app(|| {
         let at = signal("2024-10-17T09:30".parse::<DateTime>().unwrap());
         let time = signal(at.get_untracked().time);
@@ -1450,23 +1452,34 @@ fn fields_line_up_with_text_fields() {
         driver.run_for(SETTLE);
         let shot = driver.capture_window(WINDOW).unwrap();
         let scale = f64::from(shot.width) / window.contentView().unwrap().bounds().size.width;
-        let edges = |id: WidgetId| {
+        // Measure against the slots assigned by the column. Subtracting
+        // the adjusted NSView frame would cancel a placement correction.
+        let outside = |id: WidgetId, width: f32| {
             let frame = driver.snapshot(id).unwrap().frame;
-            // Clear of the text and of the stepper's arrows.
-            let y = f64::from(frame.y + frame.height) - 5.0;
-            (frame, drawn_from_to(&shot, scale, y))
+            // Include the straight sides as well as the row near the
+            // bottom, where the corners can already be rounding off.
+            let y = frame.y + frame.height;
+            let (left, right) = drawn_from_to(&shot, scale, f64::from(y - 5.0));
+            let (mid_left, mid_right) =
+                drawn_from_to(&shot, scale, f64::from(frame.y + frame.height / 2.0));
+            let x = 20.0;
+            (
+                x - left.min(mid_left),
+                right.max(mid_right) - x - f64::from(width),
+            )
         };
-        // How far outside its frame a widget is drawn, left and right.
-        let outside = |id: WidgetId| {
-            let (frame, (left, right)) = edges(id);
-            let (x, width) = (f64::from(frame.x), f64::from(frame.width));
-            (x - left, right - x - width)
-        };
-        let text = outside(only(&driver, WidgetKind::TextInput));
+        let input = only(&driver, WidgetKind::TextInput);
+        let text = outside(input, driver.snapshot(input).unwrap().frame.width);
         let pickers = of_kind(&driver, WidgetKind::DatePicker);
-        assert_eq!(pickers.len(), 3);
-        for id in pickers {
-            let drawn = outside(id);
+        let parts = [DateParts::Date, DateParts::Time, DateParts::DateAndTime];
+        assert_eq!(pickers.len(), parts.len());
+        for (id, parts) in pickers.into_iter().zip(parts) {
+            let size = driver.core().metrics().date_picker_size(
+                parts,
+                DateStyle::Field,
+                ControlSize::Regular,
+            );
+            let drawn = outside(id, size.width);
             assert_eq!(drawn.0, text.0, "{name}: the left edge of {id}");
             // A text field's border is just outside its frame, a stepper's
             // just inside.

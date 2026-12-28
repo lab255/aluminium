@@ -76,7 +76,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     ns_string, NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
-    NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimeZone, NSTimer,
+    NSObjectProtocol, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimeZone, NSTimer,
 };
 
 use super::app::Shared;
@@ -223,6 +223,25 @@ impl AluDatePicker {
     /// Whether it is a calendar in the page.
     pub(super) fn is_calendar(&self) -> bool {
         self.datePickerStyle() == NSDatePickerStyle::ClockAndCalendar
+    }
+
+    /// On macOS 26 the regular field draws its left border at the frame
+    /// and the stepper 4 pt inside the right edge. A text field extends
+    /// 1 pt past its frame. Keep the layout slot and expand only the native
+    /// view, so the stepper ends at the slot's edge as it does on macOS 27.
+    pub(super) fn frame_in(&self, mut slot: NSRect) -> NSRect {
+        if !self.is_calendar()
+            && self.controlSize() == NSControlSize::Regular
+            && NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion
+                == 26
+            && slot.size.width > 0.0
+        {
+            slot.origin.x -= 1.0;
+            slot.size.width += 5.0;
+        }
+        slot
     }
 
     /// Whether the field's calendar is open over it.
