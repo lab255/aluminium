@@ -1191,7 +1191,7 @@ impl Shared {
     /// day.
     pub(super) fn follow_locale(&self) {
         if let Some(metrics) = &self.metrics {
-            metrics.clear_dates();
+            metrics.cache.clear_dates();
         }
         if !any_date_picker_made() {
             return;

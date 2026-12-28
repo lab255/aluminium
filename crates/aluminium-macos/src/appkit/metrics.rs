@@ -68,9 +68,11 @@ impl MetricsCache {
 }
 
 /// AppKit's [`PlatformMetrics`] (see the module docs).
+#[derive(Clone)]
 pub(super) struct MacMetrics {
     mtm: MainThreadMarker,
-    cache: MetricsCache,
+    pub(super) cache: MetricsCache,
+    pub(super) scroll: ScrollMetrics,
     measurer: MacTextMeasurer,
 }
 
@@ -86,6 +88,7 @@ impl MacMetrics {
             mtm,
             cache,
             measurer,
+            scroll: scroll_metrics(mtm, objc2_app_kit::NSScroller::preferredScrollerStyle(mtm)),
         }
     }
 
@@ -247,7 +250,7 @@ fn ns_control_size(size: ControlSize) -> NSControlSize {
 /// Conformance uses the reference's control sizes and clock, but AppKit
 /// still takes a real gutter out of a scroll view. The reference shares
 /// these metrics with the native core.
-pub(super) struct ConformanceMetrics(pub(super) MainThreadMarker);
+pub(super) struct ConformanceMetrics(pub(super) ScrollMetrics);
 
 impl PlatformMetrics for ConformanceMetrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
@@ -267,13 +270,13 @@ impl PlatformMetrics for ConformanceMetrics {
     }
 
     fn scroll_metrics(&self) -> ScrollMetrics {
-        scroll_metrics(self.0)
+        self.0
     }
 }
 
 impl PlatformMetrics for MacMetrics {
     fn scroll_metrics(&self) -> ScrollMetrics {
-        scroll_metrics(self.mtm)
+        self.scroll
     }
 
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
@@ -423,9 +426,12 @@ pub(crate) fn sidebar_row_height(mtm: MainThreadMarker) -> f32 {
 /// ("Show scroll bars: Always", or a mouse) take their width. Without
 /// that reservation, revealing a child near the right edge also scrolls
 /// the document sideways.
-fn scroll_metrics(mtm: MainThreadMarker) -> ScrollMetrics {
+pub(super) fn scroll_metrics(
+    mtm: MainThreadMarker,
+    style: objc2_app_kit::NSScrollerStyle,
+) -> ScrollMetrics {
     use objc2_app_kit::{NSScroller, NSScrollerStyle};
-    if NSScroller::preferredScrollerStyle(mtm) == NSScrollerStyle::Overlay {
+    if style == NSScrollerStyle::Overlay {
         return ScrollMetrics::OVERLAY;
     }
     let width = NSScroller::scrollerWidthForControlSize_scrollerStyle(

@@ -136,3 +136,17 @@ fn overlay_scroll_bars_or_a_zero_gutter_move_nothing() {
         assert_eq!(frames(&gallery(Some(metrics))), reference, "{metrics:?}");
     }
 }
+
+#[test]
+fn replacing_scroll_metrics_resets_the_gutter_without_a_resize() {
+    let mut ui = gallery(Some(ScrollMetrics::OVERLAY));
+    let full = frames(&ui);
+    let legacy = ScrollMetrics::new(GUTTER, false);
+    let narrow = frames(&gallery(Some(legacy)));
+    assert_ne!(full, narrow);
+    for (metrics, expected) in [(legacy, narrow), (ScrollMetrics::OVERLAY, full)] {
+        ui.core().set_metrics(Scrollbars(metrics));
+        ui.apply_mutations(ui.core().flush());
+        assert_eq!(frames(&ui), expected, "{metrics:?}");
+    }
+}
