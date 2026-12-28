@@ -574,6 +574,16 @@ fn let_through(
     if !chain().any(|w| w == *root) {
         return None;
     }
+    // A scroll bar and a split view's divider take their presses, which are
+    // no widgets of the app's.
+    let divider = |w: &gtk4::Widget| {
+        let of = w.parent().and_then(|p| state.roots.get(&p).copied());
+        let native = of.and_then(|id| state.widgets.get(&id)).map(|e| &e.native);
+        matches!(native, Some(Native::Split(split)) if split.is_divider(w))
+    };
+    if chain().any(|w| w.is::<gtk4::Scrollbar>() || divider(&w)) {
+        return None;
+    }
     // The menu under the pointer opens, whatever is beneath.
     if event.button() == gdk::BUTTON_SECONDARY
         && chain().any(|w| super::props::has_context_menu(&w))

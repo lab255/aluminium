@@ -56,6 +56,16 @@ impl Split {
         }
     }
 
+    /// Whether `widget` is one of the dividers' hit areas, which take the
+    /// presses there.
+    pub(crate) fn is_divider(&self, widget: &gtk4::Widget) -> bool {
+        let state = self.state.borrow();
+        state
+            .dividers
+            .iter()
+            .any(|hit| hit.upcast_ref::<gtk4::Widget>() == widget)
+    }
+
     /// The container of pane `pane`.
     pub(crate) fn pane(&self, pane: usize) -> Option<Canvas> {
         self.state.borrow().containers.get(pane).cloned()

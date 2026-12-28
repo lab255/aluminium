@@ -128,6 +128,10 @@ pub const CASES: &[Case] = &[
         a_press_in_a_pane_of_a_split_view_is_the_panes,
     ),
     (
+        "a_press_on_a_scroll_bar_or_a_divider_is_not_the_surfaces_beneath",
+        a_press_on_a_scroll_bar_or_a_divider_is_not_the_surfaces_beneath,
+    ),
+    (
         "a_press_let_through_to_a_button_is_the_buttons_or_nobodys",
         a_press_let_through_to_a_button_is_the_buttons_or_nobodys,
     ),
@@ -1624,6 +1628,54 @@ fn a_press_in_a_pane_of_a_split_view_is_the_panes() {
             "{id}: {:?}",
             driver.events()
         );
+    }
+}
+
+/// The scroll bar over a clickable surface, and the divider beside one, take
+/// their presses: they are the backend's, and nothing goes through them.
+fn a_press_on_a_scroll_bar_or_a_divider_is_not_the_surfaces_beneath() {
+    let pad = |id| Surface::new().grow().test_id(id).on_click(|| {});
+    let scroll = move || {
+        App::new().window(
+            Window::new("Pointer", move || {
+                Scroll::new(pad("pad").min_height(2000.0)).grow().into()
+            })
+            .size(240.0, 200.0),
+        )
+    };
+    let split = move || {
+        App::new().window(
+            Window::new("Pointer", move || {
+                SplitView::new()
+                    .pane(Pane::new(pad("pad")).size(150.0))
+                    .pane(Pane::new(pad("other")))
+                    .into()
+            })
+            .size(400.0, 200.0),
+        )
+    };
+    for (what, app, on, beside) in [
+        ("scroll bar", &scroll as &dyn Fn() -> App, 237.0, 100.0),
+        ("divider", &split, 149.0, 100.0),
+    ] {
+        let pad = by_test_id(app(), "pad");
+        let mut driver = boot(app());
+        if what == "scroll bar" {
+            // It shows, and takes the pointer, once there is something to do.
+            driver.wheel(WindowId(1), (100.0, 100.0), false, 1).unwrap();
+        }
+        // Beside it first: a press on the scroll bar scrolls the pad away.
+        for (x, clicked) in [(beside, true), (on, false)] {
+            driver.pointer_move(pad, x, 100.0).unwrap();
+            driver.pump(SETTLE);
+            driver.clear_events();
+            driver.pointer_button(1, true).unwrap();
+            driver.pump(SETTLE);
+            driver.pointer_button(1, false).unwrap();
+            driver.pump(SETTLE);
+            let got = has_event(&driver, |e| matches!(e, Event::Clicked { .. }));
+            assert_eq!(got, clicked, "{what}, at {x}: {:?}", driver.events());
+        }
     }
 }
 
