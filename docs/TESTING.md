@@ -278,12 +278,13 @@ of itself against the platform's backend, through
 `aluminium_testkit::native::launch` and `DriverTarget`:
 
 ```sh
-cargo test -p aluminium-testkit --test conformance              # native if there is a display
+cargo test -p aluminium-testkit --test conformance              # headless
 ALUMINIUM_CONFORMANCE=native cargo test -p aluminium-testkit --test conformance -- focus
-ALUMINIUM_CONFORMANCE=headless cargo test -p aluminium-testkit --test conformance
 ```
 
-On macOS this needs an unsandboxed shell (a sandboxed process gets no
+A native run opens windows and moves the pointer, so it only happens when
+asked for; `native_shadow` and `preset_metrics` go by the same variable. On
+macOS it needs an unsandboxed shell (a sandboxed process gets no
 window server). On Linux it needs `DISPLAY` (for example under `xvfb-run`).
 `--list` lists the scenarios; other arguments filter by substring.
 

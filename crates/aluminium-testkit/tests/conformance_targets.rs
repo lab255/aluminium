@@ -447,3 +447,13 @@ fn a_composed_toolbar_search_is_typed_into_as_text() {
     let mut target = HeadlessTarget::for_scenario(&toolbar);
     run(&toolbar, &mut target).unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// A plain `cargo test` never takes over the screen of whoever runs it.
+#[test]
+fn a_native_run_has_to_be_asked_for() {
+    use aluminium_testkit::native::asked_for;
+    assert_eq!(asked_for(None), Ok(false));
+    assert_eq!(asked_for(Some("headless")), Ok(false));
+    assert_eq!(asked_for(Some("native")), Ok(true));
+    assert!(asked_for(Some("nativ")).is_err());
+}
