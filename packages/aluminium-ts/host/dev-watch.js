@@ -17,7 +17,8 @@ import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const digest = (text) => createHash('sha256').update(text).digest('hex');
 
-/** How long a file has to be gone to count as removed. */
+/** How long a file has to be gone to count as removed, or empty to count as
+ *  emptied: a save may do either first, and write only then. */
 const MISSING_MS = 500;
 
 /** Which files changed since they were last handed out: by size, time and
@@ -56,8 +57,9 @@ export class Watcher {
       this.changed.add(path);
       this.last = now;
     }
-    const gone = [...this.changed].some((path) => this.seen.get(path) === null);
-    if (this.changed.size === 0 || now - this.last < (gone ? MISSING_MS : this.quiet)) return null;
+    // Gone or empty: most likely in the middle of a save.
+    const begun = [...this.changed].some((path) => this.seen.get(path)?.startsWith('0 ') ?? true);
+    if (this.changed.size === 0 || now - this.last < (begun ? MISSING_MS : this.quiet)) return null;
     const changed = this.changed;
     this.changed = new Set();
     return changed;
