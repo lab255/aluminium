@@ -18,7 +18,7 @@ globalThis[Symbol.for('aluminium.host')] = {
     batches.push(all);
     ops.push(...all);
   },
-  report: (context, error) => reported.push(`${context}: ${error.message}`),
+  report: (context, error) => reported.push(`${context}: ${error.message ?? error}`),
   teardown() {},
   platform: 'macos',
 };
@@ -36,7 +36,9 @@ show({ title: 'one', commands: () => ({ groups: [{ group: { title: 'Own' }, item
   return Dyn(() => shown.get()());
 });
 const beside = signal(() => Text(''));
-show({ title: 'two' }, () => Dyn(() => beside.get()()));
+/** The commands of the second window. */
+const besides = signal(() => []);
+show({ title: 'two', commands: () => ({ groups: [{ group: { title: 'Own' }, items: besides.get()() }] }) }, () => Dyn(() => beside.get()()));
 const inside = () => Dyn(() => Column(Text('')));
 show({ title: 'plain' }, inside);
 show({ title: 'scoped' }, () => ui.ControlSizeScope({ controlSize: 'small' }, inside()));
@@ -919,6 +921,22 @@ test('a command that says something else for other rows, or is not in their menu
       reported.splice(0);
     }
   }
+});
+
+test('where two windows declare a command, the one made for other rows does not vouch for the other', async () => {
+  const ran = [];
+  const app = await accounts('List', { named: true, still: true, handler: () => ran.push('before') });
+  // The first window's is the one that runs. The second's is made again for the other account.
+  app.turn(() => besides.set(() => [{ id: 'remove', title: `Remove ${app.at.get()}`, onInvoke: () => ran.push('beside') }]));
+  app.go();
+  const [open] = app.core.open(app.node);
+  app.turn(() => own.set(() => [{ id: 'remove', title: 'Remove', onInvoke: () => ran.push('after') }]));
+  open();
+  assert.deepEqual(ran, []);
+  assert.equal(app.choose()[0], 1);
+  assert.deepEqual(ran, ['after']);
+  app.turn(() => besides.set(() => []));
+  assert.deepEqual([...new Set(reported.splice(0))], ["commands: two windows declare the command 'remove'"]);
 });
 
 test('a menu that was withdrawn does nothing where the core has it still', async () => {
