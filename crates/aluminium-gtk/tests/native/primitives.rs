@@ -124,6 +124,10 @@ pub const CASES: &[Case] = &[
         a_press_handed_to_the_sibling_beneath_is_like_any_other,
     ),
     (
+        "a_press_in_a_pane_of_a_split_view_is_the_panes",
+        a_press_in_a_pane_of_a_split_view_is_the_panes,
+    ),
+    (
         "a_press_let_through_to_a_button_is_the_buttons_or_nobodys",
         a_press_let_through_to_a_button_is_the_buttons_or_nobodys,
     ),
@@ -1584,6 +1588,42 @@ fn a_press_let_through_to_a_button_is_the_buttons_or_nobodys() {
         let clicked = has_event(&driver, |e| *e == Event::Clicked { id: button });
         assert_eq!(clicked, !hover, "{:?}", driver.events());
         assert_eq!(pointer_events(&driver), [], "hover: {hover}");
+    }
+}
+
+/// The split view denies its own drag for a press that is on no divider, and
+/// the press goes on as in any other widget.
+fn a_press_in_a_pane_of_a_split_view_is_the_panes() {
+    let app = || {
+        App::new().window(
+            Window::new("Pointer", || {
+                let pad = |id| Surface::new().grow().test_id(id).on_click(|| {});
+                SplitView::new()
+                    .pane(Pane::new(pad("pad")).size(150.0))
+                    .pane(Pane::new(pad("other")))
+                    .into()
+            })
+            .size(400.0, 200.0),
+        )
+    };
+    let mut driver = boot(app());
+    for id in ["pad", "other"] {
+        let pad = by_test_id(app(), id);
+        driver.pointer_move(pad, 60.0, 100.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        assert!(
+            has_event(
+                &driver,
+                |e| matches!(e, Event::Clicked { id, .. } if *id == pad)
+            ),
+            "{id}: {:?}",
+            driver.events()
+        );
     }
 }
 

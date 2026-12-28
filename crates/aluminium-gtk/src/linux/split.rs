@@ -200,6 +200,8 @@ fn attach_drag(canvas: &Canvas, shared: &Rc<Shared>, id: WidgetId, state: &Rc<Re
                 })
         });
         let Some(divider) = hit else {
+            // GTK ends the drag within the call, and the end reads the state.
+            drop(state);
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
         };
@@ -209,6 +211,7 @@ fn attach_drag(canvas: &Canvas, shared: &Rc<Shared>, id: WidgetId, state: &Rc<Re
         let pane = state.panes[divider];
         let start = offsets[divider] + if pane.collapsed { 0.0 } else { shown[divider] };
         state.drag = Some((divider, start));
+        drop(state);
         gesture.set_state(gtk4::EventSequenceState::Claimed);
     });
     // Every motion, and the release (whose offset may carry the last
