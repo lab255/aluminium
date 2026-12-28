@@ -1867,13 +1867,15 @@ fn an_editor_does_not_stay_in_a_row_of_something_else() {
 fn an_editor_stays_in_a_row_that_may_be_of_something_else() {
     for way in WAYS {
         let mut ui = views_of(way);
-        heard(&mut ui);
-        // Its rows are built again with the menu.
+        let mut events = heard(&mut ui);
+        // Some build their rows again with the menu.
         apply(
             &mut ui,
             &[commands(vec![command("stop", 5)]), menu_of(1, &["stop"])],
         );
-        let (wanted, ..) = cells(&heard(&mut ui));
+        events.extend(heard(&mut ui));
+        let (mut wanted, released, _) = cells(&events);
+        wanted.retain(|(cell, _)| !released.contains(cell));
         attach(&mut ui, wanted[0].0, 10, "of red");
         attach(&mut ui, wanted[1].0, 11, "plain");
         let editor = ui.find_by_text("of red").unwrap();
