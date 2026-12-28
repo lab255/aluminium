@@ -346,10 +346,10 @@ impl MacosTestDriver {
         let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
             // SAFETY: WebKit passes a retained-for-the-call object or nil.
             let answer = match unsafe { (value.as_ref(), error.as_ref()) } {
-                (_, Some(error)) => Err(error.localizedDescription().to_string()),
+                (_, Some(error)) => Err(super::web_view::page_text(&error.localizedDescription())),
                 (Some(value), None) => Ok(value
                     .downcast_ref::<NSString>()
-                    .map(|s| s.to_string())
+                    .map(super::web_view::page_text)
                     .unwrap_or_default()),
                 (None, None) => Ok(String::new()),
             };
@@ -386,7 +386,7 @@ impl MacosTestDriver {
         // SAFETY: a plain property read on the main thread.
         unsafe { view.URL() }
             .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
+            .map(|s| super::web_view::page_text(&s))
     }
 
     /// Whether web view `id` is loading a page, as WebKit reports it.
