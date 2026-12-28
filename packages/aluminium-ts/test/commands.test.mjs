@@ -25,7 +25,7 @@ globalThis[Symbol.for('aluminium.host')] = {
   teardown() {},
   platform: 'macos',
 };
-const { run: show, keep, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, registerFont, useWindow } = await import('../index.js');
+const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, registerFont, useWindow } = await import('../index.js');
 const { __internals: internals, __coverage: coverage } = await import('../index.js');
 const { register } = await import('../shell.js');
 
@@ -48,31 +48,6 @@ show({ title: 'scoped' }, () => ui.ControlSizeScope({ controlSize: 'small' }, in
 show({ title: 'both' }, () => Dyn(() => ui.ControlSizeScope({ controlSize: 'small' }, inside())));
 show({ title: 'nested' }, () => ui.ControlSizeScope({ controlSize: 'small' }, ui.ControlSizeScope({ controlSize: 'large' }, Column(Text('')))));
 show({ title: 'list' }, () => ui.ControlSizeScope({ controlSize: 'small' }, ui.List({ items: ['ada'], key: (key) => key, row: (title) => ({ title }) })));
-/** What is asked for before the app starts, or before its window opens, with
- *  options that say something else once they were read. */
-const late = { bind: [], reads: 0 };
-let version = 'first';
-const waits = {
-  title: 'Late',
-  get bind() {
-    late.reads++;
-    const now = version;
-    return () => void late.bind.push(now);
-  },
-  get content() {
-    const now = version;
-    return () => Text(`${now} content`);
-  },
-};
-keep('late', () => 0, { get bind() { return waits.bind; } });
-version = 'second';
-show({ title: 'late' }, () => {
-  version = 'first';
-  const { title } = waits;
-  showDialog({ title, get content() { return waits.content; } });
-  version = 'second';
-  return Text('');
-});
 runtime.loaded();
 runtime.start();
 const opening = ops;
@@ -1365,110 +1340,20 @@ test('commands made anew at each render are sent once', async () => {
   await sent(() => own.set(() => []));
 });
 
-/** Documents of which one is closed: what is declared for it can be read no more. */
-function documents() {
+test('two commands are compared without a look at the declaration of a document that is closed', async () => {
   const open = new Map(['red', 'blue'].map((id) => [id, { write: true }]));
   const active = signal('red');
-  /** A getter of `value` that reads the document `id`. */
-  const of = (id, value) => () => {
-    if (!open.has(id)) throw new Error(`${id} is closed`);
-    return value;
-  };
-  /** `fields`, each a getter, for the document `id`. */
-  const declared = (id, fields) =>
-    Object.defineProperties({}, Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, { enumerable: true, get: of(id, value) }])));
-  const close = () => {
+  const onInvoke = () => {};
+  const save = (id) => ({ id: 'save', title: 'Save', onInvoke, get enabled() { return open.get(id).write; } });
+  await sent(() => own.set(() => [save(active.get())]));
+  const { callback } = known.get('save');
+  await sent(() => {
     open.delete('red');
     active.set('blue');
-  };
-  return { open, active, declared, close };
-}
-const invoke = (id, callback, row_menu = null) => runtime.dispatch([{ Command: { id, callback, window: 1, row_menu } }]);
-
-test('the declaration of a document that is closed is not read again', async () => {
-  const { open, active, close } = documents();
-  const ran = [];
-  const onInvoke = () => ran.push(active.peek());
-  const save = (id) => ({
-    id: 'save',
-    title: 'Save',
-    get enabled() {
-      return open.get(id).write;
-    },
-    onInvoke,
   });
-  await sent(() => {
-    own.set(() => [save(active.get())]);
-    shown.set(() => Dyn(() => Text(active.get())));
-  });
-  const { callback } = known.get('save');
-  const ops = await sent(close);
   assert.deepEqual(reported.splice(0), []);
-  assert.ok(ops.some(({ SetProp: p }) => p?.prop.Text === 'blue'), 'the title follows');
-  assert.equal(known.get('save').callback, callback, 'it counts as the same');
-  invoke('save', known.get('save').callback);
-  assert.deepEqual(ran, ['blue']);
+  assert.equal(known.get('save').callback, callback, 'a getter makes no other command');
   await sent(() => own.set(() => []));
-});
-
-test('what a late choice runs was kept, for a command, an entry of a menu and a toast', async () => {
-  const { active, declared, close } = documents();
-  const ran = [];
-  const command = (id) => declared(id, { id: 'save', title: `Save ${id}`, onInvoke: (...keys) => ran.push([id, ...keys]) });
-  await sent(() => own.set(() => [command(active.get())]));
-  const { callback } = known.get('save');
-  const entry = (id) => declared(id, { title: `Open ${id}`, onInvoke: (...keys) => ran.push([`open ${id}`, ...keys]) });
-  await sent(() => shown.set(() => Text('one').contextMenu(() => [entry(active.get())])));
-  const [id, menu] = [...known].findLast(([, { title }]) => title === 'Open red');
-  const toast = await sent(() => showToast({ message: 'Saved', window: one, action: declared('red', { title: 'Undo', onInvoke: () => ran.push(['undo']) }) }));
-  const undo = toast.find((op) => op.ShowToast).ShowToast.toast.action.callback;
-  await sent(close);
-  invoke('save', callback);
-  invoke(id, menu.callback);
-  runtime.dispatch([{ ToastAction: { window: 1, id: 'toast', callback: undo } }]);
-  assert.deepEqual(reported.splice(0), []);
-  assert.deepEqual(ran.map(([what]) => what), ['red', 'open red', 'undo']);
-  await sent(() => own.set(() => []));
-});
-
-test('the columns of a table and the records of a sidebar are not read again', async () => {
-  const { open, active, declared, close } = documents();
-  const items = signal(['b', 'a']);
-  const sort = signal(null);
-  const cell = (item) => item;
-  const sortBy = (a, b) => (a < b ? -1 : 1);
-  const table = (id) => ui.Table({ items, sort, key: (item) => item, columns: [declared(id, { id: 'name', title: 'Name', cell, sortBy })] });
-  await sent(() => shown.set(() => Dyn(() => table(active.get()))));
-  await sent(close);
-  assert.deepEqual(reported.splice(0), [], 'compared');
-  open.set('red', {});
-  await sent(() => active.set('red'));
-  open.delete('red');
-  // The view is still that of the document: its rows go on.
-  const rows = JSON.stringify(await sent(() => items.set(['b', 'a', 'c'])));
-  assert.ok(rows.includes('"c"'));
-  await sent(() => sort.set({ column: 'name', direction: 'ascending' }));
-  assert.deepEqual(reported.splice(0), [], 'made and sorted');
-
-  open.set('red', {});
-  const chosen = [];
-  const contextMenu = [{ title: 'Open', onInvoke: (keys) => chosen.push(keys) }];
-  const bar = await sent(() => shown.set(() => ui.Sidebar({ selected: null, items: [declared('red', { key: 'ada', title: 'Ada' }), { title: 'By place' }], contextMenu })));
-  const node = bar.find((op) => op.SetContextMenu).SetContextMenu;
-  const id = node.entries[0].Command;
-  open.delete('red');
-  for (const keys of [['ada'], ['1'], ['0']]) invoke(id, known.get(id).callback, { node: node.id, subject: 0, keys });
-  assert.deepEqual(reported.splice(0), []);
-  assert.deepEqual(chosen, [['ada'], ['1']]);
-  await sent(() => shown.set(() => Text('')));
-});
-
-test('what waits for the start or for a window was kept when it was asked for', () => {
-  assert.deepEqual(late, { bind: ['first'], reads: 1 });
-  const { dialog, content } = opening.find((op) => op.ShowDialog).ShowDialog;
-  assert.equal(dialog.title, 'Late');
-  const texts = opening.flatMap(({ SetProp: p }) => (p?.prop.Text ? [p.prop.Text] : []));
-  assert.ok(content && texts.includes('first content') && !texts.includes('second content'));
 });
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));

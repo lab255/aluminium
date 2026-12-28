@@ -133,36 +133,31 @@ function only(o, names, what) {
 
 const text = (v) => String(I.read(v));
 
-/**
- * A command as declared: its look, and what it runs. The declaration `o` is read
- * here, once, and never again: a getter of the app's may read what is gone by
- * then, as a document that was closed. What is needed later is kept.
- */
+/** A command as declared: its look, and what it runs. */
 function command(o, id, what) {
-  const given = Object.fromEntries(ENTRY.map((name) => [name, o[name]]));
-  const { title, onInvoke, help, confirm, enabled, checked } = given;
-  if (title === undefined) throw new I.ViewError(`${what} needs a 'title'`);
-  if (typeof onInvoke !== 'function') throw new I.ViewError(`${what} needs an 'onInvoke' function`);
-  const icon = I.read(given.icon);
+  if (o.title === undefined) throw new I.ViewError(`${what} needs a 'title'`);
+  if (typeof o.onInvoke !== 'function') throw new I.ViewError(`${what} needs an 'onInvoke' function`);
+  const icon = I.read(o.icon);
   const item = {
     id,
     made: began,
     asked: { made: -1, failed: false }, // when `enabled` last gave something (see `gave`)
     by: o, // the declaration, on which a method runs
+    // For `isSame`: a getter of `o` may read what is gone by then.
     plain: [Object.prototype, null].includes(Object.getPrototypeOf(o)),
-    signals: ENTRY.map((name) => (I.isSignal(given[name]) ? given[name] : null)),
-    handler: onInvoke,
-    run: () => onInvoke.call(o),
+    signals: ENTRY.map((name) => o[name]).map((value) => (I.isSignal(value) ? value : null)),
+    handler: o.onInvoke,
+    run: () => o.onInvoke(),
     enabled: true,
     checked: null,
-    state: { enabled, checked },
+    state: { enabled: o.enabled, checked: o.checked },
     look: {
-      title: text(title),
+      title: text(o.title),
       icon: icon === undefined || icon === null ? null : I.wireEnum('Icon', icon, 'icon'),
-      shortcut: given.shortcut === undefined ? null : shortcut(given.shortcut),
-      role: I.wireEnum('CommandRoleSpec', given.role ?? 'normal', 'command role'),
-      help: help === undefined ? '' : text(help),
-      confirm: confirm === undefined ? null : confirmation(confirm),
+      shortcut: o.shortcut === undefined ? null : shortcut(o.shortcut),
+      role: I.wireEnum('CommandRoleSpec', o.role ?? 'normal', 'command role'),
+      help: o.help === undefined ? '' : text(o.help),
+      confirm: o.confirm === undefined ? null : confirmation(o.confirm),
     },
   };
   fresh.add(item);
@@ -250,10 +245,9 @@ export function lowerCommands(options) {
     else if (name && typeof name === 'object' && name.title !== undefined) wire = { Custom: text(name.title) };
     else throw new I.ViewError(`unknown command group ${JSON.stringify(name)}: expected ${GROUPS.map((g) => `'${g}'`).join(', ')} or { title }`);
     const own = (o) => {
-      const { id } = o;
-      if (typeof id !== 'string' || id === '') throw new I.ViewError(`the command ${JSON.stringify(o.title)} needs an 'id'`);
-      only(o, ['id', ...ENTRY], `the command '${id}'`);
-      return command(o, id, `the command '${id}'`);
+      if (typeof o.id !== 'string' || o.id === '') throw new I.ViewError(`the command ${JSON.stringify(o.title)} needs an 'id'`);
+      only(o, ['id', ...ENTRY], `the command '${o.id}'`);
+      return command(o, o.id, `the command '${o.id}'`);
     };
     const list = entries(group.items, items, own, 'commands');
     if (JSON.stringify(list).includes('"Separator"')) {
@@ -382,11 +376,10 @@ const looks = (item) => JSON.stringify(item.look);
 const isStill = (known, item) => known.handler === item.handler && known.look === looks(item);
 
 /**
- * Whether a function that is a method finds the same in the declarations of the
- * commands `a` and `b`. A plain object has only what `only` lets it have, so one
- * that is made anew at each render is the same with the same signals. An object
- * of a class may keep to itself which record it is for. It compares what was
- * kept of both: neither declaration is read again (see `command`).
+ * Whether a function that is a method finds the same in the declarations `a`
+ * and `b`. A plain object has only what `only` lets it have, so one that is
+ * made anew at each render is the same with the same signals. An object of a
+ * class may keep to itself which record it is for. Neither is read again.
  */
 const isSame = (a, b) => a.by === b.by || (a.plain && b.plain && a.signals.every((signal, i) => signal === b.signals[i]));
 
@@ -500,8 +493,8 @@ export function configureMenu(m, value, rows) {
         only(o, ENTRY, 'a menu item');
         const item = command(o, `@${m.id}/${path}`, 'a menu item');
         if (rows) {
-          if (item.look.confirm) throw new I.ViewError("a row's menu item takes no 'confirm': ask with showAlert()");
-          item.run = (keys) => item.handler.call(o, keys);
+          if (o.confirm !== undefined) throw new I.ViewError("a row's menu item takes no 'confirm': ask with showAlert()");
+          item.run = (keys) => o.onInvoke(keys);
         }
         item.menu = menu;
         item.from = menu;
@@ -579,8 +572,9 @@ function chosenRows({ node, subject, keys }) {
   if (!m?.menu || m.menu.withdrawn || m.subject !== subject) return null;
   I.heard(m);
   if (m.rows) return m.rows.mayActOn(keys) ? m.rows.raws(keys) : null;
-  // A sidebar's.
-  const there = new Set([...m.sources.values()].flatMap((source) => source.keys ?? []));
+  // A sidebar's; a record without a key goes by its place.
+  const keyOf = (record, i) => String(record.key ?? i);
+  const there = new Set([...m.sources.values()].flatMap(({ value }) => (value ?? []).map(keyOf)));
   return keys.every((key) => there.has(key)) ? keys : null;
 }
 
@@ -666,12 +660,14 @@ export function lowerToolbar(list) {
   const ids = new Set();
   const fields = [];
   const items = [];
-  const field = ({ id }, kind, value, handler, what, look, role) => {
+  const field = (item, kind, handler, what, look, role) => {
+    const { id } = item;
     if (id !== undefined) {
       if (typeof id !== 'string' || id === '') throw new I.ViewError(`the id of a toolbar item must be a text, got ${JSON.stringify(id)}`);
       if (ids.has(id)) throw new I.ViewError(`the toolbar has two items with the id '${id}'`);
       ids.add(id);
     }
+    const value = item[kind];
     fields.push({ kind, id, handler, what, look: JSON.stringify(look), role, binding: typeof value?.set === 'function' ? value : null });
   };
   for (const item of list) {
@@ -683,18 +679,16 @@ export function lowerToolbar(list) {
       role = { Command: String(item.command) };
     } else if (item.search !== undefined) {
       only(item, ['search', 'prompt', 'onSearch', 'placement', 'id'], 'a toolbar search field');
-      const { search, prompt } = item;
-      const placeholder = prompt === undefined ? '' : text(prompt);
-      role = { Search: { id: '', placeholder, text: text(search) } };
-      field(item, 'search', search, item.onSearch, 'onSearch', placeholder, role.Search);
+      const placeholder = item.prompt === undefined ? '' : text(item.prompt);
+      role = { Search: { id: '', placeholder, text: text(item.search) } };
+      field(item, 'search', item.onSearch, 'onSearch', placeholder, role.Search);
     } else if (item.choice !== undefined) {
       only(item, ['choice', 'options', 'onChoose', 'placement', 'id'], 'a toolbar choice');
       const options = I.read(item.options).map((o) =>
         typeof o === 'string' ? [o, null] : [String(o.title), o.icon === undefined ? null : I.wireEnum('Icon', o.icon, 'icon')],
       );
-      const { choice } = item;
-      role = { Choice: { id: '', options, selected: I.num(I.read(choice), 'choice') } };
-      field(item, 'choice', choice, item.onChoose, 'onChoose', options, role.Choice);
+      role = { Choice: { id: '', options, selected: I.num(I.read(item.choice), 'choice') } };
+      field(item, 'choice', item.onChoose, 'onChoose', options, role.Choice);
     } else if (item.flexibleSpace) role = 'FlexibleSpace';
     else if (item.separator) role = 'Separator';
     else throw new I.ViewError(`unknown toolbar item ${JSON.stringify(item)}: expected { command }, { search }, { choice }, { flexibleSpace } or { separator }`);
@@ -985,7 +979,6 @@ export function showDialog(options) {
     return w;
   });
   const win = targetWindow(options, 'showDialog');
-  const build = options.content; // the options are not read again
   const dialog = new DialogHandle();
   if (!win.open) {
     dialog._settle(null);
@@ -998,7 +991,7 @@ export function showDialog(options) {
     // scope of the code that asks once that code runs.
     scope = win.scope.run(() => createScope());
     try {
-      content = I.buildApart(scope, win, () => I.mountDetached(I.slotView(build.call(options, dialog)), win));
+      content = I.buildApart(scope, win, () => I.mountDetached(I.slotView(options.content(dialog)), win));
     } catch (e) {
       I.report('error in the content of a dialog', e);
     }
@@ -1038,14 +1031,13 @@ export function showToast(options) {
     return w;
   });
   const { action } = o;
-  const { title, onInvoke } = action ?? {}; // read once: the user may choose it late
-  if (action !== undefined && (typeof title !== 'string' || typeof onInvoke !== 'function')) {
+  if (action !== undefined && (typeof action?.title !== 'string' || typeof action.onInvoke !== 'function')) {
     throw new TypeError("showToast(): an action has a 'title' and an 'onInvoke' function");
   }
   const win = targetWindow(o, 'showToast');
   if (!win.open) return;
   send('showToast()', o.window?._by, win, () => {
-    if (action) toast.action = { title, callback: register(() => onInvoke.call(action)) };
+    if (action) toast.action = { title: action.title, callback: register(() => action.onInvoke()) };
     return { ShowToast: { window: win.id, toast } };
   });
 }

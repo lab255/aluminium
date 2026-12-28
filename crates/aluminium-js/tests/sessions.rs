@@ -194,6 +194,12 @@ fn drafts() {
     play("drafts");
 }
 
+/// What the app changes in what it declared is what runs and is shown.
+#[test]
+fn inplace() {
+    play("inplace");
+}
+
 #[test]
 fn keyed() {
     play("keyed");
