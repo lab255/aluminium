@@ -10,6 +10,8 @@
 # twice: for the simulator, where it is an app that runs one scenario inside
 # its process and prints the outcome, and for the Mac, where it launches that
 # app once per scenario and judges the outcomes against expected-fail/ios.txt.
+# Set ALUMINIUM_IOS_HARNESS to an executable Mac conformance binary from the
+# same checkout to reuse it. Relative paths start at the repository root.
 #
 # DEVICE is a simulator's name or UDID (default: iPad Pro 11-inch (M5)). It is
 # shut down at the end if this script booted it, and the apps are removed.
@@ -27,8 +29,20 @@ build() {
         --message-format=json-render-diagnostics "$@" |
         sed -n 's/.*"name":"conformance".*"executable":"\([^"]*\)".*/\1/p' | tail -1
 }
+harness=
+if [ "${ALUMINIUM_IOS_HARNESS+x}" = x ]; then
+    harness=$ALUMINIUM_IOS_HARNESS
+    case $harness in
+        */*) ;;
+        *) harness=./$harness ;;
+    esac
+    if [ ! -f "$harness" ] || [ ! -x "$harness" ]; then
+        echo "error: ALUMINIUM_IOS_HARNESS must name an executable file: $harness" >&2
+        exit 1
+    fi
+fi
 app=$(IPHONEOS_DEPLOYMENT_TARGET=17.0 build --target "$target")
-harness=$(build)
+harness=${harness:-$(build)}
 if [ -z "$app" ] || [ -z "$harness" ]; then
     echo "error: cargo named no conformance binary" >&2
     exit 1
@@ -62,10 +76,12 @@ trap 'exit 130' INT TERM
 
 # Waits until it is up.
 xcrun simctl bootstatus "$device" -b >/dev/null
+runtime=$(xcrun simctl getenv "$device" SIMULATOR_RUNTIME_VERSION)
 xcrun simctl install "$device" "$out/conformance.app"
 xcrun simctl install "$device" "$out/no-manifest.app"
 
 ALUMINIUM_CONFORMANCE=ios-simulator \
+    ALUMINIUM_IOS_RUNTIME=$runtime \
     ALUMINIUM_IOS_DEVICE=$device \
     ALUMINIUM_IOS_BUNDLE=$id \
     ALUMINIUM_IOS_BUNDLE_WITHOUT_MANIFEST=$id.no-manifest \

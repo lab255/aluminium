@@ -80,9 +80,10 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   SDK at launch if it does not use scenes, so the backend names its own scene
   delegate. Keep the `UIApplicationSceneManifest` key in the app's
   `Info.plist`, with `UIApplicationSupportsMultipleScenes` false and no scene
-  configurations, as `examples/ipad-rs/Info.plist` has it. The conformance run
-  launches an app without the key on iOS 27, and it starts; on iOS 17 to 26,
-  where an app opts in to scenes with this key, nobody has tried.
+  configurations, as `examples/ipad-rs/Info.plist` has it. On iOS 27 and
+  later the conformance self-test also requires an app without the key to
+  start. On iOS 17 to 26 the key opts the app into scenes, so the harness
+  skips that one case.
 * Only an ordinary application scene gets the windows. An external display's
   scene, which iOS before 27 connects by itself, is left empty, and a second
   application scene does not take the windows while the first is connected.

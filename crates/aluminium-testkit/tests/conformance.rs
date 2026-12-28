@@ -1105,7 +1105,26 @@ fn self_test(mode: Mode) -> Result<(), String> {
         ),
     };
     let mut problems = Vec::new();
+    let mut checked = 0;
     for &(scenario, fault, want) in cases {
+        if fault == NO_MANIFEST {
+            let runtime = std::env::var("ALUMINIUM_IOS_RUNTIME")
+                .map_err(|_| "missing simulator runtime version")?;
+            let major = runtime
+                .split('.')
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .ok_or_else(|| format!("invalid simulator runtime version {runtime:?}"))?;
+            if major < 27 {
+                println!(
+                    "self-test: skipped {NO_MANIFEST} on iOS {runtime}. Before iOS 27, \
+                     UIApplicationSceneManifest opts the app into scenes."
+                );
+                continue;
+            }
+        }
+        checked += 1;
         let started = Instant::now();
         let limit = match (mode, fault) {
             (Mode::Simulator, "hang") | (Mode::Headless, _) => hang_limit,
@@ -1143,10 +1162,7 @@ fn self_test(mode: Mode) -> Result<(), String> {
         }
     }
     if problems.is_empty() {
-        println!(
-            "self-test: the verdict accepts only the listed failures ({} cases)",
-            cases.len()
-        );
+        println!("self-test: the verdict accepts only the listed failures ({checked} cases)");
         Ok(())
     } else {
         Err(format!(
