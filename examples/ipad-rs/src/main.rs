@@ -10,6 +10,10 @@
 //! * The amount can no longer be edited once the count is 3, also while it
 //!   is being edited.
 //! * Another window opens above this one.
+//! * So does one with a web page, whose field at the bottom the keyboard must
+//!   not cover either: there the page moves, and the window keeps its size.
+//!   The page's other buttons ask the user something and choose a file, and
+//!   the keys typed in it are its own, not those of the window's buttons.
 //!
 //! Run in the simulator: examples/ipad-rs/run-simulator.sh
 
@@ -87,6 +91,11 @@ mod app {
                             ),
                     )
                     .child(
+                        Button::new("Open a page")
+                            .test_id("open-page")
+                            .on_click(open_page),
+                    )
+                    .child(
                         TextInput::new()
                             .placeholder("Your name")
                             // Let the list shrink while the field keeps its height.
@@ -120,6 +129,92 @@ mod app {
                         window.close()
                     }
                 }))
+                .into()
+        }));
+    }
+
+    /// A page with one field, at its bottom. It tells the app what is typed,
+    /// each key it gets, and what the user answers.
+    const PAGE: &str = "<!doctype html>\
+        <meta name=viewport content='width=device-width'><title>A page</title>\
+        <style>body{margin:0;height:100vh;display:flex;flex-direction:column;\
+        justify-content:space-between;font:17px system-ui}input{font:inherit}</style>\
+        <script>const say=text=>aluminium.postMessage(String(text));\
+        onkeydown=event=>say('key '+event.key)</script>\
+        <p>The top of the page</p>\
+        <div><button onclick='say(confirm(`Are you sure?`))'>Confirm</button> \
+        <button onclick='say(prompt(`Your name?`,`Ada`))'>Prompt</button> \
+        <input type=file aria-label='page file' \
+        onchange='say(`${files.length} file`)' oncancel='say(`no file`)'></div>\
+        <input aria-label='page field' autocapitalize=off oninput='say(value)'>";
+
+    /// `html` as an address, with everything escaped that an address may not
+    /// hold.
+    fn data_url(html: &str) -> String {
+        let mut url = String::from("data:text/html,");
+        for byte in html.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                url.push(byte.into());
+            } else {
+                url += &format!("%{byte:02X}");
+            }
+        }
+        url
+    }
+
+    fn open_page() {
+        open_window(Window::new("A page", || {
+            let size = use_window_size();
+            let resizes = signal(0);
+            effect(move || {
+                size.get();
+                resizes.update(|n| *n += 1);
+            });
+            let note = signal(String::new());
+            let said = signal(String::new());
+            let keys = signal(String::new());
+            let presses = signal(0);
+            Column::new()
+                .child(
+                    Text::dynamic(move || {
+                        let size = size.get();
+                        format!("{} x {}, size {}", size.width, size.height, resizes.get())
+                    })
+                    .test_id("page-size"),
+                )
+                .child(
+                    Text::dynamic(move || format!("The page said: {}", said.get()))
+                        .test_id("page-said"),
+                )
+                .child(
+                    TextInput::new()
+                        .placeholder("A native field")
+                        .bind(note)
+                        .test_id("native"),
+                )
+                .child(
+                    Text::dynamic(move || format!("Its keys:{}", keys.get())).test_id("page-keys"),
+                )
+                .child(
+                    // Return presses it, but not from the page.
+                    Button::new("Press")
+                        .role(ButtonRole::Default)
+                        .shortcut(Shortcut::primary('k'))
+                        .test_id("page-press")
+                        .on_click(move || presses.update(|n| *n += 1)),
+                )
+                .child(
+                    Text::dynamic(move || format!("Presses: {}", presses.get()))
+                        .test_id("page-presses"),
+                )
+                .child(
+                    WebView::new(data_url(PAGE))
+                        .on_message(move |text| match text.strip_prefix("key ") {
+                            Some(key) => keys.update(|keys| *keys += &format!(" [{key}]")),
+                            None => said.set(text),
+                        })
+                        .grow(),
+                )
                 .into()
         }));
     }

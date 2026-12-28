@@ -339,6 +339,13 @@ impl Bridge {
     }
 }
 
+/// Whether `address` is a `javascript:` one: a script for the page on screen,
+/// not a page. Read as a browser reads it, with leading spaces, line breaks
+/// inside and in any case.
+pub fn is_script(address: &str) -> bool {
+    parse(address).is_some_and(|url| url.scheme() == "javascript")
+}
+
 fn parse(address: &str) -> Option<Url> {
     let mut url = Url::parse(address).ok()?;
     url.set_fragment(None);

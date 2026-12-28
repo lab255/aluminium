@@ -13,7 +13,7 @@
 //! A backend keeps each `WebView` in its widget table and is its `Host`.
 //! It also sets the view's UI delegate, since how a page's requests there
 //! (dialogs, a file panel) look is the platform's; `new_window`,
-//! `ScriptDialog` and `origin_label` are the parts of it that are shared.
+//! `ScriptDialog` and `PageOrigin` are the parts of it that are shared.
 //!
 //! With the `web-inspector` feature, a build with debug assertions lets
 //! Safari's Web Inspector attach to its web views.
@@ -28,11 +28,11 @@ mod text;
 mod web_kit;
 mod web_view;
 
-pub use dialog::{origin_label, ScriptDialog};
+pub use dialog::{PageOrigin, ScriptDialog};
 use failure::load_failure;
 pub use text::page_text;
-use web_kit::new_web_view;
-pub use web_kit::WKWebView;
+pub use web_kit::{new_web_view, WKWebView};
 pub use web_view::{
-    decide_navigation, new_window, post_message, reload, set_calm, CommitOrigin, Host, WebView,
+    decide_navigation, new_window, post_message, reload, script_result, set_calm, when_answered,
+    CommitOrigin, Host, WebView,
 };

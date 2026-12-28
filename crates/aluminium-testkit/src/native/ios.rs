@@ -18,13 +18,21 @@ impl DriverHooks for IosTestDriver {
         Ok(IosTestDriver::indeterminate(self, id))
     }
 
-    /// The driver has none of these yet; the refusal names the hook.
+    /// Web pages' own; of the rest, which the driver has none of yet, the
+    /// refusal names the hook.
     fn unified_input(&mut self, input: &Input) -> Result<(), String> {
-        super::hooks::by_name!(self, input)
+        if let Input::SimulateEnvironment(environment) = input {
+            self.simulate_environment(*environment);
+            return Ok(());
+        }
+        super::apple_web::input(self, input)
+            .or_else(|| super::hooks::by_name!(self, input))
             .or_else(|| super::hooks::forward_phase_d(self, input))
             .unwrap_or_else(|| refuse_unified(input))
     }
 }
+
+super::apple_web::web_driver!(IosTestDriver);
 
 /// The UIKit driver, with window actions through the `UIWindow`.
 pub struct NativeDriver {
@@ -91,6 +99,14 @@ impl TestDriverExt for NativeDriver {
     fn native_tree(&self, _windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
         let parents = self.driver.native_parents().into_iter();
         Some(parents.map(|(id, parent)| (id, Some(parent))).collect())
+    }
+
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        self.driver.page_messages(id)
+    }
+
+    fn web_failures(&mut self, id: WidgetId, at_least: u32, timeout: Duration) -> Option<u32> {
+        super::apple_web::failures(&mut self.driver, id, at_least, timeout)
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

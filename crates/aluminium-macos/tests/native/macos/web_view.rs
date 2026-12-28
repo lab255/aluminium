@@ -15,12 +15,27 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{NavigationKind, NavigationRequest};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, MainThreadMarker};
+use objc2_app_kit::{NSAlert, NSApplication, NSTextField, NSView};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::common::{driver, find_text, only};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "web_view::web_hosts_are_shown_whole",
+        web_hosts_are_shown_whole,
+    ),
+    (
+        "web_view::web_marks_stay_off_who_asks",
+        web_marks_stay_off_who_asks,
+    ),
+    (
+        "web_view::web_app_load_does_not_wait_for_the_pages_dialogs",
+        web_app_load_does_not_wait_for_the_pages_dialogs,
+    ),
     (
         "web_view::web_restart_preserves_the_pending_reset",
         web_restart_preserves_the_pending_reset,
@@ -1490,6 +1505,221 @@ fn web_three_quick_cancellations_mute_across_sites() {
     }
     p.js("alert('Muted'), 'ok'");
     assert_eq!(p.driver.presented_dialogs().len(), 4);
+}
+
+fn web_app_load_does_not_wait_for_the_pages_dialogs() {
+    let mut p = open(None);
+    let window = p.driver.window(p.window).unwrap();
+    // Ask again and again, with the page's own way out already pending.
+    let held = |p: &mut Page, message: &str| {
+        let site = bridge_tests::Site::new();
+        let url = site.url("own");
+        p.js(&format!(
+            "setTimeout(() => location.assign('{url}'), 0), 'ok'"
+        ));
+        let request = site.request(p, "own");
+        p.driver.hold_next_alert();
+        p.js(&format!(
+            "setTimeout(() => {{ for (let i = 0; i < 20; i++) confirm('{message}'); }}, 0), 'ok'"
+        ));
+        assert!(p.driver.pump_until(WAIT, |d| d
+            .last_alert()
+            .is_some_and(|a| a.informativeText().to_string() == message)));
+        (site, request)
+    };
+    let pending = held(&mut p, "First");
+    p.driver.run_for(Duration::from_millis(300));
+    assert!(window.attachedSheet().is_some(), "not for the page's own");
+    // Not through the button, which the sheet blocks.
+    p.url.set(file_url(&p.dir, "c.html"));
+    let batch = p.driver.core().flush();
+    p.driver.apply(batch);
+    p.wait_loaded("c.html");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| window.attachedSheet().is_none()));
+    assert_eq!(p.driver.presented_dialogs().len(), 1);
+    drop(pending);
+
+    let pending = held(&mut p, "Second");
+    p.seen.navigated.borrow_mut().clear();
+    assert!(p.handle.reload());
+    let batch = p.driver.core().flush();
+    p.driver.apply(batch);
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.navigated.borrow().is_empty()));
+    p.wait_loaded("c.html");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| window.attachedSheet().is_none()));
+    assert_eq!(p.driver.presented_dialogs().len(), 2);
+    drop(pending);
+    // The new page can ask.
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(p.js("String(confirm('New'))"), "true");
+}
+
+/// Have the web view show a page of `address`, which needs no server.
+fn become_page_of(p: &mut Page, address: &str) {
+    use objc2_foundation::{NSString, NSURL};
+    let view = p.driver.view(p.id).unwrap();
+    let page = NSString::from_str("<p>A page</p>");
+    let base = NSURL::URLWithString(&NSString::from_str(address)).unwrap();
+    // SAFETY: WKWebView's method; it returns an object or nil.
+    let _: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&view, loadHTMLString: &*page, baseURL: &*base] };
+    let host = address.split("//").nth(1).unwrap();
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |_| seen
+        .navigated
+        .borrow()
+        .iter()
+        .any(|url| url.contains(host))));
+}
+
+/// The sheet of `script`, which stays up, and its title.
+fn held_sheet(p: &mut Page, script: &str) -> (Retained<NSAlert>, Retained<NSTextField>) {
+    let before = p.driver.presented_dialogs().len();
+    p.driver.hold_next_alert();
+    p.js(&format!("setTimeout(() => {script}, 0), 'ok'"));
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.presented_dialogs().len() > before));
+    p.driver.run_for(Duration::from_millis(500));
+    let alert = p.driver.last_alert().unwrap();
+    fn find(view: &NSView, text: &str) -> Option<Retained<NSTextField>> {
+        if let Some(field) = view.downcast_ref::<NSTextField>() {
+            if field.stringValue().to_string() == text {
+                return Some(Retained::from(field));
+            }
+        }
+        view.subviews().iter().find_map(|v| find(&v, text))
+    }
+    let content = alert.window().contentView().unwrap();
+    let title = find(&content, &alert.messageText().to_string()).expect("the title");
+    (alert, title)
+}
+
+/// The sheet and the open panel show the whole host that asks, on several lines, and whole labels of its end if even that is not enough.
+fn web_hosts_are_shown_whole() {
+    let mut p = open(None);
+    let [a, b, c, d] = [("a", 63), ("b", 63), ("c", 63), ("d", 61)].map(|(x, n)| x.repeat(n));
+    let long = format!("https://{a}.{b}.{c}.{d}");
+    let many = format!("https://{}evil.test", "bank.example.".repeat(18));
+    for address in [
+        "https://evilabank.example",
+        "https://login-mybank.example",
+        "https://evil-firstbank.example",
+        "https://xn--mybnk-xqa.example",
+        "https://[2001:db8:1234:5678:9abc:def0:1111:2222]:8443",
+        &long,
+        &many,
+    ] {
+        become_page_of(&mut p, address);
+        let shown = |text: &str| match text.replace('\n', "").split_once('…') {
+            None => assert_eq!(text.replace('\n', ""), address),
+            Some((scheme, end)) => {
+                assert!(address.len() > 200, "{text}");
+                assert_eq!(scheme, "https://");
+                assert!(
+                    end.starts_with('.') && end.matches('.').count() >= 3,
+                    "{text}"
+                );
+                assert!(address.ends_with(end), "{text}");
+            }
+        };
+        let (alert, title) = held_sheet(&mut p, r"confirm('line\n'.repeat(60))");
+        shown(&alert.messageText().to_string());
+        // All of it is drawn, and the buttons are on the screen.
+        let has = title.bounds().size;
+        let needs = title.cell().unwrap().cellSizeForBounds(NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(has.width, 10_000.0),
+        ));
+        assert!(needs.height <= has.height + 0.5, "{needs:?} in {has:?}");
+        let sheet = alert.window();
+        let screen = sheet.screen().unwrap().visibleFrame();
+        for button in alert.buttons().iter() {
+            let place = button.convertRect_toView(button.bounds(), None);
+            let place = sheet.convertRectToScreen(place);
+            assert!(
+                place.origin.y >= screen.origin.y
+                    && place.origin.y + place.size.height <= screen.origin.y + screen.size.height,
+                "{place:?} in {screen:?}"
+            );
+        }
+        // SAFETY: the button belongs to the visible sheet on this thread.
+        unsafe { alert.buttons().objectAtIndex(1).performClick(None) };
+        p.driver
+            .pump_until(WAIT, |d| d.attached_sheet(WindowId(1)).is_none());
+
+        p.driver.respond_to_next_file_dialog(None).unwrap();
+        p.js(
+            "(() => { const file = document.createElement('input'); file.type = 'file'; \
+             document.body.append(file); file.click(); return 'ok'; })()",
+        );
+        assert!(p.driver.pump_until(WAIT, |d| {
+            d.last_file_panel().is_some_and(|panel| {
+                panel
+                    .message()
+                    .to_string()
+                    .ends_with(&address[address.len() - 9..])
+            })
+        }));
+        let message = p.driver.last_file_panel().unwrap().message();
+        shown(&message.to_string());
+    }
+}
+
+/// However many marks a page stacks on a character, the title looks the same.
+fn web_marks_stay_off_who_asks() {
+    let picture = |marks: &str| {
+        let mut p = open(None);
+        become_page_of(&mut p, "https://page.test");
+        let (alert, title) =
+            held_sheet(&mut p, &format!("confirm(('x' + {marks} + ' ').repeat(3))"));
+        let content = alert.window().contentView().unwrap();
+        let place = title.convertRect_toView(title.bounds(), Some(&content));
+        let rep = content
+            .bitmapImageRepForCachingDisplayInRect(place)
+            .unwrap();
+        content.cacheDisplayInRect_toBitmapImageRep(place, &rep);
+        let size = (rep.pixelsWide(), rep.pixelsHigh());
+        let pixels: Vec<[f64; 4]> = (0..size.0 * size.1)
+            .map(|i| {
+                let color = rep.colorAtX_y(i % size.0, i / size.0).unwrap();
+                [
+                    color.redComponent(),
+                    color.greenComponent(),
+                    color.blueComponent(),
+                    color.alphaComponent(),
+                ]
+            })
+            .collect();
+        // SAFETY: the button belongs to the visible sheet on this thread.
+        unsafe { alert.buttons().objectAtIndex(0).performClick(None) };
+        (size, pixels)
+    };
+    let clean = picture("''");
+    assert!(clean.1.iter().any(|p| p != &clean.1[0]), "nothing drawn");
+    let marks = [
+        r"'\u0300'.repeat(200)",
+        r"'\u0300\u200d'.repeat(200)",
+        r"'\u20dd'.repeat(200)",
+        r"'\u0489'.repeat(200)",
+        // On a letter that has two already.
+        r"'\u01fa' + '\u0301'.repeat(200)",
+        r"'X' + '\u0301'.repeat(200)",
+    ];
+    for marks in marks {
+        let marked = picture(marks);
+        assert_eq!(clean.0, marked.0);
+        let pairs = clean.1.iter().flatten().zip(marked.1.iter().flatten());
+        let other = pairs.filter(|(a, b)| (*a - *b).abs() > 0.1).count();
+        assert_eq!(other, 0, "{marks} drawn over who asks");
+    }
 }
 
 fn web_restart_preserves_the_pending_reset() {

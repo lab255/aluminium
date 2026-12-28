@@ -31,17 +31,21 @@ mod apple {
     use std::time::{Duration, Instant};
 
     use aluminium_apple_web::{
-        decide_navigation, new_window, post_message, reload, CommitOrigin, Host, WKWebView, WebView,
+        decide_navigation, new_web_view, new_window, post_message, reload, when_answered,
+        CommitOrigin, Host, ScriptDialog, WKWebView, WebView,
     };
-    use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, WidgetId};
+    use aluminium_core::protocol::{
+        Event, NavigationKind, NavigationRequest, WidgetId, DEFAULT_WEB_VIEW_RESTARTS,
+    };
+    use block2::DynBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::ProtocolObject;
+    use objc2::runtime::{Bool, ProtocolObject};
     use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
     use objc2_foundation::{
-        NSDate, NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRunLoop, NSString,
+        NSDate, NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRunLoop, NSString, NSURL,
     };
     use objc2_web_kit::{
-        WKNavigationAction, WKUIDelegate, WKWebViewConfiguration, WKWindowFeatures,
+        WKFrameInfo, WKNavigationAction, WKUIDelegate, WKWebViewConfiguration, WKWindowFeatures,
     };
 
     const ID: WidgetId = WidgetId(1);
@@ -98,6 +102,7 @@ mod apple {
     impl OneView {
         /// The first event `pick` takes, once there is one; it and those
         /// before it are gone then.
+        #[track_caller]
         fn next<T>(&self, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
@@ -122,6 +127,18 @@ mod apple {
             }
         }
 
+        /// Turn the run loop for `seconds`.
+        fn turn(&self, seconds: f64) {
+            let end = Instant::now() + Duration::from_secs_f64(seconds);
+            while Instant::now() < end {
+                // SAFETY: Foundation's immutable constant.
+                let mode = unsafe { NSDefaultRunLoopMode };
+                NSRunLoop::currentRunLoop()
+                    .runMode_beforeDate(mode, &NSDate::dateWithTimeIntervalSinceNow(0.02));
+            }
+        }
+
+        #[track_caller]
         fn title(&self, want: &str) {
             self.next(want, |e| match e {
                 Event::WebViewTitleChanged { title, .. } if title == want => Some(()),
@@ -129,6 +146,7 @@ mod apple {
             });
         }
 
+        #[track_caller]
         fn arrived(&self, want: &str) {
             self.next(want, |e| match e {
                 Event::WebViewNavigated { url, .. } if url.contains(want) => Some(()),
@@ -136,6 +154,7 @@ mod apple {
             });
         }
 
+        #[track_caller]
         fn request(&self) -> NavigationRequest {
             self.next("a request", |e| match e {
                 Event::NavigationRequested(request) => Some(request.clone()),
@@ -143,6 +162,7 @@ mod apple {
             })
         }
 
+        #[track_caller]
         fn message(&self) -> String {
             self.next("a message", |e| match e {
                 Event::WebViewMessage { message, .. } => Some(message.clone()),
@@ -206,6 +226,21 @@ mod apple {
                 new_window(self.ivars(), ID, action);
                 std::ptr::null_mut()
             }
+
+            /// The user says OK to every dialog that is shown.
+            #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+            fn confirm(
+                &self,
+                _view: &WKWebView,
+                message: &NSString,
+                frame: &WKFrameInfo,
+                reply: &DynBlock<dyn Fn(Bool)>,
+            ) {
+                let dialog = ScriptDialog::confirm(self.ivars(), ID, frame, message, reply);
+                if dialog.admit() {
+                    dialog.answer(true, None);
+                }
+            }
         }
     );
 
@@ -213,6 +248,375 @@ mod apple {
     const PAGE: &str = "<!doctype html><title>NAME</title><p>NAME</p><script>\
         window.aluminium.onmessage = m => window.aluminium.postMessage('NAME got ' + m);\
         </script>";
+
+    /// The page can open dialogs and gets the app's messages.
+    #[track_caller]
+    fn at_work(host: &Rc<OneView>, text: &str) {
+        assert!(post_message(&**host, ID, text.into()));
+        assert_eq!(host.message(), format!("one got {text}"));
+        // In a turn of its own, as a page's would be.
+        host.script("setTimeout(() => aluminium.postMessage('said ' + confirm('Now?')), 0)");
+        assert_eq!(host.message(), "said true");
+    }
+
+    /// The app asks for a page, and then for a part of the one shown before
+    /// the other has come. WebKit stops the first load and reports nothing.
+    /// The page is once a file and once of the slow one's site.
+    fn loads_that_come_to_nothing(host: &Rc<OneView>, file: &str) {
+        // Has `/one`, and answers for the rest once `answer` is set, with a
+        // page that must not be seen.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow = format!("http://{}/", server.local_addr().unwrap());
+        let answer = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let go = answer.clone();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let go = go.clone();
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut request = [0; 4096];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    let one = request[..read].starts_with(b"GET /one");
+                    while !one && !go.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let page = PAGE.replace("NAME", if one { "one" } else { "slow" });
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                         Connection: close\r\n\r\n{page}"
+                    );
+                });
+            }
+        });
+        for home in [file, &format!("{slow}one")] {
+            replaced_by_a_fragment(host, home, &slow);
+        }
+
+        // The page took another address, and then went elsewhere. Its first
+        // address with a fragment is a new load, not a part of the page.
+        let one = format!("{slow}one");
+        host.with(|web| web.load(&one));
+        at_work(host, "before it moved");
+        host.events.borrow_mut().clear();
+        host.origins();
+        host.script("history.pushState(0, '', '/other'); location.href = '/slow'");
+        host.request();
+        host.turn(0.2);
+        host.with(|web| web.load(&format!("{one}#part")));
+        at_work(host, "a new load");
+        assert_eq!(host.origins(), [CommitOrigin::App]);
+        // And the address it took, with a fragment, is a part of it.
+        host.script("history.pushState(0, '', '/other')");
+        at_work(host, "moved");
+        host.with(|web| web.load(&format!("{slow}other#part")));
+        at_work(host, "a part of it");
+        assert_eq!(host.origins(), []);
+
+        // None of the pages replaced comes after all.
+        answer.store(true, std::sync::atomic::Ordering::SeqCst);
+        host.turn(0.5);
+        at_work(host, "at the end");
+    }
+
+    fn replaced_by_a_fragment(host: &Rc<OneView>, home: &str, slow: &str) {
+        let shared: Rc<dyn Host> = host.clone();
+        host.with(|web| web.load(home));
+        at_work(host, "home");
+
+        // On its way already, and in the same batch.
+        for (i, wait) in [0.5, 0.0].into_iter().enumerate() {
+            host.with(|web| web.load(slow));
+            host.turn(wait);
+            host.with(|web| web.load(&format!("{home}#slow{i}")));
+            at_work(host, "after a slow page");
+        }
+
+        assert!(reload(&shared, ID));
+        host.with(|web| web.load(&format!("{home}#reloaded")));
+        at_work(host, "after a reload");
+
+        // While the load is on its way, no dialog.
+        host.with(|web| web.load(slow));
+        host.turn(0.2);
+        host.script("setTimeout(() => aluminium.postMessage('said ' + confirm('Now?')), 0)");
+        assert_eq!(host.message(), "said false");
+        host.with(|web| web.load(&format!("{home}#again")));
+        at_work(host, "again");
+
+        // A script is not a page: refused as an address, never run.
+        for script in ["javascript:document.title='ran'", " JAVA\nSCRIPT:void 0"] {
+            host.with(|web| web.load(script));
+            let failed = host.next("the refusal", |e| match e {
+                Event::WebViewLoadFailed(failure) => Some(failure.clone()),
+                _ => None,
+            });
+            assert_eq!((&*failed.url, &*failed.detail), (script, "not a URL"));
+            host.script("setTimeout(() => aluminium.postMessage('said ' + confirm('Now?')), 0)");
+            assert_eq!(host.message(), "said true");
+        }
+        host.with(|web| web.load(&format!("{home}#after")));
+        at_work(host, "after a script");
+        let titles =
+            |e: &Event| matches!(e, Event::WebViewTitleChanged { title, .. } if title == "ran");
+        assert!(!host.events.borrow().iter().any(titles));
+    }
+
+    /// WebKit can say that nothing loads before a load of the app's has
+    /// begun. That is not its end: the page is still the app's, and gets
+    /// its messages.
+    fn loads_that_begin_late(host: &Rc<OneView>, one: &str, two: &str) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // Accepted by the system, never answered.
+        let slow = format!("http://{}/", server.local_addr().unwrap());
+        for first in [None, Some(one), Some(&*slow)] {
+            for _ in 0..5 {
+                host.with(|web| web.load(one));
+                at_work(host, "before");
+                host.origins();
+                if let Some(first) = first {
+                    host.with(|web| web.load(first));
+                }
+                host.with(|web| web.load(two));
+                assert!(post_message(&**host, ID, "late".into()));
+                assert_eq!(host.message(), "two got late", "after {first:?}");
+                assert_eq!(host.origins().last(), Some(&CommitOrigin::App));
+            }
+        }
+
+        // The same with the main thread busy for longer than a load may
+        // take to begin, from the moment WebKit says that nothing loads.
+        let pass = || {
+            // SAFETY: Foundation's immutable constant.
+            let mode = unsafe { NSDefaultRunLoopMode };
+            let now = NSDate::dateWithTimeIntervalSinceNow(0.0);
+            NSRunLoop::currentRunLoop().runMode_beforeDate(mode, &now);
+        };
+        for passes in [0, 1, 1, 1, 2, 2, 3] {
+            host.with(|web| web.load(one));
+            at_work(host, "before");
+            host.origins();
+            host.with(|web| web.load(&slow));
+            host.with(|web| web.load(two));
+            assert!(post_message(&**host, ID, "late".into()));
+            let view = host.with(|web| web.view.clone());
+            let deadline = Instant::now() + Duration::from_secs(1);
+            // SAFETY: a plain property read on the main thread.
+            while unsafe { view.isLoading() } && Instant::now() < deadline {
+                pass();
+            }
+            (0..passes).for_each(|_| pass());
+            std::thread::sleep(Duration::from_millis(1200));
+            assert_eq!(host.message(), "two got late", "busy after {passes}");
+            assert_eq!(host.origins(), [CommitOrigin::App]);
+        }
+
+        // And where the page shown is busy again once it has heard of the
+        // load, for longer than all the looks take: WebKit says that nothing
+        // loads, and begins the load when the page is free.
+        for first in [None, Some(&*slow)] {
+            host.with(|web| web.load(one));
+            at_work(host, "before");
+            host.origins();
+            host.script(
+                "function busy(ms) { const t = Date.now(); while (Date.now() - t < ms); }
+                aluminium.postMessage('busy'); busy(300);",
+            );
+            assert_eq!(host.message(), "busy");
+            if let Some(first) = first {
+                host.with(|web| web.load(first));
+            }
+            host.with(|web| web.load(two));
+            host.script("setTimeout(busy, 0, 4000)");
+            assert!(post_message(&**host, ID, "late".into()));
+            assert_eq!(host.message(), "two got late", "busy page, after {first:?}");
+            assert_eq!(host.origins().last(), Some(&CommitOrigin::App));
+        }
+
+        // Where the page goes to a fragment of itself just then, WebKit may
+        // drop the app's load without a word. That holds up nothing: the
+        // page shown is the app's again when the app says so.
+        for before in [true, false] {
+            host.with(|web| web.load(one));
+            at_work(host, "before");
+            if before {
+                host.script("location.hash = 'page'");
+            }
+            host.with(|web| web.load(&format!("{one}?next")));
+            if !before {
+                host.script("location.hash = 'page'");
+            }
+            at_work(host, "whichever page won");
+        }
+        host.events.borrow_mut().clear();
+    }
+
+    /// Load `two` over `one`, which is busy: the look whether that load
+    /// begins gets no answer for `busy` milliseconds.
+    fn look_at_a_busy_page(host: &Rc<OneView>, one: &str, two: &str, busy: u32) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow = format!("http://{}/", server.local_addr().unwrap());
+        host.with(|web| web.load(one));
+        at_work(host, "before");
+        host.script(
+            "function busy(ms) { const t = Date.now(); while (Date.now() - t < ms); }
+            aluminium.postMessage('busy'); busy(300);",
+        );
+        assert_eq!(host.message(), "busy");
+        host.events.borrow_mut().clear();
+        host.origins();
+        let looks = host.with(|web| web.looks());
+        host.with(|web| web.load(&slow));
+        host.with(|web| web.load(two));
+        host.script(&format!("setTimeout(busy, 0, {busy})"));
+        assert!(post_message(&**host, ID, "late".into()));
+        // Longer than ten looks at a page that answers would take.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host.with(|web| web.looks()) == looks {
+            assert!(Instant::now() < deadline, "no look");
+            host.turn(0.01);
+        }
+        // However often WebKit says so meanwhile, it stays the only one.
+        let (view, key) = (
+            host.with(|web| web.view.clone()),
+            NSString::from_str("loading"),
+        );
+        for _ in 0..5 {
+            // SAFETY: `NSObject`'s methods for announcing a change.
+            let _: () = unsafe { msg_send![&*view, willChangeValueForKey: &*key] };
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![&*view, didChangeValueForKey: &*key] };
+            host.turn(0.05);
+        }
+        host.turn(1.25);
+        assert_eq!(host.with(|web| web.looks()), looks + 1, "still open");
+        assert_eq!(host.origins(), []);
+    }
+
+    /// The page's process ends while a look waits for it: the message is
+    /// the new page's, once.
+    fn a_process_that_ends_during_a_look(host: &Rc<OneView>, one: &str, two: &str) {
+        look_at_a_busy_page(host, one, two, 20000);
+        let ended = host.ended.get();
+        host.end_process();
+        assert_eq!(host.message(), "two got late");
+        host.turn(1.5);
+        let again = |e: &Event| matches!(e, Event::WebViewMessage { .. });
+        assert!(!host.events.borrow().iter().any(again));
+        assert_eq!(
+            (host.ended.get(), host.origins()),
+            (ended + 1, vec![CommitOrigin::App])
+        );
+    }
+
+    /// The view goes away while a look waits for its page. The answer comes
+    /// all the same, and finds nothing to do.
+    fn a_view_that_goes_during_a_look(host: &Rc<OneView>, one: &str, two: &str) {
+        look_at_a_busy_page(host, one, two, 3000);
+        host.events.borrow_mut().clear();
+        let mut web = host.web.take().unwrap();
+        let view = web.view.clone();
+        web.destroy();
+        drop(web);
+        // Answered after the look, which was asked first.
+        let answered = Rc::new(Cell::new(false));
+        let now = answered.clone();
+        when_answered(&view, move || now.set(true));
+        host.turn(0.1);
+        assert!(!answered.get(), "the look is still open");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !answered.get() {
+            assert!(Instant::now() < deadline, "no answer");
+            host.turn(0.02);
+        }
+        host.turn(0.5);
+        assert!(host.events.borrow().is_empty() && host.origins().is_empty());
+    }
+
+    /// A look does not make a page one the user has been active in. In a
+    /// view with nothing else of ours, because the binding, a script, does.
+    fn a_look_is_no_user(mtm: MainThreadMarker, host: &OneView, dir: &std::path::Path) {
+        // Says so at each change of fragment, and then goes to one itself.
+        // (Its timers would hardly run: the view is in no window.)
+        let page = "<!doctype html><title>?</title><script>
+            const say = () => {
+                const user = navigator.userActivation;
+                document.title = location.hash + ' ' + (user.hasBeenActive || user.isActive);
+            };
+            say();
+            onhashchange = () => {
+                if (location.hash.startsWith('#own')) return;
+                say();
+                location.hash = 'own' + location.hash.slice(1);
+            };
+            </script>";
+        std::fs::write(dir.join("watch.html"), page).unwrap();
+        let address = format!("file://{}/watch.html", dir.display());
+        // SAFETY: a plain call on the main thread.
+        let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
+        let view = new_web_view(mtm, &configuration);
+        let active = |step: usize| {
+            let url = NSURL::URLWithString(&NSString::from_str(&format!("{address}#{step}")));
+            let url = url.unwrap();
+            // SAFETY: plain calls on the main thread.
+            unsafe { view.loadFileURL_allowingReadAccessToURL(&url, &url) };
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                // SAFETY: as above.
+                let title = unsafe { view.title() }.map(|t| t.to_string());
+                let title = title.unwrap_or_default();
+                if let Some(active) = title.strip_prefix(&format!("#{step} ")) {
+                    return active == "true";
+                }
+                assert!(Instant::now() < deadline, "step {step}: {title:?}");
+                host.turn(0.01);
+            }
+        };
+        assert!(!active(0), "before a look");
+        for step in 1..=10 {
+            let answered = Rc::new(Cell::new(false));
+            let now = answered.clone();
+            when_answered(&view, move || now.set(true));
+            assert!(!answered.get(), "the page was not asked");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !answered.get() {
+                assert!(Instant::now() < deadline, "no answer");
+                host.turn(0.005);
+            }
+            assert!(!active(step), "a look made the page active");
+        }
+        // The page would have seen it: a script does.
+        // SAFETY: as above.
+        unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str("0"), None) };
+        assert!(active(11), "a script no longer counts");
+    }
+
+    /// A page whose process ended is gone: its address with a fragment is a
+    /// new load, which is the app's, and not a part of it.
+    fn a_fragment_of_a_page_that_is_gone(host: &Rc<OneView>, one: &str) {
+        for (i, restarts) in [1, 0, 1, 0].into_iter().enumerate() {
+            host.with(|web| web.load(one));
+            at_work(host, "before");
+            host.with(|web| web.set_max_restarts(restarts));
+            let ended = host.ended.get();
+            host.end_process();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while host.ended.get() == ended {
+                assert!(Instant::now() < deadline, "the process did not end");
+                host.turn(0.0001);
+            }
+            host.origins();
+            host.with(|web| web.load(&format!("{one}#gone{i}")));
+            at_work(host, "in the new one");
+            assert_eq!(host.origins(), [CommitOrigin::App], "restarts: {restarts}");
+            // And now it is one again.
+            host.with(|web| web.load(&format!("{one}#part{i}")));
+            at_work(host, "in a part of it");
+            assert_eq!(host.origins(), []);
+        }
+        host.with(|web| web.set_max_restarts(DEFAULT_WEB_VIEW_RESTARTS));
+        host.events.borrow_mut().clear();
+    }
 
     pub fn run() {
         let mtm = MainThreadMarker::new().expect("the main thread");
@@ -305,6 +709,12 @@ mod apple {
             (vec![CommitOrigin::App], 2)
         );
 
+        loads_that_come_to_nothing(&host, &url("one"));
+        loads_that_begin_late(&host, &url("one"), &url("two"));
+        a_fragment_of_a_page_that_is_gone(&host, &url("one"));
+        a_process_that_ends_during_a_look(&host, &url("one"), &url("two"));
+        a_look_is_no_user(mtm, &host, &dir);
+
         // An address with characters that WebKit's URL must escape.
         host.with(|web| web.load("data:text/html,<title>a b</title>\"x\""));
         host.title("a b");
@@ -316,10 +726,10 @@ mod apple {
             _ => None,
         });
         assert_eq!((failed.id, failed.url), (ID, url("missing")));
-        assert_eq!(host.with(|web| web.failures_reported()), 1);
+        // Two of them are the ends of a process that stayed ended.
+        assert_eq!(host.with(|web| web.failures_reported()), 7);
 
-        let mut web = host.web.take().unwrap();
-        web.destroy();
+        a_view_that_goes_during_a_look(&host, &url("one"), &url("two"));
         assert!(!post_message(&*host, ID, "gone".into()));
         assert!(!decide_navigation(&*host, ID, 1, true));
         std::fs::remove_dir_all(&dir).unwrap();

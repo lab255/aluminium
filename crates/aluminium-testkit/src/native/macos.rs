@@ -93,109 +93,21 @@ impl DriverHooks for MacosTestDriver {
             // Another window takes key for a moment: AppKit cancels the
             // capture on resigning key (WS-4D).
             Input::PointerCancel { window } => self.take_pointer(*window),
-            // The page's own events, raised in the page through WebKit:
-            // a navigation goes through the backend's navigation delegate
-            // (and the core's decision), a title through WebKit's title
-            // observation, a message through the bridge's
-            // `window.aluminium.postMessage`.
-            Input::WebNavigate { id, url } => {
-                // Counted before the script, whose answer is pumped for.
-                let failed = self.web_view_failures_reported(*id);
-                let refused = self.web_view_navigations_refused(*id);
-                self.run_in_page(*id, &format!("location.href = {}", js_string(url)))?;
-                let target = url.clone();
-                let id = *id;
-                // Until the page has loaded, or its load has failed: WebKit
-                // shows the new URL as soon as the load starts, and a host
-                // that never resolves can take the resolver seconds to
-                // give up on (CI's does).
-                // A navigation the app refused ends it too: nothing loads.
-                let ended = self.pump_until(WEB_LOAD_WAIT, |d| {
-                    (d.web_view_url(id).as_deref() == Some(&target)
-                        && d.web_view_loading(id) == Some(false))
-                        || d.web_view_failures_reported(id) != failed
-                        || d.web_view_navigations_refused(id) != refused
-                });
-                web_load_ended(ended, id, &target)
-            }
-            Input::WebSetPageTitle { id, title } => {
-                self.run_in_page(*id, &format!("document.title = {}", js_string(title)))?;
-                self.pump(WEB_SETTLE);
-                Ok(())
-            }
-            Input::WebPostFromPage { id, message } => {
-                self.run_in_page(
-                    *id,
-                    &format!("window.aluminium.postMessage({})", js_string(message)),
-                )?;
-                self.pump(WEB_SETTLE);
-                Ok(())
-            }
             // AppKit's test driver records every OpenUrl and never opens
             // it (`MacosTestDriver::opened_urls`), so interception is on
             // from the start.
             Input::InterceptOpenUrl => Ok(()),
             // WS-4D's native toolbar and split view (#40): the core's
             // BackendTestDriver methods; toolbar search by name.
-            other => super::hooks::by_name!(self, other)
+            other => super::apple_web::input(self, other)
+                .or_else(|| super::hooks::by_name!(self, other))
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
         }
     }
 }
 
-/// How long a page event may take to reach the core.
-const WEB_SETTLE: Duration = Duration::from_millis(2000);
-
-/// How long a navigation may take to arrive or fail.
-const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
-
-/// The outcome of a navigation's wait: a load that neither ended, failed
-/// nor was refused in time is a failure of its own.
-fn web_load_ended(ended: bool, id: WidgetId, url: &str) -> Result<(), String> {
-    if ended {
-        Ok(())
-    } else {
-        Err(format!(
-            "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
-            WEB_LOAD_WAIT.as_secs()
-        ))
-    }
-}
-
-/// `text` as a JavaScript string literal (JSON's escaping is valid
-/// JavaScript).
-fn js_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-trait RunInPage {
-    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String>;
-}
-
-impl RunInPage for MacosTestDriver {
-    /// Run `script` in web view `id`'s page, returning once WebKit has.
-    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String> {
-        // The first page's process can take seconds to start.
-        self.evaluate_js(id, &format!("({script}, \"\")"), WEB_LOAD_WAIT)
-            .map(drop)
-    }
-}
+super::apple_web::web_driver!(MacosTestDriver);
 
 /// The AppKit driver, with window actions through the `NSWindow`.
 pub struct NativeDriver {
@@ -457,13 +369,7 @@ impl TestDriverExt for NativeDriver {
         at_least: u32,
         timeout: std::time::Duration,
     ) -> Option<u32> {
-        let driver = &mut self.driver;
-        driver.pump_until(timeout, |d| {
-            d.web_view_failures_reported(id).unwrap_or(0) >= at_least
-        });
-        // A failure more than asked for arrives too.
-        driver.pump(std::time::Duration::from_millis(200));
-        driver.web_view_failures_reported(id)
+        super::apple_web::failures(&mut self.driver, id, at_least, timeout)
     }
 
     /// The URLs `OpenUrl` asked to open, as the driver recorded them

@@ -344,6 +344,10 @@ const MENU_LIMIT: Duration = Duration::from_secs(2);
 const WEB_FAILURE_WAIT: Duration = Duration::from_secs(20);
 /// [`DriverTarget::page_wait`]'s default.
 const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
+/// A wait longer than this is printed: slow delivery stays visible.
+const SLOW_WEB_PAGE: Duration = Duration::from_secs(1);
+/// How long it then looks for a message too many.
+const WEB_MESSAGE_EXTRA: Duration = Duration::from_millis(200);
 /// How many wheel notches may bring a widget into view.
 const WHEEL_LIMIT: usize = 200;
 
@@ -360,6 +364,8 @@ pub struct DriverTarget<D> {
     /// have, and for what it reports to show in a compared tree. The page
     /// is a process of its own, and the native loop is idle meanwhile.
     pub page_wait: Duration,
+    /// The step under way, for a line about a long wait.
+    step: String,
     /// Compare every tree read with the shadow's (see the module docs).
     pub compare: bool,
     /// Without [`compare`](Self::compare), still require the driver's core
@@ -377,6 +383,13 @@ pub struct DriverTarget<D> {
     retired: BTreeSet<WidgetId>,
     /// Windows already checked for their opening size and scale.
     opened: BTreeSet<WindowId>,
+}
+
+/// The line about a wait for a page that took long: the step, the time, and
+/// the first difference as it was when the wait began.
+fn slow_line(step: &str, waited: Duration, first: &str) -> String {
+    let (seconds, first) = (waited.as_secs_f32(), first.replace('\n', " "));
+    format!("testkit: {step} waited {seconds:.1} s for a page; before: {first}")
 }
 
 /// How [`DriverTarget`] prefixes an error from a driver hook that exists
@@ -472,6 +485,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
             shadow,
             settle: Duration::from_millis(50),
             page_wait: WEB_PAGE_WAIT,
+            step: String::new(),
             compare,
             check_ids: true,
             live,
@@ -590,6 +604,15 @@ impl<D: TestDriverExt> DriverTarget<D> {
         };
         if width > 0.0 && height > 0.0 && (w.width, w.height) != (width, height) {
             self.shadow.ui.resize(window, width, height);
+        }
+    }
+
+    /// Print a wait for a page, begun at `start`, that took long. `first` is
+    /// what was missing when it began.
+    fn say_if_slow(&self, start: Instant, first: impl FnOnce() -> String) {
+        let waited = start.elapsed();
+        if waited > SLOW_WEB_PAGE {
+            eprintln!("{}", slow_line(&self.step, waited, &first()));
         }
     }
 
@@ -1088,7 +1111,8 @@ fn has_text(kind: WidgetKind) -> bool {
 }
 
 impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
-    fn begin_step(&mut self, _: usize, _: &str) {
+    fn begin_step(&mut self, index: usize, description: &str) {
+        self.step = format!("step {index} ({description})");
         self.sync_scroll_metrics();
     }
 
@@ -1392,12 +1416,20 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         id: WidgetId,
         at_least: usize,
     ) -> Result<Vec<String>, String> {
-        let deadline = Instant::now() + self.page_wait;
-        while self.web_messages(id)?.len() < at_least && Instant::now() < deadline {
+        let start = Instant::now();
+        let first = self.web_messages(id)?;
+        while self.web_messages(id)?.len() < at_least && start.elapsed() < self.page_wait {
             self.driver.pump(Duration::from_millis(20));
         }
-        // A message more than asked for arrives too.
-        self.driver.pump(Duration::from_millis(200));
+        self.say_if_slow(start, || {
+            format!("{id}'s page had {first:?}, not yet {at_least} message(s)")
+        });
+        // A message more than asked for arrives too. `pump` returns as soon
+        // as the loop is idle, so once is not long enough.
+        let start = Instant::now();
+        while start.elapsed() < WEB_MESSAGE_EXTRA {
+            self.driver.pump(Duration::from_millis(20));
+        }
         self.sync_scroll_metrics();
         self.web_messages(id)
     }
@@ -1410,11 +1442,15 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         if !self.compare || !widgets.values().any(|w| w.kind == WidgetKind::WebView) {
             return;
         }
-        let deadline = Instant::now() + self.page_wait;
-        while !self.tree().problems.is_empty() && Instant::now() < deadline {
+        let start = Instant::now();
+        let first = self.tree().problems.into_iter().next();
+        let mut settled = first.is_none();
+        while !settled && start.elapsed() < self.page_wait {
             self.driver.pump(Duration::from_millis(20));
             self.retire();
+            settled = self.tree().problems.is_empty();
         }
+        self.say_if_slow(start, || first.unwrap_or_default());
     }
 
     /// Natively ([`TestDriverExt::web_failures`]), waiting for a load to
@@ -1827,6 +1863,20 @@ impl TestDriverExt for HeadlessDriver {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_wait_names_the_step_the_time_and_the_difference() {
+        let waited = std::time::Duration::from_millis(1540);
+        assert_eq!(
+            super::slow_line(
+                "step 3 (click \"Post\")",
+                waited,
+                "#1 Label: text is \"a\nb\""
+            ),
+            "testkit: step 3 (click \"Post\") waited 1.5 s for a page; \
+             before: #1 Label: text is \"a b\""
+        );
+    }
+
     use super::*;
     use aluminium_core::prelude::*;
 
