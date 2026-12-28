@@ -507,6 +507,16 @@ fn a_field_reports_what_is_typed() {
     driver.simulate_locale(None);
 }
 
+fn assert_picker_window_key(driver: &MacosTestDriver) {
+    let host = driver.window(WINDOW).unwrap();
+    let key = NSApplication::sharedApplication(mtm()).keyWindow().unwrap();
+    assert!(std::ptr::eq(&*host, &*key));
+    assert!(
+        host.isKeyWindow(),
+        "the window must still accept the next click"
+    );
+}
+
 fn a_fields_calendar_opens_and_closes() {
     let mut driver = app(|| {
         let date = signal(day("2024-10-16"));
@@ -527,25 +537,43 @@ fn a_fields_calendar_opens_and_closes() {
             .into()
     });
     let field = date_picker(&driver);
+    let id = only(&driver, WidgetKind::DatePicker);
     // The key that closes it is no button's.
     for (key, button) in [(Key::Escape, "cancel"), (Key::Enter, "ok")] {
         open_calendar(&mut driver, &field);
         // Its keyboard is the field's.
-        let id = only(&driver, WidgetKind::DatePicker);
         assert!(driver.snapshot(id).unwrap().focused);
         post_key(&mut driver, key);
         assert_eq!(overlay(), None, "{key:?} closes it");
+        assert_picker_window_key(&driver);
+        assert!(
+            driver.snapshot(id).unwrap().focused,
+            "{key:?} returns to the field"
+        );
         assert_eq!(take_log(), [""; 0], "{key:?}");
         post_key(&mut driver, key);
         assert_eq!(take_log(), [button]);
     }
     assert!(a_date(&driver, "2024-10-16"));
+    // On some systems AppKit takes a queued Escape before the window
+    // sees it. Exercise the window's own handling and reopen by click.
+    open_calendar(&mut driver, &field);
+    driver
+        .send_key(WINDOW, Key::Escape, Modifiers::NONE)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(overlay(), None, "direct Escape");
+    assert_picker_window_key(&driver);
+    assert!(driver.snapshot(id).unwrap().focused);
+    assert_eq!(take_log(), [""; 0]);
     // An arrow key in it changes the date.
     open_calendar(&mut driver, &field);
     post_key(&mut driver, Key::ArrowDown);
     assert!(!a_date(&driver, "2024-10-16"), "{:?}", text_of(&field));
     assert!(overlay().is_some());
     post_key(&mut driver, Key::Escape);
+    assert_eq!(overlay(), None);
+    assert_picker_window_key(&driver);
     assert_eq!(take_log(), [""; 0]);
 }
 
@@ -573,14 +601,16 @@ fn a_fields_calendar_goes_with_the_field() {
                 there.set(true);
             }))
             .child(Button::new("other date").on_click(move || date.set(day("2025-02-03"))))
-            .child(
-                Column::new()
-                    .hidden(around)
-                    .child(Dyn::new(move || match there.get() {
-                        true => DatePicker::new(date).enabled(enabled).hidden(hidden).into(),
-                        false => Text::new("gone").into(),
-                    })),
-            )
+            .child(Column::new().hidden(around).child(Dyn::new(move || {
+                match there.get() {
+                    true => DatePicker::new(date)
+                        .enabled(enabled)
+                        .hidden(hidden)
+                        .on_change(|d| log(format!("date {d:?}")))
+                        .into(),
+                    false => Text::new("gone").into(),
+                }
+            })))
             .child(TextInput::new())
             .into()
     });
@@ -594,7 +624,9 @@ fn a_fields_calendar_goes_with_the_field() {
         open_calendar(&mut driver, &field);
         press(&mut driver, name);
         assert_eq!(overlay(), None, "{name}");
+        assert_picker_window_key(&driver);
         assert!(a_date(&driver, "2024-10-16"), "{name}: no choice");
+        assert_eq!(take_log(), [""; 0], "{name}");
         let focused = driver
             .widget_ids()
             .into_iter()
@@ -612,6 +644,9 @@ fn a_fields_calendar_goes_with_the_field() {
     assert!(overlay().is_some());
     assert_eq!(text_of(&field), "AD 2025-02-03 00:00:00");
     press(&mut driver, "disable");
+    assert_eq!(overlay(), None);
+    assert!(a_date(&driver, "2025-02-03"));
+    assert_eq!(take_log(), [""; 0]);
 }
 
 /// A calendar can cover multiple fields. Disabling a neighbour must

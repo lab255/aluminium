@@ -28,9 +28,8 @@
 //! to have it, and the core keeps the user to the real ones.
 //!
 //! A field's calendar opens over it as it is clicked, in a window of
-//! AppKit's. It would stay open as the field is disabled, so it is closed
-//! then ([`AluDatePicker::set_enabled`]); hiding or removing the field
-//! closes it.
+//! AppKit's. Dismiss it before disabling the field or hiding it or an
+//! ancestor ([`close_calendar_in`]). Removing the field closes it too.
 //!
 //! No mouse method may be overridden here: AppKit draws the stepper of such
 //! a subclass 4pt outside the frame.
@@ -295,16 +294,20 @@ impl AluDatePicker {
         outsets.frame_in(slot)
     }
 
-    /// Whether the field's calendar is open over it.
-    pub(super) fn is_open(&self) -> bool {
-        self.overlay().is_some()
+    /// AppKit can intercept Escape in the event queue. If it reaches
+    /// the window, dismiss the panel here. On macOS 26 AppKit's cancel
+    /// leaves NSApp.keyWindow pointing at a window whose isKeyWindow
+    /// stays false, and the next click cannot reopen the calendar.
+    pub(super) fn escape_calendar(&self) -> bool {
+        let Some(window) = close_calendar_in(self) else {
+            return false;
+        };
+        window.makeFirstResponder(Some(self));
+        true
     }
 
-    fn overlay(&self) -> Option<Retained<NSWindow>> {
-        let window = self.window()?;
-        let open = window.childWindows()?.iter().find(|w| is_overlay(w))?;
-        let field = Self::owner(&window, &open)?;
-        std::ptr::eq(&*field, self).then_some(open)
+    pub(super) fn is_open(&self) -> bool {
+        calendar_in(self).is_some()
     }
 
     /// Remember the field under the opening click. AppKit can move the
@@ -381,25 +384,15 @@ impl AluDatePicker {
     pub(super) fn has_focused_overlay(&self) -> bool {
         let responder = self.window().and_then(|window| window.firstResponder());
         let view = responder.and_then(|r| r.downcast::<NSView>().ok());
-        match (view.and_then(|view| view.window()), self.overlay()) {
+        match (view.and_then(|view| view.window()), calendar_in(self)) {
             (Some(window), Some(overlay)) => std::ptr::eq(&*window, &*overlay),
             _ => false,
         }
     }
 
     pub(super) fn set_enabled(&self, enabled: bool) {
-        if !enabled && self.is_open() {
-            // Disabling the field does not close its calendar; the focus
-            // leaving it does, and so does hiding it. It loses the focus
-            // either way, which must not go on to the next control.
-            if let Some(window) = self.window() {
-                window.makeFirstResponder(None);
-            }
-            if self.is_open() {
-                let hidden = self.isHidden();
-                self.setHidden(true);
-                self.setHidden(hidden);
-            }
+        if !enabled {
+            close_calendar_in(self);
         }
         self.setEnabled(enabled);
     }
@@ -412,6 +405,29 @@ impl AluDatePicker {
         }
         self.send_change();
     }
+}
+
+/// The calendar owned by this field or by a field inside this view.
+/// Look up the owner while the field is still visible and enabled.
+fn calendar_in(view: &NSView) -> Option<Retained<NSWindow>> {
+    if !any_date_picker_made() {
+        return None;
+    }
+    let window = view.window()?;
+    let panel = window.childWindows()?.iter().find(|w| is_overlay(w))?;
+    let field = AluDatePicker::owner(&window, &panel)?;
+    field.isDescendantOf(view).then_some(panel)
+}
+
+/// On macOS 26 hiding the field or moving focus can leave its calendar
+/// visible. Ordering the panel out returns focus to the field. Clear it
+/// before disabling or hiding, or the next click may not reopen it.
+pub(super) fn close_calendar_in(view: &NSView) -> Option<Retained<NSWindow>> {
+    let panel = calendar_in(view)?;
+    let window = panel.parentWindow()?;
+    panel.orderOut(None);
+    window.makeFirstResponder(None);
+    Some(window)
 }
 
 /// The date field whose open calendar `window` is. AppKit gives the focus to

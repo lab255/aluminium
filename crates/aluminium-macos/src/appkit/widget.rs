@@ -690,7 +690,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // Hiding a view hides everything parented to it (a surface's or
         // scroll's content) and keeps all native state. Focus leaving a
         // hidden widget is reported after the batch (`Shared::sync_focus`).
-        Prop::Hidden(hidden) => entry.view().setHidden(hidden),
+        Prop::Hidden(hidden) => {
+            if hidden {
+                super::pickers::close_calendar_in(entry.view());
+            }
+            entry.view().setHidden(hidden);
+        }
         Prop::KeyEquivalent(shortcut) => entry.key_equivalent = Some(shortcut),
         Prop::ContextMenu(enabled) => entry.context_menu = enabled,
         Prop::PointerEvents(mask) => {
