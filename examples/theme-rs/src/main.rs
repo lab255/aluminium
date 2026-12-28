@@ -71,6 +71,7 @@ pub fn preset_kit(index: usize) -> DesignKit {
     }
 }
 
+const APPEARANCE_LABEL: &str = "Appearance";
 const APPEARANCES: [&str; 3] = ["Auto", "Light", "Dark"];
 
 // ---------------------------------------------------------------------------
@@ -266,16 +267,15 @@ fn ui(state: State) -> View {
         })
     });
     copy_toml_on_request(state);
+    let pane = parameter_pane_width();
 
     Column::new()
         .grow()
         .child(
             NavigationSplit::new(move || parameters(state), move || preview(state))
-                // The parameter pane: the form's label column plus a slider
-                // and its value, from the narrowest that fits a slider row
-                // to a width past which the sliders gain nothing. No token
-                // describes an inspector-like pane this wide.
-                .sidebar_width(WidthRange::new(280.0, PARAMETER_PANE, 420.0))
+                // A divider drag must leave room for the segmented rows too.
+                // Beyond 420 pt the sliders gain little from a wider pane.
+                .sidebar_width(WidthRange::new(pane, pane, 420.0))
                 .autosave("kit-playground"),
         )
         .child(status_bar(state))
@@ -833,6 +833,49 @@ pub const SECTIONS: [(&str, &[Param]); 4] = [
     ),
 ];
 
+/// The split needs a width before the page is laid out. Budget the widest
+/// label and the widest segmented control independently, using the same
+/// reference measurements on all platforms. This leaves room for a scroll
+/// bar without depending on its style or changing the split as it appears.
+fn parameter_pane_width() -> f32 {
+    use aluminium_core::{
+        DefaultMetrics, HeuristicMeasurer, PlatformMetrics, TextMeasurer, WidgetKind,
+    };
+
+    let theme = Theme::for_platform(DefaultMetrics.platform());
+    let body = DefaultMetrics.body_font();
+    let text = |s: &str| HeuristicMeasurer.measure(s, &body, None).width.ceil();
+    let padding = |insets: Option<Insets>| {
+        insets.map_or(0.0, |i| {
+            let edges = i.resolve(&theme);
+            edges.left + edges.right
+        })
+    };
+    let label = DefaultMetrics.control_metrics(WidgetKind::Label, ControlSize::Regular);
+    let segment = padding(theme.components.segment.rest.padding) + label.chrome.width;
+    let track = padding(theme.components.segmented.rest.padding);
+    let control = |items: &[&str]| track + items.iter().map(|s| text(s) + segment).sum::<f32>();
+    let mut caption = text(APPEARANCE_LABEL);
+    let mut choices = control(&APPEARANCES);
+    for param in SECTIONS.iter().flat_map(|(_, params)| params.iter()) {
+        if let Param::Choice(ChoiceParam {
+            label,
+            items,
+            style: ChoiceStyle::Segmented,
+            ..
+        }) = param
+        {
+            caption = caption.max(text(label));
+            choices = choices.max(control(items));
+        }
+    }
+    caption
+        + choices
+        + theme.space(Space::Control)
+        + padding(Some(Insets::ROW))
+        + padding(Some(Insets::PAGE))
+}
+
 /// The control for one parameter, as a form field.
 fn field(state: State, param: &'static Param) -> Field {
     let kit = state.kit;
@@ -972,11 +1015,11 @@ fn parameters(state: State) -> View {
             .a11y_label("Preset")
             .test_id("kit.preset")
     });
-    let appearance_row = Field::new("Appearance", move || {
+    let appearance_row = Field::new(APPEARANCE_LABEL, move || {
         HStack::new().child(
             Segmented::new(APPEARANCES)
                 .bind(state.appearance)
-                .a11y_label("Appearance")
+                .a11y_label(APPEARANCE_LABEL)
                 .test_id("kit.appearance")
                 .grow(),
         )
@@ -1342,15 +1385,13 @@ impl Sample {
 /// to four. The longest token name (`ElevatedBackground`) fits a card that
 /// wide, so no name is cut off at the 720 pt minimum.
 pub fn swatch_columns(width: f32) -> usize {
-    let pane = width - PARAMETER_PANE - PREVIEW_INSETS;
+    let pane = width - parameter_pane_width() - PREVIEW_INSETS;
     ((pane / SWATCH_WIDTH) as usize).clamp(2, 4)
 }
 
 /// The narrowest swatch card that shows every token name whole (a card's
 /// own padding included). No token describes a sample card's width.
 const SWATCH_WIDTH: f32 = 165.0;
-/// The parameter pane's default width (see `sidebar_width`).
-const PARAMETER_PANE: f32 = 320.0;
 /// The preview's window margins and the swatch grid's gaps, together.
 const PREVIEW_INSETS: f32 = 64.0;
 

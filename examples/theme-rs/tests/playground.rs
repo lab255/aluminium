@@ -1138,3 +1138,66 @@ fn the_platform_default_is_the_automatic_choice() {
         assert_eq!(of(&ui), native, "{preset}: forced native");
     }
 }
+
+/// The grouped form paints its section behind its fields. The scroll view
+/// can still contain a control that runs past that section's trailing edge.
+#[test]
+fn segmented_parameters_fit_their_cards_with_and_without_a_scroll_bar() {
+    use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics, ScrollMetrics};
+    use aluminium_core::{Appearance, ControlSize, SystemColor, TextStyle};
+
+    struct Bars(f32);
+    impl PlatformMetrics for Bars {
+        fn scroll_metrics(&self) -> ScrollMetrics {
+            ScrollMetrics::new(self.0, false)
+        }
+        fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+            DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> Platform {
+            DefaultMetrics.platform()
+        }
+    }
+
+    let mut ui = HeadlessUi::with_metrics(playground::app(), Bars(0.0));
+    let controls = ["kit.appearance", "kit.radius.style"];
+    let natural = controls.map(|key| ui.widget(id(&ui, key)).frame);
+    for gutter in [0.0, 17.0, 0.0] {
+        ui.core().set_metrics(Bars(gutter));
+        ui.flush();
+        for width in [720.0, 1024.0, 1100.0] {
+            ui.resize(WINDOW, width, 600.0);
+            for (key, initial) in controls.into_iter().zip(natural) {
+                let control = ui.widget(id(&ui, key));
+                let frame = control.frame;
+                assert_eq!(
+                    (frame.width, frame.height),
+                    (initial.width, initial.height),
+                    "{key}"
+                );
+                let card = ui
+                    .widgets
+                    .values()
+                    .find(|w| {
+                        w.parent == control.parent
+                            && w.kind == WidgetKind::Surface
+                            && w.frame.x < frame.x
+                            && w.frame.y <= frame.y
+                            && w.frame.y + w.frame.height >= frame.y + frame.height
+                    })
+                    .expect("section background")
+                    .frame;
+                assert!(
+                    frame.x + frame.width <= card.x + card.width,
+                    "{key} at {width} with {gutter} gutter: {frame:?} outside {card:?}"
+                );
+            }
+        }
+    }
+}
