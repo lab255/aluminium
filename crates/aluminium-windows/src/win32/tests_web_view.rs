@@ -514,6 +514,28 @@ fn a_script_navigation_is_asked_about_as_other() {
 }
 
 #[test]
+fn binding_and_delivering_a_message_do_not_activate_the_page() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let activation = "[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive]";
+    assert_eq!(p.js(activation), "[false,false]");
+    p.js(&format!(
+        "aluminium.onmessage = () => aluminium.postMessage(JSON.stringify({activation})); 'ok'"
+    ));
+    p.post("hello");
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(p.messages(), ["[false,false]"]);
+    assert_eq!(p.js(activation), "[false,false]");
+}
+
+#[test]
 fn without_a_policy_links_navigate_and_new_windows_are_denied() {
     let _serial = serial();
     if !runtime() {
@@ -728,25 +750,122 @@ fn a_failed_declaration_can_be_reloaded() {
     assert_eq!(*p.seen.messages.borrow(), ["retried"]);
 }
 
+const DATA: &str = "data:text/html,hello";
+
+/// Start each negative case with a working two-way exchange.
+fn declared_document(address: &str) -> Page {
+    declare_in(open(Some(Rc::new(|_| true))), address)
+}
+
+fn declare_in(mut p: Page, address: &str) -> Page {
+    use bridge_tests::Browser;
+    p.load(address.to_owned());
+    p.wait_loaded(address);
+    assert_eq!(p.js("location.href"), address);
+    assert!(p.seen.requests.borrow().is_empty());
+    p.js("aluminium.postMessage('from page'), 'ok'");
+    p.post("from app");
+    let id = p.id;
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |d| {
+        !seen.messages.borrow().is_empty() && d.page_messages(id).is_some_and(|m| !m.is_empty())
+    }));
+    assert_eq!(p.received(), ["from app"]);
+    assert_eq!(p.messages(), ["from page"]);
+    p.seen.navigated.borrow_mut().clear();
+    p
+}
+
+fn check_replacement(p: &mut Page, address: &str) {
+    use bridge_tests::Browser;
+    // A reload has the same URL. Require a new commit before inspecting it.
+    let seen = p.seen.clone();
+    assert!(
+        p.driver.pump_until(Duration::from_secs(10), |_| {
+            seen.navigated.borrow().iter().any(|url| url == address)
+        }),
+        "expected {address}, saw {:?}",
+        seen.navigated.borrow()
+    );
+    p.wait_loaded(address);
+    assert_eq!(p.js("location.href"), address);
+    assert_eq!(
+        p.js("aluminium.postMessage('from replacement'), 'ok'"),
+        "ok"
+    );
+    p.post("for replacement");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.js("window.__aluminiumDocument === '!'"), "true");
+    assert_eq!(p.received(), ["from app"]);
+    assert_eq!(p.messages(), ["from page"]);
+}
+
 #[test]
 fn the_app_can_exchange_messages_with_its_data_document() {
+    let _serial = serial();
+    if runtime() {
+        declared_document(DATA);
+    }
+}
+
+#[test]
+fn a_blank_page_after_data_does_not_inherit_its_grant() {
     let _serial = serial();
     if !runtime() {
         return;
     }
-    let mut p = open(None);
-    let url = p.url;
-    p.run(move || url.set("data:text/html,hello".to_owned()));
-    p.wait_loaded("data:text/html,hello");
-    p.js("aluminium.postMessage('from data'), 'ok'");
-    let handle = p.handle.clone();
-    p.run(move || assert!(handle.post_message("from app")));
-    let id = p.id;
-    assert!(p
-        .driver
-        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| !m.is_empty())));
-    assert_eq!(p.driver.page_messages(id).unwrap(), ["from app"]);
-    assert_eq!(*p.seen.messages.borrow(), ["from data"]);
+    let mut p = declared_document(DATA);
+    p.driver
+        .web_navigate(p.id, "about:blank")
+        .expect("navigate");
+    check_replacement(&mut p, "about:blank");
+}
+
+#[test]
+fn another_data_page_does_not_inherit_the_grant() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    // Chromium blocks a script assigning a new top-level data URL. Give
+    // the page a different data URL in its history to navigate to instead.
+    let mut p = open(Some(Rc::new(|_| true)));
+    let earlier = "data:text/html,earlier";
+    p.load(earlier.to_owned());
+    p.wait_loaded(earlier);
+    let mut p = declare_in(p, DATA);
+    p.js("setTimeout(() => history.back(), 0); 'ok'");
+    check_replacement(&mut p, earlier);
+    assert_eq!(p.seen.requests.borrow()[0].0, earlier);
+}
+
+fn page_reload_ends_grant(address: &str) {
+    use bridge_tests::Browser;
+    let mut p = declared_document(address);
+    p.js("setTimeout(() => location.reload(), 0); 'ok'");
+    check_replacement(&mut p, address);
+    assert_eq!(p.seen.requests.borrow()[0].0, address);
+    p.seen.navigated.borrow_mut().clear();
+    p.reload();
+    check_replacement(&mut p, address);
+    assert_eq!(p.seen.requests.borrow().len(), 1);
+}
+
+#[test]
+fn a_data_page_reload_ends_the_grant() {
+    let _serial = serial();
+    if runtime() {
+        page_reload_ends_grant(DATA);
+    }
+}
+
+#[test]
+fn a_declared_blank_page_exchanges_messages_until_it_reloads() {
+    let _serial = serial();
+    if runtime() {
+        page_reload_ends_grant("about:blank");
+    }
 }
 
 #[test]

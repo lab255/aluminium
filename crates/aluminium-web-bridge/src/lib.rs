@@ -20,6 +20,14 @@ pub fn webkit_script() -> String {
     )
 }
 
+/// WebView2 delivers JSON to the top-level document's message listener.
+pub fn webview2_script(received: &str) -> String {
+    script(
+        "window.chrome.webview.postMessage.bind(window.chrome.webview)",
+        received,
+    ) + include_str!("webview2.js")
+}
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Load {
     /// A new Url prop, including its redirect chain.
@@ -42,6 +50,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Bridge {
+    webview2: bool,
     declared: Option<Url>,
     moved: Option<Origin>,
     opaque_live: bool,
@@ -57,6 +66,15 @@ struct Document {
 }
 
 impl Bridge {
+    /// Encode binds and deliveries as web messages instead of evaluating
+    /// script with a user gesture. The recipient and key checks are shared.
+    pub fn webview2() -> Self {
+        Self {
+            webview2: true,
+            ..Self::default()
+        }
+    }
+
     /// Record the app's address before following redirects. The document
     /// on screen keeps its own key until the next commit.
     pub fn declare(&mut self, address: &str) {
@@ -119,10 +137,17 @@ impl Bridge {
 
     fn binding(&self) -> String {
         let Some(doc) = &self.document else {
-            return "this.__aluminiumBind?.('', '')".into();
+            return if self.webview2 {
+                r#"["bind","",""]"#.into()
+            } else {
+                "this.__aluminiumBind?.('', '')".into()
+            };
         };
         let expected = network_origin(&doc.url)
             .map_or_else(|| doc.url.to_string(), |o| o.ascii_serialization());
+        if self.webview2 {
+            return format!(r#"["bind","{}",{}]"#, doc.key, js_string(&expected));
+        }
         format!(
             "this.__aluminiumBind?.('{}', {})",
             doc.key,
@@ -166,7 +191,7 @@ impl Bridge {
     }
 
     /// Document-start scripts can run after commit on a streamed response.
-    /// Repeat the same binding before delivering the queue, in script order.
+    /// Repeat the same binding before delivering the queue, in order.
     /// Messages already waiting for the app survive a sign-in detour.
     pub fn finish(&mut self, queued: Vec<String>) -> Vec<String> {
         let trusted = self.recipient().is_some();
@@ -256,13 +281,20 @@ impl Bridge {
         }
     }
 
-    /// Check again inside the destination document. Script evaluation is
+    /// Check again inside the destination document. Delivery is
     /// asynchronous and a different document may be current by then.
     pub fn delivery(&self, message: &str) -> Option<String> {
         let Some(doc) = self.recipient() else {
             self.log_drop();
             return None;
         };
+        if self.webview2 {
+            return Some(format!(
+                r#"["deliver","{}",{}]"#,
+                doc.key,
+                js_string(message)
+            ));
+        }
         Some(format!(
             "if (this.__aluminiumDocument === '{}') {{ this.__aluminiumReceive({}); }}",
             doc.key,
@@ -329,6 +361,27 @@ mod tests {
 
     fn posted(bridge: &Bridge) -> String {
         format!("{}hello", bridge.document.as_ref().unwrap().key)
+    }
+
+    #[test]
+    fn webview2_binds_before_delivery_and_retires_the_key_on_commit() {
+        let mut b = Bridge::webview2();
+        let url = "data:text/html,hello";
+        b.declare(url);
+        let binding = b.commit(url, Load::Declare);
+        let key = b.document.as_ref().unwrap().key.clone();
+        assert_eq!(binding, format!(r#"["bind","{key}","{url}"]"#));
+        assert_eq!(
+            b.finish(vec!["one".into(), "two\n\"".into()]),
+            [
+                binding,
+                format!(r#"["deliver","{key}","one"]"#),
+                format!(r#"["deliver","{key}","two\n\""]"#),
+            ]
+        );
+        assert_eq!(b.commit(url, Load::Page), r#"["bind","",""]"#);
+        assert!(b.incoming(true, &key).is_none());
+        assert!(b.delivery("later").is_none());
     }
 
     #[test]

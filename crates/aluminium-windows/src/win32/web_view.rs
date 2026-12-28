@@ -90,13 +90,13 @@ use super::util::wide;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ContentLoadingEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContentLoadingEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, FocusChangedEventHandler, MoveFocusRequestedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    WebMessageReceivedEventHandler,
+    FocusChangedEventHandler, MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -257,6 +257,9 @@ struct View {
     initial_load: Load,
     current_load: Load,
     bridge: Bridge,
+    /// WebView2 omits the Source of a data document. Keep its committed
+    /// URI separately from a pending request and the app's latest Url.
+    data_url: Option<String>,
     /// The URL to go back to when the browser starts again: the app's
     /// last, or the one the page went to since.
     last_url: Option<String>,
@@ -349,7 +352,8 @@ impl View {
             initial_url: None,
             initial_load: Load::Declare,
             current_load: Load::Page,
-            bridge: Bridge::default(),
+            bridge: Bridge::webview2(),
+            data_url: None,
             last_url: None,
             stage: Stage::Waiting,
             attempt: 0,
@@ -436,6 +440,7 @@ impl View {
         self.until = None;
         self.loaded_at = None;
         self.bridge.clear();
+        self.data_url = None;
         if self.initial_url.is_none() {
             if let Some((url, load)) = self.pending_request() {
                 self.initial_url = Some(url);
@@ -456,6 +461,26 @@ impl View {
 
     fn loading(&self) -> bool {
         !self.started || self.current.is_some() || !self.host_requests.is_empty()
+    }
+
+    fn document_url(&self, webview: &ICoreWebView2) -> String {
+        let url = source(webview);
+        if url.is_empty() {
+            return self.data_url.clone().unwrap_or_default();
+        }
+        url
+    }
+
+    fn sender_matches(&self, uri: &str) -> bool {
+        // WebMessageReceived reports about:blank for a data document.
+        // The bridge must already hold a grant for that exact commit.
+        // Incoming messages must also carry its fresh document key.
+        self.bridge.matches_url(uri)
+            || (uri == "about:blank"
+                && self
+                    .data_url
+                    .as_deref()
+                    .is_some_and(|url| self.bridge.matches_url(url)))
     }
 
     /// The load a message posted now waits for.
@@ -1140,7 +1165,7 @@ fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
         } else {
             let (url, load) = v
                 .pending_request()
-                .unwrap_or_else(|| (source(&webview), Load::Restore));
+                .unwrap_or_else(|| (v.document_url(&webview), Load::Restore));
             v.failed = true;
             v.failed_url = Some((url.clone(), load));
             v.blanked = true;
@@ -1183,12 +1208,12 @@ fn reload_own(shared: &Rc<Shared>, id: WidgetId, webview: &ICoreWebView2) {
         navigate(shared, id, url, load);
         return;
     }
-    let url = source(webview);
-    let request = {
+    let (url, request) = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
+        let url = v.document_url(webview);
         let request = v.next_request;
         v.next_request += 1;
         v.host_requests.push_back(HostRequest {
@@ -1197,7 +1222,7 @@ fn reload_own(shared: &Rc<Shared>, id: WidgetId, webview: &ICoreWebView2) {
             url: canonical(&url),
         });
         v.retarget(Target::NextLoad, Target::Request(request));
-        request
+        (url, request)
     };
     // SAFETY: a web view of this thread.
     if let Err(e) = unsafe { webview.Reload() } {
@@ -1391,10 +1416,11 @@ fn controller_ready(
     // The page API first; the first navigation waits for it.
     let weak = Rc::downgrade(shared);
     let report = shared.appliance.web.borrow().log_received;
-    let script = wide(&aluminium_web_bridge::script(
-        "window.chrome.webview.postMessage.bind(window.chrome.webview)",
-        if report { RECEIVED_REPORT } else { "" },
-    ));
+    let script = wide(&aluminium_web_bridge::webview2_script(if report {
+        RECEIVED_REPORT
+    } else {
+        ""
+    }));
     let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
         move |_result, _id| {
             if let Some(shared) = weak.upgrade() {
@@ -1610,22 +1636,27 @@ pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
 }
 
 fn post_now(shared: &Shared, id: WidgetId, webview: &ICoreWebView2, message: &str) {
-    let script = shared
+    let packet = shared
         .appliance
         .web
         .borrow()
         .views
         .get(&id.0)
         .and_then(|v| v.bridge.delivery(message));
-    if let Some(script) = script {
-        evaluate(webview, &script);
+    if let Some(packet) = packet {
+        post_packet(webview, &packet);
     }
 }
 
-fn evaluate(webview: &ICoreWebView2, script: &str) {
-    let text = wide(script);
+/// ExecuteScript grants transient user activation. Send both binds and
+/// deliveries over the same top-level message channel. WebView2 discards
+/// a pending post if the document navigates before delivery.
+fn post_packet(webview: &ICoreWebView2, packet: &str) {
+    let text = wide(packet);
     // SAFETY: a web view of this thread; the string outlives the call.
-    let _ = unsafe { webview.ExecuteScript(PCWSTR(text.as_ptr()), None) };
+    if let Err(e) = unsafe { webview.PostWebMessageAsJson(PCWSTR(text.as_ptr())) } {
+        eprintln!("aluminium-windows: WebView2 could not post to the document: {e}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1782,18 +1813,29 @@ fn content_loading(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2Content
             v.committed = true;
         }
         v.bridge.clear();
+        v.data_url = None;
         if error_page.as_bool() || v.current != Some(navigation) {
             return;
         }
         v.webview.clone().map(|w| {
-            let url = source(&w);
+            // Only the URI of this NavigationStarting can fill in the
+            // missing Source. A page load still commits as Load::Page.
+            v.data_url = v
+                .navigating_url
+                .as_ref()
+                .filter(|url| {
+                    url.get(..5)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+                })
+                .cloned();
+            let url = v.document_url(&w);
             let load = std::mem::replace(&mut v.current_load, Load::Restore);
-            let script = v.bridge.commit(&url, load);
-            (w, url, script)
+            let binding = v.bridge.commit(&url, load);
+            (w, url, binding)
         })
     };
-    if let Some((webview, url, script)) = webview {
-        evaluate(&webview, &script);
+    if let Some((webview, url, binding)) = webview {
+        post_packet(&webview, &binding);
         went_to(shared, id, &url);
         dispatch_event(shared, Event::WebViewNavigated { id, url });
     }
@@ -1832,7 +1874,7 @@ fn source_changed(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2SourceCh
             return;
         };
         v.webview.clone().map(|webview| {
-            let url = source(&webview);
+            let url = v.document_url(&webview);
             let ready = v.find_request(&url).map(|pos| {
                 let request = v.retire(pos);
                 let messages = v.take(Target::Request(request));
@@ -1902,8 +1944,8 @@ fn navigation_completed(
             v.failed_url = None;
             v.loaded_at.get_or_insert_with(Instant::now);
             let messages = v.take(target);
-            let scripts = v.bridge.finish(messages);
-            v.webview.clone().map(|w| (w, scripts))
+            let packets = v.bridge.finish(messages);
+            v.webview.clone().map(|w| (w, packets))
         } else {
             // Failed after it committed: no page of ours is shown (an
             // error page loaded instead). Failed before (refused,
@@ -1927,9 +1969,9 @@ fn navigation_completed(
     if let Some(failure) = failure {
         report_failure(shared, failure);
     }
-    if let Some((webview, scripts)) = flush {
-        for script in scripts {
-            evaluate(&webview, &script);
+    if let Some((webview, packets)) = flush {
+        for packet in packets {
+            post_packet(&webview, &packet);
         }
     }
 }
@@ -1997,13 +2039,13 @@ fn message_received(
             if text.is_empty() && v.current.is_some() && !v.committed {
                 return;
             }
-            let sender = v.bridge.matches_url(&uri);
+            let sender = v.sender_matches(&uri);
             v.bridge.incoming(sender, &text)
         };
         match message {
-            Some(Incoming::Bind(script)) => {
+            Some(Incoming::Bind(binding)) => {
                 if let Some(view) = webview(shared, id) {
-                    evaluate(&view, &script);
+                    post_packet(&view, &binding);
                 }
             }
             Some(Incoming::Message(message)) => {
@@ -2437,9 +2479,11 @@ pub(super) fn stage(shared: &Shared, id: WidgetId) -> &'static str {
     }
 }
 
-/// The URL widget `id` shows, as WebView2 reports it.
+/// The URL widget `id` shows, including a committed data URI.
 pub(super) fn url(shared: &Shared, id: WidgetId) -> Option<String> {
-    webview(shared, id).map(|w| source(&w))
+    let web = shared.appliance.web.borrow();
+    let v = web.views.get(&id.0)?;
+    Some(v.document_url(v.webview.as_ref()?))
 }
 
 /// What widget `id`'s page API received so far, in order (test driver).
@@ -2477,13 +2521,30 @@ pub(super) fn execute(
     done: impl FnOnce(Result<String, String>) + 'static,
 ) -> Result<(), String> {
     let webview = webview(shared, id).ok_or("the web view has no page yet")?;
-    let script_w = wide(script);
-    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, json| {
-        done(result.map(|()| json).map_err(|e| e.to_string()));
-        Ok(())
-    }));
-    // SAFETY: a web view of this thread; the script outlives the call.
-    unsafe { webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler) }.map_err(|e| e.to_string())
+    // Even observing the page (e.g. document.readyState) must not grant
+    // user activation. Only the test driver evaluates arbitrary scripts.
+    let params = wide(&format!(
+        r#"{{"expression":{},"userGesture":false,"returnByValue":true}}"#,
+        aluminium_web_bridge::js_string(script)
+    ));
+    let handler =
+        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
+            done(result.map_err(|e| e.to_string()).and_then(|()| {
+                let reply: serde_json::Value =
+                    serde_json::from_str(&json).map_err(|e| e.to_string())?;
+                Ok(reply["result"]["value"].to_string())
+            }));
+            Ok(())
+        }));
+    // SAFETY: the view belongs to this thread and both strings outlive the call.
+    unsafe {
+        webview.CallDevToolsProtocolMethod(
+            w!("Runtime.evaluate"),
+            PCWSTR(params.as_ptr()),
+            &handler,
+        )
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
