@@ -895,16 +895,21 @@ impl AluColorWell {
                 false,
             )
         };
-        let Some(next) =
-            peek(NSEventMask::MouseMoved | NSEventMask::KeyDown | NSEventMask::LeftMouseDown)
-        else {
+        // AppKit returns only the first match. An old key still in the
+        // queue must not conceal a pointer move after the drag.
+        let Some(current) = app.currentEvent() else {
             return false;
         };
+        let later = [
+            NSEventMask::MouseMoved,
+            NSEventMask::KeyDown,
+            NSEventMask::LeftMouseDown,
+        ]
+        .into_iter()
+        .any(|mask| peek(mask).is_some_and(|event| event.timestamp() >= current.timestamp()));
         // A busy app may still have the end of this drag to process.
-        peek(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp).is_none()
-            && app
-                .currentEvent()
-                .is_some_and(|event| next.timestamp() >= event.timestamp())
+        later
+            && peek(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp).is_none()
             && !self.is_held()
     }
 

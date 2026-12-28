@@ -1123,15 +1123,21 @@ fn a_lost_release_ends_a_drag_that_has_a_loop_of_its_own() {
         }
         kind => post_pointer(&panel(), kind, NSPoint::new(60.0, 60.0)),
     };
-    for kind in [
-        NSEventType::MouseMoved,
-        NSEventType::KeyDown,
-        NSEventType::LeftMouseDown,
+    for (kind, old_key) in [
+        (NSEventType::MouseMoved, false),
+        (NSEventType::KeyDown, false),
+        (NSEventType::LeftMouseDown, false),
+        (NSEventType::MouseMoved, true),
     ] {
         let mut driver = two_wells(ColorUpdate::OnCommit);
         let a = well(&driver, 0);
         click_well(&mut driver, &a);
         take_log();
+        if old_key {
+            // The tracking loop will leave this earlier key waiting even
+            // after the drag and the next pointer move have arrived.
+            next(NSEventType::KeyDown);
+        }
         let drag = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
         for color in [GREEN, BLUE] {
             next(NSEventType::LeftMouseDragged);
@@ -1145,6 +1151,9 @@ fn a_lost_release_ends_a_drag_that_has_a_loop_of_its_own() {
         assert_eq!(take_log(), ["A 0000FFFF"], "{kind:?}");
         // The event still belongs to AppKit. Take it out here so the
         // extra press cannot start a real drag without a release.
+        if old_key {
+            assert!(tracking_event(NSEventMask::KeyDown, 0.0).is_some());
+        }
         assert!(tracking_event(NSEventMask(1 << kind.0), 0.0).is_some());
         driver.run_for(SETTLE);
         assert_eq!(take_log(), [""; 0], "{kind:?}: once");
