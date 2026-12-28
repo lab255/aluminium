@@ -305,12 +305,19 @@ export function install(host) {
     } catch {
       // As it is, then.
     }
+    // FRAME removed file://. A URL with a host names a network share.
+    if (!path.startsWith('/')) return '//' + path;
     return /^\/[a-zA-Z]:/.test(path) ? path.slice(1) : path;
   }
 
-  // Rust's canonical drive paths have a \\?\ prefix. Node drops it when
-  // making a file URL, while a host using paths can keep it on both sides.
-  const stackPath = (path) => path.replace(/\\/g, '/').replace(/^\/\/\?\/(?=[A-Za-z]:\/)/, '');
+  // Node drops the verbatim prefix of Rust's canonical Windows paths and
+  // lowercases the host of a UNC path. Keep the case of the files themselves.
+  function stackPath(path) {
+    return path.replace(/\\/g, '/')
+      .replace(/^\/\/\?\/(?=[A-Za-z]:\/)/, '')
+      .replace(/^\/\/\?\/UNC\//i, '//')
+      .replace(/^\/\/[^/]+/, (host) => host.toLowerCase());
+  }
   const root = stackPath(host.root);
   function relative(file) {
     const path = stackPath(file);

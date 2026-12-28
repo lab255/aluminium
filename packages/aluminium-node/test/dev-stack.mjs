@@ -8,9 +8,9 @@ globalThis[Symbol.for('aluminium.host')] = { attach() {} };
 const { install } = await import('../../aluminium-ts/dev.js');
 const { signal } = await import('../../aluminium-ts/index.js');
 
-const root = '\\\\?\\C:\\alu dev\\';
-const path = 'src/app.ts';
-const url = pathToFileURL(root + 'src\\app.ts', { windows: true });
+const root = process.argv[2] === 'UNC' ? '\\\\?\\UNC\\SERVER\\share\\alu dev\\' : '\\\\?\\C:\\alu dev\\';
+const path = 'src/App.ts';
+const url = pathToFileURL(root + 'src\\App.ts', { windows: true });
 const text = "signal(0);\nthrow new Error('failed');";
 const reads = [];
 const app = install({

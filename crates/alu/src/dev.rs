@@ -81,7 +81,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
         // The app ends its own way, if it still can.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(3));
-            restart();
+            restart_once(start_again);
         });
     }));
     let session = DevSession::new(options);
@@ -137,7 +137,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
         script.app.run()?;
     }
     if RESTART.load(Ordering::SeqCst) {
-        restart();
+        restart_once(start_again);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -157,9 +157,17 @@ fn headless(script: ScriptApp) {
 
 /// The normal exit and its timeout can both get here. On Windows the
 /// parent stays alive waiting for the child, even after a timely exit.
-fn restart() {
+fn restart_once(start: impl FnOnce()) {
     static START: std::sync::Once = std::sync::Once::new();
-    START.call_once(start_again);
+    START.call_once(start);
+}
+
+#[test]
+fn exit_and_timeout_start_one_replacement() {
+    let mut starts = 0;
+    restart_once(|| starts += 1);
+    restart_once(|| starts += 1);
+    assert_eq!(starts, 1);
 }
 
 fn start_again() {

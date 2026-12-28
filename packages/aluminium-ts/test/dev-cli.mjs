@@ -95,7 +95,24 @@ export function devCliTests(test, cli) {
       await dev.close();
     }
   };
+  const crlf = (word) => "import { signal } from 'aluminium';\r\nconst n = signal(0);\r\nexport const label = '" + word + "' + n.get();\r\n";
   return [
+    // Isolate each test host because dev mode replaces Promise.prototype.then.
+    ...['drive', 'UNC'].map((kind) => typeof Bun === 'undefined' && test('a Windows ' + kind + ' stack names the source file', () => {
+      const script = fileURLToPath(new URL('../../aluminium-node/test/dev-stack.mjs', import.meta.url));
+      const result = spawnSync(process.execPath, [script, kind], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    })),
+    test('dev keeps signals across a CRLF save', withDev(
+      crlf('one'),
+      ['--json'],
+      async (dev) => {
+        await dev.runs();
+        dev.save('label.ts', crlf('two'));
+        const result = await dev.event('result');
+        assert.deepEqual([result.outcome, result.kept.signals, result.lost.signals], ['applied', 1, []], JSON.stringify(result));
+      },
+    )),
     test('dev shows a save, and a broken one changes nothing', withDev("export const label = 'one';", [], async (dev) => {
       await dev.until('what you save shows at once');
       dev.save('label.ts', "export const label = 'two';");

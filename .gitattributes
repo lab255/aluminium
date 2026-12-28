@@ -6,3 +6,6 @@ packages/aluminium-ts/wire.d.ts text eol=lf
 packages/aluminium-ts/ui.js text eol=lf
 packages/aluminium-ts/ui.d.ts text eol=lf
 packages/aluminium-ts/kit.d.ts text eol=lf
+
+# The dev session scripts match multiline source text with literal LF.
+packages/aluminium-ts/test/dev/** text eol=lf
