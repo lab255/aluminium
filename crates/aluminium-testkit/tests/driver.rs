@@ -44,6 +44,11 @@ struct Faulty {
     captures: usize,
     /// Report controls that animate whatever the environment holds.
     animates: bool,
+    /// How often the loop turns before a page has the messages posted to
+    /// it, as while its process is busy.
+    page_busy: u32,
+    /// Each page gets one message more than was posted to it.
+    stray: bool,
 }
 
 impl Faulty {
@@ -63,6 +68,8 @@ impl Faulty {
             frames: Vec::new(),
             captures: 0,
             animates: true,
+            page_busy: 0,
+            stray: false,
         }
     }
 }
@@ -70,6 +77,7 @@ impl Faulty {
 impl BackendTestDriver for Faulty {
     fn pump(&mut self, max: Duration) {
         self.inner.pump(max);
+        self.page_busy = self.page_busy.saturating_sub(1);
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let mut snapshot = self.inner.snapshot(id)?;
@@ -132,6 +140,15 @@ impl TestDriverExt for Faulty {
             items.reverse();
         }
         Ok(opened)
+    }
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        let mut messages = self.inner.web_messages(id)?;
+        if self.page_busy > 0 {
+            messages.clear();
+        } else if self.stray {
+            messages.push("stray".into());
+        }
+        Some(messages)
     }
     fn controls_animate(&self) -> bool {
         self.animates
@@ -1198,4 +1215,40 @@ fn an_opening_mismatch_reports_the_limit_and_keeps_its_classification() {
     let error = run(&scenario, &mut target).expect_err("height below the limit");
     assert!(error.message.contains("reported limit 420x320"), "{error}");
     assert_eq!(error.kind.to_string(), "mismatch window1.size");
+}
+
+/// The loop goes idle long before a busy page has a message: the step waits
+/// for the page, and still counts one too many.
+#[test]
+fn web_messages_are_waited_for() {
+    let app = || {
+        App::new().window(
+            Window::new("Web", || {
+                let handle = WebViewHandle::new();
+                let post = handle.clone();
+                Column::new()
+                    .child(Button::new("Post").on_click(move || {
+                        post.post_message("hello");
+                    }))
+                    .child(WebView::new("about:blank").handle(&handle))
+                    .into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let page = || Locator::nth(WidgetKind::WebView, 0);
+    let scenario = Scenario::new("web messages", app)
+        .expect_web_messages(page(), &[])
+        .click("Post")
+        .expect_web_messages(page(), &["hello"]);
+    let run_with = |page_busy, stray| {
+        let mut driver = Faulty::new(scenario.app());
+        (driver.page_busy, driver.stray) = (page_busy, stray);
+        run(&scenario, &mut DriverTarget::new(driver, scenario.app())).map_err(Box::new)
+    };
+    run_with(0, false).unwrap();
+    run_with(100, false).unwrap();
+    let error = run_with(100, true).unwrap_err();
+    assert_eq!(error.step, 2, "{error}");
+    assert!(error.message.contains("stray"), "{error}");
 }

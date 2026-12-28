@@ -342,6 +342,9 @@ const MENU_LIMIT: Duration = Duration::from_secs(2);
 /// waits for a native load to give up: a name that never resolves can take
 /// the resolver's whole timeout.
 const WEB_FAILURE_WAIT: Duration = Duration::from_secs(20);
+/// How long [`Step::ExpectWebMessages`](crate::Step::ExpectWebMessages)
+/// waits for a page to take the messages it should have.
+const WEB_MESSAGE_WAIT: Duration = Duration::from_secs(10);
 /// How many wheel notches may bring a widget into view.
 const WHEEL_LIMIT: usize = 200;
 
@@ -1373,6 +1376,23 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.driver
             .web_messages(id)
             .ok_or_else(|| crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
+    /// The loop is idle while a message is on its way through the page's
+    /// process, so [`settle`](Self::settle) alone does not wait for it.
+    fn wait_for_web_messages(
+        &mut self,
+        id: WidgetId,
+        at_least: usize,
+    ) -> Result<Vec<String>, String> {
+        let deadline = Instant::now() + WEB_MESSAGE_WAIT;
+        while self.web_messages(id)?.len() < at_least && Instant::now() < deadline {
+            self.driver.pump(Duration::from_millis(20));
+        }
+        // A message more than asked for arrives too.
+        self.driver.pump(Duration::from_millis(200));
+        self.sync_scroll_metrics();
+        self.web_messages(id)
     }
 
     /// Natively ([`TestDriverExt::web_failures`]), waiting for a load to

@@ -1881,6 +1881,17 @@ pub trait ScenarioTarget {
         Err(crate::native::hooks::missing_readback_named("web_messages"))
     }
 
+    /// The same, waiting, on a real backend, until there are `at_least` or
+    /// none comes: the page is a process of its own, which may be busy.
+    fn wait_for_web_messages(
+        &mut self,
+        id: WidgetId,
+        at_least: usize,
+    ) -> Result<Vec<String>, String> {
+        let _ = at_least;
+        self.web_messages(id)
+    }
+
     /// How many load failures web view `id` has reported, waiting, on a
     /// real backend, until there are `at_least` or its loads give up
     /// ([`Step::ExpectWebFailures`]). The default cannot read them back.
@@ -2695,7 +2706,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 messages,
             } => (|| {
                 let id = locator.resolve(&target.tree())?;
-                let have = target.web_messages(id)?;
+                let have = target.wait_for_web_messages(id, messages.len())?;
                 if have == *messages {
                     Ok(())
                 } else {
