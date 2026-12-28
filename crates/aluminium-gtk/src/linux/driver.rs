@@ -638,6 +638,14 @@ impl GtkTestDriver {
         }
     }
 
+    /// The monitor's usable area in logical pixels. Wayland does not
+    /// expose it, so leave it unknown there.
+    pub fn window_work_area(&self, id: WindowId) -> Option<gdk::Rectangle> {
+        let surface = self.window(id)?.surface()?;
+        let monitor = surface.display().monitor_at_surface(&surface)?;
+        xtest::monitor_workarea(&monitor)
+    }
+
     /// The native window for `id`.
     pub fn window(&self, id: WindowId) -> Option<gtk4::ApplicationWindow> {
         Some(self.shared.state.borrow().windows.get(&id)?.window.clone())

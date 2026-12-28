@@ -550,6 +550,13 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
+    fn window_content_limit(&self, window: WindowId) -> Option<(f32, f32)> {
+        let native = self.driver.window(window)?;
+        let area = native.screen()?.visibleFrame();
+        let size = native.contentRectForFrameRect(area).size;
+        Some((size.width as f32, size.height as f32))
+    }
+
     fn window(&self, window: WindowId) -> WindowReadback {
         match self.driver.window(window) {
             Some(native) => {
