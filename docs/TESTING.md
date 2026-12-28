@@ -156,7 +156,7 @@ For every example, `tests/examples.rs` checks three golden files in
 |---|---|
 | `<example>.mutations.txt` | The full event and mutation stream: init, then the example's scenario. Every mutation is printed in `Debug` form, so nothing the core emits is left out. |
 | `<example>.scenario.txt` | The rendered tree at each `snapshot` step of the scenario. Widgets are nested under their native parents, siblings in native order. |
-| `<example>.layout.txt` | The rendered tree at the window's minimum size, its default size, and 1280×900. |
+| `<example>.layout.txt` | The rendered tree at the window's minimum size, its default size, and 1280×900. Compared without the numbers of the widgets' ids, as the visual layouts are. |
 
 When a change alters output on purpose, re-bless and review the diff:
 
@@ -689,7 +689,8 @@ is made deterministic (§9.2):
 every example's scenes (below) and the polish settings scene. It compares each with `tests/visual/baselines/<image>/`:
 
 1. **Layout first.** A layout that differs fails, with a line diff, and
-   pixels are not compared.
+   pixels are not compared. The numbers of the widgets' ids do not count
+   (`#12` for `#13`), as long as each stands for one other throughout.
 2. **Pixels.** A pixel differs when CIEDE2000 ΔE > 2.0 and it is not
    anti-aliasing (pixelmatch's heuristic). The scene fails above 0.1% of
    its pixels, or on a connected region (8-connected) over 16 device

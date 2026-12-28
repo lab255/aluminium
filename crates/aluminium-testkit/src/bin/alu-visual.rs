@@ -66,7 +66,11 @@ fn compare(a: &Path, b: &Path) -> i32 {
             continue;
         }
         let read = |dir: &Path| std::fs::read_to_string(dir.join(format!("{scene}.layout.txt")));
-        if read(a).ok() != read(b).ok() {
+        let same_layout = match (read(a), read(b)) {
+            (Ok(a), Ok(b)) => visual::layout_diff(&a, &b).is_none(),
+            (a, b) => a.is_err() && b.is_err(),
+        };
+        if !same_layout {
             println!("{scene}: LAYOUT DIFFERS");
             failed += 1;
             continue;

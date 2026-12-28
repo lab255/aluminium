@@ -7,7 +7,8 @@
 //! [`compare`] then applies the tolerance policy:
 //!
 //! 1. **Layout first.** The capture's layout must equal the baseline's
-//!    exactly; a moved frame is a layout failure, reported as such, and the
+//!    exactly, but for the numbers of the widgets' ids ([`layout_diff`]); a
+//!    moved frame is a layout failure, reported as such, and the
 //!    pixels are not compared.
 //! 2. **Pixels**, through [`diff`] under a [`Tolerance`].
 //!
@@ -31,6 +32,7 @@ pub mod sheets;
 pub use diff::{ciede2000, diff, srgb_to_lab, Diff, Tolerance};
 pub use image::Image;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// One capture: a window's layout and, if the target can render, its
@@ -615,8 +617,8 @@ pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResu
             outcome: Outcome::Blank(why),
         };
     }
-    if baseline_layout != capture.layout {
-        let outcome = Outcome::LayoutChanged(line_diff(&baseline_layout, &capture.layout));
+    if let Some(diff) = layout_diff(&baseline_layout, &capture.layout) {
+        let outcome = Outcome::LayoutChanged(diff);
         return SceneResult {
             capture,
             baseline,
@@ -695,23 +697,62 @@ fn blank_reason(what: &str, image: &Image) -> Option<String> {
     })
 }
 
-/// The lines that differ, in order, `-` for `old` and `+` for `new`
-/// (a positional comparison, enough to point at the moved frame).
-pub fn line_diff(old: &str, new: &str) -> String {
+/// Where two layouts differ, `None` where they do not. Widget ids are only
+/// names: a widget made earlier shifts the ids of all the later ones. So a
+/// line whose ids are the only difference is the same, as long as each id
+/// stands for one other id throughout, and no two for the same.
+pub fn layout_diff(old: &str, new: &str) -> Option<String> {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let (mut to, mut from) = (HashMap::new(), HashMap::new());
     let mut out = String::new();
     for i in 0..a.len().max(b.len()) {
         let (x, y) = (a.get(i), b.get(i));
-        if x != y {
-            if let Some(x) = x {
-                out.push_str(&format!("-{x}\n"));
+        // The snapshots of an example hold several apps' trees, each with
+        // ids of its own.
+        if x.is_some_and(|x| x.starts_with("## ")) {
+            to.clear();
+            from.clear();
+        }
+        let same = match (x.map(|x| split_id(x)), y.map(|y| split_id(y))) {
+            (Some((x, None)), Some((y, None))) => x == y,
+            (Some((x, Some((was, x_rest)))), Some((y, Some((is, y_rest))))) => {
+                x == y
+                    && x_rest == y_rest
+                    && *to.entry(was).or_insert(is) == is
+                    && *from.entry(is).or_insert(was) == was
             }
-            if let Some(y) = y {
-                out.push_str(&format!("+{y}\n"));
+            _ => false,
+        };
+        if same {
+            continue;
+        }
+        for (sign, line) in [('-', x), ('+', y)] {
+            if let Some(line) = line {
+                out.push_str(&format!("{sign}{line}\n"));
             }
         }
     }
-    out
+    (!out.is_empty()).then_some(out)
+}
+
+/// A line of a layout before, at and after its widget's id: the number after
+/// the first word of an indented line (`  Button #12 "Save" …`). A colour
+/// (`platform accent #007AFF`), or a text with a number in it, is none.
+fn split_id(line: &str) -> (&str, Option<(&str, &str)>) {
+    let word = line.trim_start_matches(' ');
+    let id = line.starts_with(' ').then(|| {
+        let (kind, rest) = word.split_once(" #")?;
+        let digits = rest.find(|c: char| !c.is_ascii_digit());
+        let (id, rest) = rest.split_at(digits.unwrap_or(rest.len()));
+        let is_id = !id.is_empty()
+            && (rest.is_empty() || rest.starts_with(' '))
+            && kind.chars().all(char::is_alphanumeric);
+        is_id.then(|| (&line[..line.len() - id.len() - rest.len()], (id, rest)))
+    });
+    match id.flatten() {
+        Some((before, id)) => (before, Some(id)),
+        None => (line, None),
+    }
 }
 
 /// A cell grid's cells as a capture's layout lists them: the size, the
@@ -886,6 +927,59 @@ mod tests {
         );
         assert!(matches!(result.outcome, Outcome::NoPixels(_)) && !result.outcome.failed());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The numbers of the ids are names only; anything else is a difference.
+    #[test]
+    fn a_layout_is_the_same_with_other_ids() {
+        let old = "platform accent #112233\nwindow 1 \"w\" 9x9\n  Surface #2 [0,0 9x9]\n    \
+                   Label #3 \"#3\" [0,0 4x4]\n    CellGrid #5 [4,4 4x4] focused\n  \
+                   cells #5 1x1 top 0\n    paint 3 #33445566\n";
+        let renamed = old
+            .replace("Surface #2", "Surface #12")
+            .replace("Label #3", "Label #2")
+            .replace("#5 ", "#13 ");
+        assert_ne!(old, renamed);
+        assert_eq!(layout_diff(old, old), None);
+        assert_eq!(layout_diff(old, &renamed), None);
+        for (from, to, line) in [
+            (
+                "[4,4 4x4]",
+                "[4,5 4x4]",
+                "+    CellGrid #13 [4,5 4x4] focused",
+            ),
+            // Texts and colours are what they say, numbers or not.
+            ("\"#3\"", "\"#4\"", "+    Label #2 \"#4\" [0,0 4x4]"),
+            ("#112233", "#112234", "+platform accent #112234"),
+            ("#33445566", "#33445567", "+    paint 3 #33445567"),
+            // One id for two widgets, and two for one.
+            ("Label #2 ", "Label #12 ", "+    Label #12 \"#3\" [0,0 4x4]"),
+            ("cells #13 ", "cells #14 ", "+  cells #14 1x1 top 0"),
+            ("Label #2 ", "Image #2 ", "+    Image #2 \"#3\" [0,0 4x4]"),
+        ] {
+            assert!(renamed.contains(from));
+            let diff = layout_diff(old, &renamed.replace(from, to));
+            let diff = diff.unwrap_or_else(|| panic!("{from} to {to} is no difference"));
+            let new: Vec<_> = diff.lines().filter(|l| l.starts_with('+')).collect();
+            assert_eq!(new, [line]);
+        }
+        // A widget more, whatever its id.
+        let more = renamed.replace("  cells", "  Label #20 [0,0 1x1]\n  cells");
+        assert!(layout_diff(old, &more).is_some());
+        assert!(layout_diff(&more, old).is_some());
+    }
+
+    /// A baseline from before the ids changed still holds.
+    #[test]
+    fn a_baseline_with_other_ids_passes() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let layout = "window 1 \"w\" 10x10\n  Button #1 [0,0 10x10]\n";
+        bless(&capture(layout, Some(content())), &dir).unwrap();
+        let now = capture(&layout.replace("#1", "#2"), Some(content()));
+        let result = compare(now, &dir, &Tolerance::default());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(result.outcome, Outcome::Pass);
     }
 
     /// A listed scene's missing capture is expected only with the listed

@@ -28,7 +28,9 @@ pub fn assert_golden(name: &str, actual: &str) {
 }
 
 /// Like [`assert_golden`], but returns the mismatch instead of panicking,
-/// so a test can check every golden before failing.
+/// so a test can check every golden before failing. A layout
+/// (`<name>.layout.txt`) may have other widget ids
+/// ([`layout_diff`](crate::visual::layout_diff)).
 pub fn check_golden(name: &str, actual: &str) -> Result<(), String> {
     let path = snapshot_dir().join(name);
     let actual = normalise(actual);
@@ -55,11 +57,18 @@ pub fn check_golden(name: &str, actual: &str) -> Result<(), String> {
     if expected == actual {
         return Ok(());
     }
+    let difference = if name.ends_with(".layout.txt") {
+        match crate::visual::layout_diff(&expected, &actual) {
+            Some(lines) => lines,
+            None => return Ok(()),
+        }
+    } else {
+        first_difference(&expected, &actual)
+    };
     Err(format!(
         "{} differs from the actual output; if the change is intended, re-run with \
-         {BLESS_ENV}=1 and review the diff\n{}",
+         {BLESS_ENV}=1 and review the diff\n{difference}",
         path.display(),
-        first_difference(&expected, &actual)
     ))
 }
 
