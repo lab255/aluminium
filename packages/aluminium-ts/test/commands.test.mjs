@@ -538,6 +538,20 @@ test('after a refusal an edit in the same store sends all rows once', async () =
   assert.equal(reported.splice(0).length, 1);
 });
 
+test('after a refusal the core has the rows of another store, also if they read the same', async () => {
+  const at = signal(0);
+  const stores = ['one', 'two', 'two'].map((title) => new RowStore([{ key: 'ada', title }]));
+  const contextMenu = [{ title: 'Remove', onInvoke: () => {} }];
+  await sent(() => shown.set(() => ui.List({ items: () => stores[at.get()], key: ({ key }) => key, row: ({ title }) => ({ title }), contextMenu })));
+  await sent(() => at.set(1));
+  runtime.dispatch([refused]);
+  // Nothing differs from the rows that were sent, but those may not be there.
+  const now = await sent(() => at.set(2));
+  assert.deepEqual(now.flatMap((op) => op.SetCompositeProp?.name ?? []), ['items', 'subject']);
+  assert.match(JSON.stringify(now), /two/);
+  assert.equal(reported.splice(0).length, 1);
+});
+
 test('after a refusal nothing is sent for a list that is gone again', async () => {
   const { at, node } = await listOfTwo();
   runtime.dispatch([refused]);
@@ -901,7 +915,8 @@ test('a command that says something else for other rows, or is not in their menu
         handler: () => ran.push(what),
         look,
         entries: (mine, by) => ((all || mine === 0) && by < 2 ? ['remove'] : []),
-        refuses: (ops) => stop && ops.some((op) => op.SetCommands || op.SetContextMenu),
+        // The menu goes with the number of the rows: refused, both are the old ones.
+        refuses: (ops) => stop && ops.some((op) => op.SetCommands || (!all && op.SetContextMenu)),
       });
       const choose = () => {
         app.choose();
@@ -1114,6 +1129,26 @@ test('a view made by the same function is made again for other rows, and only fo
   assert.equal(await views(list, () => rows.set(blue)), 2);
   // An edit is of the same record.
   assert.equal(await views(() => ui.List({ ...shape, items: stores[0] }), () => stores[0].update(0, (row) => ({ ...row }))), 0);
+  // So is one after a switch.
+  assert.equal(await views(() => Dyn(() => ui.List({ ...shape, items: signals[at.get()] })), () => at.set(1)), 2);
+  assert.equal(ids(await sent(() => signals[1].set([...red, { id: 3 }]))).length, 1);
+});
+
+test('a row that fails has none of the text it had in another array', async () => {
+  const [good, bad] = [{ id: 1, title: 'Of the first' }, { id: 1 }];
+  const key = ({ id }) => id;
+  const row = ({ title }) => {
+    if (!title) throw new Error('not loaded');
+    return { title };
+  };
+  const [at, rows] = [signal(0), signal([good])];
+  const sources = [() => rows.get(), () => [bad]];
+  await sent(() => shown.set(() => Dyn(() => ui.List({ key, row, items: sources[at.get()] }))));
+  // In the same one it has the last that could be made.
+  assert.deepEqual(await sent(() => rows.set([bad])), []);
+  const now = JSON.stringify(await sent(() => at.set(1)));
+  assert.match(now.replaceAll('\\', ''), /"title",\{"Text":""\}/);
+  assert.equal(reported.splice(0).length, 2);
 });
 
 test('a part of a sidebar that cannot be read stays for the same record, and goes for another', async () => {

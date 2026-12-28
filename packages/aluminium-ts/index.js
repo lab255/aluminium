@@ -2115,9 +2115,7 @@ function edited(m) {
 function setProp(m, name, value) {
   m.told?.set(name, value);
   emit({ SetCompositeProp: { id: m.id, name, value } });
-  if (!m.unsure || others.has(m)) return;
-  again.add(m);
-  schedule();
+  if (m.unsure && !others.has(m)) again.add(m);
 }
 
 /** Tell the core all that `m` shows. What it has may be of what `m` was before,
