@@ -346,6 +346,13 @@ class Rows {
     this.warned = false;
     this.sortedBy = null;
     this.selected = undefined;
+    /** The batches that last took a row away, and that last selected rows. */
+    this.goneIn = -1;
+    this.selectedIn = -1;
+    /** What the core is about to say that it has left selected (see `late`). */
+    this.left = null;
+    /** Whether the app's selection was sent again since the user's last. */
+    this.again = false;
     this.sort = undefined;
     this.layout = undefined;
     this.own = {};
@@ -638,11 +645,37 @@ class Rows {
     entry.followed?.dispose();
     dropUnsent(entry, entry.views, null);
     this.dirty.delete(entry);
+    this.goneIn = I.batchNow();
   }
 
   drop(entry) {
     this.release(entry);
     if (this.byKey.get(entry.key) === entry) this.byKey.delete(entry.key);
+  }
+
+  /**
+   * Whether the core's selection `keys` is not the user's word, or came too
+   * late. It names a row that the app took away before it heard of it: the core
+   * drops that key with its row, and says what is left. That is not the user's
+   * doing either, so what the app has selected is sent again. The core says
+   * nothing where the batch that took the row away selects as well.
+   */
+  late(keys) {
+    const left = this.left;
+    this.left = null;
+    if (keys.some((key) => !this.byKey.has(key))) {
+      if (this.goneIn !== this.selectedIn) this.left = named(keys.filter((key) => this.byKey.has(key)));
+      return true;
+    }
+    if (left === null || left !== named(keys)) return false;
+    const value = JSON.parse(this.selected ?? UNBOUND.selected);
+    const own = value.List.map(({ Text }) => Text);
+    if (named(own) === left) return true;
+    // Of an app's selection that went as well, the core's is what is left.
+    if (!own.some((key) => this.byKey.has(key))) return false;
+    I.selectAgain(this.m, value);
+    this.again = true;
+    return true;
   }
 
   add(item, index) {
@@ -1002,11 +1035,15 @@ function followBound(rows, name, json) {
     if (text === (rows[name] ?? UNBOUND[name])) return;
     rows[name] = text;
     const op = { SetCompositeProp: { id: rows.m.id, name, value: value ?? 'Null' } };
-    if (name === 'selected') I.emitSelection(rows.m.id, op);
-    else I.emit(op);
+    if (name === 'selected') {
+      rows.selectedIn = I.batchNow();
+      I.emitSelection(rows.m.id, op);
+    } else I.emit(op);
   });
 }
 
+/** The keys as one text, whatever their order. */
+const named = (keys) => JSON.stringify([...keys].sort());
 const keysValue = (keys) => ({ List: keys.map((k) => ({ Text: String(k) })) });
 const direction = (d) => {
   if (d !== 'ascending' && d !== 'descending') throw new I.ViewError(`invalid sort direction ${q(d)}: expected 'ascending' or 'descending'`);
@@ -1054,13 +1091,11 @@ const adapter = {
     const tell = (name, value) => I.guard(`error in ${name} handler`, () => props[name]?.(value));
     switch (event) {
       case 'Selected': {
-        // Of rows that went before the app heard of it: what it wrote since
-        // is its last word, for the core too.
-        if (payload.some((key) => !rows.byKey.has(key))) {
-          if (props.selection || props.multiSelection) I.selectAgain(m, JSON.parse(rows.selected ?? UNBOUND.selected));
-          return true;
-        }
-        if (props.selection || props.multiSelection) rows.selected = JSON.stringify(keysValue(payload));
+        const bound = props.selection || props.multiSelection;
+        if (bound ? rows.late(payload) : payload.some((key) => !rows.byKey.has(key))) return true;
+        // Sent back if it may have crossed what was sent again.
+        if (bound && !rows.again) rows.selected = JSON.stringify(keysValue(payload));
+        rows.again = false;
         const keys = rows.raws(payload);
         const one = keys.length ? keys[0] : null;
         props.multiSelection?.set(keys);

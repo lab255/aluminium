@@ -39,6 +39,8 @@ const have = (keys: string[], selected?: string) => {
 
 const columns = [{ id: 'name', title: 'Name', cell: (key: string) => ({ text: key }) }];
 const key = (it: string) => it;
+const chose = signal('');
+const contextMenu = [{ title: 'Inspect', onInvoke: (keys: unknown) => chose.set(JSON.stringify(keys)) }];
 
 run(
   {
@@ -58,6 +60,10 @@ run(
             busy('Replace', () => have(['c', 'd'], 'd')),
             busy('Drop', () => have(['a', 'c'])),
             busy('Only c', () => have(['c'])),
+            busy('Only a', () => have(['a'])),
+            busy('Clear', () => {
+              for (const one of [list, table]) one.set(null);
+            }),
             busy('Foot', () => {
               foot.set([{ key: 'b', title: 'Foot b' }]);
               have(['a', 'c']);
@@ -70,11 +76,12 @@ run(
   () =>
     ui.Page(
       {},
-      ui.List({ label: 'List', height: 120, items: store, key, row: (it) => ({ title: `Item ${it}` }), buildRows: 'visible', selection: list, onSelect: onSelect('list') }),
+      ui.List({ label: 'List', height: 120, items: store, key, row: (it) => ({ title: `Item ${it}` }), buildRows: 'visible', contextMenu, selection: list, onSelect: onSelect('list') }),
       ui.List({ label: 'Several', items: store, key, row: (it) => ({ title: `One ${it}` }), buildRows: 'all', multiSelection: several, onSelect: onSelect('several') }),
-      ui.Table({ label: 'Table', height: 120, items: store, key, columns, selection: table, onSelect: onSelect('table') }),
+      ui.Table({ label: 'Table', height: 120, items: store, key, columns, contextMenu, selection: table, onSelect: onSelect('table') }),
       ui.Table({ label: 'Rows', height: 120, items: store, key, columns, multiSelection: rows, onSelect: onSelect('rows') }),
-      ui.Sidebar({ height: 150, items: nav, footer: foot, selected: at, onSelect: onSelect('at') }),
+      ui.Sidebar({ height: 150, items: nav, footer: foot, contextMenu, selected: at, onSelect: onSelect('at') }),
+      Text(() => `chose ${chose.get()}`),
       Text(() => `heard ${heard.get().join(', ')}`),
       ...Object.entries(selections).map(([name, selection]) => Text(() => `${name}: ${JSON.stringify(selection.get())}`)),
     ),
