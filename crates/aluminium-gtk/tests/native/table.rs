@@ -1156,11 +1156,16 @@ fn follows_the_scroll_bar_setting(whose: &str, mut d: GtkTestDriver, setting: &O
         for column in view.columns().iter::<gtk4::ColumnViewColumn>() {
             columns += column.unwrap().fixed_width();
         }
+        // The bar's own border is not in its width.
+        let room = across.page_size();
+        assert!(
+            (f64::from(scrolled.width() - taken) - room).abs() <= 2.0,
+            "{whose}, bar {bar}: {room} left beside {taken}"
+        );
         assert_eq!(
-            columns,
-            scrolled.width() - taken,
-            "{whose}, bar {bar}: the columns are not as wide as {} less {taken}",
-            scrolled.width()
+            f64::from(columns),
+            room,
+            "{whose}, bar {bar}: the columns end at the edge"
         );
     };
     check(false);
