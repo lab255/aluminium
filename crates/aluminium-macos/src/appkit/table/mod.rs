@@ -4,9 +4,10 @@
 //! * **Views.** [`view::AluTableView`] is the table, its own data source
 //!   and delegate. Its rows are [`view::AluRowView`]s and its cells
 //!   [`view::AluCellView`]s, reused by AppKit, configured from the rows the
-//!   core put. The header is `NSTableHeaderView`, as tall as
-//!   `theme::table_header_height` (coordinator ruling A, as W6-F's Win32
-//!   header). The scroll bars are the system's overlay ones, kept overlay
+//!   core put. The header is `NSTableHeaderView` at AppKit's own height
+//!   under every theme, which `theme::table_header_height` has for macOS:
+//!   AppKit draws its line, and lets the first row start, for that height
+//!   only (W6-BF). The scroll bars are the system's overlay ones, kept overlay
 //!   when the system shows legacy ones ([`view::TableScroll`]).
 //! * **Look.** Without a `TableLook` (the theme is the platform's own
 //!   preset), AppKit draws: `.inset` for `TableStyle::Plain`, `.sourceList`
@@ -130,6 +131,8 @@ pub(super) struct Inner {
     pub(super) work_began: Option<Instant>,
     /// The table's frame size.
     pub(super) size: (f64, f64),
+    /// The height AppKit gives a table's header.
+    pub(super) header: f64,
     /// Each column's inset after its cells' text (`None`: the paint's):
     /// a trailing column's text ends where its header title does.
     pub(super) trailing: Vec<Option<f64>>,
@@ -192,6 +195,7 @@ pub(super) fn create_table(
     let header = view
         .headerView()
         .unwrap_or_else(|| NSTableHeaderView::new(mtm));
+    view.inner().header = header.frame().size.height;
     let layer = HostLayer::new(mtm);
     view.addSubview(&layer);
     if let Some(l) = super::image::backing_layer(&layer) {
@@ -248,7 +252,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             inner.pending.columns = true;
             inner.pending.style = true;
             inner.pending.rows = true;
-            // The header's height follows the theme, read with the paint.
+            // The rows' heights follow the theme, read with the paint.
             inner.paint = None;
             inner.touched();
             drop(inner);
@@ -366,12 +370,7 @@ fn header_height(inner: &Inner) -> f64 {
     if !inner.state.model.as_ref().is_some_and(|m| m.header) {
         return 0.0;
     }
-    inner
-        .paint
-        .as_ref()
-        .map_or(f64::from(aluminium_core::theme::TABLE_HEADER_MIN), |p| {
-            p.header
-        })
+    inner.header
 }
 
 fn native_header_height(view: &NSTableView) -> f64 {
@@ -554,7 +553,6 @@ pub(super) fn flush(view: &AluTableView) {
     let pending = std::mem::take(&mut inner.pending);
     let model = inner.state.model.clone();
     let paint = inner.paint.clone();
-    let header = header_height(&inner);
     let count = inner.state.count;
     drop(inner);
     view.ivars().count.set(count);
@@ -563,7 +561,7 @@ pub(super) fn flush(view: &AluTableView) {
     };
     let drawn = view.ivars().look.borrow().is_some();
     if pending.style {
-        apply_style(view, &model, drawn, header);
+        apply_style(view, &model, drawn);
     }
     if pending.columns {
         sync_columns(view, &model);
@@ -597,14 +595,19 @@ pub(super) fn flush(view: &AluTableView) {
     place_hosts(view);
 }
 
-/// The table's style, header and lines for `model` and its look.
-fn apply_style(view: &AluTableView, model: &TableModel, drawn: bool, header: f64) {
-    let style = match (drawn, model.style) {
+/// AppKit's style for a table of `style`, `drawn` with a look or not.
+pub(super) fn native_style(style: TableStyle, drawn: bool) -> NSTableViewStyle {
+    match (drawn, style) {
         (true, _) => NSTableViewStyle::Plain,
         (false, TableStyle::Sidebar) => NSTableViewStyle::SourceList,
         (false, TableStyle::Pane) => NSTableViewStyle::FullWidth,
         (false, _) => NSTableViewStyle::Inset,
-    };
+    }
+}
+
+/// The table's style, header and lines for `model` and its look.
+fn apply_style(view: &AluTableView, model: &TableModel, drawn: bool) {
+    let style = native_style(model.style, drawn);
     if view.style() != style {
         view.setStyle(style);
     }
@@ -632,12 +635,6 @@ fn apply_style(view: &AluTableView, model: &TableModel, drawn: bool, header: f64
         if let Some(t) = &table {
             if view.headerView().is_none() {
                 view.setHeaderView(Some(&t.header));
-            }
-            let mut frame = t.header.frame();
-            if (frame.size.height - header).abs() > 0.01 {
-                frame.size.height = header;
-                t.header.setFrame(frame);
-                t.scroll.tile();
             }
             // After tiling, which redoes the header's clip view.
             paint_header(view);

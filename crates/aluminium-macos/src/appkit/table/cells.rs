@@ -41,8 +41,6 @@ pub(in super::super) struct Paint {
     pub(super) pad: f64,
     pub(super) gap: f64,
     pub(super) icon: f64,
-    /// The header's height: `theme::table_header_height`.
-    pub(super) header: f64,
     /// Whether the rows are a sidebar's, with its inset.
     pub(super) sidebar: bool,
     measurer: crate::measure::MacTextMeasurer,
@@ -82,7 +80,6 @@ impl Paint {
             pad: inset,
             gap: f64::from(th.space(Space::Control)),
             icon: f64::from(th.layout.row_icon_size),
-            header: f64::from(aluminium_core::theme::table_header_height(th, &body)),
             measurer,
             sidebar,
             theme,

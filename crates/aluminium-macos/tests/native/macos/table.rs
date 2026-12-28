@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, SortOrder, Table, TableColumn, TableColumnWidth,
+    BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn, TableColumnWidth,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -14,9 +14,9 @@ use aluminium_core::protocol::{Key, Modifiers, RowRange, WidgetId, WidgetKind, W
 use aluminium_core::theme::{Length, TextRole, ThemePlace};
 use aluminium_core::WindowAppearance;
 use aluminium_macos::MacosTestDriver;
-use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{msg_send, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSEvent, NSEventModifierFlags, NSEventType, NSScrollView, NSScrollerStyle, NSTableView, NSView,
 };
@@ -86,6 +86,10 @@ pub const TESTS: &[(&str, fn())] = &[
         the_header_is_as_tall_as_the_theme_says,
     ),
     (
+        "table::the_first_row_starts_under_the_header_as_in_a_plain_table",
+        the_first_row_starts_under_the_header_as_in_a_plain_table,
+    ),
+    (
         "table::a_context_click_asks_for_the_rows_menu",
         a_context_click_asks_for_the_rows_menu,
     ),
@@ -121,6 +125,30 @@ fn machines_in(count: u32, multiple: bool, appearance: WindowAppearance) -> App 
                 table.selection(signal(None::<u32>))
             };
             table.into()
+        })
+        .appearance(appearance)
+        .size(420.0, 400.0),
+    )
+}
+
+/// 200 rows in columns that leave room free after the last one.
+fn fixed_machines(appearance: WindowAppearance) -> App {
+    let fixed = |points| TableColumnWidth::Fixed(Length::Points(points));
+    App::new().window(
+        Window::new("Machines", move || {
+            Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                .label("Machines")
+                .column(
+                    TableColumn::new("name", "Name", |i: &u32| Cell::text(format!("Machine {i}")))
+                        .width(fixed(110.0)),
+                )
+                .column(
+                    TableColumn::new("cpu", "CPU", |i: &u32| {
+                        Cell::number(format!("{}%", i % 100))
+                    })
+                    .width(fixed(90.0)),
+                )
+                .into()
         })
         .appearance(appearance)
         .size(420.0, 400.0),
@@ -1019,7 +1047,7 @@ fn rows_scrolled_under_the_header_do_not_show_through() {
 
 fn rows_do_not_show_through(appearance: WindowAppearance) {
     std::env::set_var("ALUMINIUM_TEST_OPAQUE_MATERIALS", "1");
-    let mut d = driver(machines_in(200, false, appearance));
+    let mut d = driver(fixed_machines(appearance));
     let id = table_of(&d);
     d.scroll_table(id, 100).unwrap();
     d.pump(SETTLE);
@@ -1107,6 +1135,105 @@ fn the_header_is_as_tall_as_the_theme_says() {
     let expected = aluminium_core::theme::table_header_height(theme.theme(), &body);
     let header = table.headerView().expect("a header").frame().size.height;
     assert_eq!(header, f64::from(expected));
+}
+
+/// A table under every theme and of every style.
+fn styled(kit: bool, style: ListStyle) -> App {
+    App::new().window(
+        Window::new("Machines", move || {
+            let table = move || {
+                Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                    .label("Machines")
+                    .style(style)
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .column(TableColumn::new("cpu", "CPU", |i: &u32| {
+                        Cell::number(format!("{}%", i % 100))
+                    }))
+                    .into()
+            };
+            match kit {
+                true => aluminium_core::theme::ThemeScope::new_with(
+                    aluminium_core::theme::DesignKit::aluminium().build(),
+                    table,
+                )
+                .into(),
+                false => table(),
+            }
+        })
+        .size(420.0, 400.0),
+    )
+}
+
+const STYLES: [ListStyle; 3] = [ListStyle::Plain, ListStyle::Pane, ListStyle::Sidebar];
+
+/// The header is AppKit's own height and the rows are where a plain
+/// `NSTableView` of the same style has them: at the start, and scrolled
+/// back to the top (W6-BF: the header was 4 points taller than AppKit
+/// draws it, so its line stood above its edge, where the scroll view drew
+/// a second one, and the first row started 4 points under it).
+fn the_first_row_starts_under_the_header_as_in_a_plain_table() {
+    // (the header's height, the clip view's origin, the first row's top
+    // below the header), in the scroll view.
+    let measure = |table: &NSTableView| {
+        let scroll = table.enclosingScrollView().unwrap();
+        let header = table.headerView().expect("a header").frame().size.height;
+        let row = scroll.convertRect_fromView(table.rectOfRow(0), Some(table));
+        (
+            header,
+            scroll.contentView().bounds().origin.y,
+            row.origin.y - header,
+        )
+    };
+    for (kit, style) in STYLES.into_iter().flat_map(|s| [(false, s), (true, s)]) {
+        let mut d = driver(styled(kit, style));
+        let id = table_of(&d);
+        let table = table_view(&d, id);
+        let plain = {
+            let mtm = table.mtm();
+            let plain = NSTableView::new(mtm);
+            plain.setStyle(table.style());
+            plain.setIntercellSpacing(table.intercellSpacing());
+            // As many columns: AppKit starts an inset table's rows 5
+            // points down with several, 10 with one.
+            for _ in 0..table.numberOfColumns() {
+                plain.addTableColumn(&objc2_app_kit::NSTableColumn::new(mtm));
+            }
+            // SAFETY: the source is the live table's own, which answers
+            // from its rows; it is taken off below.
+            unsafe { plain.setDataSource(table.dataSource().as_deref()) };
+            let scroll = NSScrollView::new(mtm);
+            scroll.setDocumentView(Some(&plain));
+            scroll.setHasVerticalScroller(true);
+            scroll.setFrame(table.enclosingScrollView().unwrap().frame());
+            let root = d.root_view(W).unwrap();
+            root.addSubview(&scroll);
+            plain.reloadData();
+            scroll.tile();
+            d.pump(SETTLE);
+            let found = measure(&plain);
+            scroll.removeFromSuperview();
+            // SAFETY: as above.
+            unsafe { plain.setDataSource(None) };
+            found
+        };
+        println!(
+            "kit {kit}, {style:?}: plain {plain:?}, ours {:?}",
+            measure(&table)
+        );
+        assert_eq!(measure(&table), plain, "kit {kit}, {style:?}: at the start");
+        d.scroll_table(id, 100).unwrap();
+        d.pump(SETTLE);
+        assert_ne!(measure(&table).1, plain.1, "did not scroll");
+        d.scroll_table(id, 0).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(
+            measure(&table),
+            plain,
+            "kit {kit}, {style:?}: scrolled back"
+        );
+    }
 }
 
 /// A right click on a row asks for the row's menu (`RowMenuRequested`):

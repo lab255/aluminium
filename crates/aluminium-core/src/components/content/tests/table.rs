@@ -765,7 +765,8 @@ fn a_shown_header_takes_its_height_from_the_rows_viewport() {
         snapshot.theme(),
         &snapshot.type_style(crate::theme::TextRole::Body),
     );
-    assert!(header >= crate::theme::TABLE_HEADER_MIN);
+    // AppKit's own header (`theme/table.rs`).
+    assert_eq!(header, 28.0);
     let (a, b) = (ui.table(with), bare.table(without));
     assert_eq!(b.viewport() - a.viewport(), f64::from(header));
     let shown = |t: &crate::headless::HeadlessTable| t.visible().unwrap().count;
