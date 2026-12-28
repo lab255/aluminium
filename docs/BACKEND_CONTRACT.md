@@ -2384,6 +2384,27 @@ Without it, the core shows the URL as a label.
 * **Not the app's policy.** A reload and an automatic restart are the
   app's and the toolkit's own loads, as a `Url` is: they are never sent as
   `NavigationRequested`, whatever the app's `on_navigation` would answer.
+* **macOS** presents file inputs and script dialogs as window sheets.
+  The sheet identifies the requesting frame's origin. A web view in a
+  child window can use a tracked parent. Without a tracked window or
+  parent the request is cancelled. File inputs can request several files
+  or a directory. WebKit does not expose `accept` to the panel, so apps
+  must check the types of selected files themselves.
+  Tall messages scroll within the sheet. The sheet shows at most 2,048
+  characters each of the message and prompt default and reports how many
+  more were omitted. A shortened default is read-only.
+  Accepting an unchanged default returns the full original value. An edited
+  answer uses the single-line text as displayed, with literal ⏎ characters
+  for line breaks, spaces for other controls and bidi controls omitted.
+  The message also omits bidi controls.
+  From the third script dialog the user can silence further dialogs.
+  The view also mutes them automatically after three script dialogs that
+  page navigations cancel within three seconds of presentation. Both counts
+  and the mute cross sites until the app's own `Url` or `reload()` commits.
+  A change of fragment alone has no document commit and does not reset
+  them. Every document commit and closing the view cancel open requests.
+  Web Inspector requires macOS 13.3 or later, the `web-inspector` feature
+  of `aluminium-macos` (off by default) and debug assertions.
 * **GTK** shows WebKit's error page after a failure, for which nothing is
   reported; a TLS failure is `Certificate`. WebKitGTK says why the web
   process ended (`detail`).

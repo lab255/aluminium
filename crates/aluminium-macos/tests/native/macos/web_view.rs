@@ -22,6 +22,71 @@ use super::common::{driver, find_text, only};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "web_view::web_restart_preserves_the_pending_reset",
+        web_restart_preserves_the_pending_reset,
+    ),
+    (
+        "web_view::web_emoji_layout_is_bounded",
+        web_emoji_layout_is_bounded,
+    ),
+    ("web_view::web_tall_glyphs_scroll", web_tall_glyphs_scroll),
+    (
+        "web_view::web_failed_app_load_keeps_the_mute",
+        web_failed_app_load_keeps_the_mute,
+    ),
+    (
+        "web_view::web_three_quick_cancellations_mute_across_sites",
+        web_three_quick_cancellations_mute_across_sites,
+    ),
+    (
+        "web_view::web_page_text_uses_unicode_replacement_and_preserves_defaults",
+        web_page_text_uses_unicode_replacement_and_preserves_defaults,
+    ),
+    (
+        "web_view::web_untouched_prompt_returns_the_full_default",
+        web_untouched_prompt_returns_the_full_default,
+    ),
+    (
+        "web_view::web_many_lines_fit_the_screen",
+        web_many_lines_fit_the_screen,
+    ),
+    (
+        "web_view::web_long_lines_fit_the_screen",
+        web_long_lines_fit_the_screen,
+    ),
+    (
+        "web_view::web_reload_loop_keeps_the_dialog_count",
+        web_reload_loop_keeps_the_dialog_count,
+    ),
+    (
+        "web_view::web_file_input_chooses_a_directory",
+        web_file_input_chooses_a_directory,
+    ),
+    (
+        "web_view::web_sheet_ends_when_only_the_view_is_removed",
+        web_sheet_ends_when_only_the_view_is_removed,
+    ),
+    (
+        "web_view::web_inspector_follows_the_build_profile",
+        web_inspector_follows_the_build_profile,
+    ),
+    (
+        "web_view::web_script_sheets_answer_alert_confirm_and_prompt",
+        web_script_sheets_answer_alert_confirm_and_prompt,
+    ),
+    (
+        "web_view::web_script_sheets_can_be_silenced_until_the_app_changes_url",
+        web_script_sheets_can_be_silenced_until_the_app_changes_url,
+    ),
+    (
+        "web_view::web_script_sheet_names_the_requesting_frame_and_closes_with_the_view",
+        web_script_sheet_names_the_requesting_frame_and_closes_with_the_view,
+    ),
+    (
+        "web_view::web_file_input_chooses_files_and_cancels",
+        web_file_input_chooses_files_and_cancels,
+    ),
+    (
         "web_view::a_web_view_loads_its_url_and_reports_the_navigation_and_title",
         a_web_view_loads_its_url_and_reports_the_navigation_and_title,
     ),
@@ -1021,4 +1086,445 @@ fn return_the_page_leaves_unhandled_clicks_the_default_button() {
     p.settle(Duration::from_millis(300));
     assert_eq!(pressed.get(), 1, "the Default button, once");
     assert_eq!(p.js("document.getElementById('field').value"), "");
+}
+
+fn web_inspector_follows_the_build_profile() {
+    use objc2_foundation::NSObjectProtocol;
+    let page = open(None);
+    let view = page
+        .driver
+        .view(page.id)
+        .unwrap()
+        .downcast::<objc2_web_kit::WKWebView>()
+        .unwrap();
+    if view.respondsToSelector(objc2::sel!(isInspectable)) {
+        // SAFETY: the getter is available and this is the main thread.
+        assert_eq!(
+            unsafe { view.isInspectable() },
+            cfg!(all(debug_assertions, feature = "web-inspector"))
+        );
+    }
+}
+
+fn web_script_sheets_answer_alert_confirm_and_prompt() {
+    let mut p = open(None);
+    for answer in [Some(0), Some(0), Some(1), Some(0), Some(1)] {
+        p.driver.respond_to_next_alert(answer);
+    }
+    let result = p.js(
+        "alert('Notice'), JSON.stringify([confirm('OK?'), confirm('Cancel?'), \
+         prompt('Name','Ada'), prompt('Cancel','text')])",
+    );
+    assert_eq!(result, r#"[true,false,"Ada",null]"#);
+    let shown = p.driver.presented_dialogs();
+    assert_eq!(shown.len(), 5);
+    assert!(shown.iter().all(|(_, over)| !over));
+}
+
+fn web_script_sheets_can_be_silenced_until_the_app_changes_url() {
+    let mut p = open(None);
+    for i in 1..=2 {
+        p.driver.respond_to_next_alert(Some(0));
+        assert_eq!(p.js(&format!("alert('message {i}'), 'ok'")), "ok");
+        assert!(!p.driver.last_alert().unwrap().showsSuppressionButton());
+    }
+    p.driver.hold_next_alert();
+    p.js(r"setTimeout(() => aluminium.postMessage(prompt('Edit','before\nline')), 0), 'ok'");
+    assert!(p.driver.pump_until(WAIT, |d| d
+        .last_alert()
+        .is_some_and(|a| a.informativeText().to_string() == "Edit")));
+    let alert = p.driver.last_alert().unwrap();
+    let field = alert
+        .accessoryView()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSTextField>()
+        .unwrap();
+    assert_eq!(field.stringValue().to_string(), "before⏎line");
+    field.setStringValue(&objc2_foundation::NSString::from_str("before⏎line edited"));
+    alert
+        .suppressionButton()
+        .unwrap()
+        .setState(objc2_app_kit::NSControlStateValueOn);
+    // SAFETY: this is the live alert's own button on the main thread.
+    unsafe { alert.buttons().objectAtIndex(0).performClick(None) };
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(*p.seen.messages.borrow(), ["before⏎line edited"]);
+    assert_eq!(
+        p.js("JSON.stringify([confirm('again'),prompt('again')])"),
+        "[false,null]"
+    );
+    assert_eq!(p.driver.presented_dialogs().len(), 3);
+    p.js("setTimeout(() => location.assign('b.html'), 0), 'ok'");
+    p.wait_loaded("b.html");
+    assert_eq!(p.js("String(confirm('Still muted'))"), "false");
+    assert_eq!(p.driver.presented_dialogs().len(), 3);
+    let (url, next) = (p.url, file_url(&p.dir, "c.html"));
+    p.run(move || url.set(next.clone()));
+    p.wait_loaded("c.html");
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(p.js("String(confirm('New document'))"), "true");
+}
+
+fn web_script_sheet_names_the_requesting_frame_and_closes_with_the_view() {
+    let mut p = open(None);
+    let site = bridge_tests::Site::new();
+    p.driver.hold_next_alert();
+    p.js(&format!("document.body.appendChild(Object.assign(document.createElement('iframe'), {{src:'{}'}})), 'ok'", site.url("child")));
+    bridge_tests::respond(
+        site.request(&mut p, "child"),
+        "<script>confirm('From frame')</script>",
+    );
+    assert!(p.driver.pump_until(WAIT, |d| d.last_alert().is_some()));
+    let alert = p.driver.last_alert().unwrap();
+    assert_eq!(
+        alert.messageText().to_string(),
+        site.url("").trim_end_matches('/')
+    );
+    assert_eq!(alert.informativeText().to_string(), "From frame");
+    assert!(p.driver.window(p.window).unwrap().attachedSheet().is_some());
+    drop(p);
+}
+
+fn web_file_input_chooses_files_and_cancels() {
+    let mut p = open(None);
+    p.js(r#"(() => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.id = 'upload';
+        input.multiple = true;
+        input.onchange = () => aluminium.postMessage(Array.from(input.files, f => f.name).join(','));
+        input.oncancel = () => aluminium.postMessage('cancel');
+        document.body.prepend(input);
+        return 'ok';
+    })()"#);
+    p.driver
+        .respond_to_next_file_dialog(Some(vec![p.dir.join("b.html"), p.dir.join("c.html")]))
+        .unwrap();
+    p.click_until("upload", |p| !p.driver.presented_dialogs().is_empty());
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(*p.seen.messages.borrow(), ["b.html,c.html"]);
+    let panel = p
+        .driver
+        .last_file_panel()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSOpenPanel>()
+        .unwrap();
+    assert!(
+        panel.allowsMultipleSelection() && panel.canChooseFiles() && !panel.canChooseDirectories()
+    );
+    p.js("document.getElementById('upload').value='', document.getElementById('upload').multiple=false, 'ok'");
+    p.driver.respond_to_next_file_dialog(None).unwrap();
+    p.click_until("upload", |p| p.driver.presented_dialogs().len() == 2);
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() == 2));
+    assert_eq!(*p.seen.messages.borrow(), ["b.html,c.html", "cancel"]);
+    assert_eq!(
+        p.js("String(document.getElementById('upload').files.length)"),
+        "0"
+    );
+}
+
+fn web_file_input_chooses_a_directory() {
+    let mut p = open(None);
+    p.js(r#"(() => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.id = 'folder';
+        input.webkitdirectory = true;
+        input.onchange = () => aluminium.postMessage(Array.from(input.files, f => f.name).sort().join(','));
+        document.body.prepend(input);
+        return 'ok';
+    })()"#);
+    p.driver
+        .respond_to_next_file_dialog(Some(vec![p.dir.to_path_buf()]))
+        .unwrap();
+    p.click_until("folder", |p| !p.driver.presented_dialogs().is_empty());
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "shown {:?}",
+        p.driver.presented_dialogs()
+    );
+    assert_eq!(*p.seen.messages.borrow(), ["a.html,b.html,c.html"]);
+    let panel = p
+        .driver
+        .last_file_panel()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSOpenPanel>()
+        .unwrap();
+    assert!(panel.canChooseDirectories() && !panel.canChooseFiles());
+}
+
+fn web_sheet_ends_when_only_the_view_is_removed() {
+    let visible = signal(true);
+    let mut driver = driver(App::new().window(Window::new("Page", move || {
+        Column::new()
+            .child(Text::new("Stays"))
+            .child(show(
+                move || visible.get(),
+                || WebView::new("about:blank").into(),
+            ))
+            .into()
+    })));
+    let id = only(&driver, WidgetKind::WebView);
+    let window = driver.window(WindowId(1)).unwrap();
+    assert!(driver.pump_until(WAIT, |d| d.web_view_url(id).as_deref()
+        == Some("about:blank")
+        && d.web_view_loading(id) == Some(false)));
+    driver.hold_next_alert();
+    driver
+        .evaluate_js(id, "setTimeout(() => alert('Notice'), 0), 'ok'", WAIT)
+        .unwrap();
+    assert!(driver.pump_until(WAIT, |_| window.attachedSheet().is_some()));
+    visible.set(false);
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    assert!(driver.pump_until(WAIT, |d| d.view(id).is_none()
+        && window.attachedSheet().is_none()));
+    assert!(window.isVisible());
+}
+
+fn web_reload_loop_keeps_the_dialog_count() {
+    let mut p = open(None);
+    for count in 1..=4 {
+        p.driver.respond_to_next_alert(Some(0));
+        p.js("alert('Again'), 'ok'");
+        assert_eq!(
+            p.driver.last_alert().unwrap().showsSuppressionButton(),
+            count >= 3
+        );
+        p.seen.navigated.borrow_mut().clear();
+        p.js("setTimeout(() => location.reload(), 0), 'ok'");
+        p.wait_loaded("a.html");
+    }
+    p.seen.navigated.borrow_mut().clear();
+    bridge_tests::Browser::reload(&mut p);
+    p.wait_loaded("a.html");
+    p.driver.respond_to_next_alert(Some(0));
+    p.js("alert('Fresh'), 'ok'");
+    assert!(!p.driver.last_alert().unwrap().showsSuppressionButton());
+}
+
+fn web_long_lines_fit_the_screen() {
+    check_web_sheet("'W'.repeat(100000)");
+}
+
+fn web_many_lines_fit_the_screen() {
+    check_web_sheet(r"'x\n'.repeat(400)");
+}
+
+fn check_web_sheet(body: &str) {
+    let mut p = open(None);
+    for _ in 0..2 {
+        p.driver.respond_to_next_alert(Some(0));
+        p.js("alert('One'), 'ok'");
+    }
+    p.driver.hold_next_alert();
+    p.js(&format!(
+        r"setTimeout(() => prompt('a\u202eb' + {body} + 'end', 'x\u2066y' + 'z'.repeat(100000)), 0), 'ok'"
+    ));
+    assert!(p.driver.pump_until(WAIT, |d| d
+        .last_alert()
+        .is_some_and(|a| a.accessoryView().is_some())));
+    p.driver.run_for(Duration::from_millis(500));
+    let alert = p.driver.last_alert().unwrap();
+    let window = alert.window();
+    let screen = window.screen().unwrap().visibleFrame();
+    let buttons = alert.buttons();
+    assert_eq!(buttons.count(), 2);
+    for button in buttons.iter().chain(alert.suppressionButton()) {
+        let rect = window.convertRectToScreen(button.convertRect_toView(button.bounds(), None));
+        assert!(
+            objc2_foundation::NSContainsRect(screen, rect),
+            "button {rect:?} outside {screen:?}"
+        );
+    }
+    assert!(alert.showsSuppressionButton());
+    let accessory = alert.accessoryView().unwrap();
+    let children = accessory.subviews();
+    let scroll = children
+        .iter()
+        .find_map(|v| v.downcast::<objc2_app_kit::NSScrollView>().ok())
+        .unwrap();
+    let body = scroll
+        .documentView()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSTextView>()
+        .unwrap();
+    let message = body.string().to_string();
+    assert!(message.starts_with("ab"));
+    if message.chars().count() > 2048 {
+        assert!(message.ends_with("\n… 97957 more characters not shown"));
+    } else {
+        assert!(message.ends_with("end"));
+    }
+    body.scrollRangeToVisible(objc2_foundation::NSRange::new(
+        message.encode_utf16().count() - 1,
+        1,
+    ));
+    assert!(scroll.contentView().bounds().origin.y > 0.0);
+    let field = children
+        .iter()
+        .find_map(|v| v.downcast::<objc2_app_kit::NSTextField>().ok())
+        .unwrap();
+    let text = field.stringValue().to_string();
+    assert!(text.starts_with("xy") && text.len() == 2048);
+    assert!(!field.isEditable());
+    assert!(alert.informativeText().to_string().contains("read-only"));
+    // SAFETY: the button belongs to the visible sheet on this thread.
+    unsafe { buttons.objectAtIndex(1).performClick(None) };
+}
+
+fn web_untouched_prompt_returns_the_full_default() {
+    let mut p = open(None);
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(
+        p.js(r"(() => {
+        const value = 'x'.repeat(100000) + '\r\n\u2066last';
+        return String(prompt('Keep?', value) === value);
+    })()"),
+        "true"
+    );
+}
+
+fn web_page_text_uses_unicode_replacement_and_preserves_defaults() {
+    let mut p = open(None);
+    for (script, result) in [
+        (r"alert('text\ud800🌎'), 'ok'", "ok"),
+        (r"confirm('text\ud800🌎')", "true"),
+        (r"prompt('text\ud800🌎','a\udc00b') === 'a\udc00b'", "true"),
+    ] {
+        p.driver.respond_to_next_alert(Some(0));
+        assert_eq!(p.js(script), result);
+        assert_eq!(
+            p.driver.last_alert().unwrap().informativeText().to_string(),
+            "text�🌎"
+        );
+    }
+}
+
+fn web_tall_glyphs_scroll() {
+    check_web_sheet(r"'\u{1242b}'.repeat(250)");
+}
+
+fn muted_page() -> Page {
+    let mut p = open(None);
+    for _ in 0..2 {
+        p.driver.respond_to_next_alert(Some(0));
+        p.js("alert('Notice'), 'ok'");
+    }
+    p.driver.hold_next_alert();
+    p.js("setTimeout(() => alert('Third'), 0), 'ok'");
+    assert!(p.driver.pump_until(WAIT, |d| d
+        .last_alert()
+        .is_some_and(|a| a.showsSuppressionButton())));
+    let alert = p.driver.last_alert().unwrap();
+    alert
+        .suppressionButton()
+        .unwrap()
+        .setState(objc2_app_kit::NSControlStateValueOn);
+    // SAFETY: this is the live sheet's button on the main thread.
+    unsafe { alert.buttons().objectAtIndex(0).performClick(None) };
+    p.js("alert('Muted'), 'ok'");
+    p
+}
+
+fn web_failed_app_load_keeps_the_mute() {
+    let mut p = muted_page();
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    let id = p.id;
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.web_view_failures_reported(id) == Some(1)));
+    p.js("alert('Still muted'), 'ok'");
+    assert_eq!(p.driver.presented_dialogs().len(), 3);
+}
+
+fn web_three_quick_cancellations_mute_across_sites() {
+    let mut p = open(None);
+    // A sheet left up for the user does not count toward automatic mute.
+    for i in 0..4 {
+        let site = bridge_tests::Site::new();
+        let path = format!("next{i}");
+        // Alternate sites so the next document can commit while the
+        // previous site's JavaScript is waiting on the sheet.
+        let mut url = site.url(&path);
+        if i % 2 == 1 {
+            url = url.replace("127.0.0.1", "localhost");
+        }
+        p.js(&format!(
+            "setTimeout(() => location.assign('{url}'), 0), 'ok'"
+        ));
+        let request = site.request(&mut p, &path);
+        p.driver.hold_next_alert();
+        let message = format!("Notice {i}");
+        p.js(&format!("setTimeout(() => alert('{message}'), 0), 'ok'"));
+        assert!(p.driver.pump_until(WAIT, |d| d
+            .last_alert()
+            .is_some_and(|a| a.informativeText().to_string() == message)));
+        match i {
+            0 => p.driver.run_for(Duration::from_millis(3250)),
+            1 => p.driver.run_for(Duration::from_millis(1500)),
+            _ => {}
+        }
+        bridge_tests::respond(request, "<title>Next</title>");
+        let seen = p.seen.clone();
+        assert!(
+            p.driver.pump_until(WAIT, |_| seen
+                .navigated
+                .borrow()
+                .iter()
+                .any(|u| u.ends_with(&path))),
+            "no commit for {url}"
+        );
+        p.wait_loaded(&path);
+    }
+    p.js("alert('Muted'), 'ok'");
+    assert_eq!(p.driver.presented_dialogs().len(), 4);
+}
+
+fn web_restart_preserves_the_pending_reset() {
+    let mut p = muted_page();
+    let site = bridge_tests::Site::new();
+    bridge_tests::Browser::load(&mut p, site.url("pending"));
+    let first = site.request(&mut p, "pending");
+    let view = p.driver.view(p.id).unwrap();
+    super::typed_overrides::end_web_process(&view);
+    let retry = site.request(&mut p, "pending");
+    drop(first);
+    bridge_tests::respond(retry, "<title>Restarted</title>");
+    p.wait_loaded("pending");
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(p.js("String(confirm('New site'))"), "true");
+    assert!(!p.driver.last_alert().unwrap().showsSuppressionButton());
+}
+
+fn web_emoji_layout_is_bounded() {
+    let mut p = open(None);
+    p.driver.respond_to_next_alert(Some(0));
+    let start = std::time::Instant::now();
+    assert_eq!(
+        p.js(r"(() => {
+        const text = '🌎'.repeat(100000);
+        return String(prompt(text, text) === text);
+    })()"),
+        "true"
+    );
+    let elapsed = start.elapsed();
+    // About a second on a free Mac; without the limit on the text, over 30.
+    assert!(elapsed < WAIT, "prompt took {elapsed:?}");
+    let alert = p.driver.last_alert().unwrap();
+    assert!(alert
+        .informativeText()
+        .to_string()
+        .contains("97952 more characters not shown"));
 }

@@ -32,6 +32,10 @@ pub const TESTS: &[(&str, fn())] = &[
         quitting_with_an_open_status_menu_ends_the_run_loop,
     ),
     (
+        "lifecycle::quitting_in_a_panel_queued_behind_a_web_sheet",
+        quitting_in_a_panel_queued_behind_a_web_sheet,
+    ),
+    (
         "lifecycle::quitting_with_an_open_file_panel_ends_the_run_loop",
         quitting_with_an_open_file_panel_ends_the_run_loop,
     ),
@@ -249,6 +253,7 @@ fn quitting_with_an_open_status_menu_ends_the_run_loop() {
 pub fn run_scenario(name: &str) -> i32 {
     match name {
         "modal-quit" => modal_quit(),
+        "web-modal-quit" => web_modal_quit(),
         "handler-panic" => handler_panic(),
         "menu-quit" => menu_quit(),
         "activate-on-launch" => activate_on_launch(),
@@ -703,4 +708,58 @@ fn the_capabilities_known_before_the_start_are_those_declared() {
     let driver = driver(App::new().window(Window::new("Caps", || Text::new("x").into())));
     assert_eq!(driver.core().capabilities(), before);
     assert!(before.tables && before.cell_grid);
+}
+
+fn quitting_in_a_panel_queued_behind_a_web_sheet() {
+    let status = run_scenario_process(
+        "web-modal-quit",
+        &[("ALUMINIUM_SMOKE_MS", "5000")],
+        Duration::from_secs(20),
+    )
+    .expect("the app did not exit after its last window closed");
+    assert!(status.success(), "the app exited with {status}");
+}
+
+/// The web sheet's completion starts the waiting file panel. Observe its
+/// nested loop before the smoke timer closes the last window.
+fn web_modal_quit() -> i32 {
+    use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
+    let app = App::new().window(Window::new("Web modal", || {
+        let mut queued = false;
+        aluminium_core::interval(100, move || {
+            if queued {
+                return;
+            }
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            for window in app.windows().iter() {
+                if let Some(sheet) = window.attachedSheet() {
+                    queued = true;
+                    aluminium_core::open_file_dialog(Default::default(), |_| {});
+                    window.endSheet(&sheet);
+                    break;
+                }
+            }
+        })
+        .detach();
+        WebView::new("data:text/html,%3Cscript%3Ealert(1)%3C/script%3E").into()
+    }));
+    let observed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let saw_panel = observed.clone();
+    let tick = StackBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        if app.modalWindow().is_some() {
+            saw_panel.set(true);
+        }
+    });
+    // SAFETY: the timer copies the block, whose argument is the timer.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.1, true, &tick) };
+    // SAFETY: the timer and the standard run-loop mode are valid here.
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    let result = app.run_with(MacosBackend::new());
+    timer.invalidate();
+    if result.is_ok() && observed.get() {
+        0
+    } else {
+        1
+    }
 }
