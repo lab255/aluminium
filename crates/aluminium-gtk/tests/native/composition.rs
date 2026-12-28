@@ -53,6 +53,30 @@ pub const CASES: &[Case] = &[
         a_composition_in_a_text_area_is_reported,
     ),
     (
+        "a_composition_over_the_selection_replaces_it",
+        a_composition_over_the_selection_replaces_it,
+    ),
+    (
+        "a_cancel_over_a_selection_reports_what_gtk_left",
+        a_cancel_over_a_selection_reports_what_gtk_left,
+    ),
+    (
+        "app_writes_while_composing_over_a_selection_are_held",
+        app_writes_while_composing_over_a_selection_are_held,
+    ),
+    (
+        "a_composition_replaces_part_of_the_text",
+        a_composition_replaces_part_of_the_text,
+    ),
+    (
+        "real_keys_compose_over_a_selection",
+        real_keys_compose_over_a_selection,
+    ),
+    (
+        "deleting_a_selection_without_marked_text_is_a_plain_edit",
+        deleting_a_selection_without_marked_text_is_a_plain_edit,
+    ),
+    (
         "a_handler_panic_quits_the_driver_with_its_message",
         a_handler_panic_quits_the_driver_with_its_message,
     ),
@@ -407,6 +431,209 @@ fn a_composition_in_a_text_area_is_reported() {
     driver.commit_composition(area, "line二").expect("commit");
     assert_eq!(edits(&driver), [composing("lineに"), committed("line二")]);
     assert_eq!(text_of(&driver, area), "line二");
+}
+
+/// The GTK widget with the focus: the `GtkText` inside an entry, or the
+/// `GtkTextView`.
+fn focus_widget() -> gtk4::Widget {
+    gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .filter(|w| w.is_visible())
+        .find_map(|w| gtk4::prelude::RootExt::focus(&w))
+        .expect("a focused widget")
+}
+
+/// Select characters `from..to` of the focused text widget, as a drag does.
+fn select(from: i32, to: i32) {
+    let widget = focus_widget();
+    if let Some(text) = widget.dynamic_cast_ref::<gtk4::Editable>() {
+        text.select_region(from, to);
+    } else {
+        let view = widget.downcast_ref::<gtk4::TextView>().expect("text view");
+        let buffer = view.buffer();
+        buffer.select_range(&buffer.iter_at_offset(from), &buffer.iter_at_offset(to));
+    }
+}
+
+/// An app of one text control holding "draft", which it owns (one-way).
+fn control_app(kind: WidgetKind) -> App {
+    App::new().window(Window::new("Selection", move || {
+        let text = || "draft".to_string();
+        match kind {
+            WidgetKind::TextArea => TextArea::new().text(text).into(),
+            _ => TextInput::new().text(text).into(),
+        }
+    }))
+}
+
+/// Text composed over the selection takes its place. GTK deletes the
+/// selection when the input method starts, before there is marked text:
+/// that is part of the composition, not an edit the app sees (the input
+/// would read "" between "draft" and "か"). Both orders of ending it, in
+/// an entry and in a text area.
+fn a_composition_over_the_selection_replaces_it() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        for commit_first in [false, true] {
+            let case = format!("{kind:?}, commit first: {commit_first}");
+            let mut driver = boot(control_app(kind));
+            let input = only(&driver, kind);
+            driver.perform(input, NativeAction::Focus);
+            driver.pump(SETTLE);
+            select(0, 5);
+            driver.clear_events();
+            driver.compose_text(input, "か").expect("compose");
+            assert_eq!(edits(&driver), [composing("か")], "{case}");
+            assert_eq!(text_of(&driver, input), "か", "{case}");
+            driver.compose_text(input, "かん").expect("compose");
+            if commit_first {
+                driver.commit_composition_before_clearing(input, "漢")
+            } else {
+                driver.commit_composition(input, "漢")
+            }
+            .expect("commit");
+            assert_eq!(
+                edits(&driver),
+                [composing("か"), composing("かん"), committed("漢")],
+                "{case}"
+            );
+            assert_eq!(text_of(&driver, input), "漢", "{case}");
+        }
+    }
+}
+
+/// GTK does not put a selection back when the input method cancels: the
+/// report has the text without it, as `cancelled`.
+fn a_cancel_over_a_selection_reports_what_gtk_left() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        let mut driver = boot(control_app(kind));
+        let input = only(&driver, kind);
+        driver.perform(input, NativeAction::Focus);
+        driver.pump(SETTLE);
+        select(1, 5);
+        driver.clear_events();
+        driver.compose_text(input, "dか").expect("compose");
+        driver.cancel_composition(input).expect("cancel");
+        assert_eq!(
+            edits(&driver),
+            [composing("dか"), cancelled("d")],
+            "{kind:?}"
+        );
+    }
+}
+
+/// A write by the app while the composition over the selection is open is
+/// held: a cancel shows it, a commit wins over it. The app ends as the
+/// headless reference does, with as many edits.
+fn app_writes_while_composing_over_a_selection_are_held() {
+    for commit in [false, true] {
+        let mut driver = boot(ime_app());
+        let input = focused_input(&mut driver);
+        select(0, 5);
+        driver.compose_text(input, "か").expect("compose");
+        let reset = driver
+            .widgets()
+            .into_iter()
+            .find(|(id, k)| *k == WidgetKind::Button && text_of(&driver, *id) == "Reset")
+            .expect("Reset")
+            .0;
+        driver.perform(reset, NativeAction::Click);
+        driver.pump(SETTLE);
+        assert_eq!(text_of(&driver, input), "か", "held");
+
+        let mut ui = HeadlessUi::new(ime_app());
+        let id = ui.find_by_test_id("compose").expect("input");
+        ui.focus(id);
+        ui.compose_text(id, "か");
+        ui.click("Reset");
+        let (end, shown) = if commit {
+            // The text the composition replaced: still the user's edit.
+            driver.commit_composition(input, "draft").expect("commit");
+            ui.commit_text(id, "draft");
+            (committed("draft"), "draft")
+        } else {
+            driver.cancel_composition(input).expect("cancel");
+            ui.cancel_composition(id);
+            (cancelled(""), "reset")
+        };
+        assert_eq!(edits(&driver), [composing("か"), end]);
+        assert_eq!(text_of(&driver, input), shown);
+        assert_eq!(value_label(&driver), headless_value(&ui));
+        assert_eq!(ui.snapshot(id).and_then(|s| s.text).as_deref(), Some(shown));
+    }
+}
+
+/// A selection inside the text, and then a second composition over part of
+/// what the first one committed.
+fn a_composition_replaces_part_of_the_text() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        let mut driver = boot(control_app(kind));
+        let input = only(&driver, kind);
+        driver.perform(input, NativeAction::Focus);
+        driver.pump(SETTLE);
+        select(1, 4);
+        driver.clear_events();
+        driver.compose_text(input, "dかt").expect("compose");
+        assert_eq!(text_of(&driver, input), "dかt", "{kind:?}");
+        driver.commit_composition(input, "d漢字t").expect("commit");
+        select(1, 3);
+        driver.compose_text(input, "dじt").expect("compose again");
+        driver.commit_composition(input, "d時t").expect("commit");
+        assert_eq!(
+            edits(&driver),
+            [
+                composing("dかt"),
+                committed("d漢字t"),
+                composing("dじt"),
+                committed("d時t")
+            ],
+            "{kind:?}"
+        );
+        assert_eq!(text_of(&driver, input), "d時t", "{kind:?}");
+    }
+}
+
+/// GTK's own input method over a selection, from real key events.
+fn real_keys_compose_over_a_selection() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        for (key, end) in [(Key::Space, committed("a")), (Key::Escape, cancelled(""))] {
+            let mut driver = boot(control_app(kind));
+            let input = only(&driver, kind);
+            driver.perform(input, NativeAction::Focus);
+            driver.pump(SETTLE);
+            select(0, 5);
+            driver.clear_events();
+            unicode_entry(&mut driver);
+            press(&mut driver, key, Modifiers::NONE);
+            let reported = edits(&driver);
+            assert_eq!(reported.last(), Some(&end), "{kind:?}: {reported:?}");
+            assert!(
+                reported[..reported.len() - 1].iter().all(|e| e.1),
+                "composing until the end: {kind:?}: {reported:?}"
+            );
+            assert!(reported.contains(&composing("u0061")), "{reported:?}");
+        }
+    }
+}
+
+/// An input method that starts and shows no marked text has only deleted
+/// the selection: that is reported, once, as a plain edit, and the input
+/// takes the app's writes again.
+fn deleting_a_selection_without_marked_text_is_a_plain_edit() {
+    let mut driver = boot(ime_app());
+    let input = focused_input(&mut driver);
+    select(0, 5);
+    driver.start_empty_composition(input).expect("start");
+    assert_eq!(edits(&driver), [committed("")]);
+    let reset = driver
+        .widgets()
+        .into_iter()
+        .find(|(id, k)| *k == WidgetKind::Button && text_of(&driver, *id) == "Reset")
+        .expect("Reset")
+        .0;
+    driver.perform(reset, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(text_of(&driver, input), "reset", "nothing is held");
 }
 
 /// A click handler that panics, reached through a real key event (Return

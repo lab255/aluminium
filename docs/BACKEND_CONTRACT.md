@@ -768,6 +768,10 @@ by the backend; the core decides what the input shows once composition ends.
 1. **While composing**, send `TextEdited` with `composing: true` for each
    change. The core keeps passing the provisional text to the handlers but
    sends no `Text` for that widget.
+   A composition started over selected text replaces it. Removing the
+   selection is part of the composition, also where the toolkit does it
+   before there is marked text (GTK, on `preedit-start`): do not report it
+   as an edit of its own.
 2. **The marked-text guard.** A `Text` can still arrive while marked text
    exists, because the core sent it before it received the first
    `composing: true` edit. Hold it (the latest replaces an earlier one); do

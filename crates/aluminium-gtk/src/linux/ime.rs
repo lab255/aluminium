@@ -20,12 +20,24 @@
 //!   report instead of being reported on its own, and its absence means
 //!   the input method cancelled (`cancelled: true`). The end report carries
 //!   the buffer's text and `discarded_text` when a `Text` was held.
+//! * A composition started over a selection replaces it. GTK deletes the
+//!   selection from the buffer on the input method's `preedit-start`,
+//!   before the first `preedit-changed`, and does not put it back when the
+//!   input method cancels. That deletion opens the composition
+//!   ([`PreeditStart`]) instead of being reported as an edit of its own: a
+//!   report would let the app write into the starting composition. If no
+//!   preedit text follows, the deletion is reported as the plain edit it
+//!   then was.
 
 use super::native::Native;
 use super::{dispatch, Shared};
 use aluminium_core::protocol::{Event, TextEdit, WidgetId};
 use gtk4::glib;
+use gtk4::glib::gobject_ffi;
+use gtk4::glib::translate::IntoGlib;
 use gtk4::prelude::*;
+use std::cell::{Cell, OnceCell};
+use std::ffi::{c_uint, c_ulong};
 use std::rc::{Rc, Weak};
 
 /// The object data key holding whether a text widget has preedit text; read
@@ -35,6 +47,9 @@ pub(super) const PREEDIT: &str = "alu-preedit";
 /// One input's open composition.
 #[derive(Default, Debug)]
 pub(super) struct Composition {
+    /// Opened by the deletion of the selection it replaces; no preedit text
+    /// has come yet.
+    starting: bool,
     /// The current preedit text; empty once the input method ended it.
     preedit: String,
     /// The preedit was cleared and the end report is queued.
@@ -44,6 +59,125 @@ pub(super) struct Composition {
     committed: bool,
     /// Whether a programmatic `Text` was held (and so discarded).
     held: bool,
+}
+
+/// Notices an input method starting a preedit before the text widget does.
+///
+/// The text widgets do not announce `preedit-start`, and the input-method
+/// context that emits it is private to them, so this is an emission hook
+/// on `GtkIMContext::preedit-start`. GLib runs hooks before the connected
+/// handlers, so also before the one that deletes the selection.
+#[derive(Default)]
+pub(super) struct PreeditStart {
+    hook: OnceCell<Option<PreeditHook>>,
+    /// Set from a `preedit-start` to its first preedit text, or to the end
+    /// of the main-loop turn if none comes.
+    starting: Cell<bool>,
+}
+
+/// An installed emission hook, removed on drop.
+struct PreeditHook {
+    signal: c_uint,
+    hook: c_ulong,
+}
+
+impl PreeditHook {
+    fn install(shared: &Rc<Shared>) -> Option<Self> {
+        unsafe extern "C" fn started(
+            _hint: *mut gobject_ffi::GSignalInvocationHint,
+            _n_values: c_uint,
+            _values: *const gobject_ffi::GValue,
+            data: glib::ffi::gpointer,
+        ) -> glib::ffi::gboolean {
+            // SAFETY: `data` is the `Weak` boxed below, alive while the hook
+            // is installed. The clone keeps nothing borrowed from it.
+            let weak = unsafe { (*(data as *const Weak<Shared>)).clone() };
+            if let Some(shared) = weak.upgrade() {
+                preedit_starting(&shared);
+            }
+            glib::ffi::GTRUE
+        }
+        unsafe extern "C" fn drop_data(data: glib::ffi::gpointer) {
+            // SAFETY: GLib calls this once, with the box leaked below.
+            drop(unsafe { Box::from_raw(data as *mut Weak<Shared>) });
+        }
+        let context = gtk4::IMContext::static_type();
+        // A type's signals exist once its class does.
+        let _class = glib::Class::<gtk4::IMContext>::from_type(context)?;
+        let data = Box::into_raw(Box::new(Rc::downgrade(shared)));
+        // SAFETY: the signal exists and allows hooks. Input-method contexts
+        // emit on GTK's thread, the one `Shared` lives on. GLib owns `data`
+        // until it calls `drop_data`.
+        unsafe {
+            let signal =
+                gobject_ffi::g_signal_lookup(c"preedit-start".as_ptr(), context.into_glib());
+            let hook = gobject_ffi::g_signal_add_emission_hook(
+                signal,
+                0,
+                Some(started),
+                data.cast(),
+                Some(drop_data),
+            );
+            Some(Self { signal, hook })
+        }
+    }
+}
+
+impl Drop for PreeditHook {
+    fn drop(&mut self) {
+        // SAFETY: the hook was added with these ids and always stays
+        // installed (it returns `GTRUE`).
+        unsafe { gobject_ffi::g_signal_remove_emission_hook(self.signal, self.hook) };
+    }
+}
+
+/// An input method is about to start a preedit in some text widget. Runs
+/// once per context the signal passes through (the input method's own and
+/// the widget's `GtkIMMulticontext`).
+fn preedit_starting(shared: &Rc<Shared>) {
+    if shared.preedit_start.starting.replace(true) {
+        return;
+    }
+    // Before GTK changes the buffer their reports read.
+    let ending: Vec<WidgetId> = shared
+        .compositions
+        .borrow()
+        .iter()
+        .filter_map(|(id, c)| c.ending.then_some(*id))
+        .collect();
+    for id in ending {
+        end(&Rc::downgrade(shared), id);
+    }
+    let weak = Rc::downgrade(shared);
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        if let Some(shared) = weak.upgrade() {
+            settle_start(&shared);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// The turn a preedit started in is over: what changed in an input that
+/// got no preedit text was a plain edit.
+fn settle_start(shared: &Rc<Shared>) {
+    shared.preedit_start.starting.set(false);
+    let plain: Vec<(WidgetId, bool)> = {
+        let mut compositions = shared.compositions.borrow_mut();
+        let plain = compositions
+            .iter()
+            .filter_map(|(id, c)| c.starting.then_some((*id, c.held)))
+            .collect();
+        compositions.retain(|_, c| !c.starting);
+        plain
+    };
+    for (id, held) in plain {
+        if let Some(text) = buffer_text(shared, id) {
+            dispatch(
+                shared,
+                Event::TextEdited(TextEdit::new(id, text).discarded_text(held)),
+            );
+        }
+    }
 }
 
 /// Follow the preedit text of a text control's GTK text widget, the widget
@@ -66,6 +200,12 @@ pub(super) fn track(shared: &Rc<Shared>, id: WidgetId, native: &Native) {
         Native::TextArea { view, .. } => (view.clone().upcast(), true),
         _ => return,
     };
+    if reports {
+        shared
+            .preedit_start
+            .hook
+            .get_or_init(|| PreeditHook::install(shared));
+    }
     let weak = Rc::downgrade(shared);
     // `GtkText` and `GtkTextView` both have `preedit-changed`.
     text.connect_local("preedit-changed", false, move |args| {
@@ -113,13 +253,13 @@ fn preedit_changed(shared: &Rc<Shared>, id: WidgetId, preedit: String) {
     if pending {
         end(&Rc::downgrade(shared), id);
     }
-    shared
-        .compositions
-        .borrow_mut()
-        .entry(id)
-        .or_default()
-        .preedit
-        .clone_from(&preedit);
+    shared.preedit_start.starting.set(false);
+    {
+        let mut compositions = shared.compositions.borrow_mut();
+        let composition = compositions.entry(id).or_default();
+        composition.starting = false;
+        composition.preedit.clone_from(&preedit);
+    }
     let Some(text) = text_with_preedit(shared, id, &preedit) else {
         return;
     };
@@ -158,15 +298,28 @@ fn end(shared: &Weak<Shared>, id: WidgetId) {
 }
 
 /// Called by the input's buffer-change handler. `true` when the edit
-/// belongs to an open composition (its commit) and must not be reported on
+/// belongs to an open composition (its commit), or to one that is starting
+/// (the deletion of the selection it replaces), and must not be reported on
 /// its own.
 pub(super) fn absorb_edit(shared: &Shared, id: WidgetId) -> bool {
     if shared.suppress.get() {
         return false;
     }
-    match shared.compositions.borrow_mut().get_mut(&id) {
+    let mut compositions = shared.compositions.borrow_mut();
+    match compositions.get_mut(&id) {
         Some(c) => {
-            c.committed = true;
+            // While it starts, GTK is still deleting the selection.
+            if !c.starting {
+                c.committed = true;
+            }
+            true
+        }
+        None if shared.preedit_start.starting.get() => {
+            let composition = Composition {
+                starting: true,
+                ..Composition::default()
+            };
+            compositions.insert(id, composition);
             true
         }
         None => false,

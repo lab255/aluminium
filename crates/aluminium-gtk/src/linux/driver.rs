@@ -457,7 +457,9 @@ impl GtkTestDriver {
     /// Set the input method's marked (preedit) text in text input `id` so
     /// that the input reads `text`: the input's text with the preedit at
     /// the caret. Starts a composition if none is open; the caret is first
-    /// placed where `text` fits the input's text. Goes through the
+    /// placed where `text` fits the input's text. If it fits nowhere and
+    /// text is selected, the preedit replaces the selection, which GTK
+    /// deletes when the composition starts. Goes through the
     /// driver's input method (see `test_im`), which GTK delivers to the
     /// widget as any input method's preedit. The input must have had
     /// focus, which is when GTK attaches its input method.
@@ -474,6 +476,16 @@ impl GtkTestDriver {
             return Err(format!("{text:?} adds no marked text to {id}"));
         }
         im.set_preedit(&preedit);
+        self.pump(SETTLE * 2);
+        Ok(())
+    }
+
+    /// Start a composition in `id` that never shows marked text, as an input
+    /// method that is given up at once: GTK has then only deleted the
+    /// selection.
+    pub fn start_empty_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        let (_, im) = self.input_method(id)?;
+        im.start_empty();
         self.pump(SETTLE * 2);
         Ok(())
     }
@@ -1646,29 +1658,42 @@ impl Drop for GtkTestDriver {
 }
 
 /// The text to insert at the caret of `widget` (a `GtkText` or
-/// `GtkTextView`) so that it reads `text`. With `place_caret`, the caret
-/// is first moved where that is possible (and any selection dropped).
+/// `GtkTextView`) so that it reads `text`. With `place_caret` (a preedit is
+/// about to start), the caret is first moved where that is possible (and
+/// any selection dropped); where it is not, the text is what goes in place
+/// of the selection. The selection is then left alone: GTK deletes it on
+/// `preedit-start`.
 fn preedit_for(widget: &gtk4::Widget, text: &str, place_caret: bool) -> Option<String> {
-    let (current, caret) = if let Some(editable) = widget.dynamic_cast_ref::<gtk4::Editable>() {
-        (editable.text().to_string(), editable.position())
-    } else {
-        let view = widget.downcast_ref::<gtk4::TextView>()?;
-        let buffer = view.buffer();
-        let (start, end) = buffer.bounds();
-        (
-            buffer.text(&start, &end, true).to_string(),
-            buffer.cursor_position(),
-        )
-    };
+    let (current, caret, selection) =
+        if let Some(editable) = widget.dynamic_cast_ref::<gtk4::Editable>() {
+            (
+                editable.text().to_string(),
+                editable.position(),
+                editable.selection_bounds(),
+            )
+        } else {
+            let view = widget.downcast_ref::<gtk4::TextView>()?;
+            let buffer = view.buffer();
+            let (start, end) = buffer.bounds();
+            (
+                buffer.text(&start, &end, true).to_string(),
+                buffer.cursor_position(),
+                buffer
+                    .selection_bounds()
+                    .map(|(start, end)| (start.offset(), end.offset())),
+            )
+        };
     let chars: Vec<char> = current.chars().collect();
-    let fits = |at: usize| {
-        let before: String = chars[..at].iter().collect();
-        let after: String = chars[at..].iter().collect();
+    // What `text` has in place of the characters from `from` to `to`.
+    let between = |from: usize, to: usize| {
+        let before: String = chars[..from].iter().collect();
+        let after: String = chars[to..].iter().collect();
         (text.len() >= before.len() + after.len()
             && text.starts_with(&before)
             && text.ends_with(&after))
         .then(|| text[before.len()..text.len() - after.len()].to_string())
     };
+    let fits = |at: usize| between(at, at);
     let caret = (caret.max(0) as usize).min(chars.len());
     if let Some(insert) = fits(caret) {
         if place_caret {
@@ -1679,9 +1704,12 @@ fn preedit_for(widget: &gtk4::Widget, text: &str, place_caret: bool) -> Option<S
     if !place_caret {
         return None;
     }
-    let at = (0..=chars.len()).rev().find(|&at| fits(at).is_some())?;
-    set_caret(widget, at as i32);
-    fits(at)
+    if let Some(at) = (0..=chars.len()).rev().find(|&at| fits(at).is_some()) {
+        set_caret(widget, at as i32);
+        return fits(at);
+    }
+    let (from, to) = selection?;
+    between(from.max(0) as usize, (to.max(0) as usize).min(chars.len()))
 }
 
 fn set_caret(widget: &gtk4::Widget, at: i32) {
