@@ -64,7 +64,7 @@
 //!   action's handler block, so programmatic changes and clamps never emit
 //!   `SelectionChanged`.
 //! * **Switch** — a bare `UISwitch`. Its native 51×31 pt footprint cannot be
-//!   resized, so a plain container view owns the protocol frame (40×22 by
+//!   resized, so a plain container view owns the protocol frame (54×24 by
 //!   default) and the switch is scaled (affine transform) and centered
 //!   inside it — the same trick as the composed checkbox's mini-switch,
 //!   with the scale derived from the frame instead of fixed.
@@ -136,7 +136,7 @@ const CHECKBOX_SWITCH_SCALE: CGFloat = 20.0 / 51.0;
 
 /// `UISwitch`'s fixed native footprint (UIKit ignores frame sizes for it).
 /// A standalone `Switch` is scaled by `frame / native` (capped at 1×) and
-/// centered in its protocol frame, which defaults to 40×22 logical points.
+/// centered in its protocol frame, which defaults to 54×24 logical points.
 const SWITCH_NATIVE_W: CGFloat = 51.0;
 const SWITCH_NATIVE_H: CGFloat = 31.0;
 
@@ -1003,7 +1003,7 @@ impl Shared {
             ));
         }
         if let NativeWidget::Switch { switch_, .. } = &entry.native {
-            // Scale the fixed-size native switch to fit the frame (40×22 by
+            // Scale the fixed-size native switch to fit the frame (54×24 by
             // default) and center it; the cap at 1× means a larger frame
             // just centers the control, per the contract. `center` is in the
             // container's coordinates and is transform-safe.
@@ -2038,6 +2038,7 @@ impl Backend for IosBackend {
             AluError::Backend("IosBackend::run must be called on the main thread".into())
         })?;
         core.set_measurer(UiKitMeasurer::new());
+        core.set_metrics(crate::ios_metrics::IosMetrics);
         PENDING_CORE.with(|slot| *slot.borrow_mut() = Some(core));
         let delegate_class = NSString::from_class(AppDelegate::class());
         // Never returns; the delegate picks the core up from PENDING_CORE.
