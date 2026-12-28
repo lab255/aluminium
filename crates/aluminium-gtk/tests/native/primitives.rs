@@ -7,6 +7,7 @@ use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Mutation, Prop};
 use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::{GtkTestDriver, ShapeColors};
 use gtk4::prelude::*;
@@ -122,6 +123,10 @@ pub const CASES: &[Case] = &[
     (
         "a_press_handed_to_the_sibling_beneath_is_like_any_other",
         a_press_handed_to_the_sibling_beneath_is_like_any_other,
+    ),
+    (
+        "a_press_on_a_disabled_widget_is_nobodys",
+        a_press_on_a_disabled_widget_is_nobodys,
     ),
     (
         "a_press_in_a_pane_of_a_split_view_is_the_panes",
@@ -1593,6 +1598,103 @@ fn a_press_let_through_to_a_button_is_the_buttons_or_nobodys() {
         assert_eq!(clicked, !hover, "{:?}", driver.events());
         assert_eq!(pointer_events(&driver), [], "hover: {hover}");
     }
+}
+
+/// A disabled widget takes its press, and nothing comes of it, for what is
+/// beneath it, what it is in and itself. What lets a press through does so
+/// disabled too.
+fn a_press_on_a_disabled_widget_is_nobodys() {
+    // What is disabled, whether something with a tooltip lies over it, and
+    // whether the press is for the surface beneath.
+    let cases = [
+        ("button", false, false),
+        ("button", true, false),
+        ("surface", false, false),
+        ("surface", true, false),
+        ("reachable", true, false),
+        ("label", false, true),
+        ("label", true, true),
+        ("group", false, true),
+        ("inside", false, false),
+    ];
+    let mut wrong = Vec::new();
+    for (what, covered, goes_on) in cases {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let part = || Surface::new().width(120.0).height(60.0);
+                    let up = Edges {
+                        top: -60.0,
+                        ..Edges::default()
+                    };
+                    let button = || Button::new("Off").width(120.0).height(60.0).enabled(false);
+                    let beneath = part().test_id("beneath").on_click(|| {});
+                    if what == "inside" {
+                        return Column::new()
+                            .align(Align::Start)
+                            .child(beneath.child(button()))
+                            .into();
+                    }
+                    let off: View = match what {
+                        "button" => button().margin(up).into(),
+                        "surface" => part().margin(up).test_id("off").on_click(|| {}).into(),
+                        "reachable" => part()
+                            .margin(up)
+                            .test_id("off")
+                            .focusable(true)
+                            .on_click(|| {})
+                            .into(),
+                        "label" => Text::new("Off")
+                            .width(120.0)
+                            .height(60.0)
+                            .margin(up)
+                            .test_id("off")
+                            .into(),
+                        _ => part()
+                            .margin(up)
+                            .test_id("off")
+                            .child(Text::new("In").width(120.0).height(60.0))
+                            .into(),
+                    };
+                    let mut all = Column::new().align(Align::Start).child(beneath).child(off);
+                    if covered {
+                        all = all.child(part().margin(up).tooltip("Over"));
+                    }
+                    all.into()
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let beneath = by_test_id(app(), "beneath");
+        if !matches!(what, "button" | "inside") {
+            // As the themed controls do it: apps have no such setting.
+            let id = by_test_id(app(), "off");
+            let prop = Prop::Enabled(false);
+            driver.apply_mutations(vec![Mutation::SetProp { id, prop }]);
+        }
+        driver.pointer_move(beneath, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        let clicks: Vec<_> = driver
+            .events()
+            .iter()
+            .filter(|e| matches!(e, Event::Clicked { .. } | Event::Pointer(_)))
+            .cloned()
+            .collect();
+        let expected = match goes_on {
+            true => vec![Event::Clicked { id: beneath }],
+            false => Vec::new(),
+        };
+        if clicks != expected {
+            wrong.push(format!("{what}, covered: {covered}: {clicks:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The split view denies its own drag for a press that is on no divider, and

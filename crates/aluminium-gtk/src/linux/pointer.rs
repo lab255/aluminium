@@ -495,21 +495,23 @@ pub(crate) fn watch_grab(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) 
 enum Taker {
     /// A surface or shape that takes presses.
     Ours(WidgetId, gtk4::Widget),
-    /// A native control.
-    Control(gtk4::Widget),
+    /// A native control, or anything that is disabled: it has the press, and
+    /// no other widget gets it.
+    Other(gtk4::Widget),
 }
 
 impl Taker {
     fn root(&self) -> &gtk4::Widget {
         match self {
-            Taker::Ours(_, root) | Taker::Control(root) => root,
+            Taker::Ours(_, root) | Taker::Other(root) => root,
         }
     }
 }
 
 /// The topmost visible widget among `widgets` (in sibling order) and in them
 /// that takes a press at `(x, y)` of `window`, as `HeadlessUi::hit_test`
-/// finds it. Insensitive widgets are left out, as GTK does.
+/// finds it. GTK's own search leaves insensitive widgets out; here they have
+/// their presses, and what lets a press through does so disabled too.
 fn taker(
     state: &super::State,
     window: &gtk4::Widget,
@@ -518,7 +520,7 @@ fn taker(
 ) -> Option<Taker> {
     let at = gtk4::graphene::Point::new(x as f32, y as f32);
     widgets.iter().rev().find_map(|widget| {
-        if !widget.is_mapped() || !widget.is_sensitive() {
+        if !widget.is_mapped() {
             return None;
         }
         let local = window.compute_point(widget, &at)?;
@@ -534,7 +536,14 @@ fn taker(
         };
         let entry = state.widgets.get(id)?;
         let takes = entry.state.clickable || !entry.state.pointer_mask.is_empty();
-        let ours = || takes.then(|| Taker::Ours(*id, widget.clone()));
+        // (One the arrows reach stays sensitive.)
+        let enabled = widget.is_sensitive() && !canvas.is_some_and(Canvas::is_disabled);
+        let ours = || {
+            takes.then(|| match enabled {
+                true => Taker::Ours(*id, widget.clone()),
+                false => Taker::Other(widget.clone()),
+            })
+        };
         match &entry.native {
             Native::Surface { canvas, .. } => inside(canvas).or_else(ours),
             Native::Shape { .. } => ours(),
@@ -542,7 +551,7 @@ fn taker(
             Native::Scroll { content, .. } => inside(content),
             Native::Label(label) if !label.is_selectable() => None,
             Native::Picture(_) | Native::Separator(_) | Native::Progress { .. } => None,
-            _ => Some(Taker::Control(widget.clone())),
+            _ => Some(Taker::Other(widget.clone())),
         }
     })
 }
@@ -626,7 +635,7 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
         };
         let (id, root) = match let_through(&shared, &window, press) {
             None => return glib::Propagation::Proceed,
-            Some(Taker::Control(_)) => return glib::Propagation::Stop,
+            Some(Taker::Other(_)) => return glib::Propagation::Stop,
             Some(Taker::Ours(id, root)) => (id, root),
         };
         // With no pointer events, it has a gesture for its clicks, which
