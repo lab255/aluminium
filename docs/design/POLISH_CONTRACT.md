@@ -331,7 +331,7 @@ without it.
 | G9 | `examples/showcase-settings` | The accounts list has no fill, so the group's surface shows. A theme edit round the list (`ThemeScope::modify`): the library has no list style for this yet |
 | G11 | `examples/showcase-settings` | The banner's slot is hidden with the banner, and its gap with it |
 | W16 | `examples/showcase-settings` | Quiet hours are two `TimePicker`s: two-digit minutes, on the user's 12 or 24 hour clock |
-| G20 | `examples/showcase-notes` | Title and body are borderless and share one text edge at both sides. The app makes up for the platforms' different text insets (`editor_text_margins`): 2 and 5 on macOS, 2 and 0 on GNOME, both measured in captures; none on Windows, not measured |
+| G20 | `examples/showcase-notes` | Title and body are borderless and share one text edge at both sides. The app makes up for the platforms' different text insets (`editor_text_margins`): 2 and 5 on macOS, 2 and 0 on GNOME, both measured in captures; none on Windows, where a capture shows both at one inset, to a pixel |
 | G21, headings over lists on Windows | `examples/showcase-notes` | The heading starts at the rows' text, from `row_inset` (12 on Windows) |
 | G22 | `examples/showcase-notes` | Both panes keep room for one empty state of the same height, so icons and titles line up |
 | W10 | `examples/theme-rs` | “Platform default” shows the automatic choice; View > Native Controls Only shows “Forced native” |

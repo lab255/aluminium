@@ -1447,7 +1447,7 @@ fn empty_state(s: &Notes) -> View {
 
 /// How far in from its frame each platform's own controls draw their text
 /// without a frame: a text field's, and a text area's. Measured in captures.
-/// Windows' are drawn by the theme, whose plain fields have no inset.
+/// Windows' two are the same, to a pixel: there is nothing to make up for.
 fn plain_text_insets(platform: Platform) -> (f32, f32) {
     match platform {
         // The field's cell; the text view's line fragment padding.
