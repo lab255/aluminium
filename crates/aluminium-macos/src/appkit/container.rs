@@ -84,7 +84,8 @@ impl super::app::Shared {
                 })
             };
             if let Some(view) = view {
-                view.scrollRectToVisible(view.bounds());
+                let slot = super::pickers::field_outsets(&view).slot(view.bounds());
+                view.scrollRectToVisible(slot);
             }
         }
     }

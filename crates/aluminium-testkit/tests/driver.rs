@@ -1060,3 +1060,59 @@ fn the_reference_takes_the_size_the_platform_gives_after_a_scale_change() {
         (512.0, 384.0, 2.0)
     );
 }
+
+/// Cells in as many columns as the window has room for, each row matched by
+/// its place: a change of the width builds some cells again, not all.
+fn wrapping() -> App {
+    use aluminium_core::use_window_size;
+    App::new().window(
+        Window::new("Swatches", || {
+            let size = use_window_size();
+            let columns = memo(move || if size.get().width < 1060.0 { 3 } else { 4 });
+            Dyn::new(move || {
+                let cells: Vec<usize> = (0..12).collect();
+                let rows = cells.chunks(columns.get()).map(|row| {
+                    let row = row.iter().map(|i| Text::new(format!("cell {i}")).into());
+                    Row::new().children(row.collect::<Vec<View>>()).into()
+                });
+                Column::new().children(rows.collect::<Vec<View>>()).into()
+            })
+            .into()
+        })
+        .size(1100.0, 720.0),
+    )
+}
+
+/// The kit playground on CI's 1024-point screens: the platform opens the
+/// window narrower than the app asks for, after its core built the app. The
+/// reference takes the same way there, so their ids name the same widgets.
+/// Built at either size alone, or not told, it is refused.
+#[test]
+fn an_uncompared_reference_takes_the_size_the_platform_opened_a_window_at() {
+    let clamped = || {
+        let mut driver = HeadlessDriver::new(wrapping());
+        let (width, height) = (1024.0, 661.0);
+        driver.perform_window(WindowId(1), &WindowAction::Resize { width, height });
+        driver
+    };
+    let scenario = Scenario::new("opened", wrapping).capture("opened");
+    let mut target = DriverTarget::uncompared(clamped(), wrapping());
+    let report = run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    let layout = &report.captures[0].layout;
+    assert!(layout.contains("1024x661"), "{layout}");
+
+    let mut untold = DriverTarget::new(clamped(), wrapping());
+    untold.compare = false;
+    let error = run(&scenario, &mut untold).expect_err("the reference is wider");
+    assert!(
+        error.message.contains("their ids name different widgets"),
+        "{error}"
+    );
+    // One that builds other widgets is refused at the platform's size too.
+    let mut other = DriverTarget::uncompared(clamped(), removable(0));
+    assert!(run(&scenario, &mut other).is_err());
+    // A compared run still reports the size.
+    let mut compared = DriverTarget::new(clamped(), wrapping());
+    let error = run(&scenario, &mut compared).expect_err("compared");
+    assert!(error.message.contains("content size"), "{error}");
+}

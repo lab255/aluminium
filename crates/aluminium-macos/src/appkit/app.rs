@@ -967,28 +967,32 @@ impl Shared {
                 }
             }
             Mutation::SetFrame { id, frame } => {
+                let slot = ns_rect(frame);
                 let view = {
                     let st = self.state.borrow();
                     st.widgets.get(&id).map(|entry| {
+                        let rect = match &entry.widget {
+                            NativeWidget::DatePicker(picker) => picker.frame_in(slot),
+                            _ => slot,
+                        };
                         (
                             entry.view().retain(),
                             matches!(entry.widget, NativeWidget::Switch(_)),
+                            rect,
                         )
                     })
                 };
                 match view {
-                    Some((view, is_switch)) => {
+                    Some((view, is_switch, mut rect)) => {
                         // Surface tracking areas need no per-frame rebuild:
                         // they are created with `InVisibleRect`, which
                         // follows the view's geometry automatically.
-                        let rect = if is_switch {
+                        if is_switch {
                             // NSSwitch draws distorted when stretched: keep
                             // the control at its natural fitting size and
                             // center it in the core's frame instead.
-                            super::button::centered_natural(&view, ns_rect(frame))
-                        } else {
-                            ns_rect(frame)
-                        };
+                            rect = super::button::centered_natural(&view, rect);
+                        }
                         let animate = self.frame_animates(id);
                         self.animated(animate, || {
                             view.setFrame(rect);

@@ -1,0 +1,239 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Controls" 960x640
+  SplitView #1 [0,0 960x640]
+    Surface #2 [0,0 240x640]
+      Scroll #3 [0,0 240x640]
+        Label #4 "Components" [4,4 232x13]
+        Surface #5 [4,29 232x256]
+          Surface #6 [2,2 228x36]
+            Image #7 [6,10 16x16]
+            Label #8 "Controls" [28,10 194x16]
+          Surface #9 [2,38 228x36]
+            Image #10 [6,10 16x16]
+            Label #11 "Text" [28,10 194x16]
+          Surface #12 [2,74 228x36]
+            Image #13 [6,10 16x16]
+            Label #14 "Forms" [28,10 194x16]
+          Surface #15 [2,110 228x36]
+            Image #16 [6,10 16x16]
+            Label #17 "Lists" [28,10 194x16]
+          Surface #18 [2,146 228x36]
+            Image #19 [6,10 16x16]
+            Label #20 "Dialogs" [28,10 194x16]
+          Surface #21 [2,182 228x36]
+            Image #22 [6,10 16x16]
+            Label #23 "Navigation" [28,10 194x16]
+          Surface #24 [2,218 228x36]
+            Image #25 [6,10 16x16]
+            Label #26 "Feedback" [28,10 194x16]
+        Label #27 "System" [4,297 232x13]
+        Surface #28 [4,322 232x76]
+          Surface #29 [2,2 228x36]
+            Image #30 [6,10 16x16]
+            Label #31 "Layout" [28,10 194x16]
+          Surface #32 [2,38 228x36]
+            Image #33 [6,10 16x16]
+            Label #34 "Design kit" [28,10 194x16]
+    Scroll #204 [0,0 719x640]
+      Label #205 "Color pickers" [10,24 699x29]
+      Surface #206 [12,77 695x101]
+      Surface #207 [12,77 0x0] hidden
+      Label #208 "Design" [12,77 0x0] hidden
+      Label #209 "Design" [26,77 0x0] hidden
+      Label #210 "Design" [24,94 47x16]
+      Select #211 [586,85 107x34] selected=0
+      Divider #212 [26,127 681x1]
+      Surface #213 [12,77 0x0] hidden
+      Label #214 "Enabled" [12,77 0x0] hidden
+      Label #215 "Enabled" [26,132 0x0] hidden
+      Label #216 "Enabled" [24,145 54x16]
+      Switch #217 [647,140 46x26] checked
+      Label #218 "Wells and swatches" [10,202 340x16]
+      Surface #219 [12,230 336x326]
+        Surface #220 [14,8 308x310]
+        Surface #221 [14,8 0x0] hidden
+        Label #222 "Accent" [14,8 0x0] hidden
+        Label #223 "Accent" [12,8 312x16]
+        Label #224 "Accent" [14,30 0x0] hidden
+        ColorWell #225 [14,30 49x34]
+        Divider #226 [14,64 0x0] hidden
+        Surface #227 [14,8 0x0] hidden
+        Label #228 "Highlight" [14,8 0x0] hidden
+        Label #229 "Highlight" [12,70 312x16]
+        Label #230 "Highlight" [14,92 0x0] hidden
+        ColorWell #231 [14,92 49x34]
+        Divider #232 [14,126 0x0] hidden
+        Surface #233 [14,8 0x0] hidden
+        Label #234 "Tag" [14,8 0x0] hidden
+        Label #235 "Tag" [12,132 312x16]
+        Label #236 "Tag" [14,154 0x0] hidden
+        Surface #237 [14,154 204x34]
+          Surface #238 [0,0 34x34]
+            Surface #239 [0,0 34x34]
+            Surface #240 [1,0 32x32]
+              Surface #241 [2,2 28x28]
+                Shape #242 [0,0 0x0] hidden
+          Surface #243 [34,0 34x34]
+            Surface #244 [0,0 34x34]
+            Surface #245 [1,0 32x32]
+              Surface #246 [2,2 28x28]
+                Shape #247 [0,0 0x0] hidden
+          Surface #248 [68,0 34x34]
+            Surface #249 [0,0 34x34]
+            Surface #250 [1,0 32x32]
+              Surface #251 [2,2 28x28]
+                Shape #252 [6,6 17x17]
+          Surface #253 [102,0 34x34]
+            Surface #254 [0,0 34x34]
+            Surface #255 [1,0 32x32]
+              Surface #256 [2,2 28x28]
+                Shape #257 [0,0 0x0] hidden
+          Surface #258 [136,0 34x34]
+            Surface #259 [0,0 34x34]
+            Surface #260 [1,0 32x32]
+              Surface #261 [2,2 28x28]
+                Shape #262 [0,0 0x0] hidden
+          Surface #263 [170,0 34x34]
+            Surface #264 [0,0 34x34]
+            Surface #265 [1,0 32x32]
+              Surface #266 [2,2 28x28]
+                Shape #267 [0,0 0x0] hidden
+        Divider #268 [14,188 0x0] hidden
+        Surface #269 [14,8 0x0] hidden
+        Label #270 "Folder" [14,8 0x0] hidden
+        Label #271 "Folder" [12,194 312x16]
+        Label #272 "Folder" [14,216 0x0] hidden
+        Surface #273 [14,216 238x102]
+          Surface #274 [0,0 34x34]
+            Surface #275 [0,0 34x34]
+            Surface #276 [1,0 32x32]
+              Surface #277 [2,2 28x28]
+                Shape #278 [0,0 0x0] hidden
+          Surface #279 [34,0 34x34]
+            Surface #280 [0,0 34x34]
+            Surface #281 [1,0 32x32]
+              Surface #282 [2,2 28x28]
+                Shape #283 [0,0 0x0] hidden
+          Surface #284 [68,0 34x34]
+            Surface #285 [0,0 34x34]
+            Surface #286 [1,0 32x32]
+              Surface #287 [2,2 28x28]
+                Shape #288 [0,0 0x0] hidden
+          Surface #289 [102,0 34x34]
+            Surface #290 [0,0 34x34]
+            Surface #291 [1,0 32x32]
+              Surface #292 [2,2 28x28]
+                Shape #293 [0,0 0x0] hidden
+          Surface #294 [136,0 34x34]
+            Surface #295 [0,0 34x34]
+            Surface #296 [1,0 32x32]
+              Surface #297 [2,2 28x28]
+                Shape #298 [0,0 0x0] hidden
+          Surface #299 [170,0 34x34]
+            Surface #300 [0,0 34x34]
+            Surface #301 [1,0 32x32]
+              Surface #302 [2,2 28x28]
+                Shape #303 [0,0 0x0] hidden
+          Surface #304 [204,0 34x34]
+            Surface #305 [0,0 34x34]
+            Surface #306 [1,0 32x32]
+              Surface #307 [2,2 28x28]
+                Shape #308 [0,0 0x0] hidden
+          Surface #309 [0,34 34x34]
+            Surface #310 [0,0 34x34]
+            Surface #311 [1,0 32x32]
+              Surface #312 [2,2 28x28]
+                Shape #313 [0,0 0x0] hidden
+          Surface #314 [34,34 34x34]
+            Surface #315 [0,0 34x34]
+            Surface #316 [1,0 32x32]
+              Surface #317 [2,2 28x28]
+                Shape #318 [0,0 0x0] hidden
+          Surface #319 [68,34 34x34]
+            Surface #320 [0,0 34x34]
+            Surface #321 [1,0 32x32]
+              Surface #322 [2,2 28x28]
+                Shape #323 [0,0 0x0] hidden
+          Surface #324 [102,34 34x34]
+            Surface #325 [0,0 34x34]
+            Surface #326 [1,0 32x32]
+              Surface #327 [2,2 28x28]
+                Shape #328 [0,0 0x0] hidden
+          Surface #329 [136,34 34x34]
+            Surface #330 [0,0 34x34]
+            Surface #331 [1,0 32x32]
+              Surface #332 [2,2 28x28]
+                Shape #333 [0,0 0x0] hidden
+          Surface #334 [170,34 34x34]
+            Surface #335 [0,0 34x34]
+            Surface #336 [1,0 32x32]
+              Surface #337 [2,2 28x28]
+                Shape #338 [0,0 0x0] hidden
+          Surface #339 [204,34 34x34]
+            Surface #340 [0,0 34x34]
+            Surface #341 [1,0 32x32]
+              Surface #342 [2,2 28x28]
+                Shape #343 [0,0 0x0] hidden
+          Surface #344 [0,68 34x34]
+            Surface #345 [0,0 34x34]
+            Surface #346 [1,0 32x32]
+              Surface #347 [2,2 28x28]
+                Shape #348 [0,0 0x0] hidden
+          Surface #349 [34,68 34x34]
+            Surface #350 [0,0 34x34]
+            Surface #351 [1,0 32x32]
+              Surface #352 [2,2 28x28]
+                Shape #353 [0,0 0x0] hidden
+      Label #354 "Panel" [370,202 339x16]
+      Surface #355 [372,230 335x333]
+        Surface #356 [14,8 238x317]
+          Surface #357 [1,0 237x159]
+          Surface #358 [3,2 233x155]
+            Surface #359 [0,0 233x155]
+              Shape #360 [1,1 231x153]
+              Shape #361 [1,1 231x153]
+              Shape #362 [1,1 231x153]
+              Surface #363 [159,27 20x20]
+            Surface #364 [231,0 2x155]
+          Surface #365 [3,163 233x34]
+            Surface #366 [0,7 233x20]
+              Shape #367 [1,1 231x18]
+            Surface #368 [9,7 20x20]
+          Surface #369 [3,197 233x34]
+            Surface #370 [0,7 233x20]
+              Shape #371 [1,1 231x18]
+            Surface #372 [212,7 21x20]
+          Surface #373 [3,237 62x34]
+          TextInput #374 "#CC5C33FF" [71,237 165x34]
+          Surface #375 [0,283 238x34]
+            Surface #376 [0,0 34x34]
+              Surface #377 [0,0 34x34]
+              Surface #378 [1,0 32x32]
+                Surface #379 [2,2 28x28]
+                  Shape #380 [0,0 0x0] hidden
+            Surface #381 [34,0 34x34]
+              Surface #382 [0,0 34x34]
+              Surface #383 [1,0 32x32]
+                Surface #384 [2,2 28x28]
+                  Shape #385 [0,0 0x0] hidden
+            Surface #386 [68,0 34x34]
+              Surface #387 [0,0 34x34]
+              Surface #388 [1,0 32x32]
+                Surface #389 [2,2 28x28]
+                  Shape #390 [0,0 0x0] hidden
+            Surface #391 [102,0 34x34]
+              Surface #392 [0,0 34x34]
+              Surface #393 [1,0 32x32]
+                Surface #394 [2,2 28x28]
+                  Shape #395 [0,0 0x0] hidden
+            Surface #396 [136,0 34x34]
+              Surface #397 [0,0 34x34]
+              Surface #398 [1,0 32x32]
+                Surface #399 [2,2 28x28]
+                  Shape #400 [0,0 0x0] hidden
+            Surface #401 [170,0 34x34]
+              Surface #402 [0,0 34x34]
+              Surface #403 [1,0 32x32]
+                Surface #404 [2,2 28x28]
+                  Shape #405 [0,0 0x0] hidden

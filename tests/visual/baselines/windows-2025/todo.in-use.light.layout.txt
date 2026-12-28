@@ -8,26 +8,26 @@ window 1 "Todos" 400x520
     Surface #6 [24,64 352x392]
       Scroll #7 [0,0 352x392]
         Surface #14 [2,2 348x40]
-          Label #15 "Buy milk" [8,11 261x19]
-          Surface #16 [277,10 63x20] focused
+          Label #15 "Buy milk" [12,11 253x19]
+          Surface #16 [273,10 63x20] focused
             Surface #17 [0,0 20x20]
               Shape #18 [0,0 20x20]
             Label #19 "Done" [28,1 35x19]
-          Surface #20 [0,12 3x16]
+          Surface #20 [3,12 3x16]
         Surface #21 [2,42 348x40]
-          Label #22 "Walk the dog" [8,11 261x19]
-          Surface #23 [277,10 63x20]
+          Label #22 "Walk the dog" [12,11 253x19]
+          Surface #23 [273,10 63x20]
             Surface #24 [0,0 20x20]
               Shape #25 [0,0 0x0] hidden
             Label #26 "Done" [28,1 35x19]
-          Surface #27 [0,12 3x16]
+          Surface #27 [3,12 3x16]
         Surface #28 [2,82 348x40]
-          Label #29 "Call the plumber" [8,11 261x19]
-          Surface #30 [277,10 63x20]
+          Label #29 "Call the plumber" [12,11 253x19]
+          Surface #30 [273,10 63x20]
             Surface #31 [0,0 20x20]
               Shape #32 [0,0 0x0] hidden
             Label #33 "Done" [28,1 35x19]
-          Surface #34 [0,12 3x16]
+          Surface #34 [3,12 3x16]
       Image #8 [136,125 80x80] hidden
       Label #9 "Nothing to Do" [105,213 143x27] hidden
       Label #10 "Add a task above to get started." [77,248 199x19] hidden
