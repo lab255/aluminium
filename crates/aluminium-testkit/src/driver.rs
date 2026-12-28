@@ -154,12 +154,14 @@ pub trait TestDriverExt: BackendTestDriver {
     /// in production mode installs its own there; a test driver in heuristic
     /// mode keeps the core's defaults, which report macOS.
     ///
-    /// [`DriverTarget`] runs its shadow on this same value, whole: the
+    /// [`DriverTarget`] starts its shadow on this same value, whole: the
     /// idiom follows the platform (a Windows sidebar ends in a Settings
     /// button, a GNOME app presents its settings as a dialog), and a builder
     /// may read the body font, the spacing or a colour from `use_theme()`
     /// and build other widgets for it, with other ids. `None` (the default):
     /// the driver does not say, and the shadow keeps the core's defaults.
+    /// After launch only the scroll metrics follow a replacement, as
+    /// when AppKit switches between overlay and legacy scrollers.
     fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
         None
     }
@@ -581,6 +583,15 @@ impl<D: TestDriverExt> DriverTarget<D> {
         }
     }
 
+    /// A native event can replace the metrics object after the shadow
+    /// has started. Follow the platform's scroll style, never a measured
+    /// widget width: an incorrect native gutter must still fail.
+    fn sync_scroll_metrics(&mut self) {
+        if let Some(metrics) = self.driver.installed_metrics() {
+            self.shadow.set_scroll_metrics(metrics.scroll_metrics());
+        }
+    }
+
     /// Give the shadow the insets the platform's windows report, where
     /// the driver reads them (`TestDriverExt::window_insets`). The shadow
     /// ignores them unless the backend declares `window_insets`, as the
@@ -606,6 +617,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// ([`TestDriverExt::core_order`]). The two agree unless the caller
     /// turned [`check_ids`](Self::check_ids) off.
     fn retire(&mut self) {
+        self.sync_scroll_metrics();
         self.sync_openings();
         self.sync_insets();
         let shadow_now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
@@ -1066,6 +1078,10 @@ fn has_text(kind: WidgetKind) -> bool {
 }
 
 impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
+    fn begin_step(&mut self, _: usize, _: &str) {
+        self.sync_scroll_metrics();
+    }
+
     fn tree(&self) -> Tree {
         self.driver_tree()
     }
@@ -1366,6 +1382,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
             .driver
             .web_failures(id, at_least, WEB_FAILURE_WAIT)
             .ok_or_else(|| crate::native::hooks::missing_readback_named("web_failures"))?;
+        self.sync_scroll_metrics();
         let reference = self.shadow.web_failures(id, at_least)?;
         if have == reference {
             Ok(have)
@@ -1435,6 +1452,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         motion: Motion,
     ) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
+        self.sync_scroll_metrics();
         let mut image = TestDriverExt::capture(&mut self.driver, window)?;
         if !self.driver.controls_animate() {
             return Ok(image);
@@ -1442,6 +1460,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         let mut same = 0;
         for _ in 0..REST_LIMIT {
             self.driver.pump(REST_FRAME);
+            self.sync_scroll_metrics();
             let next = TestDriverExt::capture(&mut self.driver, window)?;
             let still = (next.width, next.height) == (image.width, image.height)
                 && next.pixels == image.pixels;

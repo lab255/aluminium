@@ -63,6 +63,11 @@ mod native {
 
     type CaseFn = fn() -> Result<(), String>;
     pub const CASES: &[(&str, CaseFn)] = &[
+        #[cfg(target_os = "macos")]
+        (
+            "the_reference_follows_scroller_changes_but_checks_native_widths",
+            the_reference_follows_scroller_changes_but_checks_native_widths,
+        ),
         (
             "the_row_step_runs_after_layout_and_before_every_native_paint",
             row_step::runs_before_every_native_paint,
@@ -107,6 +112,48 @@ mod native {
             linux::a_capture_of_a_squeezed_window_is_what_it_shows,
         ),
     ];
+
+    /// A style change after launch replaces the driver's metrics. The native
+    /// and reference frames must still compare at their new widths.
+    #[cfg(target_os = "macos")]
+    fn the_reference_follows_scroller_changes_but_checks_native_widths() -> Result<(), String> {
+        use aluminium_testkit::{Locator, ScenarioTarget};
+        use objc2_app_kit::NSScrollerStyle;
+
+        let scenario = aluminium_testkit::conformance::scenarios()
+            .into_iter()
+            .find(|s| s.name == "scroll-to-visible")
+            .unwrap();
+        let mut native = aluminium_testkit::native::launch(scenario.app())?;
+        native.driver.set_scroller_style(NSScrollerStyle::Overlay);
+        let mut target = DriverTarget::new(native, scenario.app());
+        let jump = Locator::from("Jump").resolve(&target.tree())?;
+        let button = target.driver.driver.view(jump).unwrap();
+        let full = button.frame().size;
+        for style in [NSScrollerStyle::Legacy, NSScrollerStyle::Overlay] {
+            target.driver.driver.set_scroller_style(style);
+            target.wait(0);
+            let problems = target.tree().problems;
+            if !problems.is_empty() {
+                return Err(problems.join("\n"));
+            }
+            let width = button.frame().size.width;
+            assert_eq!(width < full.width, style == NSScrollerStyle::Legacy);
+        }
+
+        // A stale native gutter with overlay metrics is still a fault.
+        let mut wrong = full;
+        wrong.width -= 17.0;
+        button.setFrameSize(wrong);
+        target.wait(0);
+        let problems = target.tree().problems;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with(&format!("{jump} Button: frame is ")),
+            "{problems:?}"
+        );
+        Ok(())
+    }
 
     /// A sidebar with settings: on Windows it ends in a Settings button,
     /// built before the content, so a reference on another platform numbers
