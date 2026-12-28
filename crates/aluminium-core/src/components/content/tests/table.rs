@@ -3328,3 +3328,174 @@ fn a_focused_hosted_control_does_not_stay_in_another_collection() {
         }
     }
 }
+
+/// New rows and a new selection from one handler: the app's word is the
+/// last one, in every kind of list, whatever became of the rows selected
+/// before (W6-BF: the list wrote its old selection, or none, over it).
+#[test]
+fn a_selection_set_with_new_rows_wins() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Source {
+        Store,
+        Closure,
+    }
+    let rows = |ids: &[u32]| -> Vec<Vm> {
+        let all = vms(40);
+        ids.iter().map(|i| all[*i as usize].clone()).collect()
+    };
+    let views = ["list", "table", "sidebar"];
+    for (view, build) in views
+        .into_iter()
+        .flat_map(|v| [(v, BuildRows::Visible), (v, BuildRows::All)])
+    {
+        for (source, multiple, rows_first) in [Source::Store, Source::Closure]
+            .into_iter()
+            .flat_map(|s| [(s, false), (s, true)])
+            .flat_map(|(s, m)| [(s, m, false), (s, m, true)])
+        {
+            let what = format!(
+                "{view} {build:?}, {source:?}, multiple {multiple}, rows first {rows_first}"
+            );
+            let first: Vec<u32> = (0..20).collect();
+            let store = RowStore::new(rows(&first));
+            let items = signal(rows(&first));
+            let one = signal(Some(5u32));
+            let many = signal(vec![5u32, 6]);
+            let mut ui = {
+                let store = store.clone();
+                run(macos(), 480.0, 400.0, move || {
+                    if view == "table" {
+                        let table = match source {
+                            Source::Store => Table::from_store(&store, |vm: &Vm| vm.id),
+                            Source::Closure => Table::new(move || items.get(), |vm: &Vm| vm.id),
+                        };
+                        let table = table
+                            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                                Cell::text(vm.name.clone())
+                            }))
+                            .build_rows(build);
+                        return match multiple {
+                            true => table.multi_selection(many).into(),
+                            false => table.selection(one).into(),
+                        };
+                    }
+                    let row = |vm: &Vm| ListRow::new(vm.name.clone());
+                    let list = match source {
+                        Source::Store => List::from_store(&store, |vm: &Vm| vm.id, row),
+                        Source::Closure => List::new(move || items.get(), |vm: &Vm| vm.id, row),
+                    };
+                    let list = list.build_rows(build).style(match view {
+                        "sidebar" => crate::components::content::ListStyle::Sidebar,
+                        _ => crate::components::content::ListStyle::Plain,
+                    });
+                    match multiple {
+                        true => list.multi_selection(many).into(),
+                        false => list.selection(one).into(),
+                    }
+                })
+            };
+            let write = |ids: &[u32], select: Option<&[u32]>| {
+                crate::reactive::batch(|| {
+                    let set_rows = || match source {
+                        Source::Store => store.set_all(rows(ids)),
+                        Source::Closure => items.set(rows(ids)),
+                    };
+                    if rows_first {
+                        set_rows();
+                    }
+                    if let Some(keys) = select {
+                        one.set(keys.first().copied());
+                        many.set(keys.to_vec());
+                    }
+                    if !rows_first {
+                        set_rows();
+                    }
+                });
+            };
+            let table = ui
+                .widgets
+                .iter()
+                .find(|(_, w)| w.kind == WidgetKind::Table)
+                .map(|(id, _)| *id);
+            let mut check = |shown: &[u32], keys: &[u32], step: &str| {
+                ui.flush();
+                match multiple {
+                    true => assert_eq!(many.get(), keys, "{what}: {step}"),
+                    false => assert_eq!(one.get(), keys.first().copied(), "{what}: {step}"),
+                }
+                let Some(table) = table else { return };
+                let selected: Vec<u32> = ui
+                    .table(table)
+                    .selection
+                    .iter()
+                    .flat_map(|r| r.first..r.first + r.count)
+                    .map(|i| shown[i as usize])
+                    .collect();
+                let keys = &keys[..if multiple {
+                    keys.len()
+                } else {
+                    keys.len().min(1)
+                }];
+                assert_eq!(selected, keys, "{what}: {step}, drawn");
+            };
+            // The rows selected before are gone; the new ones were not there.
+            write(&[20, 21, 22, 23], Some(&[21, 23]));
+            check(&[20, 21, 22, 23], &[21, 23], "all new");
+            // The one selected before is still there.
+            write(&[21, 22, 23], Some(&[22, 23]));
+            check(&[21, 22, 23], &[22, 23], "the old one stays");
+            // The new selection takes the old one's place in the rows.
+            write(&[30, 31, 32], Some(&[31, 32]));
+            check(&[30, 31, 32], &[31, 32], "same places");
+            // None is a word too.
+            write(&[31, 32, 33], Some(&[]));
+            check(&[31, 32, 33], &[], "none");
+            // Without a word from the app the selection follows its rows.
+            write(&[31, 32, 33], Some(&[32, 33]));
+            check(&[31, 32, 33], &[32, 33], "again");
+            write(&[33, 32], None);
+            let kept: &[u32] = if multiple && table.is_some() {
+                &[33, 32]
+            } else {
+                &[32, 33]
+            };
+            check(&[33, 32], kept, "reordered");
+            write(&[35, 36], None);
+            check(&[35, 36], &[], "gone");
+        }
+    }
+}
+
+/// A selection the app set with the rows it replaced names a row that is
+/// disabled or not among the new ones: nothing is selected, and the app's
+/// signal says so. What the user then selects is written as ever.
+#[test]
+fn a_selection_set_with_rows_that_refuse_it_is_cleared() {
+    for target in [2u32, 99] {
+        let store = RowStore::new(vms(5));
+        let selection = signal(Some(1u32));
+        let shown = store.clone();
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            Table::from_store(&shown, |vm: &Vm| vm.id)
+                .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                    Cell::text(vm.name.clone())
+                }))
+                .disabled(|vm: &Vm| vm.cpu == 0)
+                .selection(selection)
+                .into()
+        });
+        let table = the_table(&ui);
+        let mut rows = vms(4);
+        rows[2].cpu = 0;
+        rows[0].cpu = 1;
+        crate::reactive::batch(|| {
+            store.set_all(rows);
+            selection.set(Some(target));
+        });
+        ui.flush();
+        assert_eq!(selection.get(), None, "{target}");
+        assert!(ui.table(table).selection.is_empty(), "{target}");
+        ui.click_row(table, 3);
+        assert_eq!(selection.get(), Some(3), "{target}");
+    }
+}

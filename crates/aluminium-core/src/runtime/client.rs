@@ -95,7 +95,8 @@ impl UiCore {
         }
         // Composites build views: the core is current while they do.
         let _current_core = CurrentCoreGuard::enter(&self.inner);
-        for op in ops {
+        let mut selections = super::tree::composite::host::Selections::of(ops);
+        for (at, op) in ops.iter().enumerate() {
             // A status item's popover closing is not the app's last
             // window closing.
             let closes = match &op {
@@ -108,7 +109,12 @@ impl UiCore {
                     .any(|w| w.id == *window && w.transient),
                 _ => false,
             };
-            super::tree::composite::host::apply_op(&self.inner, op.clone())?;
+            if selections.waits(&self.inner, at, op) {
+                continue;
+            }
+            let applied = super::tree::composite::host::apply_op(&self.inner, op.clone());
+            selections.after(&self.inner, at, applied.is_err());
+            applied?;
             // Each close that leaves no window open ends the app (under the
             // policy), wherever it falls in the batch.
             let mut inner = self.inner.borrow_mut();

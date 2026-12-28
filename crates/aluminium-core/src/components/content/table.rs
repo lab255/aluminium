@@ -1237,9 +1237,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             self.count.set(count);
         }
         self.changes.update(|n| *n += 1);
-        if changed {
-            self.write_selection();
-        }
+        self.selection_after(changed);
         self.publish_visible();
     }
 
@@ -1304,6 +1302,39 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         core.store_edits(edits, rule, reorder, &**self, out)
     }
 
+    /// The keys the app's signal holds now. Untracked.
+    fn app_keys(&self) -> Vec<K> {
+        untrack(|| match self.selection {
+            Selection::None => Vec::new(),
+            Selection::Single(sig) => sig.get().into_iter().collect(),
+            Selection::Multiple(sig) => sig.get(),
+        })
+    }
+
+    /// The rows changed, and with them the core's selection (`changed`). A
+    /// selection the app set in the same update is the last word, though
+    /// its effect has not run yet: it is taken on the new rows, not
+    /// overwritten with what is left of the one before.
+    fn selection_after(self: &Rc<Self>, changed: bool) {
+        let seen = {
+            let written = self.written_keys.borrow();
+            let written = written.as_deref().unwrap_or_default();
+            untrack(|| match self.selection {
+                Selection::None => true,
+                Selection::Single(sig) => sig.with(|key| key.as_slice() == written),
+                Selection::Multiple(sig) => sig.with(|keys| *keys == written),
+            })
+        };
+        if !seen {
+            // The rows' indexes are not those of the last write.
+            *self.written.borrow_mut() = Some(self.core.borrow().selected());
+            self.app_selected(self.app_keys());
+        }
+        if changed || !seen {
+            self.write_selection();
+        }
+    }
+
     /// The app's selection signal changed: select its keys.
     fn app_selected(self: &Rc<Self>, keys: Vec<K>) {
         if self.table().is_none() {
@@ -1316,6 +1347,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let mut rows: Vec<u32> = keys.iter().filter_map(|k| self.index_of(k)).collect();
         rows.sort_unstable();
         if self.written.borrow().as_ref() == Some(&rows) {
+            // The same rows, said otherwise (another order): seen.
+            *self.written_keys.borrow_mut() = Some(keys);
             return;
         }
         let lead = match self.selection {
@@ -1411,9 +1444,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             .rows_changed(&ids, info, &**self, &mut out);
         self.apply(out);
         self.changes.update(|n| *n += 1);
-        if changed {
-            self.write_selection();
-        }
+        self.selection_after(changed);
     }
 
     fn mounted(self: &Rc<Self>, taken_over: Option<crate::rows::core::Carried>) {
@@ -1434,11 +1465,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.apply(out);
         self.handle.set_carried(self.revision.clone());
         // The app's selection, now that rows have ids.
-        let selected: Vec<K> = untrack(|| match self.selection {
-            Selection::None => Vec::new(),
-            Selection::Single(sig) => sig.get().into_iter().collect(),
-            Selection::Multiple(sig) => sig.get(),
-        });
+        let selected = self.app_keys();
         if !selected.is_empty() {
             self.app_selected(selected);
         }

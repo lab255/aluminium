@@ -412,6 +412,75 @@ fn is_unset(prop: &Prop) -> bool {
         Prop::AccessibilityLabel(text) | Prop::AccessibilityHelp(text) if text.is_empty())
 }
 
+/// The `selected` writes of one op batch that come before the rows they are
+/// of. Each op runs its effects at once, so a selection written before the
+/// rows would be refused for rows that are not there yet. It waits for the
+/// batch's last write of the same node's rows: the client's selection is
+/// the last word, whichever of the two it wrote first.
+#[derive(Default)]
+pub(crate) struct Selections {
+    /// The last write of each node's rows, where the batch has both.
+    last_rows: std::collections::HashMap<NodeId, usize>,
+    /// The writes that wait, by the op they wait for.
+    waiting: Vec<(usize, Op)>,
+}
+
+impl Selections {
+    pub(crate) fn of(ops: &[Op]) -> Self {
+        let writes = |op: &Op, names: &[&str]| match op {
+            Op::SetCompositeProp { id, name, .. } if names.contains(&name.as_str()) => Some(*id),
+            _ => None,
+        };
+        // Most batches write no selection.
+        if !ops.iter().any(|op| writes(op, &["selected"]).is_some()) {
+            return Self::default();
+        }
+        let rows = |(at, op)| Some((writes(op, &["items", "rows"])?, at));
+        Self {
+            last_rows: ops.iter().enumerate().filter_map(rows).collect(),
+            waiting: Vec::new(),
+        }
+    }
+
+    /// Whether op `at` is a selection that waits. One the core refuses does
+    /// not: it fails in its place.
+    pub(crate) fn waits(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize, op: &Op) -> bool {
+        let Op::SetCompositeProp { id, name, value } = op else {
+            return false;
+        };
+        let Some(rows) = self.last_rows.get(id).filter(|rows| **rows > at) else {
+            return false;
+        };
+        let waits = name == "selected"
+            && composite_of(&rc.borrow(), *id).is_ok_and(|state| {
+                let prop = state.spec.prop(name);
+                state.spec.rows.is_some() && prop.is_some_and(|p| p.ty.accepts(value))
+            });
+        if waits {
+            self.waiting.push((*rows, op.clone()));
+        }
+        waits
+    }
+
+    /// Op `at` was applied, or `failed` and ends the batch: write what
+    /// waited for it.
+    pub(crate) fn after(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize, failed: bool) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let ready = |(rows, _): &(usize, Op)| failed || *rows == at;
+        let (now, later) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(ready);
+        self.waiting = later;
+        let now: Vec<(usize, Op)> = now;
+        for (_, op) in now {
+            // Accepted in its place: only a node gone since refuses it.
+            let _ = apply_op(rc, op);
+        }
+    }
+}
+
 /// Apply one client op in the runtime: composite and theme ops here, the
 /// rest in the tree, then expand what got attached.
 pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> {

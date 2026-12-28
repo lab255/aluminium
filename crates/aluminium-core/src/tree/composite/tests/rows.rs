@@ -1919,3 +1919,94 @@ fn an_editor_stays_in_a_row_that_may_be_of_something_else() {
         assert_eq!(shown(heard(&mut ui)), Some(2), "{way:?}");
     }
 }
+
+/// `items` (or an edit of the rows) and `selected` in one batch: the
+/// client's selection stands, and is not reported back to it as the
+/// user's.
+#[test]
+fn a_selection_written_with_new_rows_wins() {
+    each(|kind, build_rows| {
+        for (mode, first, then) in [
+            ("Single", &["ada"][..], &["dan"][..]),
+            ("Multiple", &["ada", "bea"][..], &["cyd", "dan"][..]),
+        ] {
+            for (by_edit, rows_first) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let at = format!("{kind}, {build_rows}, {mode}, edit {by_edit}, {rows_first}");
+                let keys = |keys: &[&str]| {
+                    prop(
+                        1,
+                        "selected",
+                        Value::List(keys.iter().map(|k| text(k)).collect()),
+                    )
+                };
+                let mut ui = rows_of(kind, build_rows, &["ada", "bea"]);
+                apply(&mut ui, &[prop(1, "selection", text(mode)), keys(first)]);
+                ui.core().take_app_events();
+                assert_eq!(selected_titles(&ui), first, "{at}: before");
+                let rows = match by_edit {
+                    true => splice(kind, 0, 2, &["bea", "cyd", "dan"]),
+                    false => items(kind, &["bea", "cyd", "dan"]),
+                };
+                let mut ops = vec![rows, keys(then)];
+                if !rows_first {
+                    ops.reverse();
+                }
+                apply(&mut ui, &ops);
+                assert_eq!(ui.core().take_app_events(), [], "{at}: nothing to report");
+                assert_eq!(selected_titles(&ui), then, "{at}");
+            }
+        }
+    });
+}
+
+/// The titles of the rows drawn selected.
+fn selected_titles(ui: &HeadlessUi) -> Vec<String> {
+    let table = ui.widgets.iter().find(|(_, w)| w.kind == WidgetKind::Table);
+    if let Some((id, _)) = table {
+        let table = ui.table(*id);
+        let rows = table
+            .selection
+            .iter()
+            .flat_map(|r| r.first..r.first + r.count);
+        return rows
+            .map(|i| table.row(i).expect("a row on screen").cells[0].text.clone())
+            .collect();
+    }
+    let mut rows: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| w.chrome.a11y_selected)
+        .filter_map(|w| w.a11y_label.clone())
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// A batch that fails is applied up to the op that fails, a selection
+/// waiting for its rows too; one the core refuses fails in its place.
+#[test]
+fn a_selection_waiting_for_its_rows_keeps_the_batch_contract() {
+    let select = |value| prop(1, "selected", value);
+    let bad = || prop(1, "nonsense", Value::Null);
+    let mut ui = rows_of("List", "Visible", &["ada", "bea"]);
+    apply(&mut ui, &[prop(1, "selection", text("Single"))]);
+    let refused = [
+        select(Value::List(vec![text("bea")])),
+        bad(),
+        items("List", &["cyd"]),
+    ];
+    assert!(ui.core().apply_ops(&refused).is_err());
+    ui.flush();
+    assert_eq!(
+        on_screen(&ui, &ROWS),
+        "ada bea",
+        "the rows were not reached"
+    );
+    assert_eq!(selected_titles(&ui), ["bea"], "the selection was");
+    let refused = [select(Value::Bool(true)), items("List", &["cyd"])];
+    assert!(ui.core().apply_ops(&refused).is_err());
+    ui.flush();
+    assert_eq!(on_screen(&ui, &ROWS), "ada bea", "nothing after it");
+}
