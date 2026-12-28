@@ -52,11 +52,31 @@ async function describeFront() {
   return [`front ${asn} ${info}`, ...chain].join('\n');
 }
 
+// Capture the launch state before the finally block stops either app.
+async function probe() {
+  console.error('test PID', process.pid, 'dev and editor PIDs', children.map(c => c.pid));
+  console.error('lsappinfo pid lookup', await foreground().catch(error => error.message));
+  console.error(await describeFront().catch(error => error.message));
+  for (const [cmd, ...args] of [
+    [join(process.env.RUNNER_TEMP, 'front')],
+    ['ps', '-ax', '-o', 'pid=,ppid=,comm='],
+    ['lsappinfo', 'list'],
+  ]) {
+    try {
+      const { stdout } = await exec(cmd, args, { maxBuffer: 8 * 1024 * 1024, timeout: 10_000 });
+      console.error(cmd, cmd === 'ps' ? stdout.split('\n').filter(s => /\/(node|bun)$/.test(s)).join('\n') : stdout);
+    } catch (error) {
+      console.error(error.message);
+    }
+  }
+}
+
 const children = [];
 function start(...args) {
   const env = { ...process.env };
   delete env.ALUMINIUM_HEADLESS;
   const child = spawn(command, [...rest, ...args], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  console.error(args[0], "pid", child.pid, "parent", process.pid);
   children.push(child);
   return child;
 }
@@ -129,6 +149,7 @@ try {
   assert.ok(looks > SAVES, `looked only ${looks} times`);
   console.log(`dev-native: ok, ${SAVES} saves, the editor in front each of ${looks} times`);
 } finally {
+  await probe().catch(console.error);
   for (const child of children) child.kill();
   rmSync(root, { recursive: true, force: true });
 }

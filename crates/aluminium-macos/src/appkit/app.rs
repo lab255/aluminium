@@ -719,6 +719,14 @@ impl Shared {
                 .is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), &*window));
             self.state.borrow_mut().focus_syncing = true;
             window.makeKeyAndOrderFront(None);
+            eprintln!(
+                "keyboard: pid={} visible={} key={} active={} frame={:?}",
+                std::process::id(),
+                window.isVisible(),
+                window.isKeyWindow(),
+                NSApplication::sharedApplication(mtm).isActive(),
+                window.frame(),
+            );
             if unfocused {
                 window.makeFirstResponder(None);
             }
@@ -801,6 +809,18 @@ impl Shared {
                         _ => auto,
                     })
         };
+        let launching = self.state.borrow().launching;
+        eprintln!(
+            "keyboard: pid={} launching={} regular={} activate={} active={} front={:?}",
+            std::process::id(),
+            launching,
+            policy == NSApplicationActivationPolicy::Regular,
+            activate_now,
+            app.isActive(),
+            NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .map(|a| a.processIdentifier()),
+        );
         if activate_now {
             self.state.borrow_mut().activations += 1;
             activate(&app);
