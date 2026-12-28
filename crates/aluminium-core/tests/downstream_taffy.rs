@@ -20,10 +20,20 @@ fn workspace_root() -> PathBuf {
         .expect("workspace root")
 }
 
+/// A directory that goes with this, also when the test fails.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn an_app_outside_the_workspace_resolves_the_patched_taffy() {
     let root = workspace_root();
     let app = std::env::temp_dir().join(format!("alu-downstream-taffy-{}", std::process::id()));
+    let _scratch = Scratch(app.clone());
     std::fs::create_dir_all(app.join("src")).expect("app dir");
     assert!(
         !app.starts_with(&root),
@@ -56,7 +66,6 @@ fn an_app_outside_the_workspace_resolves_the_patched_taffy() {
         .arg(app.join("Cargo.toml"))
         .output()
         .expect("run cargo metadata");
-    let _ = std::fs::remove_dir_all(&app);
     assert!(
         out.status.success(),
         "cargo metadata failed:\n{}",

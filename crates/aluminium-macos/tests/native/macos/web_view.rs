@@ -116,8 +116,25 @@ fn page(name: &str) -> String {
     )
 }
 
+/// A directory of pages, which goes with this: also when the test fails, before
+/// or after the page has loaded.
+struct Pages(PathBuf);
+
+impl std::ops::Deref for Pages {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh directory holding `a.html`, `b.html` and `c.html`.
-fn pages() -> PathBuf {
+fn pages() -> Pages {
     let dir = std::env::temp_dir().join(format!(
         "aluminium-web-view-{}-{}",
         std::process::id(),
@@ -126,7 +143,8 @@ fn pages() -> PathBuf {
             .expect("clock")
             .as_nanos()
     ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = Pages(dir);
+    std::fs::create_dir_all(&*dir).expect("temp dir");
     std::fs::write(dir.join("a.html"), page("a")).expect("a.html");
     std::fs::write(dir.join("b.html"), page("b")).expect("b.html");
     std::fs::write(dir.join("c.html"), page("c")).expect("c.html");
@@ -158,13 +176,7 @@ struct Page {
     handle: WebViewHandle,
     id: WidgetId,
     window: WindowId,
-    dir: PathBuf,
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: Pages,
 }
 
 /// A window with a "Run" button and a web view showing `a.html`, with
