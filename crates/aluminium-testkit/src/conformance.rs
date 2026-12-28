@@ -43,10 +43,13 @@ use std::rc::Rc;
 
 /// The platforms with a native conformance run, as named in the
 /// expected-failure file names.
-pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+pub const PLATFORMS: [&str; 4] = ["macos", "windows", "linux", "ios"];
+
+/// The platforms whose windows are captured ([`crate::visual`]).
+pub const CAPTURED_PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
 /// The checked-in expected-failure list of each platform.
-pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
+pub const EXPECTED_FAILURES: [(&str, &str); 4] = [
     (
         "macos",
         include_str!(concat!(
@@ -68,6 +71,13 @@ pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
             "/../../tests/conformance/expected-fail/linux.txt"
         )),
     ),
+    (
+        "ios",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/conformance/expected-fail/ios.txt"
+        )),
+    ),
 ];
 
 /// The platform this build runs natively on, if it has a backend.
@@ -78,6 +88,8 @@ pub fn current_platform() -> Option<&'static str> {
         Some("windows")
     } else if cfg!(target_os = "linux") {
         Some("linux")
+    } else if cfg!(target_os = "ios") {
+        Some("ios")
     } else {
         None
     }
@@ -170,15 +182,18 @@ pub struct ExpectedFailure {
     pub kind: FailureKind,
     /// The reason as written, the owner included.
     pub reason: String,
-    /// The workstreams that own the failure (`WS-5`), from the reason's
-    /// closing `(owner ...)`. Never empty.
+    /// The reason's closing `(owner ...)` lists the workstreams responsible
+    /// for the fix, or `unplanned` if none is assigned. The header of
+    /// `tests/conformance/expected-fail/ios.txt` defines the iOS owner tags.
+    /// Never empty.
     pub owners: Vec<String>,
 }
 
-/// The owners an entry's reason ends with: `(owner WS-5)` or
-/// `(owner WS-1, WS-5)`, after a reason of its own.
+/// The owners an entry's reason ends with: `(owner WS-5)`, `(owner HOST-7)`
+/// or `(owner WS-1, WS-5)`, after a reason of its own.
 fn parse_owners(reason: &str) -> Result<Vec<String>, String> {
-    let expected = "every expected failure ends with its owner, `(owner WS-<n>[, WS-<m>...])`";
+    let expected = "every expected failure ends with its owner, `(owner WS-<n>[, WS-<m>...])` \
+                    or `(owner HOST-<n>)`, or with `(owner unplanned)`";
     let (why, owners) = reason
         .strip_suffix(')')
         .and_then(|r| r.rsplit_once("(owner "))
@@ -189,9 +204,13 @@ fn parse_owners(reason: &str) -> Result<Vec<String>, String> {
     owners
         .split(", ")
         .map(|owner| {
-            let id = owner.strip_prefix("WS-").unwrap_or_default();
-            let ok = id.starts_with(|c: char| c.is_ascii_digit())
-                && id.chars().all(|c| c.is_ascii_alphanumeric());
+            let id = owner
+                .strip_prefix("WS-")
+                .or_else(|| owner.strip_prefix("HOST-"))
+                .unwrap_or_default();
+            let ok = owner == "unplanned"
+                || id.starts_with(|c: char| c.is_ascii_digit())
+                    && id.chars().all(|c| c.is_ascii_alphanumeric());
             ok.then(|| owner.to_string())
                 .ok_or_else(|| format!("{expected}, not {owner:?}"))
         })
@@ -538,6 +557,10 @@ pub fn verdict(
 /// Every conformance scenario, in a fixed order. Names are unique.
 pub fn scenarios() -> Vec<Scenario> {
     vec![
+        label(),
+        button(),
+        text_input(),
+        scroll(),
         form(),
         window_resize_and_close(),
         text_styles(),
@@ -742,6 +765,148 @@ pub fn scenario_names() -> Vec<String> {
 
 fn window(title: &str, content: impl Fn() -> View + 'static) -> App {
     App::new().window(Window::new(title, content).size(420.0, 640.0))
+}
+
+/// A label shows its text, follows a signal, and takes the lines it needs.
+fn label() -> Scenario {
+    Scenario::new("label", || {
+        window("Label", || {
+            let long = signal(false);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Text::dynamic(move || {
+                        if long.get() {
+                            "wraps ".repeat(40).trim_end().to_string()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .test_id("text"),
+                )
+                .child(Text::new("Ünïcode 日本語 👍🏽"))
+                .child(Checkbox::new("Long").bind(long))
+                .into()
+        })
+    })
+    .expect_shown("Ünïcode 日本語 👍🏽")
+    .expect_text(Locator::test_id("text"), "")
+    .toggle("Long")
+    .expect_text(
+        Locator::test_id("text"),
+        "wraps ".repeat(40).trim_end().to_string(),
+    )
+    .resize(300.0, 480.0)
+    .toggle("Long")
+    .expect_text(Locator::test_id("text"), "")
+}
+
+/// A button reports each click once, and follows its title and `enabled`.
+fn button() -> Scenario {
+    Scenario::new("button", || {
+        window("Button", || {
+            let clicks = signal(0);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Button::dynamic(move || format!("Clicked {}", clicks.get()))
+                        .enabled(move || clicks.get() < 2)
+                        .test_id("count")
+                        .on_click(move || clicks.update(|c| *c += 1)),
+                )
+                .child(Button::new("Reset").on_click(move || clicks.set(0)))
+                .into()
+        })
+    })
+    .expect(Locator::test_id("count"), Expect::Enabled(true))
+    .click("Clicked 0")
+    .click("Clicked 1")
+    .expect_text(Locator::test_id("count"), "Clicked 2")
+    .expect(Locator::test_id("count"), Expect::Enabled(false))
+    .click("Reset")
+    .expect_text(Locator::test_id("count"), "Clicked 0")
+    .expect(Locator::test_id("count"), Expect::Enabled(true))
+}
+
+/// A text input reports what is typed and Return, shows what the app sets, and
+/// can be emptied and disabled.
+fn text_input() -> Scenario {
+    let field = || Locator::test_id("field");
+    Scenario::new("text-input", || {
+        window("Text input", || {
+            let text = signal(String::new());
+            let submitted = signal(String::new());
+            let locked = signal(false);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .placeholder("Name")
+                        .test_id("field")
+                        .bind(text)
+                        .enabled(move || !locked.get())
+                        .on_submit(move || submitted.set(text.get())),
+                )
+                .child(Text::dynamic(move || format!("typed [{}]", text.get())))
+                .child(Text::dynamic(move || {
+                    format!("submitted [{}]", submitted.get())
+                }))
+                .child(Button::new("Set").on_click(move || text.set("from the app".into())))
+                .child(Checkbox::new("Locked").bind(locked))
+                .into()
+        })
+    })
+    .type_text(field(), "Zoë 👍🏽")
+    .expect_shown("typed [Zoë 👍🏽]")
+    .submit(field())
+    .expect_shown("submitted [Zoë 👍🏽]")
+    .type_text(field(), "")
+    .expect_shown("typed []")
+    .click("Set")
+    .expect_text(field(), "from the app")
+    .expect_shown("typed [from the app]")
+    .toggle("Locked")
+    .expect(field(), Expect::Enabled(false))
+}
+
+/// A scroll view holds content longer than itself, at the content's own
+/// places, does not move to its end by itself, and the controls in it work.
+fn scroll() -> Scenario {
+    Scenario::new("scroll", || {
+        window("Scroll", || {
+            let rows = signal(2usize);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("{} rows", rows.get())))
+                .child(
+                    Scroll::new(
+                        Column::new()
+                            .child(
+                                Button::new("Add 50 rows")
+                                    .on_click(move || rows.update(|r| *r += 50)),
+                            )
+                            .child(Dyn::new(move || {
+                                let mut column = Column::new().gap(4.0);
+                                for n in 1..=rows.get() {
+                                    column = column.child(Text::new(format!("Row {n}")));
+                                }
+                                column.into()
+                            })),
+                    )
+                    .height(200.0),
+                )
+                .into()
+        })
+    })
+    .click("Add 50 rows")
+    .expect_shown("52 rows")
+    .expect_scrolled_into_view("Row 52", false)
+    .resize(300.0, 480.0)
+    .expect_scrolled_into_view("Row 52", false)
 }
 
 /// One of each interactive kind, wired so most actions change another
@@ -1318,12 +1483,12 @@ fn surface_shortcut_app() -> App {
 
 /// `KeyEquivalent` on a clickable `Surface` (`surface_key_equivalents`):
 /// one press clicks the first enabled, visible one, once. The three buttons
-/// must be surfaces: without the capability they fall back to native ones,
-/// which answer too.
+/// must be surfaces, so that "Next" is the only native one: without the
+/// capability they fall back to native ones, which answer too.
 fn surface_shortcuts() -> Scenario {
     let log = || Locator::test_id("log");
     Scenario::new("surface-shortcuts", surface_shortcut_app)
-        .expect_hidden(Locator::nth(WidgetKind::Surface, 2), false)
+        .expect_absent(Locator::nth(WidgetKind::Button, 1))
         .key_with(Key::Enter, Modifiers::PRIMARY)
         .expect_text(log(), "pressed 1")
         .key_with(Key::Character('a'), Modifiers::PRIMARY)
@@ -4284,6 +4449,9 @@ mod tests {
         for (reason, ok) in [
             ("no dump (owner WS-4)", true),
             ("no dump (owner WS-4, WS-7)", true),
+            ("no dump (owner HOST-5)", true),
+            ("no dump (owner HOST-)", false),
+            ("no dump (owner HOST-5, unplanned)", true),
             ("no dump", false),
             ("no dump, WS-4", false),
             ("no dump (owner)", false),

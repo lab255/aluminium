@@ -160,6 +160,7 @@ dependencies = [
  "aluminium-core",
  "aluminium-gtk",
  "aluminium-macos",
+ "aluminium-mobile",
  "aluminium-windows",
  "criterion",
  "gtk4",

@@ -395,7 +395,8 @@ pub(crate) const A11Y_PLATFORM: &str = "platform:";
 /// `<subject>.<field>`: the subject is a widget (`#4`) or a window
 /// (`window1`), the field a snapshot field (`text`, `frame`, ...), a
 /// [`Field`], `title` or `size` of a window, `widget` (missing natively),
-/// `retired` (destroyed by the app, still present natively) or `open`.
+/// `retired` (destroyed by the app, still present natively), `extra` (only
+/// native) or `open`.
 /// `None` if `problem` is not a comparison problem; the tests pin each
 /// shape.
 pub(crate) fn problem_subject(problem: &str) -> Option<String> {
@@ -414,6 +415,8 @@ pub(crate) fn problem_subject(problem: &str) -> Option<String> {
     };
     let field = if problem.contains(" was destroyed by the app, but the backend still has it") {
         "retired"
+    } else if problem.ends_with(": a native widget the reference does not have") {
+        "extra"
     } else if problem.ends_with(": no native widget") || problem.ends_with(" is missing natively") {
         "widget"
     } else if subject.starts_with("window") && problem.contains(" natively, but the app ") {
@@ -1819,5 +1822,34 @@ impl TestDriverExt for HeadlessDriver {
                 .map(|n| (n.id, Some(n.parent)))
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aluminium_core::prelude::*;
+
+    /// A widget only one side has is a listable difference, whichever side.
+    #[test]
+    fn a_widget_only_one_side_has_can_be_listed() {
+        let tree = |rows: usize| {
+            let app = App::new().window(Window::new("Rows", move || {
+                (0..rows)
+                    .fold(Column::new(), |column, _| column.child(Text::new("row")))
+                    .into()
+            }));
+            HeadlessTarget::new(app).tree()
+        };
+        let (one, two) = (tree(1), tree(2));
+        let id = two.in_order().last().unwrap().id;
+        let subjects = |native, reference| -> Vec<_> {
+            compare_trees(native, reference)
+                .iter()
+                .map(|problem| problem_subject(problem))
+                .collect()
+        };
+        assert!(subjects(&two, &one).contains(&Some(format!("{id}.extra"))));
+        assert!(subjects(&one, &two).contains(&Some(format!("{id}.widget"))));
     }
 }

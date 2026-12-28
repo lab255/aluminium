@@ -104,6 +104,10 @@
 //!   still protects `handle_event` against a hypothetical synchronous layout
 //!   pass occurring while a batch is being applied.
 
+mod driver;
+
+pub use driver::{run_tests, IosTestDriver};
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ptr::NonNull;
@@ -161,14 +165,29 @@ const SWITCH_NATIVE_H: CGFloat = 31.0;
 /// Gap between a `NumberInput`'s text field and its trailing `UIStepper`.
 const NUMBER_STEPPER_GAP: CGFloat = 8.0;
 
+const NO_INSETS: UIEdgeInsets = UIEdgeInsets {
+    top: 0.0,
+    left: 0.0,
+    bottom: 0.0,
+    right: 0.0,
+};
+
 /// Leading inset shifting a radio row's title clear of its glyph image
 /// (UIButton renders image and title with no spacing by default).
 const RADIO_TITLE_GAP: CGFloat = 4.0;
 
+/// What starts when the first scene connects.
+enum Pending {
+    /// The app [`Backend::run`] was given.
+    App(UiCore),
+    /// The tests [`run_tests`] was given, which start apps of their own.
+    Tests(Box<dyn FnOnce()>),
+}
+
 thread_local! {
-    /// Hands the [`UiCore`] from [`Backend::run`] to the first scene's
-    /// delegate, which UIKit instantiates for us inside `UIApplicationMain`.
-    static PENDING_CORE: RefCell<Option<UiCore>> = const { RefCell::new(None) };
+    /// Hands what to start to the first scene's delegate, which UIKit
+    /// instantiates for us inside `UIApplicationMain`.
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 
     /// The running backend, from the first scene on. UIKit makes a new scene
     /// delegate per scene, so none of them can own it. Leaked: `exit` runs
@@ -357,6 +376,7 @@ impl NativeWidget {
 /// One native widget plus the font state needed to recompose `UIFont`s when
 /// `FontSize`/`Bold` arrive independently.
 struct WidgetEntry {
+    kind: WidgetKind,
     native: NativeWidget,
     font_size: f32,
     bold: bool,
@@ -392,6 +412,12 @@ struct Shared {
     /// is being applied. Events received meanwhile remain in `pending_events`
     /// for the outer pump to deliver after the current batch.
     dispatching: Cell<bool>,
+    /// Started by [`IosTestDriver`]: a window has the size the app asks for,
+    /// at the scene's origin, and all of it is content.
+    test_driver: bool,
+    /// How many events the core has been given, for the test driver to see
+    /// whether anything happened.
+    dispatches: Cell<u64>,
 }
 
 fn ptr_key(view: &UIView) -> usize {
@@ -497,7 +523,12 @@ fn update_radio_glyphs(rows: &[Retained<UIButton>], selected: usize) {
 }
 
 impl Shared {
-    fn new(core: UiCore, scene: Retained<UIWindowScene>, mtm: MainThreadMarker) -> Rc<Self> {
+    fn new(
+        core: UiCore,
+        scene: Retained<UIWindowScene>,
+        test_driver: bool,
+        mtm: MainThreadMarker,
+    ) -> Rc<Self> {
         let shared = Rc::new(Shared {
             core,
             mtm,
@@ -508,10 +539,35 @@ impl Shared {
             proxy: RefCell::new(None),
             pending_events: RefCell::new(VecDeque::new()),
             dispatching: Cell::new(false),
+            test_driver,
+            dispatches: Cell::new(0),
         });
         let proxy = EventProxy::new(mtm, Rc::downgrade(&shared));
         *shared.proxy.borrow_mut() = Some(proxy);
         shared
+    }
+
+    /// Start `core` in `scene` and make it the running app.
+    fn start(
+        core: UiCore,
+        scene: Retained<UIWindowScene>,
+        test_driver: bool,
+        mtm: MainThreadMarker,
+    ) -> &'static Rc<Self> {
+        let state: &'static Rc<Shared> =
+            Box::leak(Box::new(Shared::new(core, scene, test_driver, mtm)));
+        RUNNING.set(Some(state));
+
+        // Contract order: the measurer is installed already; now build the
+        // UI, apply the initial batch, then show the window(s). The first
+        // layout pass delivers the real safe-area size via WindowResized.
+        let batch = state.core.init();
+        state.dispatching.set(true);
+        state.apply(batch);
+        state.show_new_windows();
+        state.dispatching.set(false);
+        state.pump();
+        state
     }
 
     fn proxy(&self) -> Retained<EventProxy> {
@@ -535,6 +591,7 @@ impl Shared {
         loop {
             let event = self.pending_events.borrow_mut().pop_front();
             let Some(event) = event else { break };
+            self.dispatches.set(self.dispatches.get() + 1);
             let batch = self.core.handle_event(event);
             self.apply(batch);
             self.show_new_windows();
@@ -546,12 +603,21 @@ impl Shared {
     fn apply(self: &Rc<Self>, batch: Vec<Mutation>) {
         for mutation in batch {
             match mutation {
-                Mutation::CreateWindow { window, title, .. } => {
+                Mutation::CreateWindow {
+                    window,
+                    title,
+                    width,
+                    height,
+                    ..
+                } => {
                     // iOS dictates window geometry: requested/min sizes are
                     // ignored, the window covers the screen, and the real
                     // safe-area size reaches the core via WindowResized on
                     // the first layout pass.
                     self.create_window(window, &title);
+                    if self.test_driver {
+                        self.set_window_size(window, width, height);
+                    }
                 }
                 Mutation::SetWindowTitle { window, title } => {
                     let windows = self.windows.borrow();
@@ -680,6 +746,14 @@ impl Shared {
                 shown: Cell::new(false),
             },
         );
+    }
+
+    /// Give a window a size of its own (the test driver only).
+    fn set_window_size(&self, id: WindowId, width: f32, height: f32) {
+        let window = self.windows.borrow().get(&id.0).map(|w| w.window.clone());
+        if let Some(window) = window {
+            window.setFrame(cg_rect(Rect::new(0.0, 0.0, width, height)));
+        }
     }
 
     fn create_widget(&self, id: WidgetId, kind: WidgetKind, parent: NativeParent) {
@@ -987,6 +1061,7 @@ impl Shared {
         widgets.insert(
             id.0,
             WidgetEntry {
+                kind,
                 native,
                 font_size: default_style.size,
                 bold: default_style.is_bold(),
@@ -2064,8 +2139,11 @@ define_class!(
             // underlap the status bar, notch, or home indicator, and report
             // the safe-area size as the window's content size.
             let bounds = view.bounds();
-            let insets = view.safeAreaInsets();
-            let keyboard = self.keyboard_overlap(&view);
+            let (insets, keyboard) = if state.test_driver {
+                (NO_INSETS, 0.0)
+            } else {
+                (view.safeAreaInsets(), self.keyboard_overlap(&view))
+            };
             let keyboard_grew = keyboard > self.ivars().overlap.replace(keyboard);
             let bottom = insets.bottom.max(keyboard);
             let content_frame = CGRect::new(
@@ -2220,26 +2298,15 @@ define_class!(
                 (SceneUse::Reattach, Some(state)) => return state.attach_scene(scene),
                 (SceneUse::Reattach, None) | (SceneUse::Ignore, _) => return,
             }
-            let core = PENDING_CORE
-                .with(|slot| slot.borrow_mut().take())
-                .expect("IosBackend::run stores the UiCore before UIApplicationMain");
-            let state: &'static Rc<Shared> = Box::leak(Box::new(Shared::new(
-                core,
-                Retained::from(scene),
-                self.mtm(),
-            )));
-            RUNNING.set(Some(state));
-
-            // Contract order: measurer was installed in run(); now build the
-            // UI, apply the initial batch, then show the window(s). The
-            // first layout pass delivers the real safe-area size via
-            // WindowResized.
-            let batch = state.core.init();
-            state.dispatching.set(true);
-            state.apply(batch);
-            state.show_new_windows();
-            state.dispatching.set(false);
-            state.pump();
+            let pending = PENDING
+                .take()
+                .expect("something to start is stored before UIApplicationMain");
+            match pending {
+                Pending::App(core) => {
+                    Shared::start(core, Retained::from(scene), false, self.mtm());
+                }
+                Pending::Tests(tests) => driver::schedule(tests, scene),
+            }
         }
 
         #[unsafe(method(sceneDidDisconnect:))]
@@ -2302,11 +2369,16 @@ impl Backend for IosBackend {
         core.set_measurer(UiKitMeasurer::new());
         core.set_metrics(crate::ios_metrics::IosMetrics);
         core.set_capabilities(capabilities());
-        PENDING_CORE.with(|slot| *slot.borrow_mut() = Some(core));
-        let delegate_class = NSString::from_class(AppDelegate::class());
-        // Never returns; the delegate picks the core up from PENDING_CORE.
-        UIApplication::main(None, Some(&delegate_class), mtm)
+        run_application(Pending::App(core), mtm)
     }
+}
+
+/// Enter `UIApplicationMain`, which never returns, and start `pending` in the
+/// first scene.
+fn run_application(pending: Pending, mtm: MainThreadMarker) -> ! {
+    PENDING.set(Some(pending));
+    let delegate_class = NSString::from_class(AppDelegate::class());
+    UIApplication::main(None, Some(&delegate_class), mtm)
 }
 
 /// What this backend supports, and nothing else: the core then lowers or
@@ -2350,8 +2422,8 @@ fn capabilities() -> Capabilities {
 ///
 /// Keep the `UIApplicationSceneManifest` key in the app's `Info.plist`, with
 /// `UIApplicationSupportsMultipleScenes` false and no scene configurations
-/// (the backend names its own scene delegate): no test covers a launch
-/// without it.
+/// (the backend names its own scene delegate). iOS 27 starts an app without
+/// the key too; iOS 17 to 26 have not been tried.
 ///
 /// # Panics
 ///
