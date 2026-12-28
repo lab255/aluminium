@@ -402,8 +402,9 @@ export function keep(key, create, options) {
   if (!slots.has(key)) {
     const value = unowned(create);
     slots.set(key, value);
-    if (options?.bind) {
-      const bind = () => guard(`error in the bind of keep('${key}')`, () => unowned(() => options.bind(value)));
+    const connect = options?.bind; // the options are not read again when the app starts
+    if (connect) {
+      const bind = () => guard(`error in the bind of keep('${key}')`, () => unowned(() => connect.call(options, value)));
       if (binds) binds.push(bind);
       else bind();
     }
@@ -2050,7 +2051,10 @@ function followPart(m, name, given, convert) {
   const part = m.parts.get(name);
   const show = (value) => {
     const wire = convert(value);
-    rowsFrom(m, name, { given, value, store: false });
+    // The app's records are not read again: their keys are kept, as the core
+    // has them. One without a key goes by its place.
+    const keyOf = (record, i) => record.Record?.find(([field]) => field === 'key')?.[1].Text ?? String(i);
+    rowsFrom(m, name, { given, value, store: false, keys: wire === 'Null' ? [] : wire.List.map(keyOf) });
     shell.gave(part);
     setProp(m, name, wire);
   };

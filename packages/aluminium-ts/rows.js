@@ -261,7 +261,7 @@ function tableRecord(entry, { columns, disabled, rowTestId }) {
   let cells = '';
   let options = '';
   for (let i = 0; i < columns.length; i++) {
-    const cell = columns[i].cell(item);
+    const cell = columns[i].cell.call(columns[i].by, item);
     let text = '';
     let more = '';
     if (typeof cell === 'string') text = cell;
@@ -891,19 +891,23 @@ function splices(old, next, kept, was, start, oldEnd, end) {
 
 const COLUMN = ['id', 'title', 'cell', 'width', 'align', 'sortBy', 'sortable', 'resizable'];
 
-/** The core's records of `columns`. */
+/** The core's records of `columns`, and what is needed of each later: `kept`.
+ *  The app's own objects are read here only, as its getters may read what is
+ *  gone by then. `by`: the one on which its `cell` runs. */
 function columnRecords(columns, sorts) {
   const seen = new Set();
-  return columns.map((column) => {
+  const kept = [];
+  const wire = columns.map((column) => {
     for (const name of Object.keys(column)) {
       if (!COLUMN.includes(name)) throw new I.ViewError(`a column has no '${name}': expected ${COLUMN.join(', ')}`);
     }
-    const { id, title, width, align, sortBy, sortable, resizable } = column;
+    const { id, title, cell, width, align, sortBy, sortable, resizable } = column;
     if (typeof id !== 'string' || id === '') throw new I.ViewError("a column needs an 'id'");
     if (seen.has(id)) throw new I.ViewError(`two columns have the id '${id}'`);
     seen.add(id);
-    if (typeof column.cell !== 'function') throw new I.ViewError(`the column '${id}' needs a 'cell' function`);
+    if (typeof cell !== 'function') throw new I.ViewError(`the column '${id}' needs a 'cell' function`);
     if (sortBy !== undefined && typeof sortBy !== 'function') throw new I.ViewError(`the column '${id}': sortBy compares two items`);
+    kept.push({ id, cell, sortBy, by: column });
     const out = { key: id, title: String(title ?? '') };
     if (width === 'fit') out.fit = true;
     else if (typeof width === 'number') out.width = width;
@@ -918,6 +922,7 @@ function columnRecords(columns, sorts) {
     if (resizable !== undefined) out.resizable = !!resizable;
     return out;
   });
+  return { wire, kept };
 }
 
 /** What each adds to the props its kind has. */
@@ -962,7 +967,9 @@ function adapted(name, record) {
     rows.label = rest.label;
     if (rows.columns) {
       if (!Array.isArray(rows.columns)) throw new I.ViewError('ui.Table columns must be an array');
-      rest.columns = columnRecords(rows.columns, rows.onSort !== undefined);
+      const { wire, kept } = columnRecords(rows.columns, rows.onSort !== undefined);
+      rest.columns = wire;
+      rows.columns = kept;
       rest.sortMode = 'app';
     }
     const view = I.component(name)(rest, ...children);
