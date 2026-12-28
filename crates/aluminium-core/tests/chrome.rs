@@ -2425,6 +2425,149 @@ fn a_wide_popover_near_the_window_edge_stays_inside_it() {
     );
 }
 
+/// What can happen to the anchor of [`anchor_app`]'s popover.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Anchor {
+    Fine,
+    Hidden,
+    /// With what it is in.
+    InHidden,
+    Disabled,
+    Removed,
+    Rebuilt,
+    /// With a handle of its own.
+    RebuiltWithAnother,
+}
+
+/// A popover on "Info", and "Away" beside it. A line of the window counts how
+/// often it was dismissed.
+fn anchor_app(
+    anchor: aluminium_core::Signal<Anchor>,
+    lost: Option<aluminium_core::AnchorLost>,
+    opened: impl Fn() + 'static,
+) -> HeadlessUi {
+    let opened = Rc::new(opened);
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Anchor", move || {
+                let dismissed = signal(0);
+                let handle = FocusHandle::new();
+                let opened = opened.clone();
+                let button = move || -> View {
+                    let state = anchor.get();
+                    let handle = match state {
+                        Anchor::RebuiltWithAnother => FocusHandle::new(),
+                        _ => handle.clone(),
+                    };
+                    if state == Anchor::Removed {
+                        return Text::new("Nothing").into();
+                    }
+                    let (a, opened) = (handle.clone(), opened.clone());
+                    Button::new("Info")
+                        .focus_handle(&handle)
+                        .hidden(state == Anchor::Hidden)
+                        .enabled(state != Anchor::Disabled)
+                        .on_click(move || {
+                            let mut popover = aluminium_core::Popover::new(|| {
+                                TextInput::new().test_id("inside").autofocus().into()
+                            })
+                            .anchor(&a)
+                            .on_dismiss(move || dismissed.update(|n| *n += 1));
+                            if let Some(lost) = lost {
+                                popover = popover.anchor_lost(lost);
+                            }
+                            popover.show();
+                            opened();
+                        })
+                        .into()
+                };
+                Column::new()
+                    .child(
+                        Column::new()
+                            .hidden(move || anchor.get() == Anchor::InHidden)
+                            .child(Dyn::new(button)),
+                    )
+                    .child(Text::dynamic(move || format!("dismissed {}", dismissed.get())))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    )
+}
+
+#[test]
+fn a_popover_closes_when_its_anchor_goes() {
+    use aluminium_core::AnchorLost;
+    let losses = [
+        Anchor::Hidden,
+        Anchor::InHidden,
+        Anchor::Disabled,
+        Anchor::Removed,
+    ];
+    for loss in losses {
+        for keep in [false, true] {
+            let anchor = signal(Anchor::Fine);
+            let mut ui = anchor_app(anchor, keep.then_some(AnchorLost::Keep), || {});
+            ui.click("Info");
+            assert!(ui.find_by_test_id("inside").is_some());
+            anchor.set(loss);
+            ui.flush();
+            let open = ui.find_by_test_id("inside").is_some();
+            assert_eq!(open, keep, "{loss:?}");
+            // In the same batch, once.
+            let line = format!("dismissed {}", u32::from(!keep));
+            assert!(ui.has_text(&line), "{loss:?}, keep: {keep}");
+            // Nothing in the window is still covered.
+            anchor.set(Anchor::Fine);
+            ui.flush();
+            if !keep {
+                assert!(ui.focused().is_none_or(|id| ui.widgets.contains_key(&id)));
+                ui.click("Info");
+                assert!(ui.find_by_test_id("inside").is_some(), "{loss:?}");
+                assert!(ui.has_text("dismissed 1"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_popover_stays_open_when_its_anchor_is_built_again() {
+    for rebuilt in [Anchor::Rebuilt, Anchor::RebuiltWithAnother] {
+        let anchor = signal(Anchor::Fine);
+        let mut ui = anchor_app(anchor, None, || {});
+        ui.click("Info");
+        anchor.set(rebuilt);
+        ui.flush();
+        assert!(ui.find_by_test_id("inside").is_some(), "{rebuilt:?}");
+        assert!(ui.has_text("dismissed 0"));
+        anchor.set(Anchor::Removed);
+        ui.flush();
+        assert!(ui.find_by_test_id("inside").is_none(), "{rebuilt:?}");
+        assert!(ui.has_text("dismissed 1"));
+    }
+}
+
+/// The app that disables the button as it opens the popover means both.
+#[test]
+fn a_popover_shown_as_its_anchor_is_disabled_stays_until_it_goes() {
+    let anchor = signal(Anchor::Fine);
+    let mut ui = anchor_app(anchor, None, move || anchor.set(Anchor::Disabled));
+    ui.click("Info");
+    assert!(ui.find_by_test_id("inside").is_some());
+    anchor.set(Anchor::Fine);
+    ui.flush();
+    assert!(ui.find_by_test_id("inside").is_some());
+    anchor.set(Anchor::Disabled);
+    ui.flush();
+    assert!(ui.find_by_test_id("inside").is_none());
+    // One whose anchor goes with that same click is not left on its own.
+    let anchor = signal(Anchor::Fine);
+    let mut ui = anchor_app(anchor, None, move || anchor.set(Anchor::Removed));
+    ui.click("Info");
+    assert!(ui.find_by_test_id("inside").is_none());
+    assert!(ui.has_text("dismissed 1"));
+}
+
 /// A popover anchored to "Info", with a field outside it ("other") and,
 /// inside, buttons that focus that field and close, or just close.
 fn focus_popover_app(

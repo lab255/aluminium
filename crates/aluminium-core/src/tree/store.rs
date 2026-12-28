@@ -976,6 +976,13 @@ impl Tree {
         self.shown(key)
     }
 
+    /// Whether widget `id` is one of the tree's, and disabled.
+    pub(crate) fn is_disabled(&self, id: WidgetId) -> bool {
+        let disabled = crate::protocol::Prop::Enabled(false);
+        let node = self.widget_lookup.get(&id).map(|key| &self.nodes[*key]);
+        node.is_some_and(|node| node.applied_props.contains(&disabled))
+    }
+
     /// Whether widget `id` is one of the tree's, not one a component made.
     pub(crate) fn knows(&self, id: WidgetId) -> bool {
         self.widget_lookup.contains_key(&id)
