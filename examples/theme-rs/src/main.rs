@@ -7,8 +7,12 @@
 //!   form on the leading side loads every parameter of that kit. Move any
 //!   control and the kit becomes *Custom*; **Reset** brings back the preset
 //!   it started from.
-//! * **Preview**: the leading column is `Theme::system()` with the
-//!   platform's native controls; the trailing column is the same form
+//! * **Preview**: the leading column is the platform default, what an app
+//!   gets that asks for nothing: `Theme::system()` with the tier each
+//!   platform chooses per control (native on macOS and GNOME, drawn in
+//!   Fluent for most on Windows). **View ▸ Native Controls Only** makes it
+//!   `ControlStyle::Native` instead, and its heading says so. The trailing
+//!   column is the same form
 //!   under a `ThemeScope` with the kit, drawn by the themed tier. Moving a
 //!   parameter patches widgets in place (`SetProp`, and `SetFrame` where a
 //!   metric changes): nothing in the preview is created or destroyed.
@@ -95,6 +99,9 @@ pub struct State {
     /// Bumped whenever a built-in preset loads (a preset choice or Reset):
     /// the colour fields drop the text they could not parse.
     pub loads: Signal<u32>,
+    /// The preview's leading column has native controls only, not the
+    /// platform's choice.
+    pub native_only: Signal<bool>,
 }
 
 impl State {
@@ -107,6 +114,7 @@ impl State {
             copy_requests: signal(0),
             tab: signal(PreviewTab::Preview),
             loads: signal(0),
+            native_only: signal(false),
         }
     }
 
@@ -204,6 +212,13 @@ fn commands(state: State) -> Commands {
                 .on_invoke(move || state.tab.set(tab)),
         );
     }
+    commands = commands.command(
+        CommandGroup::View,
+        Command::new("view.native-only", "Native Controls Only")
+            .help("Show the platform's own controls beside the kit, also where it would choose drawn ones")
+            .checked_with(move || state.native_only.get())
+            .on_invoke(move || state.native_only.update(|on| *on = !*on)),
+    );
     for (index, name) in APPEARANCES.iter().enumerate() {
         commands = commands.command(
             CommandGroup::View,
@@ -1056,7 +1071,7 @@ fn preview(state: State) -> View {
                 .tab(Tab::new(
                     PreviewTab::Preview,
                     PreviewTab::Preview.title(),
-                    move || side_by_side(with_kit),
+                    move || side_by_side(state, with_kit),
                 ))
                 .tab(Tab::new(
                     PreviewTab::Tokens,
@@ -1082,10 +1097,10 @@ const SAMPLE_PARTS: usize = 6;
 
 /// The platform default beside the kit: one grid, a row per part of the
 /// sample, so each part lines up with its twin.
-fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View + Copy + 'static) -> View {
-    // TODO(WS-2C): the columns are mounted with fixed tiers (native and
-    // themed); once a theme change can swap how `Auto` resolves, the
-    // leading column can be `Auto`.
+fn side_by_side(
+    state: State,
+    with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View + Copy + 'static,
+) -> View {
     let heading = |title: &str, subtitle: &str| {
         VStack::new()
             .spacing(Space::Related)
@@ -1125,13 +1140,22 @@ fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View + Copy + 's
     let wide = memo(move || breakpoint.get() == Breakpoint::Expanded);
     Scroll::new(Dyn::new(move || {
         let wide = wide.get();
+        // The platform default is the tier the platform chooses per control
+        // (POL-W10), not the native one: that has a name of its own.
+        let (title, subtitle, tier) = if state.native_only.get() {
+            (
+                "Forced native",
+                "ControlStyle::Native",
+                ControlStyle::Native,
+            )
+        } else {
+            ("Platform default", "Theme::system()", ControlStyle::Auto)
+        };
         let platform = column(
-            "Platform default",
-            "Theme::system()",
+            title,
+            subtitle,
             (0..SAMPLE_PARTS)
-                .map(|p| {
-                    ThemeScope::control_style(ControlStyle::Native, native.part(p)).into_view()
-                })
+                .map(|p| ThemeScope::control_style(tier, native.part(p)).into_view())
                 .collect(),
             wide,
         );

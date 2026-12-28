@@ -586,7 +586,7 @@ fn pane_view(settings: &Rc<Settings>, current: Signal<usize>, titled: bool) -> V
     let settings = settings.clone();
     Dyn::new(move || {
         let i = current.get();
-        match settings.panes.get(i).or(settings.panes.first()) {
+        let page: View = match settings.panes.get(i).or(settings.panes.first()) {
             Some(pane) if titled => Page::new()
                 .title(pane.props.title.clone())
                 .test_id(PANE_PAGE_TEST_ID)
@@ -594,7 +594,10 @@ fn pane_view(settings: &Rc<Settings>, current: Signal<usize>, titled: bool) -> V
                 .into(),
             Some(pane) => Page::new().child(build_slot(&pane.content)).into(),
             None => Column::new().into(),
-        }
+        };
+        // Another pane is another view: what the user typed in one, and how
+        // far it was scrolled, is not the other's.
+        page.key(i)
     })
     .into()
 }

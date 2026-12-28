@@ -36,6 +36,7 @@ pub(super) fn attach(
     {
         // A reused node may have published to its previous element's.
         let mut inner = rc.borrow_mut();
+        crate::steps::count(inner.shown_widths.len());
         inner.shown_widths.retain(|(node, _)| *node != key);
         inner.shown_widths.extend(shown_width.map(|w| (key, w)));
         if shown_width.is_some() {

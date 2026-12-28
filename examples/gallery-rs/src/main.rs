@@ -586,7 +586,8 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     for view in body {
         page = page.child(view);
     }
-    page.into()
+    // Another page is another view, however alike their controls are.
+    View::from(page).key(id)
 }
 
 // ---------------------------------------------------------------------------
@@ -681,6 +682,8 @@ fn matrix(
     cell: impl Fn(usize, usize) -> Option<View> + 'static,
 ) -> View {
     let per_row = states_per_row(states.len());
+    let theme = use_theme();
+    let names_width = memo(move || theme.type_style(TextRole::Body).size * VARIANT_NAME);
     Dyn::new(move || {
         let per_row = per_row.get();
         let columns = std::iter::once(GridColumn::fit())
@@ -693,7 +696,12 @@ fn matrix(
             .align(Align::Center);
         for (chunk, names) in states.chunks(per_row).enumerate() {
             let first = chunk * per_row;
-            let mut header = vec![GridItem::new(Text::new(""))];
+            // Every matrix of a page has the same column of names, so their
+            // states line up from group to group (POL-W15). A cell of its
+            // own follows the text size: the controls stay as they are.
+            let mut header = vec![GridItem::new(Dyn::new(move || {
+                Text::new("").min_width(names_width.get()).into()
+            }))];
             for name in names {
                 // A state's name is one word: in a column too narrow for
                 // it (large text at the minimum width) it truncates.
@@ -736,6 +744,18 @@ fn matrix(
 /// The width, in percent, of a matrix cell's control that fills its
 /// column (text entries, sliders, number fields, progress bars).
 const WHOLE_COLUMN: f32 = 100.0;
+
+/// The width of a matrix's column of names, in ems of the body text: room
+/// for the longest name of the page's matrices ("Checkbox off", "Search
+/// field"). Each matrix is a grid of its own in its own group, so their
+/// columns are not fitted together; a name that is wider still gets its
+/// room. No token measures a column of labels.
+const VARIANT_NAME: f32 = 7.5;
+
+/// The width of the metrics form's column of labels, in ems of the body
+/// text, as [`VARIANT_NAME`]: room for "Email". Its bands lie between its
+/// rows, so the rows are no grid.
+const FIELD_NAME: f32 = 3.5;
 
 /// The width, in points, a state matrix takes beside its state columns:
 /// the column of variant names (up to "Checkbox off") and its group
@@ -2779,11 +2799,12 @@ fn metrics_reference(overlay: Signal<bool>) -> View {
                 surface.height(length).into()
             }
         };
+        let label_width = theme.type_style(TextRole::Body).size * FIELD_NAME;
         let field = |label: &str| {
             HStack::new()
                 .spacing(Space::Control)
                 .align(Align::Baseline)
-                .child(Text::new(label))
+                .child(Text::new(label).min_width(label_width))
                 .child(TextInput::new().a11y_label(label.to_string()).grow())
         };
         let form = Column::new()

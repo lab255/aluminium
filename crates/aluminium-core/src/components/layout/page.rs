@@ -204,16 +204,22 @@ impl Page {
 /// `ControlSizeScope`) mounts what it builds in its own place, so the rule
 /// applies to that.
 fn list_fills_the_rest(child: View) -> View {
+    let place = child.place;
     let mut el = match child.node {
         ViewNode::Element(el) => el,
         ViewNode::Scoped(ScopedView {
+            shape,
             build,
             scope,
             control,
             inline,
+            told,
         }) => {
             return View {
+                place,
                 node: ViewNode::Scoped(ScopedView {
+                    told,
+                    shape,
                     build: Box::new(move || list_fills_the_rest(build())),
                     scope,
                     control,
@@ -221,7 +227,7 @@ fn list_fills_the_rest(child: View) -> View {
                 }),
             };
         }
-        node => return View { node },
+        node => return View { node, place },
     };
     let s = &mut el.style;
     if el.kind == ElementKind::Scroll && s.flex_grow > 0.0 {
@@ -233,6 +239,7 @@ fn list_fills_the_rest(child: View) -> View {
         }
     }
     View {
+        place,
         node: ViewNode::Element(el),
     }
 }
@@ -280,7 +287,10 @@ pub(crate) fn dynamic_page_title(
 fn title_view(title: std::rc::Rc<dyn Fn() -> String>, test_id: Option<&str>) -> View {
     let test_id = test_id.map(|id| format!("{id}.title"));
     View {
+        place: None,
         node: ViewNode::Scoped(ScopedView {
+            told: None,
+            shape: crate::view::ViewShape::Unknown,
             build: Box::new(move || {
                 let theme = crate::theme::use_theme();
                 let in_content = crate::reactive::memo(move || theme.with(title_in_content));

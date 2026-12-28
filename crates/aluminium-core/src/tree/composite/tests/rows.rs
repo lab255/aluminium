@@ -305,6 +305,47 @@ fn a_view_that_comes_after_its_row_left_is_disposed() {
     }
 }
 
+/// A page of the client's goes with a list further down in it, inside a node
+/// that is no composite. That detaches the list first: what is in the cells
+/// of its native table ends before the table does.
+#[test]
+fn a_list_whose_page_goes_ends_its_views_first() {
+    for build_rows in ["All", "Visible"] {
+        // A detail is a view of the core's own in a native row.
+        let mut item = view_row("List", "a", 71);
+        if let Value::Record(fields) = &mut item {
+            fields.push(("detail".into(), text("12")));
+        }
+        let ops = [
+            create(1, "List"),
+            prop(1, "buildRows", text(build_rows)),
+            listed(vec![item]),
+            create(2, "VStack"),
+            slot(2, "children", 1),
+            column(3),
+            insert(3, 2),
+            create(4, "Page"),
+            slot(4, "children", 3),
+            create(5, "VStack"),
+            slot(5, "children", 4),
+            open(5),
+        ];
+        let mut ui = client_on(true, &ops);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "the view");
+        assert!(ui.has_text("the view"), "{build_rows}");
+        // The headless backend refuses to destroy a widget around another.
+        apply(&mut ui, &[Op::RemoveNode { id: NodeId(4) }]);
+        let (more, released, _) = cells(&heard(&mut ui));
+        assert_eq!(
+            (more, released),
+            (vec![], vec![wanted[0].0]),
+            "{build_rows}"
+        );
+        assert!(!ui.has_text("the view"), "{build_rows}");
+    }
+}
+
 #[test]
 fn a_replaced_row_has_its_view_built_anew() {
     for way in WAYS {
@@ -1150,24 +1191,146 @@ fn an_open_row_menu_keeps_what_it_was_opened_for() {
         let cyd = Value::List(vec![row(kind, "cyd")]);
         let insert = [("at", Value::Int(1)), ("insert", cyd)];
         apply(&mut ui, &[edit(&insert)]);
-        // Composed rows are built again when one is inserted, and take the
-        // menu with them, in Rust too.
-        let open = ui.context_menu_item(&["stop"]).is_some();
-        assert_eq!(open, rust_menu_outlives_an_insert(way), "{way:?}");
-        assert_eq!(open, tables && build_rows == "Visible", "{way:?}");
-        if !open {
-            assert_eq!(cells(&heard(&mut ui)).2, [5], "{way:?}: it goes");
-            continue;
+        // It reads the same and stays, in Rust too. Composed rows are built
+        // again when one is inserted, and give it the newest handlers, for
+        // the row it was opened on.
+        assert!(ui.context_menu_item(&["stop"]).is_some(), "{way:?}");
+        assert!(rust_menu_outlives_an_insert(way), "{way:?}");
+        let again = !(tables && build_rows == "Visible");
+        let events = heard(&mut ui);
+        let shown = if again { 6 } else { 5 };
+        if again {
+            assert_eq!(menus_for(&events), [["ada"]], "{way:?}");
+            assert_eq!(cells(&events).2, [5], "{way:?}: 6 is on screen");
+        } else {
+            assert_eq!(events, [], "{way:?}: 5 is on screen");
         }
-        assert_eq!(heard(&mut ui), [], "{way:?}: 5 is on screen");
         ui.choose_context_menu_item(&["stop"]).unwrap();
         let events = heard(&mut ui);
         let ran = events.iter().find_map(|e| match e {
             AppEvent::Command { callback, .. } => Some(callback.0),
             _ => None,
         });
-        assert_eq!(ran, Some(5), "{way:?}: the one shown");
-        assert_eq!(cells(&events).2, [5], "{way:?}: and then it goes");
+        assert_eq!(ran, Some(shown), "{way:?}: the one shown");
+        let gone: &[u64] = if again { &[] } else { &[5] };
+        assert_eq!(cells(&events).2, gone, "{way:?}: and then it goes");
+    }
+}
+
+/// The client hands the node on to other rows with the same keys, and says so:
+/// the open menu closes, though the new one would read the same. Without the
+/// word it goes on, as the node stands for what it stood for.
+#[test]
+fn an_open_row_menu_closes_when_its_node_stands_for_other_rows() {
+    for way in WAYS {
+        let (kind, build_rows, tables) = way;
+        for (title, tell) in [(Some("ada"), true), (Some("ada"), false), (None, true)] {
+            let at = format!("{way:?}, on {title:?}, told {tell}");
+            let mut ops = vec![
+                commands(vec![command("stop", 5)]),
+                create(1, kind),
+                prop(1, "buildRows", text(build_rows)),
+                items(kind, &["ada", "bea"]),
+                menu_of(1, &["stop"]),
+            ];
+            if kind == "Table" {
+                ops.push(name_column());
+            }
+            ops.push(open(1));
+            let mut ui = client_on(tables, &ops);
+            assert!(context_click(&mut ui, title), "{at}");
+            let item = ui.context_menu_item(&["stop"]).expect("a menu").id;
+            heard(&mut ui);
+            let subject = tell.then(|| prop(1, "subject", Value::Null));
+            let mut ops: Vec<Op> = subject.into_iter().collect();
+            ops.push(items(kind, &["ada", "bea"]));
+            apply(&mut ui, &ops);
+            assert_eq!(ui.context_menu.is_none(), tell, "{at}");
+            if tell {
+                let window = ui.windows.keys().next().copied();
+                ui.deliver(Event::MenuAction { item, window });
+                let events = heard(&mut ui);
+                let ran = events.iter().any(|e| matches!(e, AppEvent::Command { .. }));
+                assert!(!ran, "{at}: {events:?}");
+            }
+        }
+    }
+}
+
+/// Wherever the word stands among the ops of the batch, those that build the
+/// rows again too.
+#[test]
+fn a_row_menu_closes_wherever_subject_stands_in_the_batch() {
+    for way in WAYS {
+        let (kind, build_rows, tables) = way;
+        for told in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let mut ops = vec![
+                commands(vec![command("stop", 5)]),
+                create(1, kind),
+                prop(1, "buildRows", text(build_rows)),
+                items(kind, &["ada", "bea"]),
+                menu_of(1, &["stop"]),
+            ];
+            if kind == "Table" {
+                ops.push(name_column());
+            }
+            ops.extend([
+                create(2, "ControlSizeScope"),
+                prop(2, "controlSize", text("Regular")),
+                slot(2, "content", 1),
+                open(2),
+            ]);
+            let mut ui = client_on(tables, &ops);
+            assert!(context_click(&mut ui, Some("ada")));
+            let mut ops = vec![
+                prop(2, "controlSize", text("Small")),
+                items(kind, &["ada", "bea"]),
+                prop(1, "label", text("People")),
+            ];
+            if let Some(at) = told {
+                ops.insert(at, prop(1, "subject", Value::Null));
+            }
+            apply(&mut ui, &ops);
+            let closed = ui.context_menu.is_none();
+            assert_eq!(closed, told.is_some(), "{way:?}, told {told:?}");
+        }
+    }
+}
+
+/// The client took a row away, or disabled it, and the choice was made before
+/// that was on screen: the command does not run.
+#[test]
+fn a_choice_late_for_its_row_is_no_command() {
+    for way in WAYS {
+        let (kind, build_rows, tables) = way;
+        let mut disabled = row(kind, "ada");
+        if let Value::Record(fields) = &mut disabled {
+            fields.push(("disabled".into(), Value::Bool(true)));
+        }
+        let set = edit(&[("at", Value::Int(0)), ("set", Value::List(vec![disabled]))]);
+        for (what, change) in [("gone", splice(kind, 0, 1, &[])), ("disabled", set)] {
+            let mut ops = vec![
+                commands(vec![command("stop", 5)]),
+                create(1, kind),
+                prop(1, "buildRows", text(build_rows)),
+                items(kind, &["ada", "bea"]),
+                menu_of(1, &["stop"]),
+            ];
+            if kind == "Table" {
+                ops.push(name_column());
+            }
+            ops.push(open(1));
+            let mut ui = client_on(tables, &ops);
+            assert!(context_click(&mut ui, Some("ada")));
+            let item = ui.context_menu_item(&["stop"]).expect("a menu").id;
+            heard(&mut ui);
+            let window = ui.windows.keys().next().copied();
+            ui.core().apply_ops(&[change]).unwrap();
+            ui.deliver(Event::MenuAction { item, window });
+            let events = heard(&mut ui);
+            let ran = events.iter().any(|e| matches!(e, AppEvent::Command { .. }));
+            assert!(!ran, "{way:?}, {what}: {events:?}");
+        }
     }
 }
 

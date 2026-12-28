@@ -16,9 +16,10 @@
 #[path = "../src/main.rs"]
 mod notes;
 
+use aluminium::headless::HeadlessUi;
 use aluminium::Appearance;
 use aluminium_testkit::polish::{
-    check_layout, check_scene, mount_with, MountOptions, Preset, Violation,
+    check_layout, check_scene, mount_with, MountOptions, Preset, PresetMetrics, Violation,
 };
 
 struct Known {
@@ -251,4 +252,107 @@ fn notes_passes_polish_under_every_preset() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// The app's window under `preset`, after `then`.
+fn assembled(preset: Preset, then: impl FnOnce(&notes::Notes)) -> HeadlessUi {
+    let state = notes::Notes::new();
+    let app = notes::app_in(state.clone(), None).theme(preset.theme());
+    let mut ui = HeadlessUi::with_metrics(app, PresetMetrics::new(preset));
+    then(&state);
+    ui.flush();
+    ui
+}
+
+/// The frame of the label showing `text`, the furthest right if several.
+fn label(ui: &HeadlessUi, text: &str) -> aluminium::Rect {
+    ui.widgets
+        .iter()
+        .filter(|(id, w)| {
+            w.kind == aluminium::WidgetKind::Label && w.text == text && !ui.is_hidden(**id)
+        })
+        .map(|(id, _)| ui.absolute_frame(*id))
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap_or_else(|| panic!("{text:?} is shown"))
+}
+
+/// POL-G21: the heading over the notes starts where the rows' text does.
+#[test]
+fn the_lists_heading_starts_at_its_rows_text() {
+    for preset in Preset::ALL {
+        let ui = assembled(preset, |_| ());
+        assert_eq!(
+            label(&ui, "Work").x,
+            label(&ui, "Release notes").x,
+            "{preset}"
+        );
+    }
+}
+
+/// POL-G20: the note's title and body are one document on the page: no
+/// frame round either, and one text edge at both sides.
+#[test]
+fn a_notes_title_and_body_share_their_edges() {
+    for preset in Preset::ALL {
+        let ui = assembled(preset, |_| ());
+        let of = |id: &str| {
+            let id = ui.find_by_test_id(id).expect(id);
+            let f = ui.absolute_frame(id);
+            (ui.widget(id).chrome.borderless, f.x, f.x + f.width)
+        };
+        let (title, body) = (of("editor.title"), of("editor.body"));
+        assert!(title.0 && body.0, "{preset}: no editor frames");
+        // The frames differ by what the platform's own text insets do.
+        let (title_margin, body_margin) = notes::editor_text_margins(preset.theme().idiom.platform);
+        assert_eq!(
+            (title.1 - title_margin, title.2 + title_margin),
+            (body.1 - body_margin, body.2 + body_margin),
+            "{preset}"
+        );
+    }
+}
+
+/// How near two empty states' tops must be. The headless measurer's lines
+/// are up to 3 points taller than the theme's, which the editor's pane goes
+/// by: the heading's and the search field's, and half of each shows. Without
+/// the fix they are 10 apart and more.
+const NEAR: f32 = 3.0;
+
+/// POL-G22: two empty panes beside each other have their icons, and the
+/// titles under them, at one height, also with the search bar open.
+#[test]
+fn empty_panes_line_up() {
+    for preset in Preset::ALL {
+        for searching in [false, true] {
+            let ui = assembled(preset, |state| {
+                state.place.set(Some(notes::Place::Folder(notes::TRASH)));
+                state.selected.set(None);
+                state.search_bar.set(searching);
+            });
+            let mut icons: Vec<aluminium::Rect> = ui
+                .widgets
+                .iter()
+                .filter(|(id, w)| w.kind == aluminium::WidgetKind::Image && !ui.is_hidden(**id))
+                .map(|(id, _)| ui.absolute_frame(*id))
+                .collect();
+            icons.sort_by(|a, b| a.width.total_cmp(&b.width));
+            let [.., a, b] = icons[..] else {
+                panic!("{preset}: two icons")
+            };
+            let of = format!("{preset}, search bar: {searching}");
+            assert!(
+                (a.y - b.y).abs() <= NEAR,
+                "{of}: icons at {} and {}",
+                a.y,
+                b.y
+            );
+            let (list, editor) = (label(&ui, "No Notes"), label(&ui, "No Note Selected"));
+            assert!(
+                (list.y - editor.y).abs() <= NEAR,
+                "{of}: titles at {} and {}",
+                list.y,
+                editor.y
+            );
+        }
+    }
 }

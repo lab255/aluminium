@@ -2460,6 +2460,183 @@ fn a_date_pickers_re_render_keeps_what_the_user_was_typing() {
     assert!(dump(&ui).contains("1998"), "{}", dump(&ui));
 }
 
+/// A node that stands for something else keeps nothing of what the user was
+/// doing in it: its panel closes, a date half typed is dropped, and the client
+/// hears of no value.
+#[test]
+fn a_picker_drops_what_was_not_written_when_it_stands_for_something_else() {
+    for update in ["Live", "OnCommit"] {
+        let mut c = Colours::open(&[("update", text(update))]);
+        c.key(Key::ArrowUp);
+        c.told();
+        c.set("subject", Value::Null);
+        assert!(!c.is_open(), "{update}");
+        c.set("value", text("#CC3333"));
+        assert!(c.told().is_empty(), "{update}");
+        assert!(dump(&c.ui).contains("#CC3333"), "{update}");
+    }
+}
+
+/// Where `subject` stands in a batch says nothing. In front of a scope that
+/// builds the picker again, behind it, or behind the new value: the panel
+/// closes and nothing half typed goes to the new one.
+#[test]
+fn subject_may_stand_anywhere_in_a_batch() {
+    /// What there is after `ops`, on a control with something half typed.
+    /// The client may send them in two parts, at `cut`, with no frame between.
+    fn after(kind: &str, ops: &[Op], cut: usize) -> (String, Vec<AppEvent>) {
+        let first = match kind {
+            "ColorPicker" => "#336699",
+            _ => "2026-03-31",
+        };
+        let mut ui = client(&[
+            create(1, kind),
+            prop(1, "value", text(first)),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::VALUE | EventMask::TEXT,
+            },
+            create(2, "ControlSizeScope"),
+            prop(2, "controlSize", text("Regular")),
+            slot(2, "content", 1),
+            create(100, "VStack"),
+            slot(100, "children", 2),
+            open(100),
+        ]);
+        let press = |ui: &mut HeadlessUi, key| {
+            ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+            ui.flush();
+        };
+        ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+        ui.flush();
+        if kind == "ColorPicker" {
+            press(&mut ui, Key::Space);
+            let hex = ui.widgets.iter();
+            let mut hex = hex.filter(|(_, w)| w.accessible_name() == Some("Hex"));
+            let hex = *hex.next().expect("the hex field").0;
+            ui.focus(hex);
+            ui.type_text(hex, "#ff0000");
+        } else {
+            press(&mut ui, Key::Character('1'));
+        }
+        ui.flush();
+        ui.core().take_app_events();
+        for ops in [&ops[..cut], &ops[cut..]] {
+            ui.core().apply_ops(ops).unwrap();
+        }
+        ui.flush();
+        for key in [Key::Enter, Key::ArrowRight] {
+            press(&mut ui, key);
+        }
+        ui.run_until_idle(std::time::Duration::from_secs(1))
+            .unwrap();
+        let events = ui.core().take_app_events();
+        let values = events.into_iter().filter(|e| {
+            let AppEvent::Node { id, .. } = e else {
+                return false;
+            };
+            *id == NodeId(1)
+        });
+        (dump(&ui), values.collect())
+    }
+
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
+    };
+    for kind in ["ColorPicker", "DatePicker"] {
+        // The same value: nothing else tells that it is of another record.
+        let (same, other) = match kind {
+            "ColorPicker" => ("#336699", "#CC3333"),
+            _ => ("2026-03-31", "2024-05-06"),
+        };
+        for turn in 0..40 {
+            let mut ops = vec![
+                prop(2, "controlSize", text("Small")),
+                prop(1, "value", text([same, other][turn % 2])),
+                set(1, Prop::AccessibilityLabel("Other".into())),
+            ];
+            // One that takes the focus away, which is when a code is applied.
+            if turn % 4 > 1 {
+                ops.push(prop(1, "enabled", Value::Bool(false)));
+            }
+            for i in (1..ops.len()).rev() {
+                ops.swap(i, below(i + 1));
+            }
+            let subject = || prop(1, "subject", Value::Null);
+            let mut first = ops.clone();
+            first.insert(0, subject());
+            let expected = after(kind, &first, 0);
+            assert!(expected.1.is_empty(), "{kind}: {:?}", expected.1);
+            // Once or twice, anywhere.
+            for _ in 0..=below(2) {
+                ops.insert(below(ops.len() + 1), subject());
+            }
+            for cut in [0, below(ops.len() + 1)] {
+                let now = after(kind, &ops, cut);
+                assert_eq!(now, expected, "{kind}, cut at {cut}: {ops:?}");
+            }
+        }
+    }
+}
+
+/// So does another value of the app's under what is half typed, with or
+/// without a word that it is of something else: the next key is of the new
+/// value, and the client hears nothing of the old.
+#[test]
+fn another_value_drops_what_was_half_typed_in_a_picker() {
+    for told in [true, false] {
+        let mut ui = client(&[
+            create(1, "DatePicker"),
+            prop(1, "value", text("2026-03-31")),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::VALUE | EventMask::TEXT,
+            },
+            create(100, "VStack"),
+            slot(100, "children", 1),
+            open(100),
+        ]);
+        ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+        ui.flush();
+        let press = |ui: &mut HeadlessUi, key| {
+            ui.press_key(WindowId(1), key, crate::protocol::Modifiers::NONE);
+            ui.flush();
+        };
+        press(&mut ui, Key::Character('1'));
+        press(&mut ui, Key::Character('9'));
+        ui.core().take_app_events();
+        let subject = told.then(|| prop(1, "subject", Value::Null));
+        let mut ops: Vec<Op> = subject.into_iter().collect();
+        ops.push(prop(1, "value", text("2024-05-06")));
+        ui.core().apply_ops(&ops).unwrap();
+        ui.flush();
+        press(&mut ui, Key::ArrowRight);
+        assert!(ui.core().take_app_events().is_empty(), "told {told}");
+        assert!(dump(&ui).contains("2024"), "{}", dump(&ui));
+
+        let mut c = Colours::open(&[]);
+        let hex = c.part("Hex").expect("the hex field");
+        c.ui.focus(hex);
+        c.ui.type_text(hex, "#ff");
+        c.apply(&[]);
+        c.told();
+        let mut ops = ops[..usize::from(told)].to_vec();
+        ops.push(prop(1, "value", text("#CC3333")));
+        c.apply(&ops);
+        if !told {
+            assert!(c.is_open(), "a plain value goes on");
+            assert_eq!(c.ui.widget(hex).text, "#CC3333");
+            c.key(Key::Enter);
+        }
+        assert!(c.told().is_empty(), "told {told}");
+        assert!(dump(&c.ui).contains("#CC3333"), "told {told}");
+    }
+}
+
 /// `Focus` on a picker in the page reaches the square, on the part the
 /// arrow keys left it on.
 #[test]
@@ -2794,6 +2971,42 @@ fn a_fields_adopted_defaults_clear_when_its_props_do() {
     assert!(!required(&ui), "required off clears the mark");
     let input = ui.only(WidgetKind::TextInput);
     assert_eq!(ui.widget(input).a11y_label.as_deref(), Some("Name"));
+}
+
+/// A name or a description the client takes back from a control of its own
+/// gives way to the field's, as if it had never been set.
+#[test]
+fn a_name_taken_back_from_a_fields_control_is_the_fields_again() {
+    let own = |label: &str, help: &str| {
+        let id = NodeId(2);
+        let label = Prop::AccessibilityLabel(label.into());
+        let help = Prop::AccessibilityHelp(help.into());
+        [label, help].map(|prop| Op::SetProp { id, prop })
+    };
+    let mut ui = client(&[
+        create(1, "Field"),
+        prop(1, "label", text("Name")),
+        prop(1, "help", text("Shown to others.")),
+        primitive(2, NodeKind::TextInput),
+        slot(1, "control", 2),
+        open(1),
+    ]);
+    let input = ui.only(WidgetKind::TextInput);
+    let shown = |ui: &HeadlessUi| {
+        let w = ui.widget(input);
+        [w.a11y_label.clone(), w.a11y_help.clone()].map(Option::unwrap_or_default)
+    };
+    let of_the_field = ["Name", "Shown to others."].map(String::from);
+    assert_eq!(shown(&ui), of_the_field);
+    for (label, help, is) in [
+        ("Own", "Mine.", ["Own", "Mine."].map(String::from)),
+        ("", "", of_the_field.clone()),
+        ("", "Mine.", ["Name", "Mine."].map(String::from)),
+    ] {
+        ui.core().apply_ops(&own(label, help)).unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui), is, "{label:?}, {help:?}");
+    }
 }
 
 /// A control the client inserts later into a primitive a field adopted
@@ -3534,6 +3747,40 @@ fn holds(widget: &crate::headless::FakeWidget, prop: &Prop) -> bool {
     }
 }
 
+/// `subject` is the same word for every kind, so none has a prop, an alias or
+/// a widget prop of its own by that name, which would never be written.
+#[test]
+fn no_kind_has_a_prop_called_subject() {
+    let word = super::host::SUBJECT;
+    for spec in registry() {
+        let own = spec.prop(word).is_some();
+        let widgets = spec.client_props.iter();
+        let widgets = widgets.filter(|name| name.eq_ignore_ascii_case(word));
+        assert!(!own && widgets.count() == 0, "{}", spec.name);
+    }
+}
+
+/// Every kind takes it, with any value, when it is made and when it is shown,
+/// and sends the backend nothing for it.
+#[test]
+fn every_kind_takes_subject() {
+    for spec in registry() {
+        let made = [create(1, spec.name), prop(1, "subject", Value::Null)];
+        let core = UiCore::new(App::new());
+        core.init();
+        let taken = core.apply_ops(&made);
+        assert!(taken.is_ok(), "{}: {taken:?}", spec.name);
+
+        let mut ui = client(&filled(spec));
+        for value in [Value::Null, Value::Bool(true), text("another")] {
+            let batch = apply_and_take(&mut ui, &[prop(1, "subject", value)]);
+            assert!(batch.is_empty(), "{}: {batch:?}", spec.name);
+        }
+        let other = ui.core().apply_ops(&[prop(1, "subjects", Value::Null)]);
+        assert!(other.is_err(), "{}: only that word", spec.name);
+    }
+}
+
 /// Every kind takes the props it declares, in the platform's tier and in a
 /// kit's: each reaches a widget, and again when the tier changes and the
 /// widgets are new; a re-render keeps it.
@@ -3897,14 +4144,15 @@ fn text_and_surface_are_patched_in_place_and_follow_the_theme() {
     assert_ne!(ui.widget(ui.only(WidgetKind::Surface)).background, accent);
 }
 
-/// Node 1 as the inspector of a split view, which is built again when the
-/// theme's tier changes.
+/// Node 1 as the inspector of a split view with a saved state, which is
+/// another widget without one.
 fn in_an_inspector() -> Vec<Op> {
     let mut ops = vec![create(100, "NavigationSplit")];
     ops.extend(label(101, "content"));
     ops.extend([
         prop(100, "collapseBelow", Value::Number(0.0)),
         prop(100, "inspectorCollapseBelow", Value::Number(400.0)),
+        prop(100, "autosave", text("panes")),
         slot(100, "content", 101),
         slot(100, "inspector", 1),
         open(100),
@@ -3915,7 +4163,7 @@ fn in_an_inspector() -> Vec<Op> {
 /// Take node 1's `kind` widget down and build it again; the mutations.
 fn remount(ui: &mut HeadlessUi, kind: WidgetKind) -> Vec<Mutation> {
     let before = ui.only(kind);
-    let batch = apply_and_take(ui, &[app_theme(kit_spec())]);
+    let batch = apply_and_take(ui, &[prop(100, "autosave", Value::Null)]);
     assert_ne!(ui.only(kind), before, "a new widget");
     batch
 }
@@ -4563,6 +4811,7 @@ fn listed_in_scopes(
             let views = list.get().into_iter().enumerate().map(|(i, child)| {
                 let bare: View = match child {
                     Listed::Own(id) => View {
+                        place: None,
                         node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(NodeId(id))),
                     },
                     Listed::Inline(id) => view(id).inlined(NodeId(id)),
@@ -4610,11 +4859,36 @@ fn listed_widgets(ui: &HeadlessUi) -> Vec<(Option<u64>, crate::protocol::WidgetI
         .collect()
 }
 
+/// What keeping a nameless child is worth: a host, which may have the
+/// user's text in it, more than every plain text there can be.
+fn worth_of(child: Listed) -> usize {
+    match child {
+        Listed::Plain => 1,
+        _ => 1000,
+    }
+}
+
+/// The most two lists of nameless children have in common, in order.
+fn most_in_common(was: &[Listed], is: &[Listed]) -> usize {
+    match (was, is) {
+        ([one, was @ ..], [other, is @ ..]) if one == other => {
+            let both = worth_of(*one) + most_in_common(was, is);
+            let apart = most_in_common(was, &[&[*other], is].concat());
+            both.max(apart)
+                .max(most_in_common(&[&[*one], was].concat(), is))
+        }
+        ([_, less @ ..], [_, fewer @ ..]) => {
+            most_in_common(less, is).max(most_in_common(was, fewer))
+        }
+        _ => 0,
+    }
+}
+
 /// Adopted nodes, inline composites and a composite's own elements (plain,
 /// dynamic, keyed) at random in one list, each in scopes that come and go:
-/// what has an identity keeps its widget by that, and the others keep
-/// theirs in order up to the first of another shape, whatever moves around
-/// them. No widget is claimed twice.
+/// what has an identity keeps its widget by that, and as many of the others
+/// as can keep theirs in order, whatever moves around them. No widget is
+/// claimed twice.
 #[test]
 fn random_lists_match_by_identity_and_the_rest_in_order() {
     for seed in 1..=150u64 {
@@ -4681,12 +4955,22 @@ fn random_lists_match_by_identity_and_the_rest_in_order() {
             };
             let (was, is) = (nameless(&shown), nameless(&children));
             let same = was.iter().zip(&is).take_while(|(a, b)| a == b).count();
-            let (was, is) = (widgets(&before), widgets(&after));
-            assert_eq!(was[..same], is[..same], "{at}: the nameless elements");
+            let (were, are) = (widgets(&before), widgets(&after));
+            assert_eq!(were[..same], are[..same], "{at}: the nameless elements");
+            // Past them, each took over one of its shape at most, in order,
+            // and as many did as can.
+            let kept: Vec<(usize, usize)> = are
+                .iter()
+                .enumerate()
+                .filter_map(|(new, w)| Some((were.iter().position(|old| old == w)?, new)))
+                .collect();
+            assert!(kept.is_sorted_by(|a, b| a.0 < b.0), "{at}: {kept:?}");
             assert!(
-                is[same..].iter().all(|w| !was.contains(w)),
-                "{at}: past them"
+                kept.iter().all(|(o, n)| was[*o] == is[*n]),
+                "{at}: {kept:?}"
             );
+            let worth = kept.iter().map(|(_, n)| worth_of(is[*n])).sum::<usize>();
+            assert_eq!(worth, most_in_common(&was, &is), "{at}: {kept:?}");
             shown = children.clone();
             // Destroyed once each: as many as went.
             let gone = before.iter().filter(|child| !after.contains(child)).count();
@@ -4712,6 +4996,7 @@ fn a_scope_beside_a_clients_nodes_is_built_in_its_turn() {
     for adopts in [false, true] {
         let shown = signal(false);
         let own = |id| View {
+            place: None,
             node: ViewNode::Adopt(AdoptView::new(NodeId(id))),
         };
         let mut ui = HeadlessUi::new(App::new().window(Window::new("Turns", move || {
@@ -5048,17 +5333,13 @@ fn what_comes_and_goes_keeps_every_input_and_the_focus() {
 /// widget, and why. Everything else a client sets and unsets on a composite
 /// leaves the inputs in it alone.
 const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
-    ("Field.label", "none: the control starts the line"),
     (
         "Grid.controlSize",
         "in a grid: a scope gets a cell of its own, a stack is one",
     ),
-    ("Group.title", "a title makes a column of the box"),
     ("HStack.controlSize", "as for Grid"),
-    ("LabeledContent.label", "none: the content starts the line"),
     ("List.buildRows", "other rows"),
     ("List.items", "the focused row leaves"),
-    ("List.sizing", "a list as tall as its rows is composed"),
     (
         "NavigationSplit.autosave",
         "a split's native state is its widget's",
@@ -5068,18 +5349,13 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
         "a hidden pane cannot have focus",
     ),
     ("Page.controlSize", "as for Grid"),
-    ("Page.scroll", "a scroll view around the page"),
+    (
+        "Page.scroll",
+        "a scroll view around the page: no op gives a widget another parent",
+    ),
     ("Pane.collapsed", "a hidden pane cannot have focus"),
     ("SearchField.enabled", "a disabled input cannot have focus"),
     ("Section.enabled", "a disabled input cannot have focus"),
-    (
-        "Section.title",
-        "a row before the others, which go by position",
-    ),
-    (
-        "Sidebar.footer",
-        "the first or last pinned destination: the action goes by position",
-    ),
     (
         "SplitView.autosave",
         "a split's native state is its widget's",
@@ -5089,11 +5365,6 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
         "`None` is another widget than a native surface",
     ),
     ("Table.columns", "other cells"),
-    ("Table.header", "another table"),
-    (
-        "Table.label",
-        "a table without columns, or without the platform's tables, is composed",
-    ),
     ("TextInput.controlStyle", "another tier"),
     ("TextInput.enabled", "a disabled input cannot have focus"),
     ("VStack.controlSize", "as for Grid"),
@@ -5322,14 +5593,6 @@ const KNOWN_TO_REMOUNT: &[(&str, &str)] = &[
     ("HStack.controlSize in [(\"Grid\", ", "as for Grid"),
     ("Page.controlSize in [(\"Grid\", ", "as for Grid"),
     ("VStack.controlSize in [(\"Grid\", ", "as for Grid"),
-    (
-        "Sidebar.label",
-        "the sidebar's name also names the list of a section without a title",
-    ),
-    (
-        "Table.label",
-        "only a table without columns, or without the platform's tables: a composed one names its list",
-    ),
 ];
 
 /// Sets, changes and clears each of [`coming_and_going`] on every kind in
@@ -6947,4 +7210,27 @@ fn a_page_grows_as_wide_as_the_rust_builders() {
     ui.flush();
     assert_eq!(dump(&ui), rust(PageWidth::Full));
     assert_ne!(rust(PageWidth::Full), rust(PageWidth::Readable));
+}
+
+/// The children of a surface change places, with a text behind the surface:
+/// what moves to the end is the last in the surface, not before the text.
+#[test]
+fn a_child_that_moves_to_the_end_of_a_surface_stays_in_it() {
+    let mut ops = vec![column(100), create(1, "Surface")];
+    ops.extend([2, 3, 4].into_iter().flat_map(own_input));
+    ops.extend(label(5, "behind"));
+    ops.extend(arrange(&[2, 3, 4]));
+    ops.extend([insert(100, 1), insert(100, 5), open(100)]);
+    let mut ui = client(&ops);
+    let moves: Vec<Op> = arrange(&[3, 4, 2]).collect();
+    let batch = apply_and_take(&mut ui, &moves);
+    let anchors: Vec<_> = batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::Reorder { before, .. } => Some(*before),
+            _ => None,
+        })
+        .collect();
+    // Headless panics on an anchor that is not a sibling.
+    assert_eq!(anchors.last(), Some(&None), "{anchors:?}");
 }

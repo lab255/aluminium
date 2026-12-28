@@ -435,7 +435,12 @@ export type ThemeColor = ColorTokenName | Color | { light: HexColor; dark: HexCo
 /** A component's length: points, a theme token, or a token times a factor. */
 export type LengthValue = number | LengthTokenName | readonly [token: LengthTokenName, factor: number];
 
-/** Acts on the component it is given to, as its `handle` prop. */
+/**
+ * Acts on the component it is given to, as its `handle` prop. What is asked
+ * of it in a function that builds the content of a `ui.ControlSizeScope`
+ * (JavaScript may give it one) waits until the views in front of the scope are mounted, and goes to the
+ * component that has the handle then, or waits for one that gets it.
+ */
 export interface Handle {
   /**
    * Give the component's control the keyboard. Before the component is
@@ -489,7 +494,14 @@ export type Theme = 'system' | 'macos' | 'fluent' | 'adwaita' | 'aluminium' | De
  * Give one view, and all it holds, a theme of its own. It adds no view.
  * Changing the theme changes the look in place: nothing is mounted again.
  */
-export function ThemeScope(props: { theme: Dynamic<Theme> }, child: Child): View;
+export function ThemeScope(
+  props: {
+    theme: Dynamic<Theme>;
+    /** Tells the scope from its siblings, together with the keys of what is in it. */
+    key?: string | number;
+  },
+  child: Child,
+): View;
 
 // ---------------------------------------------------------------------------
 // Alerts.
@@ -1022,7 +1034,7 @@ export function Show(cond: () => boolean, view: () => Child): DynBuilder;
 /**
  * One view per item of a reactive list, stacked vertically. Every row
  * re-renders when `items()` changes and is patched in place. Without `key`
- * rows are matched by position; with `key(item, index)`, a row whose key
+ * rows are matched in order; with `key(item, index)`, a row whose key
  * survives keeps its native widgets through insertions, removals and
  * reorders (moved rows are moved, not rebuilt).
  */

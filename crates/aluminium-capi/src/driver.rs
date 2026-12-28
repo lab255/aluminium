@@ -30,6 +30,7 @@
 //! | `click` | `label` | clicks the button with this text, native or drawn | `null` |
 //! | `clickId` | `id` | clicks the widget | `null` |
 //! | `type` | `label` or `id`, `text` | replaces an input's text, as typed | `null` |
+//! | `compose` | `label` or `id`, `text` | an input method composes: the input's text is this, of which some is marked | `null` |
 //! | `submit` | `label` or `id` | presses Enter in an input | `null` |
 //! | `key` | `window`, `key`, `modifiers` (as on the wire: `"Enter"` or `{"Character":"s"}`, shift 1, control 2, alt 4, meta 8) | presses a key in a window | `null` |
 //! | `toggle` | `label` or `id` | flips the checkbox with this text or accessible name | `null` |
@@ -40,6 +41,7 @@
 //! | `number` | `id`, `value` | commits a number input's value | `null` |
 //! | `resize` | `window`, `width`, `height` (points, `0..=f32::MAX`) | resizes a window | `null` |
 //! | `close` | `window` | asks to close a window | `null` |
+//! | `nativeTables` | `on` | whether tables mounted from now on are the backend's (as at first) or composed, as on one without | `null` |
 //! | `timers` | `ms` | advances the core's timers | `null` |
 //! | `alerts` | | | the alerts asked for and not answered: `[{ title, message, window, behavior, buttons }]` |
 //! | `alert` | `title`, `button` (an index, a title, or `null`) | answers the alert with this title | `null` |
@@ -69,6 +71,8 @@
 //! | `pointer` | `label` or `id`, `phase` (`down`, `move`, `up`), `dx`, `dy` | the primary button at a widget's centre, moved by that | `null` |
 //! | `focus` | `label` or `id` | gives the widget the keyboard | `null` |
 //! | `focused` | | | the focused widget, or `null` |
+//! | `editing` | | | of the focused widget its `id`, `label`, `text` whether some of that is being composed (`composing`) and the characters selected (`selection`: `[start, end]`), or `null` |
+//! | `caret` | `label` or `id`, `start`, `end` (optional) | selects characters of a text input, or puts the caret at `start` | `null` |
 //! | `adjust` | `label` or `id`, `value` | an assistive technology sets a range | `null` |
 //!
 //! A `label` or `of` names a widget among those the command can act on; one
@@ -278,6 +282,21 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             let id = parts::named(ui, command, parts::EDITOR)?;
             ui.type_text(id, text(command, "text")?);
         }
+        "compose" => {
+            let id = parts::named(ui, command, parts::EDITOR)?;
+            ui.compose_text(id, text(command, "text")?);
+        }
+        "caret" => {
+            let id = parts::named(ui, command, parts::EDITOR)?;
+            let at = |name| -> Result<Option<usize>, String> {
+                let value = command.get(name).filter(|value| !value.is_null());
+                let count = value.map(|v| v.as_u64().ok_or(format!("`{name}` must be a count")));
+                Ok(count.transpose()?.map(|count| count as usize))
+            };
+            let start = at("start")?.ok_or("`start` is missing")?;
+            let end = at("end")?.unwrap_or(start);
+            ui.select_text(id, start..end);
+        }
         "submit" => {
             let id = parts::named(ui, command, parts::EDITOR)?;
             ui.submit(id);
@@ -328,6 +347,12 @@ fn run(ui: &mut HeadlessUi, command: &Value) -> Result<Value, String> {
             let width = dimension(command, "width")?;
             let height = dimension(command, "height")?;
             ui.resize(window, width, height);
+        }
+        "nativeTables" => {
+            let on = field(command, "on")?.as_bool();
+            let mut capabilities = ui.core().capabilities();
+            capabilities.tables = on.ok_or("`on` must be a boolean")?;
+            ui.core().set_capabilities(capabilities);
         }
         "close" => ui.request_close(unblocked(ui, window(command)?)?),
         "timers" => {

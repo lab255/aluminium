@@ -69,7 +69,6 @@ pub(crate) mod values;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use build::kind_sets;
 pub use build::{Bindable, Composite, Record, RowsWrite, SlotChild};
 pub use values::{color_token_named, metric_token_named, metric_tokens, space_named};
 

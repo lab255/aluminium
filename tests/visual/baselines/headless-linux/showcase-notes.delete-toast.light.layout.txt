@@ -33,7 +33,7 @@ window 1 "Notes — All Notes" 1000x640
                 Label #32 "1" [4,2 10x14]
       Button #33 "New Folder" [4,582 100x27]
     SplitView #34 [0,0 779x613]
-      Label #35 "All Notes" [10,4 200x19]
+      Label #35 "All Notes" [10,4 198x19]
       Surface #36 [0,39 220x574]
         Scroll #37 [0,0 220x574]
           Surface #83 [2,2 216x39]
@@ -71,7 +71,7 @@ window 1 "Notes — All Notes" 1000x640
         Label #55 "Notes in this folder appear here." [0,0 0x0] hidden
         Button #56 "New Note" [0,0 0x0] hidden
       Label #57 "11 December 2026" [18,20 522x16]
-      TextInput #58 "Groceries" [20,42 518x29]
+      TextInput #58 "Groceries" [23,42 512x29]
       TextArea #59 "Oats, lemons, coffee, parmesan, basil" [20,77 518x516]
   Surface #60 [0,613 1000x27]
     Surface #61 [0,0 1000x1]

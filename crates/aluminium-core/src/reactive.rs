@@ -81,7 +81,9 @@ struct EffectState {
 #[derive(Default)]
 struct ScopeState {
     parent: Option<ScopeKey>,
-    children: Vec<ScopeKey>,
+    /// With when each was made, which is their order.
+    children: Vec<(u64, ScopeKey)>,
+    made: u64,
     signals: Vec<SignalKey>,
     effects: Vec<EffectKey>,
     cleanups: Vec<Box<dyn FnOnce()>>,
@@ -97,6 +99,8 @@ struct ScopeState {
 
 #[derive(Default)]
 struct Runtime {
+    /// How many scopes there have been.
+    scopes_made: u64,
     signals: SlotMap<SignalKey, SignalState>,
     effects: SlotMap<EffectKey, EffectState>,
     scopes: SlotMap<ScopeKey, ScopeState>,
@@ -593,12 +597,15 @@ pub fn create_scope<R>(f: impl FnOnce() -> R) -> (Scope, R) {
         // A dead current scope (disposed while a survivor still references
         // it) degrades to "no parent" rather than corrupting the tree.
         let parent = rt.current_scope.filter(|p| rt.scopes.contains_key(*p));
+        rt.scopes_made += 1;
+        let made = rt.scopes_made;
         let key = rt.scopes.insert(ScopeState {
             parent,
+            made,
             ..Default::default()
         });
         if let Some(parent) = parent {
-            rt.scopes[parent].children.push(key);
+            rt.scopes[parent].children.push((made, key));
         }
         rt.current_scope = Some(key);
         key
@@ -720,7 +727,7 @@ pub fn dispose_scope(scope: Scope) {
                 if state.disposing {
                     continue;
                 }
-                stack.extend(state.children.iter().copied());
+                stack.extend(state.children.iter().map(|(_, child)| *child));
                 all.push(key);
             }
         }
@@ -787,9 +794,13 @@ pub fn dispose_scope(scope: Scope) {
                     retired.push(Box::new(signal.value));
                 }
             }
-            if let Some(parent) = state.parent {
-                if let Some(pstate) = rt.scopes.get_mut(parent) {
-                    pstate.children.retain(|c| *c != key);
+            // The parents of the others go with them.
+            let parent = state.parent.filter(|_| key == scope.0);
+            if let Some(parent) = parent.and_then(|parent| rt.scopes.get_mut(parent)) {
+                let made = |(made, _): &(u64, ScopeKey)| *made;
+                crate::steps::count(parent.children.len().checked_ilog2().unwrap_or(0) as usize);
+                if let Ok(at) = parent.children.binary_search_by_key(&state.made, made) {
+                    parent.children.remove(at);
                 }
             }
         }

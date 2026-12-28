@@ -19,6 +19,7 @@ use crate::tree::composite::{
 };
 use crate::tree::NodeEventKind;
 use crate::view::Column;
+use crate::view::ViewKey;
 use std::rc::Rc;
 
 // --- Forms ------------------------------------------------------------------
@@ -104,10 +105,11 @@ pub(crate) static SECTION: CompositeSpec =
     .slots(&[SlotSpec::new("rows", "The section's rows, in order.")]);
 
 fn section(c: &Composite) -> Section {
-    let mut section = match c.opt_text("title") {
+    let section = match c.opt_text("title") {
         Some(title) => Section::new(title),
         None => Section::untitled(),
     };
+    let mut section = section.key(ViewKey::client(c.id()));
     if let Some(footer) = c.opt_text("footer") {
         section = section.footer(footer);
     }
@@ -143,11 +145,13 @@ fn row(child: SlotChild, holder: &Composite) -> FormRow {
     if let Some(row) = child.as_kind(&NAVIGABLE_ROW) {
         return navigable_row(&row).into();
     }
+    let key = ViewKey::client(child.id());
     let (child, holder) = (Rc::new(child), holder.clone());
     LabeledContent::new("", move || {
         let child = child.clone();
         holder.in_own_theme(move || child.view())
     })
+    .key(key)
     .into()
 }
 
@@ -179,6 +183,7 @@ macro_rules! row_details {
         if let Some(icon) = c.opt_text("icon") {
             row = row.icon(icon);
         }
+        row = row.key(ViewKey::client(c.id()));
         if let Some(color) = c.color("iconColor") {
             row = row.icon_color(color);
         }

@@ -5,6 +5,7 @@ mod background;
 mod cells;
 mod controlled;
 mod emit_order;
+mod growth;
 mod handle;
 mod ime;
 mod keyed_typing;

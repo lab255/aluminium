@@ -84,8 +84,8 @@ Checked against the brief:
   and Bun the app is in a worker and the main thread is blocked in the native
   loop **[R]** (`host/runner.js`: `native.run(app, headless)` blocks). On
   QuickJS everything is on the main thread **[R]**.
-- `Dyn` patches by kind and place; keyed lists keep rows; rows of a form are
-  matched by position **[R]**.
+- `Dyn` patches by key, then by a form row's label, then by kind and order;
+  keyed lists keep rows **[R]** (since W6-Q; by position before).
 - `open(entry)` is a headless session, on Node and Bun **[R]**.
 - Types are erased, never checked; errors are source-mapped on QuickJS
   **[R]**.
@@ -256,8 +256,9 @@ is what the user wants); the result lists them under `ignored`.
 | Process, core, backend | stay | |
 | Native windows: frame, full screen, order, focus | stay | no op touches them |
 | Widgets of the same kind and place | stay, with focus, scroll and typed text | `patch` **[R]**; an input bound to a signal shows the signal (§5) |
-| Widgets after an insertion or removal | mounted again, unless keyed | matching is by position **[R]**; D3 adds matching by creating line for reloads |
-| Rows of a `ui.Form`, cells of a `ui.Grid`, panes of a split | by position | the core's rule **[R]**; its follow-up helps reloads too |
+| Widgets after an insertion or removal | stay; among several of one kind in a row only a key tells which one came or went | matching is by key, label, then order **[R]**; D3 adds matching by creating line for reloads |
+| Rows of a `ui.Form`, cells of a `ui.Grid` | as any other widget | the core's rule **[R]** (W6-Q) |
+| Panes of a split | by position | they are fixed for the native widget **[R]** |
 | Menu bar and commands | replaced together (`SetCommands`) | an open menu is a snapshot **[R]**: it stays open; choosing one of its items does nothing and is logged |
 | Toolbar | replaced; a search field keeps its text if its `id` is the same | today the rule also wants "the same signal" **[R]** (`shell.js`); the reload pass matches by `id` alone |
 | Tray, status items | not reachable from TypeScript today **[R]** | for Rust see §12 |

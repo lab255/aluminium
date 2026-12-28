@@ -388,6 +388,7 @@ fn lower_item(
             was_enabled.set(was_enabled.get() || now.0);
             if !first.replace(false) && before != now {
                 handle(&mut |host| {
+                    host.presentation().item_state_sent(id, now.0, now.1);
                     host.emit(Mutation::SetMenuItemState {
                         item: id,
                         enabled: now.0,

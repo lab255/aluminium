@@ -60,8 +60,8 @@ Create { id: WidgetId(54), kind: Label, parent: SurfaceContent(WidgetId(36)), pr
 Create { id: WidgetId(55), kind: Label, parent: SurfaceContent(WidgetId(36)), props: [Text("Notes in this folder appear here."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel))), Hidden(true)], before: None }
 Create { id: WidgetId(56), kind: Button, parent: SurfaceContent(WidgetId(36)), props: [Text("New Note"), Hidden(true)], before: None }
 Create { id: WidgetId(57), kind: Label, parent: SplitPane { split: WidgetId(34), pane: 1 }, props: [Align(Center), AccessibilityIdentifier("editor.date"), Text("12 December 2026"), FontSize(11.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(58), kind: TextInput, parent: SplitPane { split: WidgetId(34), pane: 1 }, props: [Placeholder("Title"), AccessibilityLabel("Title"), AccessibilityIdentifier("editor.title"), FontSize(17.0), Text("Design review")], before: None }
-Create { id: WidgetId(59), kind: TextArea, parent: SplitPane { split: WidgetId(34), pane: 1 }, props: [AccessibilityLabel("Note"), AccessibilityIdentifier("editor.body"), FontSize(14.0), Text("Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions")], before: None }
+Create { id: WidgetId(58), kind: TextInput, parent: SplitPane { split: WidgetId(34), pane: 1 }, props: [Placeholder("Title"), AccessibilityLabel("Title"), AccessibilityIdentifier("editor.title"), Borderless(true), FontSize(17.0), Text("Design review")], before: None }
+Create { id: WidgetId(59), kind: TextArea, parent: SplitPane { split: WidgetId(34), pane: 1 }, props: [AccessibilityLabel("Note"), AccessibilityIdentifier("editor.body"), Borderless(true), FontSize(14.0), Text("Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions")], before: None }
 Create { id: WidgetId(60), kind: Surface, parent: Window(WindowId(1)), props: [Background(System(WindowBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0)], before: None }
 Create { id: WidgetId(61), kind: Surface, parent: SurfaceContent(WidgetId(60)), props: [AccessibilityHidden(true), Background(System(Separator)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0)], before: None }
 Create { id: WidgetId(62), kind: Label, parent: SurfaceContent(WidgetId(60)), props: [AccessibilityIdentifier("status.count"), Text("5 notes")], before: None }
@@ -102,7 +102,7 @@ SetFrame { id: WidgetId(31), frame: Rect { x: 182.0, y: 5.0, width: 18.0, height
 SetFrame { id: WidgetId(32), frame: Rect { x: 4.0, y: 2.0, width: 10.0, height: 14.0 } }
 SetFrame { id: WidgetId(33), frame: Rect { x: 4.0, y: 582.0, width: 100.0, height: 27.0 } }
 SetFrame { id: WidgetId(34), frame: Rect { x: 0.0, y: 0.0, width: 779.0, height: 613.0 } }
-SetFrame { id: WidgetId(35), frame: Rect { x: 10.0, y: 4.0, width: 200.0, height: 19.0 } }
+SetFrame { id: WidgetId(35), frame: Rect { x: 10.0, y: 4.0, width: 198.0, height: 19.0 } }
 SetFrame { id: WidgetId(36), frame: Rect { x: 0.0, y: 39.0, width: 220.0, height: 574.0 } }
 SetFrame { id: WidgetId(37), frame: Rect { x: 0.0, y: 0.0, width: 220.0, height: 574.0 } }
 SetScrollContentSize { id: WidgetId(37), width: 220.0, height: 574.0 }
@@ -126,7 +126,7 @@ SetFrame { id: WidgetId(54), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0
 SetFrame { id: WidgetId(55), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(56), frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(57), frame: Rect { x: 18.0, y: 20.0, width: 522.0, height: 16.0 } }
-SetFrame { id: WidgetId(58), frame: Rect { x: 20.0, y: 42.0, width: 518.0, height: 29.0 } }
+SetFrame { id: WidgetId(58), frame: Rect { x: 23.0, y: 42.0, width: 512.0, height: 29.0 } }
 SetFrame { id: WidgetId(59), frame: Rect { x: 20.0, y: 77.0, width: 518.0, height: 516.0 } }
 SetFrame { id: WidgetId(60), frame: Rect { x: 0.0, y: 613.0, width: 1000.0, height: 27.0 } }
 SetFrame { id: WidgetId(61), frame: Rect { x: 0.0, y: 0.0, width: 1000.0, height: 1.0 } }

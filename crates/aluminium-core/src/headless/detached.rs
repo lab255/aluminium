@@ -138,6 +138,16 @@ fn settled(batch: &[Mutation]) -> Vec<&Mutation> {
     placed.into_iter().map(|(_, m)| m).collect()
 }
 
+/// The directory of the two runs' traces, up to hundreds of megabytes: it goes
+/// with this, also when a run fails or its traces cannot be read.
+struct Traces(std::path::PathBuf);
+
+impl Drop for Traces {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Runs this test binary's tests with and without a detached client, but for
 /// those whose names contain one of `skip` (the caller itself among them),
 /// and panics if any test does not send the same batches, or fails, or has
@@ -147,8 +157,9 @@ fn settled(batch: &[Mutation]) -> Vec<&Mutation> {
 #[doc(hidden)]
 pub fn rust_views_ignore_an_ops_client(skip: &[&str], silent: &[&str]) -> usize {
     let root = std::env::temp_dir().join(format!("aluminium-detached-{}", std::process::id()));
+    let root = Traces(root);
     let runs = ["without", "with"].map(|name| {
-        let dir = root.join(name);
+        let dir = root.0.join(name);
         std::fs::create_dir_all(&dir).expect("a directory for the traces");
         let mut run = Command::new(std::env::current_exe().expect("this binary"));
         for name in skip {
@@ -169,7 +180,7 @@ pub fn rust_views_ignore_an_ops_client(skip: &[&str], silent: &[&str]) -> usize 
         assert!(output.status.success(), "{name} a client:\n{said}");
         traces(&dir)
     });
-    std::fs::remove_dir_all(&root).ok();
+    drop(root);
     let quiet = |(name, trace): (&String, &String)| trace.is_empty().then(|| name.clone());
     let quiet: Vec<String> = without.iter().filter_map(quiet).collect();
     assert_eq!(quiet, silent, "tests with a core that sends no batch");

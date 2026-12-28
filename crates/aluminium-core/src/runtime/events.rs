@@ -697,17 +697,14 @@ impl UiCore {
     }
 
     fn context_menu_requested(&self, id: WidgetId, x: f32, y: f32) -> Flow {
-        let source = self
-            .inner
-            .borrow()
-            .handlers
-            .get(&id)
-            .and_then(|h| h.context_menu.clone())
+        let kind = presentation::MenuKind::Context;
+        let source = presentation::PresentationHost::menu_source(&*self.inner.borrow(), id, kind);
+        let source = source
             // A node the ops client gave a menu (`Op::SetContextMenu`).
             .or_else(|| super::shell_ops::context_menu_source(&self.inner, id));
         if let Some(source) = source {
             let handle = super::context::host_handle(&self.inner);
-            batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
+            batch(|| presentation::context_menu_requested(&handle, id, kind, source, x, y));
         }
         Flow::Finish
     }

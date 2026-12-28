@@ -15,6 +15,7 @@
 
 use super::list::{RowIcon, Selection, SelectionMode};
 use super::slot::{self, Slot};
+use crate::controls::Model;
 use crate::protocol::{
     ColumnId, Event, Mutation, Prop, RowAlign, RowEdit, RowRange, SortDirection, TableCell,
     TableColumnSpec, TableIcon, TableModel, TableSemantics, TableSort, TextAlign, Truncation,
@@ -22,8 +23,9 @@ use crate::protocol::{
 };
 use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
 use crate::rows::{Info, Out, Overscan, RowContent, RowSource, RowStore, RowsCore};
-use crate::runtime::{FocusHandle, OwnerReply, WidgetOwner};
+use crate::runtime::{held, FocusHandle, OwnerReply, WidgetOwner};
 use crate::theme::{use_theme, Length, Space, TextRole};
+use crate::view::presentation::Collection;
 use crate::view::{Element, ElementKind, Menu, View, ViewNode};
 use std::borrow::Cow;
 use std::cell::{Cell as StdCell, RefCell};
@@ -306,13 +308,29 @@ impl<K: 'static> RowsHandle<K> {
     /// Scroll so the row of `key` shows, aligned as `align` says. A list
     /// that builds every row brings it into view (`Nearest`). Returns
     /// whether the row is in a mounted list.
-    pub fn scroll_to(&self, key: &K, align: RowAlign) -> bool {
+    ///
+    /// Called while a scope is built
+    /// ([`ThemeScope::new_with`](crate::ThemeScope::new_with)), it is done at the
+    /// scope's turn, after the views in front of it are mounted, and `true`
+    /// only means that it was taken.
+    pub fn scroll_to(&self, key: &K, align: RowAlign) -> bool
+    where
+        K: Clone,
+    {
+        if held::early() {
+            let (rows, key) = (self.clone(), key.clone());
+            held::hold(move || {
+                rows.scroll_to(&key, align);
+            });
+            return true;
+        }
         let target = self.0.target.borrow().as_ref().and_then(Weak::upgrade);
         target.is_some_and(|t| t.scroll_to(key, align))
     }
 
     /// The rows in view, as indexes; the whole list where every row is
-    /// built.
+    /// built. While something is built, those from before the rebuild; what
+    /// reads them runs again when they change.
     pub fn visible_rows(&self) -> Memo<Range<usize>> {
         let visible = self.0.visible;
         memo(move || visible.get())
@@ -634,6 +652,8 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     pub selection: Selection<K>,
     pub on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     pub context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
+    /// The collection it shows, for its menu.
+    pub of: Option<Collection>,
     pub empty: Option<Slot>,
     pub overscan: Overscan,
     pub build_all: bool,
@@ -677,6 +697,12 @@ type RowPred<T> = Rc<dyn Fn(&T) -> bool>;
 type RowText<T> = Rc<dyn Fn(&T) -> String>;
 pub(crate) type ViewFn = Rc<dyn Fn() -> View>;
 
+#[cfg(test)]
+thread_local! {
+    /// How many popovers the table that was last told of one holds rows for.
+    pub(crate) static HELD: StdCell<usize> = const { StdCell::new(0) };
+}
+
 struct Native<T: 'static, K: 'static> {
     core: RefCell<RowsCore<K>>,
     /// A sorted store's rows in the order shown, as store indexes.
@@ -706,6 +732,8 @@ struct Native<T: 'static, K: 'static> {
     rows_handle: Option<RowsHandle<K>>,
     /// The keys as of the last read, before the table is mounted.
     pending: RefCell<Option<Vec<K>>>,
+    /// Counts the changes of the rows, or of what is known of them.
+    changes: Signal<usize>,
     /// Where each key is, built when the app's selection is read.
     key_index: RefCell<Option<HashMap<K, u32>>>,
     /// The revision and the last row id reached, carried to a core that
@@ -1192,6 +1220,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         if self.count.get_untracked() != count {
             self.count.set(count);
         }
+        self.changes.update(|n| *n += 1);
         if changed {
             self.write_selection();
         }
@@ -1339,6 +1368,16 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.keys_of(&rows)
     }
 
+    /// Whether the rows `keys` are all there, and none is disabled. Tracked.
+    fn may_act_on(&self, keys: &[K]) -> bool {
+        self.changes.get();
+        let enabled = |i| self.core.borrow_mut().is_enabled(i, self);
+        untrack(|| {
+            keys.iter()
+                .all(|key| self.index_of(key).is_some_and(enabled))
+        })
+    }
+
     /// Build again the rows whose reads changed.
     fn rows_dirty(self: &Rc<Self>) {
         let (ids, info) = {
@@ -1355,6 +1394,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             .borrow_mut()
             .rows_changed(&ids, info, &**self, &mut out);
         self.apply(out);
+        self.changes.update(|n| *n += 1);
         if changed {
             self.write_selection();
         }
@@ -1394,11 +1434,18 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let Some(cell) = self.handle.cell_of_widget(widget) else {
             return;
         };
+        // A popover that goes on for a control built again is held already.
+        let held = |(row, held): &(_, _)| *row == cell.row && Rc::ptr_eq(held, &open);
+        if self.popovers.borrow().iter().any(held) {
+            return;
+        }
         let mut out = Vec::new();
         self.core
             .borrow_mut()
             .pin(cell.row, crate::rows::core::Pin::Popover, true, &mut out);
         self.popovers.borrow_mut().push((cell.row, open));
+        #[cfg(test)]
+        HELD.with(|held| held.set(self.popovers.borrow().len()));
         self.apply(out);
     }
 
@@ -1672,6 +1719,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         selection,
         on_activate,
         context_menu,
+        of,
         empty,
         overscan,
         build_all,
@@ -1730,6 +1778,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         handle: handle.clone(),
         rows_handle: rows_handle.clone(),
         pending: RefCell::new(None),
+        changes: signal(0),
         key_index: RefCell::new(None),
         revision: Rc::new(StdCell::new(Default::default())),
         count: signal(0),
@@ -1915,11 +1964,18 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         el.handlers.context_menu = Some(crate::view::presentation::ContextMenuSource {
             // What the row asked about acts on, or the selection (the Menu
             // key); an empty menu shows none.
-            build: Rc::new(move || match native.menu_target.take() {
-                Some(None) => Menu::new(""),
-                Some(Some(keys)) => menu(keys),
-                None => menu(native.targets()),
-            }),
+            build: {
+                let rows = native.clone();
+                crate::view::presentation::menu_of_rows(
+                    of.unwrap_or_else(|| Collection::new(None)),
+                    move || match native.menu_target.take() {
+                        Some(target) => target,
+                        None => Some(native.targets()),
+                    },
+                    move |keys| rows.may_act_on(keys),
+                    menu,
+                )
+            },
             owner: crate::reactive::current_scope(),
             mounted: None,
         });
@@ -1936,6 +1992,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         crate::reactive::on_cleanup(move || drop(keep));
     }
     let table = View {
+        place: None,
         node: ViewNode::Element(el),
     };
     let table = match inset {
@@ -2288,6 +2345,10 @@ pub struct Table<T: 'static, K: 'static> {
     strings: TableStrings,
     disabled: Option<RowPred<T>>,
     test_id: Option<RowText<T>>,
+    /// The signal its rows come from ([`Table::from_items`]).
+    signal: Option<Model>,
+    /// The collection it shows, for its menu.
+    of: Option<Collection>,
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
@@ -2336,6 +2397,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
             strings: TableStrings::default(),
             disabled: None,
             test_id: None,
+            signal: None,
+            of: None,
         }
     }
 
@@ -2379,7 +2442,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
     }
 
     /// The menu of a context click, for the rows it acts on (the
-    /// selection, after a click on an unselected row selects it).
+    /// selection, after a click on an unselected row selects it). It also
+    /// runs when a rebuild takes over an open menu, and a table that
+    /// switches its source needs a key for each: see
+    /// [`List::context_menu`](super::List::context_menu).
     pub fn context_menu(mut self, menu: impl Fn(Vec<K>) -> Menu + 'static) -> Self {
         self.context_menu = Some(Rc::new(menu));
         self
@@ -2516,6 +2582,9 @@ impl<K: Eq + Hash + Clone + 'static> Table<TableItem<K>, K> {
         let items: super::slot::Bound<Vec<TableItem<K>>> = items.into();
         let read = items.reader();
         let mut table = Self::new(move || read(), |item: &TableItem<K>| item.key.clone());
+        if let super::slot::Bound::Signal(items) = &items {
+            table.signal = Some(Model::Signal(items.key()));
+        }
         for (i, c) in columns.into_iter().enumerate() {
             let mut column =
                 TableColumn::new(c.id.clone(), c.title.clone(), move |item: &TableItem<K>| {
@@ -2554,8 +2623,14 @@ fn column_id(index: usize) -> ColumnId {
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> From<Table<T, K>> for View {
-    fn from(table: Table<T, K>) -> View {
-        super::form::scoped(move || build_table(table))
+    fn from(mut table: Table<T, K>) -> View {
+        table.of = table.context_menu.is_some().then(|| {
+            Collection::new(match &table.items {
+                Items::Store(store) => Some(store.model()),
+                Items::Closure(_) => table.signal,
+            })
+        });
+        super::form::scoped_for(table.of.clone(), move || build_table(table))
     }
 }
 
@@ -2663,6 +2738,8 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         strings,
         disabled,
         test_id,
+        signal: _,
+        of,
     } = table;
     let theme = use_theme();
     let sort = sort.unwrap_or_else(|| signal(None));
@@ -2998,6 +3075,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         selection,
         on_activate,
         context_menu,
+        of,
         empty,
         overscan,
         build_all: build_rows == Some(BuildRows::All),
@@ -3114,6 +3192,7 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         type_select,
         style,
         strings,
+        of,
         ..
     } = table;
     let sort = sort.unwrap_or_else(|| signal(None));
@@ -3250,7 +3329,7 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         .type_select(type_select)
         .style(style);
     if let Some(menu) = context_menu {
-        list = list.context_menu(move |keys| menu(keys));
+        list = list.context_menu(move |keys| menu(keys)).part_of(of);
     }
     if let Some(empty) = empty {
         list = list.empty(move || empty());

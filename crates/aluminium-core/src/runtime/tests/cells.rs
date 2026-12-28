@@ -255,3 +255,48 @@ fn the_order_of_controls_goes_through_a_tables_cells() {
     expected.extend(["a0", "b0", "a1", "b1", "a2", "b2", "after"].map(id));
     assert_eq!(order, expected);
 }
+
+/// A cell is mounted there and then, whatever is built early around it: what
+/// is asked in it has its turns in it. (The core mounts one for an event or a
+/// batch, which no builder is around; the rule is that of every root.)
+#[test]
+fn a_cell_has_its_own_turns() {
+    use crate::protocol::{CellKey, ColumnId, Mutation, RowId};
+    use crate::runtime::{held, mount::mount_cell};
+    use crate::theme::ThemeScope;
+    use crate::view::{WebView, WebViewHandle};
+    let ui = run(Theme::macos(), 400.0, 300.0, || {
+        let cell = |_: &u32| Cell::text("cell");
+        let table = Table::new(|| vec![0u32], |at: &u32| *at);
+        table.column(TableColumn::new("a", "A", cell)).into()
+    });
+    let core = ui.core().inner.clone();
+    let key = CellKey::new(tables(&ui)[0], RowId(900), ColumnId(0), 1);
+    let web = WebViewHandle::new();
+    let asks = |web: &WebViewHandle, text: &'static str| -> View {
+        let web = web.clone();
+        let build = move || {
+            assert!(web.post_message(text));
+            Text::new(text)
+        };
+        ThemeScope::modify_with(|_| {}, build).into()
+    };
+    let content = Rc::new(move || {
+        let then = web.clone();
+        Column::new()
+            .child(WebView::new("about:blank").handle(&web))
+            .child(asks(&web, "initialize"))
+            .child(Dyn::new(move || asks(&then, "render")))
+            .into()
+    });
+    let (root, held) = held::during(|| mount_cell(&core, key, None, content));
+    assert!(root.is_some());
+    // As for a builder that panicked.
+    drop(held);
+    let batch = ui.core().flush();
+    let sent = batch.iter().filter_map(|m| match m {
+        Mutation::PostWebMessage { message, .. } => Some(message.as_str()),
+        _ => None,
+    });
+    assert_eq!(sent.collect::<Vec<_>>(), ["initialize", "render"]);
+}

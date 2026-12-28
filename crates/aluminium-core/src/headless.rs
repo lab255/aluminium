@@ -101,6 +101,10 @@ pub struct FakeWidget {
     pub selectable: bool,
     /// The user is composing with an input method (marked text exists).
     pub composing: bool,
+    /// The characters selected in a text input, empty at the caret
+    /// ([`HeadlessUi::select_text`]). Typing, composing and a programmatic
+    /// `Text` put the caret at the end.
+    pub text_selection: std::ops::Range<usize>,
     /// The latest programmatic `Text` that arrived while composing (the
     /// marked-text guard). It is discarded when the composition ends, and
     /// the ending edit reports `discarded_text`, so the core answers with
@@ -134,6 +138,15 @@ pub struct FakeWidget {
 }
 
 impl FakeWidget {
+    /// The caret behind `text`, or where it is if that is the text already.
+    fn end_of_text(&self, text: &str) -> std::ops::Range<usize> {
+        if self.text == text {
+            return self.text_selection.clone();
+        }
+        let end = text.chars().count();
+        end..end
+    }
+
     fn new(kind: WidgetKind, parent: NativeParent, order: u64) -> Self {
         FakeWidget {
             kind,
@@ -189,6 +202,7 @@ impl FakeWidget {
             truncation: Truncation::None,
             selectable: false,
             composing: false,
+            text_selection: 0..0,
             deferred_text: None,
             context_menu: false,
             pointer_events: PointerMask::NONE,
@@ -1526,6 +1540,7 @@ impl HeadlessUi {
             "type_text on a {:?}",
             w.kind
         );
+        w.text_selection = w.end_of_text(text);
         w.text = text.to_string();
         w.composing = false;
         let discarded = w.deferred_text.take().is_some();
@@ -1542,6 +1557,18 @@ impl HeadlessUi {
         }
     }
 
+    /// Simulate the user selecting `characters` of a text input, or putting
+    /// the caret there (an empty range). The core does not hear of it.
+    pub fn select_text(&mut self, id: WidgetId, characters: std::ops::Range<usize>) {
+        let w = self.text_widget(id);
+        let end = w.text.chars().count();
+        assert!(
+            characters.start <= characters.end && characters.end <= end,
+            "{characters:?} of {end} characters"
+        );
+        w.text_selection = characters;
+    }
+
     /// Simulate an input method updating its marked (provisional) text:
     /// the input's text becomes `text` and the core receives a `TextEdited`
     /// with `composing: true`. Until the composition ends
@@ -1550,6 +1577,7 @@ impl HeadlessUi {
     /// contract requires of native backends.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) {
         let w = self.text_widget(id);
+        w.text_selection = w.end_of_text(text);
         let before = std::mem::replace(&mut w.text, text.to_string());
         w.composing = true;
         self.composition_base.entry(id).or_insert(before);
@@ -1581,6 +1609,9 @@ impl HeadlessUi {
             Some(text) => text.to_string(),
             None => base.unwrap_or_default(),
         };
+        // Behind what was committed, or what was there before.
+        let end = w.text.chars().count();
+        w.text_selection = end..end;
         w.composing = false;
         let discarded = w.deferred_text.take().is_some();
         let text = w.text.clone();
@@ -3603,6 +3634,7 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Text(t) => {
             // Controlled-input contract: equal text must not disturb state.
             // The fake tracks it plainly; native backends guard the caret.
+            w.text_selection = w.end_of_text(&t);
             w.text = t;
             w.deferred_text = None;
         }

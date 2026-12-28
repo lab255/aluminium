@@ -14,9 +14,10 @@
 //! and a backend without the `tables` capability, use that composed list
 //! too. The two look and behave the same.
 
-use super::form::scoped;
+use super::form::scoped_for;
 use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
+use crate::controls::Model;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
     PointerPhase, Prop, Truncation,
@@ -28,6 +29,7 @@ use crate::theme::{
     use_theme, Color, ColorToken, ComponentStyle, ControlState, Length, Space, StateStyle,
     TextRole, ThemeHandle,
 };
+use crate::view::presentation::Collection;
 use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
@@ -231,7 +233,15 @@ pub struct List<K: 'static, T: 'static = ListItem<K>> {
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
     /// [`List::invoke`].
     invoke: Option<Rc<dyn Fn()>>,
+    /// The store its rows come from ([`List::from_store`]).
+    store: Option<Model>,
+    /// What it is a part of says which collection it shows (see
+    /// [`List::part_of`]).
+    part_of: Option<Collection>,
 }
+
+/// The menu of rows, and which collection they are of.
+type RowMenu<K> = (Collection, Rc<dyn Fn(Vec<K>) -> Menu>);
 
 /// A data row's accessory, by key (see [`List::accessory`]).
 pub type Accessory<K> = Rc<dyn Fn(&K) -> Option<View>>;
@@ -292,6 +302,8 @@ struct Parts<K: 'static> {
     empty: Option<Slot>,
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
     invoke: Option<Rc<dyn Fn()>>,
+    /// The collection it shows, for its menu.
+    of: Option<Collection>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> List<K> {
@@ -358,6 +370,7 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
             read.track();
             read.with(|rows| rows.to_vec())
         });
+        list.store = Some(store.model());
         let store = store.clone();
         let key: Rc<dyn Fn(&T) -> K> = Rc::new(key);
         let row: RowFn<T> = Rc::new(row);
@@ -388,7 +401,16 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
             rows: RowOptions::default(),
             selection_shown: None,
             invoke: None,
+            store: None,
+            part_of: None,
         }
+    }
+
+    /// The list shows the collection `of` a table or a sidebar, whose key it
+    /// goes by.
+    pub(crate) fn part_of(mut self, of: Option<Collection>) -> Self {
+        self.part_of = of;
+        self
     }
 
     /// Which rows the list builds. Without it a list builds every row, as
@@ -547,6 +569,17 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
     /// Only rows in the list are passed: selected keys whose rows have not
     /// arrived (a selection restored before its items load) stay selected
     /// but are not acted on. Return an empty menu to show none.
+    ///
+    /// The menu closes when one of those rows goes or is disabled. `menu`
+    /// runs again, for the same rows, when a rebuild around the list takes
+    /// over an open menu, at most once in a batch: let it only build the
+    /// menu. The open one goes on, with the new handlers, if it reads the
+    /// same and the list is certainly of the same collection: the same store
+    /// or signal, or the same key of the list's own (`.key(..)`). Give a
+    /// list that switches its source a key for each: a closure that reads
+    /// another array now, or a store emptied and filled with other rows,
+    /// looks like an edit. A choice made just before one of the rows went or
+    /// was disabled runs nothing.
     pub fn context_menu(mut self, menu: impl Fn(Vec<K>) -> Menu + 'static) -> Self {
         self.context_menu = Some(Rc::new(menu));
         self
@@ -988,6 +1021,8 @@ struct State<K: 'static> {
     titles: RefCell<HashMap<K, String>>,
     /// The drawn rows that are disabled: never selected nor activated.
     disabled: RefCell<HashSet<K>>,
+    /// Counts the rows that became disabled.
+    more_disabled: Signal<usize>,
     /// What has been typed to select a row, until a pause clears it.
     typeahead: Rc<RefCell<String>>,
     typeahead_timer: RefCell<Option<crate::timer::IntervalHandle>>,
@@ -1066,6 +1101,16 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// Whether the row `key` is disabled.
     fn is_disabled(&self, key: &K) -> bool {
         self.disabled.borrow().contains(key)
+    }
+
+    /// Whether `rows` are all there, and none is disabled. Tracked.
+    fn may_act_on(&self, rows: &[K]) -> bool {
+        self.more_disabled.get();
+        let there = self.keys.with(|keys| {
+            let keys: HashSet<&K> = keys.iter().collect();
+            rows.iter().all(|key| keys.contains(key))
+        });
+        there && !rows.iter().any(|key| self.is_disabled(key))
     }
 
     /// `keys` without the disabled rows.
@@ -1561,6 +1606,8 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
             rows,
             selection_shown,
             invoke,
+            store,
+            part_of,
         } = list;
         let ListProps {
             label,
@@ -1574,6 +1621,12 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
         // The props are the one source of truth (set by `build_rows` or
         // directly).
         let rows = RowOptions { build_rows, ..rows };
+        let told = (context_menu.is_some() && part_of.is_none()).then(|| {
+            Collection::new(store.or(match &items {
+                Bound::Signal(items) => Some(Model::Signal(items.key())),
+                Bound::Value(_) => None,
+            }))
+        });
         let parts = Parts {
             items,
             accessory,
@@ -1587,9 +1640,10 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
             empty,
             selection_shown,
             invoke,
+            of: part_of.or(told.clone()),
         };
         let adapter = adapter.expect("every list has an adapter");
-        scoped(move || adapter(parts, rows))
+        scoped_for(told, move || adapter(parts, rows))
     }
 }
 
@@ -1739,6 +1793,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         on_activate,
         context_menu,
         empty,
+        of,
         ..
     } = parts;
     let theme = use_theme();
@@ -1914,6 +1969,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         selection,
         on_activate,
         context_menu,
+        of,
         empty,
         overscan: options.overscan.unwrap_or_default(),
         build_all: false,
@@ -1980,8 +2036,10 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         empty,
         selection_shown,
         invoke,
+        of,
         ..
     } = parts;
+    let context_menu = context_menu.map(|menu| (of.unwrap_or_else(|| Collection::new(None)), menu));
     // What `MaxVisibleRows` sizes from: the first rows, as they are.
     let (items_for_size, row_for_size, row_height) =
         (items.clone(), row.clone(), options.row_height);
@@ -2023,6 +2081,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         rows: RefCell::new(HashMap::new()),
         titles: RefCell::new(HashMap::new()),
         disabled: RefCell::new(HashSet::new()),
+        more_disabled: signal(0),
         typeahead: Rc::default(),
         typeahead_timer: RefCell::new(None),
         on_activate,
@@ -2165,9 +2224,14 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         let state = state.clone();
         surface = surface.on_key_press(move |key, modifiers| state.key_down(key, modifiers));
     }
-    if let Some(menu) = context_menu {
-        let state = state.clone();
-        surface = surface.context_menu(move || menu(state.targets()));
+    if let Some((of, menu)) = context_menu {
+        let (state, there) = (state.clone(), state.clone());
+        surface = surface.context_menu_of(crate::view::presentation::menu_of_rows(
+            of,
+            move || Some(state.targets()),
+            move |rows| there.may_act_on(rows),
+            menu,
+        ));
     }
     let surface = paint_list(surface, list_style);
     tagged(surface, tags::LIST).into()
@@ -2648,7 +2712,7 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     key: K,
     row: ListRow,
     (look, metrics): (Memo<RowLook>, Memo<RowMetrics>),
-    context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
+    context_menu: Option<RowMenu<K>>,
 ) -> View {
     let ListRow {
         mut props,
@@ -2659,7 +2723,9 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         .borrow_mut()
         .insert(key.clone(), props.title.clone());
     if props.disabled {
-        state.disabled.borrow_mut().insert(key.clone());
+        if state.disabled.borrow_mut().insert(key.clone()) {
+            state.more_disabled.update(|n| *n += 1);
+        }
     } else {
         state.disabled.borrow_mut().remove(&key);
     }
@@ -2799,17 +2865,15 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
             }
         });
     }
-    if let Some(menu) = context_menu {
-        let (state, key) = (state.clone(), key.clone());
-        surface = surface.context_menu(move || {
-            // A disabled row has no menu: the app's builder is not asked
-            // (an empty menu is not shown).
-            let targets = state.targets_for(&key);
-            if targets.is_empty() {
-                return Menu::new("");
-            }
-            menu(targets)
-        });
+    if let Some((of, menu)) = context_menu {
+        let (state, key, there) = (state.clone(), key.clone(), state.clone());
+        surface = surface.context_menu_of(crate::view::presentation::menu_of_rows(
+            of,
+            // A disabled row has no menu: the app's builder is not asked.
+            move || Some(state.targets_for(&key)).filter(|targets| !targets.is_empty()),
+            move |rows| there.may_act_on(rows),
+            menu,
+        ));
     }
     let mut surface = row_prop(
         surface,

@@ -1074,3 +1074,67 @@ fn a_preset_clears_a_colour_fields_error() {
     ui.choose_menu_item(&["Kit", "Reset"]).unwrap();
     assert_eq!(errors(&ui), 0, "Reset loads the preset too");
 }
+
+/// POL-W10: the sample called the platform default has the controls the
+/// platform chooses by itself, the same as an app that asks for nothing;
+/// with native controls only it is called that.
+#[test]
+fn the_platform_default_is_the_automatic_choice() {
+    use aluminium::headless::headless_capabilities;
+    use aluminium::runtime::UiCore;
+    use aluminium::theme::ControlStyle;
+    use aluminium::{App, Slider, Switch, View, Window};
+    /// `app` under `preset`; as Windows, with the shapes and corners that the
+    /// drawn controls are made of, which its backend chooses by default, as
+    /// its native ones take no sizes.
+    fn mount(app: App, preset: Preset) -> HeadlessUi {
+        let mut caps = headless_capabilities();
+        if preset == Preset::Windows {
+            caps.control_sizes = false;
+            caps.shapes = true;
+            caps.surface_corner_radii = true;
+        }
+        let core = UiCore::new(app.theme(preset.theme()));
+        core.set_metrics(PresetMetrics::new(preset));
+        let mut ui = HeadlessUi::from_core(core, caps);
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        ui
+    }
+    /// The kinds that show a slider and a switch under `preset`.
+    fn kinds(preset: Preset, tier: Option<ControlStyle>) -> Vec<WidgetKind> {
+        let app = App::new()
+            .theme(preset.theme())
+            .window(Window::new("", move || {
+                let controls = aluminium::Column::new()
+                    .child(Slider::new(0.0, 1.0).test_id("native.level"))
+                    .child(Switch::new().test_id("native.sync"));
+                match tier {
+                    Some(tier) => aluminium::ThemeScope::control_style(tier, controls).into(),
+                    None => View::from(controls),
+                }
+            }));
+        of(&mount(app, preset))
+    }
+    fn of(ui: &HeadlessUi) -> Vec<WidgetKind> {
+        ["native.level", "native.sync"]
+            .map(|t| ui.widget(id(ui, t)).kind)
+            .to_vec()
+    }
+    assert_ne!(
+        kinds(Preset::Windows, None),
+        kinds(Preset::Windows, Some(ControlStyle::Native)),
+        "Windows draws these controls by default"
+    );
+    for preset in Preset::ALL {
+        let mut ui = mount(playground::app(), preset);
+        assert!(ui.find_by_text("Platform default").is_some(), "{preset}");
+        assert_eq!(of(&ui), kinds(preset, None), "{preset}: the default");
+        ui.choose_menu_item(&["View", "Native Controls Only"])
+            .unwrap();
+        assert!(ui.find_by_text("Platform default").is_none(), "{preset}");
+        assert!(ui.find_by_text("Forced native").is_some(), "{preset}");
+        let native = kinds(preset, Some(ControlStyle::Native));
+        assert_eq!(of(&ui), native, "{preset}: forced native");
+    }
+}

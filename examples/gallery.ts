@@ -182,6 +182,16 @@ const sizeOf = (state: number) => (STATES[state] === 'Small' ? 'small' : 'regula
 const PER_ROW = [4, 2, 1];
 /** The width of a matrix beside its state columns, and the least of one of those. */
 const MATRIX_LEADING = 110;
+/**
+ * The columns of labels, in ems of the body text: a matrix's variants and the
+ * metrics form's fields. Each group is a grid of its own, so what they share
+ * is this width.
+ */
+const VARIANT_NAME = 7.5;
+const FIELD_NAME = 3.5;
+/** The size of the body text in the Mac theme, and in each of {@link KITS}. */
+const BODY = 13;
+const KIT_BODIES = [14, 12, 15, 14];
 const STATE_COLUMN = 118;
 /** The sidebar with its divider, and the page's margin. */
 const SIDEBAR = 221;
@@ -205,6 +215,7 @@ function matrix(
   fills: (variant: number) => boolean,
   cell: (variant: number, state: number, props: CellProps) => Child,
   name = (variant: string) => variant,
+  body = BODY,
 ): View {
   const size = useWindowSize();
   const perRow = computed(() => {
@@ -220,7 +231,7 @@ function matrix(
     const cells: View[] = [];
     for (let first = 0; first < STATES.length; first += count) {
       const states = STATES.slice(first, first + count);
-      cells.push(empty());
+      cells.push(ui.Text({ text: '', minWidth: body * VARIANT_NAME }));
       for (const state of states) {
         // One control has the focus at a time: the page's note says so.
         const text = state === 'Focused' ? 'Focused*' : state;
@@ -250,7 +261,7 @@ const WHOLE = { width: '100%', minWidth: 0 } as const;
 
 // --- Controls ----------------------------------------------------------------
 
-const buttonGroup = (page: string) => ui.Group({ title: 'Buttons' },
+const buttonGroup = (page: string, body?: number) => ui.Group({ title: 'Buttons' },
   matrix(
     page,
     ['Bordered', 'Prominent', 'Plain', 'Destructive'],
@@ -264,9 +275,10 @@ const buttonGroup = (page: string) => ui.Group({ title: 'Buttons' },
       a11yLabel: a11yLabel.replace(/^button (.*),/, '$1 button,'),
     }),
     (variant) => `button ${variant}`,
+    body,
   ));
 
-const toggleGroup = (page: string, state: ControlsState) => ui.Group({ title: 'Toggles' },
+const toggleGroup = (page: string, state: ControlsState, body?: number) => ui.Group({ title: 'Toggles' },
   matrix(
     page,
     ['Checkbox off', 'Checkbox on', 'Switch off', 'Switch on', 'Radio'],
@@ -277,6 +289,8 @@ const toggleGroup = (page: string, state: ControlsState) => ui.Group({ title: 'T
       if (v < 4) return ui.Switch({ ...props, on });
       return ui.RadioGroup({ ...props, items: ['One', 'Two', 'Three'], selected: state.choices[s] });
     },
+    undefined,
+    body,
   ));
 
 const selectionGroup = (page: string, state: ControlsState) => ui.Group({ title: 'Selection and range' },
@@ -1101,7 +1115,7 @@ function metrics(): View {
     });
   };
   const field = (label: string) => ui.HStack({ gap: 'control', align: 'baseline' },
-    ui.Text({ text: label }), ui.TextInput({ a11yLabel: label, grow: true }));
+    ui.Text({ text: label, minWidth: BODY * FIELD_NAME }), ui.TextInput({ a11yLabel: label, grow: true }));
   return ui.VStack({ gap: 'control' },
     Row(
       band(0),
@@ -1157,15 +1171,15 @@ const layoutPage = () => {
 // --- Design kit --------------------------------------------------------------
 
 function kitPage(): View[] {
-  const kit = (name: string, state: ControlsState) => {
+  const kit = (name: string, state: ControlsState, body?: number) => {
     const page = `kit.${name.toLowerCase()}`;
-    return ui.VStack({ gap: 'group' }, buttonGroup(page), toggleGroup(page, state));
+    return ui.VStack({ gap: 'group' }, buttonGroup(page, body), toggleGroup(page, state, body));
   };
   const titled = (title: string, content: View) =>
     ui.VStack({ gap: 'sectionHeader' }, ui.Text({ text: title, wrap: true, role: 'title3' }), content);
   return [
     titled('Platform', kit('Platform', kitControls[0]!)),
-    ...KITS.map(([name, theme], i) => titled(name, ThemeScope({ theme }, kit(name, kitControls[i + 1]!)))),
+    ...KITS.map(([name, theme], i) => titled(name, ThemeScope({ theme }, kit(name, kitControls[i + 1]!, KIT_BODIES[i])))),
   ];
 }
 
@@ -1197,7 +1211,8 @@ function content(): View {
     const [name, title, body] = page(id);
     // The state matrices use the whole width; the rest keep a readable column.
     const full = id === 'controls' || id === 'kit' || id === 'navigation';
-    return ui.Page({ contentWidth: full ? 'full' : 'readable', gap: 'group' },
+    // Another page is another view, however alike their controls are.
+    return ui.Page({ key: name, contentWidth: full ? 'full' : 'readable', gap: 'group' },
       ui.Text({ text: title, role: 'title1', testId: `nav.${name}` }), ...body);
   }).grow();
 }

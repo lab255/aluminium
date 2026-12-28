@@ -2,7 +2,9 @@
 
 use crate::protocol::{ControlSize, Prop};
 use crate::reactive::{provide_context, use_context};
-use crate::view::{ElementKind, KeyedDriver, KeyedView, ScopedView, View, ViewNode};
+use crate::view::{
+    ElementKind, KeyedDriver, KeyedView, Place, ScopedView, View, ViewNode, ViewShape,
+};
 use std::cell::RefCell;
 use std::mem::discriminant;
 use std::rc::Rc;
@@ -20,6 +22,10 @@ use std::rc::Rc;
 /// [`ControlSizeScope::new`] was built before the scope existed, so a
 /// component that reads the size eagerly there sees the enclosing one; the
 /// controls it made still inherit the scope's size.
+///
+/// To change the size of what is on screen, change `size` and keep the
+/// scope: around the control of a form row, one that comes or goes makes
+/// another control (`REACTIVITY.md`, "What is still mounted again").
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -84,16 +90,24 @@ pub fn use_control_size() -> ControlSize {
 impl From<ControlSizeScope> for View {
     fn from(scope: ControlSizeScope) -> View {
         let ControlSizeScope { size, content } = scope;
-        let content = match content {
+        let mut content = match content {
             Content::Built(view) => Content::Built(inherit(view, size)),
             build => build,
         };
-        let inline = match &content {
-            Content::Built(view) => view.stands_for(),
-            Content::Build(_) => None,
+        // It mounts in its content's place, and takes that over: a key goes
+        // around the content's own.
+        let (inline, place, shape) = match &mut content {
+            Content::Built(view) => {
+                let place = Place::of_scope(None, view.place.take());
+                (view.stands_for(), place, view.shape())
+            }
+            Content::Build(_) => (None, None, ViewShape::Unknown),
         };
         View {
+            place,
             node: ViewNode::Scoped(ScopedView {
+                told: None,
+                shape,
                 build: Box::new(move || {
                     provide_context(InheritedControlSize(size));
                     match content {
@@ -128,6 +142,7 @@ fn is_sized(kind: ElementKind) -> bool {
 /// Give every sized control in `view` that has no size of its own `size`,
 /// now for the content that exists and at build time for the rest.
 pub(crate) fn inherit(view: View, size: ControlSize) -> View {
+    let place = view.place;
     let node = match view.node {
         ViewNode::Element(mut el) => {
             let own = discriminant(&Prop::ControlSize(size));
@@ -175,7 +190,7 @@ pub(crate) fn inherit(view: View, size: ControlSize) -> View {
             })),
         }),
     };
-    View { node }
+    View { node, place }
 }
 
 /// A keyed list whose rows inherit a control size.
@@ -185,13 +200,13 @@ struct Inheriting {
 }
 
 impl KeyedDriver for Inheriting {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+    fn plan(&mut self) -> Vec<View> {
         let size = self.size;
         self.inner
             .borrow_mut()
             .plan()
             .into_iter()
-            .map(|(from, view)| (from, inherit(view, size)))
+            .map(|view| inherit(view, size))
             .collect()
     }
 
@@ -199,5 +214,13 @@ impl KeyedDriver for Inheriting {
     // a `list_keyed_with` list's rows stay layout-transparent boundaries.
     fn rows_are_boundaries(&self) -> bool {
         self.inner.borrow().rows_are_boundaries()
+    }
+
+    fn keys(&self) -> Rc<dyn std::any::Any> {
+        self.inner.borrow().keys()
+    }
+
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>) {
+        self.inner.borrow_mut().go_on_from(keys);
     }
 }

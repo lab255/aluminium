@@ -36,7 +36,7 @@ export class RowStore<T> implements Iterable<T> {
 }
 
 /** Where rows come from. Replace an object to change its row: the same object is not read again. */
-export type Items<T> = readonly T[] | RowStore<T> | ReadonlySignal<readonly T[]> | (() => readonly T[] | RowStore<T>);
+export type Items<T> = readonly T[] | RowStore<T> | ReadonlySignal<readonly T[] | RowStore<T>> | (() => readonly T[] | RowStore<T>);
 
 /** Scrolls a list or table. */
 export interface RowsHandle<K extends RowKey = RowKey> extends Handle {
