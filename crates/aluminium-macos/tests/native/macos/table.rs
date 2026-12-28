@@ -94,6 +94,10 @@ pub const TESTS: &[(&str, fn())] = &[
         flexible_columns_end_at_the_tables_edge,
     ),
     (
+        "table::a_hosted_detail_reads_on_the_selection_drawn",
+        a_hosted_detail_reads_on_the_selection_drawn,
+    ),
+    (
         "table::a_context_click_asks_for_the_rows_menu",
         a_context_click_asks_for_the_rows_menu,
     ),
@@ -1265,6 +1269,94 @@ fn flexible_columns_end_at_the_tables_edge() {
             println!("kit {kit}, {style:?} at {width}: {widths:?}");
         }
     }
+}
+
+/// Give native view `id` the keyboard, as a click on it does.
+fn focus(d: &MacosTestDriver, id: WidgetId) {
+    let window = d.window(W).unwrap();
+    let view: Retained<NSView> = match d.view(id).unwrap().downcast::<NSScrollView>() {
+        Ok(scroll) => scroll.documentView().unwrap(),
+        Err(view) => view,
+    };
+    assert!(window.makeFirstResponder(Some(&view)));
+}
+
+/// A row's detail, drawn by a label over the row, has the colour the row's
+/// own second line would have: on the accent, on the grey selection of a
+/// table without the focus, and on the grey one AppKit draws while the
+/// window is not the key one.
+fn a_hosted_detail_reads_on_the_selection_drawn() {
+    let selected = signal(Some(1u32));
+    let mut d = driver(
+        App::new().window(
+            Window::new("Machines", move || {
+                Column::new()
+                    .child(TextInput::new())
+                    .child(
+                        List::new(
+                            || (0..5u32).collect(),
+                            |i: &u32| *i,
+                            |i: &u32| {
+                                ListRow::new(format!("Machine {i}")).detail(format!("detail {i}"))
+                            },
+                        )
+                        .label("Machines")
+                        .selection(selected)
+                        .build_rows(BuildRows::Visible),
+                    )
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    fn label(view: &NSView, text: &str) -> Option<Retained<objc2_app_kit::NSTextField>> {
+        if let Some(field) = view.downcast_ref::<objc2_app_kit::NSTextField>() {
+            return (field.stringValue().to_string() == text).then(|| field.retain());
+        }
+        view.subviews().iter().find_map(|v| label(&v, text))
+    }
+    let id = table_of(&d);
+    let table = table_view(&d, id);
+    let text = |i: u32| {
+        label(&table, &format!("detail {i}"))
+            .expect("a detail")
+            .textColor()
+    };
+    let row = |i: isize| table.rowViewAtRow_makeIfNecessary(i, false).expect("a row");
+    // The look's text on the accent (`alternateSelectedControlTextColor`),
+    // which the core sends by value.
+    let white = Some(objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(
+        1.0, 1.0, 1.0, 1.0,
+    ));
+    let dark = Some(objc2_app_kit::NSColor::labelColor());
+    let rest = Some(objc2_app_kit::NSColor::secondaryLabelColor());
+    make_key(&mut d, W);
+    let field = nth(&d, WidgetKind::TextInput, 0);
+    focus(&d, field);
+    d.pump(SETTLE);
+    assert!(!row(1).isEmphasized());
+    assert_eq!((text(1), text(2)), (dark.clone(), rest.clone()), "no focus");
+    focus(&d, id);
+    d.pump(SETTLE);
+    assert!(row(1).isEmphasized(), "the table has the focus");
+    assert_eq!((text(1), text(2)), (white.clone(), rest.clone()), "focus");
+    // As AppKit tells the rows when the window stops being the key one.
+    for i in 0..5 {
+        row(i).setEmphasized(false);
+    }
+    assert_eq!((text(1), text(2)), (dark.clone(), rest.clone()), "inactive");
+    // The app selects another row meanwhile.
+    selected.set(Some(2));
+    let batch = d.core().flush();
+    d.apply(batch);
+    d.pump(SETTLE);
+    if !row(2).isEmphasized() {
+        assert_eq!((text(1), text(2)), (rest.clone(), dark), "moved, inactive");
+    }
+    for i in 0..5 {
+        row(i).setEmphasized(true);
+    }
+    assert_eq!((text(1), text(2)), (rest, white), "active again");
 }
 
 /// A right click on a row asks for the row's menu (`RowMenuRequested`):

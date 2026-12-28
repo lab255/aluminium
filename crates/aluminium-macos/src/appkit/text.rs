@@ -182,6 +182,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 // its appearance.
                 let color = color.map_or_else(NSColor::labelColor, ns_color);
                 field.setTextColor(Some(&color));
+                super::table::hosted_text::colored(field);
                 apply_line_height(entry);
             }
         }

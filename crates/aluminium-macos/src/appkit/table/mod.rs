@@ -49,6 +49,7 @@
 
 pub(super) mod cells;
 pub(super) mod driver;
+pub(super) mod hosted_text;
 pub(super) mod model;
 pub(super) mod view;
 
@@ -1700,6 +1701,24 @@ impl Shared {
             view = parent;
         }
     }
+}
+
+/// The view of the row `host`'s cell is in, if it is in view.
+fn row_view_of_host(view: &AluTableView, host: &NSView) -> Option<Retained<view::AluRowView>> {
+    let key = {
+        let hosts = view.ivars().hosts.borrow();
+        let found = hosts.iter().find(|(_, h)| {
+            let h: &NSView = h;
+            std::ptr::eq(h, host)
+        });
+        *found?.0
+    };
+    let index = {
+        let inner = view.ivars().inner.try_borrow().ok()?;
+        inner.state.index_of(key.row)?
+    };
+    let row = view.rowViewAtRow_makeIfNecessary(index as NSInteger, false)?;
+    row.downcast().ok()
 }
 
 /// Place every host of `view` at its cell, or away; a host left with no
