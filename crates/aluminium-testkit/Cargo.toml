@@ -42,6 +42,12 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+aluminium-mobile = { path = "../aluminium-mobile" }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-ui-kit = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 aluminium-gtk = { workspace = true }
 gtk4 = { workspace = true }

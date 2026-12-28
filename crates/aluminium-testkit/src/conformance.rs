@@ -43,10 +43,13 @@ use std::rc::Rc;
 
 /// The platforms with a native conformance run, as named in the
 /// expected-failure file names.
-pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+pub const PLATFORMS: [&str; 4] = ["macos", "windows", "linux", "ios"];
+
+/// The platforms whose windows are captured ([`crate::visual`]).
+pub const CAPTURED_PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
 /// The checked-in expected-failure list of each platform.
-pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
+pub const EXPECTED_FAILURES: [(&str, &str); 4] = [
     (
         "macos",
         include_str!(concat!(
@@ -68,6 +71,13 @@ pub const EXPECTED_FAILURES: [(&str, &str); 3] = [
             "/../../tests/conformance/expected-fail/linux.txt"
         )),
     ),
+    (
+        "ios",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/conformance/expected-fail/ios.txt"
+        )),
+    ),
 ];
 
 /// The platform this build runs natively on, if it has a backend.
@@ -78,6 +88,8 @@ pub fn current_platform() -> Option<&'static str> {
         Some("windows")
     } else if cfg!(target_os = "linux") {
         Some("linux")
+    } else if cfg!(target_os = "ios") {
+        Some("ios")
     } else {
         None
     }
@@ -170,15 +182,18 @@ pub struct ExpectedFailure {
     pub kind: FailureKind,
     /// The reason as written, the owner included.
     pub reason: String,
-    /// The workstreams that own the failure (`WS-5`), from the reason's
-    /// closing `(owner ...)`. Never empty.
+    /// The reason's closing `(owner ...)` lists the workstreams responsible
+    /// for the fix, or `unplanned` if none is assigned. The header of
+    /// `tests/conformance/expected-fail/ios.txt` defines the iOS owner tags.
+    /// Never empty.
     pub owners: Vec<String>,
 }
 
-/// The owners an entry's reason ends with: `(owner WS-5)` or
-/// `(owner WS-1, WS-5)`, after a reason of its own.
+/// The owners an entry's reason ends with: `(owner WS-5)`, `(owner HOST-7)`
+/// or `(owner WS-1, WS-5)`, after a reason of its own.
 fn parse_owners(reason: &str) -> Result<Vec<String>, String> {
-    let expected = "every expected failure ends with its owner, `(owner WS-<n>[, WS-<m>...])`";
+    let expected = "every expected failure ends with its owner, `(owner WS-<n>[, WS-<m>...])` \
+                    or `(owner HOST-<n>)`, or with `(owner unplanned)`";
     let (why, owners) = reason
         .strip_suffix(')')
         .and_then(|r| r.rsplit_once("(owner "))
@@ -189,9 +204,13 @@ fn parse_owners(reason: &str) -> Result<Vec<String>, String> {
     owners
         .split(", ")
         .map(|owner| {
-            let id = owner.strip_prefix("WS-").unwrap_or_default();
-            let ok = id.starts_with(|c: char| c.is_ascii_digit())
-                && id.chars().all(|c| c.is_ascii_alphanumeric());
+            let id = owner
+                .strip_prefix("WS-")
+                .or_else(|| owner.strip_prefix("HOST-"))
+                .unwrap_or_default();
+            let ok = owner == "unplanned"
+                || id.starts_with(|c: char| c.is_ascii_digit())
+                    && id.chars().all(|c| c.is_ascii_alphanumeric());
             ok.then(|| owner.to_string())
                 .ok_or_else(|| format!("{expected}, not {owner:?}"))
         })
@@ -538,6 +557,10 @@ pub fn verdict(
 /// Every conformance scenario, in a fixed order. Names are unique.
 pub fn scenarios() -> Vec<Scenario> {
     vec![
+        label(),
+        button(),
+        text_input(),
+        scroll(),
         form(),
         window_resize_and_close(),
         text_styles(),
@@ -550,6 +573,7 @@ pub fn scenarios() -> Vec<Scenario> {
         capture_keeps_focus(),
         key_down(),
         tab_order_after_reorder(),
+        tab_after_insert_and_hide(),
         insert_before(),
         key_equivalents_and_roles(),
         surface_shortcuts(),
@@ -568,6 +592,7 @@ pub fn scenarios() -> Vec<Scenario> {
         ime_tab(),
         ime_primary_return(),
         ime_cancel(),
+        ime_reconvert(),
         scale(),
         system_appearance(),
         window_appearance_override(),
@@ -742,6 +767,148 @@ pub fn scenario_names() -> Vec<String> {
 
 fn window(title: &str, content: impl Fn() -> View + 'static) -> App {
     App::new().window(Window::new(title, content).size(420.0, 640.0))
+}
+
+/// A label shows its text, follows a signal, and takes the lines it needs.
+fn label() -> Scenario {
+    Scenario::new("label", || {
+        window("Label", || {
+            let long = signal(false);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Text::dynamic(move || {
+                        if long.get() {
+                            "wraps ".repeat(40).trim_end().to_string()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .test_id("text"),
+                )
+                .child(Text::new("Ünïcode 日本語 👍🏽"))
+                .child(Checkbox::new("Long").bind(long))
+                .into()
+        })
+    })
+    .expect_shown("Ünïcode 日本語 👍🏽")
+    .expect_text(Locator::test_id("text"), "")
+    .toggle("Long")
+    .expect_text(
+        Locator::test_id("text"),
+        "wraps ".repeat(40).trim_end().to_string(),
+    )
+    .resize(300.0, 480.0)
+    .toggle("Long")
+    .expect_text(Locator::test_id("text"), "")
+}
+
+/// A button reports each click once, and follows its title and `enabled`.
+fn button() -> Scenario {
+    Scenario::new("button", || {
+        window("Button", || {
+            let clicks = signal(0);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Button::dynamic(move || format!("Clicked {}", clicks.get()))
+                        .enabled(move || clicks.get() < 2)
+                        .test_id("count")
+                        .on_click(move || clicks.update(|c| *c += 1)),
+                )
+                .child(Button::new("Reset").on_click(move || clicks.set(0)))
+                .into()
+        })
+    })
+    .expect(Locator::test_id("count"), Expect::Enabled(true))
+    .click("Clicked 0")
+    .click("Clicked 1")
+    .expect_text(Locator::test_id("count"), "Clicked 2")
+    .expect(Locator::test_id("count"), Expect::Enabled(false))
+    .click("Reset")
+    .expect_text(Locator::test_id("count"), "Clicked 0")
+    .expect(Locator::test_id("count"), Expect::Enabled(true))
+}
+
+/// A text input reports what is typed and Return, shows what the app sets, and
+/// can be emptied and disabled.
+fn text_input() -> Scenario {
+    let field = || Locator::test_id("field");
+    Scenario::new("text-input", || {
+        window("Text input", || {
+            let text = signal(String::new());
+            let submitted = signal(String::new());
+            let locked = signal(false);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .placeholder("Name")
+                        .test_id("field")
+                        .bind(text)
+                        .enabled(move || !locked.get())
+                        .on_submit(move || submitted.set(text.get())),
+                )
+                .child(Text::dynamic(move || format!("typed [{}]", text.get())))
+                .child(Text::dynamic(move || {
+                    format!("submitted [{}]", submitted.get())
+                }))
+                .child(Button::new("Set").on_click(move || text.set("from the app".into())))
+                .child(Checkbox::new("Locked").bind(locked))
+                .into()
+        })
+    })
+    .type_text(field(), "Zoë 👍🏽")
+    .expect_shown("typed [Zoë 👍🏽]")
+    .submit(field())
+    .expect_shown("submitted [Zoë 👍🏽]")
+    .type_text(field(), "")
+    .expect_shown("typed []")
+    .click("Set")
+    .expect_text(field(), "from the app")
+    .expect_shown("typed [from the app]")
+    .toggle("Locked")
+    .expect(field(), Expect::Enabled(false))
+}
+
+/// A scroll view holds content longer than itself, at the content's own
+/// places, does not move to its end by itself, and the controls in it work.
+fn scroll() -> Scenario {
+    Scenario::new("scroll", || {
+        window("Scroll", || {
+            let rows = signal(2usize);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("{} rows", rows.get())))
+                .child(
+                    Scroll::new(
+                        Column::new()
+                            .child(
+                                Button::new("Add 50 rows")
+                                    .on_click(move || rows.update(|r| *r += 50)),
+                            )
+                            .child(Dyn::new(move || {
+                                let mut column = Column::new().gap(4.0);
+                                for n in 1..=rows.get() {
+                                    column = column.child(Text::new(format!("Row {n}")));
+                                }
+                                column.into()
+                            })),
+                    )
+                    .height(200.0),
+                )
+                .into()
+        })
+    })
+    .click("Add 50 rows")
+    .expect_shown("52 rows")
+    .expect_scrolled_into_view("Row 52", false)
+    .resize(300.0, 480.0)
+    .expect_scrolled_into_view("Row 52", false)
 }
 
 /// One of each interactive kind, wired so most actions change another
@@ -1161,6 +1328,7 @@ fn key_down() -> Scenario {
     Scenario::new("key-down", || {
         window("Keys", || {
             let last = signal(String::from("none"));
+            let presses = signal(0u32);
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
@@ -1170,9 +1338,13 @@ fn key_down() -> Scenario {
                         .a11y_label("Canvas")
                         .test_id("canvas")
                         .height(80.0)
-                        .on_key_down(move |key, _| last.set(format!("{key:?}"))),
+                        .on_key_down(move |key, _| {
+                            presses.update(|n| *n += 1);
+                            last.set(format!("{key:?}"));
+                        }),
                 )
                 .child(Text::dynamic(move || format!("last key {}", last.get())))
+                .child(Text::dynamic(move || format!("presses {}", presses.get())))
                 .into()
         })
     })
@@ -1220,6 +1392,49 @@ fn tab_order_after_reorder() -> Scenario {
     .expect_focused(Locator::placeholder("field a"), true)
     .key_with(Key::Tab, Modifiers::SHIFT)
     .expect_focused(Locator::placeholder("field b"), true)
+}
+
+/// Check the key loop independently of the accessibility dump. The
+/// middle field is new, the other two are moved, and one is then hidden.
+fn tab_after_insert_and_hide() -> Scenario {
+    let field = |n| Locator::placeholder(format!("entry {n}"));
+    Scenario::new("tab-after-insert-and-hide", || {
+        window("Key loop", || {
+            let rows = signal(vec![1, 3]);
+            let hidden = signal(false);
+            Column::new()
+                .child(
+                    Button::new("Change")
+                        .shortcut(Shortcut::primary('r'))
+                        .on_click(move || rows.set(vec![3, 2, 1])),
+                )
+                .child(Button::new("Hide").on_click(move || hidden.set(true)))
+                .child(aluminium_core::list_keyed(
+                    move || rows.get(),
+                    |r| *r,
+                    move |_, r| {
+                        let middle = *r == 2;
+                        TextInput::new()
+                            .placeholder(format!("entry {r}"))
+                            .hidden(move || middle && hidden.get())
+                            .into()
+                    },
+                ))
+                .into()
+        })
+    })
+    // Reorder from the keyboard without moving focus to a button.
+    .focus(field(3))
+    .key_with(Key::Character('r'), Modifiers::PRIMARY)
+    .expect_focused(field(3), true)
+    .key(Key::Tab)
+    .expect_focused(field(2), true)
+    .key(Key::Tab)
+    .expect_focused(field(1), true)
+    .click("Hide")
+    .focus(field(1))
+    .key_with(Key::Tab, Modifiers::SHIFT)
+    .expect_focused(field(3), true)
 }
 
 /// A widget inserted mid-list is created `before` its next sibling.
@@ -1318,12 +1533,12 @@ fn surface_shortcut_app() -> App {
 
 /// `KeyEquivalent` on a clickable `Surface` (`surface_key_equivalents`):
 /// one press clicks the first enabled, visible one, once. The three buttons
-/// must be surfaces: without the capability they fall back to native ones,
-/// which answer too.
+/// must be surfaces, so that "Next" is the only native one: without the
+/// capability they fall back to native ones, which answer too.
 fn surface_shortcuts() -> Scenario {
     let log = || Locator::test_id("log");
     Scenario::new("surface-shortcuts", surface_shortcut_app)
-        .expect_hidden(Locator::nth(WidgetKind::Surface, 2), false)
+        .expect_absent(Locator::nth(WidgetKind::Button, 1))
         .key_with(Key::Enter, Modifiers::PRIMARY)
         .expect_text(log(), "pressed 1")
         .key_with(Key::Character('a'), Modifiers::PRIMARY)
@@ -1632,8 +1847,12 @@ fn selectable() -> Scenario {
 }
 
 fn ime_app() -> App {
-    window("IME", || {
-        let text = signal(String::from("draft"));
+    ime_with_text("draft")
+}
+
+fn ime_with_text(initial: &'static str) -> App {
+    window("IME", move || {
+        let text = signal(String::from(initial));
         let edits = signal(0);
         Column::new()
             .padding(16.0)
@@ -1703,11 +1922,26 @@ fn ime_primary_return() -> Scenario {
 fn ime_cancel() -> Scenario {
     Scenario::new("ime-cancel", ime_app)
         .focus(Locator::placeholder("Compose here"))
-        .compose(Locator::placeholder("Compose here"), "draftか")
+        // Replace the whole selection. Clearing the marked range need
+        // not restore the selected "draft".
+        .compose(Locator::placeholder("Compose here"), "か")
         .click("Reset")
         .cancel_composition(Locator::placeholder("Compose here"))
         .expect_text(Locator::placeholder("Compose here"), "reset")
         .snapshot("cancelled")
+}
+
+/// A user can commit the same text they started with. The commit
+/// wins over a concurrent write even when the two strings compare equal.
+fn ime_reconvert() -> Scenario {
+    let field = || Locator::placeholder("Compose here");
+    Scenario::new("ime-reconvert", || ime_with_text("東京"))
+        .focus(field())
+        .compose(field(), "とうきょう")
+        .click("Reset")
+        .commit_composition(field(), "東京")
+        .expect_text(field(), "東京")
+        .expect_shown("value \"reset\" edits 2")
 }
 
 /// `WindowScaleChanged`: at scale 1.5 the core snaps frame edges to the
@@ -2530,24 +2764,41 @@ const PAGE: &str = "about:blank?page";
 const SECOND_PAGE: &str = "about:blank?second";
 
 fn web_view() -> Scenario {
+    let first = "web message ping";
     Scenario::new("web-view", || {
         window("Web", || {
-            let last = signal(String::from("none"));
+            // Everything the page reported, in order: a label with only the
+            // last would hide a wrong order or a repeat.
+            let log = signal(Vec::<String>::new());
+            let note = move |what: String| log.update(|log| log.push(what));
+            let own_page = signal(false);
             let handle = WebViewHandle::new();
             let h = handle.clone();
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
-                .child(Text::dynamic(move || format!("web {}", last.get())))
+                .child(Text::dynamic(move || {
+                    format!("web {}", log.get().join(", "))
+                }))
                 .child(Button::new("Post").on_click(move || {
                     h.post_message("hello page");
                 }))
                 .child(
                     WebView::new("about:blank")
                         .on_navigation(|request| !request.url.starts_with("https:"))
-                        .on_navigated(move |url| last.set(format!("navigated {url}")))
-                        .on_title_changed(move |t| last.set(format!("title {t}")))
-                        .on_message(move |m| last.set(format!("message {m}")))
+                        .on_navigated(move |url| {
+                            // The headless reference shows the app's own
+                            // page without a report: leave out that one,
+                            // once, and only where it comes first.
+                            let first = log.get().is_empty() && !own_page.get();
+                            if first && url == "about:blank" {
+                                own_page.set(true);
+                            } else {
+                                note(format!("navigated {url}"));
+                            }
+                        })
+                        .on_title_changed(move |t| note(format!("title {t}")))
+                        .on_message(move |m| note(format!("message {m}")))
                         .handle(&handle)
                         .height(200.0),
                 )
@@ -2557,21 +2808,21 @@ fn web_view() -> Scenario {
     // about:blank has document scope. Exercise both message directions
     // on the app's own document before navigating to another one.
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
-    .expect_shown("web message ping")
+    .expect_shown(first)
     .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
     .click("Post")
     // The page received the app's message.
     .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
     .web_navigate(Locator::nth(WidgetKind::WebView, 0), PAGE)
-    .expect_shown(&format!("web navigated {PAGE}"))
+    .expect_shown(&format!("{first}, navigated {PAGE}"))
     // Denied by the app's policy: nothing loads.
     .web_navigate(
         Locator::nth(WidgetKind::WebView, 0),
         "https://example.invalid/",
     )
-    .expect_shown(&format!("web navigated {PAGE}"))
+    .expect_shown(&format!("{first}, navigated {PAGE}"))
     .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
-    .expect_shown("web title Page")
+    .expect_shown(&format!("{first}, navigated {PAGE}, title Page"))
 }
 
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose
@@ -4284,6 +4535,9 @@ mod tests {
         for (reason, ok) in [
             ("no dump (owner WS-4)", true),
             ("no dump (owner WS-4, WS-7)", true),
+            ("no dump (owner HOST-5)", true),
+            ("no dump (owner HOST-)", false),
+            ("no dump (owner HOST-5, unplanned)", true),
             ("no dump", false),
             ("no dump, WS-4", false),
             ("no dump (owner)", false),

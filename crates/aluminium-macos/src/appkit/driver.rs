@@ -2456,7 +2456,7 @@ impl MacosTestDriver {
     /// widget that is not a web view.
     pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
         match &self.shared.state.borrow().widgets.get(&id)?.widget {
-            NativeWidget::WebView(web) => Some(web.received.clone()),
+            NativeWidget::WebView(web) => Some(web.received().to_vec()),
             _ => None,
         }
     }

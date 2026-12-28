@@ -226,6 +226,34 @@ mod imp {
         CALM_NOW.with(|c| c.set(calm.unwrap_or(CALM)));
     }
 
+    fn page_text(value: &webkit6::javascriptcore::Value) -> Option<String> {
+        // JavaScriptCore can stop converting at the first unpaired UTF-16
+        // unit. Replace those before asking for bytes. In Unicode mode the
+        // regex sees a valid pair as one code point outside this range.
+        let convert = value
+            .context()?
+            .evaluate(r"s => String(s).replace(/[\uD800-\uDFFF]/gu, '\uFFFD')")?;
+        convert
+            .function_callv(std::slice::from_ref(value))?
+            .to_string_as_bytes()
+            .map(|bytes| String::from_utf8_lossy(bytes.as_ref()).into_owned())
+    }
+
+    fn page_title(view: &webkit6::WebView) -> String {
+        // SAFETY: WebKit owns this nullable, NUL-terminated string. Copy
+        // it while the view is alive and before yielding to the main loop.
+        unsafe {
+            let title = webkit6::ffi::webkit_web_view_get_title(view.as_ptr());
+            if title.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr(title)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+    }
+
     /// The script message handler: `window.webkit.messageHandlers.<it>`.
     const HANDLER: &str = "aluminium";
 
@@ -342,14 +370,16 @@ mod imp {
                 manager.register_script_message_handler(RECEIVED, None);
                 let st = state.clone();
                 manager.connect_script_message_received(Some(RECEIVED), move |_, value| {
-                    st.borrow_mut().received.push(value.to_str().to_string());
+                    if let Some(text) = page_text(value) {
+                        st.borrow_mut().received.push(text);
+                    }
                 });
             }
 
             let (weak, st, page) = (Rc::downgrade(shared), state.clone(), view.downgrade());
             manager.connect_script_message_received(Some(HANDLER), move |_, value| {
                 let Some(view) = page.upgrade() else { return };
-                let text = value.to_str();
+                let Some(text) = page_text(value) else { return };
                 let message = {
                     let state = st.borrow();
                     // Until commit the key identifies the document on screen.
@@ -440,7 +470,7 @@ mod imp {
             });
             let (weak, st) = (Rc::downgrade(shared), state.clone());
             view.connect_title_notify(move |view| {
-                let title = view.title().map(|t| t.to_string()).unwrap_or_default();
+                let title = page_title(view);
                 {
                     let mut state = st.borrow_mut();
                     if state.title == title {
@@ -625,7 +655,7 @@ mod imp {
                 move |result| {
                     done(
                         result
-                            .map(|value| value.to_str().to_string())
+                            .map(|value| page_text(&value).unwrap_or_default())
                             .map_err(|e| e.to_string()),
                     )
                 },

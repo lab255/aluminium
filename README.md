@@ -177,6 +177,7 @@ crates/
   aluminium-core/     reactivity · views · layout · protocol · headless backend
   aluminium/          umbrella crate: re-exports core, picks the platform backend
   aluminium-macos/    AppKit backend
+  aluminium-apple-web/ WebKit code shared by the macOS and iOS backends (internal)
   aluminium-gtk/      GTK 4 backend
   aluminium-windows/  Win32 backend
   aluminium-mobile/   UIKit backend (iOS, early) · Android design

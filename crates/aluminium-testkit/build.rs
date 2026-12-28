@@ -4,7 +4,7 @@
 //! builds: same windows, sizes, titles and view tree.
 //!
 //! Each example is a binary whose `main` and `ui` are private, so it cannot
-//! be imported. This script copies each `main.rs` into `OUT_DIR` with three
+//! be imported. This script copies each `main.rs` into `OUT_DIR` with these
 //! mechanical rewrites and generates a module per example:
 //!
 //! 1. `//!` module docs become `//` comments (inner doc comments are not
@@ -14,7 +14,10 @@
 //!    captures the `App` instead of starting a backend;
 //! 4. a relative path in `include_str!("..")` or `include_bytes!("..")` is
 //!    made absolute from the example's `src/`, as the copy is elsewhere
-//!    (the gallery's recorded terminal session).
+//!    (the gallery's recorded terminal session);
+//! 5. `target_os = "ios"` in a `#[cfg]` of its own is taken as false: on iOS
+//!    an example's `main` hands its app to UIKit, which the test kit does
+//!    itself (`native::launch`).
 //!
 //! An example without a top-level `fn main(` but with `pub fn app() -> App`
 //! (the showcase apps) gets a generated `pub fn main` that runs `app()`.
@@ -95,6 +98,11 @@ fn rewrite(path: &Path) -> String {
             format!("pub fn main({rest}")
         } else {
             line.to_string()
+        };
+        let line = match line.trim() {
+            r#"#[cfg(target_os = "ios")]"# => "#[cfg(any())]".to_string(),
+            r#"#[cfg(not(target_os = "ios"))]"# => "#[cfg(all())]".to_string(),
+            _ => line,
         };
         let line = absolute_includes(&line, path.parent().expect("src/"));
         out.push_str(&line.replace("aluminium::", "crate::examples::shim::"));

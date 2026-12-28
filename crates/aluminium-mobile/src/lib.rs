@@ -39,7 +39,7 @@
 //! What *does* differ is process shape, and it is contained entirely inside
 //! this crate: iOS owns window geometry (`CreateWindow` sizes are ignored;
 //! real sizes arrive via `WindowResized`), the app never exits
-//! (`Mutation::Quit` is a no-op), and startup runs through
+//! (`Mutation::Quit` stops native event sources), and startup runs through
 //! `UIApplicationMain` rather than a `main` loop the backend writes itself.
 //!
 //! ## What is implemented vs. scaffold
@@ -49,8 +49,10 @@
 //! | iOS backend ([`IosBackend`], [`launch`]) | Draws and reacts in the iPad simulator (`examples/ipad-rs`); **not tried on a device**. Gaps are listed in `README.md` |
 //! | Text measurement (`NSString` bounding rects, system font) | Implemented |
 //! | Rotation / split-view resizes → `WindowResized` | Implemented (`viewDidLayoutSubviews`) |
-//! | On-screen keyboard → `WindowResized` | Implemented |
+//! | On-screen keyboard → `WindowResized` | Implemented; not while the focus is in a web page, which WebKit moves itself |
+//! | Web views (`WKWebView`) | Implemented, over `aluminium-apple-web`; a page's `alert`, `confirm` and `prompt` are `UIAlertController`s |
 //! | Safe-area handling (content view inset from notch/home indicator) | Implemented |
+//! | Test driver ([`run_tests`], [`IosTestDriver`]) | Runs the conformance scenarios in the simulator (`tests/conformance/ios/run-simulator.sh`) |
 //! | Android backend | **Design only** — JNI → `android.widget` mapping in `README.md`, no code |
 //!
 //! On non-iOS targets this crate compiles to documentation only; the
@@ -74,4 +76,4 @@ mod ios_metrics;
 mod rules;
 
 #[cfg(target_os = "ios")]
-pub use ios::{launch, IosBackend};
+pub use ios::{launch, run_tests, IosBackend, IosTestDriver, PageDialogSnapshot};

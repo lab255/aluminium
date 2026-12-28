@@ -1,7 +1,7 @@
 //! The native backends' test drivers as scenario drivers.
 //!
 //! Each backend crate has a `BackendTestDriver` (`MacosTestDriver`,
-//! `Win32TestDriver`, `GtkTestDriver`). [`NativeDriver`] wraps the one for
+//! `Win32TestDriver`, `GtkTestDriver`, `IosTestDriver`). [`NativeDriver`] wraps the one for
 //! the platform this build targets and implements the test kit's
 //! [`TestDriverExt`](crate::TestDriverExt) for it: window actions and
 //! readback through the native window, and the [`Input`](crate::Input)s
@@ -33,8 +33,12 @@ macro_rules! start_light {
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) use start_light;
 
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod apple_web;
 #[cfg(target_os = "linux")]
 mod gtk;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
@@ -42,6 +46,8 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 pub use gtk::{launch, launch_for_capture, launch_production, NativeDriver};
+#[cfg(target_os = "ios")]
+pub use ios::{launch, NativeDriver};
 #[cfg(target_os = "macos")]
 pub use macos::{launch, launch_for_capture, launch_production, NativeDriver};
 #[cfg(target_os = "windows")]
@@ -68,9 +74,15 @@ pub fn accent_line(accent: Option<aluminium_core::Rgba>) -> String {
 pub const AVAILABLE: bool = cfg!(any(
     target_os = "macos",
     target_os = "windows",
-    target_os = "linux"
+    target_os = "linux",
+    target_os = "ios"
 ));
 
 /// How long a driver gets to settle after it starts, before the first step.
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 pub(crate) const STARTUP: std::time::Duration = std::time::Duration::from_millis(300);

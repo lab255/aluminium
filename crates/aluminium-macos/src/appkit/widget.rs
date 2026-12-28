@@ -544,7 +544,10 @@ impl Shared {
             NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
             NativeWidget::Surface(view) => view.clear_tracking_area(),
-            NativeWidget::WebView(web) => web.destroy(),
+            NativeWidget::WebView(web) => {
+                self.cancel_web_panels(id, None);
+                web.destroy();
+            }
             NativeWidget::ColorWell(well) => well.destroy(),
             _ => {}
         }

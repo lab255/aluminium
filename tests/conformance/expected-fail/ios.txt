@@ -1,0 +1,112 @@
+# What the UIKit backend is known to fail in the iPad simulator
+# (tests/conformance/ios/run-simulator.sh), one scenario per line:
+#   <scenario>: step <n> <kind> — <reason> (owner HOST-<n>[, unplanned])
+#
+# iOS owner tags
+#   HOST-7      iOS sizes and text styles
+#   HOST-15     Multiple windows
+#   HOST-16     Commands, menus, toolbars and sidebars
+#   unplanned   No owner assigned yet
+#
+# See tests/conformance/README.md for the other fields and rules.
+# Remove an entry in the PR that makes the scenario pass.
+#
+# These pass, and are not listed, but do not show that iOS has the feature. The
+# run compares kinds, frames, text and state, and here those come out right
+# without it:
+#   line-height      LineHeight is ignored; the frames are the core's
+#   surface-roles    the roles are ignored
+#   borderless-text  Borderless is ignored
+#   fonts-rs         font families are ignored; the text is in the system font
+#   log-view, table-columns  the core's composed fallbacks, not native controls
+
+form: step 0 mismatch #4.widget,#9.frame — no SecureInput; UIProgressView keeps its own height of 4pt (owner unplanned)
+window-resize-and-close: step 3 mismatch #1.retired,#2.retired,window1.open — a window has no close request: the app has one scene (owner HOST-15)
+text-styles: step 0 mismatch #7.widget — no SecureInput (owner unplanned)
+images: step 2 missing-hook a11y_tree — no dump of the accessibility tree; the props are ignored (owner unplanned)
+progress: step 0 mismatch #1.frame — UIProgressView keeps its own height of 4pt (owner unplanned)
+surface-pointer: step 0 mismatch #5.text — no hover, and surfaces send no pointer events (owner unplanned)
+accessibility-props: step 0 missing-hook a11y_tree — no dump of the accessibility tree; the props are ignored (owner unplanned)
+hidden: step 4 missing-hook a11y_tree — no dump of the accessibility tree (owner unplanned)
+tab-order-after-reorder: step 1 missing-hook a11y_tree — no dump of the accessibility tree (owner unplanned)
+insert-before: step 2 missing-hook a11y_tree — no dump of the accessibility tree (owner unplanned)
+alert-held: step 0 missing-hook respond_to_next_alert — no native alert (owner unplanned)
+context-menu-held: step 0 missing-hook hold_next_context_menu — no context menus (owner unplanned)
+button-styles: step 0 missing-readback button_style — button styles are ignored (owner unplanned)
+control-sizes: step 0 missing-readback control_size — control sizes are ignored; the sizes are a Mac's (owner HOST-7)
+tooltips: step 0 missing-readback tooltip — tooltips are ignored (owner unplanned)
+line-limit: step 0 missing-readback line_limit — LineLimit is ignored (owner unplanned)
+truncation: step 0 missing-readback truncation — Truncation is ignored (owner unplanned)
+list-rows: step 0 missing-readback line_limit — LineLimit is ignored (owner unplanned)
+selectable: step 0 missing-readback selectable — Selectable is ignored (owner unplanned)
+scale: step 0 missing-hook simulate_scale — the driver cannot change the scale (owner unplanned)
+file-dialog-cancel: step 0 missing-hook respond_to_next_file_dialog — no file picker (owner unplanned)
+file-dialog-choose: step 0 missing-hook respond_to_next_file_dialog — no file picker (owner unplanned)
+gallery-accessibility: step 0 mismatch #147.value,#148.value,#149.value,#15.widget,#150.value,#157.frame,#157.value,#160.frame,#174.widget,#175.widget,#176.widget,#177.widget,#18.widget,#180.widget,#183.widget,#185.widget,#188.widget,#190.widget,#193.widget,#195.widget,#198.widget,#2.widget,#21.widget,#24.widget,#27.widget,#30.widget,#33.widget,#38.widget,#4.widget,#41.widget,#6.widget,#8.widget — not drawn: SecureInput, Shape; UIProgressView keeps its own height; UISlider keeps a 32-bit value (owner unplanned)
+menu-bar: step 0 missing-hook choose_menu_item — no menu bar (owner HOST-16)
+context-menu: step 0 missing-hook respond_to_next_context_menu — no context menus (owner unplanned)
+alert: step 0 missing-hook respond_to_next_alert — no native alert (owner unplanned)
+pointer: step 0 missing-hook pointer_move — surfaces send no pointer events (owner unplanned)
+shapes: step 0 mismatch #2.widget,#3.widget — not drawn: Shape (owner unplanned)
+visual-props: step 3 mismatch #1.opacity — Opacity is ignored (owner unplanned)
+file-panel-multiple: step 0 missing-hook respond_to_next_file_dialog — no file picker (owner unplanned)
+icons: step 0 mismatch #1.widget — not drawn: Shape (owner unplanned)
+split-view: step 0 missing-hook drag_split_divider — no split view (owner HOST-16)
+window-insets: step 0 expectation — no window insets (owner HOST-16)
+toolbar: step 0 mismatch #2.widget,#4.widget — no toolbar; shapes are not drawn (owner HOST-16, unplanned)
+status-item: step 0 missing-hook click_status_item — iPadOS has no status items (owner unplanned)
+reopen: step 0 missing-hook simulate_reopen — no scene is requested again (owner unplanned)
+quit-request: step 0 missing-hook simulate_quit_request — iPadOS asks no app whether it may quit (owner unplanned)
+clipboard: step 1 missing-hook clipboard_text — the driver cannot read the pasteboard (owner unplanned)
+open-url: step 0 missing-hook intercept_open_url — OpenUrl is ignored (owner unplanned)
+accessibility-states: step 0 missing-hook a11y_tree — no dump of the accessibility tree; the props are ignored (owner unplanned)
+tab-bar: step 0 missing-hook a11y_tree — no dump of the accessibility tree (owner unplanned)
+backdrop: step 1 missing-hook pointer_down — surfaces send no pointer events (owner unplanned)
+slider-steps: step 0 mismatch #2.value — UISlider keeps a 32-bit value (owner unplanned)
+no-standard-menu-bar: step 0 missing-hook choose_menu_item — no menu bar (owner HOST-16)
+pointer-split-pane: step 0 missing-hook pointer_down — no split view (owner HOST-16)
+menu-item-state: step 1 missing-hook choose_menu_item — no menu bar (owner HOST-16)
+context-menu-closed: step 0 missing-hook respond_to_next_context_menu — no context menus (owner unplanned)
+themed-accessibility: step 0 mismatch #5.widget — not drawn: Shape (owner unplanned)
+themed-select: step 0 mismatch #3.widget,#6.widget — not drawn: Shape (owner unplanned)
+app-alert: step 0 missing-hook respond_to_next_alert — no native alert (owner unplanned)
+date-field-step: step 0 mismatch #11.widget — not drawn: Shape (owner unplanned)
+date-limits: step 0 mismatch #11.widget — not drawn: Shape (owner unplanned)
+date-calendar-choose: step 0 mismatch #11.widget — not drawn: Shape (owner unplanned)
+date-optional: step 1 missing-hook a11y_tree — no dump of the accessibility tree (owner unplanned)
+date-native-choose: step 0 mismatch #107.widget,#109.widget,#11.widget,#112.widget,#113.widget,#114.widget,#115.widget,#116.widget,#117.widget,#118.widget,#119.widget,#120.widget,#121.widget,#122.widget,#123.widget,#124.widget,#125.widget,#126.widget,#127.widget,#128.widget,#129.widget,#130.widget,#131.widget,#132.widget,#133.widget,#134.widget,#135.widget,#136.widget,#137.widget,#138.widget,#139.widget,#140.widget,#141.widget,#142.widget,#143.widget,#144.widget,#145.widget,#146.widget,#147.widget,#148.widget,#149.widget,#150.widget,#151.widget,#152.widget,#153.widget,#154.widget,#155.widget,#156.widget,#157.widget,#158.widget,#159.widget,#160.widget,#161.widget,#162.widget,#163.widget,#164.widget,#165.widget,#166.widget,#167.widget,#168.widget,#169.widget,#170.widget,#171.widget,#172.widget,#173.widget,#174.widget,#175.widget,#176.widget,#177.widget,#178.widget,#179.widget,#180.widget,#181.widget,#182.widget,#183.widget,#184.widget,#185.widget,#186.widget,#187.widget,#188.widget,#189.widget,#190.widget,#191.widget,#192.widget,#193.widget,#194.widget,#195.widget,#196.widget,#197.widget,#198.widget,#199.widget,#200.widget,#201.widget,#202.widget,#203.widget,#204.widget,#205.widget,#206.widget,#207.widget,#208.widget,#209.widget,#210.widget,#211.widget,#212.widget — not drawn: Shape; surfaces take no clicks (owner unplanned)
+date-native-optional: step 0 mismatch #13.widget,#15.widget — not drawn: Shape (owner unplanned)
+color-well-set: step 0 mismatch #10.widget,#100.widget,#101.widget,#102.widget,#103.widget,#104.widget,#105.widget,#106.widget,#107.widget,#108.widget,#109.widget,#11.widget,#110.widget,#111.widget,#112.widget,#113.widget,#114.widget,#115.widget,#116.widget,#12.widget,#13.widget,#14.widget,#15.widget,#16.widget,#17.widget,#18.widget,#19.widget,#20.widget,#21.widget,#22.widget,#23.widget,#24.widget,#25.widget,#26.widget,#27.widget,#28.widget,#29.widget,#30.widget,#31.widget,#32.widget,#33.widget,#34.widget,#35.widget,#36.widget,#37.widget,#38.widget,#39.widget,#40.widget,#41.widget,#42.widget,#43.widget,#44.widget,#45.widget,#46.widget,#47.widget,#48.widget,#49.widget,#50.widget,#51.widget,#52.widget,#53.widget,#54.widget,#55.widget,#56.widget,#57.widget,#58.widget,#59.widget,#6.widget,#60.widget,#61.widget,#62.widget,#63.widget,#64.widget,#65.widget,#66.widget,#67.widget,#68.widget,#69.widget,#7.widget,#70.widget,#71.widget,#72.widget,#73.widget,#74.widget,#75.widget,#76.widget,#77.widget,#78.widget,#79.widget,#8.widget,#80.widget,#81.widget,#82.widget,#83.widget,#84.widget,#85.widget,#86.widget,#87.widget,#88.widget,#89.widget,#9.widget,#90.widget,#91.widget,#92.widget,#93.widget,#94.widget,#95.widget,#96.widget,#97.widget,#98.widget,#99.widget — not drawn: Shape; surfaces take no clicks (owner unplanned)
+color-well-alpha: step 0 mismatch #10.widget,#100.widget,#101.widget,#102.widget,#103.widget,#104.widget,#105.widget,#106.widget,#107.widget,#108.widget,#109.widget,#11.widget,#110.widget,#111.widget,#112.widget,#113.widget,#114.widget,#115.widget,#116.widget,#117.widget,#118.widget,#119.widget,#12.widget,#13.widget,#14.widget,#15.widget,#16.widget,#17.widget,#18.widget,#19.widget,#20.widget,#21.widget,#22.widget,#23.widget,#24.widget,#25.widget,#26.widget,#27.widget,#28.widget,#29.widget,#30.widget,#31.widget,#32.widget,#33.widget,#34.widget,#35.widget,#36.widget,#37.widget,#38.widget,#39.widget,#40.widget,#41.widget,#42.widget,#43.widget,#44.widget,#45.widget,#46.widget,#47.widget,#48.widget,#49.widget,#50.widget,#51.widget,#52.widget,#53.widget,#54.widget,#55.widget,#56.widget,#57.widget,#58.widget,#59.widget,#6.widget,#60.widget,#61.widget,#62.widget,#63.widget,#64.widget,#65.widget,#66.widget,#67.widget,#68.widget,#69.widget,#7.widget,#70.widget,#71.widget,#72.widget,#73.widget,#74.widget,#75.widget,#76.widget,#77.widget,#78.widget,#79.widget,#8.widget,#80.widget,#81.widget,#82.widget,#83.widget,#84.widget,#85.widget,#86.widget,#87.widget,#88.widget,#89.widget,#9.widget,#90.widget,#91.widget,#92.widget,#93.widget,#94.widget,#95.widget,#96.widget,#97.widget,#98.widget,#99.widget — not drawn: Shape; surfaces take no clicks (owner unplanned)
+shape-gradient: step 0 mismatch #1.widget,#2.widget,#3.widget — not drawn: Shape (owner unplanned)
+adjustable-surface: step 1 missing-hook a11y_tree — no dump of the accessibility tree; surfaces cannot be adjusted (owner unplanned)
+color-picker-flyout: step 2 missing-hook pointer_down — the driver cannot send pointer events to a surface (owner unplanned)
+color-picker-drag: step 0 mismatch #10.widget,#11.widget,#12.widget,#13.widget,#14.widget,#15.widget,#16.widget,#17.widget,#18.widget,#19.widget,#20.widget,#21.widget,#22.widget,#23.widget,#24.widget,#25.widget,#26.widget,#27.widget,#28.widget,#29.widget,#30.widget,#31.widget,#32.widget,#33.widget,#34.widget,#35.widget,#36.widget,#37.widget,#38.widget,#39.widget,#4.widget,#40.widget,#41.widget,#42.widget,#43.widget,#44.widget,#45.widget,#46.widget,#47.widget,#48.widget,#49.widget,#5.widget,#50.widget,#51.widget,#52.widget,#53.widget,#54.widget,#55.widget,#56.widget,#57.widget,#58.widget,#59.widget,#6.widget,#60.widget,#61.widget,#62.widget,#63.widget,#64.widget,#65.widget,#66.widget,#67.widget,#68.widget,#69.widget,#7.widget,#70.widget,#71.widget,#72.widget,#73.widget,#74.widget,#75.widget,#76.widget,#77.widget,#78.widget,#79.widget,#8.widget,#80.widget,#81.widget,#82.widget,#83.widget,#84.widget,#85.widget,#86.widget,#87.widget,#88.widget,#89.widget,#9.widget,#90.widget,#91.widget,#92.widget,#93.widget,#94.widget,#95.widget,#96.widget,#97.widget,#98.widget,#99.widget — not drawn: Shape (owner unplanned)
+color-picker-low-window: step 1 missing-hook pointer_down — the driver cannot send pointer events to a surface (owner unplanned)
+cells-type: step 0 missing-hook cells — no cell grid (owner unplanned)
+cells-keys: step 0 refused — no CellGrid, its Scroll fallback cannot take focus (owner unplanned)
+cells-compose: step 0 refused — no CellGrid, its Scroll fallback cannot take focus (owner unplanned)
+cells-select-copy: step 0 missing-hook cells — no cell grid (owner unplanned)
+cells-scroll-history: step 0 missing-hook cells — no cell grid (owner unplanned)
+cells-resize: step 1 expectation — no cell grid (owner unplanned)
+cells-paste: step 0 missing-hook cells — no cell grid (owner unplanned)
+cells-focus-escape: step 0 missing-hook cells — no cell grid (owner unplanned)
+table-scroll: step 1 missing-hook scroll_table — no native table, and surfaces send no pointer events (owner unplanned)
+table-select: step 0 missing-hook pointer_down — no native table, and surfaces send no pointer events (owner unplanned)
+table-keys: step 0 missing-hook pointer_down — no native table, and surfaces send no pointer events (owner unplanned)
+table-sort: step 0 missing-hook a11y_tree — no dump of the accessibility tree (owner unplanned)
+table-hosted-focus: step 2 missing-hook scroll_table — no native table, and surfaces send no pointer events (owner unplanned)
+table-disabled: step 0 missing-hook a11y_tree — no dump of the accessibility tree (owner unplanned)
+table-splice-while-scrolled: step 0 missing-hook scroll_table — no native table, and surfaces send no pointer events (owner unplanned)
+table-anchor: step 0 missing-hook scroll_table — no native table, and surfaces send no pointer events (owner unplanned)
+table-return: step 0 missing-hook pointer_down — no native table, and surfaces send no pointer events (owner unplanned)
+calc-rs: step 0 mismatch #3.text — surfaces take no clicks (owner unplanned)
+colors-rs: step 0 mismatch #13.value,#19.value,#29.text,#30.text,#7.value — UISlider keeps a 32-bit value; surfaces take no clicks (owner unplanned)
+counter-rs: step 0 mismatch #2.widget — not drawn: Shape (owner unplanned)
+crud-rs: step 0 mismatch #2.widget — not drawn: Shape (owner unplanned)
+gallery-rs: step 0 mismatch #147.value,#148.value,#149.value,#15.widget,#150.value,#157.frame,#157.value,#160.frame,#174.widget,#175.widget,#176.widget,#177.widget,#18.widget,#180.widget,#183.widget,#185.widget,#188.widget,#190.widget,#193.widget,#195.widget,#198.widget,#2.widget,#21.widget,#24.widget,#27.widget,#30.widget,#33.widget,#38.widget,#4.widget,#41.widget,#6.widget,#8.widget — not drawn: SecureInput, Shape; UIProgressView keeps its own height; UISlider keeps a 32-bit value (owner unplanned)
+showcase-notes: step 0 mismatch #16.widget,#2.widget,#21.widget,#26.widget,#31.widget,#37.widget,#4.widget,#6.widget,#8.widget — not drawn: Shape (owner unplanned)
+showcase-settings: step 0 mismatch #11.widget,#14.widget,#17.widget,#2.widget,#20.widget,#8.widget — not drawn: Shape (owner unplanned)
+theme-rs: step 0 mismatch #2.widget,#4.widget,#46.value,#6.widget,#745.widget,#748.widget,#753.value,#754.frame,#754.value,#788.widget,#798.widget,#801.widget,#808.widget,#813.widget,#817.widget — not drawn: Shape; UIProgressView keeps its own height; UISlider keeps a 32-bit value (owner unplanned)
+tictactoe-rs: step 0 mismatch #2.widget,#26.widget,#27.widget,#4.text,#5.extra,#6.extra — not drawn: Shape; surfaces take no clicks (owner unplanned)
+todo-rs: step 0 mismatch #2.widget — not drawn: Shape (owner unplanned)

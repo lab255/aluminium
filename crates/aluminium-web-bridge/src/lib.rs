@@ -339,6 +339,13 @@ impl Bridge {
     }
 }
 
+/// Whether `address` is a `javascript:` one: a script for the page on screen,
+/// not a page. Read as a browser reads it, with leading spaces, line breaks
+/// inside and in any case.
+pub fn is_script(address: &str) -> bool {
+    parse(address).is_some_and(|url| url.scheme() == "javascript")
+}
+
 fn parse(address: &str) -> Option<Url> {
     let mut url = Url::parse(address).ok()?;
     url.set_fragment(None);
@@ -695,6 +702,15 @@ mod tests {
         let pending = ["a".repeat(limit - 1)];
         assert!(!b.has_room(pending.iter(), "é"));
         assert!(b.has_room(pending.iter(), "b"));
+    }
+
+    #[test]
+    fn messages_become_javascript_string_literals() {
+        assert_eq!(js_string("plain"), r#""plain""#);
+        assert_eq!(js_string("a\"b\\c"), r#""a\"b\\c""#);
+        assert_eq!(js_string("1\n2\u{2028}3"), r#""1\n2\u20283""#);
+        assert_eq!(js_string("\u{1}"), r#""\u0001""#);
+        assert_eq!(js_string("héllo 🌍"), "\"héllo 🌍\"");
     }
 
     #[test]

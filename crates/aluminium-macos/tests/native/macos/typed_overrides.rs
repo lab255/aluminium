@@ -522,16 +522,20 @@ impl Web {
     /// End the process WebKit runs this view's page in, as a crash does.
     fn end_process(&mut self) {
         let view = self.driver.view(self.id).expect("a view");
-        let page = web_view_in(&view).expect("a WKWebView");
-        // SAFETY: WebKit's own test hook, a getter returning a `pid_t`.
-        let pid: i32 = unsafe { msg_send![&*page, _webProcessIdentifier] };
-        assert!(pid > 0, "no content process");
-        let killed = std::process::Command::new("/bin/kill")
-            .args(["-KILL", &pid.to_string()])
-            .status()
-            .expect("kill");
-        assert!(killed.success());
+        end_web_process(&view);
     }
+}
+
+pub(super) fn end_web_process(view: &NSView) {
+    let page = web_view_in(view).expect("a WKWebView");
+    // SAFETY: WebKit's own test hook, a getter returning a `pid_t`.
+    let pid: i32 = unsafe { msg_send![&*page, _webProcessIdentifier] };
+    assert!(pid > 0, "no content process");
+    let killed = std::process::Command::new("/bin/kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
 }
 
 fn web_view_in(view: &NSView) -> Option<Retained<NSView>> {

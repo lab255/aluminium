@@ -15,6 +15,11 @@
 //!   to start natively (no display, no backend) is an error.
 //! * `headless`: the loopback `HeadlessDriver`, through the same runner and
 //!   comparison. Every scenario must pass; the lists do not apply.
+//! * `ios-simulator`: the UIKit backend, in a simulator, from a Mac: each
+//!   child is a launch of this same test, built for the simulator as an app
+//!   (`tests/conformance/ios/run-simulator.sh` builds and installs it, and
+//!   sets the variables this mode needs). Judged as `native` is, against
+//!   `expected-fail/ios.txt`.
 //! * unset: `native` where a display is available (always on macOS and
 //!   Windows; on Linux when `DISPLAY` or `WAYLAND_DISPLAY` is set),
 //!   otherwise `headless`, saying so.
@@ -44,7 +49,15 @@
 //! accept only those, each in bounded time. `--self-test` runs only this
 //! check.
 //!
-//! Arguments are substring filters on scenario names; `--list` lists them.
+//! In the simulator the check runs the same faults through the app, without
+//! the helper (an iOS app starts no processes), and adds: a scenario broken
+//! on purpose on the UIKit backend itself, which must fail; the same one
+//! unbroken from an app that crashes as it exits, which must fail too; and
+//! from an app without `UIApplicationSceneManifest` in its `Info.plist`,
+//! which must pass.
+//!
+//! Arguments are substring filters on scenario names; `--list` lists them. In
+//! the simulator a filter that matches no scenario fails the run.
 //! The expected-failure lists are checked for stale names whatever the
 //! filter.
 
@@ -60,6 +73,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{Read, Write as _};
 use std::panic::{self, AssertUnwindSafe};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -69,12 +83,20 @@ use std::time::{Duration, Instant};
 const SCENARIO_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The wall-clock budget for the native loop to go idle after each action.
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 const NATIVE_SETTLE: Duration = Duration::from_millis(250);
 
 thread_local! {
     /// The last panic's message and location, captured by the hook.
     static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// What the test kit said on a child's stderr, to print after its
+    /// result: a scenario that passed can have been slow.
+    static NOTES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn main() {
@@ -86,8 +108,65 @@ fn main() {
         std::thread::sleep(Duration::from_millis(ms));
         return;
     }
+    // UIKit starts the scenario, from its own run loop.
+    #[cfg(target_os = "ios")]
+    {
+        app_exit::report_at_exit();
+        aluminium_mobile::run_tests(|| app_exit::exit(run_all()));
+    }
+    #[cfg(not(target_os = "ios"))]
     std::process::exit(run_all());
 }
+
+/// The test app's exit status, reported as late as the app can.
+#[cfg(target_os = "ios")]
+mod app_exit {
+    use std::ffi::c_int;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// No status: the app is ending in some other way.
+    const NONE: i32 = -1;
+    static STATUS: AtomicI32 = AtomicI32::new(NONE);
+
+    extern "C" {
+        fn atexit(handler: extern "C" fn()) -> c_int;
+    }
+
+    extern "C" fn report_status() {
+        let status = STATUS.load(Ordering::Relaxed);
+        if status != NONE {
+            super::report(&format!("{}{status}", super::EXIT));
+        }
+    }
+
+    extern "C" fn crash() {
+        std::process::abort();
+    }
+
+    /// Exit handlers run last registered first. Registered before UIKit
+    /// starts, this one runs after every handler the app adds, so a crash in
+    /// one of those leaves no status.
+    pub fn report_at_exit() {
+        // SAFETY: the handler is a plain function that does not unwind.
+        assert_eq!(unsafe { atexit(report_status) }, 0);
+    }
+
+    /// The self-test's crash on the way out.
+    pub fn crash_at_exit() {
+        // SAFETY: as above.
+        assert_eq!(unsafe { atexit(crash) }, 0);
+    }
+
+    pub fn exit(status: i32) -> ! {
+        STATUS.store(status, Ordering::Relaxed);
+        std::process::exit(status)
+    }
+}
+
+/// What the scenarios cannot say about a page's dialogs in UIKit.
+#[cfg(target_os = "ios")]
+#[path = "support/ios_page_dialogs.rs"]
+mod ios_page_dialogs;
 
 /// How long the parent waits for a finished or killed child's output
 /// pipes to close, before it gives up on them.
@@ -185,6 +264,8 @@ mod group {
 enum Mode {
     Native,
     Headless,
+    /// The UIKit backend in an iOS simulator, driven from this Mac.
+    Simulator,
 }
 
 impl Mode {
@@ -192,7 +273,42 @@ impl Mode {
         match self {
             Mode::Native => "native",
             Mode::Headless => "headless",
+            Mode::Simulator => "ios-simulator",
         }
+    }
+}
+
+/// The simulator that is used: its UDID or name. It must be booted.
+const DEVICE_VAR: &str = "ALUMINIUM_IOS_DEVICE";
+/// The installed test app's bundle identifier.
+const BUNDLE_VAR: &str = "ALUMINIUM_IOS_BUNDLE";
+/// The same app's without `UIApplicationSceneManifest` in its `Info.plist`.
+const NO_MANIFEST_BUNDLE_VAR: &str = "ALUMINIUM_IOS_BUNDLE_WITHOUT_MANIFEST";
+
+/// The command that runs a child in the simulator, and passes its output on
+/// until it ends.
+fn simulator_command(bundle_var: &str) -> Result<Command, String> {
+    let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} is not set"));
+    let mut command = Command::new("xcrun");
+    command
+        .args([
+            "simctl",
+            "launch",
+            "--console",
+            "--terminate-running-process",
+        ])
+        .args([var(DEVICE_VAR)?, var(bundle_var)?]);
+    Ok(command)
+}
+
+/// End the test app: it is not `simctl`'s child, so it outlives it.
+fn terminate_in_simulator(bundle_var: &str) {
+    if let (Ok(device), Ok(bundle)) = (std::env::var(DEVICE_VAR), std::env::var(bundle_var)) {
+        let _ = Command::new("xcrun")
+            .args(["simctl", "terminate", &device, &bundle])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
@@ -220,8 +336,19 @@ fn mode() -> Result<Mode, String> {
             }
         }
         Ok("headless") => Ok(Mode::Headless),
+        Ok("ios-simulator") => {
+            for var in [DEVICE_VAR, BUNDLE_VAR, NO_MANIFEST_BUNDLE_VAR] {
+                if std::env::var_os(var).is_none() {
+                    return Err(format!(
+                        "ALUMINIUM_CONFORMANCE=ios-simulator needs {var}; run \
+                         tests/conformance/ios/run-simulator.sh"
+                    ));
+                }
+            }
+            Ok(Mode::Simulator)
+        }
         Ok(other) => Err(format!(
-            "ALUMINIUM_CONFORMANCE={other:?}: expected `native` or `headless`"
+            "ALUMINIUM_CONFORMANCE={other:?}: expected `native`, `headless` or `ios-simulator`"
         )),
         Err(_) if aluminium_testkit::native::AVAILABLE && display_available() => Ok(Mode::Native),
         Err(_) => {
@@ -248,6 +375,29 @@ const HELPER_VAR: &str = "ALUMINIUM_CONFORMANCE_HELPER_MS";
 const HOST_APPEARANCE_VAR: &str = "ALUMINIUM_CONFORMANCE_HOST_APPEARANCE";
 /// The line a child prints before its outcome.
 const OUTCOME: &str = "@@conformance-outcome";
+/// What the test app reports last, while it exits with this status: `simctl
+/// launch` ends with 0 however the app ends.
+const EXIT: &str = "@@conformance-exit ";
+/// Set in the test app: the file on the Mac its report goes to, not stdout.
+/// `simctl` stops reading an app's output in the middle of a long message, and
+/// the app then waits for it for ever.
+const REPORT_VAR: &str = "ALUMINIUM_CONFORMANCE_REPORT";
+
+/// A child's outcome, line by line.
+fn report(text: &str) {
+    let Some(path) = std::env::var_os(REPORT_VAR) else {
+        println!("{text}");
+        return;
+    };
+    let file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path);
+    // Without a report the parent sees a crash.
+    if let Err(e) = file.and_then(|mut file| writeln!(file, "{text}")) {
+        eprintln!("cannot write the report: {e}");
+    }
+}
 
 fn run_all() -> i32 {
     // The smoke hook would close the windows under the scenarios' feet.
@@ -269,7 +419,7 @@ fn run_all() -> i32 {
         }
         return 0;
     }
-    if let Err(message) = self_test() {
+    if let Err(message) = self_test(mode) {
         println!("{message}");
         return 1;
     }
@@ -287,6 +437,17 @@ fn run_all() -> i32 {
         .iter()
         .filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f)))
         .collect();
+    // Only here: `cargo test <filter>` gives every test binary the filter,
+    // and expects one it does not match to pass.
+    if mode == Mode::Simulator {
+        if let Some(filter) = filters
+            .iter()
+            .find(|f| !all_names.iter().any(|name| name.contains(**f)))
+        {
+            eprintln!("error: no scenario's name contains {filter:?}");
+            return 1;
+        }
+    }
 
     println!(
         "\nrunning {} conformance scenarios ({}), each in its own process",
@@ -294,6 +455,7 @@ fn run_all() -> i32 {
         match mode {
             Mode::Native => conformance::current_platform().unwrap_or("native"),
             Mode::Headless => "headless loopback",
+            Mode::Simulator => "ios, in the simulator",
         }
     );
     let mut outcomes = Vec::new();
@@ -310,6 +472,9 @@ fn run_all() -> i32 {
             },
             started.elapsed().as_secs_f32()
         );
+        for note in NOTES.take() {
+            println!("    {note}");
+        }
         outcomes.push((scenario.name.clone(), outcome));
     }
     println!();
@@ -355,8 +520,11 @@ fn run_all() -> i32 {
             }
             i32::from(failed > 0 || bad_lists > 0)
         }
-        Mode::Native => {
-            let platform = conformance::current_platform().expect("native mode has a platform");
+        Mode::Native | Mode::Simulator => {
+            let platform = match mode {
+                Mode::Simulator => "ios",
+                _ => conformance::current_platform().expect("native mode has a platform"),
+            };
             let list = match conformance::expected_failures(platform) {
                 Ok(list) => list,
                 Err(e) => {
@@ -384,19 +552,42 @@ fn timeout() -> Duration {
 /// scenario. `fault` makes a self-test child fail on purpose.
 fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     let process = |what: String, message: String| Outcome::Failed(Failure::process(what, message));
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return process("no test binary".into(), e.to_string()),
+    let simulator = mode == Mode::Simulator;
+    // Which app of the simulator's: the one without a manifest is a case of
+    // the self-test.
+    let bundle_var = match fault {
+        Some((NO_MANIFEST, _)) => NO_MANIFEST_BUNDLE_VAR,
+        _ => BUNDLE_VAR,
     };
-    let mut command = Command::new(exe);
+    let command = if simulator {
+        simulator_command(bundle_var)
+    } else {
+        std::env::current_exe()
+            .map(Command::new)
+            .map_err(|e| e.to_string())
+    };
+    let mut command = match command {
+        Ok(command) => command,
+        Err(e) => return process("no test binary".into(), e),
+    };
+    // `simctl` gives the app the variables with this prefix.
+    let var = |name: &str| match simulator {
+        true => format!("SIMCTL_CHILD_{name}"),
+        false => name.to_string(),
+    };
     command
-        .env(CHILD_VAR, name)
-        .env("ALUMINIUM_CONFORMANCE", mode.name())
-        .env_remove(FAULT_VAR)
+        .env(var(CHILD_VAR), name)
+        .env(
+            var("ALUMINIUM_CONFORMANCE"),
+            // The app is on its own platform.
+            if simulator { "native" } else { mode.name() },
+        )
+        .env_remove(var(FAULT_VAR))
+        .env_remove(REPORT_VAR)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && !simulator {
         match std::env::var(HOST_APPEARANCE_VAR).as_deref() {
             Ok("dark") => {
                 command.args(["-AppleInterfaceStyle", "Dark"]);
@@ -407,10 +598,22 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
             _ => {}
         }
     }
+    // A file for each launch: what an app that would not end writes late is
+    // never read as the next one's.
+    static LAUNCH: AtomicU32 = AtomicU32::new(0);
+    let report = std::env::temp_dir().join(format!(
+        "aluminium-conformance-{}-{}",
+        std::process::id(),
+        LAUNCH.fetch_add(1, Ordering::Relaxed)
+    ));
+    if simulator {
+        let _ = std::fs::remove_file(&report);
+        command.env(var(REPORT_VAR), &report);
+    }
     group::prepare(&mut command);
     let limit = match fault {
         Some((fault, limit)) => {
-            command.env(FAULT_VAR, fault);
+            command.env(var(FAULT_VAR), fault);
             limit
         }
         None => timeout(),
@@ -465,6 +668,9 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     };
     // The child is done; nothing it started may outlive it.
     group.kill();
+    if simulator && status.is_none() {
+        terminate_in_simulator(bundle_var);
+    }
     let deadline = Instant::now() + PIPE_DEADLINE;
     let collect = |rx: mpsc::Receiver<String>| {
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -472,6 +678,10 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     };
     let stdout = collect(stdout);
     let stderr = collect(stderr);
+    NOTES.with_borrow_mut(|notes| {
+        let own = stderr.lines().filter(|l| l.starts_with("testkit: "));
+        notes.extend(own.map(str::to_owned));
+    });
     let tail = |text: &str| -> String {
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(20)..].join("\n")
@@ -482,10 +692,30 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
             format!("stderr:\n{}", tail(&stderr)),
         );
     };
+    let ended = if simulator {
+        "no exit status".to_string()
+    } else {
+        status.to_string()
+    };
+    let stdout = if simulator {
+        let text = std::fs::read(&report).unwrap_or_default();
+        let _ = std::fs::remove_file(&report);
+        String::from_utf8_lossy(&text).into_owned()
+    } else {
+        stdout
+    };
+    // The app's own exit status: none if it ended in any other way.
+    let (stdout, code) = match stdout.rsplit_once(EXIT) {
+        Some((before, after)) if simulator => (
+            before,
+            after.lines().next().and_then(|code| code.parse().ok()),
+        ),
+        _ => (stdout.as_str(), status.code().filter(|_| !simulator)),
+    };
     let reported = stdout
         .split_once(&format!("{OUTCOME}\n"))
         .map(|(_, rest)| rest.split_once('\n').unwrap_or((rest, "")));
-    match (reported, status.code()) {
+    match (reported, code) {
         (Some(("passed", _)), Some(0)) => Outcome::Passed,
         (Some((head, message)), Some(1)) if head != "passed" => {
             match parse_failure(head, message.trim_end()) {
@@ -497,11 +727,11 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
             }
         }
         (Some((head, _)), _) => process(
-            format!("exited with {status} after reporting {head:?}"),
+            format!("exited with {ended} after reporting {head:?}"),
             format!("stderr:\n{}", tail(&stderr)),
         ),
         (None, _) => process(
-            format!("crashed: exited with {status} without an outcome"),
+            format!("crashed: exited with {ended} without an outcome"),
             format!("stderr:\n{}", tail(&stderr)),
         ),
     }
@@ -528,7 +758,7 @@ fn child(name: &str) -> i32 {
     let mode = match mode() {
         Ok(mode) => mode,
         Err(message) => {
-            println!("{OUTCOME}\nprocess bad mode\n{message}");
+            report(&format!("{OUTCOME}\nprocess bad mode\n{message}"));
             return 1;
         }
     };
@@ -552,6 +782,10 @@ fn child(name: &str) -> i32 {
     if fault.as_deref() == Some("crash") {
         std::process::exit(42);
     }
+    #[cfg(target_os = "ios")]
+    if fault.as_deref() == Some(EXIT_CRASH) {
+        app_exit::crash_at_exit();
+    }
     if fault.as_deref() == Some("hang") {
         loop {
             std::thread::sleep(Duration::from_secs(3600));
@@ -561,13 +795,19 @@ fn child(name: &str) -> i32 {
         Some(self_test_scenario())
     } else if name == SELF_TEST_WIDGETS {
         Some(self_test_widgets_scenario())
+    } else if name == SELF_TEST_BUTTON {
+        Some(self_test_button_scenario(
+            fault.as_deref() == Some(BROKEN_SCENARIO),
+        ))
     } else {
         conformance::scenarios()
             .into_iter()
             .find(|s| s.name == name)
     };
     let Some(scenario) = scenario else {
-        println!("{OUTCOME}\nprocess unknown scenario\nno scenario named {name:?}");
+        report(&format!(
+            "{OUTCOME}\nprocess unknown scenario\nno scenario named {name:?}"
+        ));
         return 1;
     };
     panic::set_hook(Box::new(|info| {
@@ -586,12 +826,14 @@ fn child(name: &str) -> i32 {
         PANIC.with(|p| *p.borrow_mut() = Some(format!("panicked: {message}{location}")));
     }));
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| match fault {
+        // The backend itself, not the faulty driver.
+        Some(_) if name == SELF_TEST_BUTTON => run_native(&scenario),
         Some(fault) => run_self_test_child(&scenario, &fault),
         None => run_one(&scenario, mode),
     }));
     match outcome {
         Ok(Ok(())) => {
-            println!("{OUTCOME}\npassed");
+            report(&format!("{OUTCOME}\npassed"));
             0
         }
         Ok(Err(failure)) => {
@@ -599,14 +841,14 @@ fn child(name: &str) -> i32 {
                 Cause::Step { step, kind } => format!("step {step} {kind}"),
                 Cause::Process(what) => format!("process {what}"),
             };
-            println!("{OUTCOME}\n{head}\n{}", failure.message);
+            report(&format!("{OUTCOME}\n{head}\n{}", failure.message));
             1
         }
         Err(_) => {
             let message = PANIC
                 .with(|p| p.borrow_mut().take())
                 .unwrap_or_else(|| "panicked".to_string());
-            println!("{OUTCOME}\nprocess panicked\n{message}");
+            report(&format!("{OUTCOME}\nprocess panicked\n{message}"));
             1
         }
     }
@@ -621,22 +863,111 @@ fn run_one(scenario: &Scenario, mode: Mode) -> Result<(), Failure> {
                 .map(drop)
                 .map_err(|e| Failure::of_error(&e))
         }
-        Mode::Native => run_native(scenario),
+        // A child in the simulator is told `native`.
+        Mode::Native | Mode::Simulator => run_native(scenario),
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     let driver = aluminium_testkit::native::launch(scenario.app())
         .map_err(|e| Failure::process("the driver could not start", e))?;
+    #[cfg(target_os = "ios")]
+    let mut driver = driver;
+    #[cfg(target_os = "ios")]
+    if scenario.name == "wake" {
+        // The Post button joins its worker before the click batch ends.
+        // Also post while idle, so only the installed waker can drain it.
+        use aluminium_core::inspect::BackendTestDriver;
+        let handle = driver.driver.core().handle();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            handle.run_on_ui(move || tx.send(std::thread::current().id()).unwrap())
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+        driver.pump(Duration::from_secs(1));
+        if rx.try_recv() != Ok(std::thread::current().id()) {
+            return Err(Failure::process(
+                "idle wake",
+                "worker post did not run on the UI thread",
+            ));
+        }
+    }
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     let result = run(scenario, &mut target);
+    #[cfg(target_os = "ios")]
+    if scenario.name == "key-down" && result.is_ok() {
+        use aluminium_core::inspect::BackendTestDriver;
+        let driver = &mut target.driver.driver;
+        // The scenario has sent two single presses already.
+        let counter = driver
+            .widget_ids()
+            .into_iter()
+            .find(|&id| {
+                driver
+                    .snapshot(id)
+                    .is_some_and(|w| w.text.as_deref() == Some("presses 2"))
+            })
+            .unwrap();
+        driver.hold_key(aluminium_core::Key::ArrowDown, Duration::from_secs(1));
+        let after = driver.snapshot(counter).unwrap().text.unwrap();
+        let count: u32 = after.strip_prefix("presses ").unwrap().parse().unwrap();
+        assert!(count > 3, "key did not repeat: {after}");
+        // A single pump returns after two quiet slices, less than one
+        // repeat interval. Check for several intervals after release.
+        let until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < until {
+            driver.pump(Duration::from_millis(50));
+        }
+        assert_eq!(
+            driver.snapshot(counter).unwrap().text,
+            Some(after),
+            "key repeated after release"
+        );
+    }
+    #[cfg(target_os = "ios")]
+    if scenario.name == "window-focus" && result.is_ok() {
+        use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+        let driver = &mut target.driver.driver;
+        assert_eq!(driver.key_window_title().as_deref(), Some("Details"));
+        let button = driver
+            .widget_ids()
+            .into_iter()
+            .find(|&id| {
+                driver
+                    .snapshot(id)
+                    .is_some_and(|w| w.text.as_deref() == Some("Show details"))
+            })
+            .unwrap();
+        driver.try_perform(button, NativeAction::Focus).unwrap();
+        assert_eq!(driver.key_window_title().as_deref(), Some("Focus"));
+    }
     drop(target);
+    #[cfg(target_os = "ios")]
+    if scenario.name == "web-view" && result.is_ok() {
+        ios_page_dialogs::run();
+    }
+    #[cfg(target_os = "ios")]
+    if scenario.name == "web-view-failure" && result.is_ok() {
+        ios_page_dialogs::run_who_asks();
+    }
     result.map(drop).map_err(|e| Failure::of_error(&e))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+)))]
 fn run_native(_: &Scenario) -> Result<(), Failure> {
     Err(Failure::process(
         "no backend",
@@ -648,6 +979,14 @@ fn run_native(_: &Scenario) -> Result<(), Failure> {
 
 const SELF_TEST: &str = "self-test";
 const SELF_TEST_WIDGETS: &str = "self-test-widgets";
+/// Only in the simulator, on the UIKit backend.
+const SELF_TEST_BUTTON: &str = "self-test-button";
+/// Its fault: it expects what the app does not show.
+const BROKEN_SCENARIO: &str = "broken-scenario";
+/// Its fault: it passes, and the app crashes while it exits.
+const EXIT_CRASH: &str = "exit-crash";
+/// No fault: it runs from the app without `UIApplicationSceneManifest`.
+const NO_MANIFEST: &str = "no-scene-manifest";
 
 /// Step 1 is the one the self-test's list expects to fail.
 fn self_test_scenario() -> Scenario {
@@ -679,6 +1018,23 @@ fn self_test_widgets_scenario() -> Scenario {
     )
 }
 
+/// A press that must arrive, or, `broken`, an expectation that is wrong.
+fn self_test_button_scenario(broken: bool) -> Scenario {
+    Scenario::new(SELF_TEST_BUTTON, || {
+        App::new().window(Window::new("Self-test", || {
+            let count = signal(0);
+            Column::new()
+                .padding(16.0)
+                .child(Button::new("Add").on_click(move || count.update(|c| *c += 1)))
+                .child(Text::dynamic(move || format!("count {}", count.get())))
+                .into()
+        }))
+    })
+    .expect_shown("count 0")
+    .click("Add")
+    .expect_shown(if broken { "count 2" } else { "count 1" })
+}
+
 /// The list the self-test judges against.
 const SELF_TEST_LIST: &str = "\
 self-test: step 1 missing-hook a11y_tree — the self-test's listed failure (owner WS-7)
@@ -705,23 +1061,57 @@ const SELF_TEST_CASES: [(&str, &str, &str); 12] = [
     (SELF_TEST_WIDGETS, "second-label", "failed"),
 ];
 
+/// The cases in the simulator, where a launch takes a second or more.
+const SIMULATOR_CASES: [(&str, &str, &str); 10] = [
+    (SELF_TEST, "listed", "expected failure"),
+    (SELF_TEST, "pass", "unexpected pass"),
+    (SELF_TEST, "crash", "failed"),
+    (SELF_TEST, "other-cause", "failed"),
+    (SELF_TEST, "panic", "failed"),
+    (SELF_TEST, "hang", "failed"),
+    (SELF_TEST_WIDGETS, "second-label", "failed"),
+    (SELF_TEST_BUTTON, BROKEN_SCENARIO, "failed"),
+    (SELF_TEST_BUTTON, EXIT_CRASH, "failed"),
+    (SELF_TEST_BUTTON, NO_MANIFEST, "passed"),
+];
+
+/// How long the hanging child may last in the simulator's self-test, how long
+/// the others may, and how long a case may take in all.
+const SIMULATOR_HANG_LIMIT: Duration = Duration::from_secs(5);
+const SIMULATOR_CHILD_LIMIT: Duration = Duration::from_secs(30);
+const SIMULATOR_CASE_LIMIT: Duration = Duration::from_secs(40);
+
 /// How long one self-test case may take, the helper cases included: the
 /// hang limit with room to spare, but less than the pipe deadline, so a
 /// helper left alive (holding the pipes until the deadline) fails the case.
 const SELF_TEST_CASE_LIMIT: Duration = Duration::from_millis(4_500);
 
 /// Run each self-test case's child and check the verdict on it.
-fn self_test() -> Result<(), String> {
+fn self_test(mode: Mode) -> Result<(), String> {
     let list = ExpectedFailures::parse(SELF_TEST_LIST)?;
-    let names = vec![SELF_TEST.to_string(), SELF_TEST_WIDGETS.to_string()];
-    let mut problems = Vec::new();
-    for (scenario, fault, want) in SELF_TEST_CASES {
-        let started = Instant::now();
-        let outcome = spawn(
-            scenario,
+    let names = [SELF_TEST, SELF_TEST_WIDGETS, SELF_TEST_BUTTON].map(String::from);
+    let (cases, mode, hang_limit, case_limit): (&[_], _, _, _) = match mode {
+        Mode::Simulator => (
+            &SIMULATOR_CASES,
+            mode,
+            SIMULATOR_HANG_LIMIT,
+            SIMULATOR_CASE_LIMIT,
+        ),
+        _ => (
+            &SELF_TEST_CASES,
             Mode::Headless,
-            Some((fault, Duration::from_millis(1_500))),
-        );
+            Duration::from_millis(1_500),
+            SELF_TEST_CASE_LIMIT,
+        ),
+    };
+    let mut problems = Vec::new();
+    for &(scenario, fault, want) in cases {
+        let started = Instant::now();
+        let limit = match (mode, fault) {
+            (Mode::Simulator, "hang") | (Mode::Headless, _) => hang_limit,
+            _ => SIMULATOR_CHILD_LIMIT,
+        };
+        let outcome = spawn(scenario, mode, Some((fault, limit)));
         let took = started.elapsed();
         if std::env::var_os("ALUMINIUM_CONFORMANCE_SELF_TEST_TIMES").is_some() {
             eprintln!("self-test {scenario} {fault:?}: {:.2}s", took.as_secs_f32());
@@ -744,18 +1134,18 @@ fn self_test() -> Result<(), String> {
                 "self-test {scenario} {fault:?}: judged {have}, expected {want}\n{verdict}"
             ));
         }
-        if took > SELF_TEST_CASE_LIMIT {
+        if took > case_limit {
             problems.push(format!(
                 "self-test {scenario} {fault:?}: took {:.1}s, more than {}s",
                 took.as_secs_f32(),
-                SELF_TEST_CASE_LIMIT.as_secs()
+                case_limit.as_secs()
             ));
         }
     }
     if problems.is_empty() {
         println!(
             "self-test: the verdict accepts only the listed failures ({} cases)",
-            SELF_TEST_CASES.len()
+            cases.len()
         );
         Ok(())
     } else {

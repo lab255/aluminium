@@ -2098,7 +2098,8 @@ pub enum FailureKind {
     /// another widget is another failure. The field is a snapshot field
     /// (`frame`, `text`, `hidden`, ...), a [`Field`], `title` or `size` of
     /// a window, `widget` (missing natively), `retired` (destroyed by the
-    /// app, still present natively) or `open` (a window's open state).
+    /// app, still present natively), `extra` (present only natively) or
+    /// `open` (a window's open state).
     Mismatch(Vec<String>),
     /// An expectation step does not hold.
     Expectation,

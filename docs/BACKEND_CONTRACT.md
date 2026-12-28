@@ -2355,6 +2355,9 @@ Without it, the core shows the URL as a label.
   `post_message` still returns `true`. Smaller messages can fit later,
   so gaps are possible. Before sending large data, wait for a "ready"
   message from the page after it loads.
+  A page that hangs for good holds the messages waiting for it, without a
+  report to the app, until it answers, its process ends or another page
+  replaces it.
   On Windows a message is for the `Url` in force when the app posted it:
   whatever it waited for, it is dropped once the app declares another
   `Url`. A `Url` on the same HTTP(S) origin may keep it, and so may one
@@ -2381,12 +2384,73 @@ Without it, the core shows the URL as a label.
 * `ReloadWebView { id }` loads again what the view is for: the page shown,
   or, after a failure (an address that is no URL included), the address
   that failed.
+* A new `Url` replaces a load that has not committed, also when it only
+  changes the fragment of the page shown: that page stays, and is sent the
+  messages that wait.
+* A `javascript:` address is no page. macOS and iOS refuse it as they do an
+  address that is no URL: a log line (`not a URL`) and `WebViewLoadFailed`
+  with `Other`. GTK and Win32 do not check, and hand it to their engine as
+  it is.
 * **Not the app's policy.** A reload and an automatic restart are the
   app's and the toolkit's own loads, as a `Url` is: they are never sent as
   `NavigationRequested`, whatever the app's `on_navigation` would answer.
+* **macOS** presents file inputs and script dialogs as window sheets.
+  The sheet and the file panel identify the requesting frame's origin,
+  whole, on up to six lines, which begin at a dot or colon where they can.
+  A host that takes more loses whole labels at its beginning, with "…" in
+  their place, but never its last three; an IP address stays whole.
+  What always stays takes as many lines as it needs. A web view in a
+  child window can use a tracked parent. Without a tracked window or
+  parent the request is cancelled. File inputs can request several files
+  or a directory. WebKit does not expose `accept` to the panel, so apps
+  must check the types of selected files themselves.
+  Tall messages scroll within the sheet. The sheet shows at most 2,048
+  characters each of the message and prompt default and reports how many
+  more were omitted. A shortened default is read-only.
+  Accepting an unchanged default returns the full original value. An edited
+  answer uses the single-line text as displayed, with literal ⏎ characters
+  for line breaks, spaces for other controls and bidi controls omitted.
+  The message also omits bidi controls. Of the combining marks on one
+  character, message and default show at most four, those that are part of
+  the character included: a taller pile would cover the line above it.
+  From the third script dialog the user can silence further dialogs.
+  The view also mutes them automatically after three script dialogs that
+  page navigations cancel within three seconds of presentation. Both counts
+  and the mute cross sites until the app's own `Url` or `reload()` commits.
+  A change of fragment alone has no document commit and does not reset
+  them. Every document commit and closing the view cancel open requests.
+  So does the app's own `Url` or `reload()`, at once: WebKit begins the load
+  in the page's process, where an open dialog would hold it up until the
+  user answers. While that load is on its way the page's script dialogs are
+  cancelled unseen. This removes that one delay and no others: a page whose
+  script never ends can still hold up a load of its own site. A page's own
+  navigation cancels its requests only when it commits.
+  Web Inspector requires macOS 13.3 or later, the `web-inspector` feature
+  of `aluminium-macos` (off by default) and debug assertions.
 * **GTK** shows WebKit's error page after a failure, for which nothing is
   reported; a TLS failure is `Certificate`. WebKitGTK says why the web
   process ended (`detail`).
+* **iOS** reports a docked on-screen keyboard as a shorter window
+  (`WindowResized`), but not while the focus is in a page: WebKit moves its
+  page for the keyboard itself, and doing both would move it twice. A page
+  with the focus gets every hardware key but the window's Command
+  shortcuts; keys it leaves unhandled do not come back to the window.
+  Script dialogs are alerts over the view's window, under macOS's rules
+  above, except that the offer to silence them is a button, which also
+  cancels the dialog, and the origin has up to four lines. A `prompt` also
+  names the origin above its field, where it stays in sight however long the
+  message is. In a window less than 450 points high there is space for one
+  line of it there, so a host that takes more loses labels as above; of three
+  very long labels or an IP address the last line stays in sight. In a window
+  less than 600 points high the text is of the default size at most. Dialogs are
+  cancelled as well when the scene disconnects, and when UIKit takes one
+  down with whatever it was presented over. File inputs are left to
+  WebKit's own menu and pickers. The menu can offer the camera, so any app
+  whose pages can have a file input needs `NSCameraUsageDescription` in its
+  `Info.plist`; iOS ends an app that opens the camera without it. Hiding a
+  web view takes the focus away from its page. Web Inspector
+  requires iOS 16.4 or later, the `web-inspector` feature of
+  `aluminium-mobile` (off by default) and debug assertions.
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.
