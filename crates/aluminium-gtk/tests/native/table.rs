@@ -16,12 +16,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aluminium_core::components::content::{BuildRows, Cell, List, ListRow, Table, TableColumn};
+use aluminium_core::components::content::{
+    BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
+};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
-use aluminium_core::theme::{TextRole, ThemePlace};
-use aluminium_core::TextInput;
+use aluminium_core::theme::{Length, TextRole, ThemePlace};
+use aluminium_core::tree::composite::{CompositeKind, Value};
+use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
+use aluminium_core::{TextInput, UiCore};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 
@@ -1086,16 +1090,23 @@ fn scrolls_and_selects_with_overlay_scrolling_off() {
 }
 
 /// The user's scroll bar setting changes while the table is open: the
-/// columns make room for the bar, and take the room back, and never are
-/// wider than the rows' area, also where each is a fraction of a pixel.
+/// columns make room for the bar, and take the room back, and end where the
+/// rows' area does, also where each is a fraction of a pixel. So does a table
+/// of an ops client, whose first batch comes before the core starts.
 fn an_open_table_follows_the_scroll_bar_setting() {
     let setting = OverlayScrolling::hold();
     setting.set(true);
-    let mut d = boot(
+    let app = boot(
         App::new().window(
             Window::new("Machines", || {
                 let column = |id: &str| {
-                    TableColumn::new(id, id, |i: &u32| Cell::text(format!("Machine {i}")))
+                    TableColumn::new(id, id, |i: &u32| Cell::text(format!("Machine {i}"))).width(
+                        TableColumnWidth::Flexible {
+                            min: None,
+                            ideal: Some(Length::Points(150.1)),
+                            max: None,
+                        },
+                    )
                 };
                 Table::new(|| (0..300u32).collect(), |i: &u32| *i)
                     .label("Machines")
@@ -1108,6 +1119,17 @@ fn an_open_table_follows_the_scroll_bar_setting() {
             .size(602.0, 400.0),
         ),
     );
+    follows_the_scroll_bar_setting("rust", app, &setting);
+    setting.set(true);
+    let core = UiCore::new(App::new());
+    core.apply_ops(&a_client_table()).expect("the ops");
+    let mut client = GtkTestDriver::from_core(core).expect("GTK driver");
+    client.pump(SETTLE);
+    follows_the_scroll_bar_setting("client", client, &setting);
+}
+
+/// [`an_open_table_follows_the_scroll_bar_setting`], for the table of `d`.
+fn follows_the_scroll_bar_setting(whose: &str, mut d: GtkTestDriver, setting: &OverlayScrolling) {
     let id = table_of(&d);
     let scrolled = d.table_scrolled(id).unwrap();
     let mut check = |bar: bool| {
@@ -1118,15 +1140,15 @@ fn an_open_table_follows_the_scroll_bar_setting() {
             false => 0,
         };
         println!(
-            "bar {bar} ({taken} wide): columns {} in {} of {}",
+            "{whose}, bar {bar} ({taken} wide): columns {} in {} of {}",
             across.upper(),
             across.page_size(),
             scrolled.width()
         );
-        assert_eq!(bar, taken > 0, "a bar beside the rows");
+        assert_eq!(bar, taken > 0, "{whose}: a bar beside the rows");
         assert!(
             across.upper() <= across.page_size(),
-            "bar {bar}: nothing scrolls sideways"
+            "{whose}, bar {bar}: nothing scrolls sideways"
         );
         let mut columns = 0;
         let view = d.table_view(id).unwrap();
@@ -1134,9 +1156,10 @@ fn an_open_table_follows_the_scroll_bar_setting() {
         for column in view.columns().iter::<gtk4::ColumnViewColumn>() {
             columns += column.unwrap().fixed_width();
         }
-        assert!(
-            (scrolled.width() - taken - columns).abs() <= 2,
-            "bar {bar}: the columns are {columns} wide in {} less {taken}",
+        assert_eq!(
+            columns,
+            scrolled.width() - taken,
+            "{whose}, bar {bar}: the columns are not as wide as {} less {taken}",
             scrolled.width()
         );
     };
@@ -1148,6 +1171,42 @@ fn an_open_table_follows_the_scroll_bar_setting() {
     // A change that comes as the window goes does not hold up its end.
     setting.set(false);
     drop(d);
+}
+
+/// A window of 602 points filled by a table of four columns and 300 rows.
+fn a_client_table() -> Vec<Op> {
+    let text = |t: &str| Value::Text(t.into());
+    let id = NodeId(1);
+    let column =
+        |key: &str| Value::Record(vec![("key".into(), text(key)), ("title".into(), text(key))]);
+    let row = |i: u32| {
+        let cells = Value::List(vec![text(&format!("Machine {i}")); 4]);
+        Value::Record(vec![
+            ("key".into(), text(&i.to_string())),
+            ("cells".into(), cells),
+        ])
+    };
+    let prop = |name: &str, value| Op::SetCompositeProp {
+        id,
+        name: name.into(),
+        value,
+    };
+    vec![
+        Op::CreateNode {
+            id,
+            kind: NodeKind::Composite(CompositeKind::named("Table")),
+        },
+        prop(
+            "columns",
+            Value::List(["a", "b", "c", "d"].map(column).into()),
+        ),
+        prop("items", Value::List((0..300).map(row).collect())),
+        Op::OpenWindow {
+            window: W,
+            options: WindowOptions::new("Machines").size(602.0, 400.0),
+            root: id,
+        },
+    ]
 }
 
 /// Rows measured while a column was narrow, and gone since, do not keep

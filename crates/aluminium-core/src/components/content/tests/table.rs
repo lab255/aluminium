@@ -3716,6 +3716,59 @@ fn a_column_starts_within_its_bounds() {
     assert_eq!(sent(fixed, kept(150.0)), [150.0, 330.0]);
 }
 
+/// The width a column's title needs is a default: the app's `max` and
+/// `ideal`, and a width kept from before, win over it, also as the least the
+/// backend lets the user drag to. Only a `min` raises a width, also over a
+/// `max`.
+#[test]
+fn a_titles_width_is_no_bound() {
+    let points = |v: Option<f32>| v.map(Length::Points);
+    let shown = |min, ideal, max, kept: Option<f32>| {
+        let mut layout = TableLayout::default();
+        layout.widths.extend(kept.map(|w| ("a".to_string(), w)));
+        run(macos(), 900.0, 400.0, move || {
+            let column = |id: &str, title: &str| {
+                TableColumn::new(id, title, |vm: &Vm| Cell::text(vm.name.clone()))
+            };
+            let width = TableColumnWidth::Flexible {
+                min: points(min),
+                ideal: points(ideal),
+                max: points(max),
+            };
+            let rest = TableColumnWidth::Fixed(Length::Points(700.0));
+            Table::new(|| vms(20), |vm: &Vm| vm.id)
+                .column(column("a", &"A long title ".repeat(4)).width(width))
+                .column(column("b", "B").width(rest))
+                .layout(signal(layout.clone()))
+                .into()
+        })
+    };
+    let first = |ui: &HeadlessUi| {
+        let c = &ui.table(the_table(ui)).model.as_ref().unwrap().columns[0];
+        (c.width, c.min, c.max)
+    };
+    let of = |min, ideal, max, kept| first(&shown(min, ideal, max, kept));
+    let most = (80.0, 80.0, Some(80.0));
+    assert_eq!(of(None, None, Some(80.0), None), most);
+    assert_eq!(of(None, None, Some(80.0), Some(300.0)), most);
+    assert_eq!(of(None, None, None, Some(60.0)), (60.0, 60.0, None));
+    assert_eq!(of(None, Some(120.0), None, None), (200.0, 120.0, None));
+    let own = of(Some(90.0), None, Some(200.0), Some(60.0));
+    assert_eq!(own, (90.0, 90.0, Some(200.0)), "the app's own `min`");
+    let crossed = of(Some(100.0), None, Some(80.0), None);
+    assert_eq!(crossed, (100.0, 100.0, Some(100.0)), "`min` over `max`");
+    // Dragged wider, it can be dragged back as far as it was.
+    let mut ui = shown(None, None, None, Some(60.0));
+    let batch = ui.core().handle_event(Event::ColumnResized {
+        id: the_table(&ui),
+        column: crate::protocol::ColumnId(1),
+        width: 150.0,
+    });
+    ui.apply_mutations(batch);
+    ui.flush();
+    assert_eq!(first(&ui), (150.0, 60.0, None));
+}
+
 /// `n` rows with a view in them whose text wraps in the width left.
 fn wrapping(n: u32) -> HeadlessUi {
     run(macos(), 200.0, 400.0, move || {
@@ -3816,13 +3869,52 @@ fn an_open_table_follows_a_new_inset() {
     let layout = signal(TableLayout::default());
     let window = Window::new("t", move || three_columns(layout)).size(480.0, 400.0);
     let app = App::new().window(window).theme(macos());
-    let mut ui = HeadlessUi::with_metrics(app, Kept(0.0));
-    assert_eq!(sent_widths(&ui).iter().sum::<f32>(), 480.0);
-    for (kept, room) in [(16.0, 464.0), (0.0, 480.0)] {
-        ui.core().set_metrics(Kept(kept));
-        ui.flush();
-        assert_eq!(sent_widths(&ui).iter().sum::<f32>(), room, "{kept} kept");
+    let rust = HeadlessUi::with_metrics(app, Kept(0.0));
+    // An ops client's first batch comes before the core starts.
+    let core = crate::UiCore::new(App::new());
+    core.set_metrics(Kept(0.0));
+    core.set_capabilities(crate::headless::headless_capabilities());
+    core.apply_ops(&a_client_table()).expect("the ops");
+    let mut client = HeadlessUi::from_core(core, crate::headless::headless_capabilities());
+    let batch = client.core().init();
+    client.apply_mutations(batch);
+    client.flush();
+    for (whose, mut ui) in [("rust", rust), ("client", client)] {
+        assert_eq!(sent_widths(&ui).iter().sum::<f32>(), 480.0, "{whose}");
+        for (kept, room) in [(16.0, 464.0), (0.0, 480.0)] {
+            ui.core().set_metrics(Kept(kept));
+            ui.flush();
+            let width = sent_widths(&ui).iter().sum::<f32>();
+            assert_eq!(width, room, "{whose}: {kept} kept");
+        }
     }
+}
+
+/// A window of 480 points filled by a table of two columns.
+fn a_client_table() -> Vec<crate::tree::Op> {
+    use crate::tree::composite::{CompositeKind, Value};
+    use crate::tree::{NodeId, NodeKind, Op, WindowOptions};
+    let id = NodeId(1);
+    let column = |key: &str| {
+        let text = |t: &str| Value::Text(t.into());
+        Value::Record(vec![("key".into(), text(key)), ("title".into(), text(key))])
+    };
+    vec![
+        Op::CreateNode {
+            id,
+            kind: NodeKind::Composite(CompositeKind::named("Table")),
+        },
+        Op::SetCompositeProp {
+            id,
+            name: "columns".into(),
+            value: Value::List(vec![column("a"), column("b")]),
+        },
+        Op::OpenWindow {
+            window: crate::protocol::WindowId(1),
+            options: WindowOptions::new("t").size(480.0, 400.0),
+            root: id,
+        },
+    ]
 }
 
 /// The padding a platform's own table style puts round its rows is not the

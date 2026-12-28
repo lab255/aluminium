@@ -51,7 +51,13 @@ pub struct GtkTestDriver {
 impl GtkTestDriver {
     /// Boot `app` with the Pango measurer, as a real run does.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::build(app, None)
+        Self::build(UiCore::new(app), None)
+    }
+
+    /// Boot a core that has what an ops client made before the start, as the
+    /// bindings do.
+    pub fn from_core(core: UiCore) -> Result<Self, AluError> {
+        Self::build(core, None)
     }
 
     /// Boot `app` with the core measuring text through `measurer` instead
@@ -62,19 +68,14 @@ impl GtkTestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        Self::build(app, Some(Rc::new(measurer)))
+        Self::build(UiCore::new(app), Some(Rc::new(measurer)))
     }
 
-    fn build(app: App, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
+    fn build(core: UiCore, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
         super::adw::init().map_err(AluError::Backend)?;
         test_im::install();
-        let shared = Shared::new(
-            UiCore::new(app),
-            None,
-            measurer,
-            Rc::new(FrameCheck::default()),
-        );
+        let shared = Shared::new(core, None, measurer, Rc::new(FrameCheck::default()));
         shared.event_log.replace(Some(Vec::new()));
         // Clipboard writes and opened URLs never leave the process.
         shared.services.borrow_mut().stub = Some(super::services::Stub::default());

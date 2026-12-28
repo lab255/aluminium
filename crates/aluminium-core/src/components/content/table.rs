@@ -236,6 +236,9 @@ pub enum TableColumnWidth {
     /// so the columns end at the table's edge. A table too narrow for every
     /// `min` scrolls sideways. `None` for each takes it from the content:
     /// `min` fits the title and the sort mark, and `ideal` is twice that.
+    /// That `min` is a default and no bound: an `ideal` or `max` given here,
+    /// and a width in the [`TableLayout`], win over it. A `min` given here
+    /// wins over all of them.
     ///
     /// A width the user gives a column stays until the layout forgets it
     /// ([`Table::layout`]); the flexible columns after it make up the
@@ -2861,11 +2864,18 @@ fn column_widths<T>(
                 }
                 TableColumnWidth::Fit => (least, least, None),
                 TableColumnWidth::Flexible { min, ideal, max } => {
-                    let min = min.map_or(least, |l| l.resolve(t));
+                    let set = min.map(|l| l.resolve(t));
+                    let ideal = ideal.map(|l| l.resolve(t));
+                    let max = max.map(|l| l.resolve(t));
+                    // What the title needs is a default: the app's own
+                    // numbers win over it.
+                    let own = max.into_iter().chain(ideal).fold(least, f32::min);
+                    let min = set.unwrap_or(own);
+                    // The least wins over the most.
+                    let max = max.map(|max| max.max(min));
                     // No token names a column's ideal width: twice what
                     // the title needs, so a flexible column has room.
-                    let ideal = ideal.map_or(min * 2.0, |l| l.resolve(t));
-                    let max = max.map(|l| l.resolve(t));
+                    let ideal = ideal.unwrap_or(set.unwrap_or(least) * 2.0);
                     let ideal = super::columns::Column::bounded(min, ideal, max);
                     (min, ideal, max)
                 }
@@ -2928,6 +2938,9 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         .iter()
         .map(|c| matches!(c.width, TableColumnWidth::Flexible { min: Some(_), .. }))
         .collect();
+    let leasts = Rc::new(RefCell::new(
+        widths.iter().map(|w| w.0).collect::<Vec<f32>>(),
+    ));
     let shares: Rc<RefCell<super::columns::Widths>> = Rc::default();
     // `Fit` columns grow to the widest cell built so far: what the rows'
     // building measured (`grown`), then the model's widths (`fit`).
@@ -3046,20 +3059,19 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                 let set = own(&ids[i].0);
                 // A width kept from before is within the bounds the app gives
                 // the column now. The title's own width is no such bound: the
-                // layout says what the user chose.
-                let bounded = |w: f32| {
-                    let min = if least_set[i] {
-                        spec.min
-                    } else {
-                        spec.min.min(w)
-                    };
-                    match flexible[i] {
-                        true => super::columns::Column::bounded(min, w, spec.max),
-                        false => w,
-                    }
+                // layout says what the user chose. The user may go back to the
+                // least the column has had since.
+                let least = match set {
+                    Some(width) if flexible[i] && !least_set[i] => leasts.borrow()[i].min(width),
+                    _ => spec.min,
+                };
+                leasts.borrow_mut()[i] = least;
+                let bounded = |w: f32| match flexible[i] {
+                    true => super::columns::Column::bounded(least, w, spec.max),
+                    false => w,
                 };
                 super::columns::Column {
-                    min: spec.min,
+                    min: least,
                     width: match set {
                         Some(width) => bounded(width),
                         None => spec.width.max(fit.with(|f| f[i])),
@@ -3091,11 +3103,13 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                     }
                 }
             });
-            let room = (shown_width.get() - kept()).max(0.0).floor();
+            let room = (shown_width.get() - kept()).max(0.0);
             layout.with(|l| {
-                let widths = shares.borrow_mut().in_room(&sharing(l), &l.widths, room);
-                for (spec, width) in specs.iter_mut().zip(widths) {
+                let columns = sharing(l);
+                let widths = shares.borrow_mut().in_room(&columns, &l.widths, room);
+                for ((spec, width), column) in specs.iter_mut().zip(widths).zip(columns) {
                     spec.width = width;
+                    spec.min = column.min;
                 }
                 specs = in_layout_order(std::mem::take(&mut specs), &ids, &l.order);
             });

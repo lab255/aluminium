@@ -31,9 +31,29 @@ fn flexible_columns_share_what_the_others_leave() {
     assert_eq!(at(0.0), [100.0, 80.0, 60.0], "not laid out: their own");
     assert_eq!(at(340.0), [150.0, 80.0, 110.0]);
     assert_eq!(at(341.0), [151.0, 80.0, 110.0], "whole points");
-    assert_eq!(at(340.6), [150.0, 80.0, 110.0], "never past the edge");
+    assert_eq!(at(340.5), [150.0, 80.0, 110.5], "and the fraction");
     assert_eq!(at(210.0), [80.0, 80.0, 50.0], "to the least width");
     assert_eq!(at(100.0), [50.0, 80.0, 50.0], "then it scrolls");
+}
+
+/// The columns end at the table's edge also where their own widths are
+/// fractions, whichever of them have room.
+#[test]
+fn fractions_are_shared_too() {
+    let sum = |columns: &[Column], room| {
+        let widths = Widths::default().in_room(columns, &[], room);
+        (widths.iter().sum::<f32>() - room).abs()
+    };
+    let own = flexible(50.0, 100.1, None);
+    for room in [402.0, 200.0, 170.0, 333.3] {
+        assert!(sum(&[own; 2], room) < 0.001, "{room}");
+        assert!(sum(&[own; 3], room) < 0.001, "{room}");
+    }
+    // The last has room for a part of a point only.
+    let full = flexible(50.0, 100.1, Some(100.4));
+    assert!(sum(&[own, full], 402.0) < 0.001);
+    let least = flexible(99.9, 100.1, None);
+    assert!(sum(&[own, least], 190.0) < 0.001);
 }
 
 #[test]

@@ -106,26 +106,30 @@ impl Widths {
     }
 }
 
-/// Share `extra` points (fewer than none: take them) among the flexible
-/// columns `among` picks, as whole points, within each one's bounds. What
+/// Share `extra` (less than none: take it) among the flexible columns `among`
+/// picks, within each one's bounds: whole points, then the fraction left to
+/// the last of them that has room, so the columns end where they are to. What
 /// none can take is left.
 fn share(widths: &mut [f32], columns: &[Column], extra: f32, among: impl Fn(usize) -> bool) {
-    let mut left = extra.floor();
+    let picks: Vec<usize> = (0..widths.len())
+        .filter(|i| columns[*i].flexible && among(*i))
+        .collect();
+    let room = |i: usize, w: f32| match extra > 0.0 {
+        true => columns[i].max.map_or(f32::INFINITY, |max| max - w),
+        false => w - columns[i].min,
+    };
+    let mut left = extra.trunc();
     // Each round gives every column that still can its part, and settles at
     // least one of them or the whole of the rest.
     while left.abs() >= 1.0 {
-        let room = |i: usize, w: f32| match left > 0.0 {
-            true => columns[i].max.map_or(f32::INFINITY, |max| max - w),
-            false => w - columns[i].min,
-        };
         // Whole points each can take, leaving out who can take none.
-        let able: Vec<(usize, f32)> = (0..widths.len())
-            .filter(|i| columns[*i].flexible && among(*i))
-            .map(|i| (i, room(i, widths[i]).floor()))
+        let able: Vec<(usize, f32)> = picks
+            .iter()
+            .map(|i| (*i, room(*i, widths[*i]).floor()))
             .filter(|(_, room)| *room >= 1.0)
             .collect();
         if able.is_empty() {
-            return;
+            break;
         }
         let part = (left.abs() / able.len() as f32).floor();
         // Fewer points than columns: one each, from the first.
@@ -136,8 +140,14 @@ fn share(widths: &mut [f32], columns: &[Column], extra: f32, among: impl Fn(usiz
             widths[i] += points;
             left -= points;
             if left == 0.0 {
-                return;
+                break;
             }
         }
+    }
+    let mut rest = left + extra.fract();
+    for i in picks.into_iter().rev() {
+        let part = rest.abs().min(room(i, widths[i]).max(0.0)).copysign(rest);
+        widths[i] += part;
+        rest -= part;
     }
 }

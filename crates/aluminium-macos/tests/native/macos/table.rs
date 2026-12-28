@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
     BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn, TableColumnWidth,
+    TableLayout,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -92,6 +93,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "table::flexible_columns_end_at_the_tables_edge",
         flexible_columns_end_at_the_tables_edge,
+    ),
+    (
+        "table::a_long_title_is_no_bound_for_its_column",
+        a_long_title_is_no_bound_for_its_column,
     ),
     (
         "table::a_resize_forgets_heights_and_keeps_the_topmost_row",
@@ -1279,6 +1284,49 @@ fn flexible_columns_end_at_the_tables_edge() {
                 "kit {kit}, {style:?} at {width}: the last column's end"
             );
         }
+    }
+}
+
+/// What a title needs is a default: the app's `max`, and a width restored
+/// from before, win over it, also as the least that AppKit lets the user drag
+/// to (W6-BF, round 2).
+fn a_long_title_is_no_bound_for_its_column() {
+    let points = |v: Option<f32>| v.map(Length::Points);
+    for (min, max, kept, shown) in [
+        (None, None, Some(60.0), 60.0),
+        (None, Some(80.0), None, 80.0),
+        (None, Some(80.0), Some(300.0), 80.0),
+        (Some(90.0), None, Some(60.0), 90.0),
+    ] {
+        let at = format!("min {min:?}, max {max:?}, kept {kept:?}");
+        let mut layout = TableLayout::default();
+        layout.widths.extend(kept.map(|w| ("a".to_string(), w)));
+        let width = TableColumnWidth::Flexible {
+            min: points(min),
+            ideal: None,
+            max: points(max),
+        };
+        let mut d = driver(
+            App::new().window(
+                Window::new("Machines", move || {
+                    let column = |id: &str, title: &str| {
+                        TableColumn::new(id, title, |i: &u32| Cell::text(format!("Machine {i}")))
+                    };
+                    Table::new(|| (0..20u32).collect(), |i: &u32| *i)
+                        .label("Machines")
+                        .column(column("a", &"A long title ".repeat(4)).width(width))
+                        .column(column("b", "B"))
+                        .layout(signal(layout.clone()))
+                        .into()
+                })
+                .size(600.0, 400.0),
+            ),
+        );
+        d.pump(SETTLE);
+        let column = &table_view(&d, table_of(&d)).tableColumns().to_vec()[0];
+        assert_eq!(column.width(), shown, "{at}");
+        assert_eq!(column.minWidth(), shown, "{at}: the least");
+        assert_eq!(column.maxWidth() == 80.0, max.is_some(), "{at}: the most");
     }
 }
 
