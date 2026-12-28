@@ -94,7 +94,7 @@ impl MacosTestDriver {
     }
 
     /// Build `app` with a custom text measurer and the core's
-    /// `DefaultMetrics` instead of the ones measured from AppKit controls.
+    /// default control metrics, retaining the native scroll bar gutter.
     /// Conformance tests pass the headless backend's `HeuristicMeasurer`,
     /// so the core computes the same frames natively as it does headlessly
     /// and snapshots can be compared field by field.
@@ -2292,7 +2292,8 @@ impl MacosTestDriver {
 
     /// The scroll bar's `(gutter, overlay)` for the user's scroller style.
     pub fn scroll_gutter(&self) -> (f32, bool) {
-        super::metrics::scroll_gutter(self.mtm)
+        let metrics = self.core().metrics().scroll_metrics();
+        (metrics.gutter, metrics.overlay)
     }
 
     /// The control metrics this backend reports for `kind` at `size`,

@@ -749,6 +749,10 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
+    fn window_content_limit(&self, window: WindowId) -> Option<(f32, f32)> {
+        self.driver.window_content_limit(window)
+    }
+
     fn window(&self, window: WindowId) -> WindowReadback {
         if self.hwnd(window).is_none() {
             return WindowReadback::Native {

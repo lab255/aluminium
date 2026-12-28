@@ -140,7 +140,7 @@ pub(super) struct LaunchOptions {
     pub(super) frame_autosave: bool,
     /// Install [`MacMetrics`](super::metrics::MacMetrics), measured from
     /// real controls. Off only for conformance tests, which compare frames
-    /// with the headless backend's `DefaultMetrics`.
+    /// with the headless backend's control metrics.
     pub(super) platform_metrics: bool,
     /// Built for the test driver, which answers file panels, alerts and
     /// context menus itself (see `State::file_dialog_responses` and the
@@ -486,13 +486,16 @@ impl Shared {
         core.set_capabilities(capabilities());
         let mut text_measurers: Vec<MacTextMeasurer> =
             options.layout_measurer.into_iter().collect();
-        let metrics = options.platform_metrics.then(|| {
+        let metrics = if options.platform_metrics {
             let cache = super::metrics::MetricsCache::default();
             let probe = MacTextMeasurer::new();
             text_measurers.push(probe.clone());
             core.set_metrics(super::metrics::MacMetrics::new(mtm, cache.clone(), probe));
-            cache
-        });
+            Some(cache)
+        } else {
+            core.set_metrics(super::metrics::ConformanceMetrics(mtm));
+            None
+        };
 
         let shared = Rc::new(Shared {
             core,
