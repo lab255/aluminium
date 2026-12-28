@@ -22,11 +22,11 @@ use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSApplication, NSColor, NSColorPanel, NSColorPanelMode,
     NSColorSpace, NSColorWell, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
-    NSEventModifierFlags, NSEventType, NSView, NSWindow,
+    NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSEventType, NSView, NSWindow,
 };
 use objc2_foundation::{
-    NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes,
-    NSString, NSSystemTimeZoneDidChangeNotification, NSTimeZone, NSTimer,
+    NSDate, NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSSystemTimeZoneDidChangeNotification, NSTimeZone, NSTimer,
 };
 
 use super::common::{
@@ -94,6 +94,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_drag_whose_release_never_comes_is_one_choice",
         a_drag_whose_release_never_comes_is_one_choice,
+    ),
+    (
+        "pickers::a_lost_release_ends_a_drag_that_has_a_loop_of_its_own",
+        a_lost_release_ends_a_drag_that_has_a_loop_of_its_own,
+    ),
+    (
+        "pickers::a_queued_key_cannot_end_a_held_or_backlogged_drag",
+        a_queued_key_cannot_end_a_held_or_backlogged_drag,
     ),
     (
         "pickers::another_well_commits_the_first",
@@ -1078,6 +1086,95 @@ fn a_drag_whose_release_never_comes_is_one_choice() {
             assert_eq!(take_log(), [""; 0], "{what}: heard by now");
             assert!(!heard.borrow().is_empty(), "{what}");
         }
+    }
+}
+
+/// Take only events that a tracking loop is interested in.
+fn tracking_event(mask: NSEventMask, seconds: f64) -> Option<Retained<NSEvent>> {
+    NSApplication::sharedApplication(mtm()).nextEventMatchingMask_untilDate_inMode_dequeue(
+        mask,
+        Some(&NSDate::dateWithTimeIntervalSinceNow(seconds)),
+        // SAFETY: AppKit's immutable mode constant.
+        unsafe { NSEventTrackingRunLoopMode },
+        true,
+    )
+}
+
+/// In a tracking loop that takes only the drag's events, the next
+/// unrelated event waits in the queue and never becomes current.
+fn a_lost_release_ends_a_drag_that_has_a_loop_of_its_own() {
+    let next = |kind: NSEventType| match kind {
+        NSEventType::KeyDown => {
+            let window = NSApplication::sharedApplication(mtm()).keyWindow();
+            post_key_event(&window.expect("a key window"), kind, 125, "\u{f701}");
+        }
+        kind => post_pointer(&panel(), kind, NSPoint::new(60.0, 60.0)),
+    };
+    for kind in [
+        NSEventType::MouseMoved,
+        NSEventType::KeyDown,
+        NSEventType::LeftMouseDown,
+    ] {
+        let mut driver = two_wells(ColorUpdate::OnCommit);
+        let a = well(&driver, 0);
+        click_well(&mut driver, &a);
+        take_log();
+        let drag = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+        for color in [GREEN, BLUE] {
+            next(NSEventType::LeftMouseDragged);
+            assert!(tracking_event(drag, 0.5).is_some());
+            panel().setColor(&ns(color));
+            assert!(tracking_event(drag, 0.25).is_none());
+            assert_eq!(take_log(), [""; 0], "{kind:?}: the drag goes on");
+        }
+        next(kind);
+        assert!(tracking_event(drag, 0.5).is_none());
+        assert_eq!(take_log(), ["A 0000FFFF"], "{kind:?}");
+        // The event still belongs to AppKit. Take it out here so the
+        // extra press cannot start a real drag without a release.
+        assert!(tracking_event(NSEventMask(1 << kind.0), 0.0).is_some());
+        driver.run_for(SETTLE);
+        assert_eq!(take_log(), [""; 0], "{kind:?}: once");
+    }
+}
+
+/// A key can arrive while the user is holding the button, or before
+/// AppKit has processed the whole drag. Neither is a lost release.
+fn a_queued_key_cannot_end_a_held_or_backlogged_drag() {
+    for held in [true, false] {
+        let mut driver = two_wells(ColorUpdate::OnCommit);
+        let a = well(&driver, 0);
+        click_well(&mut driver, &a);
+        let id = of_kind(&driver, WidgetKind::ColorWell)[0];
+        let at = NSPoint::new(50.0, 50.0);
+        take_log();
+        post_pointer(&panel(), NSEventType::LeftMouseDragged, at);
+        assert!(tracking_event(NSEventMask::LeftMouseDragged, 0.5).is_some());
+        if held {
+            driver.perform(
+                id,
+                NativeAction::SetColor {
+                    color: GREEN,
+                    committed: false,
+                },
+            );
+        } else {
+            panel().setColor(&ns(GREEN));
+        }
+        post_key_event(&panel(), NSEventType::KeyDown, 125, "\u{f701}");
+        if !held {
+            post_pointer(&panel(), NSEventType::LeftMouseUp, at);
+        }
+        assert!(tracking_event(NSEventMask::LeftMouseDragged, 0.25).is_none());
+        assert_eq!(take_log(), [""; 0], "held: {held}");
+        assert!(tracking_event(NSEventMask::KeyDown, 0.0).is_some());
+        if held {
+            choose(&mut driver, id, GREEN, true);
+        } else {
+            assert!(tracking_event(NSEventMask::LeftMouseUp, 0.0).is_some());
+            driver.run_for(SETTLE);
+        }
+        assert_eq!(take_log(), ["A 00FF00FF"], "held: {held}");
     }
 }
 

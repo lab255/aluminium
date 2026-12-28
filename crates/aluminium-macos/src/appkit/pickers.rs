@@ -71,10 +71,11 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSColorPanel, NSColorWell, NSControl, NSControlSize, NSDatePicker,
-    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventType, NSFont, NSView, NSWindow,
+    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventType, NSFont, NSView,
+    NSWindow,
 };
 use objc2_foundation::{
-    NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
+    ns_string, NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
     NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimeZone, NSTimer,
 };
 
@@ -766,6 +767,38 @@ impl AluColorWell {
             })
     }
 
+    /// A tracking loop can take only drags and releases. A later move,
+    /// key or press then waits in the queue without becoming current.
+    /// Never infer a lost release from how long the pointer has been still.
+    fn release_was_lost(&self) -> bool {
+        if self.is_held() {
+            return false;
+        }
+        let app = NSApplication::sharedApplication(self.mtm());
+        // Peeking runs the run loop. Use an expired deadline and a private
+        // mode so we don't run the app's timers or tracking callbacks.
+        let past = NSDate::distantPast();
+        let peek = |mask| {
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                mask,
+                Some(&past),
+                ns_string!("AluminiumColorWellPoll"),
+                false,
+            )
+        };
+        let Some(next) =
+            peek(NSEventMask::MouseMoved | NSEventMask::KeyDown | NSEventMask::LeftMouseDown)
+        else {
+            return false;
+        };
+        // A busy app may still have the end of this drag to process.
+        peek(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp).is_none()
+            && app
+                .currentEvent()
+                .is_some_and(|event| next.timestamp() >= event.timestamp())
+            && !self.is_held()
+    }
+
     fn is_held(&self) -> bool {
         self.ivars().held.get() || NSEvent::pressedMouseButtons() & 1 != 0
     }
@@ -777,12 +810,19 @@ impl AluColorWell {
         }
         let well = objc2::rc::Weak::from_retained(&self.retain());
         let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
-            match well.load() {
-                Some(well) if well.in_drag() && well.can_answer() => {}
-                // Also as an alert comes up over a drag: that drops it.
-                Some(well) => well.settle(),
-                // SAFETY: the timer is alive while its block runs.
-                None => unsafe { timer.as_ref() }.invalidate(),
+            // SAFETY: the timer is alive while its block runs.
+            let timer = unsafe { timer.as_ref() };
+            let Some(well) = well.load() else {
+                return timer.invalidate();
+            };
+            if well.can_answer() && well.in_drag() && !well.release_was_lost() {
+                return;
+            }
+            // A nested call may have dropped this choice and started a
+            // different one. Only this timer's choice may be settled here.
+            // settle checks again for an alert blocking the well.
+            if timer.isValid() {
+                well.settle();
             }
         });
         // In the common modes: the panel tracks the pointer in a loop of
