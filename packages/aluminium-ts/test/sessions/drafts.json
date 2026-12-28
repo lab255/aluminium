@@ -1,0 +1,83 @@
+[
+  { "name": "a command that the user is asked about runs for the account they chose it for", "do": [
+    {"cmd": "menu", "path": ["Red", "Erase 42"]},
+    {"cmd": "resize", "window": 1, "width": 700, "height": 900},
+    {"cmd": "alert", "title": "Erase 42?", "button": "Erase"},
+    {"check": "text", "is": "1: erased Red/42"},
+    {"cmd": "menu", "path": ["Blue", "Erase 42"]},
+    {"cmd": "alert", "title": "Erase 42?", "button": "Erase"},
+    {"check": "text", "is": "2: erased Blue/42"}
+  ] },
+  { "name": "rows in a new array keep what is composed in Listed", "do": [
+    {"cmd": "focus", "label": "Listed"},
+    {"cmd": "compose", "label": "Listed", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": true, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Again"]},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": true, "selection": [7, 7]}}
+  ] },
+  { "name": "rows in a new array keep what is typed in Listed", "do": [
+    {"cmd": "focus", "label": "Listed"},
+    {"cmd": "type", "label": "Listed", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": false, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Again"]},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": false, "selection": [7, 7]}}
+  ] },
+  { "name": "rows in a new array keep what is composed in Tabled", "do": [
+    {"cmd": "focus", "label": "Tabled"},
+    {"cmd": "compose", "label": "Tabled", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": true, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Again"]},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": true, "selection": [7, 7]}}
+  ] },
+  { "name": "rows in a new array keep what is typed in Tabled", "do": [
+    {"cmd": "focus", "label": "Tabled"},
+    {"cmd": "type", "label": "Tabled", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": false, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Again"]},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": false, "selection": [7, 7]}}
+  ] },
+  { "name": "and copies of them do, composed in Listed", "do": [
+    {"cmd": "focus", "label": "Listed"},
+    {"cmd": "compose", "label": "Listed", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": true, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Copy, and again"]},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": true, "selection": [7, 7]}}
+  ] },
+  { "name": "and copies of them do, typed in Listed", "do": [
+    {"cmd": "focus", "label": "Listed"},
+    {"cmd": "type", "label": "Listed", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": false, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Copy, and again"]},
+    {"cmd": "editing", "is": {"label": "Listed", "text": "halfway", "composing": false, "selection": [7, 7]}}
+  ] },
+  { "name": "and copies of them do, composed in Tabled", "do": [
+    {"cmd": "focus", "label": "Tabled"},
+    {"cmd": "compose", "label": "Tabled", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": true, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Copy, and again"]},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": true, "selection": [7, 7]}}
+  ] },
+  { "name": "and copies of them do, typed in Tabled", "do": [
+    {"cmd": "focus", "label": "Tabled"},
+    {"cmd": "type", "label": "Tabled", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": false, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Copy, and again"]},
+    {"cmd": "editing", "is": {"label": "Tabled", "text": "halfway", "composing": false, "selection": [7, 7]}}
+  ] },
+  { "name": "an open menu of theirs is for nothing then", "do": [
+    {"cmd": "contextMenu", "label": "plain 2"},
+    {"cmd": "choose", "path": ["Delete it"]},
+    {"check": "text", "is": "3: delete 2"},
+    {"cmd": "contextMenu", "label": "plain 2"},
+    {"cmd": "menu", "path": ["Do", "Again"]},
+    {"cmd": "choose", "path": ["Delete it"], "refused": true},
+    {"check": "text", "is": "3: delete 2"}
+  ] },
+  { "name": "the rows of another store have an editor of their own", "do": [
+    {"cmd": "focus", "label": "Stored"},
+    {"cmd": "compose", "label": "Stored", "text": "halfway"},
+    {"cmd": "editing", "is": {"label": "Stored", "text": "halfway", "composing": true, "selection": [7, 7]}},
+    {"cmd": "menu", "path": ["Do", "Another store"]},
+    {"check": "count", "of": "halfway", "is": 2}
+  ] }
+]

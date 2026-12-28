@@ -55,8 +55,10 @@ export function replaceCallbacks(instead) {
 
 export const held = () => ({ callbacks: callbacks.size, requests: requests.size });
 
-function invoke(id, window, what, ...args) {
-  const run = callbacks.get(id);
+const invoke = (id, window, what, ...args) => runIn(callbacks.get(id), window, what, ...args);
+
+/** Run `run`, if there is any, for an event of the window `window`. */
+function runIn(run, window, what, ...args) {
   if (!run) return;
   I.handling(window);
   try {
@@ -140,6 +142,10 @@ function command(o, id, what) {
     id,
     made: began,
     asked: { made: -1, failed: false }, // when `enabled` last gave something (see `gave`)
+    by: o, // the declaration, on which a method runs
+    // For `isSame`: a getter of `o` may read what is gone by then.
+    plain: [Object.prototype, null].includes(Object.getPrototypeOf(o)),
+    signals: ENTRY.map((name) => o[name]).map((value) => (I.isSignal(value) ? value : null)),
     handler: o.onInvoke,
     run: () => o.onInvoke(),
     enabled: true,
@@ -369,21 +375,24 @@ const looks = (item) => JSON.stringify(item.look);
  *  user chose, and answered its confirmation, by what they read. */
 const isStill = (known, item) => known.handler === item.handler && known.look === looks(item);
 
+/**
+ * Whether a function that is a method finds the same in the declarations `a`
+ * and `b`. A plain object has only what `only` lets it have, so one that is
+ * made anew at each render is the same with the same signals. An object of a
+ * class may keep to itself which record it is for. Neither is read again.
+ */
+const isSame = (a, b) => a.by === b.by || (a.plain && b.plain && a.signals.every((signal, i) => signal === b.signals[i]));
+
 function wireCommand(item) {
   let known = registered.get(item.id);
-  if (!known || !isStill(known, item)) {
-    const one = { item, handler: item.handler, look: looks(item) };
-    // The same function may be a method of another object by now.
-    one.run = (keys) => {
-      const now = commands().get(item.id);
-      (now && registered.get(item.id) === one && isStill(one, now) ? now : one.item).run(keys);
-    };
-    one.run.made = item.made;
-    one.callback = register(one.run);
-    registered.set(item.id, one);
-    known = one;
+  // What the user has chosen already is for the declaration there was then, also
+  // while they are asked: another one has a callback of its own.
+  if (!known || !isStill(known, item) || !isSame(known, item)) {
+    const run = (keys) => item.run(keys);
+    run.made = item.made;
+    run.command = known = { id: item.id, by: item.by, plain: item.plain, signals: item.signals, handler: item.handler, look: looks(item), callback: register(run), run };
+    registered.set(item.id, known);
   }
-  known.item = item;
   const { enabled, checked } = item;
   return { ...schema.defaults.command, id: item.id, ...item.look, enabled, checked, callback: known.callback };
 }
@@ -466,7 +475,8 @@ export function configureMenu(m, value, rows) {
     dropMenu(m);
     I.emit({ SetContextMenu: { id: m.id, entries: [] } });
     // Nobody follows its rows from here on (see `rowsFrom`).
-    if (rows) I.ofAnother(m);
+    // What is typed in them has nothing to do with it.
+    if (rows) I.ofAnother(m, false);
     return;
   }
   if (!m.menu) {
@@ -574,20 +584,22 @@ const namesRows = ({ node, subject, keys }) =>
   [node, subject].every((n) => Number.isSafeInteger(n) && n >= 0) && Array.isArray(keys) && keys.every((key) => typeof key === 'string');
 
 /**
- * Whether `callback` of the command `id`, chosen in the menu of the rows of
- * `m`, is for the record they are of now: it was made for that one, or is what
- * the app has for the command still. An open menu is a snapshot, so one that
- * was replaced since runs, but not one that another record's rows had. The
- * core may have refused what the app sent for these rows.
+ * What a choice of the command `id` in the menu of the rows of `m` runs, made
+ * with `callback`: what the app has for the command now, if that still does
+ * and says the same, on the object it has now; else `callback`, if that was
+ * made for the record that they are of now. An open menu is a snapshot, so one
+ * that was replaced since runs, but not one that another record's rows had.
+ * The core may have refused what the app sent for these rows. `null`: nothing.
  */
-function isFor(m, id, callback) {
+function runOf(m, id, callback) {
   const { switched } = m;
   const item = commands().get(id);
   // What the app says now comes first, also for one that was replaced. It may
   // not have been able to say what it has for this record.
-  if (item && (!item.enabled || outdated(item.from, switched) || outdated(item.asked, switched))) return false;
-  const own = registered.get(id);
-  return (item && own?.callback === callback && isStill(own, item)) || callbacks.get(callback)?.made >= switched;
+  if (item && (!item.enabled || outdated(item.from, switched) || outdated(item.asked, switched))) return null;
+  const run = callbacks.get(callback);
+  if (item && run?.command?.id === id && isStill(run.command, item)) return item.run;
+  return run?.made >= switched ? run : null;
 }
 
 /** A command was chosen; one of a menu of rows is for those, or for nothing. */
@@ -598,8 +610,9 @@ function commandEvent({ id, callback, window, row_menu: menu }) {
     return;
   }
   const keys = ofRows ? chosenRows(menu) : undefined;
-  if (keys === null || (ofRows && !isFor(I.nodes.get(menu.node), id, callback))) return;
-  invoke(callback, window, `the command '${id}'`, keys);
+  if (keys === null) return;
+  const run = ofRows ? runOf(I.nodes.get(menu.node), id, callback) : callbacks.get(callback);
+  runIn(run, window, `the command '${id}'`, keys);
 }
 
 /** The node `m` is gone, or has no menu any more. */

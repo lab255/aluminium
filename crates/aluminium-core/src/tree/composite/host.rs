@@ -832,6 +832,11 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
 /// then on (`AppEvent::Node`).
 pub(crate) const SUBJECT: &str = "subject";
 
+/// [`SUBJECT`] of a client that cannot tell whether the node stands for
+/// something else, as with two lists of rows: the views in rows stay, with
+/// what the user is typing there, and all the rest is as for that.
+pub(crate) const MAYBE_SUBJECT: &str = "maybeSubject";
+
 /// The composite `id` of the core that is current.
 fn current_composite(id: NodeId) -> Option<Rc<CompositeState>> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone());
@@ -855,8 +860,9 @@ pub(crate) fn subjects_of(id: NodeId) -> Option<Rc<Cell<u64>>> {
 }
 
 /// The composite `state` stands for something else: what the user opened on it
-/// acts on what it stood for, so that closes, with nothing chosen.
-fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState) {
+/// acts on what it stood for, so that closes, with nothing chosen. `maybe`: see
+/// [`MAYBE_SUBJECT`].
+fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, maybe: bool) {
     state.subjects.set(state.subjects.get() + 1);
     let menu = {
         let inner = rc.borrow();
@@ -866,6 +872,9 @@ fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState) {
     if let Some(widget) = menu {
         let handle = crate::runtime::context::host_handle(rc);
         crate::view::presentation::close_menu_of(&handle, widget);
+    }
+    if maybe && state.spec.rows.is_some() {
+        return;
     }
     let close = state.on_another.borrow().clone();
     if let Some(close) = close {
@@ -891,7 +900,7 @@ fn set_prop(
     value: Value,
 ) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
-    if name == SUBJECT {
+    if name == SUBJECT || name == MAYBE_SUBJECT {
         let Value::Int(number @ 0..) = value else {
             return Err(OpError::BadPropValue {
                 id,
@@ -901,7 +910,7 @@ fn set_prop(
         rc.borrow_mut()
             .shell_ops
             .set_subject(id, number.unsigned_abs());
-        another_subject(rc, &state);
+        another_subject(rc, &state, name == MAYBE_SUBJECT);
         return Ok(());
     }
     let Some(spec) = state.spec.prop(name) else {

@@ -3798,12 +3798,13 @@ fn holds(widget: &crate::headless::FakeWidget, prop: &Prop) -> bool {
 /// a widget prop of its own by that name, which would never be written.
 #[test]
 fn no_kind_has_a_prop_called_subject() {
-    let word = super::host::SUBJECT;
-    for spec in registry() {
-        let own = spec.prop(word).is_some();
-        let widgets = spec.client_props.iter();
-        let widgets = widgets.filter(|name| name.eq_ignore_ascii_case(word));
-        assert!(!own && widgets.count() == 0, "{}", spec.name);
+    for word in [super::host::SUBJECT, super::host::MAYBE_SUBJECT] {
+        for spec in registry() {
+            let own = spec.prop(word).is_some();
+            let widgets = spec.client_props.iter();
+            let widgets = widgets.filter(|name| name.eq_ignore_ascii_case(word));
+            assert!(!own && widgets.count() == 0, "{}", spec.name);
+        }
     }
 }
 
@@ -3811,8 +3812,9 @@ fn no_kind_has_a_prop_called_subject() {
 /// and sends the backend nothing for it. Anything else is refused.
 #[test]
 fn every_kind_takes_subject() {
-    for spec in registry() {
-        let made = [create(1, spec.name), prop(1, "subject", Value::Int(1))];
+    let words = [super::host::SUBJECT, super::host::MAYBE_SUBJECT];
+    for (spec, word) in registry().iter().flat_map(|s| words.map(|w| (s, w))) {
+        let made = [create(1, spec.name), prop(1, word, Value::Int(1))];
         let core = UiCore::new(App::new());
         core.init();
         let taken = core.apply_ops(&made);
@@ -3820,7 +3822,7 @@ fn every_kind_takes_subject() {
 
         let mut ui = client(&filled(spec));
         for number in [7, 0, i64::MAX] {
-            let batch = apply_and_take(&mut ui, &[prop(1, "subject", Value::Int(number))]);
+            let batch = apply_and_take(&mut ui, &[prop(1, word, Value::Int(number))]);
             assert!(batch.is_empty(), "{}: {batch:?}", spec.name);
         }
         let others = [
@@ -3831,7 +3833,7 @@ fn every_kind_takes_subject() {
             Value::Int(-1),
         ];
         for value in others {
-            let refused = ui.core().apply_ops(&[prop(1, "subject", value.clone())]);
+            let refused = ui.core().apply_ops(&[prop(1, word, value.clone())]);
             let bad = matches!(&refused, Err(OpError::BadPropValue { .. }));
             assert!(bad, "{}, {value:?}: {refused:?}", spec.name);
         }

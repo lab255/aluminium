@@ -187,6 +187,19 @@ fn placed() {
     play("placed");
 }
 
+/// What the user began for one account ends there, and what they type stays
+/// where the app only draws the same rows again.
+#[test]
+fn drafts() {
+    play("drafts");
+}
+
+/// What the app changes in what it declared is what runs and is shown.
+#[test]
+fn inplace() {
+    play("inplace");
+}
+
 #[test]
 fn keyed() {
     play("keyed");
