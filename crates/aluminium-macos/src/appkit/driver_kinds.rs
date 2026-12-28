@@ -346,10 +346,12 @@ impl MacosTestDriver {
         let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
             // SAFETY: WebKit passes a retained-for-the-call object or nil.
             let answer = match unsafe { (value.as_ref(), error.as_ref()) } {
-                (_, Some(error)) => Err(super::web_view::page_text(&error.localizedDescription())),
+                (_, Some(error)) => Err(aluminium_apple_web::page_text(
+                    &error.localizedDescription(),
+                )),
                 (Some(value), None) => Ok(value
                     .downcast_ref::<NSString>()
-                    .map(super::web_view::page_text)
+                    .map(aluminium_apple_web::page_text)
                     .unwrap_or_default()),
                 (None, None) => Ok(String::new()),
             };
@@ -386,7 +388,7 @@ impl MacosTestDriver {
         // SAFETY: a plain property read on the main thread.
         unsafe { view.URL() }
             .and_then(|u| u.absoluteString())
-            .map(|s| super::web_view::page_text(&s))
+            .map(|s| aluminium_apple_web::page_text(&s))
     }
 
     /// Whether web view `id` is loading a page, as WebKit reports it.
@@ -400,7 +402,7 @@ impl MacosTestDriver {
     pub fn web_view_failures_reported(&self, id: WidgetId) -> Option<u32> {
         let st = self.shared.state.borrow();
         match st.widgets.get(&id).map(|e| &e.widget) {
-            Some(NativeWidget::WebView(web)) => Some(web.failures_reported),
+            Some(NativeWidget::WebView(web)) => Some(web.failures_reported()),
             _ => None,
         }
     }
@@ -416,7 +418,7 @@ impl MacosTestDriver {
     pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
         let st = self.shared.state.borrow();
         match st.widgets.get(&id).map(|e| &e.widget) {
-            Some(NativeWidget::WebView(web)) => Some(web.navigations_refused),
+            Some(NativeWidget::WebView(web)) => Some(web.navigations_refused()),
             _ => None,
         }
     }

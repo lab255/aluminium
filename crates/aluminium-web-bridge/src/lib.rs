@@ -698,6 +698,15 @@ mod tests {
     }
 
     #[test]
+    fn messages_become_javascript_string_literals() {
+        assert_eq!(js_string("plain"), r#""plain""#);
+        assert_eq!(js_string("a\"b\\c"), r#""a\"b\\c""#);
+        assert_eq!(js_string("1\n2\u{2028}3"), r#""1\n2\u20283""#);
+        assert_eq!(js_string("\u{1}"), r#""\u0001""#);
+        assert_eq!(js_string("héllo 🌍"), "\"héllo 🌍\"");
+    }
+
+    #[test]
     fn empty_messages_also_have_a_limit() {
         let mut b = Bridge::default();
         b.declare("https://app.test/");

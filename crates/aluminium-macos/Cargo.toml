@@ -8,13 +8,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-web-inspector = []
+web-inspector = ["aluminium-apple-web/web-inspector"]
 
 [dependencies]
 aluminium-core = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-aluminium-web-bridge = { workspace = true }
+aluminium-apple-web = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
