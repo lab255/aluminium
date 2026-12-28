@@ -34,7 +34,10 @@ use super::common::{
     SETTLE,
 };
 
+mod calendar_probe;
+
 pub const TESTS: &[(&str, fn())] = &[
+    ("calendar_probe::run", calendar_probe::run),
     (
         "pickers::the_native_controls_are_appkits",
         the_native_controls_are_appkits,
@@ -310,9 +313,18 @@ fn overlay() -> Option<String> {
 }
 
 fn open_calendar(driver: &mut MacosTestDriver, field: &NSDatePicker) {
-    make_key(driver, WINDOW);
+    calendar_probe::state("before make_key", driver, field);
+    if let Err(failure) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_key(driver, WINDOW)))
+    {
+        calendar_probe::state("make_key failed", driver, field);
+        driver.run_for(Duration::from_secs(1));
+        calendar_probe::state("one second after failure", driver, field);
+        std::panic::resume_unwind(failure);
+    }
     assert_eq!(overlay(), None);
     click(driver, field, 12.0, 12.0);
+    calendar_probe::state("after click", driver, field);
     assert!(
         overlay().is_some(),
         "no calendar in {:?}",
@@ -337,8 +349,13 @@ fn post_key(driver: &mut MacosTestDriver, key: Key) {
 }
 
 fn post_key_event(window: &NSWindow, kind: NSEventType, code: u16, text: &str) {
+    NSApplication::sharedApplication(mtm())
+        .postEvent_atStart(&key_event(window, kind, code, text), false);
+}
+
+fn key_event(window: &NSWindow, kind: NSEventType, code: u16, text: &str) -> Retained<NSEvent> {
     let text = NSString::from_str(text);
-    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             kind,
             NSPoint::ZERO,
             NSEventModifierFlags::empty(),
@@ -350,8 +367,7 @@ fn post_key_event(window: &NSWindow, kind: NSEventType, code: u16, text: &str) {
             false,
             code,
         )
-        .expect("a key event");
-    NSApplication::sharedApplication(mtm()).postEvent_atStart(&event, false);
+        .expect("a key event")
 }
 
 /// The text a field shows.
@@ -534,9 +550,11 @@ fn a_fields_calendar_opens_and_closes() {
         let id = only(&driver, WidgetKind::DatePicker);
         assert!(driver.snapshot(id).unwrap().focused);
         post_key(&mut driver, key);
+        calendar_probe::state(&format!("after closing {key:?}"), &driver, &field);
         assert_eq!(overlay(), None, "{key:?} closes it");
         assert_eq!(take_log(), [""; 0], "{key:?}");
         post_key(&mut driver, key);
+        calendar_probe::state(&format!("after button {key:?}"), &driver, &field);
         assert_eq!(take_log(), [button]);
     }
     assert!(a_date(&driver, "2024-10-16"));
@@ -593,6 +611,7 @@ fn a_fields_calendar_goes_with_the_field() {
         let field = date_picker(&driver);
         open_calendar(&mut driver, &field);
         press(&mut driver, name);
+        calendar_probe::state(name, &driver, &field);
         assert_eq!(overlay(), None, "{name}");
         assert!(a_date(&driver, "2024-10-16"), "{name}: no choice");
         let focused = driver
