@@ -30,7 +30,7 @@ pub const TABLE_HEADER_MIN: f32 = 32.0;
 /// own `NSTableHeaderView`, whose titles keep AppKit's font. AppKit draws
 /// the header's line for this height and lets the rows start under it; in
 /// a taller header the line stood above the edge, a second one was drawn
-/// at it, and the first row started below it (W6-BF).
+/// at it, and the first row was partly hidden beneath it (W6-BF).
 const TABLE_HEADER_MACOS: f32 = 28.0;
 
 /// The height of a table's column header, in points: one line of `body`

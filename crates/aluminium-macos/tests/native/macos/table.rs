@@ -1180,7 +1180,7 @@ const STYLES: [ListStyle; 3] = [ListStyle::Plain, ListStyle::Pane, ListStyle::Si
 /// `NSTableView` of the same style has them: at the start, and scrolled
 /// back to the top (W6-BF: the header was 4 points taller than AppKit
 /// draws it, so its line stood above its edge, where the scroll view drew
-/// a second one, and the first row started 4 points under it).
+/// a second one, and the first row was 4 points hidden beneath it).
 fn the_first_row_starts_under_the_header_as_in_a_plain_table() {
     // (the header's height, the clip view's origin, the first row's top
     // below the header), in the scroll view.

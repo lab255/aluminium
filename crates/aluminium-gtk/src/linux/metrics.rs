@@ -199,7 +199,11 @@ impl PlatformMetrics for Metrics {
         if overlay || matches!(&*self.0, Table::CoreDefault) {
             return border;
         }
-        let bar = gtk4::Scrollbar::new(gtk4::Orientation::Vertical, None::<&gtk4::Adjustment>);
+        // A scrolled window's own: GTK's theme draws a line beside it that
+        // a scroll bar alone does not have.
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Always);
+        let bar = scrolled.vscrollbar();
         border + bar.measure(gtk4::Orientation::Horizontal, -1).1 as f32
     }
 
