@@ -507,6 +507,35 @@ mod tests {
     }
 
     #[test]
+    fn a_local_document_receives_again_when_the_app_returns_before_commit() {
+        let mut b = Bridge::default();
+        let a = "file:///a.html";
+        b.declare(a);
+        b.commit(a, Load::Declare);
+        let before = b.delivery("hello").unwrap();
+
+        b.declare("file:///b.html");
+        assert!(b.delivery("for b").is_none());
+        b.declare(a);
+        assert_eq!(b.delivery("hello"), Some(before));
+    }
+
+    #[test]
+    fn returning_to_a_local_address_does_not_bind_a_page_initiated_reload() {
+        let mut b = Bridge::default();
+        let a = "file:///a.html";
+        b.declare(a);
+        b.commit(a, Load::Declare);
+        b.commit(a, Load::Page);
+
+        b.declare("file:///b.html");
+        b.declare(a);
+        assert!(b.delivery("hello").is_none());
+        b.commit(a, Load::Restore);
+        assert!(b.delivery("after reload").is_none());
+    }
+
+    #[test]
     fn a_new_declaration_changes_the_recipient_before_commit() {
         for (first, next) in [
             ("http://localhost:8000/", "http://localhost:8001/"),
