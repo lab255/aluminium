@@ -716,6 +716,11 @@ thread_local! {
     pub(crate) static HELD: StdCell<usize> = const { StdCell::new(0) };
 }
 
+/// The state the backend draws a hosted cell's row in, for the colours of
+/// what is in it: context of the cell's scope. Tracked when read.
+#[derive(Clone)]
+pub(crate) struct HostedRowState(pub(crate) Rc<dyn Fn() -> crate::theme::ControlState>);
+
 struct Native<T: 'static, K: 'static> {
     core: RefCell<RowsCore<K>>,
     /// A sorted store's rows in the order shown, as store indexes.
@@ -785,6 +790,11 @@ struct Native<T: 'static, K: 'static> {
     cell_scopes: RefCell<HashMap<crate::protocol::CellKey, crate::reactive::Scope>>,
     /// The fallback that settles rows unpinned by focus leaving the table.
     settle_timer: RefCell<Option<crate::timer::IntervalHandle>>,
+    /// The keyboard focus, as the backends draw a selection by it: whether
+    /// the table has it, or (`focus_within`) a control in one of its cells.
+    focused: Signal<bool>,
+    /// Counts the writes of the selection, which hosted cells follow.
+    selections: Signal<usize>,
     /// Popovers anchored in hosted cells, by row, and whether each is
     /// still open: their rows are pinned (`Pin::Popover`) until they close.
     popovers: RefCell<Vec<(crate::protocol::RowId, IsOpen)>>,
@@ -949,10 +959,61 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         if let Some(old) = self.cell_scopes.borrow_mut().insert(cell, scope) {
             crate::reactive::dispose_scope(old);
         }
+        let state = self.row_state(cell.row);
+        let build: Rc<dyn Fn() -> View> = Rc::new(move || {
+            crate::reactive::provide_context(state.clone());
+            build()
+        });
         let Some(root) = self.handle.mount_cell(cell, self.scope, build) else {
             return;
         };
         self.cells.borrow_mut().insert(cell, root);
+    }
+
+    /// The state `row` is drawn in, as [`HostedRowState`] says.
+    fn row_state(self: &Rc<Self>, row: crate::protocol::RowId) -> HostedRowState {
+        use crate::theme::ControlState;
+        let native = Rc::downgrade(self);
+        let last = StdCell::new(ControlState::Rest);
+        HostedRowState(Rc::new(move || {
+            let Some(native) = native.upgrade() else {
+                return last.get();
+            };
+            native.selections.get();
+            native.changes.get();
+            // The core is busy while it mounts: this runs again after.
+            let state = untrack(|| {
+                let mut core = native.core.try_borrow_mut().ok()?;
+                let index = core.index_of_id(row)?;
+                Some(match core.selection().contains(index) {
+                    _ if !core.is_enabled(index, &*native) => ControlState::Disabled,
+                    true => ControlState::Selected,
+                    false => ControlState::Rest,
+                })
+            });
+            let state = match state.unwrap_or(last.get()) {
+                // A selection without the focus is the style's `pressed`.
+                ControlState::Selected if !native.focused.get() => ControlState::Pressed,
+                state => state,
+            };
+            last.set(state);
+            state
+        }))
+    }
+
+    /// Follow the keyboard focus into and out of the table and its cells.
+    fn follow_focus(&self, event: &Event) {
+        let Event::FocusChanged { id, focused } = event else {
+            return;
+        };
+        // Windows draws the focused selection for the table's own focus
+        // only; AppKit and GTK for one inside it too.
+        let own = Some(*id) == self.table();
+        if own || mounting_platform() != crate::theme::Platform::Windows {
+            if self.focused.get_untracked() != *focused {
+                self.focused.set(*focused);
+            }
+        }
     }
 
     /// The content of `changed` is not what was measured: size their rows
@@ -1373,6 +1434,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     fn write_selection(&self) {
         let rows = self.core.borrow().selected();
         *self.written.borrow_mut() = Some(rows.clone());
+        self.selections.update(|n| *n += 1);
         match self.selection {
             Selection::None => {}
             Selection::Single(sig) => {
@@ -1453,6 +1515,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         };
         let me: Rc<dyn WidgetOwner> = Rc::new(Owner(Rc::downgrade(self)));
         self.handle.own(me);
+        // A widget taken over from an earlier build may have the focus.
+        if self.handle.is_focused() != self.focused.get_untracked() {
+            self.focused.update(|f| *f = !*f);
+        }
         let keys = self.pending.borrow_mut().take().unwrap_or_default();
         let mut out = Vec::new();
         {
@@ -1588,6 +1654,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 self.core.borrow_mut().hosted_widget(widget, cell.row, true);
             }
         }
+        self.follow_focus(&event);
         let mut out = Vec::new();
         let fx = self.core.borrow_mut().event(&event, &**self, &mut out);
         self.apply(out);
@@ -1850,6 +1917,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         row_scopes: RefCell::default(),
         cell_scopes: RefCell::default(),
         settle_timer: RefCell::new(None),
+        focused: signal(false),
+        selections: signal(0),
         popovers: RefCell::default(),
         menu_target: RefCell::new(None),
         dirty: dirty.clone(),

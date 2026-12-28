@@ -8,7 +8,7 @@ use crate::components::content::{
 use crate::headless::{headless_capabilities, HeadlessUi};
 use crate::protocol::{Capabilities, Key, Modifiers, Mutation, RowRange, WidgetId, WidgetKind};
 use crate::reactive::{signal, Signal};
-use crate::{App, Text, View, Window};
+use crate::{App, Column, Text, View, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -191,6 +191,83 @@ fn a_lists_trailing_views_keep_their_width() {
     assert!(!hosts.is_empty(), "no hosted trailing views");
     for w in hosts {
         assert!(w.frame.width > 0.0, "{:?} is {:?}", w.kind, w.frame);
+    }
+}
+
+/// A native list's detail, alone or before an accessory, is drawn by a
+/// control over the row, in the colour the row itself draws its second
+/// line in: on the accent while the list has the focus, on the grey one
+/// without it, at rest (W6-BF: it stayed dark grey on the blue row).
+#[test]
+fn a_native_rows_detail_follows_the_rows_state() {
+    use crate::protocol::Appearance;
+    use crate::theme::Platform;
+    for (platform, appearance) in [Platform::MacOS, Platform::Windows, Platform::Linux]
+        .into_iter()
+        .flat_map(|p| [(p, Appearance::Light), (p, Appearance::Dark)])
+    {
+        for accessory in [false, true] {
+            let items = signal(vms(5));
+            let selection = signal(Some(1u32));
+            let mut ui = run(Theme::for_platform(platform), 480.0, 400.0, move || {
+                Column::new()
+                    .child(TextInput::new().test_id("elsewhere"))
+                    .child(
+                        List::new(
+                            move || items.get(),
+                            |vm: &Vm| vm.id,
+                            move |vm| {
+                                let row = ListRow::new(vm.name.clone())
+                                    .detail(format!("detail {}", vm.id));
+                                match accessory {
+                                    true => row.accessory(Button::new("Go")),
+                                    false => row,
+                                }
+                            },
+                        )
+                        .selection(selection)
+                        .build_rows(BuildRows::Visible),
+                    )
+                    .into()
+            });
+            ui.set_appearance(appearance);
+            ui.flush();
+            let table = the_table(&ui);
+            let colour = |ui: &HeadlessUi, id: u32| {
+                let label = ui.find_by_text(&format!("detail {id}")).expect("detail");
+                ui.widgets[&label].text_color.expect("a colour")
+            };
+            let look = |ui: &HeadlessUi| ui.table(table).look.expect("a look");
+            let what = format!("{platform:?} {appearance:?}, accessory {accessory}");
+            let of = |c: crate::protocol::ColorValue| c.placeholder_rgba();
+
+            assert_eq!(
+                colour(&ui, 1),
+                of(look(&ui).selected_unfocused.detail),
+                "{what}: selected, unfocused"
+            );
+            assert_eq!(colour(&ui, 2), of(look(&ui).row.detail), "{what}: at rest");
+            ui.focus(table);
+            ui.flush();
+            assert_eq!(
+                colour(&ui, 1),
+                of(look(&ui).selected.detail),
+                "{what}: selected, focused"
+            );
+            selection.set(Some(2));
+            ui.flush();
+            assert_eq!(colour(&ui, 1), of(look(&ui).row.detail), "{what}: left");
+            assert_eq!(colour(&ui, 2), of(look(&ui).selected.detail), "{what}: new");
+            // Text to act on elsewhere: the selection loses the accent.
+            let field = ui.find_by_test_id("elsewhere").expect("the field");
+            ui.focus(field);
+            ui.flush();
+            assert_eq!(
+                colour(&ui, 2),
+                of(look(&ui).selected_unfocused.detail),
+                "{what}: focus gone"
+            );
+        }
     }
 }
 
