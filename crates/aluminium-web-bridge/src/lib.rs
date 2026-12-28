@@ -62,13 +62,14 @@ impl Bridge {
     pub fn declare(&mut self, address: &str) {
         self.declared = parse(address);
         self.moved = None;
-        // A fragment change on a local page need not produce a commit.
-        self.opaque_live = self.opaque_live
-            && self
-                .document
-                .as_ref()
-                .zip(self.declared.as_ref())
-                .is_some_and(|(doc, url)| same_document_address(&doc.url, url));
+        // A fragment change on a local page need not produce a commit. The
+        // document kept its grant if the app asked for another page in the
+        // meantime and that one never came.
+        self.opaque_live = self
+            .document
+            .as_ref()
+            .zip(self.declared.as_ref())
+            .is_some_and(|(doc, url)| same_document_address(&doc.url, url));
         self.waiting.clear();
         self.overflow_logged.set(false);
     }
