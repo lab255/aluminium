@@ -1944,6 +1944,11 @@ fn a_selection_written_with_new_rows_wins() {
                     )
                 };
                 let mut ui = rows_of(kind, build_rows, &["ada", "bea"]);
+                let listen = Op::Listen {
+                    id: NodeId(1),
+                    events: EventMask::SELECTION,
+                };
+                apply(&mut ui, &[listen]);
                 apply(&mut ui, &[prop(1, "selection", text(mode)), keys(first)]);
                 ui.core().take_app_events();
                 assert_eq!(selected_titles(&ui), first, "{at}: before");
@@ -1961,6 +1966,75 @@ fn a_selection_written_with_new_rows_wins() {
             }
         }
     });
+}
+
+/// The selected row is deleted and its neighbour selected in one batch, as
+/// a "Delete" command does: the neighbour stays selected, and the client is
+/// told of no selection it did not make.
+#[test]
+fn a_deleted_rows_neighbour_is_selected_with_the_new_rows() {
+    each(|kind, build_rows| {
+        for (by_edit, rows_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let at = format!("{kind}, {build_rows}, edit {by_edit}, {rows_first}");
+            let select = |key: &str| prop(1, "selected", Value::List(vec![text(key)]));
+            let mut ui = rows_of(kind, build_rows, &["ada", "bea", "cyd"]);
+            let listen = Op::Listen {
+                id: NodeId(1),
+                events: EventMask::SELECTION,
+            };
+            apply(&mut ui, &[listen]);
+            apply(
+                &mut ui,
+                &[prop(1, "selection", text("Single")), select("bea")],
+            );
+            ui.core().take_app_events();
+            let rows = match by_edit {
+                true => splice(kind, 1, 1, &[]),
+                false => items(kind, &["ada", "cyd"]),
+            };
+            let mut ops = vec![rows, select("cyd")];
+            if !rows_first {
+                ops.reverse();
+            }
+            apply(&mut ui, &ops);
+            assert_eq!(ui.core().take_app_events(), [], "{at}: nothing to report");
+            assert_eq!(selected_titles(&ui), ["cyd"], "{at}");
+        }
+    });
+}
+
+/// The same in a sidebar, whose destinations are its `items`.
+#[test]
+fn a_destination_written_with_a_sidebars_new_items_wins() {
+    let destinations = |keys: &[&str]| {
+        let records = keys
+            .iter()
+            .map(|k| record(&[("key", text(k)), ("title", text(k))]));
+        prop(1, "items", Value::List(records.collect()))
+    };
+    let select = |key: &str| prop(1, "selected", text(key));
+    for items_first in [false, true] {
+        for next in ["cyd", "dan"] {
+            let mut ui = client(&[
+                create(1, "Sidebar"),
+                destinations(&["ada", "bea", "cyd"]),
+                select("bea"),
+                Op::Listen {
+                    id: NodeId(1),
+                    events: EventMask::SELECTION,
+                },
+                open(1),
+            ]);
+            ui.core().take_app_events();
+            let mut ops = vec![destinations(&["ada", "cyd", "dan"]), select(next)];
+            if !items_first {
+                ops.reverse();
+            }
+            apply(&mut ui, &ops);
+            assert_eq!(ui.core().take_app_events(), [], "{next}, {items_first}");
+            assert_eq!(selected_titles(&ui), [next], "{items_first}");
+        }
+    }
 }
 
 /// The titles of the rows drawn selected.

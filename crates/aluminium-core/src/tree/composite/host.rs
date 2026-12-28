@@ -417,16 +417,23 @@ fn is_unset(prop: &Prop) -> bool {
 /// rows would be refused for rows that are not there yet. It waits for the
 /// batch's last write of the same node's rows: the client's selection is
 /// the last word, whichever of the two it wrote first.
+///
+/// In between, a list that lost its selected row has reported that nothing
+/// is selected. The client must not hear it: it would take that for the
+/// user's, over the selection it just wrote. So the write withdraws what
+/// this batch reported of its node's selection before it.
 #[derive(Default)]
 pub(crate) struct Selections {
     /// The last write of each node's rows, where the batch has both.
     last_rows: std::collections::HashMap<NodeId, usize>,
     /// The writes that wait, by the op they wait for.
     waiting: Vec<(usize, Op)>,
+    /// How many events were held when the batch began.
+    began: usize,
 }
 
 impl Selections {
-    pub(crate) fn of(ops: &[Op]) -> Self {
+    pub(crate) fn of(rc: &Rc<RefCell<CoreInner>>, ops: &[Op]) -> Self {
         let writes = |op: &Op, names: &[&str]| match op {
             Op::SetCompositeProp { id, name, .. } if names.contains(&name.as_str()) => Some(*id),
             _ => None,
@@ -439,7 +446,30 @@ impl Selections {
         Self {
             last_rows: ops.iter().enumerate().filter_map(rows).collect(),
             waiting: Vec::new(),
+            began: rc.borrow().app_events.len(),
         }
+    }
+
+    /// Apply `op`. A selection withdraws the batch's reports of the one
+    /// before it; what it makes the list report itself (a key the rows do
+    /// not have) stays.
+    pub(crate) fn apply(&self, rc: &Rc<RefCell<CoreInner>>, op: &Op) -> Result<(), OpError> {
+        let held = rc.borrow().app_events.len();
+        apply_op(rc, op.clone())?;
+        if let Op::SetCompositeProp { id, name, .. } = op {
+            if name == "selected" && held > self.began {
+                let mut at = 0;
+                rc.borrow_mut().app_events.retain(|event| {
+                    at += 1;
+                    let earlier = at > self.began && at <= held;
+                    let of_selection = matches!(event, AppEvent::Node {
+                        id: of, kind: NodeEventKind::Selected(_), ..
+                    } if of == id);
+                    !(earlier && of_selection)
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Whether op `at` is a selection that waits. One the core refuses does
@@ -476,7 +506,7 @@ impl Selections {
         let now: Vec<(usize, Op)> = now;
         for (_, op) in now {
             // Accepted in its place: only a node gone since refuses it.
-            let _ = apply_op(rc, op);
+            let _ = self.apply(rc, &op);
         }
     }
 }
