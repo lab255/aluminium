@@ -934,11 +934,13 @@ impl AluWindow {
         let Some(picker) = current.and_then(|id| shared.date_picker(id)) else {
             return;
         };
-        if target
-            .window()
-            .is_some_and(|w| std::ptr::eq(&*w, self as &NSWindow))
-            && !target.isDescendantOf(&picker)
-        {
+        // The reported focus is app-wide. Another window can move its
+        // own first responder while the calendar still has the keyboard.
+        let in_this_window = |view: &NSView| {
+            view.window()
+                .is_some_and(|w| std::ptr::eq(&*w, self as &NSWindow))
+        };
+        if in_this_window(&picker) && in_this_window(target) && !target.isDescendantOf(&picker) {
             super::pickers::close_calendar_in(&picker);
         }
     }

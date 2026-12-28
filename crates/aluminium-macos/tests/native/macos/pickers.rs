@@ -68,6 +68,18 @@ pub const TESTS: &[(&str, fn())] = &[
         a_calendar_closes_when_the_app_moves_focus,
     ),
     (
+        "pickers::the_date_field_recovers_focus_after_another_window_opens",
+        the_date_field_recovers_focus_after_another_window_opens,
+    ),
+    (
+        "pickers::a_background_responder_change_leaves_the_calendar_alone",
+        a_background_responder_change_leaves_the_calendar_alone,
+    ),
+    (
+        "pickers::unbound_modified_escape_keeps_the_calendar_window_usable",
+        unbound_modified_escape_keeps_the_calendar_window_usable,
+    ),
+    (
         "pickers::a_modified_escape_is_a_shortcut_with_a_calendar_open",
         a_modified_escape_is_a_shortcut_with_a_calendar_open,
     ),
@@ -784,6 +796,115 @@ fn a_calendar_closes_when_the_app_moves_focus() {
     assert_eq!(overlay(), None);
     assert!(driver.snapshot(input).unwrap().focused);
     assert!(a_date(&driver, "2024-10-16"));
+    assert_eq!(take_log(), [""; 0]);
+}
+
+fn calendar_with_companion() -> (MacosTestDriver, Retained<NSDatePicker>) {
+    let mut driver = app(|| {
+        let date = signal(day("2024-10-16"));
+        Column::new()
+            .padding(20.0)
+            .child(shown_date(date))
+            .child(DatePicker::new(date).on_change(|_| log("changed")))
+            .into()
+    });
+    let field = date_picker(&driver);
+    open_calendar(&mut driver, &field);
+    driver
+        .core()
+        .handle()
+        .run_on_ui(|| {
+            aluminium_core::runtime::open_window(
+                Window::new("Companion", || {
+                    Column::new()
+                        .child(
+                            TextInput::new()
+                                .autofocus()
+                                .on_focus(|got| log(if got { "focused" } else { "blurred" })),
+                        )
+                        .child(
+                            TextInput::new()
+                                .text(|| "second".into())
+                                .on_focus(|_| log("second")),
+                        )
+                        .into()
+                })
+                .size(300.0, 180.0),
+            );
+        })
+        .unwrap();
+    assert!(driver.pump_until(Duration::from_secs(3), |d| {
+        d.window(WindowId(2)).is_some_and(|w| w.isKeyWindow())
+    }));
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["focused"]);
+    make_key(&mut driver, WINDOW);
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["blurred"]);
+    (driver, field)
+}
+
+fn the_date_field_recovers_focus_after_another_window_opens() {
+    let (driver, _) = calendar_with_companion();
+    assert_picker_window_key(&driver);
+    let owner = only(&driver, WidgetKind::DatePicker);
+    assert!(driver.snapshot(owner).unwrap().focused);
+    assert!(a_date(&driver, "2024-10-16"));
+}
+
+fn a_background_responder_change_leaves_the_calendar_alone() {
+    let (mut driver, field) = calendar_with_companion();
+    // AppKit may have dismissed the panel when the companion became key.
+    if overlay().is_none() {
+        open_calendar(&mut driver, &field);
+    }
+    let second = driver.view(find_text(&driver, "second")).unwrap();
+    let background = driver.window(WindowId(2)).unwrap();
+    assert_picker_window_key(&driver);
+    assert!(!background.isKeyWindow());
+    assert!(background.makeFirstResponder(Some(&second)));
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), [""; 0]);
+    assert!(overlay().is_some());
+    let owner = only(&driver, WidgetKind::DatePicker);
+    assert!(driver.snapshot(owner).unwrap().focused);
+    assert_picker_window_key(&driver);
+    assert!(!background.isKeyWindow());
+    post_key(&mut driver, Key::ArrowDown);
+    assert!(!a_date(&driver, "2024-10-16"));
+    assert_eq!(take_log(), ["changed"]);
+    post_key(&mut driver, Key::Escape);
+    assert_picker_window_key(&driver);
+}
+
+fn unbound_modified_escape_keeps_the_calendar_window_usable() {
+    let mut driver = app(|| {
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(signal(day("2024-10-16"))).on_change(|_| log("changed")))
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(|| log("cancel")),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    open_calendar(&mut driver, &field);
+    driver
+        .send_key(WINDOW, Key::Escape, Modifiers::SHIFT)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert_picker_window_key(&driver);
+    let owner = only(&driver, WidgetKind::DatePicker);
+    assert!(driver.snapshot(owner).unwrap().focused);
+    assert_eq!(take_log(), [""; 0]);
+    if overlay().is_some() {
+        post_key(&mut driver, Key::Escape);
+    }
+    open_calendar(&mut driver, &field);
+    post_key(&mut driver, Key::Escape);
+    assert_picker_window_key(&driver);
     assert_eq!(take_log(), [""; 0]);
 }
 
