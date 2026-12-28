@@ -71,11 +71,12 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSColorPanel, NSColorWell, NSControl, NSControlSize, NSDatePicker,
-    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventType, NSFont, NSView, NSWindow,
+    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventType, NSFont, NSView,
+    NSWindow,
 };
 use objc2_foundation::{
-    NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
-    NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimeZone, NSTimer,
+    ns_string, NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
+    NSObjectProtocol, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimeZone, NSTimer,
 };
 
 use super::app::Shared;
@@ -94,7 +95,13 @@ pub(super) struct DateIvars {
     limits: Cell<(Option<DateTime>, Option<DateTime>)>,
 }
 
+struct CalendarClick {
+    panel: objc2::rc::Weak<NSWindow>,
+    field: objc2::rc::Weak<AluDatePicker>,
+}
+
 thread_local! {
+    static CALENDAR_CLICK: RefCell<Option<CalendarClick>> = const { RefCell::new(None) };
     static DATE_PICKER_MADE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -224,24 +231,101 @@ impl AluDatePicker {
         self.datePickerStyle() == NSDatePickerStyle::ClockAndCalendar
     }
 
+    /// On macOS 26 the regular field draws its left border at the frame
+    /// and the stepper 4 pt inside the right edge. A text field extends
+    /// 1 pt past its frame. Keep the layout slot and expand only the native
+    /// view, so the stepper ends at the slot's edge as it does on macOS 27.
+    pub(super) fn frame_in(&self, mut slot: NSRect) -> NSRect {
+        if !self.is_calendar()
+            && self.controlSize() == NSControlSize::Regular
+            && NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion
+                == 26
+            && slot.size.width > 0.0
+        {
+            slot.origin.x -= 1.0;
+            slot.size.width += 5.0;
+        }
+        slot
+    }
+
     /// Whether the field's calendar is open over it.
     pub(super) fn is_open(&self) -> bool {
         self.overlay().is_some()
     }
 
-    /// The window of the calendar that is open over the field: the one that
-    /// covers it.
     fn overlay(&self) -> Option<Retained<NSWindow>> {
         let window = self.window()?;
-        let field = window.convertRectToScreen(self.convertRect_toView(self.bounds(), None));
-        window.childWindows()?.iter().find(|child| {
-            let over = child.frame();
-            is_overlay(child)
-                && over.origin.x <= field.origin.x
-                && over.origin.y <= field.origin.y
-                && over.max().x >= field.max().x
-                && over.max().y >= field.max().y
-        })
+        let open = window.childWindows()?.iter().find(|w| is_overlay(w))?;
+        let field = Self::owner(&window, &open)?;
+        std::ptr::eq(&*field, self).then_some(open)
+    }
+
+    /// Remember the field under the opening click. AppKit can move the
+    /// calendar above a field at the screen edge, and the same panel can
+    /// cover several fields. Neither window nor field is kept alive here.
+    fn owner(window: &NSWindow, overlay: &NSWindow) -> Option<Retained<Self>> {
+        let event = NSApplication::sharedApplication(window.mtm()).currentEvent();
+        let click = event.filter(|event| {
+            matches!(
+                event.r#type(),
+                NSEventType::LeftMouseDown | NSEventType::LeftMouseUp
+            ) && event.windowNumber() == window.windowNumber()
+        });
+        if click.is_none() {
+            if let Some(field) = CALENDAR_CLICK.with_borrow(|last| {
+                let last = last.as_ref()?;
+                let panel = last.panel.load()?;
+                if !std::ptr::eq(&*panel, overlay) {
+                    return None;
+                }
+                last.field.load()
+            }) {
+                return Some(field);
+            }
+        }
+        // Without a click, use the nearest matching corners. The panel
+        // can be narrower than its field and open in either direction.
+        let panel = overlay.frame();
+        let mut nearest: Option<(f64, Retained<Self>)> = None;
+        let mut views = vec![window.contentView()?];
+        while let Some(view) = views.pop() {
+            let Some(field) = view.downcast_ref::<Self>() else {
+                views.extend(view.subviews().iter());
+                continue;
+            };
+            if field.is_calendar()
+                || !field.isEnabled()
+                || field.isHiddenOrHasHiddenAncestor()
+                || !field
+                    .datePickerElements()
+                    .contains(NSDatePickerElementFlags::YearMonthDay)
+            {
+                continue;
+            }
+            let bounds = field.convertRect_toView(field.bounds(), None);
+            if click
+                .as_ref()
+                .is_some_and(|e| field.mouse_inRect(e.locationInWindow(), bounds))
+            {
+                CALENDAR_CLICK.set(Some(CalendarClick {
+                    panel: objc2::rc::Weak::new(overlay),
+                    field: objc2::rc::Weak::new(field),
+                }));
+                return Some(field.retain());
+            }
+            let rect = window.convertRectToScreen(bounds);
+            let left = (rect.origin.x - panel.origin.x).abs();
+            let right = (rect.max().x - panel.max().x).abs();
+            let top = (rect.max().y - panel.max().y).abs();
+            let bottom = (rect.origin.y - panel.origin.y).abs();
+            let distance = top.min(bottom) + left.min(right);
+            if nearest.as_ref().is_none_or(|(least, _)| distance < *least) {
+                nearest = Some((distance, field.retain()));
+            }
+        }
+        nearest.map(|(_, field)| field)
     }
 
     /// Whether the calendar over the field has the window's focus.
@@ -290,13 +374,11 @@ pub(super) fn field_under(
     if !is_overlay(window) {
         return None;
     }
-    widgets.iter().find_map(|(&id, entry)| {
-        let NativeWidget::DatePicker(picker) = &entry.widget else {
-            return None;
-        };
-        let overlay = picker.overlay()?;
-        std::ptr::eq(&*overlay, window).then_some(id)
-    })
+    let parent = window.parentWindow()?;
+    let field = AluDatePicker::owner(&parent, window)?;
+    let id = field.ivars().id;
+    let entry = widgets.get(&id)?;
+    std::ptr::eq(entry.view(), &*field as &NSView).then_some(id)
 }
 
 /// Whether `window` is the calendar AppKit opens over a date field.
@@ -745,6 +827,38 @@ impl AluColorWell {
             })
     }
 
+    /// A tracking loop can take only drags and releases. A later move,
+    /// key or press then waits in the queue without becoming current.
+    /// Never infer a lost release from how long the pointer has been still.
+    fn release_was_lost(&self) -> bool {
+        if self.is_held() {
+            return false;
+        }
+        let app = NSApplication::sharedApplication(self.mtm());
+        // Peeking runs the run loop. Use an expired deadline and a private
+        // mode so we don't run the app's timers or tracking callbacks.
+        let past = NSDate::distantPast();
+        let peek = |mask| {
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                mask,
+                Some(&past),
+                ns_string!("AluminiumColorWellPoll"),
+                false,
+            )
+        };
+        let Some(next) =
+            peek(NSEventMask::MouseMoved | NSEventMask::KeyDown | NSEventMask::LeftMouseDown)
+        else {
+            return false;
+        };
+        // A busy app may still have the end of this drag to process.
+        peek(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp).is_none()
+            && app
+                .currentEvent()
+                .is_some_and(|event| next.timestamp() >= event.timestamp())
+            && !self.is_held()
+    }
+
     fn is_held(&self) -> bool {
         self.ivars().held.get() || NSEvent::pressedMouseButtons() & 1 != 0
     }
@@ -756,12 +870,19 @@ impl AluColorWell {
         }
         let well = objc2::rc::Weak::from_retained(&self.retain());
         let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
-            match well.load() {
-                Some(well) if well.in_drag() && well.can_answer() => {}
-                // Also as an alert comes up over a drag: that drops it.
-                Some(well) => well.settle(),
-                // SAFETY: the timer is alive while its block runs.
-                None => unsafe { timer.as_ref() }.invalidate(),
+            // SAFETY: the timer is alive while its block runs.
+            let timer = unsafe { timer.as_ref() };
+            let Some(well) = well.load() else {
+                return timer.invalidate();
+            };
+            if well.can_answer() && well.in_drag() && !well.release_was_lost() {
+                return;
+            }
+            // A nested call may have dropped this choice and started a
+            // different one. Only this timer's choice may be settled here.
+            // settle checks again for an alert blocking the well.
+            if timer.isValid() {
+                well.settle();
             }
         });
         // In the common modes: the panel tracks the pointer in a loop of
