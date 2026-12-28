@@ -51,7 +51,7 @@ use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTim
 use super::app::Shared;
 
 mod web;
-pub(super) use web::{ScriptDialogs, WebPanel, WebRequest};
+pub(super) use web::{FileRequest, WebPanel, WebRequest};
 
 /// A queued app dialog or WebKit sheet.
 pub(super) enum DialogRequest {

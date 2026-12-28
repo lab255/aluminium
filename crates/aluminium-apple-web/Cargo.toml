@@ -1,0 +1,54 @@
+[package]
+name = "aluminium-apple-web"
+description = "Internal: the WebKit code Aluminium's macOS and iOS backends share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Let Safari's Web Inspector attach, in builds with debug assertions.
+web-inspector = []
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+aluminium-core = { workspace = true }
+aluminium-web-bridge = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-core-foundation = { workspace = true }
+block2 = { workspace = true }
+# Only the classes in use are enabled. `objc2-app-kit` is a macOS-only
+# dependency of this crate's, so the feature is harmless on iOS.
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKUIDelegate",
+    "WKFrameInfo",
+    "WKWindowFeatures",
+    "WKSecurityOrigin",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+    "WKUserContentController",
+    "WKUserScript",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "UIResponder",
+    "UIView",
+] }
+
+# WebKit wants the process's main thread, which libtest's workers are not.
+[[test]]
+name = "web_kit"
+harness = false

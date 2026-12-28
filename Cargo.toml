@@ -17,6 +17,7 @@ rust-version = "1.95"
 # Internal crates
 aluminium-web-bridge = { path = "crates/aluminium-web-bridge", version = "0.1.0" }
 aluminium-core = { path = "crates/aluminium-core", version = "0.1.0" }
+aluminium-apple-web = { path = "crates/aluminium-apple-web", version = "0.1.0" }
 aluminium-macos = { path = "crates/aluminium-macos", version = "0.1.0" }
 aluminium-gtk = { path = "crates/aluminium-gtk", version = "0.1.0" }
 aluminium-windows = { path = "crates/aluminium-windows", version = "0.1.0" }
