@@ -700,7 +700,9 @@ fn blank_reason(what: &str, image: &Image) -> Option<String> {
 /// Where two layouts differ, `None` where they do not. Widget ids are only
 /// names: a widget made earlier shifts the ids of all the later ones. So a
 /// line whose ids are the only difference is the same, as long as each id
-/// stands for one other id throughout, and no two for the same.
+/// stands for one other id throughout, and no two for the same. What a layout
+/// does not print is not compared: a widget that moved from one pane of a
+/// split view to another, at the same place in it, is not seen.
 pub fn layout_diff(old: &str, new: &str) -> Option<String> {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let (mut to, mut from) = (HashMap::new(), HashMap::new());
