@@ -14,9 +14,126 @@
 /// [`Text`], [`Button`] via `.into()` (or implicitly by `child(...)`).
 pub struct View {
     pub(crate) node: ViewNode,
+    /// Where it is among the views beside it, if anything says.
+    pub(crate) place: Option<std::rc::Rc<Place>>,
 }
 
 impl View {
+    /// Tell this view from the ones beside it by `key`. When the list around
+    /// it is built again (a [`Dyn`] re-ran, a record came or went), the view
+    /// of a key takes over the widget the key had, wherever it is now: its
+    /// text, focus, undo and scroll position stay with it. It never takes
+    /// over the widget of another key, or of a view without one.
+    ///
+    /// Without a key, views are matched in order by their kind, which keeps
+    /// what is around a change; in a run of like views (four text fields)
+    /// only a key tells which of them came or went.
+    ///
+    /// * A key belongs to its list of siblings: the children of one
+    ///   container. It never matches in another container, so it need not be
+    ///   unique in the app.
+    /// * Of two views with the same keys, the first takes the first one's widget
+    ///   and the second the second's. A debug build says so once.
+    /// * On an only child, and on the view a [`Dyn`] builds, another key is
+    ///   another view: change it to start over with a new widget.
+    /// * On one view the last call wins. A [`ThemeScope`] or a
+    ///   [`ControlSizeScope`] passes its content through: the view is told
+    ///   apart by all the keys around it and its own, in order, and if any
+    ///   of them changes, comes or goes it is another view. Which of them
+    ///   has a key does not matter. One in a `Dyn` or a container counts
+    ///   among what that builds.
+    /// * A row of a [`list_keyed`] goes by the list's own key and then by
+    ///   the keys of its view. The nodes of an ops client go by their ids; a
+    ///   key adds nothing there.
+    ///
+    /// ```
+    /// use aluminium_core::prelude::*;
+    /// let names = signal(vec![(1, "Ada"), (2, "Grace")]);
+    /// let fields = Dyn::new(move || {
+    ///     let fields = names.get().into_iter().map(|(id, name)| {
+    ///         TextInput::new().placeholder(name).key(id)
+    ///     });
+    ///     Column::new().children(fields).into()
+    /// });
+    /// ```
+    ///
+    /// [`ThemeScope`]: crate::theme::ThemeScope
+    /// [`ControlSizeScope`]: crate::components::layout::ControlSizeScope
+    pub fn key(self, key: impl Into<ViewKey>) -> View {
+        let inner = self.place.as_ref().and_then(|place| place.inner.clone());
+        let place = Place {
+            above: None,
+            key: Some(key.into().around(inner.as_ref())),
+            inner,
+            name: None,
+            kind: None,
+        };
+        View {
+            place: Some(place.into()),
+            node: self.node,
+        }
+    }
+
+    /// This view at `place` among its siblings. A key the app gave it still
+    /// counts, inside the one of the place.
+    pub(crate) fn at(mut self, place: std::rc::Rc<Place>) -> View {
+        self.put_at(place);
+        self
+    }
+
+    /// [`View::at`] of a view that stays where it is in memory: it is large.
+    pub(crate) fn put_at(&mut self, place: std::rc::Rc<Place>) {
+        let keyed = |own: &std::rc::Rc<Place>| own.app_key().is_some();
+        self.place = match self.place.take().filter(keyed) {
+            None => Some(place),
+            own => Place::of_scope(Some(place), own),
+        };
+    }
+
+    /// The part `name` of a component's own list: it keeps its widget
+    /// whichever of the other parts there are.
+    pub(crate) fn part(self, name: &'static str) -> View {
+        self.at(Place::new(None, Some(ViewKey::part(name)), None))
+    }
+
+    /// The place of a view that is only `self` with something around it.
+    /// What stands for a client's node goes by that.
+    pub(crate) fn place_of_wrapper(&self) -> Option<std::rc::Rc<Place>> {
+        match self.stands_for() {
+            Some(found) => Some(Place::new(None, Some(ViewKey::client(found.id())), None)),
+            None => Place::of_scope(None, self.place.clone()),
+        }
+    }
+
+    /// The view that has this one's layout: itself, or the one in a
+    /// container that is not there for the layout ([`Element`]'s
+    /// `transparent`).
+    pub(crate) fn laid_out(&mut self) -> &mut View {
+        let holds_one = matches!(&self.node,
+            ViewNode::Element(el) if el.transparent && el.children.len() == 1);
+        if !holds_one {
+            return self;
+        }
+        let ViewNode::Element(el) = &mut self.node else {
+            unreachable!("it holds one");
+        };
+        el.children[0].laid_out()
+    }
+
+    /// What this view is, as far as it is known before it is built.
+    pub(crate) fn shape(&self) -> ViewShape {
+        match &self.node {
+            ViewNode::Element(el) => ViewShape::Element(el.kind),
+            ViewNode::Dyn(_) => ViewShape::Dyn,
+            ViewNode::Keyed(_) => ViewShape::Keyed,
+            ViewNode::Scoped(sv) => match sv.control {
+                Some((ScopedControl::Kind(kind), _)) => ViewShape::Control(kind),
+                _ => sv.shape,
+            },
+            ViewNode::Adopt(_) => ViewShape::Unknown,
+        }
+    }
+
     /// The ops client's node this view stands for: one a composite adopted,
     /// or a composite rendered as part of the one whose slot holds it.
     /// Reconciliation matches such a view by this identity rather than by
@@ -30,6 +147,14 @@ impl View {
             ViewNode::Scoped(sv) => sv.inline,
             ViewNode::Adopt(adopt) => Some(StandsFor::Adopted(adopt.id)),
             ViewNode::Keyed(_) => None,
+        }
+    }
+
+    /// See [`ScopedView::told`].
+    pub(crate) fn told(&self) -> Option<presentation::Collection> {
+        match &self.node {
+            ViewNode::Scoped(sv) => sv.told.clone(),
+            _ => None,
         }
     }
 
@@ -109,7 +234,10 @@ impl View {
                 ) =>
             {
                 View {
+                    place: self.place.take(),
                     node: ViewNode::Scoped(ScopedView {
+                        told: None,
+                        shape: ViewShape::Unknown,
                         control: Some((ScopedControl::Kind(el.kind), GivenWidth::Client(style))),
                         inline: self.stands_for(),
                         scope: None,
@@ -364,6 +492,7 @@ macro_rules! into_view {
         impl From<$ty> for View {
             fn from(b: $ty) -> View {
                 View {
+                    place: None,
                     node: ViewNode::Element(b.el),
                 }
             }
@@ -410,6 +539,7 @@ mod element;
 pub(crate) mod icons;
 mod inputs;
 mod interaction;
+mod key;
 mod media;
 pub(crate) mod menu;
 pub(crate) mod overlay;
@@ -436,6 +566,9 @@ pub(crate) use element::{
 pub(crate) use element::{PartHandlers, PickerChanged, PickerHandlers, PressArea};
 pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
+pub(crate) use key::Place;
+pub(crate) use key::Shape as ViewShape;
+pub use key::{ViewKey, WithKey};
 pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};
 pub(crate) use overlay::key_surface;

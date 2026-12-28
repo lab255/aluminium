@@ -58,6 +58,10 @@ pub(crate) struct CompositeState {
     pub streamed: Signal<u64>,
     /// Objects the kind keeps across renders ([`Composite::keep`]).
     pub kept: RefCell<HashMap<std::any::TypeId, Rc<dyn std::any::Any>>>,
+    /// Closes what the node's picker has open ([`super::host::SUBJECT`]).
+    pub on_another: RefCell<Option<Rc<dyn Fn()>>>,
+    /// How often the client said that the node stands for something else.
+    pub subjects: Rc<Cell<u64>>,
 }
 
 /// A text kind's edit count as the client sees it: it outlives the native
@@ -595,6 +599,7 @@ pub(crate) fn client_prop_name(prop: &Prop) -> Option<&'static str> {
 }
 
 /// The widget prop a kind's own prop `name` sets on its control.
+#[cfg(test)]
 pub(crate) fn widget_prop(name: &str) -> Option<Prop> {
     Some(match name {
         "a11yLabel" => Prop::AccessibilityLabel(String::new()),
@@ -612,24 +617,6 @@ pub(crate) fn names_its_root(spec: &super::CompositeSpec) -> bool {
     let label = spec.props.iter().find(|p| p.name == "label");
     spec.client_props == super::CONTAINER_PROPS
         && label.is_some_and(|p| p.ty == super::PropType::OptText)
-}
-
-/// Whether a build of `spec`'s control may set `prop`, and the next one not:
-/// from a prop of the kind, or handed down by what is around it (a `Field`
-/// names, describes and marks its control; a stack or a scope sizes it).
-pub(crate) fn kind_sets(spec: &super::CompositeSpec, prop: &Prop) -> bool {
-    let kind = std::mem::discriminant(prop);
-    matches!(
-        prop,
-        Prop::AccessibilityLabel(_)
-            | Prop::AccessibilityHelp(_)
-            | Prop::AccessibilityRequired(_)
-            | Prop::ControlSize(_)
-    ) || spec
-        .props
-        .iter()
-        .filter_map(|p| widget_prop(p.name))
-        .any(|p| std::mem::discriminant(&p) == kind)
 }
 
 impl CompositeState {
@@ -739,6 +726,7 @@ impl CellFactory {
             });
             crate::view::Dyn::new(move || match content.get() {
                 Some(node) => View {
+                    place: None,
                     node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(node)),
                 },
                 None => crate::view::Column::new().into(),
@@ -746,7 +734,10 @@ impl CellFactory {
             .into()
         };
         View {
+            place: None,
             node: crate::view::ViewNode::Scoped(crate::view::ScopedView {
+                told: None,
+                shape: crate::view::ViewShape::Unknown,
                 build: Box::new(build),
                 scope: None,
                 control: None,
@@ -812,6 +803,7 @@ impl SlotChild {
         match &self.composite {
             Some(state) => super::host::inline_view(&self.core, state.clone()).inlined(self.id),
             None => View {
+                place: None,
                 node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(self.id)),
             },
         }

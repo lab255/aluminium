@@ -33,7 +33,7 @@ window 1 "Notes — Work" 400x480
               Surface #31 [181,6 19x17] hidden
                 Label #32 "0" [4,2 11x13] hidden
       Button #33 "New Folder" [4,588 93x24] hidden
-    Label #64 "Work" [10,4 380x16]
+    Label #64 "Work" [10,4 378x16]
     Surface #65 [0,36 400x420]
       Scroll #66 [0,0 400x420]
         Surface #67 [2,2 396x34]

@@ -62,8 +62,25 @@ fn page(name: &str) -> String {
     )
 }
 
+/// A directory of pages, which goes with this: also when the test fails, before
+/// or after the page has loaded.
+pub(super) struct Pages(PathBuf);
+
+impl std::ops::Deref for Pages {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh directory holding `a.html`, `b.html` and `c.html`.
-pub(super) fn pages() -> PathBuf {
+pub(super) fn pages() -> Pages {
     let dir = std::env::temp_dir().join(format!(
         "aluminium-web-view-{}-{}",
         std::process::id(),
@@ -72,7 +89,8 @@ pub(super) fn pages() -> PathBuf {
             .expect("clock")
             .as_nanos()
     ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = Pages(dir);
+    std::fs::create_dir_all(&*dir).expect("temp dir");
     for name in ["a", "b", "c"] {
         std::fs::write(dir.join(format!("{name}.html")), page(name)).expect("page");
     }
@@ -136,13 +154,7 @@ struct Page {
     url: Signal<String>,
     handle: WebViewHandle,
     id: WidgetId,
-    dir: PathBuf,
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: Pages,
 }
 
 /// A window with a "Run" button and a web view showing `a.html`, with
@@ -921,8 +933,6 @@ fn a_message_queued_for_a_fragment_precedes_one_from_on_navigated() {
         .unwrap();
     assert!(driver.pump_until(WAIT, |_| seen.borrow().len() >= 2));
     assert_eq!(*seen.borrow(), ["a:before callback", "a:from callback"]);
-    drop(driver);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// WebView2 reports a page with no `<title>` as titled with its URL;
@@ -972,13 +982,7 @@ mod starts {
         first_url: Signal<String>,
         second: Signal<bool>,
         handle: WebViewHandle,
-        dir: PathBuf,
-    }
-
-    impl Drop for Two {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
+        dir: Pages,
     }
 
     fn two(second_at_once: bool) -> Two {

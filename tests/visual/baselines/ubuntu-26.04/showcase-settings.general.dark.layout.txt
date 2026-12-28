@@ -34,12 +34,12 @@ window 1 "General" 820x600
       Label #31 "Start page" [26,103 0x0] hidden
       Label #32 "Start page" [24,120 68x16]
       Surface #33 [357,111 196x34]
-        Surface #34 [2,7 65x20]
-          Label #35 "Home" [12,2 41x16]
-        Surface #36 [67,7 71x20]
-          Label #37 "Recent" [12,2 47x16]
-        Surface #38 [138,7 56x20]
-          Label #39 "New" [12,2 32x16]
+        Surface #34 [2,2 65x30]
+          Label #35 "Home" [12,7 41x16]
+        Surface #36 [67,2 71x30]
+          Label #37 "Recent" [12,7 47x16]
+        Surface #38 [138,2 56x30]
+          Label #39 "New" [12,7 32x16]
       Divider #40 [26,153 541x1]
       Surface #41 [12,24 0x0] hidden
       Label #42 "Open at login" [12,24 0x0] hidden

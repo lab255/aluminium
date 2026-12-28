@@ -5,13 +5,16 @@
 use super::context::BuildContextGuard;
 use super::interaction;
 use super::props::set_prop;
-use super::reconcile::{keyed_reconcile, reconcile_children};
+use super::reconcile::reconcile_children;
 use super::tree::NodeId;
 use super::{CoreInner, Host, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
-use crate::view::{Element, ElementKind, KeyedDriver, ScopedView, StandsFor, View, ViewNode};
+use crate::view::presentation::Collection;
+use crate::view::{
+    Element, ElementKind, KeyedDriver, Place, ScopedView, StandsFor, View, ViewNode, ViewShape,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -32,8 +35,11 @@ pub(super) fn mount_view_at(
     parent: NodeId,
     at: Option<usize>,
 ) -> Option<NodeId> {
+    let view = resolved(view);
     let stands_for = view.stands_for();
     let roots = view.roots();
+    let shape = view.shape();
+    let place = view.place;
     let node = match view.node {
         ViewNode::Element(el) => mount_element(rc, *el, parent, at),
         ViewNode::Dyn(dv) => {
@@ -58,8 +64,14 @@ pub(super) fn mount_view_at(
             host
         }
         ViewNode::Scoped(sv) => {
+            let told = sv.told.clone();
             let node = in_view_scope(sv, |child| mount_view_at(rc, child, parent, at)).1?;
+            if let ViewShape::Control(kind) = shape {
+                rc.borrow_mut().controls.insert(node, kind);
+            }
             note_inline(rc, node, stands_for);
+            tell_place(told, place.as_deref());
+            note_place(rc, node, place);
             return Some(node);
         }
         ViewNode::Adopt(adopt) => {
@@ -70,9 +82,65 @@ pub(super) fn mount_view_at(
         }
     };
     note_inline(rc, node, stands_for);
+    note_place(rc, node, place);
     super::tree::composite::host::lay_client_style(rc, roots.ids());
     rc.borrow_mut().note_roots(node, roots.ids());
     Some(node)
+}
+
+/// `view` with the scopes around it built, once and each inside its reactive
+/// scope, so that it says what it is before it is matched: its place, with
+/// the path of all the keys in them, and the client's node it stands for. A
+/// control resolved at mount is the end of it: the app's view is the control.
+pub(crate) fn resolved(view: View) -> View {
+    let ViewNode::Scoped(sv) = view.node else {
+        return view;
+    };
+    if sv.control.is_some() || sv.scope.is_some() {
+        let node = ViewNode::Scoped(sv);
+        return View { node, ..view };
+    }
+    let (known, told) = (sv.inline, sv.told.clone());
+    let (scope, mut child) = in_view_scope(sv, resolved);
+    let inline = match child.stands_for() {
+        found @ Some(StandsFor::Adopted(_)) => found,
+        found => known.or(found),
+    };
+    View {
+        place: Place::of_scope(view.place, child.place.take()),
+        node: ViewNode::Scoped(ScopedView {
+            shape: child.shape(),
+            told: told.or(child.told()),
+            build: Box::new(move || child),
+            scope: Some(scope),
+            control: None,
+            inline,
+        }),
+    }
+}
+
+/// Tell a list the key the app gave it, if any: the outermost scope around
+/// it, which is told last, knows the whole of it.
+pub(super) fn tell_place(told: Option<Collection>, place: Option<&Place>) {
+    if let Some(told) = told {
+        told.is_at(place);
+    }
+}
+
+/// Remember, for the next reconciliation, where the view mounted as `node`
+/// said it is among its siblings. A view in another's place (a scope's
+/// child) is told apart by the outer one.
+pub(super) fn note_place(rc: &Rc<RefCell<CoreInner>>, node: NodeId, place: Option<Rc<Place>>) {
+    let mut inner = rc.borrow_mut();
+    match place {
+        Some(place) => {
+            inner.places.insert(node, place);
+        }
+        None if inner.places.is_empty() => {}
+        None => {
+            inner.places.remove(&node);
+        }
+    }
 }
 
 /// Remember, for the next reconciliation, the outermost composite the view
@@ -87,7 +155,8 @@ pub(super) fn note_inline(
     }
 }
 
-/// Make a `Dyn` host lay out as if absent, or stop (`DynView::transparent`).
+/// Make a host lay out as if absent, or stop (`DynView::transparent`,
+/// `Element::transparent`).
 pub(super) fn set_transparent(rc: &Rc<RefCell<CoreInner>>, host: NodeId, transparent: bool) {
     let mut inner = rc.borrow_mut();
     if let Ok(key) = inner.tree.key(host) {
@@ -133,15 +202,21 @@ pub(super) fn spawn_keyed_effect(
     host: NodeId,
     driver: Rc<RefCell<dyn KeyedDriver>>,
 ) {
-    // Only this driver's first plan may lack key memory (a fresh mount, or
-    // a fresh driver after an ancestor rebuilt the host). Later, a plan
-    // with no matches means every old key left: those rows are destroyed,
-    // never reused by position for unrelated items.
-    let first = std::cell::Cell::new(true);
+    // After an ancestor rebuilt the host this is another driver, which goes
+    // on from the keys of the one before. Keys of another type match none of
+    // its own.
+    let before = rc.borrow().list_keys.get(&host).cloned();
+    if let Some(keys) = before {
+        driver.borrow_mut().go_on_from(keys);
+    }
     spawn_rebuild_effect(rc, host, move |rc, host| {
-        let plan = driver.borrow_mut().plan();
+        let rows = driver.borrow_mut().plan();
+        let keys = driver.borrow().keys();
+        // The app's keys are dropped with the core released.
+        let before = rc.borrow_mut().list_keys.insert(host, keys);
+        drop(before);
         let boundaries = driver.borrow().rows_are_boundaries();
-        keyed_reconcile(rc, host, plan, first.replace(false));
+        reconcile_children(rc, host, rows);
         if boundaries {
             // Rebuild boundaries lay out as if absent; reused rows already
             // are, fresh ones become so here.
@@ -297,6 +372,7 @@ fn mount_element(
         reserve_bold,
         min_lines,
         mut interaction,
+        transparent,
         inline: _,
         roots: _,
     } = el;
@@ -312,6 +388,7 @@ fn mount_element(
         node
     };
     insert_existing(rc, node, parent, at);
+    set_transparent(rc, node, transparent);
     interaction::attach_style_tokens(rc, node, kind, &style, interaction.restyle.take());
     let widget = rc.borrow().tree.widget(node);
     if let Some(id) = widget {

@@ -323,6 +323,9 @@ pub(crate) struct ChromeState {
     pub(crate) overlay_layers: HashMap<WindowId, crate::runtime::tree::NodeId>,
     /// Shown overlays, and closed ones whose empty hosts are not swept yet.
     pub(crate) overlays: Vec<crate::runtime::overlay::OverlayRecord>,
+    /// Flyouts whose control an ancestor's rebuild took away in this batch,
+    /// which what closes them at its end holds.
+    pub(crate) left_open: Vec<std::rc::Weak<crate::runtime::overlay::LeftOpen>>,
     /// Where the modal overlays closed in this batch return the focus to.
     pub(crate) returning: Vec<Rc<crate::runtime::modal_focus::ReturnTo>>,
     /// How popovers closed in this batch give the focus back, if what was
@@ -346,6 +349,7 @@ impl ChromeState {
             warned: self.warned.clone(),
             overlay_layers: std::mem::take(&mut self.overlay_layers),
             overlays: std::mem::take(&mut self.overlays),
+            left_open: std::mem::take(&mut self.left_open),
             returning: Vec::new(),
             refocus: std::mem::take(&mut self.refocus),
         }

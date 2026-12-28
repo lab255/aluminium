@@ -8,6 +8,7 @@ use crate::theme::{
     self, Color, ColorToken, ComponentStyle, MetricToken, StateStyle, Theme, ThemeHandle,
 };
 use crate::view::Element;
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// Nothing painted: a part with no fill or stroke in its style.
@@ -21,8 +22,29 @@ pub(crate) enum Model {
     /// The signal the app gave it.
     Signal(SignalKey),
     /// The value of a client's node, whose own signal is a new one each
-    /// time the kind is built.
+    /// time the kind is built. The client says so when the node is of
+    /// something else ([`Model::on_another`]).
     Client(NodeId),
+}
+
+impl Model {
+    /// Have `f` run when the client says that its node, which stays, stands
+    /// for something else from now on.
+    pub(crate) fn on_another(self, f: impl Fn() + 'static) {
+        if let Model::Client(id) = self {
+            crate::tree::composite::host::on_another_subject(id, Rc::new(f));
+        }
+    }
+
+    /// How often it became something else that way, as that goes on: what was
+    /// put by for a control to go on with is for the same number only.
+    pub(crate) fn subjects(self) -> Rc<Cell<u64>> {
+        let count = match self {
+            Model::Client(id) => crate::tree::composite::host::subjects_of(id),
+            Model::Signal(_) => None,
+        };
+        count.unwrap_or_default()
+    }
 }
 
 /// A themed control's interaction state: hovered, pressed (a pointer press

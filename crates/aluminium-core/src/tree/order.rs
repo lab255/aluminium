@@ -10,6 +10,7 @@ use slotmap::SlotMap;
 /// (the node itself if it is native). Native widgets' own content lives in
 /// another native parent, so the search never descends into it.
 pub(crate) fn first_widget(nodes: &SlotMap<LKey, Node>, key: LKey) -> Option<WidgetId> {
+    crate::steps::count(1);
     let node = &nodes[key];
     if node.widget.is_some() {
         return node.widget;
@@ -33,37 +34,47 @@ pub(crate) fn widgets_in(nodes: &SlotMap<LKey, Node>, key: LKey, out: &mut Vec<W
     }
 }
 
+/// The index of the child `key` of `parent`: mostly where it was last seen.
+fn index_of(nodes: &SlotMap<LKey, Node>, parent: LKey, key: LKey) -> usize {
+    let children = &nodes[parent].children;
+    let seen = nodes[key].index_seen;
+    if children.get(seen) == Some(&key) {
+        return seen;
+    }
+    let index = children.iter().rposition(|&c| c == key);
+    let index = index.expect("node is listed among its parent's children");
+    crate::steps::count(children.len() - index);
+    index
+}
+
 /// The native widget that follows the subtree at `key` in document order
 /// within the same native parent, or `None` when the subtree is last there.
 pub(crate) fn next_widget_after(nodes: &SlotMap<LKey, Node>, key: LKey) -> Option<WidgetId> {
-    let mut current = key;
-    loop {
-        let parent = nodes[current].parent?;
-        // Each child of a split view is a pane of its own: no siblings.
-        if nodes[parent].widget.is_some()
-            && nodes[parent].kind == crate::view::ElementKind::SplitView
-        {
-            return None;
-        }
-        let siblings = &nodes[parent].children;
-        // Fresh nodes are appended, so search from the end.
-        let index = siblings
-            .iter()
-            .rposition(|&c| c == current)
-            .expect("node is listed among its parent's children");
-        if let Some(id) = siblings[index + 1..]
-            .iter()
-            .find_map(|&sibling| first_widget(nodes, sibling))
-        {
-            return Some(id);
-        }
-        // A native parent (Scroll, Surface) bounds its content's sibling
-        // space; a virtual one is transparent.
-        if nodes[parent].widget.is_some() {
-            return None;
-        }
-        current = parent;
+    let parent = nodes[key].parent?;
+    let index = index_of(nodes, parent, key);
+    first_widget_from(nodes, parent, index + 1)
+}
+
+/// The first native widget at or behind child `index` of `parent` among the
+/// widgets that share the native parent of `parent`'s children, or `None`
+/// at the end of that. Every `before` a backend gets comes from here: a
+/// widget anywhere else is none it can place another before.
+fn first_widget_from(nodes: &SlotMap<LKey, Node>, parent: LKey, index: usize) -> Option<WidgetId> {
+    let node = &nodes[parent];
+    let is_native = node.widget.is_some();
+    // Each child of a split view is a pane of its own: no siblings.
+    if is_native && node.kind == crate::view::ElementKind::SplitView {
+        return None;
     }
+    let behind = node.children[index..]
+        .iter()
+        .find_map(|&child| first_widget(nodes, child));
+    // A native parent (Scroll, Surface) bounds its content's sibling space;
+    // a virtual one is transparent, and so is what is behind it.
+    if behind.is_some() || is_native {
+        return behind;
+    }
+    next_widget_after(nodes, parent)
 }
 
 /// Emit the `Reorder`s that move the native widgets of `host`'s children
@@ -78,7 +89,9 @@ pub(crate) fn emit_reorders(inner: &mut Tree, host: LKey, old_index: &[usize]) {
     let nodes = &inner.nodes;
     let children = &nodes[host].children;
     debug_assert_eq!(children.len(), old_index.len());
-    let mut anchor = next_widget_after(nodes, host);
+    // Behind the last child, which for a native host is the end of its
+    // content and not what is behind the host.
+    let mut anchor = first_widget_from(nodes, host, children.len());
     let mut moves = Vec::new();
     let mut widgets = Vec::new();
     for (i, &child) in children.iter().enumerate().rev() {

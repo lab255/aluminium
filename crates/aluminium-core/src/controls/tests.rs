@@ -1009,11 +1009,11 @@ fn a_secondary_press_does_not_move_a_themed_slider() {
     assert_eq!(level.get(), 0.0);
 }
 
-/// A Select's open menu belongs to the build that opened it: a rebuild
-/// that keeps the widget retires it, and choosing from the stale menu
-/// never reads the disposed build.
+/// A Select's open menu goes on with the build that takes over its widget:
+/// with the same items it stays open, and choosing from it never reads the
+/// disposed build.
 #[test]
-fn a_rebuild_retires_an_open_themed_select_menu() {
+fn a_rebuild_takes_over_an_open_themed_select_menu() {
     use crate::view::Dyn;
     let tick = signal(0u32);
     let pick = signal(0usize);
@@ -1034,12 +1034,12 @@ fn a_rebuild_retires_an_open_themed_select_menu() {
     tick.set(1);
     ui.flush();
     assert_eq!(by_role(&ui, AccessibilityRole::PopUpButton), id, "reused");
-    let _ = ui.choose_context_menu_item(&["Large"]);
-    assert_eq!(pick.get(), 0, "the stale menu does nothing");
+    ui.choose_context_menu_item(&["Large"]).unwrap();
+    assert_eq!(pick.get(), 1, "by the build that is there now");
     // The rebuilt control opens a working menu.
     click_at_centre(&mut ui, id);
-    ui.choose_context_menu_item(&["Large"]).unwrap();
-    assert_eq!(pick.get(), 1);
+    ui.choose_context_menu_item(&["Small"]).unwrap();
+    assert_eq!(pick.get(), 0);
 }
 
 /// Themed slider and progress bar measure like their native twins: in a

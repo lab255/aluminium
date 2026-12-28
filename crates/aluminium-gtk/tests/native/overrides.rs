@@ -452,8 +452,13 @@ fn dont_ask_again_is_shown_wherever_the_alert_is() {
 
 // ---- web views ------------------------------------------------------------
 
+/// Where [`pages`] are: `main` removes it when the tests have run.
+pub(super) fn pages_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("alu-gtk-overrides-{}", std::process::id()))
+}
+
 fn pages() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("alu-gtk-overrides-{}", std::process::id()));
+    let dir = pages_dir();
     if !dir.exists() {
         std::fs::create_dir_all(&dir).expect("page dir");
         for name in ["a", "b"] {

@@ -101,35 +101,41 @@ mod vocabulary;
 
 fn main() {
     #[cfg(target_os = "linux")]
-    std::process::exit(harness::run(
-        &[
-            cases::ALL,
-            vocabulary::CASES,
-            review::CASES,
-            composition::CASES,
-            conformance::CASES,
-            primitives::CASES,
-            review_c::CASES,
-            phase_d::CASES,
-            chrome_d::CASES,
-            review_d::CASES,
-            themed_d::CASES,
-            appliance_e::CASES,
-            alert_behavior::CASES,
-            visible_edges::CASES,
-            overrides::CASES,
-            dates::CASES,
-            pickers::CASES,
-            status_popover::CASES,
-            list_rows::CASES,
-            fonts::CASES,
-            cell_grid::CASES,
-            table::CASES,
-            toolbar::CASES,
-            polish::CASES,
-        ]
-        .concat(),
-    ));
+    {
+        let code = harness::run(
+            &[
+                cases::ALL,
+                vocabulary::CASES,
+                review::CASES,
+                composition::CASES,
+                conformance::CASES,
+                primitives::CASES,
+                review_c::CASES,
+                phase_d::CASES,
+                chrome_d::CASES,
+                review_d::CASES,
+                themed_d::CASES,
+                appliance_e::CASES,
+                alert_behavior::CASES,
+                visible_edges::CASES,
+                overrides::CASES,
+                dates::CASES,
+                pickers::CASES,
+                status_popover::CASES,
+                list_rows::CASES,
+                fonts::CASES,
+                cell_grid::CASES,
+                table::CASES,
+                toolbar::CASES,
+                polish::CASES,
+            ]
+            .concat(),
+        );
+        for dir in [appliance_e::pages_dir(), overrides::pages_dir()] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        std::process::exit(code);
+    }
     #[cfg(not(target_os = "linux"))]
     println!("native GTK tests run on Linux only");
 }

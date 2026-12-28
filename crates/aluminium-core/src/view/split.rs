@@ -350,6 +350,7 @@ impl From<SplitView> for View {
         }
 
         View {
+            place: None,
             node: ViewNode::Element(Box::new(el)),
         }
     }

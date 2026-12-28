@@ -2464,8 +2464,6 @@ fn a_menu_over_a_page_with_the_focus() {
     driver.run_for(SETTLE);
     assert!(shown(&driver).is_empty() && driver.windows().is_empty());
     assert!(driver.take_error().is_none());
-    drop(driver);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------

@@ -5,10 +5,9 @@ use super::{
 };
 use crate::protocol::{NavigationRequest, Prop, WebViewFailure};
 use crate::reactive::signal;
-use crate::runtime::FocusHandle;
+use crate::runtime::{held, FocusHandle};
 #[allow(unused_imports)]
 use crate::style::{Align, Dim, Style};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -27,10 +26,16 @@ impl WebViewHandle {
     /// Send `message` to the page's script (`window.aluminium.onmessage`
     /// on every backend; see "Web view" in the contract). Returns `false`,
     /// sending nothing, while the web view is not mounted.
+    ///
+    /// Called while a scope is built
+    /// ([`ThemeScope::new_with`](crate::ThemeScope::new_with)), it is sent at the
+    /// scope's turn, after the views in front of it are mounted. Then `true`
+    /// only means that it was taken: if there is no web view by then, it is
+    /// dropped.
     pub fn post_message(&self, message: impl Into<String>) -> bool {
         let message = message.into();
         self.0
-            .emit(|id| crate::protocol::Mutation::PostWebMessage { id, message })
+            .emit(move |id| crate::protocol::Mutation::PostWebMessage { id, message })
     }
 
     /// Load the page again: the one shown, or the one that failed to load
@@ -38,6 +43,8 @@ impl WebViewHandle {
     /// to [`WebView::on_navigation`]. Returns `false`, doing nothing, while the web
     /// view is not mounted and on a backend without
     /// [`Capabilities::web_view_failures`](crate::Capabilities::web_view_failures).
+    /// While a scope is built, `true` only means that it was taken, as for
+    /// [`post_message`](Self::post_message).
     pub fn reload(&self) -> bool {
         self.0.emit_if(
             |caps| caps.web_view_failures,
@@ -165,6 +172,7 @@ impl From<WebView> for View {
                 column.into()
             }
             None => View {
+                place: None,
                 node: ViewNode::Element(web.el),
             },
         }
@@ -179,8 +187,6 @@ pub use log_sender::LogSender;
 
 struct LogState {
     focus: FocusHandle,
-    /// Text appended before the log view was built.
-    pending: RefCell<String>,
     /// Where the log's [`LogSender`]s deliver. The mounted widget owns it
     /// too, through `focus`.
     receiver: Rc<log_sender::Receiver>,
@@ -191,11 +197,7 @@ impl Default for LogState {
         let focus = FocusHandle::new();
         let receiver = log_sender::Receiver::new();
         focus.set_observer(receiver.clone());
-        LogState {
-            focus,
-            pending: RefCell::default(),
-            receiver,
-        }
+        LogState { focus, receiver }
     }
 }
 
@@ -218,22 +220,31 @@ impl LogHandle {
     }
 
     /// Empty the log, and drop text its senders queued that has not been
-    /// appended yet.
+    /// appended yet. While a scope is built, it waits as
+    /// [`append`](Self::append) does.
     pub fn clear(&self) {
+        if held::early() {
+            let log = self.clone();
+            return held::hold(move || log.clear());
+        }
         self.0.receiver.discard();
-        self.0.pending.borrow_mut().clear();
         self.0.receiver.clear_shown(&self.0.focus);
     }
 
     /// Append `text` (include the `\n`s). Only the new text is sent, so a
     /// log of any length costs the same per append. Text appended before
     /// the view is built, or after its window closed, is kept (up to the
-    /// last view's line cap) and shown by the next view built.
+    /// last view's line cap) and shown by the next view built. While a scope
+    /// is built ([`ThemeScope::new_with`](crate::ThemeScope::new_with)), it waits
+    /// for the scope's turn, after the views in front of it are mounted.
     pub fn append(&self, text: impl Into<String>) {
-        if let Err(text) = self.0.receiver.show(&self.0.focus, text.into()) {
-            let mut pending = self.0.pending.borrow_mut();
-            pending.push_str(&text);
-            trim_to_lines(&mut pending, self.0.receiver.cap());
+        if held::early() {
+            let (log, text) = (self.clone(), text.into());
+            return held::hold(move || log.append(text));
+        }
+        let receiver = &self.0.receiver;
+        if let Err(text) = receiver.show(&self.0.focus, text.into()) {
+            receiver.keep(&text);
         }
     }
 }
@@ -380,7 +391,7 @@ impl From<LogView> for View {
             wrap,
             native,
         } = log;
-        let mut initial = std::mem::take(&mut *handle.0.pending.borrow_mut());
+        let mut initial = handle.0.receiver.take_kept();
         trim_to_lines(&mut initial, max_lines);
         handle.0.receiver.built(max_lines, &initial);
         if !native {
@@ -399,6 +410,7 @@ impl From<LogView> for View {
         el.push_static_prop(Prop::FollowTail(follow_tail));
         el.push_static_prop(Prop::Wrap(wrap));
         View {
+            place: None,
             node: ViewNode::Element(el),
         }
     }

@@ -446,6 +446,7 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
         let text = session.source(path).unwrap_or_default();
         if let Err(e) = write(path, &text) {
             eprintln!("alu dev: --bench: {e}");
+            let _ = std::fs::remove_dir_all(&dir);
             return;
         }
         if *path == entry {

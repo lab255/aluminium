@@ -114,7 +114,8 @@ pub(crate) struct Handlers {
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
-    /// What only a native picker or a part of a press area has.
+    /// What only a picker, a select or a part of a press area
+    /// has.
     pub part: Option<Rc<PartHandlers>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
@@ -122,9 +123,13 @@ pub(crate) struct Handlers {
 }
 
 /// What few elements have, behind the one pointer the others pay for it.
-/// None is both.
+/// None is two of them.
 pub(crate) enum PartHandlers {
     Picker(PickerHandlers),
+    /// What a select was bound to.
+    Chooses(crate::controls::Model),
+    /// The menu a drawn select opens itself.
+    Menu(super::presentation::ContextMenuSource),
     /// The press area this is the surface or a target of.
     Press(Rc<PressArea>),
 }
@@ -175,6 +180,10 @@ pub(crate) struct Element {
     /// Visibility and focus behaviour the runtime manages itself rather
     /// than as plain props.
     pub interaction: Interaction,
+    /// A virtual container that lays out as if absent while it has one
+    /// child (`Tree::set_layout_transparent`): what a component keeps around
+    /// its content for a part it may get later.
+    pub transparent: bool,
     /// See [`View::stands_for`].
     pub inline: Option<crate::runtime::tree::NodeId>,
     /// See [`View::root_of`].
@@ -252,14 +261,29 @@ impl Handlers {
     pub(crate) fn picker(&self) -> Option<&PickerHandlers> {
         match self.part.as_deref()? {
             PartHandlers::Picker(picker) => Some(picker),
-            PartHandlers::Press(_) => None,
+            _ => None,
         }
     }
 
     pub(crate) fn press_area(&self) -> Option<&Rc<PressArea>> {
         match self.part.as_deref()? {
             PartHandlers::Press(area) => Some(area),
-            PartHandlers::Picker(_) => None,
+            _ => None,
+        }
+    }
+
+    /// What the select with these handlers edits, where that is known.
+    pub(crate) fn chooses(&self) -> Option<crate::controls::Model> {
+        match self.part.as_deref()? {
+            PartHandlers::Chooses(model) => Some(*model),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn own_menu(&self) -> Option<&super::presentation::ContextMenuSource> {
+        match self.part.as_deref()? {
+            PartHandlers::Menu(source) => Some(source),
+            _ => None,
         }
     }
 
@@ -287,6 +311,7 @@ impl Element {
             min_lines: 0,
             interaction: Interaction::default(),
             inline: None,
+            transparent: false,
             roots: Roots::default(),
         }
     }
@@ -396,6 +421,11 @@ pub(crate) struct ScopedView {
     /// The client's node this view stands for, as far as it is known before
     /// `build` runs.
     pub inline: Option<StandsFor>,
+    /// What it builds, as far as that is known before `build` runs.
+    pub shape: super::ViewShape,
+    /// A list, a table or a sidebar with a row menu, which goes by the key
+    /// the app gives it: told as it is mounted.
+    pub told: Option<super::presentation::Collection>,
 }
 
 /// The ops client's node a view stands for (see [`View::stands_for`]).
@@ -451,12 +481,21 @@ pub(crate) struct KeyedView {
 }
 
 /// Runtime-facing face of a keyed list ([`list_keyed`]). Each call re-reads
-/// the item source (tracking it for the hosting effect) and returns, per new
-/// slot, the previous run's child index that carried the same key (if any)
-/// alongside the freshly rendered view. The driver owns the key memory, so
-/// key types never cross into the untyped runtime.
+/// the item source (tracking it for the hosting effect) and returns the
+/// rows, freshly rendered. Each is at the place its key gives it, so they are
+/// matched and mounted as any siblings are, by the path that begins with the
+/// row's key. The app's own keys the runtime sees only as what one driver of
+/// a host hands on to the next.
 pub(crate) trait KeyedDriver {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)>;
+    fn plan(&mut self) -> Vec<View>;
+
+    /// The keys of the last plan, for the driver that takes this one's place
+    /// when what the list is in is built again.
+    fn keys(&self) -> Rc<dyn std::any::Any>;
+
+    /// Go on from the keys of the driver before. Those of another type are
+    /// another list's: none of its rows is one of these.
+    fn go_on_from(&mut self, keys: Rc<dyn std::any::Any>);
 
     /// Each planned row is a rebuild boundary only, to be laid out as if
     /// absent (`list_keyed_with`).

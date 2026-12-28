@@ -97,6 +97,15 @@ fn the_ui_components_are_up_to_date() {
 
 /// The header is valid C (and C++): compile it with the system compiler
 /// where there is one.
+/// A directory that goes with this, also when the test fails.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn the_c_header_compiles() {
     let Some(cc) = ["cc", "clang", "gcc"].into_iter().find(|cc| {
@@ -110,7 +119,8 @@ fn the_c_header_compiles() {
     };
     let dir = std::env::temp_dir().join(format!("aluminium-capi-header-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("probe.c");
+    let dir = Scratch(dir);
+    let source = dir.0.join("probe.c");
     std::fs::write(
         &source,
         "#include \"aluminium.h\"\n\

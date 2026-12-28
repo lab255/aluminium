@@ -86,8 +86,18 @@ pub(super) fn root(p: &Rc<Picker>, mut common: Common, role: AccessibilityRole) 
     surface
 }
 
+/// How a flyout's panel comes to be built.
+#[derive(Clone, Copy)]
+pub(super) enum Shown {
+    /// The flyout opens with it.
+    Opened,
+    /// Over the panel of the picker before this one, which had the keyboard
+    /// focus or not.
+    GoesOn { focused: bool },
+}
+
 /// The panel in a flyout.
-pub(super) fn popped_up(p: &Rc<Picker>) -> View {
+pub(super) fn popped_up(p: &Rc<Picker>, shown: Shown) -> View {
     let first = FocusHandle::new();
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::Group)
@@ -103,7 +113,16 @@ pub(super) fn popped_up(p: &Rc<Picker>) -> View {
         el.push_static_prop(Prop::AccessibilityIdentifier(id));
     }
     // After the flyout's own request for the focus, so that it wins.
-    crate::runtime::after_batch(move || first.focus_if_mounted());
+    let q = p.clone();
+    crate::runtime::after_batch(move || {
+        let focuses = match shown {
+            Shown::Opened => true,
+            Shown::GoesOn { focused } => focused && q.lost_focus(),
+        };
+        if focuses {
+            first.focus_if_mounted();
+        }
+    });
     surface.into()
 }
 

@@ -1365,10 +1365,17 @@ submenus included.
 
 * A choice runs the handler the snapshot held if the snapshot showed the
   item enabled, whatever happened since. A disabled item reports nothing.
-  (The core drops a report of an item that was never enabled.)
+  (The core drops a report of an item that was never enabled, and a choice
+  for rows of which one is gone or disabled by then.)
 * With no menu open, a shortcut uses the state at the time of the key press.
 * Tie the release to the platform's own end of tracking, and to the
   teardown of what the menu belongs to, so that no update waits for good.
+* What the menu was opened on may be built again meanwhile. Where the new
+  menu reads the same, the core keeps the open one, with the ids it has, and
+  a choice runs the new build's handler: the backend hears nothing. Where it
+  reads otherwise (another entry, title or state), or the core cannot tell
+  that it acts on the same thing, and as soon as a row it acts on is gone or
+  disabled, the core closes it.
 * Removing what the menu belongs to is not a change to hold back: a
   context menu whose widget goes and the menu of a removed status item
   close at once, and run nothing. Quitting closes any open menu.
@@ -1443,7 +1450,8 @@ replaces the one on screen; the old opening ends with it (the core has
 already dropped it, so nothing needs to be reported for it, and a late
 `ContextMenuClosed` naming it is ignored). `Mutation::CloseContextMenu
 { id, opening }` asks the backend to take that opening down (the core
-retired it, for example because the widget was rebuilt in place); close it
+retired it, for example because the widget was rebuilt in place and its menu
+reads otherwise now); close it
 if it is still shown or pending in the batch, and report nothing. If
 widget `id` is hidden while its menu is shown, close the menu and deliver
 `ContextMenuClosed`. If it is destroyed, close the menu and report nothing:
@@ -2705,7 +2713,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 15: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 21: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2744,7 +2752,8 @@ described with [tables](#tables-pickers-and-cell-grids-wave-6) and fonts.
 Version 20 (W6-L2) lets a `SetToolbar` repeat the ids of items that stay, which
 the backend must then keep ([Toolbars](#toolbars)): the encoding of
 `SetToolbar` is as it was, so **a backend outside this repository has to be
-changed by hand**.
+changed by hand**. Version 21 (W6-Q) changes nothing for a backend: every
+composite kind takes `subject` in the ops ([BINDINGS.md](BINDINGS.md)).
 A message with any other version is refused
 with a version error.
 

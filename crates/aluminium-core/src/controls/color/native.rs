@@ -128,6 +128,7 @@ fn beside(p: &Rc<Picker>) -> View {
 
 fn element(el: Element) -> View {
     View {
+        place: None,
         node: ViewNode::Element(Box::new(el)),
     }
 }

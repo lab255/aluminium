@@ -9,6 +9,7 @@ use crate::reactive::{
     batch, create_scope, effect, memo, run_in_scope, scope_is_alive, signal, untrack,
     without_scope, Scope, Signal,
 };
+use crate::runtime::context::CURRENT_CORE;
 use crate::runtime::mount::{set_host, spawn_rebuild_effect};
 use crate::runtime::reconcile::reconcile_children;
 use crate::runtime::tree::store::{outer_field, LKey, Removed};
@@ -394,13 +395,21 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         // A surface that takes clicks or keys draws its own state, and a
         // composite may be something else for a listener.
         Op::Listen { id, .. } => composite(id) || may_redim(inner, *id),
-        Op::SetProp { id, .. } => {
+        Op::SetProp { id, prop } => {
             composite(id)
+                || (is_unset(prop) && !inner.composite.adopted.is_empty())
                 || inner.composite.defaulted.contains_key(id)
                 || inner.composite.dimmed.contains_key(id)
         }
         _ => false,
     }
+}
+
+/// Whether the client's `prop` is a name or a description of no text: none
+/// of its own.
+fn is_unset(prop: &Prop) -> bool {
+    matches!(prop,
+        Prop::AccessibilityLabel(text) | Prop::AccessibilityHelp(text) if text.is_empty())
 }
 
 /// Apply one client op in the runtime: composite and theme ops here, the
@@ -583,7 +592,16 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                 kinds.remove(&discriminant(&prop));
             }
             let color = matches!(prop, Prop::TextColor(_));
+            let unset = is_unset(&prop).then(|| discriminant(&prop));
             inner.tree.apply_client_op(Op::SetProp { id, prop })?;
+            if let Some(kind) = unset {
+                // What a component around it gives comes back.
+                if let Ok(key) = inner.tree.key(id) {
+                    let applied = &mut inner.tree.nodes[key].applied_props;
+                    applied.retain(|p| discriminant(p) != kind);
+                }
+                readopt_around(&mut inner, id);
+            }
             // A new colour of the client's own, for when its section is
             // enabled again.
             if color && inner.composite.dimmed.remove(&id).is_some() {
@@ -801,9 +819,68 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         queue: RefCell::new(Vec::new()),
         streamed,
         kept: RefCell::new(HashMap::new()),
+        on_another: RefCell::new(None),
+        subjects: Rc::default(),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
     Ok(())
+}
+
+/// The prop every kind takes with which a client says that the node, though
+/// it stays, stands for something else from now on (`Op::SetCompositeProp`).
+/// It has no value.
+pub(crate) const SUBJECT: &str = "subject";
+
+/// The composite `id` of the core that is current.
+fn current_composite(id: NodeId) -> Option<Rc<CompositeState>> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone());
+    let core = core.and_then(|core| core.upgrade())?;
+    let state = core.borrow().composite.composites.get(&id).cloned();
+    state
+}
+
+/// Run `f` when the client says that its node `id` stands for something else.
+pub(crate) fn on_another_subject(id: NodeId, f: Rc<dyn Fn()>) {
+    if let Some(state) = current_composite(id) {
+        let before = state.on_another.replace(Some(f));
+        drop(before);
+    }
+}
+
+/// How often the client has said that its node `id` stands for something
+/// else, as that goes on.
+pub(crate) fn subjects_of(id: NodeId) -> Option<Rc<Cell<u64>>> {
+    current_composite(id).map(|state| state.subjects.clone())
+}
+
+/// The composite `state` stands for something else: what the user opened on it
+/// acts on what it stood for, so that closes, with nothing chosen.
+fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState) {
+    state.subjects.set(state.subjects.get() + 1);
+    let menu = {
+        let inner = rc.borrow();
+        let widget = inner.presentation.menu_widget();
+        widget.filter(|widget| is_part_of(&inner, *widget, state.id))
+    };
+    if let Some(widget) = menu {
+        let handle = crate::runtime::context::host_handle(rc);
+        crate::view::presentation::close_menu_of(&handle, widget);
+    }
+    let close = state.on_another.borrow().clone();
+    if let Some(close) = close {
+        batch(|| close());
+    }
+}
+
+/// Whether `widget` is in what the composite `id` renders.
+fn is_part_of(inner: &CoreInner, widget: WidgetId, id: NodeId) -> bool {
+    let tree = &inner.tree;
+    let node = tree.node_of(widget).and_then(|node| tree.key(node).ok());
+    let mut nodes = std::iter::successors(node, |node| tree.nodes[*node].parent);
+    nodes.any(|node| {
+        let node = tree.nodes[node].id;
+        node == id || inner.composite.is_root_of(node, id)
+    })
 }
 
 fn set_prop(
@@ -813,6 +890,10 @@ fn set_prop(
     value: Value,
 ) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
+    if name == SUBJECT {
+        another_subject(rc, &state);
+        return Ok(());
+    }
     let Some(spec) = state.spec.prop(name) else {
         return Err(OpError::UnknownProp {
             id,
@@ -1364,30 +1445,6 @@ impl CoreInner {
             self.tree.veil(key, veiled);
         }
     }
-
-    /// The defaults of those of `missing`, props the control of the
-    /// composite `id` has and its new build leaves unset, that its kind says
-    /// it can set. What it does not declare, or has no default, is not among
-    /// them, and needs a new widget.
-    pub(crate) fn kind_defaults<'a>(
-        &self,
-        id: NodeId,
-        missing: impl Iterator<Item = &'a Prop>,
-    ) -> Vec<Prop> {
-        let Some(state) = self.composite.composites.get(&id) else {
-            return Vec::new();
-        };
-        missing
-            .filter_map(|p| match p {
-                // The client took its menu away.
-                Prop::ContextMenu(_) if state.spec.context_menu => Some(Prop::ContextMenu(false)),
-                _ if super::kind_sets(state.spec, p) => {
-                    crate::runtime::tree::store::prop_default(p)
-                }
-                _ => None,
-            })
-            .collect()
-    }
 }
 
 /// Lay the client's style of the composite with the root `ids`, which is being
@@ -1446,7 +1503,8 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
     let ViewNode::Scoped(sv) = view.node else {
         return view;
     };
-    let (scope, child) = crate::runtime::mount::in_view_scope(sv, |child| child);
+    let (scope, mut child) =
+        crate::runtime::mount::in_view_scope(sv, crate::runtime::mount::resolved);
     let control = match &child.node {
         ViewNode::Element(el) => Some((
             ScopedControl::Kind(el.kind),
@@ -1456,7 +1514,10 @@ pub(crate) fn themed(theme: Signal<Theme>, build: impl FnOnce() -> View + 'stati
         _ => None,
     };
     View {
+        place: crate::view::Place::of_scope(view.place, child.place.take()),
         node: ViewNode::Scoped(ScopedView {
+            shape: child.shape(),
+            told: child.told(),
             inline: child.stands_for(),
             build: Box::new(move || child),
             scope: Some(scope),

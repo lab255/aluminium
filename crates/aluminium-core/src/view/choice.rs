@@ -83,6 +83,8 @@ impl Select {
     /// the user handler.
     pub fn bind(mut self, s: Signal<usize>) -> Self {
         self.el.push_dynamic(Prop::Selected, move || s.get());
+        let model = crate::controls::Model::Signal(s.key());
+        self.el.handlers.part = Some(Rc::new(super::PartHandlers::Chooses(model)));
         self.el.handlers.select_writeback = Some(Rc::new(move |i: usize| s.set(i)));
         self
     }

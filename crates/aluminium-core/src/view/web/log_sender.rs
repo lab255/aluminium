@@ -356,6 +356,9 @@ pub(super) struct Receiver {
     open: Cell<bool>,
     /// The same, for the text the last view was built with, if any.
     built_open: Cell<Option<bool>>,
+    /// Text the handle appended while no view was mounted: the next one
+    /// built, or mounted, has it.
+    kept: RefCell<String>,
     /// Appends a backlog (see [`Drain::run`]).
     timer: RefCell<Option<TimerRegistration>>,
 }
@@ -376,6 +379,7 @@ impl Receiver {
             cap: Cell::new(0),
             open: Cell::new(false),
             built_open: Cell::new(None),
+            kept: RefCell::default(),
             timer: RefCell::default(),
         })
     }
@@ -386,8 +390,15 @@ impl Receiver {
         }
     }
 
-    pub(super) fn cap(&self) -> u32 {
-        self.cap.get()
+    /// Keep `text` for the next view.
+    pub(super) fn keep(&self, text: &str) {
+        let mut kept = self.kept.borrow_mut();
+        kept.push_str(text);
+        trim_to_lines(&mut kept, self.cap.get());
+    }
+
+    pub(super) fn take_kept(&self) -> String {
+        self.kept.take()
     }
 
     /// A view was built, holding `initial` and capped at `cap` lines.
@@ -413,8 +424,9 @@ impl Receiver {
         *self.fallback.borrow_mut() = Some((text, cap));
     }
 
-    /// Forget text the senders queued.
+    /// Forget text the senders queued, and text kept for the next view.
     pub(super) fn discard(&self) {
+        self.kept.take();
         self.inbox.lock().empty();
     }
 
@@ -438,10 +450,11 @@ impl Receiver {
             *self.fallback.borrow_mut() = None;
         }
         let mut text = Some(text);
-        focus.emit(|id| Mutation::AppendText {
+        let append = |id| Mutation::AppendText {
             id,
             text: text.take().unwrap_or_default(),
-        });
+        };
+        focus.emit_now(|_| true, append);
         match text {
             Some(text) => Err(text),
             None => {
@@ -500,6 +513,10 @@ impl MountObserver for Receiver {
         };
         // Of a mount this one replaced, perhaps in another core.
         self.stop_timer();
+        // Appended after the view was built.
+        if let Err(text) = self.show(handle, self.take_kept()) {
+            self.keep(&text);
+        }
         post(drain);
     }
 

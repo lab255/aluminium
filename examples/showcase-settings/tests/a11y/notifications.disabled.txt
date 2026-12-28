@@ -25,12 +25,12 @@ window "Notifications"
       switch "Enabled" checked disabled
       separator
       text "From"
-      spin-button "From" value=22 disabled
-      text ":"
-      spin-button "From, minutes" value=0 disabled
+      group "From" id="notifications.from" value="22:00" disabled
+        spin-button "Hour" id="notifications.from.hour" value=22 disabled
+        spin-button "Minute" id="notifications.from.minute" value=0 disabled
       separator
       text "To"
-      spin-button "To" value=7 disabled
-      text ":"
-      spin-button "To, minutes" value=0 disabled
+      group "To" id="notifications.to" value="07:00" disabled
+        spin-button "Hour" id="notifications.to.hour" value=7 disabled
+        spin-button "Minute" id="notifications.to.minute" value=0 disabled
       text "Notifications are silenced between these times."
