@@ -219,6 +219,7 @@ impl HeadlessTarget {
             scroll: metrics.scroll_metrics(),
             base: metrics,
         };
+        eprintln!("[scroll-probe] initial reference {:?}", metrics.scroll);
         core.set_metrics(metrics.clone());
         let mut ui = HeadlessUi::from_core(core, capabilities);
         let batch = ui.core().init();
@@ -240,6 +241,10 @@ impl HeadlessTarget {
             return;
         };
         if metrics.scroll != scroll {
+            eprintln!(
+                "[scroll-probe] reference follows native {:?} -> {scroll:?}",
+                metrics.scroll
+            );
             metrics.scroll = scroll;
             self.ui.core().set_metrics(metrics.clone());
             self.ui.flush();

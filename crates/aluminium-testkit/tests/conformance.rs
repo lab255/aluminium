@@ -472,6 +472,23 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     };
     let stdout = collect(stdout);
     let stderr = collect(stderr);
+    if matches!(
+        name,
+        "scroll-to-visible"
+            | "pointer-scrolled"
+            | "popover-in-scroll"
+            | "scroll-bars"
+            | "color-picker-low-window"
+            | "gallery-rs"
+            | "theme-rs"
+    ) {
+        for line in stderr
+            .lines()
+            .filter(|line| line.contains("[scroll-probe]"))
+        {
+            eprintln!("{name} {line}");
+        }
+    }
     let tail = |text: &str| -> String {
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(20)..].join("\n")
