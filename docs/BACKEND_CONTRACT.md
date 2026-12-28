@@ -2332,8 +2332,9 @@ Without it, the core shows the URL as a label.
   and the scheme is unchanged or goes from HTTP to HTTPS. Both origins
   last until the next `Url`. Navigation policy alone grants no access.
   For `about:blank`, `data:`, local files and custom schemes only the
-  app-loaded document counts. A page-initiated reload ends that grant,
-  even if the app then calls `reload()`.
+  app-loaded document counts. A page-initiated reload that loads ends that
+  grant, even if the app then calls `reload()`. One the engine refuses
+  changes nothing.
   The document-start script announces itself with an empty transport
   message. The backend repeats the committed document's binding in reply
   and again at load completion. The announcement grants no access.
@@ -2342,6 +2343,10 @@ Without it, the core shows the URL as a label.
   with the latest declaration, effective immediately. If a load fails or
   stops, messages for the new site can wait or be dropped with a log
   entry. They never go to a previous site still on screen.
+  A message is for the `Url` in force when the app posted it: whatever it
+  waited for, it is dropped once the app declares another `Url`, except
+  that a `Url` on the same HTTP(S) origin, or one that differs only in its
+  fragment, keeps it.
   Messages waiting for the app across a redirect to a separate sign-in
   site stay queued, in order, for the next trusted document. Messages to
   or from an already loaded untrusted page are dropped, with one log line
@@ -2354,6 +2359,11 @@ Without it, the core shows the URL as a label.
   `post_message` still returns `true`. Smaller messages can fit later,
   so gaps are possible. Before sending large data, wait for a "ready"
   message from the page after it loads.
+  On Windows a loaded page takes messages one at a time. If it stops
+  answering, up to 65,536 messages and 64 MiB wait for it, and the newest
+  is dropped with a log entry. What a page had not taken when its process
+  ended waits for the page to come back, so there **delivery can repeat**:
+  a message can reach the page before and after the end, twice at most.
 * **Failures.** A main-frame load that fails reports
   `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and
   the page before it stays. `reason` is a `WebViewFailureReason`; `detail` is
