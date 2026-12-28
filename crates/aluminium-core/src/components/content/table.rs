@@ -1416,7 +1416,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
         let mut rows: Vec<u32> = keys.iter().filter_map(|k| self.index_of(k)).collect();
         rows.sort_unstable();
-        if self.written.borrow().as_ref() == Some(&rows) {
+        let all = keys.iter().all(|k| self.index_of(k).is_some());
+        if all && self.written.borrow().as_ref() == Some(&rows) {
             // The same rows, said otherwise (another order): seen.
             *self.written_keys.borrow_mut() = Some(keys);
             return;
@@ -4308,11 +4309,10 @@ fn record_table(c: &Composite) -> View {
     if let Some(label) = c.opt_text("label") {
         table = table.label(label);
     }
-    let selected =
-        c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
+    let selected = |one| c.row_selection::<RecordRow>(one, |r| &r.key, |r| r.disabled);
     match c.choice("selection").as_str() {
-        "Multiple" => table = table.multi_selection(selected),
-        "Single" => table = table.selection(single_of(selected)),
+        "Multiple" => table = table.multi_selection(selected(false)),
+        "Single" => table = table.selection(single_of(selected(true))),
         _ => {}
     }
     if let Some(empty) = c.first("empty").map(Rc::new) {

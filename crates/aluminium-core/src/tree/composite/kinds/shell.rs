@@ -1,6 +1,7 @@
 //! Kinds for the app shell's views: navigation split, sidebar, tabs and
 //! status bar.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::pick;
@@ -145,8 +146,12 @@ const ITEM_FIELDS: &[FieldSpec] = &[
     FieldSpec::text("testId"),
 ];
 
+fn sidebar_key(i: usize, record: &Record) -> String {
+    record.text("key").unwrap_or_else(|| i.to_string())
+}
+
 fn sidebar_item(i: usize, record: &Record) -> SidebarItem<String> {
-    let key = record.text("key").unwrap_or_else(|| i.to_string());
+    let key = sidebar_key(i, record);
     let mut item = SidebarItem::new(key, record.text("title").unwrap_or_default());
     if let Some(icon) = record.text("icon").and_then(|name| Icon::from_name(&name)) {
         item = item.icon(icon);
@@ -162,9 +167,17 @@ fn sidebar_item(i: usize, record: &Record) -> SidebarItem<String> {
 
 pub(crate) static SIDEBAR: CompositeSpec =
     CompositeSpec::new("Sidebar", "components::shell::Sidebar", |c| {
-        let selected = c.bound_reporting::<Option<String>>("selected", {
-            let emit = c.emitter_with(NodeEventKind::Selected);
-            move |key: Option<String>| emit(key.into_iter().collect())
+        let keys: HashSet<String> = ["items", "footer"]
+            .iter()
+            .flat_map(|name| c.records(name).into_iter().enumerate())
+            .map(|(i, record)| sidebar_key(i, &record))
+            .collect();
+        let selected = c.bound_selection::<Option<String>>(move |asked| {
+            asked
+                .iter()
+                .filter(|k| keys.contains(*k))
+                .cloned()
+                .collect()
         });
         let mut sidebar = Sidebar::new(selected);
         // Consecutive items with the same `section` share a section; an

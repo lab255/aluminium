@@ -11,7 +11,7 @@ use crate::style::Style;
 use crate::theme::{Color, Length};
 use crate::view::{Menu, View};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 /// The runtime state of one composite node.
@@ -60,9 +60,19 @@ pub(crate) struct CompositeState {
     pub kept: RefCell<HashMap<std::any::TypeId, Rc<dyn std::any::Any>>>,
     /// Closes what the node's picker has open ([`super::host::SUBJECT`]).
     pub on_another: RefCell<Option<Rc<dyn Fn()>>>,
+    /// The selection the client asked for last, or was told of since.
+    pub asked: RefCell<Vec<String>>,
+    /// Whether it asked since the list was last looked at.
+    pub unchecked: Cell<bool>,
+    /// Which of some keys the list built now can have selected
+    /// ([`Composite::bound_selection`]).
+    pub selects: RefCell<Option<Selects>>,
     /// How often the client said that the node stands for something else.
     pub subjects: Rc<Cell<u64>>,
 }
+
+/// The keys, of those given, that a list can have selected.
+pub(crate) type Selects = Rc<dyn Fn(&[String]) -> Vec<String>>;
 
 /// A text kind's edit count as the client sees it: it outlives the native
 /// editor, which a tier change (native to themed) replaces with one whose
@@ -312,6 +322,70 @@ impl Composite {
             }
         });
         typed
+    }
+
+    /// The bound `selected` prop of a kind that selects rows. `Selected`
+    /// tells the client what the list has, where that is not what the client
+    /// asked for: see `host::hold_selections`. `rows` gives the keys, of
+    /// those asked for, that the list can have.
+    pub fn bound_selection<T: Bindable>(
+        &self,
+        rows: impl Fn(&[String]) -> Vec<String> + 'static,
+    ) -> Signal<T> {
+        let (core, id) = (self.core.clone(), self.state.id);
+        let rows: Selects = Rc::new(rows);
+        *self.state.selects.borrow_mut() = Some(rows.clone());
+        let state = Rc::downgrade(&self.state);
+        crate::reactive::on_cleanup(move || {
+            let Some(state) = state.upgrade() else { return };
+            let mut selects = state.selects.borrow_mut();
+            // Not what the next build put there.
+            if selects.as_ref().is_some_and(|now| Rc::ptr_eq(now, &rows)) {
+                *selects = None;
+            }
+        });
+        super::host::selection_built(&core, id);
+        self.bound_reporting("selected", move |_: T| {
+            super::host::selection_touched(&core, id, false);
+        })
+    }
+
+    /// [`Composite::bound_selection`] of a kind with a row store: none of
+    /// its disabled rows, and only the first key where `one` is selected.
+    pub(crate) fn row_selection<T: Clone + 'static>(
+        &self,
+        one: bool,
+        key: fn(&T) -> &str,
+        disabled: fn(&T) -> bool,
+    ) -> Signal<Vec<String>> {
+        let store = self.row_store::<T>();
+        self.bound_selection(move |asked| {
+            let asked = if one {
+                &asked[..asked.len().min(1)]
+            } else {
+                asked
+            };
+            let mut wanted: HashSet<&str> = asked.iter().map(String::as_str).collect();
+            let mut has = HashSet::new();
+            store.with(|rows| {
+                for row in rows {
+                    // The rest of a long list is not looked at.
+                    if wanted.is_empty() {
+                        break;
+                    }
+                    if let Some(found) = wanted.take(key(row)) {
+                        if !disabled(row) {
+                            has.insert(found);
+                        }
+                    }
+                }
+            });
+            asked
+                .iter()
+                .filter(|k| has.contains(k.as_str()))
+                .cloned()
+                .collect()
+        })
     }
 
     /// The live prop `name` (see [`super::PropSpec::live`]), as `read` makes
