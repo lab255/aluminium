@@ -911,7 +911,9 @@ fn the_users_columns_are_reported_and_can_be_given_back() {
         let columns = &ui.table(id).model.as_ref().unwrap().columns;
         columns.iter().map(|c| (c.title.clone(), c.width)).collect()
     };
-    let size = shown(&ui)[1].1;
+    // The other column takes the width the user's leaves.
+    let width: f32 = shown(&ui).iter().map(|c| c.1).sum();
+    let size = width - 200.0;
     let reported = |ui: &mut HeadlessUi| match &heard(ui)[..] {
         [AppEvent::Node {
             kind: NodeEventKind::ColumnsChanged(columns),

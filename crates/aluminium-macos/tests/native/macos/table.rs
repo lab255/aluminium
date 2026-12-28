@@ -1265,8 +1265,15 @@ fn flexible_columns_end_at_the_tables_edge() {
                 width,
                 "kit {kit}, {style:?} at {width}"
             );
-            let widths: Vec<f64> = table.tableColumns().iter().map(|c| c.width()).collect();
-            println!("kit {kit}, {style:?} at {width}: {widths:?}");
+            // AppKit's padding is as wide after the last column as before
+            // the first.
+            let before = table.rectOfColumn(0).origin.x;
+            let last = table.rectOfColumn(table.numberOfColumns() - 1);
+            assert_eq!(
+                last.origin.x + last.size.width + before,
+                width,
+                "kit {kit}, {style:?} at {width}: the last column's end"
+            );
         }
     }
 }
