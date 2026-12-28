@@ -1291,8 +1291,15 @@ fn focus(d: &MacosTestDriver, id: WidgetId) {
 /// A row's detail, drawn by a label over the row, has the colour the row's
 /// own second line would have: on the accent, on the grey selection of a
 /// table without the focus, and on the grey one AppKit draws while the
-/// window is not the key one.
+/// window is not the key one. The app's own texts beside it keep theirs, also
+/// where that is the very colour the kit gives a row's text in some state, and
+/// in a row that is built again.
 fn a_hosted_detail_reads_on_the_selection_drawn() {
+    const OWN: [(&str, Color); 3] = [
+        ("white", Color::Rgba(Rgba::rgb(255, 255, 255))),
+        ("secondary", Color::System(SystemColor::SecondaryLabel)),
+        ("label", Color::System(SystemColor::Label)),
+    ];
     let selected = signal(Some(1u32));
     let mut d = driver(
         App::new().window(
@@ -1301,10 +1308,16 @@ fn a_hosted_detail_reads_on_the_selection_drawn() {
                     .child(TextInput::new())
                     .child(
                         List::new(
-                            || (0..5u32).collect(),
+                            || (0..200u32).collect(),
                             |i: &u32| *i,
                             |i: &u32| {
-                                ListRow::new(format!("Machine {i}")).detail(format!("detail {i}"))
+                                let i = *i;
+                                let own = |(name, color)| {
+                                    View::from(Text::new(format!("{name} {i}")).color(color))
+                                };
+                                ListRow::new(format!("Machine {i}"))
+                                    .detail(format!("detail {i}"))
+                                    .accessory(Row::new().children(OWN.map(own)))
                             },
                         )
                         .label("Machines")
@@ -1337,33 +1350,82 @@ fn a_hosted_detail_reads_on_the_selection_drawn() {
     ));
     let dark = Some(objc2_app_kit::NSColor::labelColor());
     let rest = Some(objc2_app_kit::NSColor::secondaryLabelColor());
+    let own = |at: &str| {
+        for i in [1u32, 2] {
+            let is = |name: &str| {
+                label(&table, &format!("{name} {i}"))
+                    .expect("a text")
+                    .textColor()
+            };
+            assert_eq!(is("white"), white, "{at}: the app's white in row {i}");
+            assert_eq!(
+                is("secondary"),
+                rest,
+                "{at}: the app's secondary in row {i}"
+            );
+            assert_eq!(is("label"), dark, "{at}: the app's label colour in row {i}");
+        }
+    };
     make_key(&mut d, W);
     let field = nth(&d, WidgetKind::TextInput, 0);
     focus(&d, field);
     d.pump(SETTLE);
     assert!(!row(1).isEmphasized());
     assert_eq!((text(1), text(2)), (dark.clone(), rest.clone()), "no focus");
+    own("no focus");
     focus(&d, id);
     d.pump(SETTLE);
     assert!(row(1).isEmphasized(), "the table has the focus");
     assert_eq!((text(1), text(2)), (white.clone(), rest.clone()), "focus");
+    own("focus");
     // As AppKit tells the rows when the window stops being the key one.
     for i in 0..5 {
         row(i).setEmphasized(false);
     }
     assert_eq!((text(1), text(2)), (dark.clone(), rest.clone()), "inactive");
+    own("inactive");
     // The app selects another row meanwhile.
     selected.set(Some(2));
     let batch = d.core().flush();
     d.apply(batch);
     d.pump(SETTLE);
     if !row(2).isEmphasized() {
-        assert_eq!((text(1), text(2)), (rest.clone(), dark), "moved, inactive");
+        assert_eq!(
+            (text(1), text(2)),
+            (rest.clone(), dark.clone()),
+            "moved, inactive"
+        );
     }
+    own("moved");
     for i in 0..5 {
         row(i).setEmphasized(true);
     }
-    assert_eq!((text(1), text(2)), (rest, white), "active again");
+    assert_eq!(
+        (text(1), text(2)),
+        (rest.clone(), white.clone()),
+        "active again"
+    );
+    own("active again");
+    // The rows go out of sight in the grey state, and are built again, in
+    // views that showed others meanwhile.
+    for i in 0..5 {
+        row(i).setEmphasized(false);
+    }
+    for (to, seen) in [(150, false), (0, true)] {
+        table.scrollRowToVisible(to);
+        d.pump(SETTLE);
+        assert_eq!(
+            label(&table, "detail 2").is_some(),
+            seen,
+            "scrolled to {to}"
+        );
+    }
+    for emphasized in [false, true] {
+        row(2).setEmphasized(emphasized);
+        let fill = if emphasized { &white } else { &dark };
+        assert_eq!((text(1), &text(2)), (rest.clone(), fill), "built again");
+        own("built again");
+    }
 }
 
 /// A right click on a row asks for the row's menu (`RowMenuRequested`):

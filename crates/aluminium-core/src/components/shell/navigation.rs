@@ -437,24 +437,27 @@ fn badge_view(badge: Bound<String>) -> View {
         crate::reactive::use_context::<crate::components::content::DrawnState>()
             .and_then(|row| row.on_selection())
     };
+    let plain = untrack(|| theme.with(|t| !badge_is_pill(t.idiom.platform)));
+    let mut count = Text::dynamic(move || text.get())
+        .text_style(TextRole::Caption)
+        .dynamic_color(move || {
+            theme.with(|t| match badge_is_pill(t.idiom.platform) {
+                true => (t.components.badge.rest.foreground).unwrap_or(ColorToken::OnAccent.into()),
+                false => on_selection()
+                    .map_or(ColorToken::SecondaryLabel.into(), crate::theme::Color::from),
+            })
+        });
+    if plain {
+        count
+            .el_mut()
+            .handlers
+            .set_row_text(crate::rows::RowText::Title);
+    }
     let surface = crate::components::content::paint_with(
         Surface::new()
             .padding((Space::Xs, Space::Xxs))
             .hidden(hidden)
-            .child(
-                Text::dynamic(move || text.get())
-                    .text_style(TextRole::Caption)
-                    .dynamic_color(move || {
-                        theme.with(|t| match badge_is_pill(t.idiom.platform) {
-                            true => (t.components.badge.rest.foreground)
-                                .unwrap_or(ColorToken::OnAccent.into()),
-                            false => on_selection().map_or(
-                                ColorToken::SecondaryLabel.into(),
-                                crate::theme::Color::from,
-                            ),
-                        })
-                    }),
-            ),
+            .child(count),
         |t| match badge_is_pill(t.idiom.platform) {
             true => t.components.badge,
             false => ComponentStyle::default(),

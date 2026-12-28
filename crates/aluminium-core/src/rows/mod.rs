@@ -17,6 +17,17 @@ pub mod selection;
 pub mod step;
 pub mod store;
 
+/// Which of its row's own texts a label in a table's hosted cell is drawn as
+/// ([`UiCore::row_text`](crate::UiCore::row_text)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum RowText {
+    /// As the row's title.
+    Title,
+    /// As the row's second line.
+    Detail,
+}
+
 pub use self::core::{Effects, Info, Out, Overscan, Pin, RowContent, RowSource, RowsCore, Stats};
 pub use keys::RowKeys;
 pub use selection::{

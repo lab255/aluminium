@@ -2707,13 +2707,14 @@ fn row_trailing(
     let Some(detail) = detail else {
         return accessory;
     };
-    let detail: View = row_prop(
-        Text::new(detail),
-        Prop::TextColor(None),
-        look,
-        row_state,
-        |p| Prop::TextColor(Some(p.subtitle)),
-    )
+    let mut detail = Text::new(detail);
+    detail
+        .el_mut()
+        .handlers
+        .set_row_text(crate::rows::RowText::Detail);
+    let detail: View = row_prop(detail, Prop::TextColor(None), look, row_state, |p| {
+        Prop::TextColor(Some(p.subtitle))
+    })
     .into();
     Some(match accessory {
         None => detail,

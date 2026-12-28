@@ -5,22 +5,24 @@
 //! accent while the table has the focus. AppKit also draws the selection
 //! grey while the window is not the key one, which moves no focus
 //! (`focus.rs`), and white on that grey is unreadable. So in a row drawn
-//! grey, a label in one of the look's colours for the accent takes the
-//! same text's colour for the grey fill, and gets its own back with the
-//! accent.
+//! grey, a label the kit draws as one of the row's own texts
+//! (`UiCore::row_text`) takes that text's colour for the grey fill, and gets
+//! its own back with the accent. A label of the app's keeps its colour.
 
-use objc2::rc::Retained;
-use objc2::{DefinedClass, Message};
+use objc2::rc::{Retained, Weak};
+use objc2::DefinedClass;
 use objc2_app_kit::{NSColor, NSTextField, NSView};
+
+use aluminium_core::protocol::WidgetId;
+use aluminium_core::rows::RowText;
 
 use super::super::color::ns_color;
 use super::view::{AluCellView, AluRowView, AluTableView, HostLayer};
 
-/// A label drawn in another colour than the core gave it.
+/// A label drawn in another colour than the core gave it, and that one.
 pub(super) struct Recolored {
-    field: Retained<NSTextField>,
+    field: Weak<NSTextField>,
     given: Retained<NSColor>,
-    drawn: Retained<NSColor>,
 }
 
 /// `row` is selected, or drawn with the accent, or neither, since: its
@@ -48,8 +50,8 @@ pub(super) fn follow_row(row: &AluRowView) {
     }
 }
 
-/// The core gave `field` a colour: if it is hosted in a row drawn grey, it
-/// may need the other one.
+/// The core gave `field` a colour, its own from now on: if it is hosted in a
+/// row drawn grey, it may need the other one.
 pub(in super::super) fn colored(field: &NSTextField) {
     // SAFETY: plain getters on live views.
     let mut at: Option<Retained<NSView>> = unsafe { field.superview() };
@@ -60,6 +62,7 @@ pub(in super::super) fn colored(field: &NSTextField) {
             let table = unsafe { view.superview() };
             let table = table.and_then(|v| v.downcast::<AluTableView>().ok());
             if let Some((table, host)) = table.zip(below) {
+                take(&table, field);
                 if let Some(row) = super::row_view_of_host(&table, &host) {
                     follow(&table, &row, field);
                 }
@@ -80,43 +83,45 @@ fn labels(view: &NSView, f: &mut dyn FnMut(&NSTextField)) {
     }
 }
 
+/// The colour the core gave `field`, if it is drawn in another.
+fn take(table: &AluTableView, field: &NSTextField) -> Option<Retained<NSColor>> {
+    let mut all = table.ivars().recolored.borrow_mut();
+    // Labels gone since. One that is only out of the window comes back.
+    all.retain(|r| r.field.load().is_some());
+    let is = |r: &Recolored| r.field.load().is_some_and(|f| std::ptr::eq(&*f, field));
+    let at = all.iter().position(is)?;
+    Some(all.swap_remove(at).given)
+}
+
 fn follow(table: &AluTableView, row: &AluRowView, field: &NSTextField) {
-    let (look, recolored) = (&table.ivars().look, &table.ivars().recolored);
-    let known = {
-        let mut all = recolored.borrow_mut();
-        // Labels unmounted since.
-        all.retain(|r| r.field.window().is_some());
-        let known = all.iter().position(|r| std::ptr::eq(&*r.field, field));
-        known.map(|i| all.swap_remove(i))
-    };
-    // Its row no longer selected, the core gives it another colour.
-    let (Some(look), true) = (look.borrow().clone(), row.isSelected()) else {
-        return;
-    };
-    let Some(now) = field.textColor() else { return };
-    if row.isEmphasized() {
-        if let Some(r) = known.filter(|r| r.drawn == now) {
-            field.setTextColor(Some(&r.given));
+    let own = take(table, field);
+    let grey = (row.isSelected() && !row.isEmphasized())
+        .then(|| grey_of(table, field))
+        .flatten();
+    let Some(grey) = grey else {
+        if let Some(own) = own {
+            field.setTextColor(Some(&own));
         }
         return;
-    }
-    let (accent, grey) = (look.selected, look.selected_unfocused);
-    let pairs = [(accent.detail, grey.detail), (accent.title, grey.title)];
-    let grey = pairs
-        .iter()
-        .find(|(accent, _)| ns_color(*accent) == now)
-        .map(|(_, grey)| ns_color(*grey));
-    match (grey, known) {
-        (Some(drawn), _) => {
-            field.setTextColor(Some(&drawn));
-            recolored.borrow_mut().push(Recolored {
-                field: field.retain(),
-                given: now,
-                drawn,
-            });
-        }
-        // Grey already.
-        (None, Some(r)) if r.drawn == now => recolored.borrow_mut().push(r),
-        _ => {}
+    };
+    let given = own.or_else(|| field.textColor());
+    let given = given.unwrap_or_else(NSColor::labelColor);
+    field.setTextColor(Some(&grey));
+    let field = Weak::new(field);
+    let recolored = Recolored { field, given };
+    table.ivars().recolored.borrow_mut().push(recolored);
+}
+
+/// The colour on the grey selection of a `field` that is one of its row's
+/// own texts.
+fn grey_of(table: &AluTableView, field: &NSTextField) -> Option<Retained<NSColor>> {
+    // A label's tag is its widget (`text::create_label`).
+    let id = WidgetId(u64::try_from(field.tag()).ok()?);
+    let text = table.ivars().shared.upgrade()?.core.row_text(id)?;
+    let look = table.ivars().look.borrow().clone()?;
+    match text {
+        RowText::Title => Some(ns_color(look.selected_unfocused.title)),
+        RowText::Detail => Some(ns_color(look.selected_unfocused.detail)),
+        _ => None,
     }
 }

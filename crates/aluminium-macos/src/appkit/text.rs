@@ -30,8 +30,11 @@ use super::toolbar::ToolbarDelegate;
 use super::widget::{NativeWidget, WidgetEntry};
 use super::UNBOUNDED;
 
-pub(super) fn create_label(mtm: MainThreadMarker) -> NativeWidget {
+pub(super) fn create_label(mtm: MainThreadMarker, id: WidgetId) -> NativeWidget {
     let label = AluLabel::empty(mtm);
+    // What a table asks the core about the labels in its rows by
+    // (`table/hosted_text.rs`).
+    label.setTag(id.0 as isize);
     // Support embedded newlines by default; `Wrap` switches the
     // line-break mode.
     label.setUsesSingleLineMode(false);
