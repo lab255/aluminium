@@ -102,8 +102,9 @@ const WEB_SETTLE: Duration = Duration::from_millis(2000);
 
 /// Run `script` in web view `id`'s page, returning once WebKit has.
 fn run_in_page(driver: &mut GtkTestDriver, id: WidgetId, script: &str) -> Result<(), String> {
+    // The first page's process can take seconds to start.
     driver
-        .evaluate_js(id, &format!("({script}, \"\")"), WEB_SETTLE)
+        .evaluate_js(id, &format!("({script}, \"\")"), WEB_LOAD_WAIT)
         .map(drop)
 }
 

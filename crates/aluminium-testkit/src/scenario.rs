@@ -1892,6 +1892,11 @@ pub trait ScenarioTarget {
         self.web_messages(id)
     }
 
+    /// Called at the end of a step that did what it should, before its tree
+    /// is checked: wait for what a web page still has to report. By default
+    /// there is nothing to wait for.
+    fn wait_for_pages(&mut self) {}
+
     /// How many load failures web view `id` has reported, waiting, on a
     /// real backend, until there are `at_least` or its loads give up
     /// ([`Step::ExpectWebFailures`]). The default cannot read them back.
@@ -3135,6 +3140,9 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 }
             }
         };
+        if outcome.is_ok() {
+            target.wait_for_pages();
+        }
         // The comparison is checked even when the step failed: a step
         // failure (a missing hook, say) must not hide that the platform also
         // disagrees with the reference, so the mismatch decides the kind.

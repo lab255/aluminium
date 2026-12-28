@@ -342,9 +342,8 @@ const MENU_LIMIT: Duration = Duration::from_secs(2);
 /// waits for a native load to give up: a name that never resolves can take
 /// the resolver's whole timeout.
 const WEB_FAILURE_WAIT: Duration = Duration::from_secs(20);
-/// How long [`Step::ExpectWebMessages`](crate::Step::ExpectWebMessages)
-/// waits for a page to take the messages it should have.
-const WEB_MESSAGE_WAIT: Duration = Duration::from_secs(10);
+/// [`DriverTarget::page_wait`]'s default.
+const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
 /// How many wheel notches may bring a widget into view.
 const WHEEL_LIMIT: usize = 200;
 
@@ -357,6 +356,10 @@ pub struct DriverTarget<D> {
     /// settles. This is a wall-clock budget, not scenario time (see the
     /// module docs).
     pub settle: Duration,
+    /// How long a step waits for a web page: for the messages it should
+    /// have, and for what it reports to show in a compared tree. The page
+    /// is a process of its own, and the native loop is idle meanwhile.
+    pub page_wait: Duration,
     /// Compare every tree read with the shadow's (see the module docs).
     pub compare: bool,
     /// Without [`compare`](Self::compare), still require the driver's core
@@ -465,6 +468,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
             driver,
             shadow,
             settle: Duration::from_millis(50),
+            page_wait: WEB_PAGE_WAIT,
             compare,
             check_ids: true,
             live,
@@ -1385,7 +1389,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         id: WidgetId,
         at_least: usize,
     ) -> Result<Vec<String>, String> {
-        let deadline = Instant::now() + WEB_MESSAGE_WAIT;
+        let deadline = Instant::now() + self.page_wait;
         while self.web_messages(id)?.len() < at_least && Instant::now() < deadline {
             self.driver.pump(Duration::from_millis(20));
         }
@@ -1393,6 +1397,21 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.driver.pump(Duration::from_millis(200));
         self.sync_scroll_metrics();
         self.web_messages(id)
+    }
+
+    /// A page's message, title or navigation can come after the script that
+    /// caused it has answered: a message waits in the page until the page is
+    /// bound, for one. A tree that differs for longer than that is wrong.
+    fn wait_for_pages(&mut self) {
+        let widgets = &self.shadow.ui.widgets;
+        if !self.compare || !widgets.values().any(|w| w.kind == WidgetKind::WebView) {
+            return;
+        }
+        let deadline = Instant::now() + self.page_wait;
+        while !self.tree().problems.is_empty() && Instant::now() < deadline {
+            self.driver.pump(Duration::from_millis(20));
+            self.retire();
+        }
     }
 
     /// Natively ([`TestDriverExt::web_failures`]), waiting for a load to
