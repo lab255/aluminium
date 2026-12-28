@@ -3405,7 +3405,8 @@ impl HeadlessUi {
     /// gets `Down` if it reports [`PointerMask::PRESS`], and then holds the
     /// capture until the `Up` of the same button: moves and the `Up` go to
     /// it wherever the pointer is. A press while another button holds the
-    /// capture is ignored. A primary press on a table's row focuses the
+    /// capture is ignored. A disabled widget takes the press and nothing comes
+    /// of it, as in a real window. A primary press on a table's row focuses the
     /// table, and one on a text field in a cell focuses the field. Returns
     /// the widget under the pointer.
     pub fn pointer_down_with(
@@ -3431,6 +3432,9 @@ impl HeadlessUi {
             self.press_row = None;
         }
         let target = self.hit_test(window, x, y)?;
+        if !self.widgets[&target].enabled {
+            return Some(target);
+        }
         if button == PointerButton::Primary {
             self.press_target = Some(target);
             // On macOS a Control-click is the context menu's, as in a list.
@@ -3535,6 +3539,7 @@ impl HeadlessUi {
                 && self.window_of(pressed) == window
                 && self.widgets[&pressed].kind == WidgetKind::Surface
                 && self.widgets[&pressed].clickable
+                && self.widgets[&pressed].enabled
                 && !self.is_hidden(pressed);
             if clickable {
                 self.event(Event::Clicked { id: pressed });

@@ -2487,7 +2487,9 @@ fn anchor_app(
                             .hidden(move || anchor.get() == Anchor::InHidden)
                             .child(Dyn::new(button)),
                     )
-                    .child(Text::dynamic(move || format!("dismissed {}", dismissed.get())))
+                    .child(Text::dynamic(move || {
+                        format!("dismissed {}", dismissed.get())
+                    }))
                     .into()
             })
             .size(400.0, 300.0),

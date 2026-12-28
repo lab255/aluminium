@@ -2235,10 +2235,12 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
     assert!(ui.find_by_text(&format!("Info {row}")).is_none());
 }
 
-/// A press on a disabled row focuses the list, as the native tables do,
-/// and selects nothing: the same with or without `BuildRows::Visible`.
+/// A press on a disabled row selects nothing, with or without
+/// `BuildRows::Visible`. The native table is what is pressed there, and
+/// takes the focus; a row of its own is a disabled widget, and nothing comes
+/// of its press.
 #[test]
-fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
+fn a_press_on_a_disabled_row_selects_nothing() {
     for build in [None, Some(BuildRows::Visible)] {
         let items = signal(vms(5));
         let selection = signal(Some(1u32));
@@ -2257,8 +2259,9 @@ fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
                 .child(list)
                 .into()
         });
-        ui.focus(ui.find_by_text("Before").unwrap());
-        let list = match build {
+        let before = ui.find_by_text("Before").unwrap();
+        ui.focus(before);
+        let focused = match build {
             Some(_) => {
                 let table = the_table(&ui);
                 ui.click_row(table, 2);
@@ -2266,10 +2269,10 @@ fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
             }
             None => {
                 list::press(&mut ui, "vm 2", Modifiers::NONE);
-                list::list_widget(&ui)
+                before
             }
         };
-        assert_eq!(ui.focused(), Some(list), "{build:?}: the list takes focus");
+        assert_eq!(ui.focused(), Some(focused), "{build:?}");
         assert_eq!(selection.get(), Some(1), "{build:?}: nothing selected");
     }
 }
