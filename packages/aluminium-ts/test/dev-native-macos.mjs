@@ -97,6 +97,9 @@ try {
     await until(`save ${i}`, () => results.length === i);
     const { outcome, runtimeErrors, lost } = results[i - 1];
     assert.deepEqual([outcome, runtimeErrors, lost.remounted], ['applied', [], []]);
+    // One look at least that began after this save, however slow looking is.
+    const before = looks;
+    await until(`a look after save ${i}`, () => looks > before + 1);
   }
   await sleep(300);
   saving = false;

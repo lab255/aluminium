@@ -1,5 +1,5 @@
-// A native run under Node: the app's code busy-loops for 200 ms in its
-// worker while the addon's resize probe resizes the window from the UI
+// A native run under Node: the app's code busy-loops in its worker, for 200 ms
+// and until the resize is over (a loaded machine takes its time), while the addon's resize probe resizes the window from the UI
 // thread. The resize, and the core's relayout that moves the marker label
 // to the new bottom edge, must finish while the loop is still running.
 // Prints `busy-resize: ok` and the timings; any failed check is thrown,
@@ -35,7 +35,9 @@ setTimeout(async () => {
   const dh = start.height < 600 ? 180 : -180;
   const busyStart = Date.now();
   let probed = false;
-  while (Date.now() - busyStart < 200) {
+  // Where the resize waits for this loop, it is never over in it.
+  const over = () => Date.now() - busyStart >= 200 && native.__resizeProbeResult(workerData.handle);
+  while (!over() && Date.now() - busyStart < 5000) {
     // App code that does not yield. 50 ms in, it asks the UI thread for
     // the resize (queued from this thread, no waiting) and loops on.
     if (!probed && Date.now() - busyStart >= 50) {

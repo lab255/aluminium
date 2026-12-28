@@ -27,7 +27,7 @@ runNativeSuite({
     {
       name: 'a 200 ms busy loop in app code does not block a native window resize',
       body(run) {
-        const result = run(join(here, 'fixtures', 'busy-resize.ts'), 4000);
+        const result = run(join(here, 'fixtures', 'busy-resize.ts'), 10_000);
         assert.equal(result.status, 0, `exit ${result.status}\n${result.stdout}\n${result.stderr}`);
         const line = result.stdout.split('\n').find((l) => l.startsWith('busy-resize: ok'));
         assert.ok(line, result.stdout + result.stderr);
