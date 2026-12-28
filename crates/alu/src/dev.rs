@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 #[derive(Args)]
@@ -63,6 +63,7 @@ pub struct DevArgs {
 
 /// What ends the process so that it can start again with the same arguments.
 static RESTART: AtomicBool = AtomicBool::new(false);
+static START: Once = Once::new();
 
 pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
     let quit: Arc<Mutex<Option<DevClient>>> = Arc::default();
@@ -81,7 +82,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
         // The app ends its own way, if it still can.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(3));
-            restart_once(start_again);
+            restart_once(&START, start_again);
         });
     }));
     let session = DevSession::new(options);
@@ -137,7 +138,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
         script.app.run()?;
     }
     if RESTART.load(Ordering::SeqCst) {
-        restart_once(start_again);
+        restart_once(&START, start_again);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -157,16 +158,16 @@ fn headless(script: ScriptApp) {
 
 /// The normal exit and its timeout can both get here. On Windows the
 /// parent stays alive waiting for the child, even after a timely exit.
-fn restart_once(start: impl FnOnce()) {
-    static START: std::sync::Once = std::sync::Once::new();
-    START.call_once(start);
+fn restart_once(once: &Once, start: impl FnOnce()) {
+    once.call_once(start);
 }
 
 #[test]
 fn exit_and_timeout_start_one_replacement() {
+    let once = Once::new();
     let mut starts = 0;
-    restart_once(|| starts += 1);
-    restart_once(|| starts += 1);
+    restart_once(&once, || starts += 1);
+    restart_once(&once, || starts += 1);
     assert_eq!(starts, 1);
 }
 

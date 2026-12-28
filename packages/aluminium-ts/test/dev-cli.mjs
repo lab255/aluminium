@@ -96,13 +96,17 @@ export function devCliTests(test, cli) {
     }
   };
   const crlf = (word) => "import { signal } from 'aluminium';\r\nconst n = signal(0);\r\nexport const label = '" + word + "' + n.get();\r\n";
+  // Isolate the fake hosts and their changes to globals.
+  const simulated = (name, file, ...args) => typeof Bun === 'undefined' && test(name, () => {
+    const script = fileURLToPath(new URL(file, import.meta.url));
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  });
   return [
-    // Isolate each test host because dev mode replaces Promise.prototype.then.
-    ...['drive', 'UNC'].map((kind) => typeof Bun === 'undefined' && test('a Windows ' + kind + ' stack names the source file', () => {
-      const script = fileURLToPath(new URL('../../aluminium-node/test/dev-stack.mjs', import.meta.url));
-      const result = spawnSync(process.execPath, [script, kind], { encoding: 'utf8' });
-      assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-    })),
+    ...['drive', 'UNC'].map((kind) => simulated(
+      'a Windows ' + kind + ' stack names the source file', '../../aluminium-node/test/dev-stack.mjs', kind,
+    )),
+    simulated('Bun gets importable Windows paths for pins and packages', './dev-paths.mjs'),
     test('dev keeps signals across a CRLF save', withDev(
       crlf('one'),
       ['--json'],

@@ -17,7 +17,7 @@ const app = install({
   root,
   entry: path,
   timers: [],
-  mapStack: (stack) => stack,
+  mapStack: (stack) => stack + `\n    at async ${url}?alu-gen=0:3:9`,
   failure: () => null,
   reply() {},
   source(version, file) {
@@ -31,3 +31,4 @@ const app = install({
 const error = await app.first().catch((e) => e.dev);
 assert.deepEqual(reads, [[0, path]]);
 assert.deepEqual(error.at, { path, line: 2, column: 7 });
+assert.deepEqual(error.stack.at(-1), { path, line: 3, column: 9 });
