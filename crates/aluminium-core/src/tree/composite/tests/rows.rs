@@ -1773,6 +1773,47 @@ fn cells_of_two_subjects_are_told_of_apart() {
     assert_eq!(told, apart);
 }
 
+/// A slider in a row is dragged as the node goes on to rows of something else:
+/// the row is held no longer, whether its release comes late or never, and the
+/// drag of the slider there is now holds it.
+#[test]
+fn a_drag_does_not_hold_a_row_of_something_else() {
+    for way in WAYS
+        .into_iter()
+        .filter(|way| *way == ("Table", "Visible", true))
+    {
+        for released in [false, true] {
+            let mut ui = views_of(way);
+            let shown = |ui: &mut HeadlessUi| -> Vec<u64> {
+                let (wanted, ..) = cells(&heard(ui));
+                wanted.iter().map(|c| c.1).collect()
+            };
+            assert_eq!(shown(&mut ui), [71, 72], "{way:?}");
+            let table = table(&ui);
+            let row = ui.table(table).row(0).unwrap().id;
+            let put = |ui: &mut HeadlessUi, view, subject: Option<i64>| {
+                let rows = Value::List(vec![view_row(way.0, "a", view)]);
+                let mut ops = vec![prop(1, "items", rows)];
+                ops.extend(subject.map(|n| prop(1, "subject", Value::Int(n))));
+                apply(ui, &ops);
+            };
+            ui.hold_row(table, row, true);
+            put(&mut ui, 73, Some(1));
+            assert_eq!(shown(&mut ui), [73], "{way:?}");
+            if released {
+                ui.hold_row(table, row, false);
+            }
+            put(&mut ui, 74, None);
+            assert_eq!(shown(&mut ui), [74], "{way:?}: held still");
+            ui.hold_row(table, row, true);
+            put(&mut ui, 75, None);
+            assert_eq!(shown(&mut ui), [], "{way:?}: not held");
+            ui.hold_row(table, row, false);
+            ui.flush();
+        }
+    }
+}
+
 /// The editor of a row has the focus, and the node goes on to rows of
 /// something else with the same key: the editor is of the row before, so it
 /// goes, with what was typed in it. Within one record it stays.

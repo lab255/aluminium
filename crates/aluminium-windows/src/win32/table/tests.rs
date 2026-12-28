@@ -482,14 +482,39 @@ fn a_hosted_view_lies_on_its_rows_fill() {
     assert_eq!(behind(other), on(look.row.background), "another row's view");
 }
 
-/// A hosted slider held mid-drag holds its row (`RowHeld`) while it is
-/// scrolled out of view, and lets go when the drag ends.
-#[test]
-fn a_hosted_slider_mid_drag_holds_its_row() {
+/// The middle of the thumb of `slider`, in its window.
+fn thumb(driver: &Win32TestDriver, slider: WidgetId) -> (f32, f32) {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::MapWindowPoints;
     use windows::Win32::UI::Controls::TBM_GETTHUMBRECT;
     use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+    let hwnd = driver.session().shared.state.borrow().widgets[&slider.0].hwnd;
+    let root = driver.window_hwnd(W).unwrap();
+    let scale = driver.window_scale(W);
+    let mut thumb = RECT::default();
+    // SAFETY: a live trackbar; the rect is valid for the reply.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            TBM_GETTHUMBRECT,
+            None,
+            Some(windows::Win32::Foundation::LPARAM(
+                &mut thumb as *mut RECT as isize,
+            )),
+        );
+        let mut p = [POINT {
+            x: (thumb.left + thumb.right) / 2,
+            y: (thumb.top + thumb.bottom) / 2,
+        }];
+        MapWindowPoints(Some(hwnd), Some(root), &mut p);
+        (p[0].x as f32 / scale, p[0].y as f32 / scale)
+    }
+}
+
+/// A hosted slider held mid-drag holds its row (`RowHeld`) while it is
+/// scrolled out of view, and lets go when the drag ends.
+#[test]
+fn a_hosted_slider_mid_drag_holds_its_row() {
     let _serial = serial();
     let mut driver = start(
         App::new().window(
@@ -509,27 +534,7 @@ fn a_hosted_slider_mid_drag_holds_its_row() {
     );
     let id = table_of(&driver);
     let slider = hosted(&driver, WidgetKind::Slider, 1);
-    let hwnd = driver.session().shared.state.borrow().widgets[&slider.0].hwnd;
-    let root = driver.window_hwnd(W).unwrap();
-    let scale = driver.window_scale(W);
-    let mut thumb = RECT::default();
-    // SAFETY: a live trackbar; the rect is valid for the reply.
-    let (x, y) = unsafe {
-        SendMessageW(
-            hwnd,
-            TBM_GETTHUMBRECT,
-            None,
-            Some(windows::Win32::Foundation::LPARAM(
-                &mut thumb as *mut RECT as isize,
-            )),
-        );
-        let mut p = [POINT {
-            x: (thumb.left + thumb.right) / 2,
-            y: (thumb.top + thumb.bottom) / 2,
-        }];
-        MapWindowPoints(Some(hwnd), Some(root), &mut p);
-        (p[0].x as f32 / scale, p[0].y as f32 / scale)
-    };
+    let (x, y) = thumb(&driver, slider);
     driver.take_events();
     driver
         .pointer_down(W, (x, y), PointerButton::Primary, Modifiers::NONE)
@@ -554,6 +559,70 @@ fn a_hosted_slider_mid_drag_holds_its_row() {
     driver.pump(SETTLE);
     let events = driver.take_events();
     assert!(held(&events, false), "the row was not let go: {events:?}");
+    assert!(driver.take_error().is_none());
+}
+
+/// A slider that goes in the middle of its drag lets go of its row,
+/// and the drag of the one that is there next holds the row again.
+#[test]
+fn a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row() {
+    let _serial = serial();
+    let there = signal(true);
+    let mut driver = start(
+        App::new().window(
+            Window::new("Levels", move || {
+                Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                    .label("Levels")
+                    .column(TableColumn::new("level", "Level", move |_: &u32| {
+                        Cell::view(move || {
+                            Dyn::new(move || match there.get() {
+                                true => Slider::new(0.0, 100.0).into(),
+                                false => Text::new("none").into(),
+                            })
+                        })
+                    }))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&driver);
+    let held = |events: Vec<Event>| -> Vec<bool> {
+        let of = |e: &Event| match e {
+            Event::RowHeld { id: t, held, .. } if *t == id => Some(*held),
+            _ => None,
+        };
+        events.iter().filter_map(of).collect()
+    };
+    let show = |driver: &mut Win32TestDriver, on: bool| {
+        there.set(on);
+        let batch = driver.core().flush();
+        driver.apply_mutations(batch).unwrap();
+        super::super::dispatch::pump(&driver.session().shared);
+        driver.pump(SETTLE);
+    };
+    for round in 0..2 {
+        let slider = hosted(&driver, WidgetKind::Slider, 1);
+        let (x, y) = thumb(&driver, slider);
+        driver.take_events();
+        driver
+            .pointer_down(W, (x, y), PointerButton::Primary, Modifiers::NONE)
+            .unwrap();
+        driver
+            .pointer_move(W, (x + 20.0, y), Modifiers::NONE)
+            .unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(held(driver.take_events()), [true], "round {round}");
+        show(&mut driver, false);
+        assert!(!driver.widgets().contains(&slider), "round {round}");
+        assert_eq!(held(driver.take_events()), [false], "round {round}");
+        driver
+            .pointer_up(W, (x + 20.0, y), PointerButton::Primary, Modifiers::NONE)
+            .unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(held(driver.take_events()), [] as [bool; 0], "round {round}");
+        show(&mut driver, true);
+    }
     assert!(driver.take_error().is_none());
 }
 

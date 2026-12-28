@@ -54,6 +54,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_hosted_slider_mid_drag_holds_its_row,
     ),
     (
+        "table::a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row",
+        a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row,
+    ),
+    (
         "table::accessibility_reaches_row_5000_of_a_table",
         accessibility_reaches_row_5000_of_a_table,
     ),
@@ -486,6 +490,24 @@ fn a_hosted_field_keeps_text_focus_and_marked_text_out_of_view() {
     assert!(focused(&d));
 }
 
+/// Where `slider` is, a fraction of its width along, in the root's top-left
+/// coordinates.
+fn at(d: &MacosTestDriver, slider: WidgetId, part: f64) -> (f32, f32) {
+    let view = d.view(slider).unwrap();
+    let root = d.window(W).unwrap().contentView().unwrap();
+    let bounds = view.bounds();
+    let point = root.convertPoint_fromView(
+        NSPoint::new(bounds.size.width * part, bounds.size.height / 2.0),
+        Some(&view),
+    );
+    let y = if root.isFlipped() {
+        point.y
+    } else {
+        root.bounds().size.height - point.y
+    };
+    (point.x as f32, y as f32)
+}
+
 /// A hosted slider held mid-drag holds its row (`RowHeld`) while the table
 /// scrolls it out of view, and lets go when the drag ends; a press that
 /// ends holds nothing.
@@ -509,23 +531,6 @@ fn a_hosted_slider_mid_drag_holds_its_row() {
     );
     let id = table_of(&d);
     make_key(&mut d, W);
-    // Where the slider of row 1 is, a fraction of its width along, in the
-    // root's top-left coordinates.
-    let at = |d: &MacosTestDriver, slider: WidgetId, part: f64| {
-        let view = d.view(slider).unwrap();
-        let root = d.window(W).unwrap().contentView().unwrap();
-        let bounds = view.bounds();
-        let point = root.convertPoint_fromView(
-            NSPoint::new(bounds.size.width * part, bounds.size.height / 2.0),
-            Some(&view),
-        );
-        let y = if root.isFlipped() {
-            point.y
-        } else {
-            root.bounds().size.height - point.y
-        };
-        (point.x as f32, y as f32)
-    };
     let slider = nth(&d, WidgetKind::Slider, 1);
     // A press that ends: the row is free.
     let (x, y) = at(&d, slider, 0.5);
@@ -554,6 +559,66 @@ fn a_hosted_slider_mid_drag_holds_its_row() {
     assert!(d.widget_ids().contains(&slider), "the dragged slider went");
     // The release lets go: the row goes with the others out of view.
     d.pointer_up(W, x1, y0, Primary).unwrap();
+    assert!(
+        d.pump_until(Duration::from_secs(5), |d| !d
+            .widget_ids()
+            .contains(&slider)),
+        "the row was not let go"
+    );
+}
+
+/// A slider that goes in the middle of its drag leaves its row held no longer
+/// than to the release, and the drag of the one that is there next holds the
+/// row again.
+fn a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row() {
+    use aluminium_core::protocol::PointerButton::Primary;
+    let there = signal(true);
+    let mut d = driver(
+        App::new().window(
+            Window::new("Levels", move || {
+                Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                    .label("Levels")
+                    .column(TableColumn::new("level", "Level", move |_: &u32| {
+                        Cell::view(move || {
+                            Dyn::new(move || match there.get() {
+                                true => Slider::new(0.0, 100.0).into(),
+                                false => Text::new("none").into(),
+                            })
+                        })
+                    }))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    make_key(&mut d, W);
+    let show = |d: &mut MacosTestDriver, on: bool| {
+        there.set(on);
+        let batch = d.core().flush();
+        d.apply(batch);
+        d.pump(SETTLE);
+    };
+    let slider = nth(&d, WidgetKind::Slider, 1);
+    let (x0, y) = at(&d, slider, 0.2);
+    let (x1, _) = at(&d, slider, 0.6);
+    d.pointer_down(W, x0, y, Primary).unwrap();
+    d.pointer_move(W, x1, y).unwrap();
+    d.pump(SETTLE);
+    show(&mut d, false);
+    assert!(!d.widget_ids().contains(&slider));
+    d.pointer_up(W, x1, y, Primary).unwrap();
+    show(&mut d, true);
+    // The next drag holds the row out of view, and its release lets go.
+    let slider = nth(&d, WidgetKind::Slider, 1);
+    d.pointer_down(W, x0, y, Primary).unwrap();
+    d.pointer_move(W, x1, y).unwrap();
+    d.pump(SETTLE);
+    d.scroll_table(id, 150).unwrap();
+    d.pump(SETTLE);
+    assert!(!d.table_rows_in_view(id).unwrap().contains(&1));
+    assert!(d.widget_ids().contains(&slider), "the row was not held");
+    d.pointer_up(W, x1, y, Primary).unwrap();
     assert!(
         d.pump_until(Duration::from_secs(5), |d| !d
             .widget_ids()

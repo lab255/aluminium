@@ -2161,6 +2161,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     // A web view's controller closes before its host goes (`web_view.rs`).
     super::web_view::destroyed(shared, id);
     super::log_view::destroyed(shared, id);
+    super::table::slider_goes(shared, id);
     super::table::destroyed(shared, id);
     super::cell_grid::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);

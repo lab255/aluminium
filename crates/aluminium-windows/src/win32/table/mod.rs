@@ -85,6 +85,8 @@ pub(super) struct Tables {
     /// The row step is running: a request made meanwhile (an accessibility
     /// client's) is recorded and waits for the next one.
     stepping: bool,
+    /// The sliders in cells that the pointer drags.
+    drags: aluminium_core::backend::SliderDrags,
 }
 
 /// One table's native state.
@@ -694,23 +696,39 @@ fn cell_around(shared: &Shared, id: WidgetId) -> Option<CellKey> {
 pub(super) fn slider_scrolled(shared: &Rc<Shared>, id: WidgetId, code: u16) {
     const TB_THUMBTRACK: u16 = 5;
     const TB_ENDTRACK: u16 = 8;
-    let held = match code {
+    let begins = match code {
         TB_THUMBTRACK => true,
         TB_ENDTRACK => false,
         _ => return,
     };
+    if !begins {
+        if let Some(event) = drag_ended(shared, id) {
+            super::dispatch::dispatch_event(shared, event);
+        }
+        return;
+    }
     let Some(cell) = cell_around(shared, id) else {
         return;
     };
-    let changed = with(shared, cell.table, |t| t.state.hold(cell.row, held)).unwrap_or(false);
-    if changed {
-        super::dispatch::dispatch_event(
-            shared,
-            aluminium_core::protocol::Event::RowHeld {
-                id: cell.table,
-                row: cell.row,
-                held,
-            },
-        );
+    let began = match shared.tables.try_borrow_mut() {
+        Ok(mut tables) => tables.drags.begin(id, cell.table, cell.row),
+        Err(_) => None,
+    };
+    if let Some(event) = began {
+        super::dispatch::dispatch_event(shared, event);
+    }
+}
+
+/// Slider `id` is dragged no longer, if it was: what to report.
+fn drag_ended(shared: &Shared, id: WidgetId) -> Option<aluminium_core::protocol::Event> {
+    shared.tables.try_borrow_mut().ok()?.drags.end(id)
+}
+
+/// Widget `id` is about to be destroyed. If it is a slider that is dragged,
+/// its row is let go once the batch is done: its window's `TB_ENDTRACK`
+/// would come when the backend knows the slider no more, or not at all.
+pub(super) fn slider_goes(shared: &Shared, id: WidgetId) {
+    if let Some(event) = drag_ended(shared, id) {
+        shared.pending.borrow_mut().push_back(event);
     }
 }
