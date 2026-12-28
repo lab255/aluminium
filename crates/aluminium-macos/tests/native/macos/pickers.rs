@@ -56,6 +56,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_fields_calendar_goes_with_the_field,
     ),
     (
+        "pickers::only_the_owning_field_has_calendar_focus",
+        only_the_owning_field_has_calendar_focus,
+    ),
+    (
         "pickers::a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them",
         a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them,
     ),
@@ -600,6 +604,45 @@ fn a_fields_calendar_goes_with_the_field() {
     assert!(overlay().is_some());
     assert_eq!(text_of(&field), "AD 2025-02-03 00:00:00");
     press(&mut driver, "disable");
+}
+
+/// A calendar can cover multiple fields. Disabling a neighbour must
+/// leave the calendar open and the focus on the original field.
+fn only_the_owning_field_has_calendar_focus() {
+    for own in 0..3 {
+        let mut driver = app(|| {
+            let date = signal(day("2024-10-16"));
+            let fields = (0..3).map(|i| {
+                let enabled = signal(true);
+                Row::new()
+                    .gap(120.0)
+                    .child(DatePicker::new(date).enabled(enabled))
+                    .child(Button::new(format!("disable {i}")).on_click(move || enabled.set(false)))
+            });
+            fields
+                .fold(Column::new().padding(20.0).gap(2.0), Column::child)
+                .into()
+        });
+        let ids = of_kind(&driver, WidgetKind::DatePicker);
+        let view = driver.view(ids[own]).unwrap();
+        open_calendar(&mut driver, &view.downcast::<NSDatePicker>().unwrap());
+        let focused = |driver: &MacosTestDriver| -> Vec<usize> {
+            (0..3)
+                .filter(|&i| driver.snapshot(ids[i]).unwrap().focused)
+                .collect()
+        };
+        assert_eq!(focused(&driver), [own]);
+        // Disable the owner last.
+        for i in [(own + 1) % 3, (own + 2) % 3, own] {
+            assert!(overlay().is_some(), "{own}: open until {i}");
+            assert_eq!(focused(&driver), [own], "before {i}");
+            let id = find_text(&driver, &format!("disable {i}"));
+            driver.perform(id, NativeAction::Click);
+            driver.run_for(SETTLE);
+        }
+        assert_eq!(overlay(), None, "{own}");
+        assert!(focused(&driver).is_empty(), "{own}");
+    }
 }
 
 fn a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them() {

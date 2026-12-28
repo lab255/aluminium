@@ -229,19 +229,42 @@ impl AluDatePicker {
         self.overlay().is_some()
     }
 
-    /// The window of the calendar that is open over the field: the one that
-    /// covers it.
     fn overlay(&self) -> Option<Retained<NSWindow>> {
         let window = self.window()?;
-        let field = window.convertRectToScreen(self.convertRect_toView(self.bounds(), None));
-        window.childWindows()?.iter().find(|child| {
-            let over = child.frame();
-            is_overlay(child)
-                && over.origin.x <= field.origin.x
-                && over.origin.y <= field.origin.y
-                && over.max().x >= field.max().x
-                && over.max().y >= field.max().y
-        })
+        let open = window.childWindows()?.iter().find(|w| is_overlay(w))?;
+        let field = Self::owner(&window, open.frame())?;
+        std::ptr::eq(&*field, self).then_some(open)
+    }
+
+    /// AppKit anchors the panel near an upper corner of its field. The
+    /// panel can be narrower than that field or cover several others.
+    /// Match the nearest pair of upper corners in screen coordinates.
+    fn owner(window: &NSWindow, panel: NSRect) -> Option<Retained<Self>> {
+        let mut nearest: Option<(f64, Retained<Self>)> = None;
+        let mut views = vec![window.contentView()?];
+        while let Some(view) = views.pop() {
+            let Some(field) = view.downcast_ref::<Self>() else {
+                views.extend(view.subviews().iter());
+                continue;
+            };
+            if field.is_calendar()
+                || !field.isEnabled()
+                || field.isHiddenOrHasHiddenAncestor()
+                || !field
+                    .datePickerElements()
+                    .contains(NSDatePickerElementFlags::YearMonthDay)
+            {
+                continue;
+            }
+            let rect = window.convertRectToScreen(field.convertRect_toView(field.bounds(), None));
+            let left = (rect.origin.x - panel.origin.x).abs();
+            let right = (rect.max().x - panel.max().x).abs();
+            let distance = (rect.max().y - panel.max().y).abs() + left.min(right);
+            if nearest.as_ref().is_none_or(|(least, _)| distance < *least) {
+                nearest = Some((distance, field.retain()));
+            }
+        }
+        nearest.map(|(_, field)| field)
     }
 
     /// Whether the calendar over the field has the window's focus.
@@ -290,13 +313,11 @@ pub(super) fn field_under(
     if !is_overlay(window) {
         return None;
     }
-    widgets.iter().find_map(|(&id, entry)| {
-        let NativeWidget::DatePicker(picker) = &entry.widget else {
-            return None;
-        };
-        let overlay = picker.overlay()?;
-        std::ptr::eq(&*overlay, window).then_some(id)
-    })
+    let parent = window.parentWindow()?;
+    let field = AluDatePicker::owner(&parent, window.frame())?;
+    let id = field.ivars().id;
+    let entry = widgets.get(&id)?;
+    std::ptr::eq(entry.view(), &*field as &NSView).then_some(id)
 }
 
 /// Whether `window` is the calendar AppKit opens over a date field.
