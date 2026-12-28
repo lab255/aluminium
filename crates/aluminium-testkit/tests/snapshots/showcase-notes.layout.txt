@@ -33,7 +33,7 @@ window 1 "Notes — Work" 400x480
               Surface #31 [182,5 18x18]
                 Label #32 "0" [4,2 10x14]
       Button #33 "New Folder" [4,582 100x27]
-    Label #64 "Work" [10,4 380x19]
+    Label #64 "Work" [10,4 378x19]
     Surface #65 [0,39 400x414]
       Scroll #66 [0,0 400x414]
         Surface #67 [2,2 396x39]
@@ -96,7 +96,7 @@ window 1 "Notes — Work" 1000x640
                 Label #32 "0" [4,2 10x14]
       Button #33 "New Folder" [4,582 100x27]
     SplitView #34 [0,0 779x613]
-      Label #35 "Work" [10,4 200x19]
+      Label #35 "Work" [10,4 198x19]
       Surface #36 [0,39 220x574]
         Scroll #37 [0,0 220x574]
           Surface #38 [2,2 216x39]
@@ -119,7 +119,7 @@ window 1 "Notes — Work" 1000x640
         Label #55 "Notes in this folder appear here." [0,0 0x0] hidden
         Button #56 "New Note" [0,0 0x0] hidden
       Label #57 "12 December 2026" [18,20 522x16]
-      TextInput #58 "Design review" [20,42 518x29]
+      TextInput #58 "Design review" [23,42 512x29]
       TextArea #59 "Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions" [20,77 518x516]
   Surface #60 [0,613 1000x27]
     Surface #61 [0,0 1000x1]
@@ -162,7 +162,7 @@ window 1 "Notes — Work" 1280x900
                 Label #32 "0" [4,2 10x14]
       Button #33 "New Folder" [4,842 100x27]
     SplitView #34 [0,0 1059x873]
-      Label #35 "Work" [10,4 200x19]
+      Label #35 "Work" [10,4 198x19]
       Surface #36 [0,39 220x834]
         Scroll #37 [0,0 220x834]
           Surface #38 [2,2 216x39]
@@ -185,7 +185,7 @@ window 1 "Notes — Work" 1280x900
         Label #55 "Notes in this folder appear here." [0,0 0x0] hidden
         Button #56 "New Note" [0,0 0x0] hidden
       Label #57 "12 December 2026" [18,20 802x16]
-      TextInput #58 "Design review" [20,42 798x29]
+      TextInput #58 "Design review" [23,42 792x29]
       TextArea #59 "Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions" [20,77 798x776]
   Surface #60 [0,873 1280x27]
     Surface #61 [0,0 1280x1]
