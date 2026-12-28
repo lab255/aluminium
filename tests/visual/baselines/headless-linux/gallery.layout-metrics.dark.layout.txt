@@ -41,11 +41,11 @@ window 1 "Layout" 960x640
         Switch #209 [111,8 54x24] checked
         Surface #210 [12,40 20x135]
         Surface #211 [32,40 635x20]
-        Label #212 "Name" [32,64 35x19]
-        TextInput #213 "" [73,60 594x24]
+        Label #212 "Name" [32,64 46x19]
+        TextInput #213 "" [84,60 583x24]
         Surface #214 [32,84 635x8]
-        Label #215 "Email" [32,96 42x19]
-        TextInput #216 "" [80,92 587x24]
+        Label #215 "Email" [32,96 46x19]
+        TextInput #216 "" [84,92 583x24]
         Surface #217 [32,116 635x20]
         Surface #218 [32,136 12x19]
         Checkbox #219 "Remember me" [44,136 105x19] unchecked
