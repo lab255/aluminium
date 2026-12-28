@@ -13,7 +13,7 @@ use crate::protocol::{
 };
 use crate::reactive::{
     batch, create_scope, dispose_scope, effect, on_cleanup, run_in_scope, scope_is_alive, signal,
-    Scope, Signal,
+    without_scope, Scope, Signal,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -503,19 +503,21 @@ impl PresentationState {
 
 /// Create the signals that views read of the platform, unless they are there:
 /// before anything is built, which for an ops client is before
-/// [`init_app`]. What is built without them never hears of a change.
+/// [`init_app`]. What is built without them never hears of a change. Their
+/// scope is a root: the core that runs what asks for them may be another one.
 pub(crate) fn init_signals(host: &mut dyn PresentationHost) {
     if host.presentation().signals_scope.is_some() {
         return;
     }
-    let (scope, (env, locale, metrics, insets)) = create_scope(|| {
+    let make = || {
         (
             signal(Environment::default()),
             signal(None),
             signal(0),
             signal(HashMap::<WindowId, crate::protocol::WindowInsets>::new()),
         )
-    });
+    };
+    let (scope, (env, locale, metrics, insets)) = without_scope(|| create_scope(make));
     let state = host.presentation();
     state.signals_scope = Some(scope);
     state.environment = Some(env);
