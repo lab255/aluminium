@@ -617,31 +617,44 @@ fn a_fields_calendar_goes_with_the_field() {
 /// A calendar can cover multiple fields. Disabling a neighbour must
 /// leave the calendar open and the focus on the original field.
 fn only_the_owning_field_has_calendar_focus() {
-    for own in 0..3 {
-        let mut driver = app(|| {
+    for (own, count, bottom) in [(0, 3, false), (1, 3, false), (2, 3, false), (6, 7, true)] {
+        let mut driver = app(move || {
             let date = signal(day("2024-10-16"));
-            let fields = (0..3).map(|i| {
+            let fields = (0..count).map(|i| {
                 let enabled = signal(true);
+                let field = DatePicker::new(date).enabled(enabled);
+                // Also exercise a field wider than the calendar.
+                let field = if bottom { field.width(200.0) } else { field };
                 Row::new()
                     .gap(120.0)
-                    .child(DatePicker::new(date).enabled(enabled))
+                    .child(field)
                     .child(Button::new(format!("disable {i}")).on_click(move || enabled.set(false)))
             });
-            fields
-                .fold(Column::new().padding(20.0).gap(2.0), Column::child)
-                .into()
+            let mut column = Column::new().padding(20.0).gap(2.0);
+            if bottom {
+                column = column.child(Spacer::new()).grow();
+            }
+            fields.fold(column, Column::child).into()
         });
+        // At the bottom of the screen AppKit pushes the panel upwards.
+        if bottom {
+            driver
+                .window(WINDOW)
+                .unwrap()
+                .setFrameOrigin(NSPoint::new(60.0, 0.0));
+            driver.run_for(SETTLE);
+        }
         let ids = of_kind(&driver, WidgetKind::DatePicker);
         let view = driver.view(ids[own]).unwrap();
         open_calendar(&mut driver, &view.downcast::<NSDatePicker>().unwrap());
         let focused = |driver: &MacosTestDriver| -> Vec<usize> {
-            (0..3)
+            (0..count)
                 .filter(|&i| driver.snapshot(ids[i]).unwrap().focused)
                 .collect()
         };
         assert_eq!(focused(&driver), [own]);
         // Disable the owner last.
-        for i in [(own + 1) % 3, (own + 2) % 3, own] {
+        for i in (1..=count).map(|offset| (own + offset) % count) {
             assert!(overlay().is_some(), "{own}: open until {i}");
             assert_eq!(focused(&driver), [own], "before {i}");
             let id = find_text(&driver, &format!("disable {i}"));

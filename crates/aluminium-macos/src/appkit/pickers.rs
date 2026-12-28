@@ -95,7 +95,13 @@ pub(super) struct DateIvars {
     limits: Cell<(Option<DateTime>, Option<DateTime>)>,
 }
 
+struct CalendarClick {
+    panel: objc2::rc::Weak<NSWindow>,
+    field: objc2::rc::Weak<AluDatePicker>,
+}
+
 thread_local! {
+    static CALENDAR_CLICK: RefCell<Option<CalendarClick>> = const { RefCell::new(None) };
     static DATE_PICKER_MADE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -252,14 +258,36 @@ impl AluDatePicker {
     fn overlay(&self) -> Option<Retained<NSWindow>> {
         let window = self.window()?;
         let open = window.childWindows()?.iter().find(|w| is_overlay(w))?;
-        let field = Self::owner(&window, open.frame())?;
+        let field = Self::owner(&window, &open)?;
         std::ptr::eq(&*field, self).then_some(open)
     }
 
-    /// AppKit anchors the panel near an upper corner of its field. The
-    /// panel can be narrower than that field or cover several others.
-    /// Match the nearest pair of upper corners in screen coordinates.
-    fn owner(window: &NSWindow, panel: NSRect) -> Option<Retained<Self>> {
+    /// Remember the field under the opening click. AppKit can move the
+    /// calendar above a field at the screen edge, and the same panel can
+    /// cover several fields. Neither window nor field is kept alive here.
+    fn owner(window: &NSWindow, overlay: &NSWindow) -> Option<Retained<Self>> {
+        let event = NSApplication::sharedApplication(window.mtm()).currentEvent();
+        let click = event.filter(|event| {
+            matches!(
+                event.r#type(),
+                NSEventType::LeftMouseDown | NSEventType::LeftMouseUp
+            ) && event.windowNumber() == window.windowNumber()
+        });
+        if click.is_none() {
+            if let Some(field) = CALENDAR_CLICK.with_borrow(|last| {
+                let last = last.as_ref()?;
+                let panel = last.panel.load()?;
+                if !std::ptr::eq(&*panel, overlay) {
+                    return None;
+                }
+                last.field.load()
+            }) {
+                return Some(field);
+            }
+        }
+        // Without a click, use the nearest matching corners. The panel
+        // can be narrower than its field and open in either direction.
+        let panel = overlay.frame();
         let mut nearest: Option<(f64, Retained<Self>)> = None;
         let mut views = vec![window.contentView()?];
         while let Some(view) = views.pop() {
@@ -276,10 +304,23 @@ impl AluDatePicker {
             {
                 continue;
             }
-            let rect = window.convertRectToScreen(field.convertRect_toView(field.bounds(), None));
+            let bounds = field.convertRect_toView(field.bounds(), None);
+            if click
+                .as_ref()
+                .is_some_and(|e| field.mouse_inRect(e.locationInWindow(), bounds))
+            {
+                CALENDAR_CLICK.set(Some(CalendarClick {
+                    panel: objc2::rc::Weak::new(overlay),
+                    field: objc2::rc::Weak::new(field),
+                }));
+                return Some(field.retain());
+            }
+            let rect = window.convertRectToScreen(bounds);
             let left = (rect.origin.x - panel.origin.x).abs();
             let right = (rect.max().x - panel.max().x).abs();
-            let distance = (rect.max().y - panel.max().y).abs() + left.min(right);
+            let top = (rect.max().y - panel.max().y).abs();
+            let bottom = (rect.origin.y - panel.origin.y).abs();
+            let distance = top.min(bottom) + left.min(right);
             if nearest.as_ref().is_none_or(|(least, _)| distance < *least) {
                 nearest = Some((distance, field.retain()));
             }
@@ -334,7 +375,7 @@ pub(super) fn field_under(
         return None;
     }
     let parent = window.parentWindow()?;
-    let field = AluDatePicker::owner(&parent, window.frame())?;
+    let field = AluDatePicker::owner(&parent, window)?;
     let id = field.ivars().id;
     let entry = widgets.get(&id)?;
     std::ptr::eq(entry.view(), &*field as &NSView).then_some(id)
