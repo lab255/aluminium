@@ -1460,10 +1460,20 @@ impl Win32TestDriver {
         // Apply the remaining outer pixels to the measured content. This
         // keeps the actual caption, menu and command bar out of the limit.
         let content = self.window_snapshot(window)?;
-        Some((
+        let limit = (
             content.width + (max_width - (outer.right - outer.left)) as f32 / content.scale,
             content.height + (max_height - (outer.bottom - outer.top)) as f32 / content.scale,
-        ))
+        );
+        let (visible, work) = super::dispatch::visible_frame(hwnd);
+        eprintln!(
+            "Window {} ({}) scale {}: max track {}x{} px, outer {}x{} px, visible {}x{} px, work area {}x{} px, content {}x{} pt, reported limit {}x{} pt",
+            window.0, content.title, content.scale, max_width, max_height,
+            outer.right - outer.left, outer.bottom - outer.top,
+            visible.right - visible.left, visible.bottom - visible.top,
+            work.right - work.left, work.bottom - work.top,
+            content.width, content.height, limit.0, limit.1
+        );
+        Some(limit)
     }
 
     /// The insets `window` last reported to its core with
