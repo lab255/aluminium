@@ -563,10 +563,10 @@ impl<D: TestDriverExt> DriverTarget<D> {
             return;
         };
         let w = &self.shadow.ui.windows[&window];
-        // Each reduced side must reach the reported limit. Keep the
-        // allowance for frame overhang bounded even on a small screen.
+        // Drivers already account for the frame. A reduced side must
+        // reach the limit and may round up by at most half a point.
         let opening = |asked: f32, actual: f32, room: f32| {
-            if room > 0.0 && room <= actual && actual <= room + 4.0 && actual < asked {
+            if room > 0.0 && room <= actual && actual <= room + 0.5 && actual < asked {
                 actual
             } else {
                 asked
