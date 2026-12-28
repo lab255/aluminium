@@ -324,9 +324,8 @@ fn run_native(spec: &SceneSpec, scenario: &Scenario) -> NativeRun {
     // from the child's environment (`spawn`).
     let (driver, accent) = aluminium_testkit::native::launch_for_capture(scenario.app())?;
     scenario.check_capabilities(driver.capabilities())?;
-    let mut target = DriverTarget::new(driver, scenario.app());
+    let mut target = DriverTarget::uncompared(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
-    target.compare = false;
     if scenario.name == PROBE {
         // The shadow is held at reduced motion too, so it would show the
         // probe's label as well. Take it back to the default environment:
@@ -418,7 +417,13 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
                     } else {
                         lines
                     };
-                    Err(format!("exited with {status}:\n{}", shown.join("\n")))
+                    // The run's log shows the first line alone.
+                    let reason = shown.iter().find(|line| !line.starts_with("aluminium: "));
+                    let reason: String = reason.unwrap_or(&"").chars().take(400).collect();
+                    Err(format!(
+                        "exited with {status}: {reason}\n{}",
+                        shown.join("\n")
+                    ))
                 };
             }
             None if started.elapsed() > CHILD_TIMEOUT => {
