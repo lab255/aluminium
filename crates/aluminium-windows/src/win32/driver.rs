@@ -1433,6 +1433,22 @@ impl Win32TestDriver {
         })
     }
 
+    /// The content size in points if this window's visible frame filled
+    /// its monitor's work area. Keep the same non-client and command bars
+    /// as in the native snapshot, excluding DWM's invisible resize borders.
+    pub fn window_content_limit(&self, window: WindowId) -> Option<(f32, f32)> {
+        let (frame, work) = super::dispatch::visible_frame(self.window_hwnd(window)?);
+        if work.right <= work.left || work.bottom <= work.top {
+            return None;
+        }
+        let content = self.window_snapshot(window)?;
+        let scale = self.window_scale(window);
+        Some((
+            content.width + (work.right - work.left - (frame.right - frame.left)) as f32 / scale,
+            content.height + (work.bottom - work.top - (frame.bottom - frame.top)) as f32 / scale,
+        ))
+    }
+
     /// The insets `window` last reported to its core with
     /// `WindowInsetsChanged` (its Fluent title band and caption buttons);
     /// `None` for a window that never reported any (a standard frame).

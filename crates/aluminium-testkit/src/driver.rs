@@ -88,6 +88,14 @@ pub trait TestDriverExt: BackendTestDriver {
     /// Read a window's state back from the native toolkit.
     fn window(&self, window: WindowId) -> WindowReadback;
 
+    /// The content size that would fill this window's monitor work area,
+    /// in logical points, after subtracting the window frame and any bars
+    /// outside the content. Without a known work area the reference keeps
+    /// the size the app requested.
+    fn window_content_limit(&self, _window: WindowId) -> Option<(f32, f32)> {
+        None
+    }
+
     /// Let `ms` milliseconds of scenario time pass, running the native loop
     /// meanwhile. The default pumps until that much wall-clock time has
     /// elapsed. A driver with a virtual clock advances the clock instead.
@@ -359,8 +367,8 @@ pub struct DriverTarget<D> {
     core_live: Option<BTreeSet<WidgetId>>,
     /// Ids the app has destroyed. The driver must not report them.
     retired: BTreeSet<WidgetId>,
-    /// Windows whose scale the shadow has taken from the driver.
-    scaled: BTreeSet<WindowId>,
+    /// Windows already checked for their opening size and scale.
+    opened: BTreeSet<WindowId>,
 }
 
 /// How [`DriverTarget`] prefixes an error from a driver hook that exists
@@ -431,6 +439,10 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// adjustments ([`TestDriverExt::shadow_app`]), everything a view may
     /// build other widgets for.
     pub fn new(driver: D, shadow_app: App) -> Self {
+        Self::start(driver, shadow_app, true)
+    }
+
+    fn start(driver: D, shadow_app: App, compare: bool) -> Self {
         let shadow_app = driver.shadow_app(shadow_app);
         let capabilities = driver
             .capabilities()
@@ -448,15 +460,14 @@ impl<D: TestDriverExt> DriverTarget<D> {
             driver,
             shadow,
             settle: Duration::from_millis(50),
-            compare: true,
+            compare,
             check_ids: true,
             live,
             core_live,
             retired: BTreeSet::new(),
-            scaled: BTreeSet::new(),
+            opened: BTreeSet::new(),
         };
-        target.sync_scales();
-        target.sync_insets();
+        target.retire();
         target
     }
 
@@ -466,15 +477,14 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// asks for, on a screen that is too small for it. Its core built the
     /// app at the size asked for and was told the real one then, so the
     /// reference goes the same way: a view that depends on the width builds
-    /// the same widgets under the same ids. With the comparison on, such a
-    /// size is a difference like any other.
+    /// the same widgets under the same ids. Compared runs do this only
+    /// where the window demonstrably filled the available space.
     pub fn uncompared(driver: D, shadow_app: App) -> Self {
-        let mut target = Self::new(driver, shadow_app);
-        target.compare = false;
+        let mut target = Self::start(driver, shadow_app, false);
         target.driver.pump(target.settle);
         let windows: Vec<WindowId> = target.shadow.ui.windows.keys().copied().collect();
         for window in windows {
-            target.follow_platform_size(window);
+            target.follow_platform_size(window, None);
         }
         target.retire();
         target
@@ -512,28 +522,26 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// the driver itself, not be copied from it.
     ///
     /// [`Step::Scale`]: crate::Step::Scale
-    fn sync_scales(&mut self) {
+    fn sync_openings(&mut self) {
         let windows: Vec<WindowId> = self.shadow.ui.windows.keys().copied().collect();
         for window in windows {
-            if self.scaled.insert(window) {
+            if self.opened.insert(window) {
                 let scale = self.driver.window_scale(window);
                 if scale != 1.0 && scale.is_finite() && scale > 0.0 {
                     self.shadow.ui.set_scale(window, scale);
+                }
+                if self.compare {
+                    if let Some(limit) = self.driver.window_content_limit(window) {
+                        self.follow_platform_size(window, Some(limit));
+                    }
                 }
             }
         }
     }
 
-    /// Resize the shadow's `window` to the content size the platform gave
-    /// it, where the driver reads one back and it differs. Only at the
-    /// start of an uncompared run ([`uncompared`](Self::uncompared)) and
-    /// after a scale change: the platform may then resize the window on its own
-    /// (Windows keeps a window inside the screen, so 1000 points at 2x on a
-    /// 1024-pixel screen come back about half as wide), and the app sees
-    /// that size, so the reference must too, or one side builds a compact
-    /// tree the other does not and their ids name different widgets. Any
-    /// other size difference stays a comparison problem.
-    fn follow_platform_size(&mut self, window: WindowId) {
+    /// The native content size when both windows are open and disagree.
+    fn different_size(&self, window: WindowId) -> Option<(f32, f32)> {
+        let w = self.shadow.ui.windows.get(&window)?;
         let WindowReadback::Native {
             width,
             height,
@@ -541,15 +549,35 @@ impl<D: TestDriverExt> DriverTarget<D> {
             ..
         } = self.driver.window(window)
         else {
+            return None;
+        };
+        (w.open && (w.width, w.height) != (width, height)).then_some((width, height))
+    }
+
+    /// Replay a platform resize after building at the requested size. A
+    /// responsive view may allocate different ids even if the very first
+    /// step then resizes both windows to the same size. Uncompared captures
+    /// and scale changes take the platform size unconditionally.
+    fn follow_platform_size(&mut self, window: WindowId, limit: Option<(f32, f32)>) {
+        let Some((width, height)) = self.different_size(window) else {
             return;
         };
-        let differs = self
-            .shadow
-            .ui
-            .windows
-            .get(&window)
-            .is_some_and(|w| w.open && (w.width != width || w.height != height));
-        if differs && width > 0.0 && height > 0.0 {
+        let w = &self.shadow.ui.windows[&window];
+        // Each side must have shrunk and still span the work area. Windows
+        // can leave the frame hanging over the edge (1028 points of content
+        // on a 1024-point screen). Never copy a change to a side that fit.
+        let opening = |asked: f32, actual: f32, room: f32| {
+            if room > 0.0 && room <= actual && actual < asked {
+                actual
+            } else {
+                asked
+            }
+        };
+        let (width, height) = match limit {
+            Some((x, y)) => (opening(w.width, width, x), opening(w.height, height, y)),
+            None => (width, height),
+        };
+        if width > 0.0 && height > 0.0 && (w.width, w.height) != (width, height) {
             self.shadow.ui.resize(window, width, height);
         }
     }
@@ -579,7 +607,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// ([`TestDriverExt::core_order`]). The two agree unless the caller
     /// turned [`check_ids`](Self::check_ids) off.
     fn retire(&mut self) {
-        self.sync_scales();
+        self.sync_openings();
         self.sync_insets();
         let shadow_now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
         let core_now = core_ids(&self.driver);
@@ -1046,6 +1074,17 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     fn window_action(&mut self, window: WindowId, action: &WindowAction) -> Result<(), String> {
+        // A resize at step zero would erase any remaining opening size
+        // fault before the first comparison. Leave it for that comparison.
+        if self.compare
+            && matches!(action, WindowAction::Resize { .. })
+            && self.different_size(window).is_some()
+        {
+            return Err(format!(
+                "window {} already differs in size before resize",
+                window.0
+            ));
+        }
         self.shadow.window_action(window, action)?;
         self.driver.perform_window(window, action);
         self.driver.pump(self.settle);
@@ -1069,7 +1108,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.shadow.input(input)?;
         self.driver.pump(self.settle);
         if let Input::Scale { window, .. } = input {
-            self.follow_platform_size(*window);
+            self.follow_platform_size(*window, None);
         }
         self.retire();
         Ok(())

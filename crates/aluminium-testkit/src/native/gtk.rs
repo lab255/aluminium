@@ -818,6 +818,16 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
+    fn window_content_limit(&self, window: WindowId) -> Option<(f32, f32)> {
+        let native = self.driver.window(window)?;
+        let area = self.driver.window_work_area(window)?;
+        let (width, height) = Self::content_size(&native);
+        Some((
+            width + (area.width() - native.width()) as f32,
+            height + (area.height() - native.height()) as f32,
+        ))
+    }
+
     fn window(&self, window: WindowId) -> WindowReadback {
         match self.driver.window(window) {
             Some(native) => {
