@@ -50,7 +50,7 @@ import {
 import { schema } from './schema.js';
 import * as shell from './shell.js';
 import { heldCells } from './rows.js';
-import { cellInput, framesDue, isFrameTimer } from './cells.js';
+import { cellInput, isNodeTimer, nodeTimer } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
 import * as ui from './ui.js';
@@ -2330,6 +2330,7 @@ function componentEvent(m, seq, kind, subject = m.subject) {
   let [event, payload] = typeof kind === 'string' ? [kind, undefined] : Object.entries(kind)[0];
   const { view } = m;
   if (dev !== null) dev.componentEvent(m, event, payload);
+  m.rows?.acted(event, payload);
   // Each command chosen in it names its rows (see `chosenRows` in shell.js).
   if (event === 'RowMenuShown' || isLate(m, event, subject)) return;
   if (view.adapter && view.adapter.event(m, event, payload)) return;
@@ -3393,7 +3394,7 @@ function dispatch(events) {
     batch(() => {
       if (event.Node) nodeEvent(event.Node);
       else if (event.Window) windowEvent(event.Window.window, event.Window.kind);
-      else if (event.Timer && isFrameTimer(event.Timer.id)) framesDue(event.Timer.id);
+      else if (event.Timer && isNodeTimer(event.Timer.id)) nodeTimer(event.Timer.id);
       else if (event.Timer) {
         const timers = globalThis[TIMERS];
         try {

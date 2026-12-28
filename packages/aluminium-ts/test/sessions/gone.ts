@@ -39,6 +39,7 @@ const have = (keys: string[], selected?: string) => {
 
 const columns = [{ id: 'name', title: 'Name', cell: (key: string) => ({ text: key }) }];
 const key = (it: string) => it;
+const count = signal(0);
 const chose = signal('');
 const contextMenu = [{ title: 'Inspect', onInvoke: (keys: unknown) => chose.set(JSON.stringify(keys)) }];
 
@@ -61,6 +62,18 @@ run(
             busy('Drop', () => have(['a', 'c'])),
             busy('Only c', () => have(['c'])),
             busy('Only a', () => have(['a'])),
+            // The rows go in two batches, and only the first one selects.
+            busy('Replace, then only d', () => {
+              have(['c', 'd'], 'd');
+              void Promise.resolve().then(() => have(['d']));
+            }),
+            busy('New', () => have(['x', 'y'], 'y')),
+            // The selection goes in a batch before the one that takes rows.
+            busy('Select c, then drop', () => {
+              have(all, 'c');
+              void Promise.resolve().then(() => have(['a', 'c']));
+            }),
+            busy('Count', () => count.set(count.peek() + 1)),
             busy('Clear', () => {
               for (const one of [list, table]) one.set(null);
             }),
@@ -81,6 +94,7 @@ run(
       ui.Table({ label: 'Table', height: 120, items: store, key, columns, contextMenu, selection: table, onSelect: onSelect('table') }),
       ui.Table({ label: 'Rows', height: 120, items: store, key, columns, multiSelection: rows, onSelect: onSelect('rows') }),
       ui.Sidebar({ height: 150, items: nav, footer: foot, contextMenu, selected: at, onSelect: onSelect('at') }),
+      Text(() => `count ${count.get()}`),
       Text(() => `chose ${chose.get()}`),
       Text(() => `heard ${heard.get().join(', ')}`),
       ...Object.entries(selections).map(([name, selection]) => Text(() => `${name}: ${JSON.stringify(selection.get())}`)),

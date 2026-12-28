@@ -251,16 +251,18 @@ class CellFrame {
   }
 }
 
-/** The core's timer of each grid, above the ids of `setTimeout`. */
-const FRAME_TIMERS = 2 ** 40;
+/** The core's timer of each grid or list, above the ids of `setTimeout`. */
+export const NODE_TIMERS = 2 ** 40;
 /** The shortest time from one frame to the next: 60 a second. */
 const FRAME_MS = 16;
 
-export const isFrameTimer = (id) => id >= FRAME_TIMERS;
+export const isNodeTimer = (id) => id >= NODE_TIMERS;
 
-/** The UI has drawn the last frame of a grid. */
-export function framesDue(id) {
-  I.nodes.get(id - FRAME_TIMERS)?.handle?._drawn?.();
+/** The UI has drawn the last frame of a grid, or has answered a list. */
+export function nodeTimer(id) {
+  const m = I.nodes.get(id - NODE_TIMERS);
+  if (m?.rows) m.rows.answered();
+  else m?.handle?._drawn?.();
 }
 
 /** What an edit has to do with the program and not with what is on its screen. */
@@ -301,7 +303,7 @@ function gridHandle() {
     // It starts when the core has taken the frame: a UI that is behind is
     // sent nothing more until it has caught up. Apart from the frame, so
     // that a batch the core refuses cannot take it along.
-    I.emitApart({ StartTimer: { id: FRAME_TIMERS + node.id, ms: FRAME_MS, repeat: false } });
+    I.emitApart({ StartTimer: { id: NODE_TIMERS + node.id, ms: FRAME_MS, repeat: false } });
   };
   const due = () => {
     if (handle._node && !busy) I.beforeFlush(handle, send);
@@ -344,7 +346,7 @@ function gridHandle() {
   handle._detach = (m) => {
     if (handle._node !== m) return;
     _detach.call(handle, m);
-    if (busy) I.emitApart({ StopTimer: { id: FRAME_TIMERS + m.id } });
+    if (busy) I.emitApart({ StopTimer: { id: NODE_TIMERS + m.id } });
     busy = false;
     edits = [];
     draw = null;
