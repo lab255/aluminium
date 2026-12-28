@@ -1465,43 +1465,47 @@ fn fields_line_up_with_text_fields() {
         driver.run_for(SETTLE);
         let shot = driver.capture_window(WINDOW).unwrap();
         let scale = f64::from(shot.width) / window.contentView().unwrap().bounds().size.width;
-        // Measure against the slots assigned by the column. Subtracting
-        // the adjusted NSView frame would cancel a placement correction.
-        let outside = |id: WidgetId, width: f32| {
-            let frame = driver.snapshot(id).unwrap().frame;
-            // Include the straight sides as well as the row near the
-            // bottom, where the corners can already be rounding off.
-            let y = frame.y + frame.height;
-            let (left, right) = drawn_from_to(&shot, scale, f64::from(y - 5.0));
-            let (mid_left, mid_right) =
-                drawn_from_to(&shot, scale, f64::from(frame.y + frame.height / 2.0));
-            let x = 20.0;
-            (
-                x - left.min(mid_left),
-                right.max(mid_right) - x - f64::from(width),
-            )
-        };
         let input = only(&driver, WidgetKind::TextInput);
-        let text = outside(input, driver.snapshot(input).unwrap().frame.width);
         let pickers = of_kind(&driver, WidgetKind::DatePicker);
         let parts = [DateParts::Date, DateParts::Time, DateParts::DateAndTime];
         assert_eq!(pickers.len(), parts.len());
-        for (id, parts) in pickers.into_iter().zip(parts) {
-            let size = driver.core().metrics().date_picker_size(
-                parts,
-                DateStyle::Field,
-                ControlSize::Regular,
-            );
-            let drawn = outside(id, size.width);
-            assert_eq!(drawn.0, text.0, "{name}: the left edge of {id}");
-            // A text field's border is just outside its frame, a stepper's
-            // just inside.
-            assert!(
-                (text.1 - 1.0..=text.1).contains(&drawn.1),
-                "{name}: {id} is drawn {}pt outside on the right, a text field {}pt",
-                drawn.1,
-                text.1
-            );
+        for middle in [true, false] {
+            // Check the straight sides and the row near the bottom independently.
+            let outside = |id: WidgetId| {
+                let frame = driver.snapshot(id).unwrap().frame;
+                let y = frame.y
+                    + if middle {
+                        frame.height / 2.0
+                    } else {
+                        frame.height - 5.0
+                    };
+                let (left, right) = drawn_from_to(&shot, scale, f64::from(y));
+                let x = f64::from(frame.x);
+                (x - left, right - x - f64::from(frame.width))
+            };
+            let text = outside(input);
+            for (&id, parts) in pickers.iter().zip(parts) {
+                let size = driver.core().metrics().date_picker_size(
+                    parts,
+                    DateStyle::Field,
+                    ControlSize::Regular,
+                );
+                // The driver must report the slot the column assigned, even
+                // when AppKit needs a wider view to paint it.
+                let frame = driver.snapshot(id).unwrap().frame;
+                assert_eq!((frame.x, frame.width), (20.0, size.width), "{id}");
+                let drawn = outside(id);
+                let row = if middle { "middle" } else { "bottom" };
+                assert_eq!(drawn.0, text.0, "{name}: the left edge of {id} ({row})");
+                // A text field's border is just outside its frame, a stepper's
+                // just inside.
+                assert!(
+                    (text.1 - 1.0..=text.1).contains(&drawn.1),
+                    "{name}: {id} is drawn {}pt outside on the right ({row}), a text field {}pt",
+                    drawn.1,
+                    text.1
+                );
+            }
         }
     }
 }

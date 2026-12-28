@@ -71,8 +71,8 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSColorPanel, NSColorWell, NSControl, NSControlSize, NSDatePicker,
-    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventType, NSFont, NSView,
-    NSWindow,
+    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventType, NSFont,
+    NSUserInterfaceLayoutDirection, NSView, NSWindow,
 };
 use objc2_foundation::{
     ns_string, NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
@@ -88,7 +88,47 @@ const RELEASE_CHECK: f64 = 0.03;
 
 // ---- the date picker -----------------------------------------------------
 
+/// How much extra space the native view needs outside the layout slot.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FieldOutsets {
+    pub(super) left: f64,
+    right: f64,
+}
+
+impl FieldOutsets {
+    fn regular(rtl: bool) -> Self {
+        let (left, right) = if rtl { (4.0, 1.0) } else { (1.0, 4.0) };
+        Self { left, right }
+    }
+
+    fn frame_in(self, mut slot: NSRect) -> NSRect {
+        slot.origin.x -= self.left;
+        slot.size.width += self.left + self.right;
+        slot
+    }
+
+    /// Recover the layout slot from the native frame, or the part of
+    /// the view's local bounds that corresponds to that slot.
+    pub(super) fn slot(self, mut rect: NSRect) -> NSRect {
+        rect.origin.x += self.left;
+        rect.size.width -= self.left + self.right;
+        rect
+    }
+}
+
+/// Use the outsets applied at the last SetFrame, even if a property
+/// such as control size has since changed.
+pub(super) fn field_outsets(view: &NSView) -> FieldOutsets {
+    if any_date_picker_made() {
+        if let Some(field) = view.downcast_ref::<AluDatePicker>() {
+            return field.ivars().outsets.get();
+        }
+    }
+    FieldOutsets::default()
+}
+
 pub(super) struct DateIvars {
+    outsets: Cell<FieldOutsets>,
     id: WidgetId,
     /// The value the core knows: the app's, or the user's as reported.
     shown: Cell<DateTime>,
@@ -137,6 +177,7 @@ impl AluDatePicker {
     fn new(mtm: MainThreadMarker, id: WidgetId) -> Retained<Self> {
         DATE_PICKER_MADE.set(true);
         let this = Self::alloc(mtm).set_ivars(DateIvars {
+            outsets: Cell::default(),
             id,
             shown: Cell::new(DateTime::UNIX_EPOCH),
             limits: Cell::new((None, None)),
@@ -231,23 +272,27 @@ impl AluDatePicker {
         self.datePickerStyle() == NSDatePickerStyle::ClockAndCalendar
     }
 
-    /// On macOS 26 the regular field draws its left border at the frame
-    /// and the stepper 4 pt inside the right edge. A text field extends
-    /// 1 pt past its frame. Keep the layout slot and expand only the native
-    /// view, so the stepper ends at the slot's edge as it does on macOS 27.
-    pub(super) fn frame_in(&self, mut slot: NSRect) -> NSRect {
-        if !self.is_calendar()
+    /// On macOS 26 a regular field draws its leading border at the
+    /// frame and its stepper 4 pt inside the trailing edge. A text field
+    /// extends 1 pt past its frame. Small and mini have no measurements
+    /// on that system, so leave their native frames alone.
+    pub(super) fn frame_in(&self, slot: NSRect) -> NSRect {
+        let outsets = if slot.size.width > 0.0
+            && !self.is_calendar()
             && self.controlSize() == NSControlSize::Regular
             && NSProcessInfo::processInfo()
                 .operatingSystemVersion()
                 .majorVersion
                 == 26
-            && slot.size.width > 0.0
         {
-            slot.origin.x -= 1.0;
-            slot.size.width += 5.0;
-        }
-        slot
+            FieldOutsets::regular(
+                self.userInterfaceLayoutDirection() == NSUserInterfaceLayoutDirection::RightToLeft,
+            )
+        } else {
+            FieldOutsets::default()
+        };
+        self.ivars().outsets.set(outsets);
+        outsets.frame_in(slot)
     }
 
     /// Whether the field's calendar is open over it.
@@ -1135,6 +1180,27 @@ impl Shared {
 mod tests {
     use super::*;
     use objc2::runtime::{AnyClass, NSObject};
+
+    #[test]
+    fn a_date_fields_extra_drawing_space_stays_out_of_its_layout_slot() {
+        use objc2_foundation::{NSPoint, NSSize};
+        for x in [0.0, 16.0] {
+            let slot = NSRect::new(NSPoint::new(x, 16.0), NSSize::new(102.0, 26.0));
+            for (rtl, left) in [(false, 1.0), (true, 4.0)] {
+                let outsets = FieldOutsets::regular(rtl);
+                let frame = outsets.frame_in(slot);
+                assert_eq!(frame.origin.x, x - left);
+                assert_eq!(frame.size.width, 107.0);
+                assert_eq!(outsets.slot(frame), slot);
+                let bounds = NSRect::new(NSPoint::ZERO, frame.size);
+                assert_eq!(
+                    outsets.slot(bounds),
+                    NSRect::new(NSPoint::new(left, 0.0), slot.size)
+                );
+            }
+            assert_eq!(FieldOutsets::default().frame_in(slot), slot);
+        }
+    }
 
     #[test]
     fn another_controls_refused_action_makes_no_date_picker() {
