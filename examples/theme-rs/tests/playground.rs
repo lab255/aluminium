@@ -548,6 +548,21 @@ fn contrast_tab_fails(mut ui: HeadlessUi) {
     assert_eq!(failing, want, "{platform:?}");
 }
 
+/// The longest pair's name takes some 232 points in Windows' own font, which
+/// the reference font here cannot tell, and the native column there is 14
+/// points narrower than this one: 260 leaves the name whole.
+#[test]
+fn the_contrast_tab_leaves_the_names_room() {
+    on_every_platform(|mut ui| {
+        ui.choose_menu_item(&["View", "Contrast"]).unwrap();
+        let name = ui
+            .find_by_text("SecondaryLabel / WindowBackground")
+            .expect("the longest name");
+        let width = ui.widget(name).frame.width;
+        assert!(width >= 260.0, "{:?}: {width}", app_platform(&ui));
+    });
+}
+
 /// A polish violation in the kit column, by the sample controls it names.
 struct Seen {
     kit: String,

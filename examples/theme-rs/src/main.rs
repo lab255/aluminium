@@ -1711,7 +1711,9 @@ fn contrast(state: State) -> View {
                     .chain(std::iter::repeat_n(GridColumn::fit(), conditions.len())),
             )
             .row_spacing(Space::Related)
-            .column_spacing(if wide { Space::Group } else { Space::Control });
+            // Not a group's space: five of those leave the longest name
+            // ("SecondaryLabel / WindowBackground") too little on Windows.
+            .column_spacing(Space::Control.times(if wide { 2.0 } else { 1.0 }));
         let headers = wide
             .then_some("Pair")
             .into_iter()
