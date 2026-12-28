@@ -1382,8 +1382,8 @@ impl Sample {
 /// Every colour token as a swatch, then the metrics.
 /// How many swatch columns fit the preview pane of a window `width` wide:
 /// as many cards of [`SWATCH_WIDTH`] as fit beside the parameter pane, two
-/// to four. The longest token name (`ElevatedBackground`) fits a card that
-/// wide, so no name is cut off at the 720 pt minimum.
+/// to four. At the 720 pt minimum the two cards can be narrower. With
+/// Windows scroll bars, Sorbet can clip `ElevatedBackground` by a few points.
 pub fn swatch_columns(width: f32) -> usize {
     let pane = width - parameter_pane_width() - PREVIEW_INSETS;
     ((pane / SWATCH_WIDTH) as usize).clamp(2, 4)
