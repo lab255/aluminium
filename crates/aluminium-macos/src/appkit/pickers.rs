@@ -325,7 +325,9 @@ impl AluDatePicker {
                 if !std::ptr::eq(&*panel, overlay) {
                     return None;
                 }
-                last.field.load()
+                let field = last.field.load()?;
+                let parent = field.window()?;
+                std::ptr::eq(&*parent, window).then_some(field)
             }) {
                 return Some(field);
             }
@@ -334,6 +336,8 @@ impl AluDatePicker {
         // can be narrower than its field and open in either direction.
         let panel = overlay.frame();
         let mut nearest: Option<(f64, Retained<Self>)> = None;
+        // Widget trees mount under the content view. Toolbar items are
+        // buttons, search fields and spaces, never widget subtrees.
         let mut views = vec![window.contentView()?];
         while let Some(view) = views.pop() {
             let Some(field) = view.downcast_ref::<Self>() else {
