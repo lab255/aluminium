@@ -87,8 +87,14 @@ pub(super) fn html(name: &str) -> String {
     )
 }
 
-pub(super) fn respond(mut stream: TcpStream, body: &str) {
-    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+pub(super) fn respond(stream: TcpStream, body: &str) {
+    try_respond(stream, body).unwrap();
+}
+
+/// For a server of its own thread: the browser may have given up the
+/// connection.
+pub(super) fn try_respond(mut stream: TcpStream, body: &str) -> std::io::Result<()> {
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
 
 fn split(b: &mut impl Browser, site: &Site, end: &str) {

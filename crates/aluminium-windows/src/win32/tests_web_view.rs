@@ -1137,7 +1137,17 @@ impl Server {
                 } else {
                     bridge_tests::html("app")
                 };
-                bridge_tests::respond(stream, &body);
+                // A load that was stopped takes its connection with it.
+                use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+                match bridge_tests::try_respond(stream, &body) {
+                    Err(e)
+                        if ![ConnectionAborted, ConnectionReset, BrokenPipe]
+                            .contains(&e.kind()) =>
+                    {
+                        panic!("the server of port {port}: {e}")
+                    }
+                    _ => {}
+                }
             }
         });
         Server {
@@ -1145,6 +1155,23 @@ impl Server {
             stop,
             thread: Some(thread),
         }
+    }
+
+    fn alive(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Wait until this server's page at `path` has loaded. Nobody would
+    /// answer for one whose thread has ended: that fails at once.
+    #[track_caller]
+    fn wait_loaded(&self, p: &mut Page, path: &str) {
+        let id = p.id;
+        p.driver.pump_until(WAIT, |d| {
+            !self.alive()
+                || d.web_view_idle(id) && d.web_view_url(id).is_some_and(|u| u.ends_with(path))
+        });
+        assert!(self.alive(), "the server of port {} ended", self.port);
+        p.wait_loaded(path);
     }
 }
 
@@ -1179,7 +1206,7 @@ fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
     for round in 0..12usize {
         let app = format!("http://127.0.0.1:{}/app-{round}", server.port);
         p.load(app.clone());
-        p.wait_loaded(&format!("/app-{round}"));
+        server.wait_loaded(&mut p, &format!("/app-{round}"));
         assert_eq!(p.js("window.__aluminiumDocument.length"), "32");
         let host = if round % 4 < 2 {
             "127.0.0.1"
@@ -1234,6 +1261,10 @@ fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
                 break;
             }
             assert!(
+                server.alive() && other.alive(),
+                "round {round}: a server ended"
+            );
+            assert!(
                 std::time::Instant::now() < until,
                 "round {round}: asked {asked}, idle {}, at {url}",
                 p.idle()
@@ -1253,7 +1284,7 @@ fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
             stopped += 1;
             p.js(&format!("location.href = '{foreign}'; 'ok'"));
         }
-        p.wait_loaded(&path);
+        other.wait_loaded(&mut p, &path);
         p.settle(Duration::from_millis(100));
         assert_eq!(p.js("JSON.stringify(observed)"), "[]", "round {round}");
         assert_eq!(p.js("sealed.length"), "4");
