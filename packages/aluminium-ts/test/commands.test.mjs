@@ -29,14 +29,22 @@ const { register } = await import('../shell.js');
 /** What is shown, made again for each test. */
 const shown = signal(() => Text(''));
 let one;
-show({ title: 'one' }, () => {
+/** The commands of the first window. */
+const own = signal(() => []);
+show({ title: 'one', commands: () => ({ groups: [{ group: { title: 'Own' }, items: own.get()() }] }) }, () => {
   one = useWindow();
   return Dyn(() => shown.get()());
 });
 const beside = signal(() => Text(''));
 show({ title: 'two' }, () => Dyn(() => beside.get()()));
+const inside = () => Dyn(() => Column(Text('')));
+show({ title: 'plain' }, inside);
+show({ title: 'scoped' }, () => ui.ControlSizeScope({ controlSize: 'small' }, inside()));
+show({ title: 'both' }, () => Dyn(() => ui.ControlSizeScope({ controlSize: 'small' }, inside())));
+show({ title: 'list' }, () => ui.ControlSizeScope({ controlSize: 'small' }, ui.List({ items: ['ada'], key: (key) => key, row: (title) => ({ title }) })));
 runtime.loaded();
 runtime.start();
+const opening = ops;
 
 /** The ops that `call` leads to. */
 async function sent(call) {
@@ -304,7 +312,7 @@ for (const [kind, build] of Object.entries(rowed)) {
       // The core tells whose menu it shows, and what was chosen in it.
       runtime.dispatch([{ Node: { id: list, seq: 0, subject: 0, kind: { RowMenuShown: ['ada', 'bea'] } } }]);
       change({ stores, off, account });
-      runtime.dispatch([{ Command: { id: 'remove', callback: Number(callback), window: 1, row_menu: { node: list, subject: 0, keys: ['ada', 'bea'] } } }]);
+      runtime.dispatch([{ Command: { id: `@${list}/0`, callback: Number(callback), window: 1, row_menu: { node: list, subject: 0, keys: ['ada', 'bea'] } } }]);
       assert.deepEqual(ran, runs ? ['ada+bea'] : [], `${kind}, ${what}`);
     }
   });
@@ -325,7 +333,7 @@ test('a choice in a menu that went is for nothing, also once there is another', 
     const node = first.find((op) => op.SetContextMenu).SetContextMenu.id;
     const [callback] = JSON.stringify(first.find((op) => op.SetCommands)).match(/(?<="callback":)\d+/);
     const choose = (subject) =>
-      runtime.dispatch([{ Command: { id: 'remove', callback: Number(callback), window: 1, row_menu: { node, subject, keys: ['ada'] } } }]);
+      runtime.dispatch([{ Command: { id: `@${node}/0`, callback: Number(callback), window: 1, row_menu: { node, subject, keys: ['ada'] } } }]);
     choose(0);
     assert.deepEqual(ran, ['ada']);
     await sent(() => menu.set(false));
@@ -351,7 +359,7 @@ async function listOfTwo(row = (title) => ({ title })) {
   const node = first.find((op) => op.SetContextMenu).SetContextMenu.id;
   const chosen = (list, row_menu) => {
     const [callback] = JSON.stringify(list.findLast((op) => op.SetCommands)).match(/(?<="callback":)\d+/);
-    return { Command: { id: 'remove', callback: Number(callback), window: 1, row_menu } };
+    return { Command: { id: `@${row_menu.node}/0`, callback: Number(callback), window: 1, row_menu } };
   };
   /** What the props of the list are set to in `list`, in order. */
   const props = (list) => list.flatMap(({ SetCompositeProp: p }) => (p?.id === node && ['items', 'rows', 'subject'].includes(p.name) ? [p.name] : []));
@@ -379,7 +387,7 @@ test('a command that does not say which rows it is for runs nothing, and the nex
     assert.deepEqual(ran.splice(0), ['0/ada'], JSON.stringify(row_menu));
     const [said, ...more] = reported.splice(0);
     assert.deepEqual(more, []);
-    assert.equal(said, `a command from the core was lost (a bug in the host): the command 'remove' has the row_menu ${JSON.stringify(row_menu)}`);
+    assert.equal(said, `a command from the core was lost (a bug in the host): the command '@${row_menu.node}/0' has the row_menu ${JSON.stringify(row_menu)}`);
   }
 });
 
@@ -589,6 +597,433 @@ test('edits on their way before the switch at a refusal make its number no proof
   choose(last + 1);
   assert.deepEqual(ran, ['0/ada']);
   assert.equal(reported.splice(0).length, 2);
+});
+
+/**
+ * What the core has of the last window's commands, menus and rows, where it
+ * refuses the batches that `refuses` says.
+ */
+function coreOf(refuses = () => false) {
+  const core = { commands: new Map(), menus: new Map(), subjects: new Map(), refused: 0 };
+  core.take = () => {
+    for (const all of batches.splice(0)) {
+      if (refuses(all)) {
+        core.refused++;
+        runtime.dispatch([refused]);
+        continue;
+      }
+      for (const { SetCommands: c, SetCommandState: s, SetContextMenu: m, SetCompositeProp: p } of all) {
+        if (c) core.commands = new Map(c.commands.map((one) => [one.id, one]));
+        else if (s) core.commands.get(s.command).enabled = s.enabled;
+        else if (m) core.menus.set(m.id, m.entries);
+        else if (p?.name === 'subject') core.subjects.set(p.id, p.value.Int);
+      }
+    }
+  };
+  /** Open the menu of the row `ada` of `node`: what choosing each entry sends. */
+  core.open = (node) =>
+    (core.menus.get(node) ?? []).flatMap(({ Command: id }) => {
+      const { callback, enabled } = core.commands.get(id);
+      const row_menu = { node, subject: core.subjects.get(node) ?? 0, keys: ['ada'] };
+      return enabled ? [() => runtime.dispatch([{ Command: { id, callback, window: 1, row_menu } }])] : [];
+    });
+  return core;
+}
+
+/** The two accounts of an app, whose rows and commands are for the one it is `at`. */
+async function accounts(kind, { named: byName = false, refuses, menuFirst = false, ...more } = {}) {
+  const core = coreOf(refuses);
+  const ran = [];
+  const stores = [0, 1].map(() => new RowStore(['ada', 'bea']));
+  // Two signals, so that a test says what hears of the switch first.
+  const [rows, at, version, fails] = [signal(0), signal(0), signal(0), signal(false)];
+  const remove = () => {
+    const [mine, by] = more.still ? [] : [at.get(), version.get()];
+    if (fails.get()) throw new Error('not known yet');
+    return { title: 'Remove', onInvoke: more.pick?.() ?? more.handler ?? (() => ran.push(`${mine}.${by}`)), ...more.state, ...more.look?.(mine) };
+  };
+  shown.set(() => Text(''));
+  runtime.dispatch([]);
+  batches = [];
+  own.set(byName ? () => [{ id: 'remove', ...remove() }] : () => []);
+  const contextMenu = !byName ? () => [remove()] : more.entries ? () => more.entries(at.get(), version.get()) : ['remove'];
+  const build = {
+    List: () => ui.List({ items: () => stores[rows.get()], key: (key) => key, contextMenu, row: (title) => ({ title }) }),
+    Table: () => ui.Table({ items: () => stores[rows.get()], key: (key) => key, contextMenu, columns: [{ id: 'name', title: 'Name', cell: (text) => ({ text }) }] }),
+    Sidebar: () => {
+      const items = stores.map((store) => signal(store.toArray().map((key) => ({ key, title: key }))));
+      return Dyn(() => ui.Sidebar({ selected: null, items: items[rows.get()], contextMenu }));
+    },
+  }[kind];
+  shown.set(build);
+  runtime.dispatch([]);
+  const node = batches.flat().findLast((op) => op.SetContextMenu?.entries.length > 0).SetContextMenu.id;
+  core.take();
+  const turn = (change) => {
+    change();
+    runtime.dispatch([]);
+    core.take();
+  };
+  /** Go to the other account; `beside` is what else the app does in between, and `before` first. */
+  const go = (beside = () => {}, before = () => {}) =>
+    turn(() => {
+      before();
+      const to = 1 - at.peek();
+      const first = menuFirst ? [at, rows] : [rows, at];
+      first[0].set(to);
+      beside();
+      first[1].set(to);
+    });
+  const choose = () => {
+    const all = core.open(node);
+    for (const run of all) run();
+    return [all.length, ran.splice(0).join()];
+  };
+  return { core, node, ran, stores, at, version, fails, turn, go, choose };
+}
+const KINDS = ['List', 'Table', 'Sidebar'];
+/** Each kind with a menu's own item and with a command of the window's. */
+const everyWay = (check) => async () => {
+  for (const kind of KINDS) {
+    for (const named of [false, true]) {
+      for (const menuFirst of [false, true]) await check({ kind, named, menuFirst, way: `${kind}, named: ${named}, menu first: ${menuFirst}` });
+    }
+  }
+};
+
+test(
+  'a callback made for the rows before runs nothing for others with the same keys',
+  everyWay(async ({ kind, named, menuFirst, way }) => {
+    for (const [what, beside] of Object.entries({ toast: () => showToast({ message: 'Switched', window: one }), font: () => registerFont('Mine', new Uint8Array([1])) })) {
+      let stop = false;
+      const app = await accounts(kind, { named, menuFirst, refuses: (ops) => stop && ops.some((op) => op.SetCommands) });
+      assert.deepEqual(app.choose(), [1, '0.0'], way);
+      stop = true;
+      app.go(beside);
+      assert.ok(app.core.refused > 0, `${way}, ${what}`);
+      // Whatever came of the rows, what the first account had is not done to them.
+      app.turn(() => app.stores[1].push('cyd'));
+      const [, did] = app.choose();
+      assert.ok(did === '' || did === '1.0', `${way}, ${what}: ${did}`);
+      stop = false;
+      app.turn(() => app.version.set(1));
+      app.turn(() => app.stores[1].push('dan'));
+      assert.deepEqual(app.choose(), [1, '1.1'], `${way}, ${what}`);
+      reported.splice(0);
+    }
+  }),
+);
+
+test('a handler that never changes serves every record, also where the core was not told again', async () => {
+  for (const kind of KINDS) {
+    const ran = [];
+    const app = await accounts(kind, { handler: () => ran.push('any') });
+    for (const _ of [1, 2, 3]) {
+      app.go(() => showToast({ message: 'Switched', window: one }));
+      assert.equal(app.choose()[0], 1);
+      assert.deepEqual(ran.splice(0), ['any'], kind);
+    }
+  }
+});
+
+test(
+  'an open menu runs what it was opened with, if that was replaced for the same record',
+  everyWay(async ({ kind, named, menuFirst, way }) => {
+    const app = await accounts(kind, { named, menuFirst });
+    // Rows that stay, then the first ones of a record, right after the switch.
+    for (const mine of [0, 1, 0]) {
+      if (mine !== app.at.peek()) app.go();
+      const was = app.version.peek();
+      const [open] = app.core.open(app.node);
+      app.turn(() => app.version.set(was + 1));
+      open();
+      assert.deepEqual(app.ran.splice(0), [`${mine}.${was}`], way);
+      const [late] = app.core.open(app.node);
+      app.go();
+      late();
+      assert.deepEqual(app.ran, [], way);
+      app.go();
+    }
+  }),
+);
+
+test(
+  'a menu that cannot be built for other rows is none, until it can',
+  everyWay(async ({ kind, named, menuFirst, way }) => {
+    const app = await accounts(kind, { named, menuFirst });
+    const failed = (n) => assert.deepEqual(reported.splice(0), Array(n).fill(`error in ${named ? 'commands' : 'a context menu'}: not known yet`), way);
+    // For the same rows the last one stays.
+    app.turn(() => app.fails.set(true));
+    failed(1);
+    assert.deepEqual(app.choose(), [1, '0.0'], way);
+    app.turn(() => app.fails.set(false));
+    assert.deepEqual(app.choose(), [1, '0.0'], way);
+    const [open] = app.core.open(app.node);
+    app.go(undefined, () => app.fails.set(true));
+    reported.splice(0);
+    open();
+    assert.deepEqual(app.ran, [], way);
+    assert.deepEqual(app.choose(), [named ? 1 : 0, ''], way);
+    // A command in the menu bar is for no rows.
+    if (named) {
+      const { callback } = app.core.commands.get('remove');
+      runtime.dispatch([{ Command: { id: 'remove', callback, window: 1 } }]);
+      assert.deepEqual(app.ran.splice(0), ['0.0'], way);
+    }
+    app.turn(() => app.version.set(1));
+    failed(1);
+    assert.deepEqual(app.choose()[1], '', way);
+    app.turn(() => app.fails.set(false));
+    assert.deepEqual(app.choose(), [1, '1.1'], way);
+    // It failed for the rows it is of, and these go: before they do.
+    app.turn(() => app.fails.set(true));
+    assert.deepEqual(app.choose(), [1, '1.1'], way);
+    app.go();
+    assert.equal(app.choose()[1], '', way);
+    app.turn(() => app.fails.set(false));
+    assert.deepEqual(app.choose(), [1, '0.1'], way);
+    reported.splice(0);
+  }),
+);
+
+test(
+  'nor is one that failed for other rows after them, or after the same turn built it for the ones before',
+  everyWay(async ({ kind, named, menuFirst, way }) => {
+    for (const again of [false, true]) {
+      const app = await accounts(kind, { named, menuFirst });
+      app.go(() => {
+        if (again) app.version.set(1);
+        app.fails.set(true);
+      });
+      const [, did] = app.choose();
+      // Made for the other account before that failed, it may be there.
+      assert.ok(did === '' || (menuFirst && did === `1.${Number(again)}`), `${way}, again: ${again}: ${did}`);
+      if (!named) assert.deepEqual(app.core.menus.get(app.node), [], way);
+      const [open] = app.core.open(app.node);
+      app.turn(() => app.fails.set(false));
+      open?.();
+      assert.doesNotMatch(app.ran.splice(0).join(), /^0/, way);
+      assert.deepEqual(app.choose(), [1, `1.${Number(again)}`], way);
+      // From here on it is these rows' own.
+      app.turn(() => app.fails.set(true));
+      assert.deepEqual(app.choose(), [1, `1.${Number(again)}`], way);
+      app.turn(() => app.fails.set(false));
+      app.turn(() => app.version.set(2));
+      assert.deepEqual(app.choose(), [1, '1.2'], way);
+      reported.splice(0);
+    }
+  }),
+);
+
+test(
+  'what the turn made for the rows before, after they went, is not for the others',
+  everyWay(async ({ kind, named, menuFirst, way }) => {
+    let from = Infinity;
+    const app = await accounts(kind, { named, menuFirst, refuses: (ops) => ops.some((op) => op.SetCommands) && --from < 0 });
+    from = 1; // the core has what the toast sends, and not what comes after it
+    app.go(() => {
+      app.version.set(1);
+      showToast({ message: 'Switched', window: one });
+    });
+    app.turn(() => app.stores[1].push('cyd'));
+    const [, did] = app.choose();
+    assert.ok(did === '' || (menuFirst && did === '1.1'), `${way}: ${did}`);
+    reported.splice(0);
+  }),
+);
+
+test('a menu that says the same for all rows fails, recovers, and is there for other rows', async () => {
+  for (const kind of KINDS) {
+    const app = await accounts(kind, { still: true, handler: () => app.ran.push('ran') });
+    app.turn(() => app.fails.set(true));
+    app.turn(() => app.fails.set(false));
+    app.go();
+    assert.deepEqual(app.choose(), [1, 'ran'], kind);
+    reported.splice(0);
+  }
+});
+
+test('a command that was replaced before the core hears of it is for the rows it was made for', async () => {
+  for (const kind of KINDS) {
+    const ran = [];
+    const handlers = [() => ran.push('first'), () => ran.push('second')];
+    const which = signal(0);
+    const app = await accounts(kind, { named: true, still: true, pick: () => handlers[which.get()] });
+    app.go();
+    const [open] = app.core.open(app.node);
+    which.set(1);
+    open();
+    assert.deepEqual(ran, [], kind);
+    app.turn(() => {});
+    app.choose();
+    assert.deepEqual(ran, ['second'], kind);
+  }
+});
+
+test('a list that is new knows nothing of the commands before it', async () => {
+  let stop = false;
+  const app = await accounts('List', { named: true, refuses: (ops) => stop && ops.some((op) => op.SetCommands) });
+  stop = true;
+  let node;
+  app.turn(() => {
+    app.at.set(1);
+    showToast({ message: 'Switched', window: one });
+    shown.set(() => Text(''));
+    shown.set(() => ui.List({ items: app.stores[1], key: (key) => key, contextMenu: ['remove'], row: (title) => ({ title }) }));
+    node = Math.max(...internals.nodes.keys());
+  });
+  assert.equal(app.core.refused, 1);
+  const [open] = app.core.open(node);
+  open();
+  assert.deepEqual(app.ran, []);
+  reported.splice(0);
+});
+
+test('a command that says something else for other rows, or is not in their menu, runs nothing there', async () => {
+  for (const kind of KINDS) {
+    for (const [what, look] of Object.entries({
+      'another title': (mine) => ({ title: `Remove of ${mine}` }),
+      'another confirmation': (mine) => ({ confirm: { title: `Remove of ${mine}?`, buttons: [{ title: 'Remove', role: 'default' }] } }),
+      'no such entry': () => ({}),
+    })) {
+      const ran = [];
+      const all = what !== 'no such entry';
+      let stop = false;
+      const app = await accounts(kind, {
+        named: true,
+        handler: () => ran.push(what),
+        look,
+        entries: (mine, by) => ((all || mine === 0) && by < 2 ? ['remove'] : []),
+        refuses: (ops) => stop && ops.some((op) => op.SetCommands || op.SetContextMenu),
+      });
+      const choose = () => {
+        app.choose();
+        return ran.splice(0);
+      };
+      assert.deepEqual(choose(), [what], kind);
+      stop = true;
+      app.go(() => showToast({ message: 'Switched', window: one }));
+      app.turn(() => app.stores[1].push('cyd'));
+      assert.ok(app.core.refused > 0);
+      assert.deepEqual(choose(), [], `${kind}, ${what}`);
+      stop = false;
+      app.go();
+      app.turn(() => app.version.set(1));
+      assert.deepEqual(choose(), [what], kind);
+      // For the same rows an open menu may have what is not in it any more.
+      const [open] = app.core.open(app.node);
+      app.turn(() => app.version.set(2));
+      assert.deepEqual(app.core.open(app.node), [], kind);
+      open();
+      assert.deepEqual(ran.splice(0), [what], kind);
+      reported.splice(0);
+    }
+  }
+});
+
+test('a menu that was withdrawn does nothing where the core has it still', async () => {
+  let stop = false;
+  const app = await accounts('List', { refuses: (ops) => stop && ops.some((op) => op.SetContextMenu) });
+  const [open] = app.core.open(app.node);
+  stop = true;
+  app.go(() => app.fails.set(true));
+  app.turn(() => app.stores[1].push('cyd'));
+  open();
+  assert.equal(app.core.menus.get(app.node).length, 1);
+  const [, did] = app.choose();
+  assert.equal(did, '');
+  reported.splice(0);
+  // Not the command of the window's either, that is for all rows.
+  const [fails, ran, at] = [signal(false), [], signal(0)];
+  const stores = [0, 1].map(() => new RowStore(['ada']));
+  const contextMenu = () => {
+    if (fails.get()) throw new Error('not known yet');
+    return ['remove'];
+  };
+  own.set(() => [{ id: 'remove', title: 'Remove', onInvoke: () => ran.push('ran') }]);
+  shown.set(() => Text(''));
+  runtime.dispatch([]);
+  shown.set(() => ui.List({ items: () => stores[at.get()], key: (key) => key, contextMenu, row: (title) => ({ title }) }));
+  runtime.dispatch([]);
+  stop = false;
+  app.core.take();
+  const node = Math.max(...app.core.menus.keys());
+  app.core.open(node)[0]();
+  assert.deepEqual(ran.splice(0), ['ran']);
+  const entries = app.core.menus.get(node);
+  fails.set(true);
+  at.set(1);
+  runtime.dispatch([]);
+  app.core.take();
+  assert.deepEqual(app.core.menus.get(node), []);
+  app.core.menus.set(node, entries);
+  app.core.open(node)[0]();
+  assert.deepEqual(ran, []);
+  reported.splice(0);
+});
+
+test('a scope round a plain view is not the root of its window, which that fills', () => {
+  const kind = (title) => {
+    const { root } = opening.find((op) => op.OpenWindow?.options.title === title).OpenWindow;
+    return opening.find((op) => op.CreateNode?.id === root).CreateNode.kind;
+  };
+  for (const title of ['one', 'plain', 'scoped', 'both']) assert.equal(kind(title), 'Column', title);
+  assert.notEqual(kind('list'), 'Column');
+});
+
+test('a command in a menu of rows runs nothing while it is disabled, or not known not to be, for them', async () => {
+  for (const named of [false, true]) {
+    for (const [kind, still] of KINDS.flatMap((kind) => [[kind, false], [kind, true]])) {
+      const way = `${kind}, named: ${named}, the same command for both: ${still}`;
+      const [can, throws] = [signal(true), signal(false)];
+      const enabled = () => {
+        if (throws.get()) throw new Error('not known yet');
+        return can.get();
+      };
+      const ran = [];
+      const app = await accounts(kind, { named, still, handler: () => ran.push('ran'), state: { enabled } });
+      const choose = () => {
+        app.choose();
+        return ran.splice(0).join();
+      };
+      const [open] = app.core.open(app.node);
+      // The core has not heard of it when the user chooses.
+      can.set(false);
+      open();
+      assert.deepEqual(ran, [], way);
+      app.turn(() => can.set(true));
+      assert.equal(choose(), 'ran', way);
+      // It is known for these rows, and not for the others.
+      app.turn(() => throws.set(true));
+      assert.equal(choose(), 'ran', way);
+      app.go();
+      assert.equal(choose(), '', way);
+      app.turn(() => throws.set(false));
+      assert.equal(choose(), 'ran', way);
+      // It said so for the others too, in the turn that showed them.
+      app.go(() => {
+        can.set(false);
+        can.set(true);
+      });
+      app.turn(() => throws.set(true));
+      assert.equal(choose(), 'ran', way);
+      app.turn(() => throws.set(false));
+      // The commands of both were asked, some more than once.
+      assert.ok(reported.splice(0).length >= (still ? 1 : 2), way);
+    }
+  }
+});
+
+test('a list of another store is told to be of something else where its rows have views', async () => {
+  for (const views of [false, true]) {
+    const stores = [0, 1].map(() => new RowStore([named('ada')]));
+    const at = signal(0);
+    const cell = ({ name }) => (views ? { view: () => Text(name) } : { text: name });
+    await sent(() => shown.set(() => Text('')));
+    await sent(() => shown.set(() => ui.Table({ items: () => stores[at.get()], key: ({ name }) => name, columns: [{ id: 'name', title: 'Name', cell }] })));
+    const now = (await sent(() => at.set(1))).flatMap(({ SetCompositeProp: p }) => (p ? [p.name] : []));
+    assert.deepEqual(now, views ? ['rows', 'subject'] : []);
+  }
 });
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));

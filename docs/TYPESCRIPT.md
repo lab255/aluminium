@@ -448,7 +448,10 @@ the row comes on screen and disposed when it leaves. The core asks the app's
 JavaScript for each, so a view can appear a moment after its row's text;
 in Rust it comes with it. Replacing a row's object builds its views again:
 where one holds state that must survive (a focused editor), let it read a
-signal and leave the object as it is.
+signal and leave the object as it is. An editor that has the focus stays in
+a table until the focus leaves it, also if its row's object is replaced, but
+not when the table shows another collection: it goes with what was typed in it
+and not reported.
 
 The handlers of a row menu get the keys of the rows it was opened for: the
 selection when the row is in it, and otherwise that row. The menu stays open
@@ -458,6 +461,17 @@ made just before the list shows another collection: the user may choose while
 the app is busy, and what they chose was for the rows they saw. That goes for
 a command of the window that is in the menu by its id, too. From the menu bar,
 a toolbar or a shortcut the same command always runs.
+
+What runs is the handler that the menu had when it opened, also if it was
+replaced since for the same collection. One that was made while the list
+showed another collection runs only if it is still what the command has, as a
+handler does that serves every collection, with the title and confirmation
+that it had. If the function that gives
+`contextMenu` throws, the menu stays as it was; once the list shows another
+collection it has none, until the function gives one. In a menu of rows a
+command also runs nothing where it is disabled by the time it was chosen, or
+where the window's `commands` or its own `enabled` threw for the collection
+shown now.
 
 Row keys tell rows apart only within one collection, so the menu closes when
 the list shows another one. What counts is what `items` gives now: a closure or

@@ -254,7 +254,10 @@ from it.
   for something else from now on (another account's rows, another record's
   date). A menu, a calendar or a colour panel the user has open on it was for
   what it stood for, and closes with nothing chosen; a date or a colour typed
-  in a picker and not written yet is dropped. A binding that hands a node on
+  in a picker and not written yet is dropped. In a table's row a view with
+  the focus stays while its record changes, but not under another `subject`:
+  the core releases its cell and asks for that of the new record
+  (`CellsReleased`, `CellsWanted`). A binding that hands a node on
   sends it in the batch with the new props, unless it knows that both are of
   the same thing. The core takes it anywhere in the batch: nothing that a
   rebuild in front of it keeps for the control goes to the node. What it is
@@ -276,8 +279,23 @@ from it.
   again and cannot take back what happened to another record. Of a menu of
   rows it checks the keys in `row_menu` as well, against the rows it has now:
   a row that is gone or disabled runs nothing. The npm package does this for
-  the menus of rows, `Select` and the date, time and colour pickers. Two
+  the menus of rows, `Select` and the date, time and colour pickers. Four
   things follow:
+  * The node and the keys may be right and the callback not: `SetCommands`
+    and the rows can be in two batches, and one of them refused. So a binding
+    checks a command that has a `row_menu` once more: its callback is the one
+    the app has for that command still, or it was made since the node went on
+    to what it stands for now. Then a handler that serves every record runs,
+    one that was replaced while the menu was open runs, and one that another
+    record had does not. What was made in the turn that brings the rows, and
+    is there no more at its end, counts as made before them. A new title or
+    confirmation makes a new callback, as the user chose by what they read.
+    A command that is disabled by now runs nothing, nor does one that the
+    menu has not had for these rows.
+  * Where the app's code fails to give the menu, the commands or their
+    `enabled` for the new rows, the binding still has those for the rows
+    before. They are not for these: the npm package takes the menu off the
+    node (`SetContextMenu` without entries) until it can be built.
   * If the core refuses a batch, the `subject` at its end does not arrive. The
     binding's number is ahead, and those events of the node are dropped until
     the next `subject` that arrives. A refused batch is a bug in the binding.

@@ -417,6 +417,11 @@ class Rows {
     this.other = false;
   }
 
+  /** Whether a row that is shown has a view. */
+  hostsViews() {
+    return this.shown.some((entry) => entry.views?.size > 0);
+  }
+
   /** Rows that were made for edits which failed before they were shown. */
   strays() {
     const shown = new Set(this.shown);

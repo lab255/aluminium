@@ -159,6 +159,14 @@ fn turned() {
     assert_eq!(reported.len(), 9, "{reported:?}");
 }
 
+/// A menu's commands and an editor in a row are of the account they were made
+/// for, also where the core or the app fails in the middle of a switch.
+#[test]
+fn owned() {
+    let reported = play_with("owned", "owned");
+    assert_eq!(reported.len(), 7, "{reported:?}");
+}
+
 /// Rows that cannot be shown are never the ones of another account.
 #[test]
 fn broken() {

@@ -559,7 +559,7 @@ function flushOps(within = false) {
     pending = ops.filter(ofOthers);
     ops = ops.filter((op) => !ofOthers(op));
   }
-  shell.settle(ops);
+  shell.settle(ops, within);
   if (!within) {
     for (const m of others) ops.push({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
     others.clear();
@@ -701,10 +701,17 @@ function openWindow(win, options, root) {
   });
 }
 
+/** Whether `view` is a component, a scope round one too: one round a plain view
+ *  is laid out as that is. */
+function isRoot(view) {
+  if (!(view instanceof Component)) return false;
+  return !passes(view) || ![...view.slots.values()].flat().some((child) => child instanceof V);
+}
+
 /** Open the window with `view` in it, or empty; in its scope. */
 function showWindow(win, options, view) {
   const { id } = win;
-  if (view instanceof Component) {
+  if (isRoot(view)) {
     // A component is the window's root itself: the core fills the
     // window with it, as it does for a Rust component.
     win.rootNode = mountDetached(view, win);
@@ -1990,12 +1997,14 @@ function sameSource(a, b) {
 const NO_ROWS = { given: undefined, value: undefined, store: false };
 
 /** The rows of `m` (those of its prop `name`) come from `source` now. Whether
- *  that is another one: nothing made from the one before is for its rows. */
+ *  that is another one: nothing made from the one before is for its rows. The
+ *  core has to hear of it where it keeps some of that: an open menu, or the
+ *  view in a row that has the focus. */
 function rowsFrom(m, name, source) {
   const before = m.sources.get(name);
   m.sources.set(name, source);
   const another = before !== undefined && !sameSource(before, source);
-  if (another && m.menu) ofAnother(m);
+  if (another && (m.menu || m.rows?.hostsViews())) ofAnother(m);
   return another;
 }
 
@@ -2005,9 +2014,18 @@ function rowsFrom(m, name, source) {
  */
 function ofAnother(m) {
   if (m.keys.length > 0 || m.inKeyed) return;
+  m.switched = switchOver();
   renumber(m);
+  shell.ofAnother(m);
 }
 
+/** How often a node went on as something else, or came with a menu of rows. */
+let switched = 0;
+const switches = () => switched;
+const switchOver = () => ++switched;
+
+/** The next batch gives `m` another number: what the user does until then, and
+ *  has open, is for nothing. */
 function renumber(m) {
   if (m.edited) m.loose = true;
   m.edited = false;
@@ -2497,6 +2515,7 @@ class M {
     this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
     this.inKeyed = false; // whether a scope round it has a part of that path
     this.subject = 0; // counts how often it went on as something else (see `ofAnother`)
+    this.switched = 0; // the last time it did, or came with a menu, among all nodes (see `switches`)
     this.heard = 0; // the last of those that the core has named
     this.edited = false; // whether edits of its rows were sent that no number came with
     this.loose = false; // whether some were on their way at its last number
@@ -3386,6 +3405,8 @@ export const __internals = {
   host,
   isReactive,
   ofAnother,
+  switches,
+  switchOver,
   rowsFrom,
   maker,
   makeWindow,

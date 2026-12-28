@@ -33,6 +33,7 @@ export function retire(ids) {
 /** The app is over: nothing will run or retire what is left. */
 export function clear() {
   callbacks.clear();
+  fresh.clear();
   sources.clear();
   registered.clear();
   changedState.clear();
@@ -75,6 +76,28 @@ function invoke(id, window, what, ...args) {
 const sources = new Map();
 /** The callback each command the core has was registered with. */
 const registered = new Map();
+/**
+ * What the app gave in this turn: commands, menus, the answers of `enabled`.
+ * What is done in a menu of rows was made for the record that the rows were of
+ * (docs/BINDINGS.md, "Late events"): `made`, here and in a command's callback,
+ * is how many switches of rows to another record there had been then. The app
+ * changes one thing after the other, so nobody knows which record something is
+ * for until the turn ends: what is there still is for what is shown then. Until
+ * then, and for good if it went, it counts as made before the turn.
+ */
+const fresh = new Set();
+/** How many switches there had been when the turn began. */
+let began = 0;
+
+/** The app gave `one`, which it could not at the last try if `failed`. */
+function gave(one) {
+  one.made = began;
+  one.failed = false;
+  fresh.add(one);
+}
+/** Whether `one` is for the rows before the switch `switched`, and what is for
+ *  those that are shown now could not be read. */
+const outdated = (one, switched) => one.failed && one.made < switched;
 /** The ids whose `enabled` or `checked` changed since the last flush. */
 const changedState = new Set();
 /** The commands ops of this batch name: a menu may go again before it is sent. */
@@ -113,8 +136,10 @@ function command(o, id, what) {
   if (o.title === undefined) throw new I.ViewError(`${what} needs a 'title'`);
   if (typeof o.onInvoke !== 'function') throw new I.ViewError(`${what} needs an 'onInvoke' function`);
   const icon = I.read(o.icon);
-  return {
+  const item = {
     id,
+    made: began,
+    asked: { made: -1, failed: false }, // when `enabled` last gave something (see `gave`)
     handler: o.onInvoke,
     run: () => o.onInvoke(),
     enabled: true,
@@ -129,6 +154,8 @@ function command(o, id, what) {
       confirm: o.confirm === undefined ? null : confirmation(o.confirm),
     },
   };
+  fresh.add(item);
+  return item;
 }
 
 function confirmation(options) {
@@ -246,8 +273,10 @@ function follow(item) {
         now = !!I.read(value);
       } catch (e) {
         I.report(`error in '${name}' of the command '${item.id}'`, e);
+        if (name === 'enabled') item.asked.failed = true;
         return;
       }
+      if (name === 'enabled') gave(item.asked);
       if (now === item[name] && !first) return;
       item[name] = now;
       if (!first) {
@@ -272,6 +301,7 @@ export function declareCommands(win, options) {
       source = lowerCommands(I.read(options));
     } catch (e) {
       I.report('error in commands', e);
+      if (sources.has(win)) sources.get(win).failed = true;
       return;
     }
     for (const [other, { items }] of sources) {
@@ -280,7 +310,11 @@ export function declareCommands(win, options) {
         if (items.has(id)) I.report('commands', new I.ViewError(`two windows declare the command '${id}'`));
       }
     }
-    for (const item of source.items.values()) follow(item);
+    for (const item of source.items.values()) {
+      item.from = source;
+      follow(item);
+    }
+    gave(source);
     sources.set(win, source);
     changed();
   });
@@ -330,18 +364,41 @@ function inPlatformOrder(buttons) {
   return order.filter(Boolean);
 }
 
+const looks = (item) => JSON.stringify(item.look);
+/** Whether `item` does what `known` was registered for, and says the same: the
+ *  user chose, and answered its confirmation, by what they read. */
+const isStill = (known, item) => known.handler === item.handler && known.look === looks(item);
+
 function wireCommand(item) {
   let known = registered.get(item.id);
-  if (!known || known.handler !== item.handler) {
-    known = { handler: item.handler, callback: register((keys) => item.run(keys)) };
+  if (!known || !isStill(known, item)) {
+    const run = (keys) => item.run(keys);
+    run.made = item.made;
+    known = { handler: item.handler, look: looks(item), callback: register(run), run };
     registered.set(item.id, known);
   }
   const { enabled, checked } = item;
   return { ...schema.defaults.command, id: item.id, ...item.look, enabled, checked, callback: known.callback };
 }
 
-/** Put what commands and menus need into the batch about to go. */
-export function settle(ops) {
+/** What was made in the turn that ends, and is there still, is for what the app
+ *  shows now. */
+function endTurn(known) {
+  began = I.switches();
+  for (const one of fresh) {
+    // What came after it could not be built, so it may be for the rows before.
+    if (one.failed || one.from?.failed) continue;
+    one.made = began;
+    for (const id of one.shows ?? []) one.offered.set(id, began);
+    const own = registered.get(one.id);
+    if (own && known.get(one.id) === one) own.run.made = began;
+  }
+  fresh.clear();
+}
+
+/** Put what commands and menus need into the batch about to go. `within` a
+ *  turn: the app may change more of them. */
+export function settle(ops, within) {
   const known = commands();
   if (dirty) {
     dirty = false;
@@ -383,6 +440,7 @@ export function settle(ops) {
   if (changedState.size > 0) sentCommands = '';
   changedState.clear();
   inBatch.clear();
+  if (!within) endTurn(known);
 }
 
 const EMPTY = JSON.stringify({ SetCommands: { commands: [], groups: [], standard: { edit: false, window: false, quit: false } } });
@@ -404,7 +462,12 @@ export function configureMenu(m, value, rows) {
     if (rows) I.ofAnother(m);
     return;
   }
-  const menu = (m.menu ??= { items: new Map(), sent: '[]' });
+  if (!m.menu) {
+    m.menu = { items: new Map(), sent: '[]', shows: [], offered: new Map(), made: 0, failed: false, withdrawn: false };
+    // What was made before knows nothing of these rows.
+    if (rows) m.switched = I.switchOver();
+  }
+  const { menu } = m;
   createEffect(() => {
     const items = new Map();
     let wire;
@@ -417,23 +480,52 @@ export function configureMenu(m, value, rows) {
           item.run = (keys) => o.onInvoke(keys);
         }
         item.menu = menu;
+        item.from = menu;
         return item;
       };
       wire = entries(I.read(value) ?? [], items, own, 'a context menu');
     } catch (e) {
       I.report('error in a context menu', e);
+      menu.failed = true;
+      if (rows) withdraw(m);
       return;
     }
+    gave(menu);
+    menu.withdrawn = false;
     for (const item of items.values()) follow(item);
     menu.items = items;
     sources.set(menu, menu);
     changed();
     wire = knownOnly(wire, 'a context menu');
+    menu.shows = commandsIn(wire);
     const json = JSON.stringify(wire);
     if (json === menu.sent) return;
     menu.sent = json;
     I.emit({ SetContextMenu: { id: m.id, entries: wire } });
   });
+}
+
+const commandsIn = (list) => list.flatMap((e) => (e.Submenu ? commandsIn(e.Submenu.entries) : (e.Command ?? [])));
+
+/** The rows of `m` are of another record now. */
+export function ofAnother(m) {
+  if (m.menu) withdraw(m);
+}
+
+/**
+ * Where the menu of the rows of `m` could not be built, the one it has stays
+ * while they are of the same record; of another, there is none until one can be
+ * built.
+ */
+function withdraw(m) {
+  const { menu } = m;
+  if (menu.withdrawn || !outdated(menu, m.switched)) return;
+  menu.withdrawn = true;
+  menu.items = new Map();
+  changed();
+  if (menu.sent === '[]') return;
+  menu.sent = '[]';
+  I.emit({ SetContextMenu: { id: m.id, entries: [] } });
 }
 
 /**
@@ -444,7 +536,7 @@ export function configureMenu(m, value, rows) {
  */
 function chosenRows({ node, subject, keys }) {
   const m = I.nodes.get(node);
-  if (!m?.menu || m.subject !== subject) return null;
+  if (!m?.menu || m.menu.withdrawn || m.subject !== subject) return null;
   I.heard(m);
   if (m.rows) return m.rows.mayActOn(keys) ? m.rows.raws(keys) : null;
   // A sidebar's; a record without a key goes by its place.
@@ -458,6 +550,24 @@ function chosenRows({ node, subject, keys }) {
 const namesRows = ({ node, subject, keys }) =>
   [node, subject].every((n) => Number.isSafeInteger(n) && n >= 0) && Array.isArray(keys) && keys.every((key) => typeof key === 'string');
 
+/**
+ * Whether `callback` of the command `id`, chosen in the menu of the rows of
+ * `m`, is for the record they are of now: it was made for that one, or is what
+ * the app has for the command still. An open menu is a snapshot, so one that
+ * was replaced since runs, but not one that another record's rows had. The
+ * core may have refused what the app sent for these rows.
+ */
+function isFor(m, id, callback) {
+  const { switched, menu } = m;
+  const item = commands().get(id);
+  const own = registered.get(id);
+  // The core may show the entries that the rows before had.
+  if (!menu.shows.includes(id) && !(menu.offered.get(id) >= switched)) return false;
+  if (!item || own?.callback !== callback || !isStill(own, item)) return callbacks.get(callback)?.made >= switched;
+  // The app could not say what it has for this record.
+  return item.enabled && !outdated(item.from, switched) && !outdated(item.asked, switched);
+}
+
 /** A command was chosen; one of a menu of rows is for those, or for nothing. */
 function commandEvent({ id, callback, window, row_menu: menu }) {
   const ofRows = menu !== undefined && menu !== null;
@@ -466,7 +576,8 @@ function commandEvent({ id, callback, window, row_menu: menu }) {
     return;
   }
   const keys = ofRows ? chosenRows(menu) : undefined;
-  if (keys !== null) invoke(callback, window, `the command '${id}'`, keys);
+  if (keys === null || (ofRows && !isFor(I.nodes.get(menu.node), id, callback))) return;
+  invoke(callback, window, `the command '${id}'`, keys);
 }
 
 /** The node `m` is gone, or has no menu any more. */
