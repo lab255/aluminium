@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+web-inspector = []
+
 [dependencies]
 aluminium-core = { workspace = true }
 
@@ -77,6 +80,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationAction",
     "WKNavigationDelegate",
     "WKUIDelegate",
+    "WKOpenPanelParameters",
     "WKFrameInfo",
     "WKSecurityOrigin",
     "WKWindowFeatures",

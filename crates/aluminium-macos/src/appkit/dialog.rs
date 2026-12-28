@@ -50,8 +50,15 @@ use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTim
 
 use super::app::Shared;
 
-/// A queued `ShowAlert`, `ShowAppAlert` or `ShowFileDialog`.
+mod web;
+pub(super) use web::{ScriptDialogs, WebPanel, WebRequest};
+
+/// A queued app dialog or WebKit sheet.
 pub(super) enum DialogRequest {
+    Web {
+        window: WindowId,
+        panel: Rc<WebPanel>,
+    },
     Alert {
         id: u64,
         /// `None` for a `ShowAppAlert`.
@@ -76,7 +83,7 @@ impl DialogRequest {
     fn window(&self) -> Option<WindowId> {
         match self {
             Self::Alert { window, .. } => *window,
-            Self::File { window, .. } => Some(*window),
+            Self::File { window, .. } | Self::Web { window, .. } => Some(*window),
         }
     }
 
@@ -91,12 +98,14 @@ impl DialogRequest {
                 window, behavior, ..
             } => window.is_some() && *behavior == AlertBehavior::Block,
             Self::File { options, .. } => options.presentation == DialogPresentation::Sheet,
+            Self::Web { .. } => true,
         }
     }
 }
 
 /// A sheet on screen, by its window.
 pub(super) struct SheetUp {
+    web: Option<Rc<WebPanel>>,
     sheet: Retained<NSWindow>,
     /// The alert's title; `None` for a file panel.
     alert: Option<String>,
@@ -170,8 +179,8 @@ struct Built {
     window: WindowId,
     host: Retained<NSWindow>,
     dialog: Dialog,
-    /// Turns the modal response into the outcome.
-    finish: Box<dyn Fn(NSModalResponse) -> Outcome>,
+    /// WebKit receives its answer directly. Other dialogs report an event.
+    finish: Box<dyn Fn(NSModalResponse) -> Option<Outcome>>,
     /// The armed answer's timer action, if the driver armed one.
     answer: Option<Answer>,
     /// For an alert: how to carry out an answer armed later.
@@ -315,6 +324,11 @@ impl Shared {
     pub(super) fn run_dialogs(self: &Rc<Self>) -> bool {
         loop {
             if self.state.borrow().quit {
+                // A modal loop can quit from here even when a web sheet
+                // completion, outside a core batch, started the panel.
+                let mtm = self.state.borrow().mtm;
+                self.stop_all_timers();
+                self.stop_event_loop(mtm);
                 return true;
             }
             let Some(request) = self.next_ready_dialog() else {
@@ -350,11 +364,15 @@ impl Shared {
                 }
                 other => other,
             };
+            let web = match &request {
+                DialogRequest::Web { panel, .. } => Some(panel.clone()),
+                _ => None,
+            };
             let Some(built) = self.build_dialog(request) else {
                 continue; // its window closed
             };
             if sheet {
-                self.begin_sheet(built);
+                self.begin_sheet(built, web);
                 continue;
             }
             if let Some(outcome) = self.run_modal(built) {
@@ -431,6 +449,7 @@ impl Shared {
             (st.mtm, st.windows.get(&window)?.window.clone())
         };
         match request {
+            DialogRequest::Web { panel, .. } => Some(self.build_web_sheet(window, host, panel)),
             DialogRequest::Alert {
                 id,
                 style,
@@ -453,11 +472,11 @@ impl Shared {
                     let button = usize::try_from(native)
                         .ok()
                         .and_then(|native| order.get(native).copied());
-                    Outcome::Alert {
+                    Some(Outcome::Alert {
                         id,
                         button,
                         suppressed: suppression_checked(&read),
-                    }
+                    })
                 });
                 Some(Built {
                     window,
@@ -495,26 +514,7 @@ impl Shared {
                 };
                 let multiple = kind == FileDialogKind::Open && options.multiple;
                 let armed = self.take_file_answer();
-                // The driver's choice for an open panel becomes the test
-                // panel's selection, read back through `URLs` as a user's
-                // is (see `TestOpenPanel`).
-                if let (Some(test), Some(Some(paths))) =
-                    (panel.downcast_ref::<TestOpenPanel>(), &armed)
-                {
-                    *test.ivars().urls.borrow_mut() = paths
-                        .iter()
-                        .map(|path| {
-                            NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
-                        })
-                        .collect();
-                }
-                let answer = armed.as_ref().map(|response| match response {
-                    Some(_) => Answer::End(NSModalResponseOK),
-                    None => Answer::Cancel,
-                });
-                if self.state.borrow().test_driver {
-                    self.state.borrow_mut().last_file_panel = Some(panel.clone());
-                }
+                let answer = self.prepare_panel(&panel, &armed);
                 // A save panel's choice can be set as a user types it: the
                 // directory and the name. The driver's answer goes in that
                 // way, and is read back from the panel like a user's.
@@ -542,7 +542,7 @@ impl Shared {
                     if !multiple {
                         paths.truncate(1);
                     }
-                    Outcome::File { id, paths }
+                    Some(Outcome::File { id, paths })
                 });
                 Some(Built {
                     window,
@@ -555,6 +555,30 @@ impl Shared {
                 })
             }
         }
+    }
+
+    fn prepare_panel(
+        &self,
+        panel: &Retained<NSSavePanel>,
+        armed: &Option<Option<Vec<PathBuf>>>,
+    ) -> Option<Answer> {
+        // The driver's choice for an open panel becomes the test
+        // panel's selection, read back through `URLs` as a user's
+        // is (see `TestOpenPanel`).
+        if let (Some(test), Some(Some(paths))) = (panel.downcast_ref::<TestOpenPanel>(), armed) {
+            *test.ivars().urls.borrow_mut() = paths
+                .iter()
+                .map(|path| NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy())))
+                .collect();
+        }
+        let answer = armed.as_ref().map(|response| match response {
+            Some(_) => Answer::End(NSModalResponseOK),
+            None => Answer::Cancel,
+        });
+        if self.state.borrow().test_driver {
+            self.state.borrow_mut().last_file_panel = Some(panel.clone());
+        }
+        answer
     }
 
     /// An `NSAlert` for `buttons` in AppKit's order, with the driver's
@@ -725,7 +749,7 @@ impl Shared {
         if silent.get() || self.state.borrow().quit {
             return None;
         }
-        Some((built.finish)(response))
+        (built.finish)(response)
     }
 
     /// Begin a sheet on its window; its completion handler reports it.
@@ -737,12 +761,12 @@ impl Shared {
     /// handler only stops the answer timer; the sheet keeps its window's
     /// slot until AppKit has detached it, and is reported from a timer on
     /// a clean stack (see [`after_detach`]).
-    fn begin_sheet(self: &Rc<Self>, built: Built) {
+    fn begin_sheet(self: &Rc<Self>, built: Built, web: Option<Rc<WebPanel>>) {
         let silent = Rc::new(Cell::new(false));
         let sheet = built.dialog.window();
         let window = built.window;
         let weak: Weak<Self> = Rc::downgrade(self);
-        let finish: Rc<dyn Fn(NSModalResponse) -> Outcome> = Rc::from(built.finish);
+        let finish: Rc<dyn Fn(NSModalResponse) -> Option<Outcome>> = Rc::from(built.finish);
         let ended = silent.clone();
         let host = built.host.clone();
         let ending = sheet.clone();
@@ -781,7 +805,12 @@ impl Shared {
                     return;
                 }
                 shared.report_hovers();
-                shared.dispatch(finish(response).event());
+                if let Some(outcome) = finish(response) {
+                    shared.dispatch(outcome.event());
+                } else {
+                    // WebKit replies do not produce a core batch.
+                    shared.run_dialogs();
+                }
             });
         });
         let armed = built.answer.is_some();
@@ -813,6 +842,7 @@ impl Shared {
         st.sheets_up.insert(
             window,
             SheetUp {
+                web,
                 sheet,
                 alert: built.dialog.alert_title(),
                 silent,
@@ -840,21 +870,28 @@ impl Shared {
     /// The window `id` is closing (`host` is its native window): end its
     /// dialog silently and drop its queued requests.
     pub(super) fn close_dialogs_of(self: &Rc<Self>, id: WindowId, host: &NSWindow) {
-        let (sheet, modal) = {
+        let (sheet, modal, cancelled) = {
             let mut st = self.state.borrow_mut();
-            st.pending_dialogs
-                .retain(|request| request.window() != Some(id));
+            let (cancelled, keep): (std::collections::VecDeque<_>, _) = st
+                .pending_dialogs
+                .drain(..)
+                .partition(|request| request.window() == Some(id));
+            st.pending_dialogs = keep;
             let sheet = st.sheets_up.remove(&id);
             let modal = st
                 .modal_up
                 .as_ref()
                 .filter(|up| up.window == id)
                 .map(|up| up.silent.clone());
-            (sheet, modal)
+            (sheet, modal, cancelled)
         };
+        drop(cancelled);
         self.close_panels_of(id);
         if let Some(up) = sheet {
             up.silent.set(true);
+            if let Some(panel) = &up.web {
+                panel.cancel();
+            }
             if let Some(timer) = &up.answer {
                 timer.invalidate();
             }

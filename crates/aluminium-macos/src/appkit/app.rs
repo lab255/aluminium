@@ -753,11 +753,7 @@ impl Shared {
         self.report_chrome();
         self.remember_control_values();
         self.block_title_buttons();
-        let quit = quit || self.run_dialogs();
-        if quit {
-            self.stop_all_timers();
-            self.stop_event_loop(mtm);
-        } else {
+        if !self.run_dialogs() {
             if self.scroller_style_pending.replace(false) {
                 self.follow_scroller_style();
             }
@@ -1217,10 +1213,10 @@ impl Shared {
     /// Exit `NSApplication::run` cleanly: `stop:` takes effect only after an
     /// event is processed, so post a no-op event to wake the loop.
     /// Stop the innermost running loop. Inside a file panel's modal loop
-    /// that is the panel's: `stopped` stays unset, and `apply` stops the
+    /// that is the panel's: `stopped` stays unset, and `run_dialogs` stops the
     /// outer loop once the panel returns. Latching it here would swallow
     /// that second stop and leave `run` idling with no windows.
-    fn stop_event_loop(self: &Rc<Self>, mtm: MainThreadMarker) {
+    pub(super) fn stop_event_loop(self: &Rc<Self>, mtm: MainThreadMarker) {
         {
             let mut st = self.state.borrow_mut();
             if st.stopped {

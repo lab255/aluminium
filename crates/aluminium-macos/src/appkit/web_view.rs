@@ -55,21 +55,22 @@ use aluminium_core::protocol::{
 use aluminium_web_bridge::{Bridge, Incoming, Load};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{CFRange, CFString};
 use objc2_foundation::{
-    NSError, NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration,
+    NSArray, NSError, NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration,
     NSObjectProtocol, NSRect, NSString, NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
 };
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate,
+    WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationType, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate,
     WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
     WKWebViewConfiguration, WKWindowFeatures,
 };
 
 use super::app::Shared;
+use super::dialog::{ScriptDialogs, WebPanel, WebRequest};
 use super::widget::{NativeWidget, WidgetEntry};
 
 /// Copy WebKit text in Foundation's native UTF-16 representation. Keep
@@ -127,6 +128,9 @@ pub(super) struct WebView {
     /// fails: messages queued meanwhile are that page's.
     target: Option<Retained<WKNavigation>>,
     target_load: Load,
+    /// Only an explicit app request starts a fresh dialog count on commit.
+    /// A process restart can have the same bridge load kind.
+    reset_dialogs_on_commit: bool,
     bridge: Bridge,
     /// A main-frame navigation has started and not yet committed.
     provisional: bool,
@@ -184,6 +188,9 @@ pub(super) fn set_calm(calm: Option<Duration>) {
 }
 
 pub(super) struct DelegateIvars {
+    // A page navigation keeps the same settings. Only an app load
+    // replaces them, leaving any outstanding reply with its old copy.
+    dialogs: std::cell::RefCell<Rc<ScriptDialogs>>,
     shared: Weak<Shared>,
     id: WidgetId,
 }
@@ -230,18 +237,24 @@ define_class!(
         fn did_commit(&self, web_view: &WKWebView, navigation: Option<&WKNavigation>) {
             // SAFETY: a plain property read on the main thread.
             let url = unsafe { web_view.URL() }.map(|u| url_string(&u)).unwrap_or_default();
+            let mut page_navigation = true;
             let bind = self.with_web(|web| {
                 web.provisional = false;
                 web.loaded = false;
                 web.document_ready = false;
                 web.failed = None;
                 let load = if web.target.is_some() && web.targets(navigation) {
+                    page_navigation = false;
+                    if std::mem::take(&mut web.reset_dialogs_on_commit) {
+                        self.ivars().dialogs.replace(Default::default());
+                    }
                     std::mem::replace(&mut web.target_load, Load::Restore)
                 } else {
                     Load::Page
                 };
                 web.bridge.commit(&url, load)
             });
+            self.retire_panels(page_navigation);
             if let Some(script) = bind {
                 evaluate(web_view, &script);
             }
@@ -314,6 +327,7 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, _web_view: &WKWebView) {
+            self.retire_panels(false);
             let ended = self.with_web(|web| (web.process_ended(), web.pending_failure.take()));
             let Some((lost, pending)) = ended else {
                 return;
@@ -332,8 +346,70 @@ define_class!(
         }
     }
 
-    // SAFETY: the method below matches the protocol's signature.
+    // SAFETY: these methods match WKUIDelegate. Each copied completion
+    // block is answered once, including cancellation and view teardown.
     unsafe impl WKUIDelegate for WebDelegate {
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(
+            &self,
+            _view: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            frame: &WKFrameInfo,
+            reply: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            // SAFETY: the parameters belong to this request. Directory
+            // selection is optional on earlier macOS systems.
+            let (multiple, directories) = unsafe {
+                (
+                    parameters.allowsMultipleSelection(),
+                    super::availability::responds(parameters, objc2::sel!(allowsDirectories))
+                        && parameters.allowsDirectories(),
+                )
+            };
+            self.present_panel(frame, None, WebRequest::Files {
+                multiple,
+                directories,
+                reply: reply.copy(),
+            });
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            reply: &DynBlock<dyn Fn()>,
+        ) {
+            self.present_panel(frame, Some(message), WebRequest::Alert(reply.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            reply: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            self.present_panel(frame, Some(message), WebRequest::Confirm(reply.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            default: Option<&NSString>,
+            frame: &WKFrameInfo,
+            reply: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            self.present_panel(frame, Some(message), WebRequest::Prompt {
+                default: default.map(Retained::from).unwrap_or_else(|| NSString::from_str("")),
+                reply: reply.copy(),
+            });
+        }
+
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
@@ -432,6 +508,43 @@ define_class!(
 );
 
 impl WebDelegate {
+    fn present_panel(&self, frame: &WKFrameInfo, message: Option<&NSString>, request: WebRequest) {
+        // SAFETY: read the initiating frame's origin while it is live.
+        let (scheme, host, port) = unsafe {
+            let origin = frame.securityOrigin();
+            (
+                page_text(&origin.protocol()),
+                page_text(&origin.host()),
+                origin.port(),
+            )
+        };
+        let title = if host.is_empty() {
+            match scheme.as_str() {
+                "file" => "Local file".to_owned(),
+                _ => "Web page".to_owned(),
+            }
+        } else if port == 0 {
+            format!("{scheme}://{host}")
+        } else {
+            format!("{scheme}://{host}:{port}")
+        };
+        let dialogs = self.ivars().dialogs.borrow().clone();
+        WebPanel::present(
+            &self.ivars().shared,
+            self.ivars().id,
+            title,
+            message.map(page_text).unwrap_or_default(),
+            dialogs,
+            request,
+        );
+    }
+
+    fn retire_panels(&self, page_navigation: bool) {
+        if let Some(shared) = self.ivars().shared.upgrade() {
+            shared.cancel_web_panels(self.ivars().id, page_navigation);
+        }
+    }
+
     /// What to tell the app of `error`; `None` for a load that was stopped:
     /// by a newer one, a refusal, or WebKit handing it to something else.
     fn failure(&self, error: &NSError) -> Option<WebViewFailure> {
@@ -484,7 +597,11 @@ impl WebDelegate {
     }
 
     fn new(mtm: MainThreadMarker, shared: Weak<Shared>, id: WidgetId) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(DelegateIvars { shared, id });
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars {
+            shared,
+            id,
+            dialogs: Default::default(),
+        });
         // SAFETY: `NSObject`'s `init` on an allocated instance with ivars.
         unsafe { msg_send![super(this), init] }
     }
@@ -548,6 +665,12 @@ pub(super) fn create_web_view(
             NSRect::ZERO,
             &configuration,
         );
+        // Web Inspector is available per view from macOS 13.3.
+        if cfg!(all(debug_assertions, feature = "web-inspector"))
+            && super::availability::responds(&*view, objc2::sel!(setInspectable:))
+        {
+            view.setInspectable(true);
+        }
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         view.addObserver_forKeyPath_options_context(
@@ -567,6 +690,7 @@ pub(super) fn create_web_view(
         expected: VecDeque::new(),
         target: None,
         target_load: Load::Page,
+        reset_dialogs_on_commit: false,
         bridge: Bridge::default(),
         provisional: false,
         loaded: false,
@@ -597,6 +721,7 @@ impl WebView {
     /// Load the app's `Url`.
     fn load(&mut self, url: &str) {
         self.url = url.to_string();
+        self.reset_dialogs_on_commit = true;
         self.restarts = 0;
         self.failed = None;
         self.bridge.declare(url);
@@ -673,6 +798,9 @@ impl WebView {
                 .unwrap_or_else(|| self.url.clone()),
         };
         let load = self.retry_kind();
+        // A restart continues a pending app request. A commit has
+        // already consumed the reset for a page that was on screen.
+        self.reset_dialogs_on_commit &= self.target.is_some();
         self.bridge.clear();
         self.provisional = false;
         self.loaded = false;
@@ -699,6 +827,7 @@ impl WebView {
 
     /// `ReloadWebView`: the page shown, or the one wanted in its place.
     fn reload(&mut self) {
+        self.reset_dialogs_on_commit = true;
         self.restarts = 0;
         let shown = self.target.is_none() && self.failed.is_none();
         // SAFETY: a plain property read on the main thread.
@@ -753,6 +882,7 @@ impl WebView {
     /// navigations still held (WebKit requires every decision handler to
     /// be called once).
     pub(super) fn destroy(&mut self) {
+        self.delegate.retire_panels(false);
         for (_, held) in self.held.drain() {
             if let Some(handler) = held.handler {
                 handler.call((WKNavigationActionPolicy::Cancel,));
