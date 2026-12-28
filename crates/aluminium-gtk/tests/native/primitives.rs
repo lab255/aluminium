@@ -137,6 +137,14 @@ pub const CASES: &[Case] = &[
         a_disabled_cell_takes_no_tap_and_no_accessible_press,
     ),
     (
+        "the_first_click_after_a_wait_counts",
+        the_first_click_after_a_wait_counts,
+    ),
+    (
+        "so_does_the_first_after_a_table_or_a_tool_waits",
+        so_does_the_first_after_a_table_or_a_tool_waits,
+    ),
+    (
         "a_press_in_a_pane_of_a_split_view_is_the_panes",
         a_press_in_a_pane_of_a_split_view_is_the_panes,
     ),
@@ -1864,6 +1872,150 @@ fn a_disabled_cell_takes_no_tap_and_no_accessible_press() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A form disabled while it saves: the pointer rests where it is, and its
+/// first click afterwards counts, on what is in the form and on what is
+/// disabled itself.
+fn the_first_click_after_a_wait_counts() {
+    let mut wrong = Vec::new();
+    for what in ["surface", "surface with events", "button"] {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let part = || Surface::new().width(120.0).height(60.0).test_id("part");
+                    let part: View = match what {
+                        "surface" => part().on_click(|| {}).into(),
+                        "surface with events" => part()
+                            .on_click(|| {})
+                            .on_pointer_events(PointerMask::PRESS, |_| {})
+                            .into(),
+                        _ => Button::new("Go")
+                            .width(120.0)
+                            .height(60.0)
+                            .test_id("part")
+                            .into(),
+                    };
+                    Column::new()
+                        .align(Align::Start)
+                        .child(Surface::new().test_id("group").child(part))
+                        .into()
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let part = by_test_id(app(), "part");
+        driver.pointer_move(part, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        for disabled in ["group", "part"] {
+            let id = by_test_id(app(), disabled);
+            // At once, and with frames drawn in between.
+            for wait in [false, true] {
+                for enabled in [false, true] {
+                    let prop = Prop::Enabled(enabled);
+                    driver.apply_mutations(vec![Mutation::SetProp { id, prop }]);
+                    if wait || enabled {
+                        driver.pump(SETTLE);
+                    }
+                }
+                driver.clear_events();
+                driver.pointer_button(1, true).unwrap();
+                driver.pump(SETTLE);
+                driver.pointer_button(1, false).unwrap();
+                driver.pump(SETTLE);
+                let clicked = |e: &&Event| **e == Event::Clicked { id: part };
+                let clicks = driver.events().iter().filter(clicked).count();
+                if clicks != 1 {
+                    wrong.push(format!(
+                        "{what}, {disabled} disabled, wait: {wait}: {clicks} clicks"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same of a table's row and a toolbar's button.
+fn so_does_the_first_after_a_table_or_a_tool_waits() {
+    use aluminium_core::components::content::{Cell, Table, TableColumn};
+    use aluminium_core::protocol::WidgetKind;
+    use aluminium_core::view::{Toolbar, ToolbarItem};
+    let window = WindowId(1);
+    let app = App::new().window(
+        Window::new("Waits", || {
+            let name = |i: &u32| Cell::text(format!("Person {i}"));
+            Table::new(|| (0..3u32).collect::<Vec<_>>(), |i: &u32| *i)
+                .label("People")
+                .column(TableColumn::new("name", "Name", name))
+                .multi_selection(signal(Vec::<u32>::new()))
+                .into()
+        })
+        .size(500.0, 300.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::button("Tool").on_action(|| {}))),
+    );
+    let mut driver = boot(app);
+    let mut all = driver.widgets().into_iter();
+    let (table, _) = all
+        .find(|(_, kind)| *kind == WidgetKind::Table)
+        .expect("the table");
+    let list = driver.native_widget(table).unwrap();
+    let row = descendants(&list)
+        .into_iter()
+        .filter(|w| w.css_name() == "row" && w.is_mapped())
+        .nth(1)
+        .expect("a row");
+    let tool = descendants(driver.window(window).unwrap().upcast_ref())
+        .into_iter()
+        .find(|w| {
+            let button = w.downcast_ref::<gtk4::Button>();
+            button.is_some_and(|b| b.label().as_deref() == Some("Tool"))
+        })
+        .expect("the toolbar's button");
+    let click = |driver: &mut GtkTestDriver| {
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        driver.events()
+    };
+    let rest_on = |driver: &mut GtkTestDriver, widget: &gtk4::Widget| {
+        let bounds = widget.compute_bounds(&list).expect("in one window");
+        let at = bounds.center();
+        driver.pointer_move(table, at.x(), at.y()).unwrap();
+    };
+
+    rest_on(&mut driver, &tool);
+    let item = click(&mut driver).iter().find_map(|e| match e {
+        Event::ToolbarAction { item, .. } => Some(*item),
+        _ => None,
+    });
+    let item = item.expect("the tool's first click");
+    for enabled in [false, true] {
+        driver.apply_mutations(vec![Mutation::SetToolbarItemState {
+            window,
+            item,
+            enabled,
+            checked: None,
+        }]);
+    }
+    let events = click(&mut driver);
+    let acted = |e: &Event| matches!(e, Event::ToolbarAction { .. });
+    let tool = events.iter().any(acted);
+
+    rest_on(&mut driver, &row);
+    driver.pump(SETTLE);
+    for enabled in [false, true] {
+        let prop = Prop::Enabled(enabled);
+        driver.apply_mutations(vec![Mutation::SetProp { id: table, prop }]);
+    }
+    let events = click(&mut driver);
+    let chosen = |e: &Event| matches!(e, Event::RowSelectionChanged { .. });
+    let row = events.iter().any(chosen);
+    assert_eq!((tool, row), (true, true), "(tool, row)");
 }
 
 /// The split view denies its own drag for a press that is on no divider, and

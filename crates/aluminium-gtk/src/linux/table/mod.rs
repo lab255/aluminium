@@ -395,7 +395,7 @@ pub(crate) fn apply_prop(table: &Rc<Table>, prop: &Prop) -> bool {
         Prop::Enabled(enabled) => {
             // The table and everything in it: GTK's list takes no click or
             // key while insensitive.
-            table.root.set_sensitive(*enabled);
+            crate::linux::pointer::set_sensitive(&table.root, *enabled);
             false
         }
         _ => false,

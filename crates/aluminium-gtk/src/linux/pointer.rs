@@ -666,6 +666,31 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
     window.add_controller(controller);
 }
 
+/// `gtk_widget_set_sensitive`, and once the widget is sensitive again the
+/// pointer resting on it is on it for GTK too.
+///
+/// GTK moves the pointer off a widget that becomes insensitive, and looks
+/// again only when the pointer moves: a press before that would go past the
+/// widget. After a layout it looks again by itself, with a motion event of its
+/// own at the start of the next frame. So this asks for the one, and then for
+/// the other (which only a window under a compositor gets unasked).
+pub(crate) fn set_sensitive(widget: &impl IsA<gtk4::Widget>, sensitive: bool) {
+    let again = sensitive && !widget.get_sensitive();
+    widget.set_sensitive(sensitive);
+    let Some(window) = widget.root().filter(|_| again) else {
+        return;
+    };
+    let laid_out = Cell::new(false);
+    window.add_tick_callback(move |window, clock| {
+        if !laid_out.replace(true) {
+            window.queue_allocate();
+            return glib::ControlFlow::Continue;
+        }
+        clock.request_phase(gdk::FrameClockPhase::FLUSH_EVENTS);
+        glib::ControlFlow::Break
+    });
+}
+
 /// End every capture held by a widget inside `window` with `Cancel`: what
 /// a broken grab does, and the test driver's `pointer_cancel`.
 pub(crate) fn cancel_captures_in(shared: &Shared, window: &gtk4::Widget) {

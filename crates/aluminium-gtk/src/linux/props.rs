@@ -710,7 +710,7 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         | Native::Select { .. }
         | Native::Switch { .. }
         | Native::Radio { .. }
-        | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
+        | Native::Spin(_) => super::pointer::set_sensitive(&entry.native.root(), enabled),
         // A themed composite (a segmented control drawn as surfaces) is
         // disabled on its surfaces: insensitive, so it takes no input and
         // assistive technology reports it disabled. Its look is the
@@ -757,7 +757,7 @@ pub(super) fn resync_surface_enabled(entry: &super::WidgetEntry) {
 /// `reachable`; disabled to assistive technology either way.
 fn sync_surface_enabled(canvas: &super::canvas::Canvas, enabled: bool, reachable: bool) {
     canvas.set_disabled(!enabled);
-    canvas.set_sensitive(enabled || reachable);
+    super::pointer::set_sensitive(canvas, enabled || reachable);
 }
 
 /// The CSS classes `ControlSize` selects (`css::BASE_RULES` styles them).
