@@ -478,6 +478,15 @@ function emitSelection(id, op) {
   schedule();
 }
 
+/** Tell the core once more that `value` is what `m` has selected: the user
+ *  chose a row that the app has taken away meanwhile. */
+function selectAgain(m, value) {
+  emitSelection(m.id, { SetCompositeProp: { id: m.id, name: 'selected', value } });
+  // What the core says of the selection until it hears this is of that row.
+  renumber(m, false);
+  m.chosen = m.subject;
+}
+
 /** Ops for a batch of their own, after the one that is queued. */
 let apart = [];
 
@@ -2175,6 +2184,14 @@ function editsAnother(old, view) {
   return before !== now && (isSignal(before) || isSignal(now));
 }
 
+/** Whether the sidebar `m` has a destination with the core's `key`. */
+function hasDestination(m, key) {
+  return ['items', 'footer'].some((name) => {
+    const rows = m.told.get(name)?.List ?? [];
+    return rows.some(({ Record: fields }, i) => (fields.find(([field]) => field === 'key')?.[1].Text ?? String(i)) === key);
+  });
+}
+
 /** Apply the component `view` to the node `m`: see `configure`. */
 function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
@@ -2314,7 +2331,13 @@ function componentEvent(m, seq, kind, subject = m.subject) {
   if (dev !== null) dev.componentEvent(m, event, payload);
   // Each command chosen in it names its rows (see `chosenRows` in shell.js).
   if (event === 'RowMenuShown' || isLate(m, event, subject)) return;
+  if (event === 'Selected' && subject < m.chosen) return;
   if (view.adapter && view.adapter.event(m, event, payload)) return;
+  if (event === 'Selected' && view.spec.name === 'Sidebar' && !payload.every((key) => hasDestination(m, key))) {
+    // As for a list's rows (see `event` in rows.js).
+    if (m.told.has('selected')) selectAgain(m, m.told.get('selected'));
+    return;
+  }
   let value = payload;
   let more;
   if (event === 'TextChanged' && view.spec.clears) {
@@ -2593,6 +2616,7 @@ class M {
     this.keys = NONE; // its own part of the path of its keys (see `keysOf`)
     this.inKeyed = false; // whether a scope round it has a part of that path
     this.subject = 0; // counts how often it went on as something else (see `ofAnother`)
+    this.chosen = 0; // the first number to say something of its selection (see `selectAgain`)
     this.switched = 0; // the last time it did, or came with a menu, among all nodes (see `switches`)
     this.heard = 0; // the last of those that the core has named
     this.edited = false; // whether edits of its rows were sent that no number came with
@@ -3472,6 +3496,7 @@ export const __internals = {
   emitApart,
   emitRaw,
   emitSelection,
+  selectAgain,
   sendAgain,
   renumber,
   heard,

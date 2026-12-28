@@ -1,0 +1,146 @@
+[
+  { "name": "list: another selection came with the rows", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Replace"], "queued": true},
+    {"cmd": "row", "of": "List", "index": 1, "do": "click", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "list: \"d\""},
+    {"cmd": "table", "of": "List", "is": {"selected": [1]}}
+  ] },
+  { "name": "list: the selection stays, and its row too", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Drop"], "queued": true},
+    {"cmd": "row", "of": "List", "index": 1, "do": "click", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "list: \"a\""},
+    {"cmd": "table", "of": "List", "is": {"selected": [0]}}
+  ] },
+  { "name": "list: the selected row goes as well", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Only c"], "queued": true},
+    {"cmd": "row", "of": "List", "index": 1, "do": "click", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "list: null"},
+    {"cmd": "table", "of": "List", "is": {"selected": []}}
+  ] },
+  { "name": "several: another selection came with the rows", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Replace"], "queued": true},
+    {"cmd": "pointer", "label": "One b", "phase": "down", "queued": true},
+    {"cmd": "pointer", "label": "One b", "phase": "up", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "several: [\"d\"]"}
+  ] },
+  { "name": "several: the selection stays, and its row too", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Drop"], "queued": true},
+    {"cmd": "pointer", "label": "One b", "phase": "down", "queued": true},
+    {"cmd": "pointer", "label": "One b", "phase": "up", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "several: [\"a\",\"c\"]"}
+  ] },
+  { "name": "several: the selected row goes as well", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Only c"], "queued": true},
+    {"cmd": "pointer", "label": "One b", "phase": "down", "queued": true},
+    {"cmd": "pointer", "label": "One b", "phase": "up", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "several: [\"c\"]"}
+  ] },
+  { "name": "table: another selection came with the rows", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Replace"], "queued": true},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "click", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "table: \"d\""},
+    {"cmd": "table", "of": "Table", "is": {"selected": [1]}}
+  ] },
+  { "name": "table: the selection stays, and its row too", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Drop"], "queued": true},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "click", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "table: \"a\""},
+    {"cmd": "table", "of": "Table", "is": {"selected": [0]}}
+  ] },
+  { "name": "table: the selected row goes as well", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Only c"], "queued": true},
+    {"cmd": "row", "of": "Table", "index": 1, "do": "click", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "table: null"},
+    {"cmd": "table", "of": "Table", "is": {"selected": []}}
+  ] },
+  { "name": "rows: another selection came with the rows", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Replace"], "queued": true},
+    {"cmd": "row", "of": "Rows", "index": 1, "do": "click", "modifiers": "primary", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "rows: [\"d\"]"},
+    {"cmd": "table", "of": "Rows", "is": {"selected": [1]}}
+  ] },
+  { "name": "rows: the selection stays, and its row too", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Drop"], "queued": true},
+    {"cmd": "row", "of": "Rows", "index": 1, "do": "click", "modifiers": "primary", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "rows: [\"a\",\"c\"]"},
+    {"cmd": "table", "of": "Rows", "is": {"selected": [0, 1]}}
+  ] },
+  { "name": "rows: the selected row goes as well", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Only c"], "queued": true},
+    {"cmd": "row", "of": "Rows", "index": 1, "do": "click", "modifiers": "primary", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "rows: [\"c\"]"},
+    {"cmd": "table", "of": "Rows", "is": {"selected": [0]}}
+  ] },
+  { "name": "at: another selection came with the rows", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Replace"], "queued": true},
+    {"cmd": "pointer", "label": "Nav b", "phase": "down", "queued": true},
+    {"cmd": "pointer", "label": "Nav b", "phase": "up", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "at: \"d\""},
+    {"cmd": "pointer", "label": "Nav d", "phase": "down"},
+    {"cmd": "pointer", "label": "Nav d", "phase": "up"},
+    {"check": "text", "is": "heard "}
+  ] },
+  { "name": "at: the selection stays, and its row too", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Drop"], "queued": true},
+    {"cmd": "pointer", "label": "Nav b", "phase": "down", "queued": true},
+    {"cmd": "pointer", "label": "Nav b", "phase": "up", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "heard "},
+    {"check": "text", "is": "at: \"a\""},
+    {"cmd": "pointer", "label": "Nav a", "phase": "down"},
+    {"cmd": "pointer", "label": "Nav a", "phase": "up"},
+    {"check": "text", "is": "heard "}
+  ] },
+  { "name": "at: the selected row goes as well", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Only c"], "queued": true},
+    {"cmd": "pointer", "label": "Nav b", "phase": "down", "queued": true},
+    {"cmd": "pointer", "label": "Nav b", "phase": "up", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "at: null"}
+  ] },
+  { "name": "at: a click on one at the foot is late for none", "do": [
+    {"cmd": "menu", "path": ["Rows", "Reset"]},
+    {"cmd": "menu", "path": ["Rows", "Foot"]},
+    {"cmd": "pointer", "label": "Foot b", "phase": "down"},
+    {"cmd": "pointer", "label": "Foot b", "phase": "up"},
+    {"check": "text", "is": "heard at \"b\""},
+    {"check": "text", "is": "at: \"b\""}
+  ] }
+]

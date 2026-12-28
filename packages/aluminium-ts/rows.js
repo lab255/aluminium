@@ -1054,6 +1054,12 @@ const adapter = {
     const tell = (name, value) => I.guard(`error in ${name} handler`, () => props[name]?.(value));
     switch (event) {
       case 'Selected': {
+        // Of rows that went before the app heard of it: what it wrote since
+        // is its last word, for the core too.
+        if (payload.some((key) => !rows.byKey.has(key))) {
+          if (props.selection || props.multiSelection) I.selectAgain(m, JSON.parse(rows.selected ?? UNBOUND.selected));
+          return true;
+        }
         if (props.selection || props.multiSelection) rows.selected = JSON.stringify(keysValue(payload));
         const keys = rows.raws(payload);
         const one = keys.length ? keys[0] : null;
