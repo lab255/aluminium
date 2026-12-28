@@ -35,16 +35,16 @@ window 1 "Text" 960x640
           Surface #32 [2,38 228x36]
             Image #33 [6,10 16x16]
             Label #34 "Design kit" [28,10 194x16]
-    Scroll #35 [0,0 719x640]
-      Label #36 "Terminal" [58,24 604x29]
-      Surface #204 [60,77 600x50]
-      Surface #205 [60,77 0x0] hidden
-      Label #206 "Design" [60,77 0x0] hidden
-      Label #207 "Design" [74,77 0x0] hidden
-      Label #208 "Design" [72,94 47x16]
-      Select #209 [539,85 107x34] selected=0
-      CellGrid #210 [60,151 576x320] focused
-  cells #210 72x21 top 0
+    Scroll #204 [0,0 719x640]
+      Label #205 "Terminal" [58,24 604x29]
+      Surface #206 [60,77 600x50]
+      Surface #207 [60,77 0x0] hidden
+      Label #208 "Design" [60,77 0x0] hidden
+      Label #209 "Design" [74,77 0x0] hidden
+      Label #210 "Design" [72,94 47x16]
+      Select #211 [539,85 107x34] selected=0
+      CellGrid #212 [60,151 576x320] focused
+  cells #212 72x21 top 0
     cursor 14,11 Block
     row 0 "gallery:~$ palette" 4×7 0×1 5×1 0×63
     row 1 "black red green yellow blue magenta cyan white" 6×5 0×1 7×3 0×1 8×5 0×1 9×6 0×1 10×4 0×1 11×7 0×1 12×4 0×1 13×5 0×26
