@@ -48,11 +48,16 @@ struct Faulty {
     page_late: Option<Duration>,
     /// What pages did that has not reached it yet.
     under_way: Vec<(Instant, Input)>,
-    /// How often the loop turns before a page has the messages posted to
-    /// it, as while its process is busy.
-    page_busy: u32,
-    /// Each page gets one message more than was posted to it.
-    stray: bool,
+    /// The web view the two below are about.
+    page: Option<WidgetId>,
+    /// When the first message to it was seen.
+    posted: Option<Instant>,
+    /// How long the page takes to have the messages posted to it, as while
+    /// its process is busy.
+    page_busy: Duration,
+    /// The page gets one message more than was posted to it, this long
+    /// after those.
+    stray: Option<Duration>,
 }
 
 impl Faulty {
@@ -74,8 +79,10 @@ impl Faulty {
             animates: true,
             page_late: None,
             under_way: Vec::new(),
-            page_busy: 0,
-            stray: false,
+            page: None,
+            posted: None,
+            page_busy: Duration::ZERO,
+            stray: None,
         }
     }
 }
@@ -91,7 +98,10 @@ impl BackendTestDriver for Faulty {
             let (_, input) = self.under_way.remove(0);
             self.inner.input(&input).unwrap();
         }
-        self.page_busy = self.page_busy.saturating_sub(1);
+        let posted = self.page.and_then(|id| self.inner.web_messages(id));
+        if posted.is_some_and(|posted| !posted.is_empty()) {
+            self.posted.get_or_insert_with(Instant::now);
+        }
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let mut snapshot = self.inner.snapshot(id)?;
@@ -166,10 +176,13 @@ impl TestDriverExt for Faulty {
     }
     fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
         let mut messages = self.inner.web_messages(id)?;
-        if self.page_busy > 0 {
+        let ready = self.posted.map(|at| at + self.page_busy);
+        if ready.is_none_or(|at| Instant::now() < at) {
             messages.clear();
-        } else if self.stray {
-            messages.push("stray".into());
+        } else if let (Some(ready), Some(after)) = (ready, self.stray) {
+            if Instant::now() >= ready + after {
+                messages.push("stray".into());
+            }
         }
         Some(messages)
     }
@@ -1267,11 +1280,15 @@ fn web_messages_are_waited_for() {
     let run_with = |page_busy, stray| {
         let mut driver = Faulty::new(scenario.app());
         (driver.page_busy, driver.stray) = (page_busy, stray);
-        run(&scenario, &mut DriverTarget::new(driver, scenario.app())).map_err(Box::new)
+        let mut target = DriverTarget::new(driver, scenario.app());
+        target.driver.page = Some(page().resolve(&target.shadow.tree()).unwrap());
+        run(&scenario, &mut target).map_err(Box::new)
     };
-    run_with(0, false).unwrap();
-    run_with(100, false).unwrap();
-    let error = run_with(100, true).unwrap_err();
+    // Longer than the look for one too many.
+    let busy = Duration::from_millis(400);
+    run_with(Duration::ZERO, None).unwrap();
+    run_with(busy, None).unwrap();
+    let error = run_with(busy, Some(Duration::from_millis(50))).unwrap_err();
     assert_eq!(error.step, 2, "{error}");
     assert!(error.message.contains("stray"), "{error}");
 }
@@ -1318,6 +1335,8 @@ fn what_a_page_reports_is_waited_for() {
             run(scenario, &mut target).map_err(Box::new)
         };
         let (soon, long) = (Duration::from_millis(100), Duration::from_secs(10));
+        // The tree is wrong when the step ends and right a little later:
+        // that passes on purpose.
         run_with(soon, long).unwrap();
         let error = run_with(long, soon).unwrap_err();
         assert_eq!(

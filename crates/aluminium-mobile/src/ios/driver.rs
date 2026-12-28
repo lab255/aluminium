@@ -18,9 +18,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use super::dialog::height_of;
+use super::input::is_hidden;
 use super::{ptr_key, run_application, NativeWidget, Pending, Shared, WidgetEntry, RUNNING};
 use aluminium_core::inspect::{
     missing_hook, BackendTestDriver, DriverResult, NativeAction, WidgetSnapshot, WindowSnapshot,
@@ -31,12 +34,14 @@ use aluminium_core::{
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, DefinedClass, MainThreadMarker};
-use objc2_core_foundation::CGRect;
+use objc2::{msg_send, AnyThread, DefinedClass, MainThreadMarker};
+use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString};
 use objc2_ui_kit::{
-    NSObjectUIAccessibility, UIControl, UIControlEvents, UIResponder, UISceneActivationState,
-    UIScrollView, UITextField, UIView, UIWindowScene,
+    NSObjectUIAccessibility, UIControl, UIControlEvents, UIGraphicsImageRenderer,
+    UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
+    UIGraphicsImageRendererFormatRange, UILabel, UIResponder, UISceneActivationState, UIScrollView,
+    UITextField, UIView, UIWindowScene,
 };
 
 thread_local! {
@@ -78,6 +83,20 @@ pub(super) fn schedule(tests: Box<dyn FnOnce()>, scene: &UIWindowScene) {
     // SAFETY: the block is made, run and released on the main thread, whose
     // run loop this is.
     unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
+}
+
+/// A page's `alert`, `confirm` or `prompt`, read from the `UIAlertController`
+/// on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageDialogSnapshot {
+    /// Who asks.
+    pub title: String,
+    /// What it says.
+    pub message: String,
+    /// The text of a `prompt`'s field, and whether it can be edited.
+    pub field: Option<(String, bool)>,
+    /// The titles of the buttons, in the order they were added.
+    pub buttons: Vec<String>,
 }
 
 /// Drives an app on the UIKit backend, inside [`run_tests`].
@@ -125,6 +144,29 @@ impl IosTestDriver {
             driver.turn(SLICE);
         }
         Ok(driver)
+    }
+
+    /// Supply the system style through the same override UIKit applies to a window.
+    pub fn simulate_system_appearance(&mut self, appearance: Option<aluminium_core::Appearance>) {
+        self.shared.system_appearance.set(appearance);
+        let system = aluminium_core::WindowAppearance::System;
+        let windows: Vec<_> = self
+            .shared
+            .windows
+            .borrow()
+            .iter()
+            .filter(|(_, entry)| entry.appearance.get() == system)
+            .map(|(&id, _)| WindowId(id))
+            .collect();
+        for id in windows {
+            self.shared.set_appearance(id, system);
+        }
+    }
+
+    /// Stand in for an accessibility preference change.
+    pub fn simulate_environment(&mut self, environment: aluminium_core::Environment) {
+        self.shared
+            .dispatch(aluminium_core::Event::EnvironmentChanged(environment));
     }
 
     /// The core this driver feeds.
@@ -223,6 +265,51 @@ impl IosTestDriver {
         })?
     }
 
+    /// The title of the window receiving hardware keys, if any.
+    pub fn key_window_title(&self) -> Option<String> {
+        self.shared
+            .windows
+            .borrow()
+            .values()
+            .find(|w| w.window.isKeyWindow())
+            .and_then(|w| w.controller.title())
+            .map(|title| title.to_string())
+    }
+
+    /// Route a hardware key through the window's keyboard dispatcher.
+    pub fn key_press(
+        &mut self,
+        window: WindowId,
+        key: aluminium_core::Key,
+        modifiers: aluminium_core::Modifiers,
+    ) {
+        self.shared.key_press(window, key, modifiers);
+    }
+
+    /// Hold a translated key in the key window and let the native
+    /// repeat timer run until release.
+    pub fn hold_key(&mut self, key: aluminium_core::Key, duration: Duration) {
+        use objc2_ui_kit::UIKeyboardHIDUsage;
+        let Some(window) = self
+            .shared
+            .windows
+            .borrow()
+            .iter()
+            .find_map(|(&id, w)| w.window.isKeyWindow().then_some(WindowId(id)))
+        else {
+            return;
+        };
+        let mods = aluminium_core::Modifiers::NONE;
+        let code = UIKeyboardHIDUsage(0); // No physical key in the driver.
+        self.shared.begin_repeat(window, code, key, mods);
+        self.key_press(window, key, mods);
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            self.turn(SLICE);
+        }
+        self.shared.end_repeat(code);
+    }
+
     /// Perform `action`, or say why the user could not.
     ///
     /// # Errors
@@ -308,14 +395,294 @@ impl IosTestDriver {
                     .ok_or_else(|| format!("{id} has no item {index}"))?;
                 send(row, UIControlEvents::TouchUpInside)
             }
-            (NativeAction::Focus, Target::Field(field) | Target::Number { field, .. }) => {
-                enabled(&field)?;
-                focus(&field)
-            }
-            (NativeAction::Focus, Target::TextArea(area)) => focus(&area),
+            (NativeAction::Focus, _) if self.shared.focus(id) => Ok(()),
             (NativeAction::Hover(_), _) => Err(missing_hook("hover")),
             _ => refuse(),
         }
+    }
+
+    /// Run `script`, an expression, in web view `id`'s page and return its
+    /// value as a string, turning the run loop until WebKit answers.
+    ///
+    /// # Errors
+    ///
+    /// When `id` is not a web view, the script throws, or `timeout` passes.
+    pub fn evaluate_js(
+        &mut self,
+        id: WidgetId,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let view = self
+            .web(id, |web| web.view.clone())
+            .ok_or_else(|| format!("{id} is not a web view"))?;
+        let answer: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
+        let slot = answer.clone();
+        aluminium_apple_web::script_result(&view, script, move |result| {
+            *slot.borrow_mut() = Some(result);
+        });
+        self.pump_until(timeout, |_| answer.borrow().is_some());
+        let answer = answer.borrow_mut().take();
+        answer.unwrap_or_else(|| Err("the script did not finish in time".into()))
+    }
+
+    /// Turn the run loop until `done` holds or `timeout` passes; whether it
+    /// held.
+    pub fn pump_until(&mut self, timeout: Duration, mut done: impl FnMut(&Self) -> bool) -> bool {
+        let end = Instant::now() + timeout;
+        while !done(self) {
+            if Instant::now() >= end {
+                return false;
+            }
+            self.turn(SLICE);
+        }
+        true
+    }
+
+    /// The URL web view `id` shows, as WebKit reports it.
+    pub fn web_view_url(&self, id: WidgetId) -> Option<String> {
+        // SAFETY: a plain property read on the main thread.
+        let url = self.web(id, |web| unsafe { web.view.URL() })??;
+        Some(aluminium_apple_web::page_text(&*url.absoluteString()?))
+    }
+
+    /// Whether web view `id` is loading a page, as WebKit reports it.
+    pub fn web_view_loading(&self, id: WidgetId) -> Option<bool> {
+        // SAFETY: a plain property read on the main thread.
+        self.web(id, |web| unsafe { web.view.isLoading() })
+    }
+
+    /// How many load failures web view `id` has reported.
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> Option<u32> {
+        self.web(id, |web| web.failures_reported())
+    }
+
+    /// How many navigations of web view `id`'s page the core refused.
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
+        self.web(id, |web| web.navigations_refused())
+    }
+
+    /// The page's dialog on screen in `window`.
+    pub fn page_dialog(&self, window: WindowId) -> Option<PageDialogSnapshot> {
+        let alert = self.shared.page_dialog_up(window)?.alert()?;
+        let text = |s: Option<Retained<NSString>>| s.map(|s| s.to_string()).unwrap_or_default();
+        let field = alert.textFields().and_then(|fields| fields.firstObject());
+        Some(PageDialogSnapshot {
+            title: text(alert.title()),
+            message: text(alert.message()),
+            field: field.map(|field| (text(field.text()), field.isEnabled())),
+            buttons: alert.actions().iter().map(|a| text(a.title())).collect(),
+        })
+    }
+
+    /// Whether the user sees who asks, in the lines above the field of the
+    /// `prompt` in `window`: all of it, whatever the alert has scrolled to and
+    /// the keyboard covers, and with nothing of it or of the title cut off to
+    /// fit the label.
+    pub fn page_dialog_origin_in_sight(&self, window: WindowId) -> Option<bool> {
+        let (title, _) = self.origin_label(window, true)?;
+        let (label, last) = self.origin_label(window, false)?;
+        if !is_drawn_whole(&title) || !is_drawn_whole(&label) {
+            return Some(false);
+        }
+        self.in_reach(window, &label, last, false)
+    }
+
+    /// Whether the user sees at least the last line of that, which has the end
+    /// of the host.
+    pub fn page_dialog_origin_end_in_sight(&self, window: WindowId) -> Option<bool> {
+        let (label, mut last) = self.origin_label(window, false)?;
+        // SAFETY: a plain getter.
+        let line = unsafe { label.font()?.lineHeight() };
+        last.origin.y += last.size.height - line;
+        last.size.height = line;
+        self.in_reach(window, &label, last, false)
+    }
+
+    /// Whether the user can press every button of the dialog in `window`:
+    /// none is under the keyboard or off the window, unless it scrolls into
+    /// sight.
+    pub fn page_dialog_buttons_in_reach(&self, window: WindowId) -> Option<bool> {
+        let dialog = self.shared.page_dialog_up(window)?;
+        let root = dialog.alert()?.viewIfLoaded()?;
+        for (_, title) in dialog.choices() {
+            let label = label_with(&root, title)?;
+            if !self.in_reach(window, &label, label.bounds(), true)? {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// Whether `place` in `view` is on the screen, with nothing cut off above
+    /// or below, and not under the keyboard; with `scrolls`, whether scrolling
+    /// can bring it there.
+    fn in_reach(
+        &self,
+        window: WindowId,
+        view: &UIView,
+        mut place: CGRect,
+        scrolls: bool,
+    ) -> Option<bool> {
+        // Half a point for rounding.
+        let within = |inner: CGRect, top: f64, height: f64| {
+            inner.origin.y >= top - 0.5 && inner.origin.y + inner.size.height <= top + height + 0.5
+        };
+        let mut at: Retained<UIView> = Retained::from(view);
+        loop {
+            if at.isHidden() || at.alpha() == 0.0 {
+                return Some(false);
+            }
+            let has = at.bounds();
+            if let Some(scroll) = at.downcast_ref::<UIScrollView>().filter(|_| scrolls) {
+                if !within(place, 0.0, scroll.contentSize().height) {
+                    return Some(false);
+                }
+                // As far up as it has to go.
+                place.origin.y = has.origin.y;
+            }
+            let up = at.superview();
+            if (at.clipsToBounds() || up.is_none()) && !within(place, has.origin.y, has.size.height)
+            {
+                return Some(false);
+            }
+            let Some(up) = up else { break };
+            place = at.convertRect_toView(place, Some(&up));
+            at = up;
+        }
+        let controller = self
+            .shared
+            .windows
+            .borrow()
+            .get(&window.0)?
+            .controller
+            .clone();
+        let keyboard = controller.ivars().keyboard.get();
+        // To no window: to screen coordinates.
+        let on_screen = view.window()?.convertRect_toWindow(place, None);
+        Some(
+            keyboard.size.height == 0.0
+                || on_screen.origin.y + on_screen.size.height <= keyboard.origin.y + 0.5,
+        )
+    }
+
+    /// What the screen shows, as a PNG, where the dialog in `window` says who
+    /// asks: the title, or the lines above a `prompt`'s field.
+    pub fn page_dialog_origin_picture(&self, window: WindowId, title: bool) -> Option<Vec<u8>> {
+        let (label, place) = self.origin_label(window, title)?;
+        let native = label.window()?;
+        let place = label.convertRect_toView(place, Some(&native));
+        let (mut all, corner) = (native.bounds(), place.origin);
+        all.origin = CGPoint::new(-corner.x, -corner.y);
+        let format = UIGraphicsImageRendererFormat::preferredFormat();
+        format.setPreferredRange(UIGraphicsImageRendererFormatRange::Standard);
+        let renderer = UIGraphicsImageRenderer::initWithSize_format(
+            UIGraphicsImageRenderer::alloc(),
+            place.size,
+            &format,
+        );
+        let draw = RcBlock::new(move |_: NonNull<UIGraphicsImageRendererContext>| {
+            native.drawViewHierarchyInRect_afterScreenUpdates(all, true);
+        });
+        // SAFETY: the block runs before the call returns, on this thread.
+        Some(unsafe { renderer.PNGDataWithActions(RcBlock::as_ptr(&draw)) }.to_vec())
+    }
+
+    /// The label with the origin of the dialog in `window`, and where in it the
+    /// origin is, with without "Asked by": the last lines.
+    fn origin_label(&self, window: WindowId, title: bool) -> Option<(Retained<UILabel>, CGRect)> {
+        let alert = self.shared.page_dialog_up(window)?.alert()?;
+        let text = if title {
+            alert.title()?
+        } else {
+            alert.message()?
+        }
+        .to_string();
+        let label = label_with(&*alert.viewIfLoaded()?, &text)?;
+        // What is below "Asked by", in a message.
+        let text = text.rsplit("\nAsked by\n").next()?;
+        let mut place = label.bounds();
+        let lines = height_of(text, &*label.font()?, place.size.width).min(place.size.height);
+        place.origin.y += place.size.height - lines;
+        place.size.height = lines;
+        Some((label, place))
+    }
+
+    /// The top of the on-screen keyboard in screen coordinates, while it is
+    /// up.
+    pub fn keyboard_top(&self, window: WindowId) -> Option<f32> {
+        let windows = self.shared.windows.borrow();
+        let entry = windows.get(&window.0)?;
+        let keyboard = entry.controller.ivars().keyboard.get();
+        let screen = entry.window.windowScene()?.screen().bounds();
+        let up = keyboard.size.height > 0.0 && keyboard.origin.y < screen.size.height;
+        up.then_some(keyboard.origin.y as f32)
+    }
+
+    /// Put the top of `window` at `y` on the screen, such as to have the
+    /// keyboard cover the lower part. Its size stays.
+    pub fn move_window(&mut self, window: WindowId, y: f32) {
+        let native = self.shared.windows.borrow()[&window.0].window.clone();
+        let mut frame = native.frame();
+        frame.origin.y = y.into();
+        native.setFrame(frame);
+    }
+
+    /// Whether a page has the focus of the key window.
+    pub fn page_has_focus(&self) -> bool {
+        self.shared.focus_in_a_page().is_some()
+    }
+
+    /// Whether UIKit presents anything over `window`.
+    pub fn is_covered(&self, window: WindowId) -> bool {
+        self.shared.is_covered(window)
+    }
+
+    /// Press the button titled `button` of the page's dialog in `window`,
+    /// after typing `text` in its field, if given. UIKit has no public way to
+    /// press one: the driver takes the dialog down and calls what the button
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// When there is no dialog, no such button, or no field to type in.
+    pub fn answer_page_dialog(
+        &mut self,
+        window: WindowId,
+        button: &str,
+        text: Option<&str>,
+    ) -> DriverResult {
+        let dialog = self.shared.page_dialog_up(window).ok_or("no dialog")?;
+        let alert = dialog.alert().ok_or("no dialog")?;
+        // No touch or key reaches it before it has arrived.
+        self.pump_until(Duration::from_secs(5), |_| !alert.isBeingPresented());
+        let choice = dialog
+            .choices()
+            .into_iter()
+            .find_map(|(choice, title)| (title == button).then_some(choice))
+            .ok_or_else(|| format!("no button {button:?}"))?;
+        if let Some(text) = text {
+            let fields = alert.textFields();
+            let field = fields.and_then(|f| f.firstObject()).ok_or("no field")?;
+            type_into(&field, text)?;
+        }
+        let presenter = alert.presentingViewController().ok_or("not presented")?;
+        presenter.dismissViewControllerAnimated_completion(false, None);
+        self.shared.choose(&dialog, choice);
+        Ok(())
+    }
+
+    /// The messages web view `id`'s page received from the app
+    /// (`PostWebMessage`), in order.
+    pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        self.web(id, |web| web.received().to_vec())
+    }
+
+    fn web<T>(&self, id: WidgetId, read: impl FnOnce(&super::web_view::WebView) -> T) -> Option<T> {
+        self.with(id, |w| match &w.native {
+            NativeWidget::WebView(web) => Some(read(web)),
+            _ => None,
+        })?
     }
 
     /// Turn the run loop once, for at most `max`; whether the core was given
@@ -334,9 +701,29 @@ impl IosTestDriver {
     }
 
     /// The view the core places.
-    fn view(&self, id: WidgetId) -> Option<Retained<UIView>> {
+    pub fn view(&self, id: WidgetId) -> Option<Retained<UIView>> {
         self.with(id, |w| Retained::from(w.native.view()))
     }
+}
+
+/// Whether `label` has the height for all its text, on as many lines as its
+/// width makes of it.
+fn is_drawn_whole(label: &UILabel) -> bool {
+    let has = label.bounds().size;
+    let (Some(text), Some(font)) = (label.text(), label.font()) else {
+        return false;
+    };
+    height_of(&text.to_string(), &font, has.width) <= has.height + 0.5
+}
+
+/// The label in `view` with `text`.
+fn label_with(view: &UIView, text: &str) -> Option<Retained<UILabel>> {
+    if let Some(label) = view.downcast_ref::<UILabel>() {
+        if label.text().is_some_and(|t| t.to_string() == text) {
+            return Some(Retained::from(label));
+        }
+    }
+    view.subviews().iter().find_map(|v| label_with(&v, text))
 }
 
 /// The control a widget's actions go to, retained, so that nothing stays
@@ -377,6 +764,7 @@ impl Target {
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar { .. }
             | NativeWidget::Divider(_)
+            | NativeWidget::WebView(_)
             | NativeWidget::Placeholder(_) => Target::None,
         }
     }
@@ -442,18 +830,6 @@ fn overlap(a: CGRect, b: CGRect) -> bool {
         && along(a.origin.y, a.size.height, b.origin.y, b.size.height)
 }
 
-/// Hidden itself, or in a view that is.
-fn is_hidden(view: &UIView) -> bool {
-    let mut up: Option<Retained<UIView>> = Some(Retained::from(view));
-    while let Some(view) = up {
-        if view.isHidden() {
-            return true;
-        }
-        up = view.superview();
-    }
-    false
-}
-
 impl BackendTestDriver for IosTestDriver {
     /// Turn the run loop until the core gets no more events, or `max` has
     /// passed.
@@ -486,6 +862,8 @@ impl BackendTestDriver for IosTestDriver {
         let view = entry.native.view();
         let mut out = WidgetSnapshot::new(entry.kind, rect(view.frame()));
         out.hidden = is_hidden(view);
+        out.focused = self.shared.focused.get() == Some(id);
+        out.enabled = !entry.input.disabled;
         // The element assistive technology reads: the control itself.
         let mut element: &UIView = view;
         let field_text = |field: &UITextField| field.text().map(|t| t.to_string());
@@ -517,7 +895,11 @@ impl BackendTestDriver for IosTestDriver {
                 out.value = Some(f64::from(slider.value()));
                 out.enabled = slider.isEnabled();
             }
-            NativeWidget::Scroll(_) | NativeWidget::Image(_) | NativeWidget::Divider(_) => {}
+            // A web view's page is the engine's.
+            NativeWidget::Scroll(_)
+            | NativeWidget::Image(_)
+            | NativeWidget::Divider(_)
+            | NativeWidget::WebView(_) => {}
             NativeWidget::TextArea(area) => {
                 out.text = Some(area.text().to_string());
                 out.enabled = area.isEditable();
@@ -611,6 +993,62 @@ impl Drop for IosTestDriver {
                 self.shared.apply(batch);
             }
         }
+        self.shared.stop_sources();
         RUNNING.set(None);
+    }
+}
+
+impl IosTestDriver {
+    /// Set the full provisional string through UIKit's input method.
+    pub fn compose_text(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        self.mark(id, text, false)
+    }
+
+    /// Replace the marked range and end composition.
+    pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        self.mark(id, text, true)
+    }
+
+    /// Clear the marked range, as when an input method cancels conversion.
+    pub fn cancel_composition(&mut self, id: WidgetId) -> DriverResult {
+        if !self.with(id, WidgetEntry::marked).unwrap_or(false) {
+            return Err("no composition".into());
+        }
+        self.mark(id, "", false)
+    }
+
+    fn mark(&self, id: WidgetId, text: &str, finish: bool) -> DriverResult {
+        use objc2_foundation::NSRange;
+        use objc2_ui_kit::UITextInput;
+        fn set(editor: &(impl UITextInput + objc2::Message), text: &str, finish: bool) {
+            if editor.markedTextRange().is_none() {
+                let range = editor.textRangeFromPosition_toPosition(
+                    &editor.beginningOfDocument(),
+                    &editor.endOfDocument(),
+                );
+                editor.setSelectedTextRange(range.as_deref());
+            }
+            if finish {
+                // insertText replaces the marked range in a single edit.
+                editor.insertText(&NSString::from_str(text));
+            } else {
+                editor.setMarkedText_selectedRange(
+                    Some(&NSString::from_str(text)),
+                    NSRange::new(text.encode_utf16().count(), 0),
+                );
+            }
+        }
+        let view = self.view(id).ok_or("missing editor")?;
+        if !view.isFirstResponder() {
+            return Err("editor is not focused".into());
+        }
+        if let Some(field) = view.downcast_ref::<UITextField>() {
+            set(field, text, finish)
+        } else if let Some(area) = view.downcast_ref::<objc2_ui_kit::UITextView>() {
+            set(area, text, finish)
+        } else {
+            return Err("not an editor".into());
+        }
+        Ok(())
     }
 }

@@ -224,6 +224,13 @@ impl TestIm {
         self.emit_by_name::<()>("preedit-changed", &[]);
     }
 
+    /// Start and end a composition without marked text.
+    pub(crate) fn start_empty(&self) {
+        self.emit_by_name::<()>("preedit-start", &[]);
+        self.emit_by_name::<()>("preedit-changed", &[]);
+        self.emit_by_name::<()>("preedit-end", &[]);
+    }
+
     /// Commit `text`, ending the composition. `GtkIMContextSimple` clears
     /// the preedit before it commits; IBus usually commits first
     /// (`commit_first`).

@@ -58,7 +58,7 @@ mod ios {
     use objc2::{extern_class, extern_conformance, extern_methods, sel, ClassType, MainThreadOnly};
     use objc2_core_foundation::CGRect;
     use objc2_foundation::{NSError, NSString, NSURLRequest, NSURL};
-    use objc2_ui_kit::{UIResponder, UIView};
+    use objc2_ui_kit::{UIResponder, UIScrollView, UIView};
     use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKUIDelegate, WKWebViewConfiguration};
 
     extern_class!(
@@ -138,6 +138,9 @@ mod ios {
         [URL] none () => Object;
         fn URL(&self) -> Option<Retained<NSURL>>;
 
+        [backForwardList] none () => Object;
+        fn backForwardList(&self) -> Retained<objc2_web_kit::WKBackForwardList>;
+
         [isLoading] none () => Bool;
         fn isLoading(&self) -> bool;
 
@@ -146,6 +149,9 @@ mod ios {
 
         [stopLoading] none () => ();
         fn stopLoading(&self);
+
+        [scrollView] none () => Object;
+        fn scrollView(&self) -> Retained<UIScrollView>;
 
         [setInspectable:] none (Bool,) => ();
         fn setInspectable(&self, inspectable: bool);

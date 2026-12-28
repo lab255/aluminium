@@ -7,14 +7,31 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# Let Safari's Web Inspector attach to web views, in builds with debug
+# assertions. Off by default, as on macOS.
+web-inspector = ["aluminium-apple-web/web-inspector"]
+
 # Only the layout tests need the core on other targets.
 [dev-dependencies]
 aluminium-core = { workspace = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 aluminium-core = { workspace = true }
+aluminium-apple-web = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-ui-kit = { workspace = true }
 objc2-core-foundation = { workspace = true }
 block2 = { workspace = true }
+# The delegate protocol and its arguments; `WKWebView` itself is
+# aluminium-apple-web's.
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "WKFrameInfo",
+    "WKNavigationAction",
+    "WKUIDelegate",
+    "WKWebViewConfiguration",
+    "WKWindowFeatures",
+] }

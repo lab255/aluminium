@@ -33,6 +33,8 @@ macro_rules! start_light {
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) use start_light;
 
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod apple_web;
 #[cfg(target_os = "linux")]
 mod gtk;
 #[cfg(target_os = "ios")]
