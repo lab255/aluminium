@@ -29,7 +29,8 @@ A smaller message may fit later, so gaps are possible. Before sending
 large data, wait for a "ready" message from the page after it loads.
 
 For local files, `data:`, `about:blank` and custom schemes, access belongs
-to the document the app loaded. A page-initiated reload ends that access.
+to the document the app loaded. A page-initiated reload ends that access
+once it loads.
 Calling the app's `reload()` afterward does not restore it. Set a new
 `Url` to load a document with access again.
 

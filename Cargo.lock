@@ -187,6 +187,7 @@ dependencies = [
  "aluminium",
  "aluminium-core",
  "aluminium-web-bridge",
+ "serde_json",
  "url",
  "webview2-com",
  "windows",

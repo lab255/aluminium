@@ -49,8 +49,18 @@
 //!   error page) and a same-document URL change (`SourceChanged`) report
 //!   `WebViewNavigated` with the page's URL; `DocumentTitleChanged`
 //!   reports the title.
-//! * **Message delivery follows the document.** A message is posted at
-//!   once to a loaded page with no navigation pending. Otherwise it waits
+//! * **Message delivery follows the document.** What waits for what, and
+//!   which document may have it, is [`Outbox`]'s: this file reports to it
+//!   what WebView2 does and evaluates the scripts it returns. A message is
+//!   for the app's `Url` in force when it was posted, and no page of
+//!   another one gets it. It is a script
+//!   evaluated in the page (`Runtime.evaluate` without a user gesture;
+//!   `ExecuteScript` and `PostWebMessageAsJson` would both count as one)
+//!   which checks the document's key before it does anything, so another
+//!   document that is there by then learns nothing. One script runs at a
+//!   time, in the order of the posts. A message goes
+//!   at once to a loaded page with no navigation pending, and none under
+//!   consideration by the app's policy. Otherwise it waits
 //!   for one load, named when it is queued: the newest URL the host asked
 //!   for, else the navigation under way, else the next load. It is posted
 //!   when that load finishes and dropped if that load fails or is
@@ -58,8 +68,10 @@
 //!   waiting across a sign-in go to the next trusted document.
 //!   A same-document change (a new fragment) raises
 //!   no `NavigationStarting`: its `SourceChanged` retires the host's
-//!   request and delivers what waited for it. While an error page is shown
-//!   messages are dropped.
+//!   request, and what waited for it goes to the page once no other
+//!   navigation is pending. While an error page is shown
+//!   messages are dropped. What a page has not taken when its process
+//!   ends waits for the page to come back.
 //! * **URLs compare canonically.** The host's own URL is recognised in
 //!   `NavigationStarting` by comparing both sides as the WHATWG URL
 //!   standard serialises them (the `url` crate): scheme and host case,
@@ -70,14 +82,13 @@
 //!   it (the focus reporter treats a web view as focusable), and tabbing
 //!   out of the page continues to the window's next or previous tab stop.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
-use aluminium_web_bridge::{Bridge, Incoming, Load};
+use aluminium_web_bridge::{Answer, Completed, Load, Outbox};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use url::Url;
 
 use aluminium_core::protocol::{
     Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
@@ -90,13 +101,13 @@ use super::util::wide;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ContentLoadingEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContentLoadingEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, FocusChangedEventHandler, MoveFocusRequestedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    WebMessageReceivedEventHandler,
+    FocusChangedEventHandler, MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -162,6 +173,9 @@ pub(super) const PAGE_WITHIN: Duration =
 /// deadline of the step under way.
 const RETRY_TIMER: usize = 1;
 const DEADLINE_TIMER: usize = 2;
+/// And the pause before a bridge script that failed goes out again.
+const SCRIPT_TIMER: usize = 3;
+const SCRIPT_RETRY_MS: u32 = 500;
 
 /// Whether the Evergreen WebView2 runtime is installed.
 pub(super) fn runtime_available() -> bool {
@@ -250,16 +264,8 @@ struct View {
     host: HWND,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
-    /// The page API is in place: navigations may start.
-    started: bool,
-    /// The app's URL, waiting for `started`.
-    initial_url: Option<String>,
-    initial_load: Load,
-    current_load: Load,
-    bridge: Bridge,
-    /// The URL to go back to when the browser starts again: the app's
-    /// last, or the one the page went to since.
-    last_url: Option<String>,
+    /// Its document, its loads and the messages for them.
+    page: Outbox,
     /// Where it is in getting a controller.
     stage: Stage,
     /// The number of its last start (controller attempt).
@@ -273,29 +279,9 @@ struct View {
     loaded_at: Option<Instant>,
     /// Starts again in all, for the test driver.
     restarts: u32,
-    /// Navigations the host started whose `NavigationStarting` has not
-    /// arrived yet, oldest first.
-    host_requests: VecDeque<HostRequest>,
-    /// The id of the next host request.
-    next_request: u64,
-    /// The navigation whose page messages wait for.
-    current: Option<u64>,
-    /// `current` has committed (its content started loading).
-    committed: bool,
-    /// A page with the page API is shown and loaded.
-    has_page: bool,
-    /// The last navigation failed and nothing has loaded since.
-    failed: bool,
-    /// Messages waiting for a load, each with the load it waits for.
-    queue: Vec<(Target, String)>,
     /// `NotifyParentWindowPositionChanged` calls WebView2 accepted, for
     /// the test driver.
     position_notices: usize,
-    /// Answers the core gave while its event was being handled.
-    decisions: HashMap<u64, bool>,
-    /// Navigations cancelled while the core could not be asked, with
-    /// their URLs: a late `allow` starts them again.
-    deferred: HashMap<u64, String>,
     /// The app asked for focus before the controller existed.
     focus_wanted: bool,
     /// What the page API received, in order (test driver only).
@@ -306,10 +292,6 @@ struct View {
     /// A page has loaded in this view: from then on a browser that ends
     /// lost a page, and `max_restarts` counts.
     had_page: bool,
-    /// The URL of the navigation under way, for a failure's report.
-    navigating_url: Option<String>,
-    /// The address that failed last, which a reload loads again.
-    failed_url: Option<(String, Load)>,
     /// The view gave up on a page whose process ended: its controller is
     /// hidden, so it shows nothing, until a new URL or a reload.
     blanked: bool,
@@ -319,60 +301,24 @@ struct View {
     navigations_refused: u32,
 }
 
-/// A navigation the host started (the app's `Url`), until WebView2
-/// reports it starting.
-struct HostRequest {
-    id: u64,
-    load: Load,
-    /// The URL in canonical form (see [`canonical`]).
-    url: String,
-}
-
-/// The load a queued message waits for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Target {
-    /// Whatever the host loads next (nothing is loading or shown yet).
-    NextLoad,
-    /// A host request, until its navigation starts.
-    Request(u64),
-    /// A navigation under way.
-    Navigation(u64),
-}
-
 impl View {
     fn new(host: HWND) -> View {
         View {
             host,
             controller: None,
             webview: None,
-            started: false,
-            initial_url: None,
-            initial_load: Load::Declare,
-            current_load: Load::Page,
-            bridge: Bridge::default(),
-            last_url: None,
+            page: Outbox::default(),
             stage: Stage::Waiting,
             attempt: 0,
             until: None,
             retries: 0,
             loaded_at: None,
             restarts: 0,
-            host_requests: VecDeque::new(),
-            next_request: 1,
-            current: None,
-            committed: false,
-            has_page: false,
-            failed: false,
-            queue: Vec::new(),
             position_notices: 0,
-            decisions: HashMap::new(),
-            deferred: HashMap::new(),
             focus_wanted: false,
             received: Vec::new(),
             max_restarts: RETRIES,
             had_page: false,
-            navigating_url: None,
-            failed_url: None,
             blanked: false,
             failures_reported: 0,
             navigations_refused: 0,
@@ -389,130 +335,18 @@ impl View {
         }
     }
 
-    /// Before commit a reload or a new controller must resume the host
-    /// request itself. The engine may still show the previous page.
-    fn pending_request(&self) -> Option<(String, Load)> {
-        if let Some(r) = self.host_requests.back() {
-            return Some((r.url.clone(), r.load));
-        }
-        if self.current.is_some() && self.current_load == Load::Declare {
-            return self.last_url.clone().map(|url| (url, Load::Declare));
-        }
-        if self.failed {
-            return self.failed_url.clone();
-        }
-        None
-    }
-
     /// Back to before the controller existed, keeping what the app asked
-    /// for: its URL, and the messages waiting for the load it starts again
-    /// with (the newest the host asked for, else a navigation that had
-    /// committed, else the next): messages for a load that will not come
-    /// are dropped, never handed to another document. Returns the old
-    /// controller, to close.
+    /// for (see [`Outbox::restart`]). Returns the old controller, to close.
     fn reset(&mut self) -> Option<ICoreWebView2Controller> {
-        let resumed = match (self.host_requests.back(), self.current) {
-            (Some(request), _) => Target::Request(request.id),
-            (None, Some(navigation)) if self.committed || self.current_load == Load::Declare => {
-                Target::Navigation(navigation)
-            }
-            _ => Target::NextLoad,
-        };
-        let before = self.queue.len();
-        self.queue
-            .retain(|(target, _)| *target == resumed || *target == Target::NextLoad);
-        let dropped = before - self.queue.len();
-        if dropped > 0 {
-            eprintln!(
-                "aluminium-windows: a web view starts again; {dropped} message(s) for a \
-                 superseded load dropped"
-            );
-        }
-        for (target, _) in &mut self.queue {
-            *target = Target::NextLoad;
-        }
+        self.page.restart();
         self.webview = None;
-        self.started = false;
         self.until = None;
         self.loaded_at = None;
-        self.bridge.clear();
-        if self.initial_url.is_none() {
-            if let Some((url, load)) = self.pending_request() {
-                self.initial_url = Some(url);
-                self.initial_load = load;
-            } else {
-                self.initial_url.clone_from(&self.last_url);
-                self.initial_load = Load::Restore;
-            }
-        }
-        self.host_requests.clear();
-        self.current = None;
-        self.committed = false;
-        self.has_page = false;
-        self.decisions.clear();
-        self.deferred.clear();
         self.controller.take()
     }
 
-    fn loading(&self) -> bool {
-        !self.started || self.current.is_some() || !self.host_requests.is_empty()
-    }
-
-    /// The load a message posted now waits for.
-    fn target(&self) -> Target {
-        if let Some(request) = self.host_requests.back() {
-            Target::Request(request.id)
-        } else if let Some(navigation) = self.current {
-            Target::Navigation(navigation)
-        } else {
-            Target::NextLoad
-        }
-    }
-
-    /// Take the messages waiting for `target`, in order.
-    fn take(&mut self, target: Target) -> Vec<String> {
-        let (taken, kept) = std::mem::take(&mut self.queue)
-            .into_iter()
-            .partition::<Vec<_>, _>(|(t, _)| *t == target);
-        self.queue = kept;
-        taken.into_iter().map(|(_, m)| m).collect()
-    }
-
-    /// Drop the messages waiting for `target`: their load will not happen.
-    fn drop_waiting(&mut self, target: Target, why: &str) {
-        let dropped = self.take(target).len();
-        if dropped > 0 {
-            eprintln!(
-                "aluminium-windows: a web view load {why}; {dropped} waiting message(s) dropped"
-            );
-        }
-    }
-
-    /// Point the messages waiting for `from` at `to`.
-    fn retarget(&mut self, from: Target, to: Target) {
-        for (t, _) in &mut self.queue {
-            if *t == from {
-                *t = to;
-            }
-        }
-    }
-
-    /// Retire host requests up to and including the one at `pos`: the
-    /// older ones were superseded and their messages are dropped. Returns
-    /// the retired request's id.
-    fn retire(&mut self, pos: usize) -> u64 {
-        let retired: Vec<HostRequest> = self.host_requests.drain(..=pos).collect();
-        let (last, older) = retired.split_last().expect("pos is in range");
-        for request in older {
-            self.drop_waiting(Target::Request(request.id), "was superseded");
-        }
-        last.id
-    }
-
-    /// The pending host request for `url` (as WebView2 reports it).
-    fn find_request(&self, url: &str) -> Option<usize> {
-        let wanted = canonical(url);
-        self.host_requests.iter().position(|r| r.url == wanted)
+    fn document_url(&self, webview: &ICoreWebView2) -> String {
+        self.page.document_url(source(webview))
     }
 }
 
@@ -826,7 +660,7 @@ fn ensure_environment(shared: &Rc<Shared>) {
     }
 }
 
-/// A number for a new start, unique in the process.
+/// A number for a start or script evaluation, unique in the process.
 fn next_attempt() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -971,13 +805,7 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
             }
             None => {
                 v.stage = Stage::Exhausted;
-                v.failed = true;
-                let url = v
-                    .initial_url
-                    .clone()
-                    .or_else(|| v.last_url.clone())
-                    .unwrap_or_default();
-                v.failed_url = Some((url.clone(), v.initial_load));
+                let url = v.page.give_up();
                 // A page that was up lost its process; a view that never
                 // had one has no engine that works.
                 let reason = match v.had_page {
@@ -985,13 +813,6 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
                     false => WebViewFailureReason::EngineUnavailable,
                 };
                 lost = Some(WebViewFailure::new(id, url, reason).detail(why));
-                let dropped = std::mem::take(&mut v.queue).len();
-                if dropped > 0 {
-                    eprintln!(
-                        "aluminium-windows: a web view gave up; {dropped} waiting message(s) \
-                         dropped"
-                    );
-                }
             }
         }
         let host = v.host;
@@ -1040,7 +861,7 @@ fn retry_pause(retries: u32, code: Option<HRESULT>, allowance: u32) -> Option<u3
 
 /// A timer of web view host `host` ran out.
 fn timer(shared: &Rc<Shared>, host: HWND, timer: usize) {
-    if timer != RETRY_TIMER && timer != DEADLINE_TIMER {
+    if ![RETRY_TIMER, DEADLINE_TIMER, SCRIPT_TIMER].contains(&timer) {
         return;
     }
     // SAFETY: a timer of this live window.
@@ -1063,6 +884,7 @@ fn timer(shared: &Rc<Shared>, host: HWND, timer: usize) {
     };
     let now = Instant::now();
     match (timer, stage) {
+        (SCRIPT_TIMER, _) => drive(shared, id),
         (RETRY_TIMER, Stage::Waiting) => start(shared, id),
         (DEADLINE_TIMER, Stage::Creating(_)) => match until {
             Some(until) if until > now => arm(host, DEADLINE_TIMER, until),
@@ -1130,8 +952,7 @@ fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
         if fresh_allowance(v.loaded_at, Instant::now()) {
             v.retries = 0;
         }
-        v.has_page = false;
-        v.bridge.clear();
+        v.page.process_ended();
         if v.retries < v.max_restarts {
             v.retries += 1;
             v.restarts += 1;
@@ -1139,10 +960,10 @@ fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
             (webview, None)
         } else {
             let (url, load) = v
+                .page
                 .pending_request()
-                .unwrap_or_else(|| (source(&webview), Load::Restore));
-            v.failed = true;
-            v.failed_url = Some((url.clone(), load));
+                .unwrap_or_else(|| (v.document_url(&webview), Load::Restore));
+            v.page.fail(url.clone(), load);
             v.blanked = true;
             if let Some(controller) = &v.controller {
                 // SAFETY: a controller of this thread.
@@ -1178,33 +999,25 @@ fn reload_own(shared: &Rc<Shared>, id: WidgetId, webview: &ICoreWebView2) {
         .borrow()
         .views
         .get(&id.0)
-        .and_then(View::pending_request);
+        .and_then(|v| v.page.pending_request());
     if let Some((url, load)) = pending {
         navigate(shared, id, url, load);
         return;
     }
-    let url = source(webview);
-    let request = {
+    let (url, request) = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
-        let request = v.next_request;
-        v.next_request += 1;
-        v.host_requests.push_back(HostRequest {
-            id: request,
-            load: Load::Restore,
-            url: canonical(&url),
-        });
-        v.retarget(Target::NextLoad, Target::Request(request));
-        request
+        let url = v.document_url(webview);
+        let request = v.page.request(&url, Load::Restore);
+        (url, request)
     };
     // SAFETY: a web view of this thread.
     if let Err(e) = unsafe { webview.Reload() } {
         eprintln!("aluminium-windows: WebView2 could not reload {url:?}: {e}");
         if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
-            v.host_requests.retain(|r| r.id != request);
-            v.drop_waiting(Target::Request(request), "could not start");
+            v.page.not_started(request);
         }
     }
 }
@@ -1220,6 +1033,7 @@ pub(super) fn set_max_restarts(shared: &Shared, id: WidgetId, max: u32) {
 /// after a failure, the address that failed, with a new allowance of
 /// restarts. A view that gave up starts again.
 pub(super) fn reload(shared: &Rc<Shared>, id: WidgetId) {
+    send_rest(shared, id);
     enum Then {
         Start,
         Navigate(String, Load),
@@ -1234,12 +1048,15 @@ pub(super) fn reload(shared: &Rc<Shared>, id: WidgetId) {
         v.retries = 0;
         if v.stage == Stage::Exhausted {
             v.stage = Stage::Waiting;
-            if let Some((url, load)) = v.failed_url.take() {
-                v.initial_url = Some(url);
-                v.initial_load = load;
+            if let Some((url, load)) = v.page.take_failed_url() {
+                v.page.load_first(url, load);
             }
             Then::Start
-        } else if let Some((url, load)) = v.failed_url.take().filter(|_| v.failed || v.blanked) {
+        } else if let Some((url, load)) = v
+            .page
+            .take_failed_url()
+            .filter(|_| v.page.failed() || v.blanked)
+        {
             Then::Navigate(url, load)
         } else {
             match v.webview.clone() {
@@ -1454,8 +1271,7 @@ fn started(shared: &Rc<Shared>, id: WidgetId) {
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
-        v.started = true;
-        v.initial_url.take().map(|url| (url, v.initial_load))
+        v.page.start()
     };
     if let Some((url, load)) = url {
         navigate(shared, id, url, load);
@@ -1469,31 +1285,19 @@ fn started(shared: &Rc<Shared>, id: WidgetId) {
 /// `Prop::Url`: navigate there without asking. A new URL has a new
 /// allowance of starts; a view that gave up starts again for it.
 pub(super) fn set_url(shared: &Rc<Shared>, id: WidgetId, url: String) {
+    // Before the new address ends what was posted for the last.
+    send_rest(shared, id);
     let (ready, revive) = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
-        v.bridge.declare(&url);
-        // Only the latest Url may establish a redirect destination.
-        v.current_load = Load::Page;
-        for earlier in &mut v.host_requests {
-            earlier.load = Load::Page;
-        }
-        v.last_url = Some(url.clone());
         v.retries = 0;
-        v.failed_url = None;
         let revive = v.stage == Stage::Exhausted;
         if revive {
             v.stage = Stage::Waiting;
         }
-        if !v.started {
-            // A newer URL replaces one that has not started.
-            v.initial_url = Some(url.clone());
-            v.initial_load = Load::Declare;
-            v.failed = false;
-        }
-        (v.started, revive)
+        (v.page.declare(&url), revive)
     };
     if revive {
         start(shared, id);
@@ -1510,8 +1314,7 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String, load: Load) {
             return;
         };
         let Some(webview) = v.webview.clone() else {
-            v.initial_url = Some(url);
-            v.initial_load = load;
+            v.page.load_first(url, load);
             return;
         };
         if std::mem::take(&mut v.blanked) {
@@ -1520,15 +1323,8 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String, load: Load) {
                 let _ = unsafe { controller.SetIsVisible(true) };
             }
         }
-        let request = v.next_request;
-        v.next_request += 1;
-        v.host_requests.push_back(HostRequest {
-            id: request,
-            load,
-            url: canonical(&url),
-        });
-        v.retarget(Target::NextLoad, Target::Request(request));
-        v.failed = false;
+        let request = v.page.request(&url, load);
+        v.page.forget_failure();
         (webview, request)
     };
     let (webview, request) = webview;
@@ -1539,10 +1335,8 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String, load: Load) {
         {
             let mut web = shared.appliance.web.borrow_mut();
             if let Some(v) = web.views.get_mut(&id.0) {
-                v.host_requests.retain(|r| r.id != request);
-                v.drop_waiting(Target::Request(request), "could not start");
-                v.failed = true;
-                v.failed_url = Some((url.clone(), load));
+                v.page.not_started(request);
+                v.page.fail(url.clone(), load);
             }
         }
         let failure = WebViewFailure::new(id, url, WebViewFailureReason::Other)
@@ -1561,25 +1355,21 @@ pub(super) fn decide(shared: &Rc<Shared>, id: WidgetId, navigation: u64, allow: 
         if !allow {
             v.navigations_refused += 1;
         }
-        match v.deferred.remove(&navigation) {
-            Some(url) => Some(url),
-            None => {
-                v.decisions.insert(navigation, allow);
-                None
-            }
-        }
+        v.page.decide(navigation, allow)
     };
-    if let (Some(url), true) = (late, allow) {
+    if let Some(url) = late {
         // Cancelled while the core could not be asked: start it now as
         // the host's own.
         navigate(shared, id, url, Load::Page);
+    } else if !allow {
+        drive(shared, id);
     }
 }
 
 /// `PostWebMessage`: deliver now, or when the page being loaded is ready
 /// (see the module docs).
-pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
-    let send = {
+pub(super) fn post_message(shared: &Rc<Shared>, id: WidgetId, message: String) {
+    {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
@@ -1591,55 +1381,85 @@ pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
             );
             return;
         }
-        if v.loading() || !v.has_page {
-            if !v.loading() && v.failed {
-                eprintln!(
-                    "aluminium-windows: web view {} shows no page; message dropped",
-                    id.0
-                );
-            } else if v.bridge.has_room(v.queue.iter().map(|(_, m)| m), &message) {
-                v.queue.push((v.target(), message));
-            }
+        v.page.post(message);
+    }
+    drive(shared, id);
+}
+
+/// Send the document shown its next bridge script, if one may go now.
+/// WebView2 dispatches protocol calls in order but does not promise to run
+/// them in order: the next one waits for the answer.
+fn drive(shared: &Rc<Shared>, id: WidgetId) {
+    let (view, script, call) = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
             return;
-        }
-        v.webview.clone().map(|w| (w, message))
+        };
+        let Some(view) = v.webview.clone() else {
+            return;
+        };
+        let Some((call, script)) = v.page.next_script() else {
+            return;
+        };
+        (view, script, call)
     };
-    if let Some((webview, message)) = send {
-        post_now(shared, id, &webview, &message);
+    let weak = Rc::downgrade(shared);
+    let result = evaluate(&view, &script, move |result| {
+        if let Some(shared) = weak.upgrade() {
+            protect(&shared, || evaluated(&shared, id, call, result));
+        }
+    });
+    if let Err(e) = result {
+        evaluated(shared, id, call, Err(e));
     }
 }
 
-fn post_now(shared: &Shared, id: WidgetId, webview: &ICoreWebView2, message: &str) {
-    let script = shared
-        .appliance
-        .web
-        .borrow()
-        .views
-        .get(&id.0)
-        .and_then(|v| v.bridge.delivery(message));
-    if let Some(script) = script {
-        evaluate(webview, &script);
+/// WebView2's answer to a bridge script. A script that threw has run.
+fn evaluated(shared: &Rc<Shared>, id: WidgetId, call: u64, result: Result<String, String>) {
+    let (answer, host) = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        (v.page.answered(call, result.is_ok()), v.host)
+    };
+    if let (Err(e), false) = (&result, answer == Answer::Stale) {
+        eprintln!("aluminium-windows: WebView2 could not run a bridge script: {e}");
+    }
+    match answer {
+        Answer::Stale => {}
+        Answer::Next => drive(shared, id),
+        // SAFETY: a timer of a live window of this thread.
+        Answer::Later => unsafe {
+            SetTimer(Some(host), SCRIPT_TIMER, SCRIPT_RETRY_MS, None);
+        },
     }
 }
 
-fn evaluate(webview: &ICoreWebView2, script: &str) {
-    let text = wide(script);
-    // SAFETY: a web view of this thread; the string outlives the call.
-    let _ = unsafe { webview.ExecuteScript(PCWSTR(text.as_ptr()), None) };
+/// The app is about to load something else itself: first send the page
+/// shown what was posted for it (see [`Outbox::rest`]).
+fn send_rest(shared: &Shared, id: WidgetId) {
+    let (view, script) = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        let Some(view) = v.webview.clone() else {
+            return;
+        };
+        let Some(script) = v.page.rest() else {
+            return;
+        };
+        (view, script)
+    };
+    if let Err(e) = evaluate(&view, &script, |_| {}) {
+        eprintln!("aluminium-windows: WebView2 could not run a bridge script: {e}");
+    }
 }
 
 // ---------------------------------------------------------------------------
 // WebView2 events
 // ---------------------------------------------------------------------------
-
-/// The comparable form of a URL: its WHATWG serialisation, as a browser
-/// writes it (scheme and host lowercased, IDNA, default port dropped, dot
-/// segments resolved, an empty path as `/`, percent-encoding normalised).
-/// Text that does not parse compares as itself.
-fn canonical(url: &str) -> String {
-    let url = url.trim();
-    Url::parse(url).map_or_else(|_| url.to_owned(), String::from)
-}
 
 fn navigation_starting(
     shared: &Rc<Shared>,
@@ -1664,17 +1484,8 @@ fn navigation_starting(
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
-        if !redirected.as_bool() {
-            if let Some(pos) = v.find_request(&uri) {
-                // It retires the older requests it superseded; its messages
-                // now wait for this navigation.
-                let load = v.host_requests[pos].load;
-                let request = v.retire(pos);
-                v.retarget(Target::Request(request), Target::Navigation(navigation));
-                begin(v, navigation, &uri);
-                v.current_load = load;
-                return;
-            }
+        if v.page.starting(navigation, &uri, redirected.as_bool()) {
+            return;
         }
     }
     let kind = if redirected.as_bool() {
@@ -1696,40 +1507,17 @@ fn navigation_starting(
         shared,
         Event::NavigationRequested(NavigationRequest::new(id, navigation, uri.clone()).kind(kind)),
     );
-    let mut web = shared.appliance.web.borrow_mut();
-    let decision = match web.views.get_mut(&id.0) {
-        Some(v) => {
-            let decision = v.decisions.remove(&navigation);
-            match decision {
-                Some(true) => begin(v, navigation, &uri),
-                Some(false) => {}
-                // The core could not be asked now: cancel, and start it
-                // again if the late answer allows it.
-                None => {
-                    v.deferred.insert(navigation, uri);
-                }
-            }
-            decision
-        }
+    // If the core cannot be asked now: cancel, and start it again if the
+    // late answer allows it.
+    let decision = match shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
+        Some(v) => v.page.resolve(navigation, &uri, false),
         None => Some(false),
     };
     if decision != Some(true) {
         // SAFETY: the event's arguments are live for the handler.
         let _ = unsafe { args.SetCancel(true) };
+        drive(shared, id);
     }
-}
-
-/// A navigation the host started or allowed is under way: messages now
-/// wait for its page.
-fn begin(v: &mut View, navigation: u64, url: &str) {
-    // WebView2 keeps the navigation ID through server redirects.
-    if v.current != Some(navigation) {
-        v.current_load = Load::Page;
-    }
-    v.current = Some(navigation);
-    v.committed = false;
-    v.failed = false;
-    v.navigating_url = Some(url.to_owned());
 }
 
 /// Why a navigation that completed without success failed, if it did: a
@@ -1771,29 +1559,16 @@ fn content_loading(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2Content
         let _ = args.IsErrorPage(&mut error_page);
         let _ = args.NavigationId(&mut navigation);
     }
-    let webview = {
+    let committed = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
-        // A new document replaces the page: none is ready until it loads.
-        v.has_page = false;
-        if v.current == Some(navigation) {
-            v.committed = true;
-        }
-        v.bridge.clear();
-        if error_page.as_bool() || v.current != Some(navigation) {
-            return;
-        }
-        v.webview.clone().map(|w| {
-            let url = source(&w);
-            let load = std::mem::replace(&mut v.current_load, Load::Restore);
-            let script = v.bridge.commit(&url, load);
-            (w, url, script)
-        })
+        let source = v.webview.as_ref().map(source).unwrap_or_default();
+        v.page.commit(navigation, error_page.as_bool(), source)
     };
-    if let Some((webview, url, script)) = webview {
-        evaluate(&webview, &script);
+    if let Some(url) = committed {
+        drive(shared, id);
         went_to(shared, id, &url);
         dispatch_event(shared, Event::WebViewNavigated { id, url });
     }
@@ -1803,9 +1578,7 @@ fn content_loading(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2Content
 /// the app asked for since, not started yet, still wins).
 fn went_to(shared: &Shared, id: WidgetId, url: &str) {
     if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
-        if v.host_requests.is_empty() {
-            v.last_url = Some(url.to_owned());
-        }
+        v.page.went_to(url);
     }
 }
 
@@ -1832,29 +1605,14 @@ fn source_changed(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2SourceCh
             return;
         };
         v.webview.clone().map(|webview| {
-            let url = source(&webview);
-            let ready = v.find_request(&url).map(|pos| {
-                let request = v.retire(pos);
-                let messages = v.take(Target::Request(request));
-                if v.has_page && !v.loading() {
-                    // Anything still waiting for the next load goes too.
-                    let mut rest = v.take(Target::NextLoad);
-                    let mut all = messages;
-                    all.append(&mut rest);
-                    all
-                } else {
-                    messages
-                }
-            });
-            (webview, url, ready.unwrap_or_default())
+            let url = v.document_url(&webview);
+            v.page.moved(&url);
+            url
         })
     };
-    if let Some((webview, url, messages)) = found {
-        // The queued messages go first: a message the app posts from
-        // `on_navigated` was posted after them, so it must arrive after.
-        for message in messages {
-            post_now(shared, id, &webview, &message);
-        }
+    if let Some(url) = found {
+        // The fragment's messages precede any from on_navigated.
+        drive(shared, id);
         went_to(shared, id, &url);
         dispatch_event(shared, Event::WebViewNavigated { id, url });
     }
@@ -1880,58 +1638,33 @@ fn navigation_completed(
         }
     }
     let mut failure = None;
-    let flush = {
+    {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
-        let target = Target::Navigation(navigation);
-        if v.current != Some(navigation) {
-            // A refused, superseded or same-document navigation: the page
-            // shown is unchanged, and messages that waited for a
-            // superseded load go nowhere.
-            v.drop_waiting(target, "was superseded");
-            return;
-        }
-        v.current = None;
-        let url = v.navigating_url.take().unwrap_or_default();
-        if success.as_bool() {
-            v.has_page = true;
-            v.had_page = true;
-            v.failed = false;
-            v.failed_url = None;
-            v.loaded_at.get_or_insert_with(Instant::now);
-            let messages = v.take(target);
-            let scripts = v.bridge.finish(messages);
-            v.webview.clone().map(|w| (w, scripts))
-        } else {
-            // Failed after it committed: no page of ours is shown (an
-            // error page loaded instead). Failed before (refused,
-            // cancelled, unreachable without an error page): the old page
-            // may remain visible. Delivery checks the current declaration.
-            if v.committed {
-                v.has_page = false;
+        match v.page.completed(navigation, success.as_bool()) {
+            Completed::Other => return,
+            Completed::Loaded => {
+                v.had_page = true;
+                v.loaded_at.get_or_insert_with(Instant::now);
             }
-            v.drop_waiting(target, "failed");
-            v.failed = true;
-            if let Some(reason) = failure_reason(status, http_status) {
-                failure = Some(
-                    WebViewFailure::new(id, url.clone(), reason)
-                        .detail(format!("WebView2 web error status {}", status.0)),
-                );
-                v.failed_url = Some((url, v.current_load));
+            Completed::Failed(url) => {
+                if let Some(reason) = failure_reason(status, http_status) {
+                    failure = Some(
+                        WebViewFailure::new(id, url.clone(), reason)
+                            .detail(format!("WebView2 web error status {}", status.0)),
+                    );
+                    let source = v.webview.as_ref().map(source).unwrap_or_default();
+                    v.page.may_reload(url, source);
+                }
             }
-            None
         }
-    };
+    }
     if let Some(failure) = failure {
         report_failure(shared, failure);
     }
-    if let Some((webview, scripts)) = flush {
-        for script in scripts {
-            evaluate(&webview, &script);
-        }
-    }
+    drive(shared, id);
 }
 
 fn title_changed(shared: &Rc<Shared>, id: WidgetId) {
@@ -1949,10 +1682,9 @@ fn title_changed(shared: &Rc<Shared>, id: WidgetId) {
     // SAFETY: an out-parameter WebView2 fills with a CoTaskMem string.
     let _ = unsafe { webview.DocumentTitle(&mut title) };
     let title = take_string(title);
-    let mut source = PWSTR::null();
-    // SAFETY: as above.
-    let _ = unsafe { webview.Source(&mut source) };
-    let source = take_string(source);
+    let Some(source) = url(shared, id) else {
+        return;
+    };
     if !is_page_title(&title, &source) {
         return;
     }
@@ -1990,32 +1722,16 @@ fn message_received(
         let _ = unsafe { args.Source(&mut uri) };
         let uri = take_string(uri);
         let message = {
-            let web = shared.appliance.web.borrow();
-            let Some(v) = web.views.get(&id.0) else {
+            let mut web = shared.appliance.web.borrow_mut();
+            let Some(v) = web.views.get_mut(&id.0) else {
                 return;
             };
-            if text.is_empty() && v.current.is_some() && !v.committed {
-                return;
-            }
-            let sender = v.bridge.matches_url(&uri);
-            v.bridge.incoming(sender, &text)
+            v.page.incoming(&uri, &text).map(str::to_owned)
         };
         match message {
-            Some(Incoming::Bind(script)) => {
-                if let Some(view) = webview(shared, id) {
-                    evaluate(&view, &script);
-                }
-            }
-            Some(Incoming::Message(message)) => {
-                dispatch_event(
-                    shared,
-                    Event::WebViewMessage {
-                        id,
-                        message: message.to_owned(),
-                    },
-                );
-            }
-            None => {}
+            Some(message) => dispatch_event(shared, Event::WebViewMessage { id, message }),
+            // It may have asked for its binding.
+            None => drive(shared, id),
         }
         return;
     }
@@ -2083,7 +1799,12 @@ fn new_window_requested(
     let navigation = {
         let mut web = shared.appliance.web.borrow_mut();
         web.next_new_window += 1;
-        NEW_WINDOW_IDS | web.next_new_window
+        let navigation = NEW_WINDOW_IDS | web.next_new_window;
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        v.page.consider(navigation);
+        navigation
     };
     let kind = if user.as_bool() {
         NavigationKind::LinkActivated
@@ -2103,15 +1824,13 @@ fn new_window_requested(
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
-        let decision = v.decisions.remove(&navigation);
-        if decision.is_none() {
-            v.deferred.insert(navigation, uri.clone());
-        }
-        decision
+        v.page.resolve(navigation, &uri, true)
     };
     if decision == Some(true) {
         // Allowed: the page loads in this web view.
         navigate(shared, id, uri, Load::Page);
+    } else {
+        drive(shared, id);
     }
 }
 
@@ -2212,7 +1931,7 @@ pub(super) fn is_idle(shared: &Shared, id: WidgetId) -> bool {
         .borrow()
         .views
         .get(&id.0)
-        .is_some_and(|v| !v.loading() && (v.has_page || v.failed))
+        .is_some_and(|v| !v.page.loading() && (v.page.has_page() || v.page.failed()))
 }
 
 /// Why view `id` will get no page unless the app acts, if so: WebView2
@@ -2235,6 +1954,12 @@ pub(super) fn refusal(shared: &Shared, id: WidgetId) -> Option<String> {
 /// DevTools protocol's `Page.crash`); `false` without a page.
 #[cfg(test)]
 pub(super) fn crash_page(shared: &Shared, id: WidgetId) -> bool {
+    devtools(shared, id, "Page.crash", "{}")
+}
+
+/// Call a method of the DevTools protocol, not waiting for its answer.
+#[cfg(test)]
+pub(super) fn devtools(shared: &Shared, id: WidgetId, method: &str, params: &str) -> bool {
     let webview = shared
         .appliance
         .web
@@ -2245,12 +1970,13 @@ pub(super) fn crash_page(shared: &Shared, id: WidgetId) -> bool {
     let Some(webview) = webview else {
         return false;
     };
-    // SAFETY: a web view of this thread; static strings.
+    let (method, params) = (wide(method), wide(params));
+    // SAFETY: a web view of this thread; the strings outlive the call.
     unsafe {
         webview
             .CallDevToolsProtocolMethod(
-                w!("Page.crash"),
-                w!("{}"),
+                PCWSTR(method.as_ptr()),
+                PCWSTR(params.as_ptr()),
                 None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>,
             )
             .is_ok()
@@ -2276,16 +2002,14 @@ pub(super) fn gave_up(shared: &Shared, id: WidgetId) -> bool {
 #[cfg(test)]
 pub(super) fn declaring(shared: &Shared, id: WidgetId) -> bool {
     let web = shared.appliance.web.borrow();
-    web.views
-        .get(&id.0)
-        .is_some_and(|v| v.current.is_some() && !v.committed && v.current_load == Load::Declare)
+    web.views.get(&id.0).is_some_and(|v| v.page.declaring())
 }
 
 /// How many messages widget `id` holds for a load (test driver).
 #[cfg(test)]
 pub(super) fn queued(shared: &Shared, id: WidgetId) -> usize {
     let web = shared.appliance.web.borrow();
-    web.views.get(&id.0).map_or(0, |v| v.queue.len())
+    web.views.get(&id.0).map_or(0, |v| v.page.held())
 }
 
 /// For this crate's tests: hold back or refuse WebView2's answers.
@@ -2431,15 +2155,17 @@ pub(super) fn stage(shared: &Shared, id: WidgetId) -> &'static str {
         (Env::Creating { .. }, Some(v)) if v.stage == Stage::Waiting => {
             "WebView2 is still starting its environment"
         }
-        (_, Some(v)) if !v.started => "WebView2 is still installing the page API",
-        (_, Some(v)) if v.loading() => "the page is still loading",
+        (_, Some(v)) if !v.page.started() => "WebView2 is still installing the page API",
+        (_, Some(v)) if v.page.loading() => "the page is still loading",
         (_, Some(_)) => "the page has loaded",
     }
 }
 
-/// The URL widget `id` shows, as WebView2 reports it.
+/// The URL widget `id` shows, including a committed data URI.
 pub(super) fn url(shared: &Shared, id: WidgetId) -> Option<String> {
-    webview(shared, id).map(|w| source(&w))
+    let web = shared.appliance.web.borrow();
+    let v = web.views.get(&id.0)?;
+    Some(v.document_url(v.webview.as_ref()?))
 }
 
 /// What widget `id`'s page API received so far, in order (test driver).
@@ -2477,73 +2203,44 @@ pub(super) fn execute(
     done: impl FnOnce(Result<String, String>) + 'static,
 ) -> Result<(), String> {
     let webview = webview(shared, id).ok_or("the web view has no page yet")?;
-    let script_w = wide(script);
-    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, json| {
-        done(result.map(|()| json).map_err(|e| e.to_string()));
-        Ok(())
-    }));
-    // SAFETY: a web view of this thread; the script outlives the call.
-    unsafe { webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler) }.map_err(|e| e.to_string())
+    evaluate(&webview, script, done)
+}
+
+/// The default execution context is the main frame. ExecuteScript would
+/// give the page user activation even for a read of document.readyState.
+fn evaluate(
+    webview: &ICoreWebView2,
+    script: &str,
+    done: impl FnOnce(Result<String, String>) + 'static,
+) -> Result<(), String> {
+    let params = wide(&format!(
+        r#"{{"expression":{},"userGesture":false,"returnByValue":true}}"#,
+        aluminium_web_bridge::js_string(script)
+    ));
+    let handler =
+        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
+            done(result.map_err(|e| e.to_string()).and_then(|()| {
+                let reply: serde_json::Value =
+                    serde_json::from_str(&json).map_err(|e| e.to_string())?;
+                Ok(reply["result"]["value"].to_string())
+            }));
+            Ok(())
+        }));
+    // SAFETY: the view belongs to this thread and both strings outlive the call.
+    unsafe {
+        webview.CallDevToolsProtocolMethod(
+            w!("Runtime.evaluate"),
+            PCWSTR(params.as_ptr()),
+            &handler,
+        )
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::canonical;
     use super::{retry_pause, ERROR_INVALID_STATE, HRESULT, RETRIES};
-
-    /// Starting again, a view keeps only the messages for the load it
-    /// starts with: the newest the host asked for (or a navigation that
-    /// had committed), and those for the next load.
-    #[test]
-    fn a_view_that_starts_again_keeps_only_the_messages_for_its_page() {
-        use super::{HostRequest, Target, View};
-        use windows::Win32::Foundation::HWND;
-        let mut v = View::new(HWND::default());
-        v.started = true;
-        for (id, url) in [(1, "https://a.example/"), (2, "https://b.example/")] {
-            v.host_requests.push_back(HostRequest {
-                id,
-                load: super::Load::Declare,
-                url: url.into(),
-            });
-        }
-        v.current = Some(7);
-        v.queue = vec![
-            (Target::Navigation(7), "for the page under way".into()),
-            (Target::Request(1), "for A".into()),
-            (Target::NextLoad, "for the next".into()),
-            (Target::Request(2), "for B".into()),
-        ];
-        v.last_url = Some("https://b.example/".into());
-        v.reset();
-        let kept: Vec<(Target, &str)> = v.queue.iter().map(|(t, m)| (*t, m.as_str())).collect();
-        assert_eq!(
-            kept,
-            [
-                (Target::NextLoad, "for the next"),
-                (Target::NextLoad, "for B")
-            ]
-        );
-        assert_eq!(v.initial_url.as_deref(), Some("https://b.example/"));
-
-        // No request pending: a committed navigation is what comes back.
-        let mut v = View::new(HWND::default());
-        v.current = Some(9);
-        v.committed = true;
-        v.queue = vec![
-            (Target::Navigation(9), "for the page".into()),
-            (Target::Navigation(8), "for an older one".into()),
-        ];
-        v.reset();
-        assert_eq!(v.queue, [(Target::NextLoad, "for the page".to_string())]);
-        // Not committed: the old page comes back, and the message was not
-        // for it.
-        let mut v = View::new(HWND::default());
-        v.current = Some(9);
-        v.queue = vec![(Target::Navigation(9), "for a page that never came".into())];
-        v.reset();
-        assert!(v.queue.is_empty());
-    }
+    use aluminium_web_bridge::canonical;
 
     /// A page that loaded and stayed up a minute has a new allowance; one
     /// that did not, or never loaded, does not.

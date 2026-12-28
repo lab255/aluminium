@@ -6,6 +6,12 @@ use std::time::{Duration, Instant};
 pub trait Browser {
     fn load(&mut self, url: String);
     fn script(&mut self, js: &str);
+    /// As a click's handler would run it. Chromium ignores a navigation of
+    /// the page's while one of the app's is under way, unless the user has
+    /// just acted.
+    fn script_as_user(&mut self, js: &str) {
+        self.script(js);
+    }
     fn post(&mut self, text: &'static str);
     fn pump(&mut self);
     fn failed(&self) -> bool;
@@ -81,8 +87,14 @@ pub(super) fn html(name: &str) -> String {
     )
 }
 
-pub(super) fn respond(mut stream: TcpStream, body: &str) {
-    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+pub(super) fn respond(stream: TcpStream, body: &str) {
+    try_respond(stream, body).unwrap();
+}
+
+/// For a server of its own thread: the browser may have given up the
+/// connection.
+pub(super) fn try_respond(mut stream: TcpStream, body: &str) -> std::io::Result<()> {
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
 
 fn split(b: &mut impl Browser, site: &Site, end: &str) {
@@ -206,7 +218,7 @@ pub fn failed_page(b: &mut impl Browser) {
     assert!(b.received().is_empty());
 }
 
-fn show_first(b: &mut impl Browser) -> Site {
+pub(super) fn show_first(b: &mut impl Browser) -> Site {
     let first = Site::new();
     b.load(first.url("first"));
     respond(first.request(b, "first"), &html("first"));
@@ -215,7 +227,7 @@ fn show_first(b: &mut impl Browser) -> Site {
     first
 }
 
-fn check_after_stop(b: &mut impl Browser) {
+pub(super) fn check_after_stop(b: &mut impl Browser) {
     until(b, |b| b.idle());
     b.post("after");
     for _ in 0..15 {
@@ -239,7 +251,7 @@ pub fn no_content(b: &mut impl Browser) {
     let first = show_first(b);
     let second = Site::new();
     // Start the second load, then let the first page navigate to a 204.
-    b.script("setTimeout(() => location.href = '/stop', 750), 'ok'");
+    b.script_as_user("setTimeout(() => location.href = '/stop', 750), 'ok'");
     b.load(second.url("second"));
     let _pending = second.request(b, "second");
     b.post("waiting");

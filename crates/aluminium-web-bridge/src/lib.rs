@@ -6,6 +6,9 @@
 use std::cell::Cell;
 use url::{Origin, Url};
 
+mod outbox;
+pub use outbox::{canonical, Answer, Completed, Outbox};
+
 /// The main-frame document start script. The engine supplies the transport.
 pub fn script(send: &str, received: &str) -> String {
     include_str!("bridge.js")
@@ -37,16 +40,33 @@ pub enum Incoming<'a> {
     Message(&'a str),
 }
 
+/// A message of the app's, stamped with the declaration it was posted
+/// under. [`Bridge::deliver`] gives it to no page of another one.
+#[derive(Clone, Debug)]
+pub(crate) struct Post {
+    text: String,
+    declaration: u64,
+    /// Its place among the view's posts.
+    order: u64,
+    /// How often a script with it was sent.
+    tries: u8,
+}
+
 const MAX_MESSAGES: usize = 1024;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Bridge {
     declared: Option<Url>,
+    /// Counts the declarations that replaced another site or document.
+    declaration: u64,
+    /// The app has declared something (which need not be a valid URL).
+    any_declared: bool,
+    posts: u64,
     moved: Option<Origin>,
     opaque_live: bool,
     document: Option<Document>,
-    waiting: Vec<String>,
+    waiting: Vec<Post>,
     logged: Cell<bool>,
     overflow_logged: Cell<bool>,
 }
@@ -60,7 +80,19 @@ impl Bridge {
     /// Record the app's address before following redirects. The document
     /// on screen keeps its own key until the next commit.
     pub fn declare(&mut self, address: &str) {
-        self.declared = parse(address);
+        let declared = parse(address);
+        // What was posted before the first declaration is for it.
+        let same = !self.any_declared
+            || self
+                .declared
+                .as_ref()
+                .zip(declared.as_ref())
+                .is_some_and(|(old, new)| same_scope(old, new));
+        if !same {
+            self.declaration += 1;
+        }
+        self.any_declared = true;
+        self.declared = declared;
         self.moved = None;
         // A fragment change on a local page need not produce a commit. The
         // document kept its grant if the app asked for another page in the
@@ -155,7 +187,7 @@ impl Bridge {
             && self
                 .waiting
                 .iter()
-                .map(String::len)
+                .map(|p| p.text.len())
                 .chain(pending.map(String::len))
                 .sum::<usize>()
                 <= MAX_BYTES - message.len();
@@ -165,34 +197,70 @@ impl Bridge {
         fits
     }
 
+    /// Stamp `text` as posted under the declaration in force.
+    pub(crate) fn post(&mut self, text: String) -> Post {
+        self.posts += 1;
+        Post {
+            text,
+            declaration: self.declaration,
+            order: self.posts,
+            tries: 0,
+        }
+    }
+
+    /// Whether the declaration `post` was made under still stands. A new
+    /// `Url` on the same HTTP(S) origin (or the same document otherwise)
+    /// does not replace it.
+    pub(crate) fn current(&self, post: &Post) -> bool {
+        post.declaration == self.declaration
+    }
+
+    /// The script that delivers `post`, however it came to be sent now:
+    /// `None` if its declaration was replaced or the document shown may
+    /// not receive.
+    pub(crate) fn deliver(&self, post: &Post) -> Option<String> {
+        if !self.current(post) {
+            self.log_drop();
+            return None;
+        }
+        self.delivery(&post.text)
+    }
+
     /// Document-start scripts can run after commit on a streamed response.
     /// Repeat the same binding before delivering the queue, in script order.
     /// Messages already waiting for the app survive a sign-in detour.
+    ///
+    /// `queued` counts as posted now: a backend that keeps plain text over
+    /// a new declaration must drop it itself.
     pub fn finish(&mut self, queued: Vec<String>) -> Vec<String> {
+        let queued = queued.into_iter().map(|m| self.post(m)).collect();
+        let (binding, posts) = self.finish_posts(queued);
+        binding
+            .into_iter()
+            .chain(posts.iter().filter_map(|p| self.deliver(p)))
+            .collect()
+    }
+
+    /// `finish` for a host that evaluates one script at a time: the
+    /// binding, and the posts to `deliver` one by one, so each is checked
+    /// against the document shown at that moment.
+    pub(crate) fn finish_posts(&mut self, queued: Vec<Post>) -> (Option<String>, Vec<Post>) {
         let trusted = self.recipient().is_some();
-        let mut scripts = Vec::new();
         // Finish binding a new document (including a denied one), but
         // leave an earlier document's existing send key alone.
-        if trusted || self.document.is_none() {
-            scripts.push(self.binding());
-        }
+        let binding = (trusted || self.document.is_none()).then(|| self.binding());
         if !trusted && self.declared.as_ref().and_then(network_origin).is_some() {
-            for message in queued {
-                if self.has_room(std::iter::empty(), &message) {
-                    self.waiting.push(message);
+            for post in queued {
+                if self.has_room(std::iter::empty(), &post.text) {
+                    self.waiting.push(post);
                 }
             }
-            return scripts;
+            return (binding, Vec::new());
         }
         self.overflow_logged.set(false);
-        let waiting = std::mem::take(&mut self.waiting);
-        scripts.extend(
-            waiting
-                .into_iter()
-                .chain(queued)
-                .filter_map(|m| self.delivery(&m)),
-        );
-        scripts
+        let mut posts = std::mem::take(&mut self.waiting);
+        posts.extend(queued);
+        (binding, posts)
     }
 
     /// No current document (process exit or engine error page).
@@ -277,6 +345,15 @@ fn parse(address: &str) -> Option<Url> {
     Some(url)
 }
 
+/// Whether a message for the app's page at `a` is also one for `b`.
+fn same_scope(a: &Url, b: &Url) -> bool {
+    match (network_origin(a), network_origin(b)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => same_document_address(a, b),
+        _ => false,
+    }
+}
+
 fn same_document_address(a: &Url, b: &Url) -> bool {
     // A local document can update its query using the history API.
     // The key still identifies this particular load of the file.
@@ -329,6 +406,35 @@ mod tests {
 
     fn posted(bridge: &Bridge) -> String {
         format!("{}hello", bridge.document.as_ref().unwrap().key)
+    }
+
+    #[test]
+    fn a_post_ends_with_the_declaration_it_was_made_under() {
+        for (first, next, stands) in [
+            ("https://a.test/", "https://a.test/other#x", true),
+            ("https://a.test/", "https://a.test:443/", true),
+            ("https://a.test/", "http://a.test/", false),
+            ("https://a.test/", "https://www.a.test/", false),
+            ("https://a.test/", "https://a.test:8443/", false),
+            ("https://a.test/", "not a URL", false),
+            ("not a URL", "not a URL", false),
+            ("file:///a", "file:///a#x", true),
+            ("file:///a", "file:///b", false),
+            ("data:text/html,a", "data:text/html,b", false),
+        ] {
+            let mut b = Bridge::default();
+            let early = b.post("before any".into());
+            b.declare(first);
+            assert!(b.current(&early));
+            let post = b.post("first".into());
+            b.declare(next);
+            assert_eq!(b.current(&post), stands, "{first} to {next}");
+            // Going back does not bring it back.
+            b.declare(first);
+            assert_eq!(b.current(&post), stands, "{first} to {next} and back");
+            b.commit(first, Load::Declare);
+            assert_eq!(b.deliver(&post).is_some(), stands);
+        }
     }
 
     #[test]
@@ -581,7 +687,7 @@ mod tests {
         b.finish(vec![document, "over".into()]);
         b.finish(vec!["also over".into()]);
         assert_eq!(b.waiting.len(), 1);
-        assert_eq!(b.waiting[0].len(), limit);
+        assert_eq!(b.waiting[0].text.len(), limit);
         assert!(b.overflow_logged.get());
         assert!(!b.has_room(std::iter::empty(), "later"));
         b.declare("https://next.test/");
