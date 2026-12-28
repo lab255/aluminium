@@ -1147,7 +1147,7 @@ fn a_compared_opening_can_fill_either_or_both_sides_of_the_work_area() {
 }
 
 #[test]
-fn a_compared_opening_cannot_shrink_a_side_that_fits_or_leave_room_unused() {
+fn a_reduced_side_must_fill_the_work_area_with_only_frame_overhang() {
     let scenario = Scenario::new("opened", wrapping).snapshot("opened");
     for (room, actual) in [
         ((1280., 800.), (1024., 720.)),
@@ -1156,6 +1156,10 @@ fn a_compared_opening_cannot_shrink_a_side_that_fits_or_leave_room_unused() {
         ((1024., 661.), (1023., 661.)),
         ((1024., 661.), (1024., 660.)),
         ((1024., 661.), (1101., 661.)),
+        ((1024., 661.), (1084., 661.)),
+        ((1024., 661.), (1029., 661.)),
+        ((1024., 661.), (1024., 666.)),
+        ((1., 1.), (300., 200.)),
     ] {
         let mut target = opened_at(&scenario, room, actual);
         let error = run(&scenario, &mut target).expect_err("wrong opening size");

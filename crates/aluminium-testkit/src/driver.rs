@@ -565,9 +565,10 @@ impl<D: TestDriverExt> DriverTarget<D> {
         let w = &self.shadow.ui.windows[&window];
         // Each side must have shrunk and still span the work area. Windows
         // can leave the frame hanging over the edge (1028 points of content
-        // on a 1024-point screen). Never copy a change to a side that fit.
+        // on a 1024-point screen). Limit that allowance to the observed
+        // four points, even if the driver reports an implausibly small area.
         let opening = |asked: f32, actual: f32, room: f32| {
-            if room > 0.0 && room <= actual && actual < asked {
+            if room > 0.0 && room <= actual && actual <= room + 4.0 && actual < asked {
                 actual
             } else {
                 asked
