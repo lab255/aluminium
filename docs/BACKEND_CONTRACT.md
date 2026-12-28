@@ -1790,7 +1790,10 @@ excepted), and surfaces and shapes without either let the press through to
 what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
 takes its press like any other, and nothing comes of it. (Known exception:
 on Windows a press that a surface lets through reaches the surfaces and
-shapes beneath, but not a native control or a table there: it does nothing.)
+shapes beneath, but not a native control or a table there: it does nothing.
+On GTK the same goes for a press let through by a label or an image, or by a
+surface that wants the pointer for something else: a hover handler, a
+tooltip, a cursor, a context menu, the focus or an accessible name.)
 
 **Capture.** A `Down` on a widget with `PRESS` captures the pointer for
 that widget until the `Up` of the same button:

@@ -16,7 +16,7 @@ use aluminium_core::protocol::{Mutation, Prop, SurfaceRole};
 use aluminium_core::theme::{DesignKit, Theme};
 use aluminium_core::{
     show_alert, AlertButton, AlertOptions, Appearance, ButtonRole, ControlSize, Key, Modifiers,
-    Popover, Rect, Rgba, SecureInput, TextInput, WidgetId, WidgetKind, WindowId,
+    PointerMask, Popover, Rect, Rgba, SecureInput, TextInput, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_gtk::{Capture, GtkTestDriver};
 use gtk4::prelude::*;
@@ -303,7 +303,15 @@ fn a_cards_whole_shadow_shows_and_takes_no_click() {
                     VStack::new()
                         .padding(40.0)
                         .align(Align::Start)
-                        .child(Surface::new().role(role).width(200.0).height(80.0))
+                        .child(
+                            // One that takes the pointer: another is no
+                            // target anywhere.
+                            Surface::new()
+                                .role(role)
+                                .width(200.0)
+                                .height(80.0)
+                                .on_pointer_events(PointerMask::PRESS, |_| {}),
+                        )
                         .into()
                 },
                 appearance,

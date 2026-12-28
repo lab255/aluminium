@@ -116,6 +116,18 @@ pub const CASES: &[Case] = &[
         a_pointer_drag_is_captured_outside_the_frame,
     ),
     (
+        "a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in",
+        a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in,
+    ),
+    (
+        "a_press_handed_to_the_sibling_beneath_is_like_any_other",
+        a_press_handed_to_the_sibling_beneath_is_like_any_other,
+    ),
+    (
+        "a_press_let_through_to_a_button_is_the_buttons_or_nobodys",
+        a_press_let_through_to_a_button_is_the_buttons_or_nobodys,
+    ),
+    (
         "a_press_goes_through_a_focusable_surface_that_takes_none",
         a_press_goes_through_a_focusable_surface_that_takes_none,
     ),
@@ -1323,6 +1335,256 @@ fn a_pointer_drag_is_captured_outside_the_frame() {
         !has_event(&driver, |e| matches!(e, Event::Clicked { .. })),
         "released outside: no click"
     );
+}
+
+/// A surface that takes no press lies over siblings that do, all in a
+/// surface that takes presses: each press goes where the reference says, to
+/// the sibling beneath, and where that does not reach, to what they are in.
+fn a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in() {
+    const OVER: [&str; 9] = [
+        "bare",
+        "text",
+        "nested",
+        "divider",
+        "focusable",
+        "hover",
+        "tooltip",
+        "cursor",
+        "menu",
+    ];
+    fn app(over: &'static str, clicks: bool) -> App {
+        App::new().window(
+            Window::new("Pointer", move || {
+                let part = |width: f32| Surface::new().width(width).height(60.0);
+                let up = Edges {
+                    top: -60.0,
+                    ..Edges::default()
+                };
+                let beneath = part(60.0).test_id("beneath");
+                let beneath = match clicks {
+                    true => beneath.on_click(|| {}),
+                    false => beneath.on_pointer_events(PointerMask::PRESS, |_| {}),
+                };
+                let top = part(120.0).margin(up).test_id("over");
+                let top = match over {
+                    "text" => top.child(
+                        Text::new("Some text that is long")
+                            .width(120.0)
+                            .height(60.0),
+                    ),
+                    "nested" => {
+                        top.child(part(120.0).child(part(120.0).focusable(true).a11y_label("In")))
+                    }
+                    "divider" => top.child(Divider::new()),
+                    "focusable" => top.focusable(true).a11y_label("Over"),
+                    "hover" => top.on_hover(|_| {}),
+                    "tooltip" => top.tooltip("Over"),
+                    "cursor" => top.cursor(CursorKind::PointingHand),
+                    "menu" => top.context_menu(|| Menu::new("").item(MenuItem::new("Item", || {}))),
+                    _ => top,
+                };
+                Surface::new()
+                    .test_id("pad")
+                    .on_pointer_events(PointerMask::PRESS, |_| {})
+                    .child(beneath)
+                    .child(top)
+                    .into()
+            })
+            .size(400.0, 240.0),
+        )
+    }
+    let mut wrong = Vec::new();
+    for over in OVER {
+        for clicks in [true, false] {
+            let mut driver = boot(app(over, clicks));
+            let reference = HeadlessUi::new(app(over, clicks));
+            let [pad, beneath] = ["pad", "beneath"].map(|id| by_test_id(app(over, clicks), id));
+            for (x, y, target) in [
+                (30.0, 1.0, beneath),
+                (30.0, 30.0, beneath),
+                (90.0, 30.0, pad),
+            ] {
+                let what = format!("{over}, clicks: {clicks}, at {x},{y}");
+                assert_eq!(
+                    reference.hit_test(WindowId(1), x, y),
+                    Some(target),
+                    "{what}"
+                );
+                driver.pointer_move(pad, x, y).unwrap();
+                driver.pump(SETTLE);
+                driver.clear_events();
+                driver.pointer_button(1, true).unwrap();
+                driver.pump(SETTLE);
+                driver.pointer_button(1, false).unwrap();
+                driver.pump(SETTLE);
+                let mut got: Vec<_> = pointer_events(&driver)
+                    .iter()
+                    .map(|e| (e.id, e.phase))
+                    .collect();
+                if has_event(&driver, |e| *e == Event::Clicked { id: beneath }) {
+                    got.push((beneath, PointerPhase::Up));
+                }
+                let expected = match target == beneath && clicks {
+                    true => vec![(beneath, PointerPhase::Up)],
+                    false => vec![(target, PointerPhase::Down), (target, PointerPhase::Up)],
+                };
+                if got != expected {
+                    wrong.push(format!("{what}: {got:?}, not {expected:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A press handed to the sibling beneath is a press like any other: it is
+/// captured, positions are the sibling's own, and what lies over it keeps
+/// its hover and gets the focus it asks for on a click.
+fn a_press_handed_to_the_sibling_beneath_is_like_any_other() {
+    fn app(shown: Signal<bool>, focusable: bool, clicks: bool) -> App {
+        App::new().window(
+            Window::new("Pointer", move || {
+                let beneath = Surface::new()
+                    .width(60.0)
+                    .height(60.0)
+                    .test_id("beneath")
+                    .hidden(move || !shown.get());
+                let beneath = match clicks {
+                    true => beneath.on_click(|| {}),
+                    false => {
+                        beneath.on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, |_| {})
+                    }
+                };
+                let over = Surface::new()
+                    .width(120.0)
+                    .height(80.0)
+                    .margin(Edges {
+                        top: -70.0,
+                        ..Edges::default()
+                    })
+                    .on_hover(|_| {})
+                    .test_id("over");
+                Column::new()
+                    .align(Align::Start)
+                    .padding(20.0)
+                    .child(beneath)
+                    .child(match focusable {
+                        true => over.focusable(true).a11y_label("Over"),
+                        false => over,
+                    })
+                    .child(Button::new("Hide").on_click(move || shown.set(false)))
+                    .into()
+            })
+            .size(400.0, 240.0),
+        )
+    }
+    let ids = || ["beneath", "over"].map(|id| by_test_id(app(signal(true), true, false), id));
+    let [beneath, over] = ids();
+    let mut driver = boot(app(signal(true), true, false));
+    driver.pointer_move(beneath, 10.0, 12.0).unwrap();
+    driver.pump(SETTLE);
+    let hovered = |e: &Event| {
+        *e == Event::HoverChanged {
+            id: over,
+            hovered: true,
+        }
+    };
+    assert!(has_event(&driver, hovered), "{:?}", driver.events());
+    driver.clear_events();
+    driver.pointer_button(1, true).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.captured(beneath), "a press captures the pointer");
+    driver.pointer_move(beneath, 200.0, 30.0).unwrap();
+    driver.pump(SETTLE);
+    driver.pointer_button(1, false).unwrap();
+    driver.pump(SETTLE);
+    assert!(!driver.captured(beneath));
+    let events = pointer_events(&driver);
+    assert!(events.iter().all(|e| e.id == beneath), "{events:?}");
+    let ends = [events.first().unwrap(), events.last().unwrap()].map(|e| {
+        let at = (e.x.round(), e.y.round());
+        (e.phase, at, e.click_count)
+    });
+    let (down, up) = (PointerPhase::Down, PointerPhase::Up);
+    assert_eq!(ends, [(down, (10.0, 12.0), 1), (up, (200.0, 30.0), 1)]);
+    assert!(events.iter().any(|e| e.phase == PointerPhase::Move));
+    // It was not a press on the surface above, which takes the focus.
+    assert_eq!(driver.focused(), None);
+    drop(driver);
+
+    // Hidden while it holds the pointer.
+    let mut driver = boot(app(signal(true), false, false));
+    driver.pointer_move(beneath, 10.0, 12.0).unwrap();
+    driver.pump(SETTLE);
+    driver.pointer_button(1, true).unwrap();
+    driver.pump(SETTLE);
+    driver.clear_events();
+    click_text(&mut driver, "Hide");
+    driver.pointer_button(1, false).unwrap();
+    driver.pump(SETTLE);
+    let phases: Vec<_> = pointer_events(&driver).iter().map(|e| e.phase).collect();
+    assert_eq!(phases, [PointerPhase::Cancel]);
+    drop(driver);
+
+    // A click ends where it began.
+    let mut driver = boot(app(signal(true), false, true));
+    for (to, clicked) in [(50.0, true), (90.0, false), (30.0, true)] {
+        driver.pointer_move(beneath, 10.0, 12.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_move(beneath, to, 12.0).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        let got = has_event(&driver, |e| *e == Event::Clicked { id: beneath });
+        assert_eq!(got, clicked, "released at {to}");
+    }
+}
+
+/// A button beneath: GTK sends it the press when what lies over it has no
+/// use for the pointer. Beneath one that has, nothing comes of the press
+/// (the contract's known exception); what both are in does not get it.
+fn a_press_let_through_to_a_button_is_the_buttons_or_nobodys() {
+    for hover in [false, true] {
+        let mut driver = boot(
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let up = Edges {
+                        top: -60.0,
+                        ..Edges::default()
+                    };
+                    let over = Surface::new().width(120.0).height(60.0).margin(up);
+                    Surface::new()
+                        .on_pointer_events(PointerMask::PRESS, |_| {})
+                        .child(
+                            Button::new("Beneath")
+                                .width(120.0)
+                                .height(60.0)
+                                .on_click(|| {}),
+                        )
+                        .child(match hover {
+                            true => over.on_hover(|_| {}),
+                            false => over,
+                        })
+                        .into()
+                })
+                .size(400.0, 240.0),
+            ),
+        );
+        let button = find_text(&driver, "Beneath").unwrap();
+        driver.pointer_move(button, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        let clicked = has_event(&driver, |e| *e == Event::Clicked { id: button });
+        assert_eq!(clicked, !hover, "{:?}", driver.events());
+        assert_eq!(pointer_events(&driver), [], "hover: {hover}");
+    }
 }
 
 /// A press on a surface inside a draggable one goes through it, focusable
