@@ -88,10 +88,10 @@ pub trait TestDriverExt: BackendTestDriver {
     /// Read a window's state back from the native toolkit.
     fn window(&self, window: WindowId) -> WindowReadback;
 
-    /// The content size that would fill this window's monitor work area,
-    /// in logical points, after subtracting the window frame and any bars
-    /// outside the content. Without a known work area the reference keeps
-    /// the size the app requested.
+    /// The platform's opening limit in content points, allowing for the
+    /// window frame and bars. This is the monitor work area on AppKit and
+    /// GTK, and the maximum tracking size on Windows. Without a known
+    /// limit the reference keeps the size the app requested.
     fn window_content_limit(&self, _window: WindowId) -> Option<(f32, f32)> {
         None
     }
@@ -563,10 +563,8 @@ impl<D: TestDriverExt> DriverTarget<D> {
             return;
         };
         let w = &self.shadow.ui.windows[&window];
-        // Each side must have shrunk and still span the work area. Windows
-        // can leave the frame hanging over the edge (1028 points of content
-        // on a 1024-point screen). Limit that allowance to the observed
-        // four points, even if the driver reports an implausibly small area.
+        // Each reduced side must reach the reported limit. Keep the
+        // allowance for frame overhang bounded even on a small screen.
         let opening = |asked: f32, actual: f32, room: f32| {
             if room > 0.0 && room <= actual && actual <= room + 4.0 && actual < asked {
                 actual
@@ -838,7 +836,9 @@ impl<D: TestDriverExt> DriverTarget<D> {
                     state.value = self.shadow.ui.widgets[&node.id].value.into();
                 }
             }
-            let differences = compare_trees(&native, &self.shadow.tree());
+            let differences = compare_with_limits(&native, &self.shadow.tree(), |id| {
+                self.driver.window_content_limit(id)
+            });
             tree.problems.extend(differences);
         } else if self.check_ids {
             if let Some(native) = self.driver.core_order() {
@@ -919,6 +919,14 @@ fn id_differences(
 /// Every difference between a native tree and the reference tree with the
 /// same structure, as problems. See the module docs for what is compared.
 pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
+    compare_with_limits(native, reference, |_| None)
+}
+
+fn compare_with_limits(
+    native: &Tree,
+    reference: &Tree,
+    limit: impl Fn(WindowId) -> Option<(f32, f32)>,
+) -> Vec<String> {
     let mut out = Vec::new();
     for want in &reference.windows {
         let Some(have) = native.windows.iter().find(|w| w.id == want.id) else {
@@ -935,8 +943,11 @@ pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
             ));
         }
         if have.width != want.width || have.height != want.height {
+            let reported = limit(have.id)
+                .map(|(w, h)| format!(" (reported limit {w}x{h})"))
+                .unwrap_or_default();
             out.push(format!(
-                "window {}: content size is {}x{} natively, {}x{} in the reference",
+                "window {}: content size is {}x{}{reported} natively, {}x{} in the reference",
                 want.id.0, have.width, have.height, want.width, want.height
             ));
         }

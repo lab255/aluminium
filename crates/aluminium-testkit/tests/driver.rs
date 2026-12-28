@@ -1178,7 +1178,20 @@ fn a_resize_at_step_zero_keeps_the_ids_from_opening_and_cannot_hide_a_wrong_size
     let mut target = opened_at(&theme, (1024., 800.), (1028., 720.));
     run(&theme, &mut target).unwrap_or_else(|e| panic!("{e}"));
 
+    // Windows 2025 on a 1024x768 desktop with a 48-pixel taskbar.
+    let mut tracked = opened_at(&theme, (1028., 681.), (1028., 681.));
+    run(&theme, &mut tracked).unwrap_or_else(|e| panic!("{e}"));
+
     let mut wrong = opened_at(&theme, (1024., 800.), (1028., 719.));
     let error = run(&theme, &mut wrong).expect_err("height changed too");
     assert!(error.message.contains("content size"), "{error}");
+}
+
+#[test]
+fn an_opening_mismatch_reports_the_limit_and_keeps_its_classification() {
+    let scenario = Scenario::new("opened", labelled).snapshot("opened");
+    let mut target = opened_at(&scenario, (420., 320.), (420., 319.));
+    let error = run(&scenario, &mut target).expect_err("height below the limit");
+    assert!(error.message.contains("reported limit 420x320"), "{error}");
+    assert_eq!(error.kind.to_string(), "mismatch window1.size");
 }

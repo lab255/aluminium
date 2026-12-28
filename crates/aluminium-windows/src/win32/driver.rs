@@ -1433,19 +1433,36 @@ impl Win32TestDriver {
         })
     }
 
-    /// The content size in points if this window's visible frame filled
-    /// its monitor's work area. Keep the same non-client and command bars
-    /// as in the native snapshot, excluding DWM's invisible resize borders.
+    /// The maximum tracking size as content points. Our WM_GETMINMAXINFO
+    /// handler changes only the minimum. Windows limits the outer rectangle
+    /// (including invisible resize borders) against the virtual desktop.
+    /// The monitor's work area can be smaller by the taskbar's height.
     pub fn window_content_limit(&self, window: WindowId) -> Option<(f32, f32)> {
-        let (frame, work) = super::dispatch::visible_frame(self.window_hwnd(window)?);
-        if work.right <= work.left || work.bottom <= work.top {
+        use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+        use windows::Win32::UI::WindowsAndMessaging::{SM_CXMAXTRACK, SM_CYMAXTRACK};
+
+        let hwnd = self.window_hwnd(window)?;
+        let outer = screen_rect(hwnd)?;
+        // SAFETY: read-only queries for a live window on this thread.
+        let (max_width, max_height) = unsafe {
+            let dpi = GetDpiForWindow(hwnd);
+            if dpi == 0 {
+                return None;
+            }
+            (
+                GetSystemMetricsForDpi(SM_CXMAXTRACK, dpi),
+                GetSystemMetricsForDpi(SM_CYMAXTRACK, dpi),
+            )
+        };
+        if max_width <= 0 || max_height <= 0 {
             return None;
         }
+        // Apply the remaining outer pixels to the measured content. This
+        // keeps the actual caption, menu and command bar out of the limit.
         let content = self.window_snapshot(window)?;
-        let scale = self.window_scale(window);
         Some((
-            content.width + (work.right - work.left - (frame.right - frame.left)) as f32 / scale,
-            content.height + (work.bottom - work.top - (frame.bottom - frame.top)) as f32 / scale,
+            content.width + (max_width - (outer.right - outer.left)) as f32 / content.scale,
+            content.height + (max_height - (outer.bottom - outer.top)) as f32 / content.scale,
         ))
     }
 
