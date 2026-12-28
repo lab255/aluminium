@@ -1,15 +1,16 @@
 # aluminium-mobile
 
-Mobile backends for Aluminium: a **code-complete UIKit (iOS) backend** and a
+Mobile backends for Aluminium: a **UIKit (iOS) backend** and a
 concrete design for an Android backend.
 
 ## Status — honest version
 
 | Piece | State |
 |-------|-------|
-| iOS backend (`IosBackend`, `launch`) | **Code-complete, not yet verified on a device or simulator.** Written against `objc2-ui-kit` 0.3 with every API call checked against the crate source. The full module type-checks with zero warnings for the real target — `cargo check --target aarch64-apple-ios -p aluminium-mobile` and the matching clippy run are enforced in CI on the macOS runner (check/clippy do not link, so no signing setup is needed). It has never rendered a frame on iOS. Expect integration bugs, not design bugs. |
+| iOS backend (`IosBackend`, `launch`) | **Runs in the iPad simulator (iOS 27.3), not tried on a device.** `examples/ipad-rs` draws a label, button, text input and scroll view, and a UI test taps, types on the on-screen keyboard, scrolls and rotates it. The other widget kinds listed below type-check (enforced in CI) but have not been looked at on iOS. |
 | Text measurement | Implemented (`NSString` `boundingRectWithSize:…` + `UIFont systemFontOfSize:`, cached fonts). |
 | Rotation / iPad split-view | Implemented: `viewDidLayoutSubviews` → `Event::WindowResized` with the safe-area size. |
+| On-screen keyboard | Implemented: a docked keyboard shortens the content view (`WindowResized`), and the field being edited is scrolled into view. |
 | Safe areas | Implemented: widgets live in a content view inset from the notch / home indicator. |
 | Android backend | **Design only** (below). No code. |
 
@@ -17,7 +18,7 @@ Platform-behavior notes (all documented in `src/ios.rs`):
 
 * `Mutation::Quit` is a **no-op** — iOS apps must not self-terminate (no
   supported exit API; App Review rejects `exit()`); the OS owns process
-  lifetime. `CloseWindow` hides the `UIWindow`.
+  lifetime. `CloseWindow` removes the `UIWindow`.
 * `CreateWindow` sizes are ignored; iOS dictates geometry. The core receives
   the real size via `WindowResized` on the first layout pass.
 * `WidgetKind::Checkbox` is composed (UIKit has no checkbox): a container
@@ -46,8 +47,50 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   loss — unparseable input reverts the display and emits nothing.
 * `WidgetKind::Divider` is a `UIView` filled with the platform separator
   color; the 1 pt frame is the line, so orientation flips need no restyle.
-* Classic app-delegate lifecycle: the app's `Info.plist` must **not** declare
-  a `UIApplicationSceneManifest`.
+* Scene lifecycle, with one scene: UIKit stops an app linked with the iOS 27
+  SDK at launch if it does not use scenes, so the backend names its own scene
+  delegate. Keep the `UIApplicationSceneManifest` key in the app's
+  `Info.plist`, with `UIApplicationSupportsMultipleScenes` false and no scene
+  configurations, as `examples/ipad-rs/Info.plist` has it: no test covers a
+  launch without it.
+* Only an ordinary application scene gets the windows. An external display's
+  scene, which iOS before 27 connects by itself, is left empty, and a second
+  application scene does not take the windows while the first is connected.
+  Every window fills the one scene, the newest on top. This decision and the
+  keyboard's overlap are in `src/rules.rs`, with tests that run on any host.
+
+## Known gaps
+
+What the core protocol has and this backend does not do yet:
+
+* **Never delivered:** timers (`StartTimer`), work posted from other threads
+  (`UiCore::set_waker`), focus and key events, `Focus`, `ScrollToVisible`,
+  appearance and environment changes, IME composition.
+* **Ignored:** `Create`'s `before` and `Reorder` (a view added later is always
+  last), `Hidden`, accessibility props other than the identifier, button styles
+  and roles, control sizes, numeric font weights, font families, context
+  menus.
+* **Untested on a real system event:** an external display connecting, the
+  system disconnecting and replacing the scene, and a floating keyboard.
+* **Drawn as an empty view:** `Surface` (its children show, its background,
+  border and clicks do not), `SecureInput`, `Shape`, `SplitView`, `WebView`,
+  `LogView`, `Table`, `DatePicker`, `ColorWell`, `CellGrid`.
+* **Colours:** system colours are the light-appearance table, also in dark
+  mode; only the default label colour follows it.
+* **Sizes are a Mac's:** 13pt text and 24pt controls. The core has no iOS
+  platform, so the theme's type scale and spacing are macOS'.
+* **Stale against the contract:** the checkbox's 24pt glyph column (the core
+  now reserves 22pt) and the radio rows' pitch (`RADIO_ROW_GAP`).
+
+## Try it in the simulator
+
+```sh
+examples/ipad-rs/run-simulator.sh    # build, bundle, install, launch
+examples/ipad-rs/test-simulator.sh   # drive it with touches (needs xcodegen)
+```
+
+No signing identity or Xcode project is needed: the script puts the binary and
+an `Info.plist` in a bundle.
 
 ## Building for iOS
 
@@ -119,8 +162,8 @@ exported `extern "C"` symbol — see the `launch` rustdoc for both patterns).
    ```
 
 3. `project.yml` (xcodegen): an `application` target with `main.m` as the
-   only source; link `libmy_app.a` plus `UIKit.framework`; add a plain
-   `Info.plist` **without** `UIApplicationSceneManifest`.
+   only source; link `libmy_app.a` plus `UIKit.framework`; add an
+   `Info.plist` (see `examples/ipad-rs/Info.plist`).
 4. `xcodegen && open MyApp.xcodeproj`, then build & run.
 
 ### What to verify first on a simulator
