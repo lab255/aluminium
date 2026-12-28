@@ -709,8 +709,8 @@ class Rows {
         this.make(entry);
       } else {
         // The same function shows another record then. Two plain arrays may be
-        // of the same one: there a row that is the same object is the same.
-        const renewed = renamed || other === 'surely' || (other === 'maybe' && entry.item !== item);
+        // of the same one, copied: there its views stay, and what is typed.
+        const renewed = renamed || other === 'surely';
         if (renewed) entry.era++;
         if (fresh || entry.stale || entry.item !== item || touched.has(item) || renewed || (other && entry.failed)) {
           entry.item = item;

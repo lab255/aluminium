@@ -257,8 +257,13 @@ from it.
   in a picker and not written yet is dropped. In a table's row a view with
   the focus stays while its record changes, but not under another `subject`:
   the core releases its cell and asks for that of the new record
-  (`CellsReleased`, `CellsWanted`). A binding that hands a node on
-  sends it in the batch with the new props, unless it knows that both are of
+  (`CellsReleased`, `CellsWanted`). `maybeSubject`, with a number of the same
+  kind, is for a binding that cannot tell whether a list or table shows another
+  record's rows: a menu closes and the events name the number as with
+  `subject`, but the views in the rows stay as within one record, with the
+  focus and what is being typed or composed. On any other kind the two are the
+  same, and what is said of `subject` below goes for both.
+  A binding that hands a node on sends it in the batch with the new props, unless it knows that both are of
   the same thing. The core takes it anywhere in the batch: nothing that a
   rebuild in front of it keeps for the control goes to the node. What it is
   sent with does matter: **a `subject` goes only in a batch that holds all that
@@ -289,7 +294,12 @@ from it.
     one that was replaced while the menu was open runs, and one that another
     record had does not. What was made in the turn that brings the rows, and
     is there no more at its end, counts as made before them. A new title or
-    confirmation makes a new callback, as the user chose by what they read.
+    confirmation makes a new callback, as the user chose by what they read. So
+    does another object that declares the command, also with the same function:
+    what was chosen before, and waits for its confirmation, runs on the object
+    it was chosen for. (The npm package takes two plain objects with the same
+    function and signals for one, so an app that makes them anew at each render
+    does not have its bars built again.)
     A command that is disabled by now runs nothing, whichever callback was
     chosen. The user chose by the titles of the submenus too, and the event
     names only the command: so the menu (`SetContextMenu`) goes in the batch
@@ -305,8 +315,8 @@ from it.
     both, so an edit of what the binding believes is there is not enough: the
     next thing it sends for the node has to be all of it (`items`, not
     `rows`). It comes with a new `subject` unless the core has named the last
-    one in an event: then the node is what it was, and a new number would only
-    end what the user is typing in a row.
+    one in an event: then the node is what it was. That one is a `subject` if
+    any since the last one named was, as it may be lost, else a `maybeSubject`.
     A `subject` that was on its way at the refusal may have arrived without
     what was sent before it, another `subject` or edits of the rows. If the
     node has not named it yet, it proves nothing, and its events are dropped
@@ -314,6 +324,9 @@ from it.
   * The id of a view in a row says what to build, not for whom. Rows whose
     content is the same keep their views, so a binding gives the views of
     another record's rows new ids, also where the app's function is the same.
+    Two plain arrays in one place may be of one record, as an app may copy its
+    rows at each render: the npm package then sends `maybeSubject` and keeps
+    the ids. A store, a signal or a key says which it is.
   * A binding that cannot tell whether a new value is another record or the
     next step of a drag sends no `subject`, and then the event is taken for
     the new one. That is a picker given a plain value in the npm package: it

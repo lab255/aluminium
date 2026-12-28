@@ -1858,3 +1858,62 @@ fn an_editor_does_not_stay_in_a_row_of_something_else() {
         }
     }
 }
+
+/// A client that cannot tell whether the rows are of something else says
+/// `maybeSubject`: the menu open on them closes and the events have the new
+/// number, while the editor in a row stays, with the focus and the text that
+/// an input method is composing there.
+#[test]
+fn an_editor_stays_in_a_row_that_may_be_of_something_else() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        heard(&mut ui);
+        // Its rows are built again with the menu.
+        apply(
+            &mut ui,
+            &[commands(vec![command("stop", 5)]), menu_of(1, &["stop"])],
+        );
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "of red");
+        attach(&mut ui, wanted[1].0, 11, "plain");
+        let editor = ui.find_by_text("of red").unwrap();
+        ui.focus(editor);
+        ui.compose_text(editor, " or not");
+        let shown = ui.widget(editor).text.clone();
+        heard(&mut ui);
+        apply(&mut ui, &[prop(1, "maybeSubject", Value::Int(1))]);
+        assert_eq!(ui.focused(), Some(editor), "{way:?}");
+        assert_eq!(ui.widget(editor).text, shown, "{way:?}");
+        assert!(ui.widget(editor).composing, "{way:?}");
+        assert_eq!(cells(&heard(&mut ui)), (vec![], vec![], vec![]), "{way:?}");
+
+        ui.commit_text(editor, " or not");
+        let native = ui.widgets.iter().find(|(_, w)| w.kind == WidgetKind::Table);
+        let native = native.map(|(id, _)| *id);
+        // A table of the core's own has no text here to find the row by.
+        if native.is_none() && way.0 == "Table" {
+            continue;
+        }
+        let click = |ui: &mut HeadlessUi| match native {
+            Some(table) => ui.context_click_row(table, Some(1)),
+            None => context_click(ui, Some("b")),
+        };
+        assert!(click(&mut ui), "{way:?}");
+        assert!(ui.context_menu_item(&["stop"]).is_some(), "{way:?}");
+        apply(&mut ui, &[prop(1, "maybeSubject", Value::Int(2))]);
+        assert!(ui.context_menu_item(&["stop"]).is_none(), "{way:?}");
+        let shown = |events: Vec<AppEvent>| {
+            events.into_iter().find_map(|e| match e {
+                AppEvent::Node {
+                    subject,
+                    kind: NodeEventKind::RowMenuShown(_),
+                    ..
+                } => Some(subject),
+                _ => None,
+            })
+        };
+        heard(&mut ui);
+        assert!(click(&mut ui), "{way:?}");
+        assert_eq!(shown(heard(&mut ui)), Some(2), "{way:?}");
+    }
+}

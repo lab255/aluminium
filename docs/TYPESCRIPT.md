@@ -453,6 +453,11 @@ a table until the focus leaves it, also if its row's object is replaced, but
 not when the table shows another collection: it goes with what was typed in it
 and not reported. Every view is built again then, also by a function that is
 the same one, as it may have read what belongs to the other collection.
+What makes it certain that a collection is another one, or the same, is a
+`RowStore`, a signal or a key (below). Of two plain arrays without a key nobody
+knows, as `[...records]` in a render is a new one each time: there an open menu
+closes and a late choice runs nothing, but the views stay, with what the user
+is typing in them, and those of rows with the same key and function too.
 
 The handlers of a row menu get the keys of the rows it was opened for: the
 selection when the row is in it, and otherwise that row. The menu stays open
@@ -479,14 +484,15 @@ The keys 42 and '42' are two rows: where one takes the other's place, the menu
 closes, and a choice made for the first runs nothing.
 
 Row keys tell rows apart only within one collection, so the menu closes when
-the list shows another one. What counts is what `items` gives now: a closure or
-signal that gives another `RowStore` shows other rows, and one that is new at
-each render and gives the same store shows the same. Without a store, the same
-signal, closure or array is the same collection. So the list cannot tell an
-edit from a switch where a closure or signal gives another array
-(`() => people[account.get()]`), or where one store is emptied and filled with
-other rows. **Such a list needs a key for each source**: put it in a scope that
-has one (`ui.ControlSizeScope({ key: accountId }, list)`); `ui.Sidebar` takes the
+the list shows another one. What counts is what `items` gives now: a closure
+or signal that gives another `RowStore` shows other rows, and one that is new
+at each render and gives the same store shows the same. Without a store, the
+same signal, closure or array is the same collection, and another array may
+be. So the list cannot tell an edit from a switch where a closure or signal
+gives another array (`() => people[account.get()]`), or where one store is
+emptied and filled with other rows. **Such a list needs a key for each
+source**: put it in a scope that has one
+(`ui.ControlSizeScope({ key: accountId }, list)`); `ui.Sidebar` takes the
 `key` itself.
 
 **A row that throws** (`row`, `cell`, `disabled` or `rowTestId`) is reported,
@@ -668,8 +674,10 @@ run({
   field gives it another `id`.
   Two fields without signals that look alike are told apart by `id`.
 * **A menu that is open is a snapshot.** Choosing an item runs the handler
-  it was shown with, even if the app has replaced or disabled it since. (In a
-  menu of rows one that is disabled by then runs nothing. Where the core
+  it was shown with, even if the app has replaced or disabled it since. A
+  handler that is a method runs on the object it was shown with, also if the
+  app gives another one while the user answers its confirmation. (In a menu of
+  rows one that is disabled by then runs nothing. Where the core
   builds the rows of a list again, the open menu goes on with the newest
   handlers, or closes if its entries are others by then; and a choice for rows
   that are gone, disabled or of another collection by then runs nothing,

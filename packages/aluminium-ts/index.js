@@ -568,7 +568,8 @@ function flushOps(within = false) {
     const menus = [...others].filter((m) => ROW_MENUS.has(m.view.spec.name)).flatMap(shell.menuFor);
     const has = new Set(menus.map((op) => op.SetContextMenu.id));
     if (menus.length > 0) ops = ops.filter((op) => !has.has(op.SetContextMenu?.id)).concat(menus);
-    for (const m of others) ops.push({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
+    for (const m of others) ops.push({ SetCompositeProp: { id: m.id, name: m.surely ? 'subject' : 'maybeSubject', value: { Int: m.subject } } });
+    for (const m of others) m.surely = false;
     others.clear();
   }
   sendBatch(ops);
@@ -2011,26 +2012,29 @@ const NO_ROWS = { given: undefined, value: undefined, store: false };
  *  that is another one: nothing made from the one before is for its rows. The
  *  core has to hear of it where it keeps some of that: an open menu, or the
  *  view in a row that has the focus. How sure it is: `'keyed'` if the app says
- *  that it is the same, `'maybe'` for two plain arrays, else `'surely'`. */
+ *  that it is the same, `'maybe'` for two plain arrays, else `'surely'`. An app
+ *  may give a copy at each render: what the user types stays where it is only
+ *  maybe another one's, and what they choose late is for nothing in both. */
 function rowsFrom(m, name, source) {
   const before = m.sources.get(name);
   m.sources.set(name, source);
   const another = before !== undefined && !sameSource(before, source);
   if (!another) return null;
-  ofAnother(m, m.menu || m.rows?.hostsViews());
   if (isKeyed(m)) return 'keyed';
-  return before.store || source.store || isSignal(before.given) || isSignal(source.given) ? 'surely' : 'maybe';
+  const surely = before.store || source.store || isSignal(before.given) || isSignal(source.given);
+  ofAnother(m, surely, m.menu || m.rows?.hostsViews());
+  return surely ? 'surely' : 'maybe';
 }
 
 /**
  * The node `m` goes on and is of something else: what the user has open there
  * was for that, and closes. A key of the app's says that it is the same.
- * `tell`: whether the core has to hear of it.
+ * `surely`: else it may be of the same. `tell`: whether the core has to hear of it.
  */
-function ofAnother(m, tell = true) {
+function ofAnother(m, surely = true, tell = true) {
   if (isKeyed(m)) return;
   m.switched = switchOver();
-  if (tell) renumber(m);
+  if (tell) renumber(m, surely);
   shell.ofAnother(m);
   leaveParts(m);
 }
@@ -2091,8 +2095,10 @@ const switches = () => switched;
 const switchOver = () => ++switched;
 
 /** The next batch gives `m` another number: what the user does until then, and
- *  has open, is for nothing. */
-function renumber(m) {
+ *  has open, is for nothing. `surely`: the views in its rows go too. */
+function renumber(m, surely = true) {
+  m.surely ||= surely;
+  m.unheard ||= surely;
   if (m.edited) m.loose = true;
   m.edited = false;
   m.subject++;
@@ -2103,6 +2109,7 @@ function renumber(m) {
 /** The core named the number of `m`: what came before it has arrived. */
 function heard(m) {
   m.heard = m.subject;
+  m.unheard = false;
   m.loose = false;
 }
 
@@ -2119,10 +2126,12 @@ function setProp(m, name, value) {
 }
 
 /** Tell the core all that `m` shows. What it has may be of what `m` was before,
- *  if it never named the last number of `m`: then with another number. If it
+ *  if it never named the last number of `m`: then with another number, that
+ *  says for sure what one it may not have heard of did. If it
  *  did, `m` is what it was, and so is what the user types there. */
 function sendAgain(m) {
-  if (!others.has(m) && m.heard !== m.subject) renumber(m);
+  if (others.has(m)) m.surely ||= m.unheard;
+  else if (m.heard !== m.subject) renumber(m, m.unheard);
   m.unsure = false;
   if (m.rows) m.rows.sendAll();
   else for (const [name, value] of m.told) emit({ SetCompositeProp: { id: m.id, name, value } });
@@ -2588,6 +2597,8 @@ class M {
     this.heard = 0; // the last of those that the core has named
     this.edited = false; // whether edits of its rows were sent that no number came with
     this.loose = false; // whether some were on their way at its last number
+    this.surely = false; // whether the number on its way is of another record for sure
+    this.unheard = false; // the same, of any since the core last named one
     this.unsure = false; // whether the core may show what it was before (see `refused`)
     this.told = undefined; // its props as they were sent last, where they may be another record's
     this.sources = new Map(); // where its rows come from, by prop
@@ -3475,6 +3486,7 @@ export const __internals = {
   handling,
   host,
   isReactive,
+  isSignal,
   ofAnother,
   switches,
   switchOver,

@@ -195,7 +195,8 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 22 (wave 6, W6-Q2): the value of `subject` is a number the client
 /// chooses, and [`AppEvent::Node`] has `subject`, the last one the core had
 /// applied to the node when it produced the event. [`AppEvent::Command`] ends
-/// with `row_menu`, the rows of the menu it was chosen in.
+/// with `row_menu`, the rows of the menu it was chosen in. Every composite kind
+/// takes `maybeSubject` as well ([`Op::SetCompositeProp`]).
 pub const PROTOCOL_VERSION: u32 = 22;
 
 /// A node, named by the client. Ids are allocated by the client and never
@@ -575,6 +576,11 @@ pub enum Op {
     /// rebuild in front of it keeps for the control goes to the node. Each one
     /// says so, whatever its number, which tells the client what an event is of
     /// ([`AppEvent::Node`]): give a node another each time.
+    ///
+    /// `maybeSubject` is the same number, from a client that cannot tell
+    /// whether the node stands for something else: what is open closes, and
+    /// the events name the number, but the views in the rows of a list or
+    /// table stay as within one record, with the focus and what is typed.
     SetCompositeProp {
         id: NodeId,
         name: String,
@@ -746,7 +752,7 @@ pub enum AppEvent {
     /// node's text edits: it is the count of [`NodeEventKind::TextChanged`]
     /// events the node has had, including this one (see [`Op::SetText`]).
     /// `subject` is the last number the client gave the node as its `subject`
-    /// ([`Op::SetCompositeProp`]) when the core produced the event, and 0
+    /// or `maybeSubject` ([`Op::SetCompositeProp`]) when the core produced the event, and 0
     /// before the first: where the client has sent another since, the event is
     /// of what the node stood for before.
     Node {
