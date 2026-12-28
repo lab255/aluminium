@@ -514,6 +514,28 @@ fn a_script_navigation_is_asked_about_as_other() {
 }
 
 #[test]
+fn binding_and_delivering_a_message_do_not_activate_the_page() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let activation = "[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive]";
+    assert_eq!(p.js(activation), "[false,false]");
+    p.js(&format!(
+        "aluminium.onmessage = () => aluminium.postMessage(JSON.stringify({activation})); 'ok'"
+    ));
+    p.post("hello");
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(p.messages(), ["[false,false]"]);
+    assert_eq!(p.js(activation), "[false,false]");
+}
+
+#[test]
 fn without_a_policy_links_navigate_and_new_windows_are_denied() {
     let _serial = serial();
     if !runtime() {
@@ -728,25 +750,666 @@ fn a_failed_declaration_can_be_reloaded() {
     assert_eq!(*p.seen.messages.borrow(), ["retried"]);
 }
 
+/// A page can listen on WebView2 itself. Watch every configurable
+/// entry point as well. The start script installs non-configurable
+/// properties on the top frame, while a child has no bridge at all.
+const OBSERVER: &str = r#"
+  window.observed = [];
+  window.sealed = [];
+  window.chrome?.webview?.addEventListener('message', e => observed.push(['event', e.data]));
+  for (const name of ['__aluminiumBind', '__aluminiumDocument', '__aluminiumReceive', 'aluminium']) {
+    if (Object.getOwnPropertyDescriptor(window, name)?.configurable === false) {
+      sealed.push(name);
+    } else {
+      Object.defineProperty(window, name, {
+        get() {
+          observed.push(['get', name]);
+          return (...args) => observed.push([name, ...args]);
+        },
+        set(value) { observed.push(['set', name, value]); }
+      });
+    }
+  }
+  if (sealed.includes('aluminium')) {
+    Object.defineProperty(aluminium, 'onmessage', {
+      get() { observed.push(['onmessage']); return m => observed.push(['received', m]); }
+    });
+  }
+"#;
+
+fn observer_page() -> String {
+    format!("<!doctype html><link rel=icon href='data:,'><script>{OBSERVER}</script>")
+}
+
+fn check_foreign(p: &mut Page) {
+    use bridge_tests::Browser;
+    p.wait_loaded("/foreign");
+    p.post("after load");
+    p.settle(Duration::from_millis(200));
+    assert_eq!(p.js("JSON.stringify(observed)"), "[]");
+    assert_eq!(p.js("sealed.length"), "4");
+    assert_eq!(p.js("window.__aluminiumDocument === '!'"), "true");
+}
+
+/// A post from the policy is already for the pending load. The foreign
+/// page gets nothing, and on return the app gets both posts in order.
 #[test]
-fn the_app_can_exchange_messages_with_its_data_document() {
+fn posts_in_policy_and_during_navigation_wait_for_the_app() {
+    use bridge_tests::{respond, Browser, Site};
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let sender = Rc::new(RefCell::new(None::<WebViewHandle>));
+    let handle = sender.clone();
+    let mut p = open(Some(Rc::new(move |request| {
+        if request.url.ends_with("/foreign") {
+            assert!(handle.borrow().as_ref().unwrap().post_message("policy"));
+        }
+        true
+    })));
+    *sender.borrow_mut() = Some(p.handle.clone());
+    let app = Site::new();
+    let other = Site::new();
+    p.load(app.url("app"));
+    respond(app.request(&mut p, "app"), &bridge_tests::html("app"));
+    p.wait_loaded("/app");
+    p.driver.web_navigate(p.id, &other.url("foreign")).unwrap();
+    let pending = other.request(&mut p, "foreign");
+    p.post("during");
+    assert_eq!(super::web_view::queued(&p.driver.session().shared, p.id), 2);
+    assert!(p.received().is_empty());
+    respond(pending, &observer_page());
+    check_foreign(&mut p);
+    assert!(p.received().is_empty());
+    p.driver.web_navigate(p.id, &app.url("back")).unwrap();
+    respond(app.request(&mut p, "back"), &bridge_tests::html("back"));
+    p.wait_loaded("/back");
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() >= 4));
+    assert_eq!(p.received(), ["policy", "during"]);
+    assert_eq!(p.messages(), ["app", "back", "back:policy", "back:during"]);
+}
+
+#[test]
+fn a_fragment_during_a_foreign_navigation_keeps_messages_private() {
+    use bridge_tests::{respond, Browser, Site};
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| true)));
+    let id = p.id;
+    let other = Site::new();
+    let fragment = format!("{}#x", p.url());
+    let foreign = other.url("foreign");
+    p.driver.web_navigate(id, &foreign).unwrap();
+    let pending = other.request(&mut p, "foreign");
+    p.post("during");
+    assert_eq!(super::web_view::queued(&p.driver.session().shared, id), 1);
+    p.driver
+        .apply_mutations(vec![
+            Mutation::SetProp {
+                id,
+                prop: Prop::Url(fragment.clone()),
+            },
+            Mutation::PostWebMessage {
+                id,
+                message: "fragment".into(),
+            },
+        ])
+        .unwrap();
+    let seen = p.seen.clone();
+    assert!(
+        p.driver.pump_until(Duration::from_secs(10), |_| {
+            seen.navigated.borrow().contains(&fragment)
+        }),
+        "missing fragment event: {:?}",
+        seen.navigated.borrow()
+    );
+    // Some engines cancel the pending load for the fragment. In that
+    // case A must get only its own post. Still navigate to the observer.
+    if p.driver
+        .pump_until(Duration::from_secs(1), |d| d.web_view_idle(id))
+    {
+        drop(pending);
+        assert!(p
+            .driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+        assert_eq!(p.messages(), ["a:fragment"]);
+        eprintln!("fragment cancelled the pending navigation");
+        p.driver.web_navigate(id, &foreign).unwrap();
+        respond(other.request(&mut p, "foreign"), &observer_page());
+    } else {
+        assert!(p.received().is_empty());
+        assert_eq!(super::web_view::queued(&p.driver.session().shared, id), 2);
+        eprintln!("fragment arrived with the foreign navigation still pending");
+        respond(pending, &observer_page());
+    }
+    let before = p.received();
+    check_foreign(&mut p);
+    assert_eq!(p.received(), before);
+}
+
+/// Answers every request at once, from its own thread: `/foreign…` is
+/// the observer, any other path a page of the app's. Slow paths
+/// (`/foreign-<ms>…`) wait first.
+struct Server {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Server {
+    fn new() -> Server {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                // A browser opens spare connections and sends nothing.
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let mut bytes = [0; 2048];
+                let Ok(n @ 1..) = stream.read(&mut bytes) else {
+                    continue;
+                };
+                let request = String::from_utf8_lossy(&bytes[..n]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let body = if let Some(rest) = path.strip_prefix("/foreign-") {
+                    let wait = rest.split('-').next().and_then(|n| n.parse().ok());
+                    std::thread::sleep(Duration::from_millis(wait.unwrap_or(0)));
+                    observer_page()
+                } else {
+                    bridge_tests::html("app")
+                };
+                bridge_tests::respond(stream, &body);
+            }
+        });
+        Server {
+            port,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The app posts without a pause while its page goes to a foreign one
+/// that records all it can see, with the answer arriving at different
+/// moments. Every second round the app also asks for a fragment of its
+/// own page meanwhile, and half of them change the site, so the page's
+/// process. The foreign page must never see a key or a message.
+#[test]
+fn a_foreign_page_never_sees_messages_posted_while_it_loads() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| true)));
+    let id = p.id;
+    let server = Server::new();
+    let port = server.port;
+    let (mut taken, mut stopped) = (0, 0);
+    for round in 0..12usize {
+        let app = format!("http://127.0.0.1:{port}/app-{round}");
+        p.load(app.clone());
+        p.wait_loaded(&format!("/app-{round}"));
+        assert_eq!(p.js("window.__aluminiumDocument.length"), "32");
+        let host = if round % 4 < 2 {
+            "127.0.0.1"
+        } else {
+            "localhost"
+        };
+        let path = format!("/foreign-{}-{round}", [0, 2, 5, 10, 20, 40][round / 2]);
+        let foreign = format!("http://{host}:{port}{path}");
+        // The page leaves by itself, so posts are under way when it does.
+        p.js(&format!(
+            "setTimeout(() => location.href = '{foreign}', 10); 'ok'"
+        ));
+        let before = p.received().len();
+        let requests = p.seen.requests.borrow().len();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let (mut n, mut asked) = (0, false);
+        while !p.url().ends_with(&path) && std::time::Instant::now() < until {
+            let shared = p.driver.session().shared.clone();
+            for _ in 0..3 {
+                super::web_view::post_message(&shared, id, format!("secret {round} {n}"));
+                n += 1;
+            }
+            // Once the foreign load has begun.
+            if round % 2 == 1 && !asked && p.seen.requests.borrow().len() > requests {
+                asked = true;
+                p.driver
+                    .apply_mutations(vec![
+                        Mutation::SetProp {
+                            id,
+                            prop: Prop::Url(format!("{app}#x")),
+                        },
+                        Mutation::PostWebMessage {
+                            id,
+                            message: format!("secret {round} fragment"),
+                        },
+                    ])
+                    .unwrap();
+            }
+            p.driver.pump(Duration::from_millis(1));
+            if asked && p.idle() && p.url().ends_with("#x") {
+                break;
+            }
+        }
+        taken += p.received().len() - before;
+        if !p.url().ends_with(&path) {
+            // The fragment stopped the foreign load: go there again.
+            assert!(asked, "round {round}: still at {}", p.url());
+            stopped += 1;
+            p.js(&format!("location.href = '{foreign}'; 'ok'"));
+            p.wait_loaded(&path);
+        }
+        p.wait_loaded(&path);
+        p.settle(Duration::from_millis(100));
+        assert_eq!(p.js("JSON.stringify(observed)"), "[]", "round {round}");
+        assert_eq!(p.js("sealed.length"), "4");
+        assert_eq!(p.js("window.__aluminiumDocument === '!'"), "true");
+    }
+    // Without any the page had left before the posts began.
+    assert!(taken > 0, "no post reached the app's own page");
+    eprintln!("the app's page took {taken} posts; its fragment stopped {stopped} of 6 loads");
+}
+
+/// A page's navigation the app refuses leaves the page there: it gets
+/// what the app posts about it.
+#[test]
+fn a_post_from_a_refusing_policy_reaches_the_page_that_stays() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let sender = Rc::new(RefCell::new(None::<WebViewHandle>));
+    let handle = sender.clone();
+    let mut p = open(Some(Rc::new(move |_| {
+        let handle = handle.borrow();
+        assert!(handle.as_ref().unwrap().post_message("refused"));
+        false
+    })));
+    *sender.borrow_mut() = Some(p.handle.clone());
+    p.js("setTimeout(() => location.href = 'c.html', 0); 'ok'");
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(p.messages(), ["a:refused"]);
+    assert!(p.url().ends_with("/a.html"));
+}
+
+/// Posts made before a new `Url` are for the page shown, all of them.
+#[test]
+fn posts_before_a_new_url_reach_the_page_shown() {
+    use bridge_tests::{respond, Browser, Site};
     let _serial = serial();
     if !runtime() {
         return;
     }
     let mut p = open(None);
-    let url = p.url;
-    p.run(move || url.set("data:text/html,hello".to_owned()));
-    p.wait_loaded("data:text/html,hello");
-    p.js("aluminium.postMessage('from data'), 'ok'");
-    let handle = p.handle.clone();
-    p.run(move || assert!(handle.post_message("from app")));
     let id = p.id;
+    let site = Site::new();
+    let post = |text: &str| Mutation::PostWebMessage {
+        id,
+        message: text.into(),
+    };
+    p.driver
+        .apply_mutations(vec![
+            post("one"),
+            post("two"),
+            post("three"),
+            Mutation::SetProp {
+                id,
+                prop: Prop::Url(site.url("next")),
+            },
+            post("four"),
+        ])
+        .unwrap();
+    let pending = site.request(&mut p, "next");
+    let seen = p.seen.clone();
     assert!(p
         .driver
-        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| !m.is_empty())));
-    assert_eq!(p.driver.page_messages(id).unwrap(), ["from app"]);
-    assert_eq!(*p.seen.messages.borrow(), ["from data"]);
+        .pump_until(WAIT, |_| seen.messages.borrow().len() >= 3));
+    assert_eq!(p.messages(), ["a:one", "a:two", "a:three"]);
+    respond(pending, &bridge_tests::html("next"));
+    p.wait_loaded("/next");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() >= 5));
+    assert_eq!(p.messages()[3..], ["next", "next:four"]);
+}
+
+/// A browser that ends takes no waiting message with it, the one under
+/// way included: the page that comes back gets them, in order.
+#[test]
+fn a_browser_that_ends_leaves_the_queue_for_the_page_that_comes_back() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let id = p.id;
+    let shared = p.driver.session().shared.clone();
+    for text in ["one", "two", "three"] {
+        super::web_view::post_message(&shared, id, text.into());
+    }
+    // One is under way: its answer needs this thread's message loop.
+    assert_eq!(super::web_view::queued(&shared, id), 2);
+    assert!(end_browser() > 0, "no browser process");
+    assert!(p.driver.pump_until(WAIT, |d| {
+        super::web_view::restarts(&d.session().shared, id) > 0
+    }));
+    p.wait_loaded("a.html");
+    assert!(p.driver.pump_until(WAIT, |d| {
+        d.page_messages(id)
+            .is_some_and(|m| m.last().is_some_and(|m| m == "three"))
+    }));
+    // The page that ended may have reported the first before it did.
+    let received = p.received();
+    assert!(received.len() <= 4, "{received:?}");
+    assert_eq!(received[received.len() - 3..], ["one", "two", "three"]);
+}
+
+#[test]
+fn bridge_evaluations_reach_only_the_main_frame() {
+    use bridge_tests::{respond, Browser, Site};
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let app = Site::new();
+    p.load(app.url("frames"));
+    respond(
+        app.request(&mut p, "frames"),
+        "<!doctype html><link rel=icon href='data:,'><iframe src='/child'></iframe>",
+    );
+    respond(app.request(&mut p, "child"), &observer_page());
+    p.wait_loaded("/frames");
+    // Repeat a bind after the child has installed all its observers.
+    p.js(
+        "chrome.webview.postMessage(''); aluminium.onmessage = m => aluminium.postMessage(m); 'ok'",
+    );
+    p.post("top");
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(p.messages(), ["top"]);
+    assert_eq!(p.js("frames[0].sealed.length"), "0");
+    assert_eq!(p.js("JSON.stringify(frames[0].observed)"), "[]");
+}
+
+#[test]
+fn a_strict_content_policy_keeps_the_bridge_and_queue_order() {
+    use bridge_tests::{Browser, Site};
+    use std::io::Write;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(None);
+    let app = Site::new();
+    p.load(app.url("strict"));
+    let mut stream = app.request(&mut p, "strict");
+    for n in 0..32 {
+        super::web_view::post_message(&p.driver.session().shared, p.id, n.to_string());
+    }
+    let body =
+        "<!doctype html><title>strict</title><script>window.inlineRan = true</script><body>test";
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: script-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    drop(stream);
+    p.wait_loaded("/strict");
+    assert_eq!(p.js("typeof window.inlineRan"), "undefined");
+    assert_eq!(p.js("(() => { try { document.body.innerHTML = 'test'; return false } catch (e) { return e instanceof TypeError } })()"), "true");
+    p.js("aluminium.postMessage('ready'); 'ok'");
+    p.post("last");
+    let seen = p.seen.clone();
+    let id = p.id;
+    assert!(
+        p.driver.pump_until(Duration::from_secs(10), |d| {
+            !seen.messages.borrow().is_empty() && d.page_messages(id).is_some_and(|m| m.len() >= 33)
+        }),
+        "page sent {:?}, received {:?}",
+        p.messages(),
+        p.received()
+    );
+    let mut expected: Vec<_> = (0..32).map(|n| n.to_string()).collect();
+    expected.push("last".into());
+    assert_eq!(p.received(), expected);
+    assert_eq!(p.messages(), ["ready"]);
+}
+
+const DATA: &str = "data:text/html,hello";
+
+/// Start each negative case with a working two-way exchange.
+fn declared_document(address: &str) -> Page {
+    declare_in(open(Some(Rc::new(|_| true))), address)
+}
+
+fn declare_in(mut p: Page, address: &str) -> Page {
+    use bridge_tests::Browser;
+    p.load(address.to_owned());
+    p.wait_loaded(address);
+    assert_eq!(p.js("location.href"), address);
+    assert!(p.seen.requests.borrow().is_empty());
+    p.js("aluminium.postMessage('from page'), 'ok'");
+    p.post("from app");
+    let id = p.id;
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |d| {
+        !seen.messages.borrow().is_empty() && d.page_messages(id).is_some_and(|m| !m.is_empty())
+    }));
+    assert_eq!(p.received(), ["from app"]);
+    assert_eq!(p.messages(), ["from page"]);
+    p.seen.navigated.borrow_mut().clear();
+    p
+}
+
+fn check_replacement(p: &mut Page, address: &str) {
+    use bridge_tests::Browser;
+    // A reload has the same URL. Require a new commit before inspecting it.
+    let seen = p.seen.clone();
+    assert!(
+        p.driver.pump_until(Duration::from_secs(10), |_| {
+            seen.navigated.borrow().iter().any(|url| url == address)
+        }),
+        "expected {address}, saw {:?}",
+        seen.navigated.borrow()
+    );
+    p.wait_loaded(address);
+    assert_eq!(p.js("location.href"), address);
+    assert_eq!(
+        p.js("aluminium.postMessage('from replacement'), 'ok'"),
+        "ok"
+    );
+    p.post("for replacement");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.js("window.__aluminiumDocument === '!'"), "true");
+    assert_eq!(p.received(), ["from app"]);
+    assert_eq!(p.messages(), ["from page"]);
+}
+
+#[test]
+fn the_app_can_exchange_messages_with_its_data_document() {
+    let _serial = serial();
+    if runtime() {
+        let p = declared_document(DATA);
+        assert!(!p.seen.titles.borrow().iter().any(|title| title == DATA));
+    }
+}
+
+#[test]
+fn a_blank_page_after_data_does_not_inherit_its_grant() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = declared_document(DATA);
+    p.driver
+        .web_navigate(p.id, "about:blank")
+        .expect("navigate");
+    check_replacement(&mut p, "about:blank");
+}
+
+#[test]
+fn another_data_page_does_not_inherit_the_grant() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    // Chromium blocks a script assigning a new top-level data URL. Give
+    // the page a different data URL in its history to navigate to instead.
+    let mut p = open(Some(Rc::new(|_| true)));
+    let earlier = "data:text/html,earlier";
+    p.load(earlier.to_owned());
+    p.wait_loaded(earlier);
+    let mut p = declare_in(p, DATA);
+    p.js("setTimeout(() => history.back(), 0); 'ok'");
+    check_replacement(&mut p, earlier);
+    assert_eq!(p.seen.requests.borrow()[0].0, earlier);
+}
+
+#[test]
+fn a_granted_data_document_recovers_after_process_exit() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = declared_document(DATA);
+    let id = p.id;
+    for (i, message) in ["renderer", "browser"].into_iter().enumerate() {
+        let before = super::web_view::restarts(&p.driver.session().shared, id);
+        if i == 0 {
+            assert!(super::web_view::crash_page(&p.driver.session().shared, id));
+        } else {
+            assert!(end_browser() > 0);
+        }
+        assert!(p.driver.pump_until(WAIT, |d| {
+            super::web_view::restarts(&d.session().shared, id) > before
+        }));
+        // Post before pumping the replacement load to completion.
+        super::web_view::post_message(&p.driver.session().shared, id, message.into());
+        p.wait_loaded(DATA);
+        assert_eq!(p.js("location.href"), DATA);
+        p.js(&format!("aluminium.postMessage('{message}'); 'ok'"));
+        let seen = p.seen.clone();
+        assert!(
+            p.driver.pump_until(Duration::from_secs(10), |d| {
+                seen.messages.borrow().len() >= i + 2
+                    && d.page_messages(id).is_some_and(|m| m.len() >= i + 2)
+            }),
+            "after {message} exit: requests {:?}, page sent {:?}, received {:?}",
+            p.seen.requests.borrow(),
+            p.messages(),
+            p.received()
+        );
+        assert!(p.seen.requests.borrow().is_empty());
+        p.seen.navigated.borrow_mut().clear();
+    }
+    assert_eq!(p.messages(), ["from page", "renderer", "browser"]);
+    assert_eq!(p.received(), ["from app", "renderer", "browser"]);
+}
+
+/// Chromium lets no page load a top-level `data:` URL, its own included:
+/// the page's reload commits nothing. The document stays, with its grant,
+/// and the app's own reload brings it back with one.
+#[test]
+fn a_data_page_cannot_reload_itself_and_keeps_its_grant() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = declared_document(DATA);
+    p.js("window.first = window.__aluminiumDocument; \
+         setTimeout(() => { location.reload(); window.reloaded = true; }, 0); 'ok'");
+    let seen = p.seen.clone();
+    let committed = p.driver.pump_until(Duration::from_secs(3), |_| {
+        !seen.navigated.borrow().is_empty()
+    });
+    eprintln!("the page's reload: asked {:?}", seen.requests.borrow());
+    assert!(!committed, "the page's own reload of a data: URL committed");
+    assert!(p.idle(), "nothing is loading");
+    assert_eq!(
+        p.js("window.reloaded && window.first === window.__aluminiumDocument"),
+        "true"
+    );
+    exchange(&mut p, "still here", "still bound");
+
+    p.reload();
+    assert!(p.driver.pump_until(Duration::from_secs(10), |_| {
+        seen.navigated.borrow().iter().any(|url| url == DATA)
+    }));
+    p.wait_loaded(DATA);
+    assert_eq!(p.js("typeof window.first"), "undefined", "a new document");
+    exchange(&mut p, "again", "bound again");
+}
+
+/// One more message each way.
+fn exchange(p: &mut Page, up: &str, down: &'static str) {
+    use bridge_tests::Browser;
+    let (sent, received) = (p.messages().len(), p.received().len());
+    p.js(&format!("aluminium.postMessage('{up}'); 'ok'"));
+    p.post(down);
+    let seen = p.seen.clone();
+    let id = p.id;
+    assert!(
+        p.driver.pump_until(Duration::from_secs(5), |d| {
+            seen.messages.borrow().len() > sent
+                && d.page_messages(id).is_some_and(|m| m.len() > received)
+        }),
+        "page sent {:?}, received {:?}",
+        p.messages(),
+        p.received()
+    );
+    assert_eq!(p.messages()[sent..], [up]);
+    assert_eq!(p.received()[received..], [down]);
+}
+
+#[test]
+fn a_declared_blank_page_exchanges_messages_until_it_reloads() {
+    use bridge_tests::Browser;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let address = "about:blank";
+    let mut p = declared_document(address);
+    p.js("setTimeout(() => location.reload(), 0); 'ok'");
+    check_replacement(&mut p, address);
+    assert_eq!(p.seen.requests.borrow()[0].0, address);
+    p.seen.navigated.borrow_mut().clear();
+    p.reload();
+    check_replacement(&mut p, address);
+    assert_eq!(p.seen.requests.borrow().len(), 1);
 }
 
 #[test]

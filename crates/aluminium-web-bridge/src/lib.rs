@@ -169,30 +169,33 @@ impl Bridge {
     /// Repeat the same binding before delivering the queue, in script order.
     /// Messages already waiting for the app survive a sign-in detour.
     pub fn finish(&mut self, queued: Vec<String>) -> Vec<String> {
+        let (binding, messages) = self.finish_messages(queued);
+        binding
+            .into_iter()
+            .chain(messages.into_iter().filter_map(|m| self.delivery(&m)))
+            .collect()
+    }
+
+    /// `finish` for a host that evaluates one script at a time: the
+    /// binding, and the messages to pass to `delivery` one by one, so each
+    /// is checked against the document shown at that moment.
+    pub fn finish_messages(&mut self, queued: Vec<String>) -> (Option<String>, Vec<String>) {
         let trusted = self.recipient().is_some();
-        let mut scripts = Vec::new();
         // Finish binding a new document (including a denied one), but
         // leave an earlier document's existing send key alone.
-        if trusted || self.document.is_none() {
-            scripts.push(self.binding());
-        }
+        let binding = (trusted || self.document.is_none()).then(|| self.binding());
         if !trusted && self.declared.as_ref().and_then(network_origin).is_some() {
             for message in queued {
                 if self.has_room(std::iter::empty(), &message) {
                     self.waiting.push(message);
                 }
             }
-            return scripts;
+            return (binding, Vec::new());
         }
         self.overflow_logged.set(false);
-        let waiting = std::mem::take(&mut self.waiting);
-        scripts.extend(
-            waiting
-                .into_iter()
-                .chain(queued)
-                .filter_map(|m| self.delivery(&m)),
-        );
-        scripts
+        let mut messages = std::mem::take(&mut self.waiting);
+        messages.extend(queued);
+        (binding, messages)
     }
 
     /// No current document (process exit or engine error page).
@@ -329,6 +332,24 @@ mod tests {
 
     fn posted(bridge: &Bridge) -> String {
         format!("{}hello", bridge.document.as_ref().unwrap().key)
+    }
+
+    #[test]
+    fn a_serial_host_checks_the_recipient_again_before_each_delivery() {
+        let mut b = Bridge::default();
+        let url = "data:text/html,hello";
+        b.declare(url);
+        let binding = b.commit(url, Load::Declare);
+        let (repeat, messages) = b.finish_messages(vec!["one".into(), "two".into()]);
+        assert_eq!(repeat, Some(binding));
+        assert_eq!(messages, ["one", "two"]);
+        let first = b.delivery(&messages[0]).unwrap();
+        assert!(first.contains(&b.document.as_ref().unwrap().key));
+        assert!(first.contains("__aluminiumDocument ==="));
+        let old = posted(&b);
+        b.commit(url, Load::Page);
+        assert!(b.incoming(true, &old).is_none());
+        assert!(b.delivery(&messages[1]).is_none());
     }
 
     #[test]
