@@ -390,7 +390,9 @@ from it.
   disabled one) is refused once and is not selected when its row comes later.
   A list or table reports a selected row that goes as well; a `Sidebar` keeps
   its destination while only its `items` change, so one that a filter hides
-  is still the page shown. A text composite (`TextInput`, `SecureInput`,
+  is still the page shown. Writing the keys that a list or sidebar has already
+  is no fresh request: it is accepted and nothing is said, also of a
+  destination that a filter hides. A text composite (`TextInput`, `SecureInput`,
   `SearchField`) reports its editor's `seq` and `composing`, and takes
   `SetText` on its own id with the same stale-write rule as a primitive.
   `Focus` on a composite's id focuses its control, wherever its owner

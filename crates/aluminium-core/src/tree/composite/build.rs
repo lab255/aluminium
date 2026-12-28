@@ -64,6 +64,11 @@ pub(crate) struct CompositeState {
     pub asked: RefCell<Vec<String>>,
     /// Whether it asked since the list was last looked at.
     pub unchecked: Cell<bool>,
+    /// What the list had selected when it did: it may keep that, also a
+    /// sidebar's destination that a filter hides.
+    pub had: RefCell<Vec<String>>,
+    /// The last selection of the client's that was accepted.
+    pub granted: RefCell<Vec<String>>,
     /// Which of some keys the list built now can have selected
     /// ([`Composite::bound_selection`]).
     pub selects: RefCell<Option<Selects>>,

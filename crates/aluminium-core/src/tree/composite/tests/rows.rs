@@ -2150,6 +2150,57 @@ fn a_refused_selection_is_reported_once_and_does_not_come_back() {
     });
 }
 
+/// A sidebar keeps its destination while a filter hides it: the client may
+/// write that key again, and another one that is not there is refused.
+#[test]
+fn a_hidden_destination_written_again_is_no_fresh_request() {
+    each_that_selects(|at, _, ui, rows, select| {
+        if !at.starts_with("Sidebar") {
+            return;
+        }
+        assert_eq!(selections_heard(ui, &select(&["a"])), NONE, "{at}");
+        assert_eq!(selections_heard(ui, &rows(&["c"])), NONE, "{at}: hidden");
+        assert_eq!(selections_heard(ui, &select(&["a"])), NONE, "{at}: again");
+        let both = [select(&["a"]), rows(&["d"])].concat();
+        assert_eq!(selections_heard(ui, &both), NONE, "{at}: with others");
+        assert_eq!(selections_heard(ui, &rows(&["a", "d"])), NONE, "{at}");
+        assert_eq!(selected_titles(ui), ["a"], "{at}: it is back");
+        // Two of one batch: the first was never taken.
+        let gone = [rows(&["d"]), select(&["gone"]), select(&["gone"])].concat();
+        assert_eq!(selections_heard(ui, &gone), [[""; 0]], "{at}: another");
+        // The user goes to a destination that the client is taking away, and
+        // the client writes its own again, which a filter hides.
+        for (own, accepted) in [("a", true), ("gone", false)] {
+            let at = format!("{at}, then {own}");
+            let start = [rows(&["a", "b"]), select(&["a"])].concat();
+            assert_eq!(selections_heard(ui, &start), NONE, "{at}");
+            press_row(ui, "b");
+            assert_eq!(selections_heard(ui, &[]), [["b"]], "{at}: the user");
+            assert_eq!(selections_heard(ui, &rows(&["d"])), NONE, "{at}: both go");
+            let heard = selections_heard(ui, &select(&[own]));
+            let refused = [[""; 0]];
+            assert_eq!(heard, refused[usize::from(accepted)..], "{at}");
+            assert_eq!(selections_heard(ui, &rows(&["a", "b"])), NONE, "{at}");
+            let selected: &[&str] = if accepted { &["a"] } else { &[] };
+            assert_eq!(selected_titles(ui), selected, "{at}");
+        }
+    });
+}
+
+/// Click the composed row that is named `title`.
+fn press_row(ui: &mut HeadlessUi, title: &str) {
+    let mut widgets = ui.widgets.iter();
+    let (id, _) = widgets
+        .find(|(_, w)| w.a11y_label.as_deref() == Some(title))
+        .expect("a row");
+    let (id, f) = (*id, ui.absolute_frame(*id));
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let button = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(window, x, y, button);
+    ui.pointer_up(window, x, y, button);
+}
+
 /// The same where only some of the keys are refused, and none is by the
 /// order they are in: a selection is a set.
 #[test]

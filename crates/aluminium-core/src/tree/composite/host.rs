@@ -558,17 +558,24 @@ pub(crate) fn selection_built(core: &Weak<RefCell<CoreInner>>, id: NodeId) {
 
 /// Compare what the list has selected with what the client last asked for or
 /// was told, as sets: a list keeps its keys in the order of its rows. A key it
-/// asked for is looked up once (`unchecked`), or where the rows are others
-/// (`unsure`).
+/// asked for is looked up once (`unchecked`), unless the list had it already,
+/// or where the rows are others (`unsure`).
 fn settle_selection(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, unsure: bool) {
     // Not built, or one that does not select: there is nothing to compare.
     let Some(rows) = state.selects.borrow().clone() else {
         return;
     };
-    let unsure = state.unchecked.take() || unsure;
     let source = state.bound["selected"];
     let mut has = untrack(|| source.with(selected_keys));
-    if unsure && !has.is_empty() {
+    let mut had = state.had.take();
+    if state.spec.rows.is_none() && !had.is_empty() && rows(&had).is_empty() {
+        // The user went to a destination that the client was taking away. It
+        // has not left the one it chose, which a filter may hide as well.
+        had.extend(state.granted.borrow().iter().cloned());
+    }
+    let asked = state.unchecked.take();
+    let asked_anew = asked && !has.iter().all(|key| had.contains(key));
+    if (unsure || asked_anew) && !has.is_empty() {
         let kept = rows(&has);
         if kept != has {
             // A key without a row must not select the row that comes later.
@@ -587,6 +594,9 @@ fn settle_selection(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, unsure:
             set(&asked) == set(&has)
         }
     };
+    if asked {
+        *state.granted.borrow_mut() = has.clone();
+    }
     if !same {
         *state.asked.borrow_mut() = has.clone();
         emit(&Rc::downgrade(rc), state.id, NodeEventKind::Selected(has));
@@ -1015,6 +1025,8 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         on_another: RefCell::new(None),
         asked: RefCell::default(),
         unchecked: Cell::new(false),
+        had: RefCell::default(),
+        granted: RefCell::default(),
         selects: RefCell::new(None),
         subjects: Rc::default(),
     });
@@ -1124,8 +1136,11 @@ fn set_prop(
     let selected = name == "selected";
     if selected || ROWS.contains(&name) {
         if selected {
+            if !state.unchecked.replace(true) {
+                let source = state.bound["selected"];
+                *state.had.borrow_mut() = untrack(|| source.with(selected_keys));
+            }
             *state.asked.borrow_mut() = selected_keys(&value);
-            state.unchecked.set(true);
         }
         // A list that builds the visible rows drops a selected row that goes
         // by itself: an edit of a long one need not look at every row. A
