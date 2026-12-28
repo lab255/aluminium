@@ -110,6 +110,19 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
             ))
         }
     }
+    fn wait_for_web_messages(
+        &mut self,
+        id: WidgetId,
+        at_least: usize,
+    ) -> Result<Vec<String>, String> {
+        self.a.wait_for_web_messages(id, at_least)?;
+        self.b.wait_for_web_messages(id, at_least)?;
+        self.web_messages(id)
+    }
+    fn wait_for_pages(&mut self) {
+        self.a.wait_for_pages();
+        self.b.wait_for_pages();
+    }
     fn web_failures(&mut self, id: WidgetId, at_least: u32) -> Result<u32, String> {
         let (a, b) = (
             self.a.web_failures(id, at_least)?,
