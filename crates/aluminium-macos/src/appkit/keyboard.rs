@@ -577,16 +577,17 @@ impl Shared {
     /// its calendar open those that close it. Return in a calendar ends the
     /// choice, then goes on to the default button.
     fn date_picker_key(self: &Rc<Self>, id: WidgetId, key: Key, modifiers: Modifiers) -> Focused {
-        let (open, in_page) = {
+        let picker = {
             let st = self.state.borrow();
             match st.widgets.get(&id).map(|e| &e.widget) {
-                Some(NativeWidget::DatePicker(picker)) => (picker.is_open(), picker.is_calendar()),
+                Some(NativeWidget::DatePicker(picker)) => picker.clone(),
                 _ => return Focused::Continue,
             }
         };
         match key {
-            Key::Enter | Key::Escape if open => Focused::Native,
-            Key::Enter if in_page && modifiers.is_empty() => {
+            Key::Escape if picker.escape_calendar() => Focused::Consumed,
+            Key::Enter if picker.is_open() => Focused::Native,
+            Key::Enter if picker.is_calendar() && modifiers.is_empty() => {
                 self.dispatch(Event::Submitted { id });
                 Focused::Continue
             }
