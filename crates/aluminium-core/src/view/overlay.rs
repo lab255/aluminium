@@ -120,8 +120,11 @@ pub enum FocusOnClose {
 ///
 /// A widget built again counts as the same one while the popover's handle is
 /// bound to it, or its widget is kept. A popover shown for a widget that is
-/// disabled already, or is by the end of the handler that shows it, does not
-/// close for that; and an anchor that only scrolls out of view is not lost.
+/// disabled already, or is by the end of the handler that shows it (a button
+/// with `enabled(!open)`), does not close for that, as a disabled anchor
+/// still has a place to point at. The same goes for one that is hidden
+/// already, until it is removed. An anchor that only scrolls out of view is
+/// not lost.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub enum AnchorLost {
@@ -145,6 +148,13 @@ pub(crate) fn key_surface(role: ButtonRole, action: impl Fn() + 'static) -> Surf
     surface.el_mut().style = absolute([None; 4]);
     surface.el_mut().push_static_prop(Prop::ButtonRole(role));
     surface
+}
+
+/// The panel of an overlay with a scrim beneath. A press in it that nothing
+/// there takes, on a label or beside one, is the panel's: only one outside
+/// reaches the scrim, which may close the overlay.
+pub(crate) fn takes_presses(panel: Surface) -> Surface {
+    panel.on_pointer_events(crate::protocol::PointerMask::PRESS, |_| {})
 }
 
 /// A shown overlay: close it, or ask whether it is still shown.
@@ -1143,7 +1153,7 @@ impl Popover {
                     .el_mut()
                     .push_static_prop(Prop::ButtonRole(ButtonRole::Cancel));
             }
-            let mut panel = Surface::new()
+            let mut panel = takes_presses(Surface::new())
                 .role(SurfaceRole::Popover)
                 .padding(POPOVER_PADDING)
                 .autofocus()

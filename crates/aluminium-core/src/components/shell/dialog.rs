@@ -705,7 +705,7 @@ impl Dialog {
             // and Escape, so the window's default button beneath does not
             // answer them.
             let (choose_return, choose_escape) = (choose.clone(), choose.clone());
-            let mut panel = Surface::new();
+            let mut panel = crate::view::overlay::takes_presses(Surface::new());
             let focusable = signal(true);
             panel_signal.set(Some(focusable));
             panel

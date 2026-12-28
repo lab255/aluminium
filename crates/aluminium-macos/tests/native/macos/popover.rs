@@ -30,6 +30,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it,
     ),
     (
+        "popover::a_press_in_a_popover_beside_its_controls_leaves_it_open",
+        a_press_in_a_popover_beside_its_controls_leaves_it_open,
+    ),
+    (
         "popover::the_popover_panel_has_appkits_popover_look",
         the_popover_panel_has_appkits_popover_look,
     ),
@@ -153,6 +157,23 @@ fn a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     escape(&mut driver);
     assert!(details(&driver).is_none());
     assert_eq!(dismissed.get(), 2, "Escape dismissed it once");
+}
+
+/// A press on the label or the panel's padding is not one outside.
+fn a_press_in_a_popover_beside_its_controls_leaves_it_open() {
+    let dismissed = Rc::new(Cell::new(0));
+    let mut driver = driver(popover_app(Edge::Bottom, dismissed.clone(), false));
+    let info = find_text(&driver, "Info");
+    driver.perform(info, NativeAction::Click);
+    driver.pump(SETTLE);
+    let d = frame(&driver, details(&driver).expect("popover shown")).origin;
+    for (x, y) in [(d.x + 5.0, d.y + 5.0), (d.x - 4.0, d.y - 4.0)] {
+        click_at(&mut driver, x, y);
+        assert!(details(&driver).is_some(), "pressed at {x},{y}");
+    }
+    assert_eq!(dismissed.get(), 0);
+    click_at(&mut driver, 300.0, 240.0);
+    assert_eq!(dismissed.get(), 1);
 }
 
 fn a_popover_without_room_below_flips_above_its_anchor() {

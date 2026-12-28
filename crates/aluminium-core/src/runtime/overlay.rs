@@ -44,21 +44,23 @@ struct AnchorWatch {
     /// the same widget.
     widget: Option<WidgetId>,
     /// Whether it has been on show, and enabled at the end of a batch, since
-    /// the popover opened: only then can it be lost.
+    /// the popover opened: only then is it lost by being hidden or disabled.
     shown: bool,
     enabled: bool,
     close: Rc<dyn Fn()>,
 }
 
 impl AnchorWatch {
-    /// Whether the anchor is gone, hidden or disabled, and was not before.
+    /// Whether the anchor is gone, or is hidden or disabled and was not before.
     fn lost(&mut self, inner: &CoreInner) -> bool {
         self.widget = self.anchor.widget().or(self.widget);
         let Some(widget) = self.widget else {
             return false;
         };
-        let live = inner.window_of_widget(widget).is_some();
-        let shown = live && inner.shows_widget(widget);
+        if inner.window_of_widget(widget).is_none() {
+            return true;
+        }
+        let shown = inner.shows_widget(widget);
         let enabled = !inner.tree.is_disabled(widget);
         if (self.shown && !shown) || (self.enabled && !enabled) {
             return true;

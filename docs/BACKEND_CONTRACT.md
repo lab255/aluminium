@@ -1788,7 +1788,10 @@ pointer that takes pointer input. Native controls take it. A `Surface` or
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
 what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
-takes its press like any other, and nothing comes of it. (Known exception:
+takes its press like any other, and nothing comes of it. The core gives the
+panel of a popover, a dialog and a compact sidebar a mask with `PRESS`, so
+that a press on a label in it ends there, and not in the scrim beneath.
+(Known exception:
 on Windows a press that a surface lets through reaches the surfaces and
 shapes beneath, but not a native control or a table there: it does nothing.
 On GTK the same goes for a press let through by a label or an image, or by a

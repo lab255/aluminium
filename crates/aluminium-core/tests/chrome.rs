@@ -1843,6 +1843,30 @@ fn a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     assert_eq!(ui.hit_test(window, a.x + 1.0, a.y + 1.0), Some(anchor));
 }
 
+/// The panel has the presses in it that nothing there takes: none of them is
+/// a click outside.
+#[test]
+fn a_press_in_a_popover_beside_its_controls_leaves_it_open() {
+    use aluminium_core::protocol::PointerButton;
+    let dismissed = Rc::new(Cell::new(0));
+    let mut ui = popover_app(aluminium_core::Edge::Bottom, dismissed.clone(), false);
+    let window = WindowId(1);
+    ui.click("Info");
+    let details = ui.find_by_test_id("details").expect("popover shown");
+    let panel = ui.focused().expect("the popover takes focus");
+    let (d, p) = (ui.absolute_frame(details), ui.absolute_frame(panel));
+    for (x, y) in [(d.x + 5.0, d.y + 5.0), (p.x + 2.0, p.y + 2.0)] {
+        assert_eq!(ui.hit_test(window, x, y), Some(panel), "{x},{y}");
+        ui.pointer_down(window, x, y, PointerButton::Primary);
+        ui.pointer_up(window, x, y, PointerButton::Primary);
+        assert!(ui.find_by_test_id("details").is_some(), "{x},{y}");
+    }
+    assert_eq!(dismissed.get(), 0);
+    ui.pointer_down(window, 390.0, 290.0, PointerButton::Primary);
+    ui.pointer_up(window, 390.0, 290.0, PointerButton::Primary);
+    assert_eq!(dismissed.get(), 1, "one outside is");
+}
+
 #[test]
 fn escape_dismisses_a_popover_once() {
     let dismissed = Rc::new(Cell::new(0));
@@ -2568,6 +2592,38 @@ fn a_popover_shown_as_its_anchor_is_disabled_stays_until_it_goes() {
     ui.click("Info");
     assert!(ui.find_by_test_id("inside").is_none());
     assert!(ui.has_text("dismissed 1"));
+}
+
+/// One shown for an anchor that is hidden does not close for that, but it
+/// does when the anchor is removed.
+#[test]
+fn a_popover_shown_for_a_hidden_anchor_closes_when_that_is_removed() {
+    let (shown, there, dismissed) = (signal(false), signal(true), signal(0));
+    let mut ui = app(move || {
+        let anchor = FocusHandle::new();
+        let a = anchor.clone();
+        Column::new()
+            .child(Dyn::new(move || match there.get() {
+                true => Button::new("Info")
+                    .focus_handle(&anchor)
+                    .hidden(move || !shown.get())
+                    .into(),
+                false => Text::new("Nothing").into(),
+            }))
+            .child(Button::new("Open").on_click(move || {
+                aluminium_core::Popover::new(|| TextInput::new().test_id("inside").into())
+                    .anchor(&a)
+                    .on_dismiss(move || dismissed.update(|n| *n += 1))
+                    .show();
+            }))
+            .into()
+    });
+    ui.click("Open");
+    assert!(ui.find_by_test_id("inside").is_some());
+    there.set(false);
+    ui.flush();
+    assert!(ui.find_by_test_id("inside").is_none());
+    assert_eq!(dismissed.get(), 1);
 }
 
 /// A popover anchored to "Info", with a field outside it ("other") and,
