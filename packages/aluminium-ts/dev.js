@@ -308,10 +308,13 @@ export function install(host) {
     return /^\/[a-zA-Z]:/.test(path) ? path.slice(1) : path;
   }
 
+  // Rust's canonical drive paths have a \\?\ prefix. Node drops it when
+  // making a file URL, while a host using paths can keep it on both sides.
+  const stackPath = (path) => path.replace(/\\/g, '/').replace(/^\/\/\?\/(?=[A-Za-z]:\/)/, '');
+  const root = stackPath(host.root);
   function relative(file) {
-    const slashes = file.replace(/\\/g, '/');
-    const root = host.root.replace(/\\/g, '/');
-    return slashes.startsWith(root) ? slashes.slice(root.length) : slashes;
+    const path = stackPath(file);
+    return path.startsWith(root) ? path.slice(root.length) : path;
   }
 
   // -------------------------------------------------------------------------

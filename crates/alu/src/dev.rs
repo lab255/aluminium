@@ -155,9 +155,14 @@ fn headless(script: ScriptApp) {
     }
 }
 
-/// Start this program again, in place of this process where there is such a
-/// thing.
-fn restart() -> ! {
+/// The normal exit and its timeout can both get here. On Windows the
+/// parent stays alive waiting for the child, even after a timely exit.
+fn restart() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(start_again);
+}
+
+fn start_again() {
     let mut args = std::env::args_os();
     let program =
         std::env::current_exe().unwrap_or_else(|_| args.next().unwrap_or_default().into());
@@ -269,9 +274,15 @@ fn follow(session: &DevSession, dir: &Path, timing: Timing, strict: bool) {
                 failed = None;
                 saved.clear();
             }
+            // The next save belongs to the new process. Retrying it here
+            // would also submit the pinned change again.
+            Ok(result) if result.outcome == Outcome::NeedsRestart => return,
             Ok(_) => failed = Some(files),
             // It started, but not whole: an error in its first version.
-            Err(_) => client.start("restart", json!({}), Box::new(|_| {})),
+            Err(_) => {
+                client.start("restart", json!({}), Box::new(|_| {}));
+                return;
+            }
         }
     }
 }
@@ -499,4 +510,43 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
         };
         println!("{name:<26} {:>8.1} {:>8.1}", at(0.5), at(0.95));
     }
+}
+
+/// On Windows the old process stays alive waiting for the new one. Its
+/// watcher must have finished even though the process hasn't.
+#[test]
+fn a_pinned_change_ends_the_watcher() {
+    use std::sync::mpsc::channel;
+
+    let dir = std::env::temp_dir().join(format!("alu pinned {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("app.ts");
+    let pinned = dir.join("p.ts");
+    std::fs::write(
+        &entry,
+        "import { run, ui } from 'aluminium'; import './p'; run({ title: 'Test' }, () => ui.Text({ text: 'x' }));",
+    )
+    .unwrap();
+    std::fs::write(&pinned, "export const p = 1;").unwrap();
+    let mut options = DevOptions::default();
+    options.pinned.push("p.ts".into());
+    let (restart, requested) = channel();
+    options.on_restart = Some(Box::new(move |reason| restart.send(reason).unwrap()));
+    let session = DevSession::new(options);
+    let _ui = aluminium_js::load_app_dev(&entry, &session)
+        .unwrap()
+        .app
+        .headless();
+    std::fs::write(pinned, "export const p = 2;").unwrap();
+    let (done, finished) = channel();
+    let root = dir.clone();
+    std::thread::spawn(move || {
+        follow(&session, &root, Timing::default(), false);
+        done.send(()).unwrap();
+    });
+    let reason = requested.recv_timeout(Duration::from_secs(10));
+    let ended = finished.recv_timeout(Duration::from_secs(3));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(reason.unwrap(), aluminium_capi::dev::RestartReason::Pinned);
+    ended.expect("the old watcher must leave subsequent saves to the new app");
 }
