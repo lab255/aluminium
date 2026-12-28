@@ -24,13 +24,7 @@ struct Web {
     handle: WebViewHandle,
     failures: Failures,
     action: Action,
-    dir: std::path::PathBuf,
-}
-
-impl Drop for Web {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: super::tests_web_view::Pages,
 }
 
 /// A web view showing `a.html`, restarting at most `restarts` times

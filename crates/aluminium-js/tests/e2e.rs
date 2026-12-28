@@ -9,6 +9,23 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// The scratch directories of the test that this thread runs, which go when
+/// the thread ends: after what the test loaded from them, and also when the
+/// test fails.
+struct Scratches(std::cell::RefCell<Vec<PathBuf>>);
+
+impl Drop for Scratches {
+    fn drop(&mut self) {
+        for dir in self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+thread_local! {
+    static SCRATCHES: Scratches = const { Scratches(std::cell::RefCell::new(Vec::new())) };
+}
+
 /// A scratch directory of its own for each call. Tests run in parallel in
 /// one process, and two of them may pick the same name: a directory named
 /// only by the name and the process id would be shared, and one test could
@@ -21,6 +38,7 @@ fn scratch(name: &str) -> PathBuf {
         std::process::id()
     ));
     fs::create_dir_all(&dir).expect("create scratch dir");
+    SCRATCHES.with(|s| s.0.borrow_mut().push(dir.clone()));
     dir
 }
 

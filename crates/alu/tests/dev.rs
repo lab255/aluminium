@@ -203,12 +203,22 @@ fn the_bench_prints_its_table_and_ends() {
     assert!(dev.child.wait().expect("it ends").success());
 }
 
+/// A directory that goes with this, also when the test fails.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A run that nobody asked to be in dev mode is not, whatever it is given.
 #[test]
 fn only_alu_dev_has_dev_mode() {
     let dir = std::env::temp_dir().join(format!("alu no dev {}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a directory");
-    let app = dir.join("app.ts");
+    let dir = Scratch(dir);
+    let app = dir.0.join("app.ts");
     // `keep` binds and the title is the app's own; nothing more is known.
     std::fs::write(&app, "import { run, ui } from 'aluminium'; run({ title: 'Plain' }, () => ui.Text({ text: 'x' }));").expect("a file");
     let mut run = Command::new(env!("CARGO_BIN_EXE_alu"));
@@ -234,5 +244,4 @@ fn only_alu_dev_has_dev_mode() {
             .output();
         assert_eq!(refused.expect("alu runs").status.code(), Some(2), "{flag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

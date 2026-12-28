@@ -386,7 +386,7 @@ Not covered here: Settings (the Notes and Settings showcases) and Table
 `examples/theme-rs` puts every `DesignKit` parameter on screen, live, with
 the platform's own controls beside the kit's (`WAVE4B.md` §3.5). The window
 runs under `Theme::system()`, so the parameter form on the leading side is
-native; the kit applies inside a `ThemeScope` over the preview.
+the platform's; the kit applies inside a `ThemeScope` over the preview.
 
 * **Presets.** Aluminium, Graphite, Sorbet, Paper and Fluent load a
   built-in kit into every control; moving any control makes the kit
@@ -398,10 +398,12 @@ native; the kit applies inside a `ThemeScope` over the preview.
   picker in the toolbar's `Principal` placement; it heads the parameter
   pane until WS-10B2 adds `ToolbarItem::choice`.)
 * **Preview.** The same sample (a form, buttons, choices, progress, a
-  banner, a list) under `Theme::system()` with native controls, and under
-  the kit with themed controls. Both columns have a fixed tier, so a
-  kit-to-kit switch patches props and frames only: nothing in the preview
-  is created or destroyed. Below 1000 pt (the expanded breakpoint) the kit
+  banner, a list) under `Theme::system()` with the controls the platform
+  gets by default, and under the kit with themed controls. View > Native
+  Controls Only forces native ones on the platform's column, which then
+  says so. Neither column's tier depends on the kit, so a kit-to-kit switch
+  patches props and frames only: nothing in the preview is created or
+  destroyed. Below 1000 pt (the expanded breakpoint) the kit
   column stacks under the platform's, so nothing clips at the 720×520
   minimum.
 * **Tokens, Type, Contrast.** Every colour token as a swatch in an

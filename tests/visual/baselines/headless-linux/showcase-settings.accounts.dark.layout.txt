@@ -65,6 +65,6 @@ window 1 "Accounts" 820x600
       Label #113 "Sync every" [20,311 0x0] hidden
       Label #114 "Sync every" [32,459 0x0] hidden
       Label #115 "Sync every" [30,471 80x19]
-      NumberInput #116 [434,467 72x24] value=15
+      NumberInput #116 [306,467 200x24] value=15
       Label #117 "minutes" [512,470 57x19]
       Button #118 "Remove Account…" [441,519 138x27]

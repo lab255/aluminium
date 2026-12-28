@@ -2,7 +2,7 @@
 // a host finds the right native library. Runs under Node and Bun:
 //   node packages/scripts/test/stage.test.mjs
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -57,8 +57,12 @@ test('platform keys are unique and the current platform has a package', () => {
   assert.ok(currentPlatform(), `no package for ${process.platform}-${process.arch}`);
 });
 
+const checkouts = [];
+process.on('exit', () => checkouts.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
 function fakeCheckout() {
   const root = mkdtempSync(join(tmpdir(), 'alu-stage-'));
+  checkouts.push(root);
   const pkg = join(root, 'packages', 'host');
   const key = currentPlatform().key;
   mkdirSync(join(pkg, 'npm', key), { recursive: true });
