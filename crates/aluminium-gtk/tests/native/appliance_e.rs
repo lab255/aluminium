@@ -60,6 +60,47 @@ pub const CASES: &[Case] = &[
         "web_a_script_title_change_is_reported",
         web_a_script_title_change_is_reported,
     ),
+    #[cfg(feature = "webkit")]
+    (
+        "web_main_resource_precedes_the_redirect_commit",
+        web_main_resource_precedes_the_redirect_commit,
+    ),
+    (
+        "web_a_refused_declaration_keeps_messages_from_the_previous_page",
+        web_a_refused_declaration_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_a_204_keeps_messages_from_the_previous_page",
+        web_a_204_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_a_split_page_can_send_before_its_image_loads",
+        web_a_split_page_can_send_before_its_image_loads,
+    ),
+    (
+        "web_a_split_response_exchanges_messages",
+        web_a_split_response_exchanges_messages,
+    ),
+    (
+        "web_messages_wait_across_sign_in",
+        web_messages_wait_across_sign_in,
+    ),
+    (
+        "web_the_page_can_save_until_commit",
+        web_the_page_can_save_until_commit,
+    ),
+    (
+        "web_a_failed_page_navigation_remains_a_page_on_reload",
+        web_a_failed_page_navigation_remains_a_page_on_reload,
+    ),
+    (
+        "web_a_failed_declaration_can_be_reloaded",
+        web_a_failed_declaration_can_be_reloaded,
+    ),
+    (
+        "web_messages_stay_with_the_declared_document",
+        web_messages_stay_with_the_declared_document,
+    ),
     (
         "web_messages_travel_both_ways_in_order",
         web_messages_travel_both_ways_in_order,
@@ -798,6 +839,189 @@ fn web_a_script_title_change_is_reported() {
         w.titles.borrow().last().map(String::as_str) == Some("Changed")
     }));
     assert_eq!(*w.titles.borrow(), ["Page a", "Changed"]);
+}
+
+#[path = "../../../aluminium-web-bridge/tests/common/mod.rs"]
+mod bridge_tests;
+
+impl bridge_tests::Browser for Web {
+    fn load(&mut self, address: String) {
+        self.set_url(&address);
+    }
+    fn script(&mut self, js: &str) {
+        self.js(js);
+    }
+    fn post(&mut self, text: &'static str) {
+        Web::post(self, text);
+    }
+    fn reload(&mut self) {
+        let handle = self.handle.clone();
+        ui_now(&mut self.driver, move || {
+            assert!(handle.reload());
+        });
+    }
+    fn idle(&self) -> bool {
+        self.driver.web_view_loading(self.web) == Some(false)
+    }
+    fn failed(&self) -> bool {
+        self.driver.web_view_failures_reported(self.web) > 0
+    }
+    fn pump(&mut self) {
+        self.driver.pump(Duration::from_millis(20));
+    }
+    fn loaded(&mut self, name: &str) {
+        self.wait_title(name);
+    }
+    fn messages(&self) -> Vec<String> {
+        self.messages.borrow().clone()
+    }
+    fn received(&self) -> Vec<String> {
+        self.driver.page_messages(self.web).unwrap()
+    }
+}
+
+#[cfg(feature = "webkit")]
+fn web_main_resource_precedes_the_redirect_commit() {
+    use webkit6::prelude::*;
+    let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
+        return;
+    };
+    let view = w
+        .driver
+        .web_view_widget(w.web)
+        .unwrap()
+        .downcast::<webkit6::WebView>()
+        .unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let changes = events.clone();
+    view.connect_load_changed(move |view, event| match event {
+        webkit6::LoadEvent::Started => changes.borrow_mut().push("started".to_owned()),
+        webkit6::LoadEvent::Committed => changes
+            .borrow_mut()
+            .push(format!("commit {}", view.uri().unwrap())),
+        _ => {}
+    });
+    let resources = events.clone();
+    view.connect_resource_load_started(move |view, resource, request| {
+        if view.main_resource().as_ref() == Some(resource) {
+            resources
+                .borrow_mut()
+                .push(format!("resource {}", request.uri().unwrap()));
+        }
+    });
+    let site = bridge_tests::Site::new();
+    let entry = site.url("entry");
+    let landing = site.url("landing");
+    w.set_url(&entry);
+    bridge_tests::redirect(site.request(&mut w, "entry"), &landing);
+    bridge_tests::respond(
+        site.request(&mut w, "landing"),
+        &bridge_tests::html("landing"),
+    );
+    w.wait_title("landing");
+    assert_eq!(
+        *events.borrow(),
+        [
+            "started".to_owned(),
+            format!("resource {entry}"),
+            format!("commit {landing}")
+        ]
+    );
+}
+
+fn web_a_refused_declaration_keeps_messages_from_the_previous_page() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::refused(&mut w);
+    }
+}
+
+fn web_a_204_keeps_messages_from_the_previous_page() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::no_content(&mut w);
+    }
+}
+
+fn web_a_split_page_can_send_before_its_image_loads() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::stalled_image(&mut w);
+    }
+}
+
+fn web_a_split_response_exchanges_messages() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::split_response(&mut w);
+    }
+}
+
+fn web_messages_wait_across_sign_in() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::sign_in(&mut w);
+    }
+}
+
+fn web_the_page_can_save_until_commit() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::leaving(&mut w);
+    }
+}
+
+fn web_a_failed_page_navigation_remains_a_page_on_reload() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::failed_page(&mut w);
+    }
+}
+
+fn web_a_failed_declaration_can_be_reloaded() {
+    let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
+        return;
+    };
+    let file = pages().join("retry.html");
+    let _ = std::fs::remove_file(&file);
+    w.set_url(&url("retry"));
+    let web = w.web;
+    assert!(pump_until(&mut w.driver, WEB, |d| d
+        .web_view_failures_reported(web)
+        == 1));
+    w.driver.pump(Duration::from_millis(500));
+    std::fs::write(&file, page("retry")).unwrap();
+    bridge_tests::Browser::reload(&mut w);
+    w.wait_title("Page retry");
+    w.js("aluminium.postMessage('retried'), 'ok'");
+    assert!(pump_until(&mut w.driver, WEB, |_| !w
+        .messages
+        .borrow()
+        .is_empty()));
+    assert_eq!(*w.messages.borrow(), ["retried"]);
+}
+
+fn web_messages_stay_with_the_declared_document() {
+    let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
+        return;
+    };
+    w.set_url("data:text/html,hello");
+    let web = w.web;
+    assert!(pump_until(&mut w.driver, WEB, |d| d
+        .web_view_url(web)
+        .as_deref()
+        == Some("data:text/html,hello")));
+    w.wait_title("");
+    w.js("aluminium.postMessage('from data'), 'ok'");
+    w.post("from app");
+    assert!(pump_until(&mut w.driver, WEB, |d| d
+        .page_messages(web)
+        .is_some_and(|m| !m.is_empty())));
+    w.js("location.href = 'about:blank', 'ok'");
+    assert!(pump_until(&mut w.driver, WEB, |_| w
+        .navigated
+        .borrow()
+        .iter()
+        .any(|u| u == "about:blank")));
+    w.wait_title("");
+    w.js("aluminium.postMessage('from blank'), 'ok'");
+    w.post("to blank");
+    w.driver.pump(Duration::from_millis(300));
+    assert_eq!(w.driver.page_messages(web).unwrap(), ["from app"]);
+    assert_eq!(*w.messages.borrow(), ["from data"]);
 }
 
 fn web_messages_travel_both_ways_in_order() {

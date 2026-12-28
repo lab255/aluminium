@@ -11,6 +11,7 @@ rust-version.workspace = true
 aluminium-core = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+aluminium-web-bridge = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
@@ -77,6 +78,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationDelegate",
     "WKUIDelegate",
     "WKFrameInfo",
+    "WKSecurityOrigin",
     "WKWindowFeatures",
     "WKScriptMessage",
     "WKScriptMessageHandler",

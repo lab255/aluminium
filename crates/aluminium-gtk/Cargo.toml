@@ -20,9 +20,10 @@ libadwaita = ["dep:libadwaita"]
 # `WidgetKind::WebView` on WebKitGTK 6.0 (webkitgtk-6.0, 2.40 or later).
 # Without it the backend declares `web_view` off and the core shows the
 # URL as a label.
-webkit = ["dep:webkit6"]
+webkit = ["dep:webkit6", "dep:aluminium-web-bridge"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+aluminium-web-bridge = { workspace = true, optional = true }
 # `v4_14` (GTK >= 4.14, released 2024, which libadwaita 1.5 needs anyway):
 # `gtk_accessible_announce` for `Mutation::Announce`. It implies `v4_10`,
 # for `GtkFileDialog` (native file panels), and `v4_8`, for `GtkPicture`'s

@@ -1748,7 +1748,10 @@ WebView::new("https://example.com")
   new window are denied unless `on_navigation` allows them, and then the
   page loads in the same view.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
-  page; the page calls `window.aluminium.postMessage(text)` to send back.
+  page. The page calls `window.aluminium.postMessage(text)` to send back.
+  Only the main frame of a [trusted document](MIGRATING.md#web-view-messages)
+  can exchange messages. A separate sign-in page gets no messages. The
+  app's page receives the waiting messages when it returns.
 * `.on_load_failed(|failure| …)` hears of a page that could not be loaded,
   with a typed `failure.reason` (`HostNotFound`, `Unreachable`, `TimedOut`,
   `Certificate`, `ProcessEnded`, `EngineUnavailable`, `Other`), its `url`

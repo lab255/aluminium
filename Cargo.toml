@@ -15,6 +15,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # Internal crates
+aluminium-web-bridge = { path = "crates/aluminium-web-bridge", version = "0.1.0" }
 aluminium-core = { path = "crates/aluminium-core", version = "0.1.0" }
 aluminium-macos = { path = "crates/aluminium-macos", version = "0.1.0" }
 aluminium-gtk = { path = "crates/aluminium-gtk", version = "0.1.0" }
