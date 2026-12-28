@@ -6,11 +6,11 @@ window 1 "Contacts" 640x440
     Surface #4 [24,64 302x352]
       Scroll #5 [0,0 302x352]
         Surface #12 [2,2 298x40]
-          Label #13 "Erika Mustermann" [8,11 282x19]
-          Surface #14 [0,12 3x16]
+          Label #13 "Erika Mustermann" [12,11 274x19]
+          Surface #14 [3,12 3x16]
         Surface #15 [2,42 298x40]
-          Label #16 "Max Mustermann" [8,11 282x19]
-          Surface #17 [0,12 3x16]
+          Label #16 "Max Mustermann" [12,11 274x19]
+          Surface #17 [3,12 3x16]
       Label #21 "No Results" [0,0 0x0] hidden
       Label #22 "No surname starts with that." [0,0 0x0] hidden
     Label #23 "No Contact Selected" [386,173 200x27]
