@@ -129,6 +129,10 @@ pub const CASES: &[Case] = &[
         a_press_on_a_disabled_widget_is_nobodys,
     ),
     (
+        "a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu",
+        a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu,
+    ),
+    (
         "a_press_in_a_pane_of_a_split_view_is_the_panes",
         a_press_in_a_pane_of_a_split_view_is_the_panes,
     ),
@@ -1611,7 +1615,11 @@ fn a_press_on_a_disabled_widget_is_nobodys() {
         ("button", true, false),
         ("surface", false, false),
         ("surface", true, false),
-        ("reachable", true, false),
+        ("focusable", true, false),
+        ("cell", false, false),
+        ("cell", true, false),
+        ("cell with events", false, false),
+        ("cell with events", true, false),
         ("label", false, true),
         ("label", true, true),
         ("group", false, true),
@@ -1638,12 +1646,25 @@ fn a_press_on_a_disabled_widget_is_nobodys() {
                     let off: View = match what {
                         "button" => button().margin(up).into(),
                         "surface" => part().margin(up).test_id("off").on_click(|| {}).into(),
-                        "reachable" => part()
+                        "focusable" => part()
                             .margin(up)
                             .test_id("off")
                             .focusable(true)
                             .on_click(|| {})
                             .into(),
+                        // It stays sensitive, for the keys.
+                        "cell" | "cell with events" => {
+                            let cell = part()
+                                .margin(up)
+                                .test_id("off")
+                                .focusable(true)
+                                .a11y_role(AccessibilityRole::Cell)
+                                .on_click(|| {});
+                            match what {
+                                "cell" => cell.into(),
+                                _ => cell.on_pointer_events(PointerMask::PRESS, |_| {}).into(),
+                            }
+                        }
                         "label" => Text::new("Off")
                             .width(120.0)
                             .height(60.0)
@@ -1695,6 +1716,83 @@ fn a_press_on_a_disabled_widget_is_nobodys() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a disabled cell loses is its press: the keys and the wheel reach it,
+/// and a secondary press opens its menu, or does nothing where it has none.
+fn a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu() {
+    for menu in [false, true] {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let cell = Surface::new()
+                        .width(120.0)
+                        .min_height(600.0)
+                        .focusable(true)
+                        .a11y_role(AccessibilityRole::Cell)
+                        .test_id("cell")
+                        .on_click(|| {})
+                        .on_pointer_events(PointerMask::PRESS, |_| {})
+                        .on_key_down(|_, _| {});
+                    let cell = match menu {
+                        true => {
+                            cell.context_menu(|| Menu::new("").item(MenuItem::new("Item", || {})))
+                        }
+                        false => cell,
+                    };
+                    Scroll::new(cell).grow().into()
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let cell = by_test_id(app(), "cell");
+        let prop = Prop::Enabled(false);
+        driver.apply_mutations(vec![Mutation::SetProp { id: cell, prop }]);
+        driver.pointer_move(cell, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(3, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(3, false).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(pointer_events(&driver), [], "menu: {menu}");
+        let asked = |e: &Event| matches!(e, Event::ContextMenuRequested { id, .. } if *id == cell);
+        assert_eq!(has_event(&driver, asked), menu, "{:?}", driver.events());
+        if menu {
+            continue;
+        }
+
+        driver.apply_mutations(vec![Mutation::Focus { id: cell }]);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(cell));
+        driver.clear_events();
+        driver.key_press(WindowId(1), Key::ArrowRight, Modifiers::NONE);
+        driver.pump(SETTLE);
+        let key = |e: &Event| matches!(e, Event::KeyDown { id, .. } if *id == cell);
+        assert!(has_event(&driver, key), "{:?}", driver.events());
+        // A press takes no focus away either.
+        driver.pointer_button(1, true).unwrap();
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(cell));
+
+        // Scrolls as an enabled one does.
+        let top = |driver: &GtkTestDriver| {
+            let widget = driver.native_widget(cell).unwrap();
+            let window = driver.window(WindowId(1)).unwrap();
+            widget.compute_bounds(&window).unwrap().y()
+        };
+        for enabled in [true, false] {
+            let prop = Prop::Enabled(enabled);
+            driver.apply_mutations(vec![Mutation::SetProp { id: cell, prop }]);
+            let before = top(&driver);
+            driver.wheel(WindowId(1), (30.0, 100.0), false, 1).unwrap();
+            driver.pump(SETTLE);
+            let after = top(&driver);
+            assert!(after < before, "enabled: {enabled}, {before} -> {after}");
+        }
+    }
 }
 
 /// The split view denies its own drag for a press that is on no divider, and

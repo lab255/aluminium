@@ -495,15 +495,16 @@ pub(crate) fn watch_grab(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) 
 enum Taker {
     /// A surface or shape that takes presses.
     Ours(WidgetId, gtk4::Widget),
-    /// A native control, or anything that is disabled: it has the press, and
-    /// no other widget gets it.
-    Other(gtk4::Widget),
+    /// A native control: it has the press, and no other widget gets it.
+    Control(gtk4::Widget),
+    /// A surface or shape that takes presses, disabled: nothing comes of it.
+    Disabled(gtk4::Widget),
 }
 
 impl Taker {
     fn root(&self) -> &gtk4::Widget {
         match self {
-            Taker::Ours(_, root) | Taker::Other(root) => root,
+            Taker::Ours(_, root) | Taker::Control(root) | Taker::Disabled(root) => root,
         }
     }
 }
@@ -541,7 +542,7 @@ fn taker(
         let ours = || {
             takes.then(|| match enabled {
                 true => Taker::Ours(*id, widget.clone()),
-                false => Taker::Other(widget.clone()),
+                false => Taker::Disabled(widget.clone()),
             })
         };
         match &entry.native {
@@ -551,7 +552,7 @@ fn taker(
             Native::Scroll { content, .. } => inside(content),
             Native::Label(label) if !label.is_selectable() => None,
             Native::Picture(_) | Native::Separator(_) | Native::Progress { .. } => None,
-            _ => Some(Taker::Other(widget.clone())),
+            _ => Some(Taker::Control(widget.clone())),
         }
     })
 }
@@ -563,7 +564,8 @@ struct HandedOn {
 }
 
 /// What the press `event` in `window` is for, if that is neither under the
-/// pointer for GTK nor around what is: GTK would send it past it.
+/// pointer for GTK nor around what is: GTK would send it past it. Or if it is
+/// disabled, wherever GTK would send it.
 fn let_through(
     shared: &Rc<Shared>,
     window: &gtk4::Widget,
@@ -600,7 +602,10 @@ fn let_through(
         return None;
     }
     let taker = taker(&state, window, std::slice::from_ref(root), (x, y))?;
-    (!chain().any(|w| w == *taker.root())).then_some(taker)
+    // One that is disabled and still sensitive (a cell the arrows reach) GTK
+    // would send its press.
+    let disabled = matches!(taker, Taker::Disabled(_));
+    (disabled || !chain().any(|w| w == *taker.root())).then_some(taker)
 }
 
 /// Handle the presses of `window` that GTK sends to a widget which lets them
@@ -635,7 +640,7 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
         };
         let (id, root) = match let_through(&shared, &window, press) {
             None => return glib::Propagation::Proceed,
-            Some(Taker::Other(_)) => return glib::Propagation::Stop,
+            Some(Taker::Control(_) | Taker::Disabled(_)) => return glib::Propagation::Stop,
             Some(Taker::Ours(id, root)) => (id, root),
         };
         // With no pointer events, it has a gesture for its clicks, which
