@@ -2324,8 +2324,46 @@ Without it, the core shows the URL as a label.
   before the page's scripts run. `window.aluminium.postMessage(string)`
   reports `WebViewMessage { id, message }`. `PostWebMessage { id, message }`
   calls `window.aluminium.onmessage(message)` if the page has set it.
-  Messages are delivered in order, and one sent before the page loads
-  waits for it.
+  Both directions require the main frame and a trusted document. The
+  HTTP(S) origin (scheme, host and effective port) of the app's latest
+  `Url` stays trusted, including on return from another site. A redirect
+  of that load also establishes the landing origin if both addresses use
+  their default ports, the hosts match with or without a leading `www.`,
+  and the scheme is unchanged or goes from HTTP to HTTPS. Both origins
+  last until the next `Url`. Navigation policy alone grants no access.
+  For `about:blank`, `data:`, local files and custom schemes only the
+  app-loaded document counts. A page-initiated reload that loads ends that
+  grant, even if the app then calls `reload()`. One the engine refuses
+  changes nothing.
+  The document-start script announces itself with an empty transport
+  message. The backend repeats the committed document's binding in reply
+  and again at load completion. The announcement grants no access.
+  A bound document can send while subresources are loading and through
+  `pagehide` until the next commit. Delivery to the page requires a match
+  with the latest declaration, effective immediately. If a load fails or
+  stops, messages for the new site can wait or be dropped with a log
+  entry. They never go to a previous site still on screen.
+  Messages waiting for the app across a redirect to a separate sign-in
+  site stay queued, in order, for the next trusted document. Messages to
+  or from an already loaded untrusted page are dropped, with one log line
+  per document.
+  Each view can hold up to 1,024 outgoing app messages and 16 MiB of
+  UTF-8 text in total across sign-in and ordinary loading, including
+  pages that never finish loading. Drop the newest message if it would
+  exceed either limit. Log `web message dropped (waiting queue full)`
+  once until the queue is delivered or the app declares a new URL.
+  `post_message` still returns `true`. Smaller messages can fit later,
+  so gaps are possible. Before sending large data, wait for a "ready"
+  message from the page after it loads.
+  On Windows a message is for the `Url` in force when the app posted it:
+  whatever it waited for, it is dropped once the app declares another
+  `Url`. A `Url` on the same HTTP(S) origin may keep it, and so may one
+  that differs only in its fragment or, for a local file, its query.
+  There, too, a loaded page takes messages one at a time. If it stops
+  answering, up to 65,536 messages and 64 MiB wait for it, and the newest
+  is dropped with a log entry. What a page had not taken when its process
+  ended waits for the page to come back, so there **delivery can repeat**:
+  a message can reach the page before and after the end, twice at most.
 * **Failures.** A main-frame load that fails reports
   `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and
   the page before it stays. `reason` is a `WebViewFailureReason`; `detail` is

@@ -27,6 +27,13 @@ impl WebViewHandle {
     /// on every backend; see "Web view" in the contract). Returns `false`,
     /// sending nothing, while the web view is not mounted.
     ///
+    /// Each view queues up to 1,024 messages or 16 MiB of UTF-8 text during
+    /// ordinary loading and sign-in, even if the page never finishes loading.
+    /// If the newest message would exceed either limit, the backend drops it
+    /// and logs once. This method still returns `true`. A smaller message can
+    /// fit later, so gaps are possible. Before sending large data, wait for
+    /// a "ready" message from the page after it loads.
+    ///
     /// Called while a scope is built
     /// ([`ThemeScope::new_with`](crate::ThemeScope::new_with)), it is sent at the
     /// scope's turn, after the views in front of it are mounted. Then `true`

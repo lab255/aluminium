@@ -78,6 +78,7 @@ name = "aluminium-gtk"
 version = "0.1.0"
 dependencies = [
  "aluminium-core",
+ "aluminium-web-bridge",
  "gtk4",
  "libadwaita",
  "libc",
@@ -102,6 +103,7 @@ version = "0.1.0"
 dependencies = [
  "aluminium",
  "aluminium-core",
+ "aluminium-web-bridge",
  "block2",
  "objc2",
  "objc2-app-kit",
@@ -171,11 +173,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aluminium-web-bridge"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "url",
+]
+
+[[package]]
 name = "aluminium-windows"
 version = "0.1.0"
 dependencies = [
  "aluminium",
  "aluminium-core",
+ "aluminium-web-bridge",
+ "serde_json",
  "url",
  "webview2-com",
  "windows",

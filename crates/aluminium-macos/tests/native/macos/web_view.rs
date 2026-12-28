@@ -2,7 +2,7 @@
 //! through the core, new windows denied unless allowed (and then loaded
 //! in place), title changes, and messages both ways.
 //!
-//! Pages are local files in a fresh temporary directory: no network. Links
+//! Pages are local files or loopback HTTP responses. Links
 //! are clicked with real mouse events at the link's position on screen.
 
 use std::cell::RefCell;
@@ -50,6 +50,54 @@ pub const TESTS: &[(&str, fn())] = &[
         a_script_title_change_is_reported,
     ),
     (
+        "web_view::a_refused_declaration_keeps_messages_from_the_previous_page",
+        a_refused_declaration_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_view::a_204_keeps_messages_from_the_previous_page",
+        a_204_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_view::a_split_page_can_send_before_its_image_loads",
+        a_split_page_can_send_before_its_image_loads,
+    ),
+    (
+        "web_view::a_split_response_exchanges_messages",
+        a_split_response_exchanges_messages,
+    ),
+    (
+        "web_view::messages_wait_across_sign_in",
+        messages_wait_across_sign_in,
+    ),
+    (
+        "web_view::the_page_can_save_until_commit",
+        the_page_can_save_until_commit,
+    ),
+    (
+        "web_view::a_fragment_change_keeps_the_bridge",
+        a_fragment_change_keeps_the_bridge,
+    ),
+    (
+        "web_view::a_failed_declaration_can_be_reloaded",
+        a_failed_declaration_can_be_reloaded,
+    ),
+    (
+        "web_view::a_failed_page_navigation_remains_a_page_on_reload",
+        a_failed_page_navigation_remains_a_page_on_reload,
+    ),
+    (
+        "web_view::an_interrupted_declaration_can_be_reloaded",
+        an_interrupted_declaration_can_be_reloaded,
+    ),
+    (
+        "web_view::the_app_can_exchange_messages_with_its_data_document",
+        the_app_can_exchange_messages_with_its_data_document,
+    ),
+    (
+        "web_view::messages_stay_with_the_declared_document",
+        messages_stay_with_the_declared_document,
+    ),
+    (
         "web_view::messages_travel_both_ways_in_order",
         messages_travel_both_ways_in_order,
     ),
@@ -66,8 +114,8 @@ pub const TESTS: &[(&str, fn())] = &[
         typing_reaches_a_field_in_the_page,
     ),
     (
-        "web_view::after_a_failed_load_messages_go_to_the_page_still_shown",
-        after_a_failed_load_messages_go_to_the_page_still_shown,
+        "web_view::a_new_file_declaration_stops_delivery_to_the_previous_file",
+        a_new_file_declaration_stops_delivery_to_the_previous_file,
     ),
     (
         "web_view::two_quick_url_changes_load_the_second_without_asking",
@@ -504,6 +552,151 @@ fn a_script_title_change_is_reported() {
     );
 }
 
+#[path = "../../../../aluminium-web-bridge/tests/common/mod.rs"]
+mod bridge_tests;
+
+impl bridge_tests::Browser for Page {
+    fn load(&mut self, address: String) {
+        let url = self.url;
+        self.run(move || url.set(address.clone()));
+    }
+    fn script(&mut self, js: &str) {
+        self.js(js);
+    }
+    fn post(&mut self, text: &'static str) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.post_message(text)));
+    }
+    fn reload(&mut self) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.reload()));
+    }
+    fn idle(&self) -> bool {
+        self.driver.web_view_loading(self.id) == Some(false)
+    }
+    fn failed(&self) -> bool {
+        self.driver.web_view_failures_reported(self.id) == Some(1)
+    }
+    fn pump(&mut self) {
+        self.driver.pump(Duration::from_millis(20));
+    }
+    fn loaded(&mut self, name: &str) {
+        self.wait_loaded(&format!("/{name}"));
+    }
+    fn messages(&self) -> Vec<String> {
+        self.seen.messages.borrow().clone()
+    }
+    fn received(&self) -> Vec<String> {
+        self.driver.page_messages(self.id).unwrap()
+    }
+}
+
+fn a_refused_declaration_keeps_messages_from_the_previous_page() {
+    bridge_tests::refused(&mut open(None));
+}
+fn a_204_keeps_messages_from_the_previous_page() {
+    bridge_tests::no_content(&mut open(None));
+}
+fn a_split_page_can_send_before_its_image_loads() {
+    bridge_tests::stalled_image(&mut open(None));
+}
+fn a_split_response_exchanges_messages() {
+    bridge_tests::split_response(&mut open(None));
+}
+fn messages_wait_across_sign_in() {
+    bridge_tests::sign_in(&mut open(None));
+}
+fn the_page_can_save_until_commit() {
+    bridge_tests::leaving(&mut open(None));
+}
+
+fn a_fragment_change_keeps_the_bridge() {
+    let mut p = open(None);
+    let (url, address) = (p.url, format!("{}#settings", p.url()));
+    p.run(move || url.set(address.clone()));
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.js("location.hash"), "#settings");
+    p.js("aluminium.postMessage('settings'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    let seen = p.seen.clone();
+    p.driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() == 2);
+    assert_eq!(*seen.messages.borrow(), ["settings", "a:from app"]);
+}
+
+fn a_failed_declaration_can_be_reloaded() {
+    let mut p = open(None);
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    let id = p.id;
+    let failed = p
+        .driver
+        .pump_until(WAIT, |d| d.web_view_failures_reported(id).unwrap_or(0) > 0);
+    assert!(
+        failed,
+        "requests {:?}, navigated {:?}",
+        p.seen.requests, p.seen.navigated
+    );
+    std::fs::write(p.dir.join("missing.html"), page("retry")).unwrap();
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.reload()));
+    p.wait_loaded("missing.html");
+    p.js("aluminium.postMessage('retried'), 'ok'");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["retried"]);
+}
+
+fn a_failed_page_navigation_remains_a_page_on_reload() {
+    bridge_tests::failed_page(&mut open(None));
+}
+
+fn an_interrupted_declaration_can_be_reloaded() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let mut p = open(None);
+    let id = p.id;
+    let address = file_url(&p.dir, "b.html");
+    p.driver.apply(vec![
+        Mutation::SetProp {
+            id,
+            prop: Prop::Url(address),
+        },
+        Mutation::ReloadWebView { id },
+    ]);
+    p.wait_loaded("b.html");
+    p.js("aluminium.postMessage('reloaded'), 'ok'");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["reloaded"]);
+}
+
+fn the_app_can_exchange_messages_with_its_data_document() {
+    let mut p = open(None);
+    let url = p.url;
+    p.run(move || url.set("data:text/html,hello".to_owned()));
+    p.wait_loaded("data:text/html,hello");
+    p.js("window.aluminium.postMessage('from data'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    let id = p.id;
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| !m.is_empty())));
+    assert_eq!(p.driver.page_messages(id).unwrap(), ["from app"]);
+    assert_eq!(*p.seen.messages.borrow(), ["from data"]);
+}
+
+fn messages_stay_with_the_declared_document() {
+    let mut p = open(None);
+    p.js("location.href = 'about:blank', 'ok'");
+    p.wait_loaded("about:blank");
+    p.js("window.aluminium.postMessage('from blank'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.driver.page_messages(p.id), Some(Vec::new()));
+    assert!(p.seen.messages.borrow().is_empty());
+}
+
 fn messages_travel_both_ways_in_order() {
     let mut p = open(None);
     // Page to host.
@@ -629,10 +822,7 @@ fn typing_reaches_a_field_in_the_page() {
     assert_eq!(value, "hi", "the keys reached the page's field");
 }
 
-/// A load that fails (a missing file) leaves the page before it shown;
-/// a message posted then goes to that page, and never to the page the
-/// app loads next.
-fn after_a_failed_load_messages_go_to_the_page_still_shown() {
+fn a_new_file_declaration_stops_delivery_to_the_previous_file() {
     let mut p = open(None);
     let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
     p.run(move || url.set(missing.clone()));
@@ -640,17 +830,14 @@ fn after_a_failed_load_messages_go_to_the_page_still_shown() {
     assert_eq!(p.js("document.title"), "a", "a is still shown");
     let handle = p.handle.clone();
     p.run(move || assert!(handle.post_message("while a is shown")));
+    p.js("aluminium.postMessage('still shown'), 'ok'");
     let seen = p.seen.clone();
-    assert!(
-        p.driver
-            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
-        "the message reached no page"
-    );
-    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
-    p.run(move || url.set(b.clone()));
-    p.wait_loaded("b.html");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
     p.settle(Duration::from_millis(300));
-    assert_eq!(*p.seen.messages.borrow(), ["a:while a is shown"]);
+    assert_eq!(*seen.messages.borrow(), ["still shown"]);
+    assert!(p.driver.page_messages(p.id).unwrap().is_empty());
 }
 
 /// Two `Url`s set in quick succession (before WebKit asks about the

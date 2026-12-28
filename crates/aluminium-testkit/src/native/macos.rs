@@ -191,7 +191,8 @@ trait RunInPage {
 impl RunInPage for MacosTestDriver {
     /// Run `script` in web view `id`'s page, returning once WebKit has.
     fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String> {
-        self.evaluate_js(id, &format!("({script}, \"\")"), WEB_SETTLE)
+        // The first page's process can take seconds to start.
+        self.evaluate_js(id, &format!("({script}, \"\")"), WEB_LOAD_WAIT)
             .map(drop)
     }
 }
