@@ -1062,6 +1062,24 @@ fn a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     assert_eq!(dismissed.get(), 2, "Escape dismissed it once");
 }
 
+/// A press on the label or the panel's padding is the panel's: it is not one
+/// on the scrim beneath.
+#[test]
+fn a_press_in_a_popover_beside_its_controls_leaves_it_open() {
+    let _serial = serial();
+    let dismissed = Rc::new(Cell::new(0));
+    let mut driver = start(popover_app(Edge::Bottom, dismissed.clone(), false));
+    click(&mut driver, "Info");
+    let d = frame(&driver, details(&driver).expect("popover shown"));
+    for (x, y) in [(d.0 + 5.0, d.1 + 5.0), (d.0 - 4.0, d.1 - 4.0)] {
+        click_at(&mut driver, x, y);
+        assert!(details(&driver).is_some(), "pressed at {x},{y}");
+    }
+    assert_eq!(dismissed.get(), 0);
+    click_at(&mut driver, 300.0, 240.0);
+    assert_eq!(dismissed.get(), 1);
+}
+
 #[test]
 fn a_popover_without_room_below_flips_above_its_anchor() {
     let _serial = serial();
