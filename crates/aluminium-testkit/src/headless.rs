@@ -8,6 +8,7 @@ use crate::scenario::{
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
+use aluminium_core::metrics::ScrollMetrics;
 use aluminium_core::{
     App, ButtonRole, Event, HeuristicMeasurer, Key, Modifiers, WidgetId, WidgetKind, WindowId,
 };
@@ -164,6 +165,9 @@ pub(crate) fn alert_outcome(
 /// answer opens another.
 pub struct HeadlessTarget {
     pub ui: HeadlessUi,
+    /// Keep the launch metrics to override only the scroll style, without
+    /// wrapping one override in another on each change.
+    shared_metrics: Option<SharedMetrics>,
     armed: Armed,
     /// The items of the last context menu that opened, also once it was
     /// answered (what the loopback driver reports as the platform's menu).
@@ -188,6 +192,7 @@ impl HeadlessTarget {
     pub fn with_capabilities(app: App, capabilities: aluminium_core::Capabilities) -> Self {
         let mut target = HeadlessTarget {
             ui: HeadlessUi::with_capabilities(app, capabilities),
+            shared_metrics: None,
             armed: Armed::default(),
             opened_menu: None,
         };
@@ -210,12 +215,17 @@ impl HeadlessTarget {
     ) -> Self {
         let core = aluminium_core::UiCore::new(app);
         core.set_measurer(HeuristicMeasurer::for_platform(metrics.platform()));
-        core.set_metrics(SharedMetrics(metrics));
+        let metrics = SharedMetrics {
+            scroll: metrics.scroll_metrics(),
+            base: metrics,
+        };
+        core.set_metrics(metrics.clone());
         let mut ui = HeadlessUi::from_core(core, capabilities);
         let batch = ui.core().init();
         ui.apply_mutations(batch);
         let mut target = HeadlessTarget {
             ui,
+            shared_metrics: Some(metrics),
             armed: Armed::default(),
             opened_menu: None,
         };
@@ -223,6 +233,17 @@ impl HeadlessTarget {
             .answer_pending()
             .expect("nothing is armed before the first step");
         target
+    }
+
+    pub(crate) fn set_scroll_metrics(&mut self, scroll: ScrollMetrics) {
+        let Some(metrics) = &mut self.shared_metrics else {
+            return;
+        };
+        if metrics.scroll != scroll {
+            metrics.scroll = scroll;
+            self.ui.core().set_metrics(metrics.clone());
+            self.ui.flush();
+        }
     }
 
     /// Whether `id` is a themed drop-down: a surface drawn as a pop-up
@@ -1054,11 +1075,14 @@ pub(crate) fn tab_direction(key: Key, modifiers: Modifiers) -> Option<bool> {
     }
 }
 
-/// Another core's metrics, every method of them. The lint makes a method
-/// added to the trait with a default body an error here until it is
-/// forwarded: defaulted, it would quietly give the shadow another answer
-/// than the driver's core gets.
-struct SharedMetrics(std::rc::Rc<dyn aluminium_core::PlatformMetrics>);
+/// Another core's launch metrics, with the current scroll style.
+/// The lint makes a new defaulted trait method an error here until
+/// it is forwarded, so the shadow cannot silently use the default.
+#[derive(Clone)]
+struct SharedMetrics {
+    base: std::rc::Rc<dyn aluminium_core::PlatformMetrics>,
+    scroll: ScrollMetrics,
+}
 
 #[deny(clippy::missing_trait_methods)]
 impl aluminium_core::PlatformMetrics for SharedMetrics {
@@ -1067,29 +1091,29 @@ impl aluminium_core::PlatformMetrics for SharedMetrics {
         kind: aluminium_core::WidgetKind,
         size: aluminium_core::ControlSize,
     ) -> aluminium_core::ControlMetrics {
-        self.0.control_metrics(kind, size)
+        self.base.control_metrics(kind, size)
     }
     fn body_font(&self) -> aluminium_core::TextStyle {
-        self.0.body_font()
+        self.base.body_font()
     }
     fn system_color(
         &self,
         color: aluminium_core::SystemColor,
         appearance: aluminium_core::Appearance,
     ) -> aluminium_core::Rgba {
-        self.0.system_color(color, appearance)
+        self.base.system_color(color, appearance)
     }
     fn platform(&self) -> aluminium_core::Platform {
-        self.0.platform()
+        self.base.platform()
     }
     fn layout_metrics(&self) -> aluminium_core::LayoutMetrics {
-        self.0.layout_metrics()
+        self.base.layout_metrics()
     }
-    fn scroll_metrics(&self) -> aluminium_core::metrics::ScrollMetrics {
-        self.0.scroll_metrics()
+    fn scroll_metrics(&self) -> ScrollMetrics {
+        self.scroll
     }
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
-        self.0.calendar_locale()
+        self.base.calendar_locale()
     }
     fn date_picker_size(
         &self,
@@ -1097,10 +1121,10 @@ impl aluminium_core::PlatformMetrics for SharedMetrics {
         style: aluminium_core::protocol::DateStyle,
         size: aluminium_core::ControlSize,
     ) -> aluminium_core::Size {
-        self.0.date_picker_size(parts, style, size)
+        self.base.date_picker_size(parts, style, size)
     }
     fn local_now(&self) -> aluminium_core::protocol::DateTime {
-        self.0.local_now()
+        self.base.local_now()
     }
 }
 

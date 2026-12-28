@@ -99,10 +99,10 @@ window 1 "Controls" 480x400
         Checkbox #227 "On" [275,288 38x19] checked
         Label #228 "Switch off" [10,318 80x19]
         Switch #229 [114,315 54x24] disabled unchecked
-        Switch #230 [275,315 54x24] unchecked
+        Switch #230 [275,317 44x20] unchecked
         Label #231 "Switch on" [10,350 72x19]
         Switch #232 [114,347 54x24] disabled checked
-        Switch #233 [275,347 54x24] checked
+        Switch #233 [275,349 44x20] checked
         Label #234 "Radio" [10,406 42x19]
         RadioGroup #235 [114,379 60x73] disabled selected=0
         RadioGroup #236 [275,379 60x73] selected=0
@@ -312,12 +312,12 @@ window 1 "Controls" 960x640
         Switch #82 [114,89 54x24] unchecked
         Switch #83 [259,89 54x24] unchecked
         Switch #84 [404,89 54x24] disabled unchecked
-        Switch #85 [550,89 54x24] unchecked
+        Switch #85 [550,91 44x20] unchecked
         Label #86 "Switch on" [10,124 72x19]
         Switch #87 [114,121 54x24] checked
         Switch #88 [259,121 54x24] checked
         Switch #89 [404,121 54x24] disabled checked
-        Switch #90 [550,121 54x24] checked
+        Switch #90 [550,123 44x20] checked
         Label #91 "Radio" [10,180 42x19]
         RadioGroup #92 [114,153 60x73] selected=0
         RadioGroup #93 [259,153 60x73] selected=0
@@ -518,12 +518,12 @@ window 1 "Controls" 1280x900
         Switch #82 [114,89 54x24] unchecked
         Switch #83 [339,89 54x24] unchecked
         Switch #84 [564,89 54x24] disabled unchecked
-        Switch #85 [790,89 54x24] unchecked
+        Switch #85 [790,91 44x20] unchecked
         Label #86 "Switch on" [10,124 72x19]
         Switch #87 [114,121 54x24] checked
         Switch #88 [339,121 54x24] checked
         Switch #89 [564,121 54x24] disabled checked
-        Switch #90 [790,121 54x24] checked
+        Switch #90 [790,123 44x20] checked
         Label #91 "Radio" [10,180 42x19]
         RadioGroup #92 [114,153 60x73] selected=0
         RadioGroup #93 [339,153 60x73] selected=0

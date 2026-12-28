@@ -1433,6 +1433,39 @@ impl Win32TestDriver {
         })
     }
 
+    /// The maximum tracking size as content points. Our WM_GETMINMAXINFO
+    /// handler changes only the minimum. Windows limits the outer rectangle
+    /// (including invisible resize borders) against the virtual desktop.
+    /// The monitor's work area can be smaller by the taskbar's height.
+    pub fn window_content_limit(&self, window: WindowId) -> Option<(f32, f32)> {
+        use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+        use windows::Win32::UI::WindowsAndMessaging::{SM_CXMAXTRACK, SM_CYMAXTRACK};
+
+        let hwnd = self.window_hwnd(window)?;
+        let outer = screen_rect(hwnd)?;
+        // SAFETY: read-only queries for a live window on this thread.
+        let (max_width, max_height) = unsafe {
+            let dpi = GetDpiForWindow(hwnd);
+            if dpi == 0 {
+                return None;
+            }
+            (
+                GetSystemMetricsForDpi(SM_CXMAXTRACK, dpi),
+                GetSystemMetricsForDpi(SM_CYMAXTRACK, dpi),
+            )
+        };
+        if max_width <= 0 || max_height <= 0 {
+            return None;
+        }
+        // Apply the remaining outer pixels to the measured content. This
+        // keeps the actual caption, menu and command bar out of the limit.
+        let content = self.window_snapshot(window)?;
+        Some((
+            content.width + (max_width - (outer.right - outer.left)) as f32 / content.scale,
+            content.height + (max_height - (outer.bottom - outer.top)) as f32 / content.scale,
+        ))
+    }
+
     /// The insets `window` last reported to its core with
     /// `WindowInsetsChanged` (its Fluent title band and caption buttons);
     /// `None` for a window that never reported any (a standard frame).

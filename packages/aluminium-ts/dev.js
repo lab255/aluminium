@@ -49,7 +49,7 @@ const MARKS = new RegExp(MARK, 'g');
 /** What a mark starts with, to look for it without a regular expression. */
 const MARK_STARTS = ['#g', '?alu-gen=', '.alu-g'];
 /** A frame's place, with the mark in it: name, path before and after it, line, column. */
-const FRAME = /^\s*at (?:(.*?) \()?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(\d+)(\.[cm]?[tj]s)?:(\d+)(?::(\d+))?\)?$/;
+const FRAME = /^\s*at (?:(.*?) \(|async )?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(\d+)(\.[cm]?[tj]s)?:(\d+)(?::(\d+))?\)?$/;
 
 /** A version may be loaded more than once: its mark says how often, before the version. */
 const LOADS = 1_000_000_000;
@@ -305,13 +305,23 @@ export function install(host) {
     } catch {
       // As it is, then.
     }
+    // FRAME removed file://. A URL with a host names a network share.
+    if (!path.startsWith('/')) return '//' + path;
     return /^\/[a-zA-Z]:/.test(path) ? path.slice(1) : path;
   }
 
+  // Node drops the verbatim prefix of Rust's canonical Windows paths and
+  // lowercases the host of a UNC path. Keep the case of the files themselves.
+  function stackPath(path) {
+    return path.replace(/\\/g, '/')
+      .replace(/^\/\/\?\/(?=[A-Za-z]:\/)/, '')
+      .replace(/^\/\/\?\/UNC\//i, '//')
+      .replace(/^\/\/[^/]+/, (host) => host.toLowerCase());
+  }
+  const root = stackPath(host.root);
   function relative(file) {
-    const slashes = file.replace(/\\/g, '/');
-    const root = host.root.replace(/\\/g, '/');
-    return slashes.startsWith(root) ? slashes.slice(root.length) : slashes;
+    const path = stackPath(file);
+    return path.startsWith(root) ? path.slice(root.length) : path;
   }
 
   // -------------------------------------------------------------------------

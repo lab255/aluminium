@@ -107,9 +107,12 @@ export async function runDevSuite(host) {
 
   // -- Timers that are due while a version loads --------------------------------
 
-  // `sleep` is not the app's timer, and so the module waits for real.
+  // Wait independently of the app's timers, which cannot fire until the
+  // module finishes loading. Bun's node:timers/promises can use the wrapped
+  // global setTimeout if it was first imported after dev mode started.
+  const sleep = typeof Bun === 'undefined' ? "import { setTimeout as sleep } from 'node:timers/promises';" : 'const sleep = Bun.sleep;';
   const EARLY = [
-    ["from './lib';", "from './lib';\nimport { setTimeout as sleep } from 'node:timers/promises';"],
+    ["from './lib';", `from './lib';\n${sleep}`],
     ['// top level', "setTimeout(() => { throw new Error('too early'); }, 0); setTimeout(() => log.push('the next one'), 1); await sleep(40);"],
   ];
   await test('a timer that throws as a version goes live is told of with it', withApp({ loadTimeoutMs: 1000 }, async (app) => {

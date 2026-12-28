@@ -580,8 +580,8 @@ pub(crate) struct Engine {
 
 /// How much stack a script may use before its call is a `RangeError`: the
 /// engine's own default. Unoptimised it needs far more for the same script:
-/// the gallery takes under 256 KiB in a release build on Windows, and
-/// 1.25 MiB in a debug one. Less than a Rust thread's 2 MiB either way.
+/// on Windows the gallery takes under 256 KiB with QuickJS optimised, and
+/// 1.25 MiB without optimisation. Less than a Rust thread's 2 MiB either way.
 const SCRIPT_STACK: usize = if cfg!(debug_assertions) {
     1536 * 1024
 } else {

@@ -411,7 +411,21 @@ impl Shared {
                 return true;
             }
         }
-        self.window_key(window, key, modifiers, modal.as_deref()) || handled || native()
+        if self.window_key(window, key, modifiers, modal.as_deref()) || handled {
+            return true;
+        }
+        // Give modified Escape to shortcuts first. If none took it, use
+        // the same dismissal as plain Escape: AppKit's cancel can leave
+        // the host window without the keyboard on macOS 26.
+        if key == Key::Escape
+            && !modifiers.is_empty()
+            && focused
+                .and_then(|id| self.date_picker(id))
+                .is_some_and(|picker| picker.escape_calendar())
+        {
+            return true;
+        }
+        native()
     }
 
     /// The web view holding the first responder of `window`, if any.
@@ -577,16 +591,13 @@ impl Shared {
     /// its calendar open those that close it. Return in a calendar ends the
     /// choice, then goes on to the default button.
     fn date_picker_key(self: &Rc<Self>, id: WidgetId, key: Key, modifiers: Modifiers) -> Focused {
-        let (open, in_page) = {
-            let st = self.state.borrow();
-            match st.widgets.get(&id).map(|e| &e.widget) {
-                Some(NativeWidget::DatePicker(picker)) => (picker.is_open(), picker.is_calendar()),
-                _ => return Focused::Continue,
-            }
+        let Some(picker) = self.date_picker(id) else {
+            return Focused::Continue;
         };
         match key {
-            Key::Enter | Key::Escape if open => Focused::Native,
-            Key::Enter if in_page && modifiers.is_empty() => {
+            Key::Escape if modifiers.is_empty() && picker.escape_calendar() => Focused::Consumed,
+            Key::Enter if picker.is_open() => Focused::Native,
+            Key::Enter if picker.is_calendar() && modifiers.is_empty() => {
                 self.dispatch(Event::Submitted { id });
                 Focused::Continue
             }

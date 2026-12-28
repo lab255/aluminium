@@ -28,9 +28,8 @@
 //! to have it, and the core keeps the user to the real ones.
 //!
 //! A field's calendar opens over it as it is clicked, in a window of
-//! AppKit's. It would stay open as the field is disabled, so it is closed
-//! then ([`AluDatePicker::set_enabled`]); hiding or removing the field
-//! closes it.
+//! AppKit's. Dismiss it before disabling the field or hiding it or an
+//! ancestor ([`close_calendar_in`]). Removing the field closes it too.
 //!
 //! No mouse method may be overridden here: AppKit draws the stepper of such
 //! a subclass 4pt outside the frame.
@@ -71,11 +70,12 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSColorPanel, NSColorWell, NSControl, NSControlSize, NSDatePicker,
-    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventType, NSFont, NSView, NSWindow,
+    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventType, NSFont,
+    NSUserInterfaceLayoutDirection, NSView, NSWindow,
 };
 use objc2_foundation::{
-    NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
-    NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimeZone, NSTimer,
+    ns_string, NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDateComponents,
+    NSObjectProtocol, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimeZone, NSTimer,
 };
 
 use super::app::Shared;
@@ -87,14 +87,59 @@ const RELEASE_CHECK: f64 = 0.03;
 
 // ---- the date picker -----------------------------------------------------
 
+/// How much extra space the native view needs outside the layout slot.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FieldOutsets {
+    pub(super) left: f64,
+    right: f64,
+}
+
+impl FieldOutsets {
+    fn regular(rtl: bool) -> Self {
+        let (left, right) = if rtl { (4.0, 1.0) } else { (1.0, 4.0) };
+        Self { left, right }
+    }
+
+    fn frame_in(self, mut slot: NSRect) -> NSRect {
+        slot.origin.x -= self.left;
+        slot.size.width += self.left + self.right;
+        slot
+    }
+
+    /// Recover the layout slot from the native frame, or the part of
+    /// the view's local bounds that corresponds to that slot.
+    pub(super) fn slot(self, mut rect: NSRect) -> NSRect {
+        rect.origin.x += self.left;
+        rect.size.width -= self.left + self.right;
+        rect
+    }
+}
+
+/// The outsets applied to the current native frame.
+pub(super) fn field_outsets(view: &NSView) -> FieldOutsets {
+    if any_date_picker_made() {
+        if let Some(field) = view.downcast_ref::<AluDatePicker>() {
+            return field.ivars().outsets.get();
+        }
+    }
+    FieldOutsets::default()
+}
+
 pub(super) struct DateIvars {
+    outsets: Cell<FieldOutsets>,
     id: WidgetId,
     /// The value the core knows: the app's, or the user's as reported.
     shown: Cell<DateTime>,
     limits: Cell<(Option<DateTime>, Option<DateTime>)>,
 }
 
+struct CalendarClick {
+    panel: objc2::rc::Weak<NSWindow>,
+    field: objc2::rc::Weak<AluDatePicker>,
+}
+
 thread_local! {
+    static CALENDAR_CLICK: RefCell<Option<CalendarClick>> = const { RefCell::new(None) };
     static DATE_PICKER_MADE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -115,6 +160,15 @@ define_class!(
     pub(super) struct AluDatePicker;
 
     impl AluDatePicker {
+        // AppKit can change this independently of the core's layout.
+        // SAFETY: overrides NSView's setter with the same signature.
+        #[unsafe(method(setUserInterfaceLayoutDirection:))]
+        fn set_direction(&self, direction: NSUserInterfaceLayoutDirection) {
+            // SAFETY: the superclass implementation, same argument.
+            let _: () = unsafe { msg_send![super(self), setUserInterfaceLayoutDirection: direction] };
+            self.refresh_frame();
+        }
+
         // A calendar's arrow keys change its value and send no action.
         // SAFETY: the signature matches `NSResponder`'s `keyDown:`.
         #[unsafe(method(keyDown:))]
@@ -130,6 +184,7 @@ impl AluDatePicker {
     fn new(mtm: MainThreadMarker, id: WidgetId) -> Retained<Self> {
         DATE_PICKER_MADE.set(true);
         let this = Self::alloc(mtm).set_ivars(DateIvars {
+            outsets: Cell::default(),
             id,
             shown: Cell::new(DateTime::UNIX_EPOCH),
             limits: Cell::new((None, None)),
@@ -224,49 +279,139 @@ impl AluDatePicker {
         self.datePickerStyle() == NSDatePickerStyle::ClockAndCalendar
     }
 
-    /// Whether the field's calendar is open over it.
-    pub(super) fn is_open(&self) -> bool {
-        self.overlay().is_some()
+    /// On macOS 26 a regular field draws its leading border at the
+    /// frame and its stepper 4 pt inside the trailing edge. A text field
+    /// extends 1 pt past its frame. Small and mini have no measurements
+    /// on that system, so leave their native frames alone.
+    pub(super) fn frame_in(&self, slot: NSRect) -> NSRect {
+        let outsets = if slot.size.width > 0.0
+            && !self.is_calendar()
+            && self.controlSize() == NSControlSize::Regular
+            && NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion
+                == 26
+        {
+            FieldOutsets::regular(
+                self.userInterfaceLayoutDirection() == NSUserInterfaceLayoutDirection::RightToLeft,
+            )
+        } else {
+            FieldOutsets::default()
+        };
+        self.ivars().outsets.set(outsets);
+        outsets.frame_in(slot)
     }
 
-    /// The window of the calendar that is open over the field: the one that
-    /// covers it.
-    fn overlay(&self) -> Option<Retained<NSWindow>> {
-        let window = self.window()?;
-        let field = window.convertRectToScreen(self.convertRect_toView(self.bounds(), None));
-        window.childWindows()?.iter().find(|child| {
-            let over = child.frame();
-            is_overlay(child)
-                && over.origin.x <= field.origin.x
-                && over.origin.y <= field.origin.y
-                && over.max().x >= field.max().x
-                && over.max().y >= field.max().y
-        })
+    /// A kept picker can change its drawing without a new SetFrame.
+    /// Undo the old outsets before computing the new ones.
+    pub(super) fn refresh_frame(&self) {
+        let frame = self.frame();
+        let slot = self.ivars().outsets.get().slot(frame);
+        let adjusted = self.frame_in(slot);
+        if adjusted != frame {
+            self.setFrame(adjusted);
+        }
+    }
+
+    /// AppKit can intercept Escape in the event queue. If it reaches
+    /// the window, dismiss the panel here. On macOS 26 AppKit's cancel
+    /// leaves NSApp.keyWindow pointing at a window whose isKeyWindow
+    /// stays false, and the next click cannot reopen the calendar.
+    pub(super) fn escape_calendar(&self) -> bool {
+        let Some(window) = close_calendar_in(self) else {
+            return false;
+        };
+        window.makeFirstResponder(Some(self));
+        true
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        calendar_in(self).is_some()
+    }
+
+    /// Remember the field under the opening click. AppKit can move the
+    /// calendar above a field at the screen edge, and the same panel can
+    /// cover several fields. Neither window nor field is kept alive here.
+    fn owner(window: &NSWindow, overlay: &NSWindow) -> Option<Retained<Self>> {
+        let event = NSApplication::sharedApplication(window.mtm()).currentEvent();
+        let click = event.filter(|event| {
+            matches!(
+                event.r#type(),
+                NSEventType::LeftMouseDown | NSEventType::LeftMouseUp
+            ) && event.windowNumber() == window.windowNumber()
+        });
+        if click.is_none() {
+            if let Some(field) = CALENDAR_CLICK.with_borrow(|last| {
+                let last = last.as_ref()?;
+                let panel = last.panel.load()?;
+                if !std::ptr::eq(&*panel, overlay) {
+                    return None;
+                }
+                let field = last.field.load()?;
+                let parent = field.window()?;
+                std::ptr::eq(&*parent, window).then_some(field)
+            }) {
+                return Some(field);
+            }
+        }
+        // Without a click, use the nearest matching corners. The panel
+        // can be narrower than its field and open in either direction.
+        let panel = overlay.frame();
+        let mut nearest: Option<(f64, Retained<Self>)> = None;
+        // Widget trees mount under the content view. Toolbar items are
+        // buttons, search fields and spaces, never widget subtrees.
+        let mut views = vec![window.contentView()?];
+        while let Some(view) = views.pop() {
+            let Some(field) = view.downcast_ref::<Self>() else {
+                views.extend(view.subviews().iter());
+                continue;
+            };
+            if field.is_calendar()
+                || !field.isEnabled()
+                || field.isHiddenOrHasHiddenAncestor()
+                || !field
+                    .datePickerElements()
+                    .contains(NSDatePickerElementFlags::YearMonthDay)
+            {
+                continue;
+            }
+            let bounds = field.convertRect_toView(field.bounds(), None);
+            if click
+                .as_ref()
+                .is_some_and(|e| field.mouse_inRect(e.locationInWindow(), bounds))
+            {
+                CALENDAR_CLICK.set(Some(CalendarClick {
+                    panel: objc2::rc::Weak::new(overlay),
+                    field: objc2::rc::Weak::new(field),
+                }));
+                return Some(field.retain());
+            }
+            let rect = window.convertRectToScreen(bounds);
+            let left = (rect.origin.x - panel.origin.x).abs();
+            let right = (rect.max().x - panel.max().x).abs();
+            let top = (rect.max().y - panel.max().y).abs();
+            let bottom = (rect.origin.y - panel.origin.y).abs();
+            let distance = top.min(bottom) + left.min(right);
+            if nearest.as_ref().is_none_or(|(least, _)| distance < *least) {
+                nearest = Some((distance, field.retain()));
+            }
+        }
+        nearest.map(|(_, field)| field)
     }
 
     /// Whether the calendar over the field has the window's focus.
     pub(super) fn has_focused_overlay(&self) -> bool {
         let responder = self.window().and_then(|window| window.firstResponder());
         let view = responder.and_then(|r| r.downcast::<NSView>().ok());
-        match (view.and_then(|view| view.window()), self.overlay()) {
+        match (view.and_then(|view| view.window()), calendar_in(self)) {
             (Some(window), Some(overlay)) => std::ptr::eq(&*window, &*overlay),
             _ => false,
         }
     }
 
     pub(super) fn set_enabled(&self, enabled: bool) {
-        if !enabled && self.is_open() {
-            // Disabling the field does not close its calendar; the focus
-            // leaving it does, and so does hiding it. It loses the focus
-            // either way, which must not go on to the next control.
-            if let Some(window) = self.window() {
-                window.makeFirstResponder(None);
-            }
-            if self.is_open() {
-                let hidden = self.isHidden();
-                self.setHidden(true);
-                self.setHidden(hidden);
-            }
+        if !enabled {
+            close_calendar_in(self);
         }
         self.setEnabled(enabled);
     }
@@ -281,6 +426,29 @@ impl AluDatePicker {
     }
 }
 
+/// The calendar owned by this field or by a field inside this view.
+/// Look up the owner while the field is still visible and enabled.
+fn calendar_in(view: &NSView) -> Option<Retained<NSWindow>> {
+    if !any_date_picker_made() {
+        return None;
+    }
+    let window = view.window()?;
+    let panel = window.childWindows()?.iter().find(|w| is_overlay(w))?;
+    let field = AluDatePicker::owner(&window, &panel)?;
+    field.isDescendantOf(view).then_some(panel)
+}
+
+/// On macOS 26 hiding the field or moving focus can leave its calendar
+/// visible. Ordering the panel out returns focus to the field. Clear it
+/// before disabling or hiding, or the next click may not reopen it.
+pub(super) fn close_calendar_in(view: &NSView) -> Option<Retained<NSWindow>> {
+    let panel = calendar_in(view)?;
+    let window = panel.parentWindow()?;
+    panel.orderOut(None);
+    window.makeFirstResponder(None);
+    Some(window)
+}
+
 /// The date field whose open calendar `window` is. AppKit gives the focus to
 /// a picker of its own in there, which stands for the field.
 pub(super) fn field_under(
@@ -290,13 +458,11 @@ pub(super) fn field_under(
     if !is_overlay(window) {
         return None;
     }
-    widgets.iter().find_map(|(&id, entry)| {
-        let NativeWidget::DatePicker(picker) = &entry.widget else {
-            return None;
-        };
-        let overlay = picker.overlay()?;
-        std::ptr::eq(&*overlay, window).then_some(id)
-    })
+    let parent = window.parentWindow()?;
+    let field = AluDatePicker::owner(&parent, window)?;
+    let id = field.ivars().id;
+    let entry = widgets.get(&id)?;
+    std::ptr::eq(entry.view(), &*field as &NSView).then_some(id)
 }
 
 /// Whether `window` is the calendar AppKit opens over a date field.
@@ -745,6 +911,43 @@ impl AluColorWell {
             })
     }
 
+    /// A tracking loop can take only drags and releases. A later move,
+    /// key or press then waits in the queue without becoming current.
+    /// Never infer a lost release from how long the pointer has been still.
+    fn release_was_lost(&self) -> bool {
+        if self.is_held() {
+            return false;
+        }
+        let app = NSApplication::sharedApplication(self.mtm());
+        // Peeking runs the run loop. Use an expired deadline and a private
+        // mode so we don't run the app's timers or tracking callbacks.
+        let past = NSDate::distantPast();
+        let peek = |mask| {
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                mask,
+                Some(&past),
+                ns_string!("AluminiumColorWellPoll"),
+                false,
+            )
+        };
+        // AppKit returns only the first match. An old key still in the
+        // queue must not conceal a pointer move after the drag.
+        let Some(current) = app.currentEvent() else {
+            return false;
+        };
+        let later = [
+            NSEventMask::MouseMoved,
+            NSEventMask::KeyDown,
+            NSEventMask::LeftMouseDown,
+        ]
+        .into_iter()
+        .any(|mask| peek(mask).is_some_and(|event| event.timestamp() >= current.timestamp()));
+        // A busy app may still have the end of this drag to process.
+        later
+            && peek(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp).is_none()
+            && !self.is_held()
+    }
+
     fn is_held(&self) -> bool {
         self.ivars().held.get() || NSEvent::pressedMouseButtons() & 1 != 0
     }
@@ -756,12 +959,19 @@ impl AluColorWell {
         }
         let well = objc2::rc::Weak::from_retained(&self.retain());
         let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
-            match well.load() {
-                Some(well) if well.in_drag() && well.can_answer() => {}
-                // Also as an alert comes up over a drag: that drops it.
-                Some(well) => well.settle(),
-                // SAFETY: the timer is alive while its block runs.
-                None => unsafe { timer.as_ref() }.invalidate(),
+            // SAFETY: the timer is alive while its block runs.
+            let timer = unsafe { timer.as_ref() };
+            let Some(well) = well.load() else {
+                return timer.invalidate();
+            };
+            if well.can_answer() && well.in_drag() && !well.release_was_lost() {
+                return;
+            }
+            // A nested call may have dropped this choice and started a
+            // different one. Only this timer's choice may be settled here.
+            // settle checks again for an alert blocking the well.
+            if timer.isValid() {
+                well.settle();
             }
         });
         // In the common modes: the panel tracks the pointer in a loop of
@@ -923,7 +1133,10 @@ pub(super) fn apply_prop(entry: &WidgetEntry, prop: &Prop) -> bool {
                 picker.show(picker.ivars().shown.get());
             }
             Prop::DateParts(parts) => picker.setDatePickerElements(elements(*parts)),
-            Prop::DateStyle(style) => picker.setDatePickerStyle(picker_style(*style)),
+            Prop::DateStyle(style) => {
+                picker.setDatePickerStyle(picker_style(*style));
+                picker.refresh_frame();
+            }
             Prop::Enabled(enabled) => picker.set_enabled(*enabled),
             // AppKit gives the date itself as the value: these are its words.
             Prop::Text(words) => super::a11y::set_value_words(picker, words),
@@ -965,12 +1178,20 @@ pub(super) fn put_back(sender: &AnyObject) -> bool {
 }
 
 impl Shared {
+    /// Retain the picker across calls into AppKit that can re-enter focus handling.
+    pub(super) fn date_picker(&self, id: WidgetId) -> Option<Retained<AluDatePicker>> {
+        match &self.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::DatePicker(picker) => Some(picker.clone()),
+            _ => None,
+        }
+    }
+
     /// The system's locale, clock or time zone changed, or the day did: the
     /// native pickers write dates its way from now on, and today is another
     /// day.
     pub(super) fn follow_locale(&self) {
         if let Some(metrics) = &self.metrics {
-            metrics.clear_dates();
+            metrics.cache.clear_dates();
         }
         if !any_date_picker_made() {
             return;
@@ -1014,6 +1235,27 @@ impl Shared {
 mod tests {
     use super::*;
     use objc2::runtime::{AnyClass, NSObject};
+
+    #[test]
+    fn a_date_fields_extra_drawing_space_stays_out_of_its_layout_slot() {
+        use objc2_foundation::{NSPoint, NSSize};
+        for x in [0.0, 16.0] {
+            let slot = NSRect::new(NSPoint::new(x, 16.0), NSSize::new(102.0, 26.0));
+            for (rtl, left) in [(false, 1.0), (true, 4.0)] {
+                let outsets = FieldOutsets::regular(rtl);
+                let frame = outsets.frame_in(slot);
+                assert_eq!(frame.origin.x, x - left);
+                assert_eq!(frame.size.width, 107.0);
+                assert_eq!(outsets.slot(frame), slot);
+                let bounds = NSRect::new(NSPoint::ZERO, frame.size);
+                assert_eq!(
+                    outsets.slot(bounds),
+                    NSRect::new(NSPoint::new(left, 0.0), slot.size)
+                );
+            }
+            assert_eq!(FieldOutsets::default().frame_in(slot), slot);
+        }
+    }
 
     #[test]
     fn another_controls_refused_action_makes_no_date_picker() {

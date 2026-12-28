@@ -784,7 +784,7 @@ impl Tree<'_> {
         }
         let Inside { x, width } = basis.of;
         let under = x + width - limit;
-        (under > MARGIN_EPSILON && width > under).then(|| (width - under) / width)
+        (under > MARGIN_EPSILON && width > under).then_some((width - under) / width)
     }
 
     /// What the widths in percent of each of `key`'s children are

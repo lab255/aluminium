@@ -17,7 +17,7 @@ use objc2::runtime::AnyObject;
 use objc2::{sel, Message};
 use objc2_app_kit::{
     NSAccessibility, NSBox, NSButton, NSControl, NSControlSize, NSPopUpButton, NSProgressIndicator,
-    NSScrollView, NSSecureTextField, NSStepper, NSSwitch, NSTextField, NSTextView, NSView,
+    NSScrollView, NSSecureTextField, NSStepper, NSTextField, NSTextView, NSView,
     NSWindowOrderingMode,
 };
 use objc2_foundation::NSArray;
@@ -55,7 +55,7 @@ pub(super) enum NativeWidget {
     Image(Retained<ImageView>),
     ProgressBar(Retained<NSProgressIndicator>),
     Select(Retained<NSPopUpButton>),
-    Switch(Retained<NSSwitch>),
+    Switch(button::Switch),
     RadioGroup {
         /// Dedicated per-group container sized to the frame; the rows are
         /// placed inside it mechanically (see [`choice::layout_radio_rows`]).
@@ -690,7 +690,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // Hiding a view hides everything parented to it (a surface's or
         // scroll's content) and keeps all native state. Focus leaving a
         // hidden widget is reported after the batch (`Shared::sync_focus`).
-        Prop::Hidden(hidden) => entry.view().setHidden(hidden),
+        Prop::Hidden(hidden) => {
+            if hidden {
+                super::pickers::close_calendar_in(entry.view());
+            }
+            entry.view().setHidden(hidden);
+        }
         Prop::KeyEquivalent(shortcut) => entry.key_equivalent = Some(shortcut),
         Prop::ContextMenu(enabled) => entry.context_menu = enabled,
         Prop::PointerEvents(mask) => {
@@ -873,6 +878,16 @@ pub(super) fn apply_control_size(entry: &WidgetEntry) {
             }
             // The rows were fitted at their old size.
             super::choice::layout_radio_rows(buttons);
+        }
+        NativeWidget::Switch(switch) => {
+            button::set_switch_size(switch, size);
+            if let Some(slot) = switch.slot.get() {
+                switch.setFrame(button::centered_natural(switch, slot));
+            }
+        }
+        NativeWidget::DatePicker(picker) => {
+            picker.setControlSize(size);
+            picker.refresh_frame();
         }
         NativeWidget::NumberInput { field, stepper, .. } => {
             field.setControlSize(size);

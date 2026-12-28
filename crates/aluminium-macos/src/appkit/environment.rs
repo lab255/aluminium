@@ -22,7 +22,8 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSColor, NSColorSpace, NSSystemColorsDidChangeNotification, NSWorkspace,
+    NSColor, NSColorSpace, NSPreferredScrollerStyleDidChangeNotification, NSScroller,
+    NSScrollerStyle, NSSystemColorsDidChangeNotification, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -63,11 +64,12 @@ type Observer = (
 /// The notification observers; removed when dropped.
 pub(super) struct EnvironmentObservers {
     tokens: Vec<Observer>,
+    pub(super) scroller: Observer,
 }
 
 impl Drop for EnvironmentObservers {
     fn drop(&mut self) {
-        for (center, token) in &self.tokens {
+        for (center, token) in self.tokens.iter().chain([&self.scroller]) {
             // SAFETY: the token came from this centre's block observer.
             unsafe { center.removeObserver(token.as_ref()) };
         }
@@ -90,6 +92,12 @@ impl Shared {
                 shared.follow_locale();
                 let environment = shared.state.borrow().environment;
                 shared.dispatch(Event::EnvironmentChanged(environment));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let scroller_block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            if let Some(shared) = weak.upgrade() {
+                shared.follow_scroller_style();
             }
         });
         let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
@@ -149,8 +157,51 @@ impl Shared {
                 ),
             ]
         };
-        self.state.borrow_mut().environment_observers = Some(EnvironmentObservers { tokens });
+        // SAFETY: AppKit's immutable notification name. The queue keeps
+        // the weak controller and all access to the UI on the main thread.
+        let token = unsafe {
+            default_center.addObserverForName_object_queue_usingBlock(
+                Some(NSPreferredScrollerStyleDidChangeNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &scroller_block,
+            )
+        };
+        self.state.borrow_mut().environment_observers = Some(EnvironmentObservers {
+            tokens,
+            scroller: (default_center, token),
+        });
+        // Catch a switch while the first windows were being built.
+        self.follow_scroller_style();
         self.report_environment();
+    }
+
+    /// AppKit retiles its scroll views, but their documents are laid out
+    /// by the core. Replacing metrics resets even a previously reserved
+    /// gutter when the new scroller overlays the content.
+    pub(super) fn follow_scroller_style(self: &Rc<Self>) {
+        if self.state.borrow().applying {
+            self.scroller_style_pending.set(true);
+            return;
+        }
+        let mtm = self.state.borrow().mtm;
+        self.set_scroller_style(NSScroller::preferredScrollerStyle(mtm));
+    }
+
+    pub(super) fn set_scroller_style(self: &Rc<Self>, style: NSScrollerStyle) {
+        let scroll = super::metrics::scroll_metrics(self.state.borrow().mtm, style);
+        if self.core.metrics().scroll_metrics() == scroll {
+            return;
+        }
+        if let Some(metrics) = &self.metrics {
+            let mut metrics = metrics.clone();
+            metrics.scroll = scroll;
+            self.core.set_metrics(metrics);
+        } else {
+            self.core
+                .set_metrics(super::metrics::ConformanceMetrics(scroll));
+        }
+        self.apply(self.core.flush());
     }
 
     /// Report the environment if it differs from the last report (the

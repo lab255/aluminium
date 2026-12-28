@@ -140,7 +140,7 @@ pub(super) struct LaunchOptions {
     pub(super) frame_autosave: bool,
     /// Install [`MacMetrics`](super::metrics::MacMetrics), measured from
     /// real controls. Off only for conformance tests, which compare frames
-    /// with the headless backend's `DefaultMetrics`.
+    /// with the headless backend's control metrics.
     pub(super) platform_metrics: bool,
     /// Built for the test driver, which answers file panels, alerts and
     /// context menus itself (see `State::file_dialog_responses` and the
@@ -444,10 +444,11 @@ pub(super) struct Shared {
     /// The transaction whose group is open, while a change inside one is
     /// applied (`animation.rs`).
     pub(super) animating: Cell<Option<super::animation::Transaction>>,
-    /// The probed control metrics the core reads, when this backend
-    /// installed its own (`LaunchOptions::platform_metrics`); cleared when
-    /// the system fonts change.
-    pub(super) metrics: Option<super::metrics::MetricsCache>,
+    /// Template for native metrics. Each scroller style gets its own
+    /// snapshot sharing the same control and text measurement caches.
+    pub(super) metrics: Option<super::metrics::MacMetrics>,
+    /// A change delivered by a nested run loop while applying a batch.
+    pub(super) scroller_style_pending: Cell<bool>,
     /// Clones of the AppKit text measurers in use (the core's layout
     /// measurer, when it is one, and the metrics' chrome probe), sharing
     /// their caches: cleared when the system fonts change.
@@ -486,13 +487,20 @@ impl Shared {
         core.set_capabilities(capabilities());
         let mut text_measurers: Vec<MacTextMeasurer> =
             options.layout_measurer.into_iter().collect();
-        let metrics = options.platform_metrics.then(|| {
+        let metrics = if options.platform_metrics {
             let cache = super::metrics::MetricsCache::default();
             let probe = MacTextMeasurer::new();
             text_measurers.push(probe.clone());
-            core.set_metrics(super::metrics::MacMetrics::new(mtm, cache.clone(), probe));
-            cache
-        });
+            let metrics = super::metrics::MacMetrics::new(mtm, cache, probe);
+            core.set_metrics(metrics.clone());
+            Some(metrics)
+        } else {
+            let style = objc2_app_kit::NSScroller::preferredScrollerStyle(mtm);
+            core.set_metrics(super::metrics::ConformanceMetrics(
+                super::metrics::scroll_metrics(mtm, style),
+            ));
+            None
+        };
 
         let shared = Rc::new(Shared {
             core,
@@ -572,6 +580,7 @@ impl Shared {
             animating: Cell::new(None),
             metrics,
             text_measurers,
+            scroller_style_pending: Cell::new(false),
             wake_key: Cell::new(0),
             row_step_observer: Default::default(),
             services: RefCell::new(super::services::Services::new(options.test_driver)),
@@ -749,6 +758,9 @@ impl Shared {
             self.stop_all_timers();
             self.stop_event_loop(mtm);
         } else {
+            if self.scroller_style_pending.replace(false) {
+                self.follow_scroller_style();
+            }
             self.finish_wake();
         }
     }
@@ -967,28 +979,34 @@ impl Shared {
                 }
             }
             Mutation::SetFrame { id, frame } => {
+                let slot = ns_rect(frame);
                 let view = {
                     let st = self.state.borrow();
                     st.widgets.get(&id).map(|entry| {
-                        (
-                            entry.view().retain(),
-                            matches!(entry.widget, NativeWidget::Switch(_)),
-                        )
+                        let rect = match &entry.widget {
+                            NativeWidget::DatePicker(picker) => picker.frame_in(slot),
+                            _ => slot,
+                        };
+                        let is_switch = if let NativeWidget::Switch(switch) = &entry.widget {
+                            switch.slot.set(Some(slot));
+                            true
+                        } else {
+                            false
+                        };
+                        (entry.view().retain(), is_switch, rect)
                     })
                 };
                 match view {
-                    Some((view, is_switch)) => {
+                    Some((view, is_switch, mut rect)) => {
                         // Surface tracking areas need no per-frame rebuild:
                         // they are created with `InVisibleRect`, which
                         // follows the view's geometry automatically.
-                        let rect = if is_switch {
+                        if is_switch {
                             // NSSwitch draws distorted when stretched: keep
                             // the control at its natural fitting size and
                             // center it in the core's frame instead.
-                            super::button::centered_natural(&view, ns_rect(frame))
-                        } else {
-                            ns_rect(frame)
-                        };
+                            rect = super::button::centered_natural(&view, rect);
+                        }
                         let animate = self.frame_animates(id);
                         self.animated(animate, || {
                             view.setFrame(rect);

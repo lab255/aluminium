@@ -95,6 +95,10 @@ pub(super) fn start_themed(
                 .appearance(appearance),
         );
     let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    // Accept only scripted mouse moves from the first pump. Showing or
+    // scaling the window under a stationary pointer can otherwise hover a
+    // field, giving its top and bottom edges the same colour.
+    driver.driving_pointer = true;
     driver.pump(SETTLE);
     driver.take_events();
     driver

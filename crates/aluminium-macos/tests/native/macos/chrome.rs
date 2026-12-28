@@ -190,6 +190,15 @@ pub const TESTS: &[(&str, fn())] = &[
         "chrome::an_icon_is_rendered_at_the_backing_scale",
         an_icon_is_rendered_at_the_backing_scale,
     ),
+    (STYLE_TEST, a_scroller_style_change_reflows_every_window),
+    (
+        "chrome::dropping_the_app_removes_the_scroller_observer",
+        dropping_the_app_removes_the_scroller_observer,
+    ),
+    (
+        LEGACY_SCROLL_TEST,
+        revealing_a_field_with_legacy_scrollers_keeps_the_left_edge,
+    ),
     (
         "chrome::scroll_to_visible_scrolls_the_widget_into_view",
         scroll_to_visible_scrolls_the_widget_into_view,
@@ -1844,6 +1853,167 @@ fn scroll_to_visible_scrolls_the_widget_into_view() {
     driver.apply(batch);
     driver.pump(SETTLE);
     assert!(visible(&scroll, &view), "scrolled into view");
+}
+
+fn dropping_the_app_removes_the_scroller_observer() {
+    let weak = objc2::rc::autoreleasepool(|_| {
+        let driver = driver(App::new().window(Window::new("Scroll", || Text::new("a").into())));
+        objc2::rc::Weak::from_retained(&driver.scroller_observer())
+    });
+    assert!(objc2::rc::autoreleasepool(|_| weak.load().is_none()));
+}
+
+const STYLE_TEST: &str = "chrome::a_scroller_style_change_reflows_every_window";
+
+/// Give each child process the destination preference. Start both
+/// windows at the other style, then have AppKit report the preference.
+fn a_scroller_style_change_reflows_every_window() {
+    use objc2_app_kit::{NSPreferredScrollerStyleDidChangeNotification, NSScrollerStyle};
+    let Ok(mode) = std::env::var("ALUMINIUM_TEST_SCROLL_STYLE") else {
+        for mode in ["Always", "WhenScrolling"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("ALUMINIUM_TEST_SCROLL_STYLE", mode)
+                .args([STYLE_TEST, "-AppleShowScrollBars", mode])
+                .status()
+                .unwrap();
+            assert!(status.success(), "{mode} exited with {status}");
+        }
+        return;
+    };
+    let (from, to) = if mode == "Always" {
+        (NSScrollerStyle::Overlay, NSScrollerStyle::Legacy)
+    } else {
+        (NSScrollerStyle::Legacy, NSScrollerStyle::Overlay)
+    };
+    let window = |name: &'static str, width| {
+        Window::new(name, move || {
+            Scroll::new(
+                Column::new()
+                    .align(Align::Stretch)
+                    .gap(320.0)
+                    .child(Text::new("Top"))
+                    .child(TextInput::new().width_percent(100.0).test_id(name)),
+            )
+            .into()
+        })
+        .size(width, 200.0)
+    };
+    for production in [true, false] {
+        let app = App::new()
+            .window(window("one", 300.0))
+            .window(window("two", 380.0));
+        let mut driver = if production {
+            MacosTestDriver::new(app)
+        } else {
+            MacosTestDriver::with_measurer(app, aluminium_core::HeuristicMeasurer)
+        }
+        .unwrap();
+        driver.pump(SETTLE);
+        let fields = ["one", "two"].map(|name| {
+            let field = driver.view(by_test_id(&driver, name)).unwrap();
+            let scroll = scroll_view_of(&field).unwrap();
+            assert_eq!(scroll.scrollerStyle(), to);
+            (scroll, field)
+        });
+        let check = |style| {
+            for (scroll, field) in &fields {
+                let width = scroll.contentView().bounds().size.width;
+                assert_eq!(scroll.scrollerStyle(), style);
+                assert_eq!(
+                    width < scroll.bounds().size.width,
+                    style == NSScrollerStyle::Legacy
+                );
+                assert_eq!(
+                    field.frame().size.width,
+                    width,
+                    "production={production} {style:?}"
+                );
+            }
+        };
+        for (scroll, _) in &fields {
+            scroll.setScrollerStyle(from);
+        }
+        driver.set_scroller_style(from);
+        driver.pump(SETTLE);
+        check(from);
+        // A synthetic notification alone doesn't retile AppKit's views.
+        // Reproduce that part of the system change in both windows.
+        for (scroll, _) in &fields {
+            scroll.setScrollerStyle(to);
+        }
+        // SAFETY: AppKit's immutable notification name, on the main thread.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSPreferredScrollerStyleDidChangeNotification, None);
+        }
+        driver.pump(SETTLE);
+        check(to);
+    }
+}
+
+const LEGACY_SCROLL_TEST: &str =
+    "chrome::revealing_a_field_with_legacy_scrollers_keeps_the_left_edge";
+
+/// A mouse or “Show scroll bars: Always” gives AppKit a non-overlay
+/// scroller. Ask for it in this process alone, before AppKit starts.
+fn revealing_a_field_with_legacy_scrollers_keeps_the_left_edge() {
+    use objc2_app_kit::NSScrollerStyle;
+    if std::env::var_os("ALUMINIUM_TEST_LEGACY_SCROLL").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("ALUMINIUM_TEST_LEGACY_SCROLL", "1")
+            .args([LEGACY_SCROLL_TEST, "-AppleShowScrollBars", "Always"])
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "legacy scroller test exited with {status}"
+        );
+        return;
+    }
+    for production in [true, false] {
+        let app = App::new().window(
+            Window::new("Scroll", || {
+                Scroll::new(
+                    Column::new()
+                        .align(Align::Stretch)
+                        .padding(4.0)
+                        .gap(320.0)
+                        .child(Text::new("Top"))
+                        .child(TextInput::new().width_percent(100.0).test_id("far")),
+                )
+                .into()
+            })
+            .size(300.0, 200.0),
+        );
+        let mut driver = if production {
+            MacosTestDriver::new(app)
+        } else {
+            MacosTestDriver::with_measurer(app, aluminium_core::HeuristicMeasurer)
+        }
+        .unwrap();
+        driver.pump(SETTLE);
+        let id = by_test_id(&driver, "far");
+        let field = driver.view(id).unwrap();
+        let scroll = scroll_view_of(&field).unwrap();
+        assert_eq!(scroll.scrollerStyle(), NSScrollerStyle::Legacy);
+        let clip = scroll.contentView();
+        assert!(clip.bounds().size.width < scroll.bounds().size.width);
+        driver.apply(vec![Mutation::ScrollToVisible { id }]);
+        driver.pump(SETTLE);
+        let shown = clip.bounds();
+        let frame = field.convertRect_toView(field.bounds(), Some(&clip));
+        assert!(shown.origin.y > 0.0);
+        assert_eq!(shown.origin.x, 0.0, "production={production}");
+        assert_eq!(
+            frame.origin.x + frame.size.width,
+            shown.size.width - 4.0,
+            "production={production}"
+        );
+        assert_eq!(
+            f64::from(driver.core().metrics().scroll_metrics().reserved()),
+            scroll.bounds().size.width - shown.size.width
+        );
+    }
 }
 
 fn scroll_view_of(view: &NSView) -> Option<Retained<NSScrollView>> {
