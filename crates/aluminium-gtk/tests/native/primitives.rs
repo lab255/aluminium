@@ -133,6 +133,10 @@ pub const CASES: &[Case] = &[
         a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu,
     ),
     (
+        "a_disabled_cell_takes_no_tap_and_no_accessible_press",
+        a_disabled_cell_takes_no_tap_and_no_accessible_press,
+    ),
+    (
         "a_press_in_a_pane_of_a_split_view_is_the_panes",
         a_press_in_a_pane_of_a_split_view_is_the_panes,
     ),
@@ -1793,6 +1797,73 @@ fn a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu() {
             assert!(after < before, "enabled: {enabled}, {before} -> {after}");
         }
     }
+}
+
+/// The routes to a click that do not come as a pointer's press: a finger's
+/// tap, and the press action of assistive technology, with and without
+/// pointer events (which have the action, but no gesture for taps).
+fn a_disabled_cell_takes_no_tap_and_no_accessible_press() {
+    let mut wrong = Vec::new();
+    for events in [false, true] {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let cell = Surface::new()
+                        .width(120.0)
+                        .height(60.0)
+                        .focusable(true)
+                        .a11y_role(AccessibilityRole::Cell)
+                        .a11y_label("Day")
+                        .test_id("cell")
+                        .on_click(|| {});
+                    match events {
+                        true => cell.on_pointer_events(PointerMask::PRESS, |_| {}).into(),
+                        false => cell.into(),
+                    }
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let cell = by_test_id(app(), "cell");
+        for enabled in [true, false] {
+            let prop = Prop::Enabled(enabled);
+            driver.apply_mutations(vec![Mutation::SetProp { id: cell, prop }]);
+            driver.pump(SETTLE);
+            let mut check = |driver: &GtkTestDriver, route: &str| {
+                let clicked = has_event(driver, |e| *e == Event::Clicked { id: cell });
+                if clicked != enabled {
+                    wrong.push(format!(
+                        "{route}, events: {events}, enabled: {enabled}, clicked: {clicked}"
+                    ));
+                }
+            };
+            // Xvfb has no touch screen: the gesture gets the signals that a
+            // tap gives it. It is there where nothing else reports clicks.
+            let widget = driver.native_widget(cell).unwrap();
+            let gestures: Vec<gtk4::GestureClick> = widget
+                .observe_controllers()
+                .iter::<gtk4::glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast().ok())
+                .collect();
+            assert_eq!(gestures.len(), usize::from(!events));
+            driver.clear_events();
+            for tap in &gestures {
+                tap.emit_by_name::<()>("pressed", &[&1i32, &30.0f64, &30.0f64]);
+                tap.emit_by_name::<()>("released", &[&1i32, &30.0f64, &30.0f64]);
+                driver.pump(SETTLE);
+                check(&driver, "tap");
+            }
+            if crate::harness::accessibility_bus_available() {
+                driver.clear_events();
+                let _ = driver.a11y_do_action(cell, 0);
+                driver.pump(SETTLE);
+                check(&driver, "accessible press");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The split view denies its own drag for a press that is on no divider, and
