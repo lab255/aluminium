@@ -116,11 +116,11 @@ quit:
 [Presentation primitives](#presentation-primitives).
 
 The Win32 `Switch` mapping is a **documented fallback**: Win32 has no
-native switch control, so it renders as an unlabeled checkbox. A `Switch`
-frame is a fixed 54×24 logical points (the natural `NSSwitch` footprint);
-when the native control's own size differs, the backend may center it at
-its natural size within the frame rather than stretch it — the AppKit
-backend does this for `NSSwitch`, which draws distorted when stretched.
+native switch control, so it renders as an unlabeled checkbox. The AppKit and headless
+`Switch` sizes in logical points are 44×20 (Small), 54×24 (Regular) and
+64×28 (Large). When the app gives a switch a different frame, the backend
+may center the control at its natural size within it. AppKit does this
+because stretching `NSSwitch` distorts it.
 
 Positioning model per platform:
 

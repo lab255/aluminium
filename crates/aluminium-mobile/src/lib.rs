@@ -69,6 +69,8 @@
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(any(target_os = "ios", test))]
+mod ios_metrics;
+#[cfg(any(target_os = "ios", test))]
 mod rules;
 
 #[cfg(target_os = "ios")]

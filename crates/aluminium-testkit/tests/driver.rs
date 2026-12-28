@@ -1140,6 +1140,7 @@ fn a_compared_opening_can_fill_either_or_both_sides_of_the_work_area() {
         ((1024., 800.), (1024., 720.)),
         ((1280., 661.), (1100., 661.)),
         ((1024., 661.), (1024., 661.)),
+        ((1023.5, 660.5), (1024., 661.)),
     ] {
         let mut target = opened_at(&scenario, room, actual);
         run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
@@ -1147,7 +1148,7 @@ fn a_compared_opening_can_fill_either_or_both_sides_of_the_work_area() {
 }
 
 #[test]
-fn a_reduced_side_must_fill_the_work_area_with_only_frame_overhang() {
+fn a_reduced_side_must_fill_the_work_area_with_only_rounding() {
     let scenario = Scenario::new("opened", wrapping).snapshot("opened");
     for (room, actual) in [
         ((1280., 800.), (1024., 720.)),
@@ -1158,6 +1159,9 @@ fn a_reduced_side_must_fill_the_work_area_with_only_frame_overhang() {
         ((1024., 661.), (1101., 661.)),
         ((1024., 661.), (1084., 661.)),
         ((1024., 661.), (1029., 661.)),
+        ((1024., 661.), (1028., 661.)),
+        ((1023.49, 661.), (1024., 661.)),
+        ((1024., 660.49), (1024., 661.)),
         ((1024., 661.), (1024., 666.)),
         ((1., 1.), (300., 200.)),
     ] {
@@ -1175,14 +1179,14 @@ fn a_resize_at_step_zero_keeps_the_ids_from_opening_and_cannot_hide_a_wrong_size
     use aluminium_testkit::examples::{scenario, Example};
     let mut theme = scenario(Example::named("theme-rs"));
     theme.steps.truncate(1);
-    let mut target = opened_at(&theme, (1024., 800.), (1028., 720.));
+    let mut target = opened_at(&theme, (1024., 800.), (1024., 720.));
     run(&theme, &mut target).unwrap_or_else(|e| panic!("{e}"));
 
     // Windows 2025 on a 1024x768 desktop with a 48-pixel taskbar.
     let mut tracked = opened_at(&theme, (1028., 681.), (1028., 681.));
     run(&theme, &mut tracked).unwrap_or_else(|e| panic!("{e}"));
 
-    let mut wrong = opened_at(&theme, (1024., 800.), (1028., 719.));
+    let mut wrong = opened_at(&theme, (1024., 800.), (1024., 719.));
     let error = run(&theme, &mut wrong).expect_err("height changed too");
     assert!(error.message.contains("content size"), "{error}");
 }

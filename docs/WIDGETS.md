@@ -743,12 +743,11 @@ Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
   .gap(8).align('center')
 ```
 
-Nothing measures a native switch; its intrinsic size is a fixed 54×24 on
-every platform (the natural `NSSwitch` footprint). A themed one is as wide
-as the track its design kit draws, at least 24 tall. When the native control's own
-size differs from the frame, the backend may center it at its natural size
-rather than stretch it — AppKit does exactly that, since a stretched
-`NSSwitch` draws distorted.
+AppKit measures the switch after applying its control size. The headless
+reference uses the same footprints of 44×20 for Small, 54×24 for Regular
+and 64×28 for Large. If the app gives it a different frame, AppKit centers
+the switch at its natural size because stretching it distorts the drawing.
+A themed switch is as wide as the track its design kit draws, at least 24 tall.
 
 Backends: AppKit `NSSwitch`; GTK `GtkSwitch`; Win32 `BUTTON`
 (`BS_AUTOCHECKBOX` with empty text) — a documented fallback, since Win32
