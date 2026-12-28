@@ -57,6 +57,12 @@ oxc = { version = "0.142", features = ["transformer", "codegen", "semantic"] }
 [profile.dev]
 debug = "line-tables-only"
 
+# On MSVC, unoptimised QuickJS frames exhaust the script stack at modest
+# recursion depths. Optimise the interpreter in debug apps and tests so
+# the existing stack guard still protects small threads.
+[profile.dev.package.rquickjs-sys]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 strip = true

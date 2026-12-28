@@ -460,6 +460,26 @@ impl<D: TestDriverExt> DriverTarget<D> {
         target
     }
 
+    /// As [`new`](Self::new), for a driver that is not compared with the
+    /// reference ([`compare`](Self::compare) is off; the ids still have to
+    /// agree). The platform may have opened a window smaller than the app
+    /// asks for, on a screen that is too small for it. Its core built the
+    /// app at the size asked for and was told the real one then, so the
+    /// reference goes the same way: a view that depends on the width builds
+    /// the same widgets under the same ids. With the comparison on, such a
+    /// size is a difference like any other.
+    pub fn uncompared(driver: D, shadow_app: App) -> Self {
+        let mut target = Self::new(driver, shadow_app);
+        target.compare = false;
+        target.driver.pump(target.settle);
+        let windows: Vec<WindowId> = target.shadow.ui.windows.keys().copied().collect();
+        for window in windows {
+            target.follow_platform_size(window);
+        }
+        target.retire();
+        target
+    }
+
     /// `input` with the ids the shadow gave the toolbar or status item it
     /// names, which the driver needs (`None` when the shadow has no native
     /// item of that title: the backend lacks the capability, and the
@@ -505,8 +525,9 @@ impl<D: TestDriverExt> DriverTarget<D> {
     }
 
     /// Resize the shadow's `window` to the content size the platform gave
-    /// it, where the driver reads one back and it differs. Only after a
-    /// scale change: the platform may then resize the window on its own
+    /// it, where the driver reads one back and it differs. Only at the
+    /// start of an uncompared run ([`uncompared`](Self::uncompared)) and
+    /// after a scale change: the platform may then resize the window on its own
     /// (Windows keeps a window inside the screen, so 1000 points at 2x on a
     /// 1024-pixel screen come back about half as wide), and the app sees
     /// that size, so the reference must too, or one side builds a compact

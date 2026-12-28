@@ -8,7 +8,7 @@
 // `ask` is the session (crates/aluminium-capi/src/dev/script.rs lists what it
 // is asked); it knows which files belong to a version, and which are pinned.
 
-import { sep } from 'node:path';
+import { dirname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const BUN = typeof Bun !== 'undefined';
@@ -47,10 +47,11 @@ function known(dev) {
  */
 export async function devHost({ root, entry, aluminium, adapter, ask, reply }) {
   const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
-  const base = root.endsWith(sep) ? root : root + sep;
+  const nativeBase = root.endsWith(sep) ? root : root + sep;
+  const base = BUN ? bunPath(nativeBase) : nativeBase;
   const source = (version, path) => ask({ type: 'source', version, path }).text ?? null;
   const loader = { base, entry, aluminium, ask, source, last: null };
-  const { load, mapStack } = BUN ? bunLoader(loader) : await nodeLoader(loader);
+  const { load, mapStack } = BUN ? bunLoader(loader, nativeBase) : await nodeLoader(loader);
   return {
     root: base,
     entry,
@@ -163,9 +164,24 @@ function nodeFailure(error, { last, source, base }) {
 // its name, with what it imports written out. That moves what follows on the
 // same line: `mapStack` has the columns of the file on disk.
 
-function bunLoader(loader) {
+// Rust canonicalises Windows paths with a verbatim prefix that Bun cannot
+// import. Keep it where ordinary Win32 lookup could fail or name another
+// file. MAX_PATH counts UTF-16 units including the terminating zero.
+function bunPath(file) {
+  if (!file.startsWith('\\\\?\\')) return file;
+  let plain = file.slice(4);
+  if (/^UNC\\/i.test(plain)) plain = '\\\\' + plain.slice(4);
+  else if (!/^[a-z]:\\/i.test(plain)) return file;
+  if (plain.length >= 260 || /[ .](?:\\|$)/.test(plain)) return file;
+  if (/\\(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|\\|$)/i.test(plain)) return file;
+  return plain;
+}
+
+function bunLoader(loader, nativeBase) {
   const { base, ask } = loader;
   const transpiler = new Bun.Transpiler({ loader: 'ts' });
+  // Virtual names share one spelling of the root for stack mapping.
+  // For disk lookups decide on the complete path, which may be much longer.
   const fileOf = (path) => base + path.split('/').join(sep);
   const marked = (path, mark) => fileOf(path).replace(/(\.m?[tj]s)$/, `.alu-g${mark}$1`);
   /** What was written out, by the name of the module and the line. */
@@ -180,12 +196,13 @@ function bunLoader(loader) {
     if (specifier.startsWith('aluminium/')) return inPackage(specifier);
     if (isRelative(specifier)) {
       const { path, file } = resolveIn(loader, version, from, specifier);
-      if (path === undefined) return file;
+      if (path === undefined) return bunPath(file);
       wanted.push(path);
       return marked(path, mark);
     }
     try {
-      return Bun.resolveSync(specifier, fileOf(from).slice(0, fileOf(from).lastIndexOf(sep)));
+      const dir = dirname(nativeBase + from.split('/').join(sep));
+      return bunPath(Bun.resolveSync(specifier, bunPath(dir)));
     } catch {
       throw notFound(loader, version, from, specifier);
     }

@@ -22,11 +22,11 @@ use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSApplication, NSColor, NSColorPanel, NSColorPanelMode,
     NSColorSpace, NSColorWell, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
-    NSEventModifierFlags, NSEventType, NSView, NSWindow,
+    NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSEventType, NSView, NSWindow,
 };
 use objc2_foundation::{
-    NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes,
-    NSString, NSSystemTimeZoneDidChangeNotification, NSTimeZone, NSTimer,
+    NSDate, NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSSystemTimeZoneDidChangeNotification, NSTimeZone, NSTimer,
 };
 
 use super::common::{
@@ -54,6 +54,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_fields_calendar_goes_with_the_field",
         a_fields_calendar_goes_with_the_field,
+    ),
+    (
+        "pickers::only_the_owning_field_has_calendar_focus",
+        only_the_owning_field_has_calendar_focus,
     ),
     (
         "pickers::a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them",
@@ -90,6 +94,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_drag_whose_release_never_comes_is_one_choice",
         a_drag_whose_release_never_comes_is_one_choice,
+    ),
+    (
+        "pickers::a_lost_release_ends_a_drag_that_has_a_loop_of_its_own",
+        a_lost_release_ends_a_drag_that_has_a_loop_of_its_own,
+    ),
+    (
+        "pickers::a_queued_key_cannot_end_a_held_or_backlogged_drag",
+        a_queued_key_cannot_end_a_held_or_backlogged_drag,
     ),
     (
         "pickers::another_well_commits_the_first",
@@ -495,6 +507,16 @@ fn a_field_reports_what_is_typed() {
     driver.simulate_locale(None);
 }
 
+fn assert_picker_window_key(driver: &MacosTestDriver) {
+    let host = driver.window(WINDOW).unwrap();
+    let key = NSApplication::sharedApplication(mtm()).keyWindow().unwrap();
+    assert!(std::ptr::eq(&*host, &*key));
+    assert!(
+        host.isKeyWindow(),
+        "the window must still accept the next click"
+    );
+}
+
 fn a_fields_calendar_opens_and_closes() {
     let mut driver = app(|| {
         let date = signal(day("2024-10-16"));
@@ -515,25 +537,43 @@ fn a_fields_calendar_opens_and_closes() {
             .into()
     });
     let field = date_picker(&driver);
+    let id = only(&driver, WidgetKind::DatePicker);
     // The key that closes it is no button's.
     for (key, button) in [(Key::Escape, "cancel"), (Key::Enter, "ok")] {
         open_calendar(&mut driver, &field);
         // Its keyboard is the field's.
-        let id = only(&driver, WidgetKind::DatePicker);
         assert!(driver.snapshot(id).unwrap().focused);
         post_key(&mut driver, key);
         assert_eq!(overlay(), None, "{key:?} closes it");
+        assert_picker_window_key(&driver);
+        assert!(
+            driver.snapshot(id).unwrap().focused,
+            "{key:?} returns to the field"
+        );
         assert_eq!(take_log(), [""; 0], "{key:?}");
         post_key(&mut driver, key);
         assert_eq!(take_log(), [button]);
     }
     assert!(a_date(&driver, "2024-10-16"));
+    // On some systems AppKit takes a queued Escape before the window
+    // sees it. Exercise the window's own handling and reopen by click.
+    open_calendar(&mut driver, &field);
+    driver
+        .send_key(WINDOW, Key::Escape, Modifiers::NONE)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(overlay(), None, "direct Escape");
+    assert_picker_window_key(&driver);
+    assert!(driver.snapshot(id).unwrap().focused);
+    assert_eq!(take_log(), [""; 0]);
     // An arrow key in it changes the date.
     open_calendar(&mut driver, &field);
     post_key(&mut driver, Key::ArrowDown);
     assert!(!a_date(&driver, "2024-10-16"), "{:?}", text_of(&field));
     assert!(overlay().is_some());
     post_key(&mut driver, Key::Escape);
+    assert_eq!(overlay(), None);
+    assert_picker_window_key(&driver);
     assert_eq!(take_log(), [""; 0]);
 }
 
@@ -561,14 +601,16 @@ fn a_fields_calendar_goes_with_the_field() {
                 there.set(true);
             }))
             .child(Button::new("other date").on_click(move || date.set(day("2025-02-03"))))
-            .child(
-                Column::new()
-                    .hidden(around)
-                    .child(Dyn::new(move || match there.get() {
-                        true => DatePicker::new(date).enabled(enabled).hidden(hidden).into(),
-                        false => Text::new("gone").into(),
-                    })),
-            )
+            .child(Column::new().hidden(around).child(Dyn::new(move || {
+                match there.get() {
+                    true => DatePicker::new(date)
+                        .enabled(enabled)
+                        .hidden(hidden)
+                        .on_change(|d| log(format!("date {d:?}")))
+                        .into(),
+                    false => Text::new("gone").into(),
+                }
+            })))
             .child(TextInput::new())
             .into()
     });
@@ -582,7 +624,9 @@ fn a_fields_calendar_goes_with_the_field() {
         open_calendar(&mut driver, &field);
         press(&mut driver, name);
         assert_eq!(overlay(), None, "{name}");
+        assert_picker_window_key(&driver);
         assert!(a_date(&driver, "2024-10-16"), "{name}: no choice");
+        assert_eq!(take_log(), [""; 0], "{name}");
         let focused = driver
             .widget_ids()
             .into_iter()
@@ -600,6 +644,61 @@ fn a_fields_calendar_goes_with_the_field() {
     assert!(overlay().is_some());
     assert_eq!(text_of(&field), "AD 2025-02-03 00:00:00");
     press(&mut driver, "disable");
+    assert_eq!(overlay(), None);
+    assert!(a_date(&driver, "2025-02-03"));
+    assert_eq!(take_log(), [""; 0]);
+}
+
+/// A calendar can cover multiple fields. Disabling a neighbour must
+/// leave the calendar open and the focus on the original field.
+fn only_the_owning_field_has_calendar_focus() {
+    for (own, count, bottom) in [(0, 3, false), (1, 3, false), (2, 3, false), (6, 7, true)] {
+        let mut driver = app(move || {
+            let date = signal(day("2024-10-16"));
+            let fields = (0..count).map(|i| {
+                let enabled = signal(true);
+                let field = DatePicker::new(date).enabled(enabled);
+                // Also exercise a field wider than the calendar.
+                let field = if bottom { field.width(200.0) } else { field };
+                Row::new()
+                    .gap(120.0)
+                    .child(field)
+                    .child(Button::new(format!("disable {i}")).on_click(move || enabled.set(false)))
+            });
+            let mut column = Column::new().padding(20.0).gap(2.0);
+            if bottom {
+                column = column.child(Spacer::new()).grow();
+            }
+            fields.fold(column, Column::child).into()
+        });
+        // At the bottom of the screen AppKit pushes the panel upwards.
+        if bottom {
+            driver
+                .window(WINDOW)
+                .unwrap()
+                .setFrameOrigin(NSPoint::new(60.0, 0.0));
+            driver.run_for(SETTLE);
+        }
+        let ids = of_kind(&driver, WidgetKind::DatePicker);
+        let view = driver.view(ids[own]).unwrap();
+        open_calendar(&mut driver, &view.downcast::<NSDatePicker>().unwrap());
+        let focused = |driver: &MacosTestDriver| -> Vec<usize> {
+            (0..count)
+                .filter(|&i| driver.snapshot(ids[i]).unwrap().focused)
+                .collect()
+        };
+        assert_eq!(focused(&driver), [own]);
+        // Disable the owner last.
+        for i in (1..=count).map(|offset| (own + offset) % count) {
+            assert!(overlay().is_some(), "{own}: open until {i}");
+            assert_eq!(focused(&driver), [own], "before {i}");
+            let id = find_text(&driver, &format!("disable {i}"));
+            driver.perform(id, NativeAction::Click);
+            driver.run_for(SETTLE);
+        }
+        assert_eq!(overlay(), None, "{own}");
+        assert!(focused(&driver).is_empty(), "{own}");
+    }
 }
 
 fn a_date_outside_the_limits_is_shown_and_a_choice_is_kept_in_them() {
@@ -1038,6 +1137,104 @@ fn a_drag_whose_release_never_comes_is_one_choice() {
     }
 }
 
+/// Take only events that a tracking loop is interested in.
+fn tracking_event(mask: NSEventMask, seconds: f64) -> Option<Retained<NSEvent>> {
+    NSApplication::sharedApplication(mtm()).nextEventMatchingMask_untilDate_inMode_dequeue(
+        mask,
+        Some(&NSDate::dateWithTimeIntervalSinceNow(seconds)),
+        // SAFETY: AppKit's immutable mode constant.
+        unsafe { NSEventTrackingRunLoopMode },
+        true,
+    )
+}
+
+/// In a tracking loop that takes only the drag's events, the next
+/// unrelated event waits in the queue and never becomes current.
+fn a_lost_release_ends_a_drag_that_has_a_loop_of_its_own() {
+    let next = |kind: NSEventType| match kind {
+        NSEventType::KeyDown => {
+            let window = NSApplication::sharedApplication(mtm()).keyWindow();
+            post_key_event(&window.expect("a key window"), kind, 125, "\u{f701}");
+        }
+        kind => post_pointer(&panel(), kind, NSPoint::new(60.0, 60.0)),
+    };
+    for (kind, old_key) in [
+        (NSEventType::MouseMoved, false),
+        (NSEventType::KeyDown, false),
+        (NSEventType::LeftMouseDown, false),
+        (NSEventType::MouseMoved, true),
+    ] {
+        let mut driver = two_wells(ColorUpdate::OnCommit);
+        let a = well(&driver, 0);
+        click_well(&mut driver, &a);
+        take_log();
+        if old_key {
+            // The tracking loop will leave this earlier key waiting even
+            // after the drag and the next pointer move have arrived.
+            next(NSEventType::KeyDown);
+        }
+        let drag = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+        for color in [GREEN, BLUE] {
+            next(NSEventType::LeftMouseDragged);
+            assert!(tracking_event(drag, 0.5).is_some());
+            panel().setColor(&ns(color));
+            assert!(tracking_event(drag, 0.25).is_none());
+            assert_eq!(take_log(), [""; 0], "{kind:?}: the drag goes on");
+        }
+        next(kind);
+        assert!(tracking_event(drag, 0.5).is_none());
+        assert_eq!(take_log(), ["A 0000FFFF"], "{kind:?}");
+        // The event still belongs to AppKit. Take it out here so the
+        // extra press cannot start a real drag without a release.
+        if old_key {
+            assert!(tracking_event(NSEventMask::KeyDown, 0.0).is_some());
+        }
+        assert!(tracking_event(NSEventMask(1 << kind.0), 0.0).is_some());
+        driver.run_for(SETTLE);
+        assert_eq!(take_log(), [""; 0], "{kind:?}: once");
+    }
+}
+
+/// A key can arrive while the user is holding the button, or before
+/// AppKit has processed the whole drag. Neither is a lost release.
+fn a_queued_key_cannot_end_a_held_or_backlogged_drag() {
+    for held in [true, false] {
+        let mut driver = two_wells(ColorUpdate::OnCommit);
+        let a = well(&driver, 0);
+        click_well(&mut driver, &a);
+        let id = of_kind(&driver, WidgetKind::ColorWell)[0];
+        let at = NSPoint::new(50.0, 50.0);
+        take_log();
+        post_pointer(&panel(), NSEventType::LeftMouseDragged, at);
+        assert!(tracking_event(NSEventMask::LeftMouseDragged, 0.5).is_some());
+        if held {
+            driver.perform(
+                id,
+                NativeAction::SetColor {
+                    color: GREEN,
+                    committed: false,
+                },
+            );
+        } else {
+            panel().setColor(&ns(GREEN));
+        }
+        post_key_event(&panel(), NSEventType::KeyDown, 125, "\u{f701}");
+        if !held {
+            post_pointer(&panel(), NSEventType::LeftMouseUp, at);
+        }
+        assert!(tracking_event(NSEventMask::LeftMouseDragged, 0.25).is_none());
+        assert_eq!(take_log(), [""; 0], "held: {held}");
+        assert!(tracking_event(NSEventMask::KeyDown, 0.0).is_some());
+        if held {
+            choose(&mut driver, id, GREEN, true);
+        } else {
+            assert!(tracking_event(NSEventMask::LeftMouseUp, 0.0).is_some());
+            driver.run_for(SETTLE);
+        }
+        assert_eq!(take_log(), ["A 00FF00FF"], "held: {held}");
+    }
+}
+
 /// A busy app gets the events of a drag late, when the user has let go of
 /// the button already. It is over with its last event, not before.
 fn a_drag_heard_late_is_still_one_choice() {
@@ -1292,6 +1489,8 @@ fn drawn_from_to(shot: &WindowCapture, scale: f64, y: f64) -> (f64, f64) {
 /// are. AppKit draws the stepper 4pt outside the frame of a subclass that
 /// overrides a mouse method.
 fn fields_line_up_with_text_fields() {
+    use aluminium_core::protocol::{DateParts, DateStyle};
+
     let mut driver = app(|| {
         let at = signal("2024-10-17T09:30".parse::<DateTime>().unwrap());
         let time = signal(at.get_untracked().time);
@@ -1310,32 +1509,47 @@ fn fields_line_up_with_text_fields() {
         driver.run_for(SETTLE);
         let shot = driver.capture_window(WINDOW).unwrap();
         let scale = f64::from(shot.width) / window.contentView().unwrap().bounds().size.width;
-        let edges = |id: WidgetId| {
-            let frame = driver.snapshot(id).unwrap().frame;
-            // Clear of the text and of the stepper's arrows.
-            let y = f64::from(frame.y + frame.height) - 5.0;
-            (frame, drawn_from_to(&shot, scale, y))
-        };
-        // How far outside its frame a widget is drawn, left and right.
-        let outside = |id: WidgetId| {
-            let (frame, (left, right)) = edges(id);
-            let (x, width) = (f64::from(frame.x), f64::from(frame.width));
-            (x - left, right - x - width)
-        };
-        let text = outside(only(&driver, WidgetKind::TextInput));
+        let input = only(&driver, WidgetKind::TextInput);
         let pickers = of_kind(&driver, WidgetKind::DatePicker);
-        assert_eq!(pickers.len(), 3);
-        for id in pickers {
-            let drawn = outside(id);
-            assert_eq!(drawn.0, text.0, "{name}: the left edge of {id}");
-            // A text field's border is just outside its frame, a stepper's
-            // just inside.
-            assert!(
-                (text.1 - 1.0..=text.1).contains(&drawn.1),
-                "{name}: {id} is drawn {}pt outside on the right, a text field {}pt",
-                drawn.1,
-                text.1
-            );
+        let parts = [DateParts::Date, DateParts::Time, DateParts::DateAndTime];
+        assert_eq!(pickers.len(), parts.len());
+        for middle in [true, false] {
+            // Check the straight sides and the row near the bottom independently.
+            let outside = |id: WidgetId| {
+                let frame = driver.snapshot(id).unwrap().frame;
+                let y = frame.y
+                    + if middle {
+                        frame.height / 2.0
+                    } else {
+                        frame.height - 5.0
+                    };
+                let (left, right) = drawn_from_to(&shot, scale, f64::from(y));
+                let x = f64::from(frame.x);
+                (x - left, right - x - f64::from(frame.width))
+            };
+            let text = outside(input);
+            for (&id, parts) in pickers.iter().zip(parts) {
+                let size = driver.core().metrics().date_picker_size(
+                    parts,
+                    DateStyle::Field,
+                    ControlSize::Regular,
+                );
+                // The driver must report the slot the column assigned, even
+                // when AppKit needs a wider view to paint it.
+                let frame = driver.snapshot(id).unwrap().frame;
+                assert_eq!((frame.x, frame.width), (20.0, size.width), "{id}");
+                let drawn = outside(id);
+                let row = if middle { "middle" } else { "bottom" };
+                assert_eq!(drawn.0, text.0, "{name}: the left edge of {id} ({row})");
+                // A text field's border is just outside its frame, a stepper's
+                // just inside.
+                assert!(
+                    (text.1 - 1.0..=text.1).contains(&drawn.1),
+                    "{name}: {id} is drawn {}pt outside on the right ({row}), a text field {}pt",
+                    drawn.1,
+                    text.1
+                );
+            }
         }
     }
 }

@@ -1540,7 +1540,7 @@ fn is_focused(view: &NSView) -> bool {
 }
 
 fn ns_frame(view: &NSView) -> Rect {
-    let frame = view.frame();
+    let frame = super::pickers::field_outsets(view).slot(view.frame());
     Rect::new(
         frame.origin.x as f32,
         frame.origin.y as f32,
