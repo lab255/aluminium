@@ -421,6 +421,17 @@ fn error_text(error: &Value, dir: &Path) -> String {
 // ---------------------------------------------------------------------------
 // `--bench`.
 
+/// Publish a complete save in the bench copy. Truncating the watched
+/// entry in place can look like a save of an empty module if the writer
+/// is descheduled for longer than the watcher's quiet period.
+fn save_bench_entry(entry: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let staged = entry.with_added_extension("alu-save");
+    std::fs::File::create_new(&staged)?.write_all(text.as_bytes())?;
+    std::fs::rename(staged, entry)
+}
+
 /// Save the entry file `n` times, in a copy that the watcher looks at.
 fn bench(session: &DevSession, timing: Timing, n: u32) {
     let client = session.client(Rights::READ | Rights::REPLACE);
@@ -453,6 +464,7 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
             entry_text = text;
         }
     }
+    let entry = dir.join(entry);
     let (watched, looked_at) = (session.clone(), dir.clone());
     std::thread::spawn(move || follow(&watched, &looked_at, timing, false));
     std::thread::sleep(timing.poll * 3);
@@ -470,7 +482,7 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
         // Not in step with the poll.
         std::thread::sleep(timing.poll.mul_f64(f64::from(i * 37 % 100) / 100.0));
         let saved = Instant::now();
-        if let Err(e) = write(&entry, &format!("{entry_text}\n// {i}\n")) {
+        if let Err(e) = save_bench_entry(&entry, &format!("{entry_text}\n// {i}\n")) {
             eprintln!("alu dev: --bench: {e}");
             break;
         }
@@ -520,6 +532,24 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
         };
         println!("{name:<26} {:>8.1} {:>8.1}", at(0.5), at(0.95));
     }
+}
+
+/// Keep a second name for the file the watcher was reading. A save
+/// that truncated that file in place would change both names.
+#[test]
+fn a_bench_save_replaces_the_file_in_one_step() {
+    let dir = std::env::temp_dir().join(format!("alu bench save {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("app.ts");
+    let previous = dir.join("previous");
+    std::fs::write(&entry, "first").unwrap();
+    std::fs::hard_link(&entry, &previous).unwrap();
+    save_bench_entry(&entry, "second").unwrap();
+    let before = std::fs::read_to_string(previous).unwrap();
+    let after = std::fs::read_to_string(entry).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(before, "first");
+    assert_eq!(after, "second");
 }
 
 /// On Windows the old process stays alive waiting for the new one. Its
