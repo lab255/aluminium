@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WindowCapture};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{ColorUpdate, Date};
+use aluminium_core::protocol::{ColorUpdate, Date, Mutation, Prop};
 use aluminium_core::{
     show_alert, AlertBehavior, AlertOptions, ButtonRole, DatePicker, DatePickerStyle, Rgba,
     WidgetId, WidgetKind, WindowId,
@@ -54,6 +54,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_fields_calendar_goes_with_the_field",
         a_fields_calendar_goes_with_the_field,
+    ),
+    (
+        "pickers::a_calendar_closes_before_a_hosted_pane_collapses",
+        a_calendar_closes_before_a_hosted_pane_collapses,
+    ),
+    (
+        "pickers::a_calendar_closes_before_a_hosted_pane_toggles",
+        a_calendar_closes_before_a_hosted_pane_toggles,
     ),
     (
         "pickers::only_the_owning_field_has_calendar_focus",
@@ -647,6 +655,87 @@ fn a_fields_calendar_goes_with_the_field() {
     assert_eq!(overlay(), None);
     assert!(a_date(&driver, "2025-02-03"));
     assert_eq!(take_log(), [""; 0]);
+}
+
+fn a_calendar_closes_before_a_hosted_pane_collapses() {
+    collapse_with_calendar(false);
+}
+
+fn a_calendar_closes_before_a_hosted_pane_toggles() {
+    collapse_with_calendar(true);
+}
+
+fn collapse_with_calendar(toggle: bool) {
+    use aluminium_core::protocol::{PaneRole, SplitPane};
+    use aluminium_core::{Pane, SplitView};
+
+    for index in [0, 2] {
+        take_log();
+        let mut driver = driver(
+            App::new().window(
+                Window::new("Dates", || {
+                    let pane = || {
+                        Pane::new(
+                            Column::new().padding(24.0).child(
+                                DatePicker::new(signal(day("2024-10-16")))
+                                    .on_change(|_| log("changed")),
+                            ),
+                        )
+                        .collapsible()
+                    };
+                    SplitView::new()
+                        .pane(pane().size(220.0).sidebar())
+                        .pane(Pane::new(Text::new("Content")).size(360.0))
+                        .pane(pane().inspector())
+                        .into()
+                })
+                .size(900.0, 500.0),
+            ),
+        );
+        let controller = driver.sidebar_controller(WINDOW).expect("hosted split");
+        let item = controller.splitViewItems().objectAtIndex(index);
+        let fields = of_kind(&driver, WidgetKind::DatePicker);
+        let field = driver
+            .view(fields[index / 2])
+            .unwrap()
+            .downcast::<NSDatePicker>()
+            .unwrap();
+        assert!(!item.isCollapsed());
+        open_calendar(&mut driver, &field);
+        if toggle {
+            // Send the action directly, as a menu can, bypassing the toolbar.
+            // SAFETY: both actions accept a nil sender.
+            unsafe {
+                if index == 0 {
+                    controller.toggleSidebar(None);
+                } else {
+                    controller.toggleInspector(None);
+                }
+            }
+        } else {
+            let mut panes = vec![
+                SplitPane::new(220.0)
+                    .role(PaneRole::Sidebar)
+                    .collapsible(true),
+                SplitPane::new(360.0),
+                SplitPane::new(318.0)
+                    .role(PaneRole::Inspector)
+                    .collapsible(true),
+            ];
+            panes[index].collapsed = true;
+            panes[index].size = 0.0;
+            let id = only(&driver, WidgetKind::SplitView);
+            driver.apply(vec![Mutation::SetProp {
+                id,
+                prop: Prop::SplitPanes(panes),
+            }]);
+        }
+        assert_eq!(overlay(), None, "as pane {index} starts collapsing");
+        assert!(driver.pump_until(Duration::from_secs(3), |_| item.isCollapsed()));
+        driver.run_for(SETTLE);
+        assert_eq!(overlay(), None);
+        assert_eq!(take_log(), [""; 0]);
+    }
 }
 
 /// A calendar can cover multiple fields. Disabling a neighbour must
