@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSStatusItem, NSView,
 };
 use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
-use objc2_foundation::{NSError, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
+use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
 use super::driver::MacosTestDriver;
 use super::log_view::LogStats;
@@ -342,26 +342,9 @@ impl MacosTestDriver {
             .ok_or_else(|| format!("{id} is not a web view"))?;
         let result: Rc<std::cell::RefCell<Option<Result<String, String>>>> = Rc::default();
         let slot = result.clone();
-        let wrapped = format!("String((function () {{ return ({script}); }})())");
-        let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-            // SAFETY: WebKit passes a retained-for-the-call object or nil.
-            let answer = match unsafe { (value.as_ref(), error.as_ref()) } {
-                (_, Some(error)) => Err(aluminium_apple_web::page_text(
-                    &error.localizedDescription(),
-                )),
-                (Some(value), None) => Ok(value
-                    .downcast_ref::<NSString>()
-                    .map(aluminium_apple_web::page_text)
-                    .unwrap_or_default()),
-                (None, None) => Ok(String::new()),
-            };
+        aluminium_apple_web::script_result(&view, script, move |answer| {
             *slot.borrow_mut() = Some(answer);
         });
-        // SAFETY: evaluating a script on the main thread; the block is
-        // copied by WebKit.
-        unsafe {
-            view.evaluateJavaScript_completionHandler(&NSString::from_str(&wrapped), Some(&done))
-        };
         let deadline = Instant::now() + timeout;
         while result.borrow().is_none() && Instant::now() < deadline {
             self.pump_slice(Duration::from_millis(10));

@@ -573,6 +573,7 @@ pub fn scenarios() -> Vec<Scenario> {
         capture_keeps_focus(),
         key_down(),
         tab_order_after_reorder(),
+        tab_after_insert_and_hide(),
         insert_before(),
         key_equivalents_and_roles(),
         surface_shortcuts(),
@@ -591,6 +592,7 @@ pub fn scenarios() -> Vec<Scenario> {
         ime_tab(),
         ime_primary_return(),
         ime_cancel(),
+        ime_reconvert(),
         scale(),
         system_appearance(),
         window_appearance_override(),
@@ -1326,6 +1328,7 @@ fn key_down() -> Scenario {
     Scenario::new("key-down", || {
         window("Keys", || {
             let last = signal(String::from("none"));
+            let presses = signal(0u32);
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
@@ -1335,9 +1338,13 @@ fn key_down() -> Scenario {
                         .a11y_label("Canvas")
                         .test_id("canvas")
                         .height(80.0)
-                        .on_key_down(move |key, _| last.set(format!("{key:?}"))),
+                        .on_key_down(move |key, _| {
+                            presses.update(|n| *n += 1);
+                            last.set(format!("{key:?}"));
+                        }),
                 )
                 .child(Text::dynamic(move || format!("last key {}", last.get())))
+                .child(Text::dynamic(move || format!("presses {}", presses.get())))
                 .into()
         })
     })
@@ -1385,6 +1392,49 @@ fn tab_order_after_reorder() -> Scenario {
     .expect_focused(Locator::placeholder("field a"), true)
     .key_with(Key::Tab, Modifiers::SHIFT)
     .expect_focused(Locator::placeholder("field b"), true)
+}
+
+/// Check the key loop independently of the accessibility dump. The
+/// middle field is new, the other two are moved, and one is then hidden.
+fn tab_after_insert_and_hide() -> Scenario {
+    let field = |n| Locator::placeholder(format!("entry {n}"));
+    Scenario::new("tab-after-insert-and-hide", || {
+        window("Key loop", || {
+            let rows = signal(vec![1, 3]);
+            let hidden = signal(false);
+            Column::new()
+                .child(
+                    Button::new("Change")
+                        .shortcut(Shortcut::primary('r'))
+                        .on_click(move || rows.set(vec![3, 2, 1])),
+                )
+                .child(Button::new("Hide").on_click(move || hidden.set(true)))
+                .child(aluminium_core::list_keyed(
+                    move || rows.get(),
+                    |r| *r,
+                    move |_, r| {
+                        let middle = *r == 2;
+                        TextInput::new()
+                            .placeholder(format!("entry {r}"))
+                            .hidden(move || middle && hidden.get())
+                            .into()
+                    },
+                ))
+                .into()
+        })
+    })
+    // Reorder from the keyboard without moving focus to a button.
+    .focus(field(3))
+    .key_with(Key::Character('r'), Modifiers::PRIMARY)
+    .expect_focused(field(3), true)
+    .key(Key::Tab)
+    .expect_focused(field(2), true)
+    .key(Key::Tab)
+    .expect_focused(field(1), true)
+    .click("Hide")
+    .focus(field(1))
+    .key_with(Key::Tab, Modifiers::SHIFT)
+    .expect_focused(field(3), true)
 }
 
 /// A widget inserted mid-list is created `before` its next sibling.
@@ -1797,8 +1847,12 @@ fn selectable() -> Scenario {
 }
 
 fn ime_app() -> App {
-    window("IME", || {
-        let text = signal(String::from("draft"));
+    ime_with_text("draft")
+}
+
+fn ime_with_text(initial: &'static str) -> App {
+    window("IME", move || {
+        let text = signal(String::from(initial));
         let edits = signal(0);
         Column::new()
             .padding(16.0)
@@ -1868,11 +1922,26 @@ fn ime_primary_return() -> Scenario {
 fn ime_cancel() -> Scenario {
     Scenario::new("ime-cancel", ime_app)
         .focus(Locator::placeholder("Compose here"))
-        .compose(Locator::placeholder("Compose here"), "draftか")
+        // Replace the whole selection. Clearing the marked range need
+        // not restore the selected "draft".
+        .compose(Locator::placeholder("Compose here"), "か")
         .click("Reset")
         .cancel_composition(Locator::placeholder("Compose here"))
         .expect_text(Locator::placeholder("Compose here"), "reset")
         .snapshot("cancelled")
+}
+
+/// A user can commit the same text they started with. The commit
+/// wins over a concurrent write even when the two strings compare equal.
+fn ime_reconvert() -> Scenario {
+    let field = || Locator::placeholder("Compose here");
+    Scenario::new("ime-reconvert", || ime_with_text("東京"))
+        .focus(field())
+        .compose(field(), "とうきょう")
+        .click("Reset")
+        .commit_composition(field(), "東京")
+        .expect_text(field(), "東京")
+        .expect_shown("value \"reset\" edits 2")
 }
 
 /// `WindowScaleChanged`: at scale 1.5 the core snaps frame edges to the
@@ -2695,24 +2764,41 @@ const PAGE: &str = "about:blank?page";
 const SECOND_PAGE: &str = "about:blank?second";
 
 fn web_view() -> Scenario {
+    let first = "web message ping";
     Scenario::new("web-view", || {
         window("Web", || {
-            let last = signal(String::from("none"));
+            // Everything the page reported, in order: a label with only the
+            // last would hide a wrong order or a repeat.
+            let log = signal(Vec::<String>::new());
+            let note = move |what: String| log.update(|log| log.push(what));
+            let own_page = signal(false);
             let handle = WebViewHandle::new();
             let h = handle.clone();
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
-                .child(Text::dynamic(move || format!("web {}", last.get())))
+                .child(Text::dynamic(move || {
+                    format!("web {}", log.get().join(", "))
+                }))
                 .child(Button::new("Post").on_click(move || {
                     h.post_message("hello page");
                 }))
                 .child(
                     WebView::new("about:blank")
                         .on_navigation(|request| !request.url.starts_with("https:"))
-                        .on_navigated(move |url| last.set(format!("navigated {url}")))
-                        .on_title_changed(move |t| last.set(format!("title {t}")))
-                        .on_message(move |m| last.set(format!("message {m}")))
+                        .on_navigated(move |url| {
+                            // The headless reference shows the app's own
+                            // page without a report: leave out that one,
+                            // once, and only where it comes first.
+                            let first = log.get().is_empty() && !own_page.get();
+                            if first && url == "about:blank" {
+                                own_page.set(true);
+                            } else {
+                                note(format!("navigated {url}"));
+                            }
+                        })
+                        .on_title_changed(move |t| note(format!("title {t}")))
+                        .on_message(move |m| note(format!("message {m}")))
                         .handle(&handle)
                         .height(200.0),
                 )
@@ -2722,21 +2808,21 @@ fn web_view() -> Scenario {
     // about:blank has document scope. Exercise both message directions
     // on the app's own document before navigating to another one.
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
-    .expect_shown("web message ping")
+    .expect_shown(first)
     .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &[])
     .click("Post")
     // The page received the app's message.
     .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
     .web_navigate(Locator::nth(WidgetKind::WebView, 0), PAGE)
-    .expect_shown(&format!("web navigated {PAGE}"))
+    .expect_shown(&format!("{first}, navigated {PAGE}"))
     // Denied by the app's policy: nothing loads.
     .web_navigate(
         Locator::nth(WidgetKind::WebView, 0),
         "https://example.invalid/",
     )
-    .expect_shown(&format!("web navigated {PAGE}"))
+    .expect_shown(&format!("{first}, navigated {PAGE}"))
     .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
-    .expect_shown("web title Page")
+    .expect_shown(&format!("{first}, navigated {PAGE}, title Page"))
 }
 
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose

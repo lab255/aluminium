@@ -8,7 +8,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::{Rc, Weak};
 
 pub(super) use aluminium_apple_web::set_calm;
-use aluminium_apple_web::{origin_label, CommitOrigin, Host, ScriptDialog, WKWebView};
+use aluminium_apple_web::{CommitOrigin, Host, PageOrigin, ScriptDialog, WKWebView};
 use aluminium_core::protocol::{Event, Prop, WidgetId};
 use block2::DynBlock;
 use objc2::rc::Retained;
@@ -93,7 +93,7 @@ define_class!(
                         && parameters.allowsDirectories(),
                 )
             };
-            let origin = origin_label(frame);
+            let origin = PageOrigin::of(frame);
             self.present(WebRequest::Files(FileRequest::new(
                 origin,
                 multiple,
@@ -207,6 +207,10 @@ impl Host for Shared {
 
     fn report_when_idle(self: Rc<Self>, event: Event) {
         super::app_alert::report_when_idle(Rc::downgrade(&self), Some(event));
+    }
+
+    fn page_replaced(self: Rc<Self>, id: WidgetId) {
+        self.cancel_web_panels(id, None);
     }
 
     fn page_committed(self: Rc<Self>, id: WidgetId, origin: CommitOrigin) {

@@ -181,6 +181,8 @@ pub fn leaving(b: &mut impl Browser) {
         other.url("away")
     ));
     let response = other.request(b, "away");
+    // The server can hear of the navigation before the app does.
+    until(b, |b| !b.idle());
     b.post("queued");
     until(b, |b| b.messages().len() >= 2);
     assert_eq!(b.messages(), ["editor", "during navigation"]);

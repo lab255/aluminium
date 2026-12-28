@@ -94,6 +94,9 @@ const NATIVE_SETTLE: Duration = Duration::from_millis(250);
 thread_local! {
     /// The last panic's message and location, captured by the hook.
     static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// What the test kit said on a child's stderr, to print after its
+    /// result: a scenario that passed can have been slow.
+    static NOTES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn main() {
@@ -159,6 +162,11 @@ mod app_exit {
         std::process::exit(status)
     }
 }
+
+/// What the scenarios cannot say about a page's dialogs in UIKit.
+#[cfg(target_os = "ios")]
+#[path = "support/ios_page_dialogs.rs"]
+mod ios_page_dialogs;
 
 /// How long the parent waits for a finished or killed child's output
 /// pipes to close, before it gives up on them.
@@ -464,6 +472,9 @@ fn run_all() -> i32 {
             },
             started.elapsed().as_secs_f32()
         );
+        for note in NOTES.take() {
+            println!("    {note}");
+        }
         outcomes.push((scenario.name.clone(), outcome));
     }
     println!();
@@ -667,6 +678,10 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     };
     let stdout = collect(stdout);
     let stderr = collect(stderr);
+    NOTES.with_borrow_mut(|notes| {
+        let own = stderr.lines().filter(|l| l.starts_with("testkit: "));
+        notes.extend(own.map(str::to_owned));
+    });
     let tail = |text: &str| -> String {
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(20)..].join("\n")
@@ -862,10 +877,88 @@ fn run_one(scenario: &Scenario, mode: Mode) -> Result<(), Failure> {
 fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     let driver = aluminium_testkit::native::launch(scenario.app())
         .map_err(|e| Failure::process("the driver could not start", e))?;
+    #[cfg(target_os = "ios")]
+    let mut driver = driver;
+    #[cfg(target_os = "ios")]
+    if scenario.name == "wake" {
+        // The Post button joins its worker before the click batch ends.
+        // Also post while idle, so only the installed waker can drain it.
+        use aluminium_core::inspect::BackendTestDriver;
+        let handle = driver.driver.core().handle();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            handle.run_on_ui(move || tx.send(std::thread::current().id()).unwrap())
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+        driver.pump(Duration::from_secs(1));
+        if rx.try_recv() != Ok(std::thread::current().id()) {
+            return Err(Failure::process(
+                "idle wake",
+                "worker post did not run on the UI thread",
+            ));
+        }
+    }
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     let result = run(scenario, &mut target);
+    #[cfg(target_os = "ios")]
+    if scenario.name == "key-down" && result.is_ok() {
+        use aluminium_core::inspect::BackendTestDriver;
+        let driver = &mut target.driver.driver;
+        // The scenario has sent two single presses already.
+        let counter = driver
+            .widget_ids()
+            .into_iter()
+            .find(|&id| {
+                driver
+                    .snapshot(id)
+                    .is_some_and(|w| w.text.as_deref() == Some("presses 2"))
+            })
+            .unwrap();
+        driver.hold_key(aluminium_core::Key::ArrowDown, Duration::from_secs(1));
+        let after = driver.snapshot(counter).unwrap().text.unwrap();
+        let count: u32 = after.strip_prefix("presses ").unwrap().parse().unwrap();
+        assert!(count > 3, "key did not repeat: {after}");
+        // A single pump returns after two quiet slices, less than one
+        // repeat interval. Check for several intervals after release.
+        let until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < until {
+            driver.pump(Duration::from_millis(50));
+        }
+        assert_eq!(
+            driver.snapshot(counter).unwrap().text,
+            Some(after),
+            "key repeated after release"
+        );
+    }
+    #[cfg(target_os = "ios")]
+    if scenario.name == "window-focus" && result.is_ok() {
+        use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+        let driver = &mut target.driver.driver;
+        assert_eq!(driver.key_window_title().as_deref(), Some("Details"));
+        let button = driver
+            .widget_ids()
+            .into_iter()
+            .find(|&id| {
+                driver
+                    .snapshot(id)
+                    .is_some_and(|w| w.text.as_deref() == Some("Show details"))
+            })
+            .unwrap();
+        driver.try_perform(button, NativeAction::Focus).unwrap();
+        assert_eq!(driver.key_window_title().as_deref(), Some("Focus"));
+    }
     drop(target);
+    #[cfg(target_os = "ios")]
+    if scenario.name == "web-view" && result.is_ok() {
+        ios_page_dialogs::run();
+    }
+    #[cfg(target_os = "ios")]
+    if scenario.name == "web-view-failure" && result.is_ok() {
+        ios_page_dialogs::run_who_asks();
+    }
     result.map(drop).map_err(|e| Failure::of_error(&e))
 }
 

@@ -2,14 +2,16 @@
 //! app dialogs. Their completion blocks must run once, even on teardown.
 
 use super::*;
-use aluminium_apple_web::{CommitOrigin, ScriptDialog};
+use aluminium_apple_web::{CommitOrigin, PageOrigin, ScriptDialog};
 use aluminium_core::protocol::WidgetId;
-use objc2_app_kit::{NSTextField, NSTextView, NSView};
-use objc2_foundation::{NSPoint, NSSize};
+use objc2_app_kit::{
+    NSFont, NSFontAttributeName, NSStringDrawing, NSTextField, NSTextView, NSView,
+};
+use objc2_foundation::{NSDictionary, NSPoint, NSSize};
 
 /// A page's file input, waiting for its files.
 pub(in crate::appkit) struct FileRequest {
-    origin: String,
+    origin: PageOrigin,
     multiple: bool,
     directories: bool,
     reply: RcBlock<dyn Fn(*mut NSArray<NSURL>)>,
@@ -18,7 +20,7 @@ pub(in crate::appkit) struct FileRequest {
 
 impl FileRequest {
     pub(in crate::appkit) fn new(
-        origin: String,
+        origin: PageOrigin,
         multiple: bool,
         directories: bool,
         reply: RcBlock<dyn Fn(*mut NSArray<NSURL>)>,
@@ -69,6 +71,25 @@ impl WebPanel {
             WebRequest::Script(dialog) => dialog.cancel(),
         }
     }
+}
+
+/// The space for a line of an alert's title.
+const TITLE_WIDTH: f64 = 210.0;
+/// And for an open panel's message, in a narrow panel.
+const PANEL_WIDTH: f64 = 360.0;
+/// The most lines either takes to say who asks.
+const LINES: usize = 6;
+
+/// `origin` on lines of at most `width` points in `font`.
+fn who_asks(origin: &PageOrigin, font: &NSFont, width: f64) -> String {
+    // SAFETY: a constant of AppKit's; its value in the attributes is a font.
+    let attributes =
+        unsafe { NSDictionary::from_slices(&[NSFontAttributeName], &[font as &AnyObject]) };
+    origin.lines(LINES, |line| {
+        // SAFETY: the attributes are of the type their names ask for.
+        let size = unsafe { NSString::from_str(line).sizeWithAttributes(Some(&attributes)) };
+        size.width <= width
+    })
 }
 
 /// NSAlert lays out its entire informative text. Use a fixed-height
@@ -142,7 +163,9 @@ impl Shared {
                 open.setCanChooseFiles(!files.directories);
                 open.setCanChooseDirectories(files.directories);
                 open.setAllowsMultipleSelection(files.multiple);
-                open.setMessage(Some(&NSString::from_str(&files.origin)));
+                let font = NSFont::messageFontOfSize(0.0);
+                let origin = who_asks(&files.origin, &font, PANEL_WIDTH);
+                open.setMessage(Some(&NSString::from_str(&origin)));
                 let native = Retained::into_super(open.clone());
                 let answer = self.prepare_panel(&native, &self.take_file_answer());
                 return Built {
@@ -193,10 +216,11 @@ impl Shared {
             }
             field
         });
+        let title_font = NSFont::boldSystemFontOfSize(NSFont::systemFontSize());
         let (alert, order, answer) = self.build_alert(
             mtm,
             AlertStyle::Informational,
-            dialog.origin(),
+            &who_asks(dialog.origin(), &title_font, TITLE_WIDTH),
             &info,
             &buttons,
             suppression.as_ref(),
@@ -237,7 +261,8 @@ impl Shared {
         }
     }
 
-    /// A commit (by `page`), process exit or view removal (`None`) retires
+    /// A commit (by `page`), or an app load, process exit or view removal
+    /// (`None`), retires
     /// only that view's requests. Release the state borrow before replying to WebKit.
     pub(in crate::appkit) fn cancel_web_panels(&self, view: WidgetId, page: Option<CommitOrigin>) {
         let mut retired = Vec::new();

@@ -47,20 +47,22 @@
 //! the drivers' `page_messages`. An app never gets the handler.
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use aluminium_core::protocol::{
     Event, WebViewFailure, WebViewFailureReason, WidgetId, DEFAULT_WEB_VIEW_RESTARTS,
 };
-use aluminium_web_bridge::{Bridge, Incoming, Load};
-use block2::DynBlock;
+use aluminium_web_bridge::{is_script, Bridge, Incoming, Load};
+use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSError, NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration,
-    NSObjectProtocol, NSString, NSURL,
+    NSArray, NSError, NSInteger, NSKeyValueObservingOptions, NSObject,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes,
+    NSString, NSTimer, NSURL,
 };
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
@@ -80,6 +82,9 @@ const RECEIVED: &str = "aluminiumReceived";
 
 /// The key path observed for title changes.
 const TITLE: &str = "title";
+
+/// The key path observed for the end of a load.
+const LOADING: &str = "loading";
 
 /// Who asked for the page that a view committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +111,16 @@ pub trait Host {
     /// Send `event` to the core once the batch being applied, if any, has
     /// ended. Called with a [`WebView`] borrowed.
     fn report_when_idle(self: Rc<Self>, event: Event);
+
+    /// The app has asked for another page (`Url` or `ReloadWebView`), so what
+    /// the backend shows for this one is out of date already. It must go: a
+    /// page waiting for the user's answer would hold the load up, which WebKit
+    /// begins in the page's own process. Called with nothing borrowed, on the
+    /// run loop's next turn. Until the load commits or fails the page can open
+    /// no other dialog ([`ScriptDialog::admit`](crate::ScriptDialog::admit)).
+    fn page_replaced(self: Rc<Self>, id: WidgetId) {
+        let _ = id;
+    }
 
     /// Web view `id` shows a new document, so what the backend shows for the
     /// old one (a dialog, a file panel) is out of date. Called with nothing
@@ -152,10 +167,17 @@ pub struct WebView {
     delegate: Retained<WebDelegate>,
     controller: Retained<WKUserContentController>,
     navigations: Navigations,
-    /// The navigation of the app's latest `Url` load until it finishes or
-    /// fails: messages queued meanwhile are that page's.
+    /// The navigation of the app's latest `Url` load until it finishes, fails
+    /// or comes to nothing ([`settle`](Self::settle)): messages queued
+    /// meanwhile are that page's.
     target: Option<Retained<WKNavigation>>,
+    /// WebKit has begun that load.
+    target_started: bool,
     target_load: Load,
+    /// The load that looks are being made for ([`WebDelegate::settle_late`]).
+    looking: Option<Retained<WKNavigation>>,
+    /// How many looks were made (test driver readback).
+    looks: u32,
     /// Who asked for `target`.
     target_origin: CommitOrigin,
     /// The dialogs its pages opened. A new row begins with a page the app
@@ -170,6 +192,9 @@ pub struct WebView {
     /// The committed document has finished loading (whatever is starting
     /// over it).
     document_ready: bool,
+    /// A page has committed, and its process has not ended since: only then
+    /// can an address be a fragment of the page shown.
+    alive: bool,
     /// Messages waiting for the page to finish loading, in order.
     queued: Vec<String>,
     /// How many load failures this view has reported (test driver
@@ -205,6 +230,15 @@ pub struct WebView {
 /// How long a page must have been up, loaded, for the next end of its
 /// process to be the first again.
 const CALM: Duration = Duration::from_secs(60);
+
+/// How often to look again for a load of the app's that WebKit has not begun
+/// while it says that nothing loads, before the load counts as given up.
+const LATE_CHECKS: u32 = 10;
+
+/// The time between two of those, from when the page answers. What WebKit
+/// reports is heard between them: a main thread that was busy for longer, or
+/// an app that was paused, uses up one check, not all.
+const LATE: Duration = Duration::from_millis(100);
 
 thread_local! {
     /// [`CALM`], or what a test set in its place.
@@ -250,10 +284,11 @@ define_class!(
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
-        fn did_start(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn did_start(&self, _web_view: &WKWebView, navigation: Option<&WKNavigation>) {
             self.with_web(|web| {
                 web.provisional = true;
                 web.loaded = false;
+                web.target_started |= web.targets(navigation);
             });
         }
 
@@ -265,6 +300,7 @@ define_class!(
                 web.provisional = false;
                 web.loaded = false;
                 web.document_ready = false;
+                web.alive = true;
                 web.failed = None;
                 // What ends the target's process from here on ends the page
                 // it became, not the request for it.
@@ -329,8 +365,7 @@ define_class!(
                     web.failed = Some((failure.url.clone(), load));
                 }
                 web.target = None;
-                // SAFETY: a plain property read on the main thread.
-                if unsafe { web.view.isLoading() } {
+                if web.is_loading() {
                     return None;
                 }
                 web.loaded = web.document_ready;
@@ -420,7 +455,7 @@ define_class!(
     }
 
     impl WebDelegate {
-        // Key-value observing of the web view's `title`.
+        // Key-value observing of the web view's `title` and `loading`.
         // SAFETY: the signature matches NSObject's
         // `observeValueForKeyPath:ofObject:change:context:`.
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
@@ -431,8 +466,10 @@ define_class!(
             _change: Option<&AnyObject>,
             _context: *mut c_void,
         ) {
-            if key_path.is_none_or(|k| page_text(k) != TITLE) {
-                return;
+            match key_path.map(page_text).as_deref() {
+                Some(TITLE) => {}
+                Some(LOADING) => return self.settle_soon(),
+                _ => return,
             }
             let changed = self.with_web(|web| {
                 // SAFETY: a plain property read on the main thread.
@@ -484,6 +521,67 @@ impl WebDelegate {
         if let Some(Some((view, queued))) = ready {
             for message in queued {
                 evaluate(&view, &message);
+            }
+        }
+    }
+
+    /// `loading` has changed. WebKit can say so while the state is borrowed,
+    /// and before it calls the delegate for the same change.
+    fn settle_soon(&self) {
+        let delegate: Retained<Self> = Retained::from(self);
+        on_next_turn(move || {
+            let Some(Some(waiting)) = delegate.with_web(|web| web.not_begun()) else {
+                return delegate.settle();
+            };
+            // One row of looks for a load, however often WebKit says so.
+            let first = delegate
+                .with_web(|web| web.looking.replace(waiting.clone()).as_ref() != Some(&waiting));
+            if first == Some(true) {
+                delegate.settle_late(waiting, LATE_CHECKS);
+            }
+        });
+    }
+
+    /// WebKit says that nothing loads, but the app's load `waiting` has not
+    /// begun, most of all where it replaced another. As a rule it still
+    /// comes. It never does if the page went elsewhere just then, if only to
+    /// a fragment of itself.
+    ///
+    /// The process of the page shown begins the load, so a page that is busy
+    /// holds it up, for however long. Hence a check counts only once that
+    /// process has answered.
+    fn settle_late(&self, waiting: Retained<WKNavigation>, checks: u32) {
+        let view = self.with_web(|web| {
+            web.looks += 1;
+            web.view.clone()
+        });
+        let Some(view) = view else {
+            return;
+        };
+        let delegate: Retained<Self> = Retained::from(self);
+        when_answered(&view, move || {
+            let (delegate, waiting) = (delegate.clone(), waiting.clone());
+            after(LATE, move || {
+                let again = delegate.with_web(|web| {
+                    let same = web.not_begun().as_ref() == Some(&waiting);
+                    if (!same || checks <= 1) && web.looking.as_ref() == Some(&waiting) {
+                        web.looking = None;
+                    }
+                    same
+                });
+                match checks {
+                    _ if again != Some(true) => {}
+                    0 | 1 => delegate.settle(),
+                    _ => delegate.settle_late(waiting.clone(), checks - 1),
+                }
+            });
+        });
+    }
+
+    fn settle(&self) {
+        if let Some(Some((view, scripts))) = self.with_web(WebView::settle) {
+            for script in scripts {
+                evaluate(&view, &script);
             }
         }
     }
@@ -556,12 +654,14 @@ impl WebView {
             }
             let view = new_web_view(mtm, &configuration);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            view.addObserver_forKeyPath_options_context(
-                &delegate,
-                &NSString::from_str(TITLE),
-                NSKeyValueObservingOptions::New,
-                std::ptr::null_mut(),
-            );
+            for key in [TITLE, LOADING] {
+                view.addObserver_forKeyPath_options_context(
+                    &delegate,
+                    &NSString::from_str(key),
+                    NSKeyValueObservingOptions::New,
+                    std::ptr::null_mut(),
+                );
+            }
             (view, controller)
         };
         WebView {
@@ -570,13 +670,17 @@ impl WebView {
             controller,
             navigations: Navigations::default(),
             target: None,
+            target_started: false,
             target_load: Load::Page,
+            looking: None,
+            looks: 0,
             target_origin: CommitOrigin::Page,
             dialogs: Rc::default(),
             bridge: Bridge::default(),
             provisional: false,
             loaded: false,
             document_ready: false,
+            alive: false,
             queued: Vec::new(),
             failures_reported: 0,
             pending_failure: None,
@@ -602,6 +706,12 @@ impl WebView {
         self.failures_reported
     }
 
+    /// How often the view looked whether a load of the app's begins after
+    /// all, for tests.
+    pub fn looks(&self) -> u32 {
+        self.looks
+    }
+
     /// How many of the page's navigations the core refused, for a test
     /// driver.
     pub fn navigations_refused(&self) -> u32 {
@@ -619,6 +729,49 @@ impl WebView {
         report_pending(&self.delegate.ivars().host, self.pending_failure.take());
     }
 
+    /// Have the host end the page's dialogs ([`Host::page_replaced`]) once
+    /// nothing is borrowed.
+    fn report_replaced(&self) {
+        let delegate = self.delegate.clone();
+        on_next_turn(move || delegate.tell(|host, id| host.page_replaced(id)));
+    }
+
+    /// A load the app asked for is on its way and will replace the page.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.target.is_some() && self.target_origin == CommitOrigin::App && self.is_loading()
+    }
+
+    /// The app's load, if WebKit has not begun it and says that nothing
+    /// loads.
+    fn not_begun(&self) -> Option<Retained<WKNavigation>> {
+        let target = self.target.clone().filter(|_| !self.target_started)?;
+        (!self.is_loading()).then_some(target)
+    }
+
+    fn is_loading(&self) -> bool {
+        // SAFETY: a plain property read on the main thread.
+        unsafe { self.view.isLoading() }
+    }
+
+    /// WebKit may have stopped loading. If so, no load is on its way any
+    /// more, also if it said nothing of the last one: a change of fragment
+    /// ends the load before it and has no commit or failure of its own. The
+    /// page on screen stays, and gets what waited for the other: the scripts
+    /// to run in it.
+    fn settle(&mut self) -> Option<(Retained<WKWebView>, Vec<String>)> {
+        if self.is_loading() {
+            return None;
+        }
+        self.target = None;
+        self.provisional = false;
+        if self.loaded || !self.document_ready {
+            return None;
+        }
+        self.loaded = true;
+        let queued = std::mem::take(&mut self.queued);
+        Some((self.view.clone(), self.bridge.finish(queued)))
+    }
+
     fn deliveries(&self, queued: Vec<String>) -> Vec<String> {
         queued
             .into_iter()
@@ -628,6 +781,7 @@ impl WebView {
 
     /// Load the app's `Url`.
     pub fn load(&mut self, url: &str) {
+        self.report_replaced();
         self.url = url.to_string();
         self.restarts = 0;
         self.failed = None;
@@ -638,7 +792,10 @@ impl WebView {
 
     /// Load `url` without asking the core.
     fn open(&mut self, url: &str, load: Load, origin: CommitOrigin) {
-        let Some(ns) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        // A script is no page: WebKit would run it in the one shown and never
+        // end the load.
+        let ns = NSURL::URLWithString(&NSString::from_str(url)).filter(|_| !is_script(url));
+        let Some(ns) = ns else {
             eprintln!("{}: WebView: not a URL: {url:?}", self.backend);
             self.failed = Some((url.to_string(), load));
             // The caller may hold the state: it reports this when it no
@@ -649,14 +806,24 @@ impl WebView {
                 Some(WebViewFailure::new(id, url, WebViewFailureReason::Other).detail("not a URL"));
             return;
         };
+        self.stop_uncommitted();
         let address = url_string(&ns);
         self.navigations.expect(&ns);
         if load == Load::Declare {
             // WebKit can return a navigation for a fragment change without
             // starting a load. Keep the current document ready in that case.
-            // SAFETY: a plain property read on the main thread.
-            let current = unsafe { self.view.URL() }.map(|u| url_string(&u));
+            // `URL` can still be that of a load just stopped; the history
+            // entry is the page shown, moves within it included.
+            // SAFETY: plain property reads on the main thread.
+            let current = unsafe {
+                self.view
+                    .backForwardList()
+                    .currentItem()
+                    .map(|item| item.URL())
+            }
+            .map(|url| url_string(&url));
             if !self.provisional
+                && self.alive
                 && current.is_some_and(|u| {
                     address.split_once('#').is_some_and(|(base, _)| {
                         same_url(base, u.split('#').next().unwrap_or_default())
@@ -672,7 +839,29 @@ impl WebView {
         self.loaded = false;
         self.target_load = load;
         self.target_origin = origin;
+        self.target_started = false;
         self.target = start(&self.view, &ns);
+    }
+
+    /// Stop a load that shows nothing yet. A new page would replace it, but a
+    /// change of fragment does not where the load has a process of its own
+    /// (another site's): it would go on and take the view over in the end.
+    fn stop_uncommitted(&mut self) {
+        let asked = self.target.is_some() && self.target_origin == CommitOrigin::App;
+        if !self.provisional && !asked {
+            return;
+        }
+        // WebKit can call the delegate from here, which the state's borrow
+        // forbids. A load the app replaced is not reported anyway.
+        // SAFETY: on the main thread; `delegate` lives as long as `self`.
+        unsafe {
+            self.view.setNavigationDelegate(None);
+            self.view.stopLoading();
+            self.view
+                .setNavigationDelegate(Some(ProtocolObject::from_ref(&*self.delegate)));
+        }
+        self.provisional = false;
+        self.target = None;
     }
 
     fn retry_kind(&self) -> Load {
@@ -704,6 +893,7 @@ impl WebView {
         self.provisional = false;
         self.loaded = false;
         self.document_ready = false;
+        self.alive = false;
         self.target = None;
         // A page that loaded and stayed up a while begins a new row; one
         // still loading (a restart that hangs) does not.
@@ -729,6 +919,7 @@ impl WebView {
 
     /// `ReloadWebView`: the page shown, or the one wanted in its place.
     fn reload(&mut self) {
+        self.report_replaced();
         self.restarts = 0;
         let shown = self.target.is_none() && self.failed.is_none();
         // SAFETY: a plain property read on the main thread.
@@ -739,6 +930,7 @@ impl WebView {
                 self.loaded = false;
                 // SAFETY: as above.
                 self.target = unsafe { self.view.reload() };
+                self.target_started = false;
                 self.target_load = Load::Restore;
                 self.target_origin = CommitOrigin::App;
             }
@@ -773,8 +965,10 @@ impl WebView {
             self.view.stopLoading();
             self.view.setNavigationDelegate(None);
             self.view.setUIDelegate(None);
-            self.view
-                .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(TITLE));
+            for key in [TITLE, LOADING] {
+                self.view
+                    .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(key));
+            }
             self.controller
                 .removeScriptMessageHandlerForName(&NSString::from_str(HANDLER));
             if self.test_driver {
@@ -785,10 +979,72 @@ impl WebView {
     }
 }
 
+/// Run `f` on the main run loop's next turn, whatever it is in, with nothing
+/// borrowed.
+fn on_next_turn(f: impl Fn() + 'static) {
+    // SAFETY: the block is made, run and released on the main thread, whose
+    // run loop this is; the mode is a system constant.
+    unsafe {
+        let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+        NSRunLoop::mainRunLoop().performInModes_block(&modes, &RcBlock::new(f));
+    }
+}
+
+/// Run `f` on the main run loop after `time`, with nothing borrowed.
+fn after(time: Duration, f: impl Fn() + 'static) {
+    let block = RcBlock::new(move |_: NonNull<NSTimer>| f());
+    // SAFETY: the block is made, run and released on the main thread, whose
+    // run loop this is; the mode is a system constant.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(time.as_secs_f64(), false, &block);
+        NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+    }
+}
+
+/// Run `f` once the process of the page shown has answered, or has ended.
+///
+/// It is asked something it need not run a script for: WebKit takes each
+/// script of an app's as the user's doing, and would mark the page as one the
+/// user has been active in. Before macOS 12 and iOS 15 there is no such
+/// question; `f` then runs at once.
+pub fn when_answered(view: &WKWebView, f: impl Fn() + 'static) {
+    if !view.respondsToSelector(sel!(requestMediaPlaybackStateWithCompletionHandler:)) {
+        return f();
+    }
+    let done = RcBlock::new(move |_: NSInteger| f());
+    // SAFETY: the method takes a block with one `WKMediaPlaybackState`, an
+    // `NSInteger`, and copies it; on the main thread.
+    unsafe { msg_send![view, requestMediaPlaybackStateWithCompletionHandler: &*done] }
+}
+
 fn evaluate(view: &WKWebView, script: &str) {
     // SAFETY: evaluating a script on the main thread, with no completion
     // handler.
     unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
+}
+
+/// Run `script`, an expression, in `view`'s page, and give `done` its value as
+/// a string (`String(value)`), or the page's error. For test drivers.
+pub fn script_result(
+    view: &WKWebView,
+    script: &str,
+    done: impl Fn(Result<String, String>) + 'static,
+) {
+    let script = format!("String((function () {{ return ({script}); }})())");
+    let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+        // SAFETY: WebKit passes a retained-for-the-call object or nil.
+        done(match unsafe { (value.as_ref(), error.as_ref()) } {
+            (_, Some(error)) => Err(page_text(&error.localizedDescription())),
+            (Some(value), None) => Ok(value
+                .downcast_ref::<NSString>()
+                .map(page_text)
+                .unwrap_or_default()),
+            (None, None) => Ok(String::new()),
+        });
+    });
+    // SAFETY: evaluating a script on the main thread; the block is copied by
+    // WebKit.
+    unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), Some(&done)) };
 }
 
 /// WebKit asks about a navigation or a new window: let the backend's own
