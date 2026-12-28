@@ -267,6 +267,11 @@ struct HandleState<K> {
 
 pub(crate) trait HandleTarget<K> {
     fn scroll_to(&self, key: &K, align: RowAlign) -> bool;
+
+    /// The rows are of something else from now on, whatever their keys say:
+    /// no row keeps a view of what it was. Rows that are all built anew when
+    /// they change have none.
+    fn of_another(&self) {}
 }
 
 /// Scrolls a list or table from code and reports the rows in view.
@@ -334,6 +339,14 @@ impl<K: 'static> RowsHandle<K> {
     pub fn visible_rows(&self) -> Memo<Range<usize>> {
         let visible = self.0.visible;
         memo(move || visible.get())
+    }
+
+    /// See [`HandleTarget::of_another`].
+    pub(crate) fn of_another(&self) {
+        let target = self.0.target.borrow().as_ref().and_then(Weak::upgrade);
+        if let Some(target) = target {
+            target.of_another();
+        }
     }
 
     pub(crate) fn attach(&self, target: Weak<dyn HandleTarget<K>>) {
@@ -779,6 +792,9 @@ struct Native<T: 'static, K: 'static> {
     /// did; `dirty_tick` runs the effect that rebuilds them.
     dirty: Rc<RefCell<(HashSet<crate::protocol::RowId>, bool)>>,
     dirty_tick: Signal<u64>,
+    /// Counts how often the rows went on as something else
+    /// ([`HandleTarget::of_another`]).
+    others: Signal<u64>,
     /// What the info of rows not built read (`row_info`).
     info_tracker: crate::reactive::Tracker,
     /// What measuring the first row under `RowHeight::Uniform` read: a
@@ -1486,6 +1502,17 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.apply(out);
     }
 
+    /// Build again what the rows' pins kept of what they were before.
+    fn of_another(self: &Rc<Self>) {
+        if self.table().is_none() {
+            return;
+        }
+        self.popovers.borrow_mut().clear();
+        let mut out = Vec::new();
+        self.core.borrow_mut().of_another(&**self, &mut out);
+        self.apply(out);
+    }
+
     /// Build the rows waiting to settle (`now`), and if rows still wait,
     /// arm a timer to: focus that leaves the table brings it no event.
     fn settle(self: &Rc<Self>, now: bool) {
@@ -1700,6 +1727,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> HandleTarget<K> for Native<T, K
             .collect();
         !ms.is_empty() && self.handle.emit_all(ms)
     }
+
+    fn of_another(&self) {
+        self.others.update(|n| *n += 1);
+    }
 }
 
 /// Mount a native list or table.
@@ -1796,6 +1827,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         menu_target: RefCell::new(None),
         dirty: dirty.clone(),
         dirty_tick,
+        others: signal(0),
         info_tracker: {
             let dirty = dirty.clone();
             crate::reactive::tracker(move || {
@@ -1831,6 +1863,16 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         effect(move || {
             dirty_tick.get();
             untrack(|| native.rows_dirty());
+        });
+    }
+    // The rows are of something else. After the effect above that reads them:
+    // they came in the same update.
+    {
+        let native = native.clone();
+        effect(move || {
+            if native.others.get() > 0 {
+                untrack(|| native.of_another());
+            }
         });
     }
     // What the first row's measuring read changed (`RowHeight::Uniform`):
@@ -3803,6 +3845,8 @@ pub(crate) struct RowsProps {
 /// goes by the rows as the writes before it left them.
 pub(crate) fn rows_props(c: &Composite) -> RowsProps {
     let handle: RowsHandle<String> = c.keep(RowsHandle::new);
+    let rows = handle.clone();
+    crate::tree::composite::host::on_another_subject(c.id(), Rc::new(move || rows.of_another()));
     let scrolled = handle.clone();
     c.stream("scrollTo", move |write| {
         let Value::Record(fields) = write else { return };

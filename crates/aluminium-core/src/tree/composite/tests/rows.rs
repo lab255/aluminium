@@ -1772,3 +1772,48 @@ fn cells_of_two_subjects_are_told_of_apart() {
     ];
     assert_eq!(told, apart);
 }
+
+/// The editor of a row has the focus, and the node goes on to rows of
+/// something else with the same key: the editor is of the row before, so it
+/// goes, with what was typed in it. Within one record it stays.
+#[test]
+fn an_editor_does_not_stay_in_a_row_of_something_else() {
+    for way in WAYS {
+        let label = [prop(1, "label", text("Green"))];
+        for (others, last) in [(&[][..], true), (&[][..], false), (&label[..], true)] {
+            let mut ui = views_of(way);
+            let (wanted, ..) = cells(&heard(&mut ui));
+            attach(&mut ui, wanted[0].0, 10, "of red");
+            let editor = ui.find_by_text("of red").unwrap();
+            ui.focus(editor);
+            heard(&mut ui);
+            let green = Value::List(vec![view_row(way.0, "a", 73)]);
+            let mut ops = vec![prop(1, "items", green)];
+            ops.extend_from_slice(others);
+            // The core takes it anywhere in the batch.
+            let at = if last { ops.len() } else { 0 };
+            ops.insert(at, prop(1, "subject", Value::Int(1)));
+            apply(&mut ui, &ops);
+            assert!(!ui.has_text("of red"), "{way:?}");
+            let (wanted, ..) = cells(&heard(&mut ui));
+            let cell = wanted.iter().rfind(|c| c.1 == 73).expect("its view");
+            attach(&mut ui, cell.0, 11, "of green");
+            assert!(ui.has_text("of green"), "{way:?}");
+            // An edit of the record that is there keeps the editor again.
+            let editor = ui.find_by_text("of green").unwrap();
+            ui.focus(editor);
+            heard(&mut ui);
+            if way.0 == "Table" && way.2 {
+                let edited = Value::List(vec![view_row(way.0, "a", 74)]);
+                apply(&mut ui, &[prop(1, "items", edited)]);
+                assert_eq!(ui.focused(), Some(editor), "{way:?}");
+                // And the next subject finds it, the rows written before it.
+                apply(&mut ui, &[prop(1, "subject", Value::Int(2))]);
+                assert!(!ui.has_text("of green"), "{way:?}");
+                let (wanted, ..) = cells(&heard(&mut ui));
+                let wanted: Vec<u64> = wanted.iter().map(|c| c.1).collect();
+                assert_eq!(wanted, [74], "{way:?}");
+            }
+        }
+    }
+}
