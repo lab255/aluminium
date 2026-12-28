@@ -1456,11 +1456,14 @@ them).
 
 ## iOS-specific notes
 
-The UIKit backend is a code-complete scaffold (compile-checked, never run
-on a device). Beyond the per-widget notes above:
+The UIKit backend runs in the iPad simulator (`examples/ipad-rs`) but has not
+been tried on a device; `crates/aluminium-mobile/README.md` lists what it
+lacks. Beyond the per-widget notes above:
 
-* Requested window size and min-size are ignored — windows are full-screen
+* Requested window size and min-size are ignored — windows fill their scene
   with safe-area-pinned content; the real size arrives via resize events.
+* The on-screen keyboard shortens the window's content, which also arrives as
+  a resize event.
 * Setting a window title only sets the `UIViewController` title; closing a
   window hides it; app quit is a deliberate no-op (iOS apps must not
   self-terminate).

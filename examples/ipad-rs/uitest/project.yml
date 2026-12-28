@@ -1,0 +1,11 @@
+# A UI test that drives the example in the simulator with real touches and
+# the on-screen keyboard. See ../test-simulator.sh.
+name: IpadExample
+options: { bundleIdPrefix: dev.aluminium, deploymentTarget: { iOS: "17.0" } }
+settings: { SWIFT_VERSION: "5.0", CODE_SIGN_IDENTITY: "-", GENERATE_INFOPLIST_FILE: YES, TARGETED_DEVICE_FAMILY: "1,2" }
+targets:
+  IpadExampleTests: { type: bundle.ui-testing, platform: iOS, sources: [Tests.swift] }
+schemes:
+  IpadExampleTests:
+    build: { targets: { IpadExampleTests: all } }
+    test: { targets: [IpadExampleTests] }
