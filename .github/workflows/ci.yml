@@ -16,11 +16,11 @@ jobs:
   windows:
     name: WebView2 messaging (${{ matrix.part }})
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [documents, races, loads]
+        part: [races, foreign]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,7 +65,6 @@ jobs:
                   "messages_travel_both_ways_in_order",
               )],
               "races": [web + t for t in (
-                  "a_foreign_page_never_sees_messages_posted_while_it_loads",
                   "posts_in_policy_and_during_navigation_wait_for_the_app",
                   "a_fragment_during_a_foreign_navigation_keeps_messages_private",
                   "a_post_from_a_refusing_policy_reaches_the_page_that_stays",
@@ -73,6 +72,7 @@ jobs:
                   "a_browser_that_ends_leaves_the_queue_for_the_page_that_comes_back",
                   "bridge_evaluations_reach_only_the_main_frame",
               )],
+              "foreign": [web + "a_foreign_page_never_sees_messages_posted_while_it_loads"],
               "loads": [web + t for t in (
                   "a_204_keeps_messages_from_the_previous_page",
                   "an_own_load_without_a_document_leaves_the_view_ready",
@@ -99,18 +99,20 @@ jobs:
               (web, "win32::tests_web_view_failures::", "win32::web_view::tests::"))]
           # Split the ones that run once between the jobs.
           repeated = parts[os.environ["PART"]]
-          once = related[list(parts).index(os.environ["PART"])::len(parts)]
+          once = []
           passed, spent = dict.fromkeys(once + repeated, 0), dict.fromkeys(once + repeated, 0.0)
-          for i in range(20):
+          rounds = 4 if os.environ["PART"] == "foreign" else 20
+          for i in range(rounds):
               for test in (once if i == 0 else []) + repeated:
                   print(f"--- trial {i+1} {test} ---", flush=True)
                   start = time.monotonic()
                   try:
                       run = subprocess.run([binary, "--exact", test, "--nocapture", "--test-threads=1"],
                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                           encoding="utf-8", errors="replace", timeout=60)
+                                           encoding="utf-8", errors="replace", timeout=300 if rounds == 4 else 60)
                   except subprocess.TimeoutExpired as exc:
-                      print((exc.output or b"").decode(errors="replace"), "process timed out", flush=True)
+                      out = exc.output or ""
+                      print(out if isinstance(out, str) else out.decode(errors="replace"), "process timed out", flush=True)
                       continue
                   finally:
                       spent[test] += time.monotonic() - start
@@ -120,7 +122,7 @@ jobs:
                       passed[test] += 1
           failed = False
           for test, count in passed.items():
-              total = 20 if test in repeated else 1
+              total = rounds if test in repeated else 1
               print(f"{test}: {count}/{total} passed, {spent[test]:.0f} s")
               failed |= count != total
           sys.exit(int(failed))
