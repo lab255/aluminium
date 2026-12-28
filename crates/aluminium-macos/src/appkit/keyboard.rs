@@ -581,7 +581,7 @@ impl Shared {
             return Focused::Continue;
         };
         match key {
-            Key::Escape if picker.escape_calendar() => Focused::Consumed,
+            Key::Escape if modifiers.is_empty() && picker.escape_calendar() => Focused::Consumed,
             Key::Enter if picker.is_open() => Focused::Native,
             Key::Enter if picker.is_calendar() && modifiers.is_empty() => {
                 self.dispatch(Event::Submitted { id });

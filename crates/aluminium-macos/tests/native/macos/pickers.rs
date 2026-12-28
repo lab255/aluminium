@@ -68,6 +68,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_calendar_closes_when_the_app_moves_focus,
     ),
     (
+        "pickers::a_modified_escape_is_a_shortcut_with_a_calendar_open",
+        a_modified_escape_is_a_shortcut_with_a_calendar_open,
+    ),
+    (
         "pickers::only_the_owning_field_has_calendar_focus",
         only_the_owning_field_has_calendar_focus,
     ),
@@ -776,6 +780,31 @@ fn a_calendar_closes_when_the_app_moves_focus() {
     assert_eq!(overlay(), None);
     assert!(driver.snapshot(input).unwrap().focused);
     assert!(a_date(&driver, "2024-10-16"));
+    assert_eq!(take_log(), [""; 0]);
+}
+
+fn a_modified_escape_is_a_shortcut_with_a_calendar_open() {
+    let mut driver = app(|| {
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(signal(day("2024-10-16"))))
+            .child(
+                Button::new("Shortcut")
+                    .shortcut(aluminium_core::Shortcut::new(Key::Escape, Modifiers::SHIFT))
+                    .on_click(|| log("shortcut")),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    open_calendar(&mut driver, &field);
+    driver
+        .send_key(WINDOW, Key::Escape, Modifiers::SHIFT)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["shortcut"]);
+    assert!(overlay().is_some());
+    post_key(&mut driver, Key::Escape);
+    assert_eq!(overlay(), None);
     assert_eq!(take_log(), [""; 0]);
 }
 
