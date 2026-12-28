@@ -203,7 +203,7 @@ impl MacosTestDriver {
     /// measured and cached so far; `None` when the driver uses the core's
     /// default metrics ([`MacosTestDriver::with_measurer`]).
     pub fn cached_control_metrics(&self) -> Option<usize> {
-        self.shared.metrics.as_ref().map(|m| m.len())
+        self.shared.metrics.as_ref().map(|m| m.cache.len())
     }
 
     /// How many fonts, strings and line heights the AppKit text measurers
@@ -2288,6 +2288,25 @@ impl MacosTestDriver {
     /// The sidebar row height for the user's sidebar icon size.
     pub fn sidebar_row_height(&self) -> f32 {
         super::metrics::sidebar_row_height(self.mtm)
+    }
+
+    /// Lay out with a particular scroller style without changing the
+    /// system preference. Set the native scroll views' style separately.
+    pub fn set_scroller_style(&mut self, style: objc2_app_kit::NSScrollerStyle) {
+        self.shared.set_scroller_style(style);
+    }
+
+    /// The app's observer of changes to the preferred scroller style.
+    pub fn scroller_observer(
+        &self,
+    ) -> Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>> {
+        let st = self.shared.state.borrow();
+        st.environment_observers
+            .as_ref()
+            .unwrap()
+            .scroller
+            .1
+            .clone()
     }
 
     /// The scroll bar's `(gutter, overlay)` for the user's scroller style.

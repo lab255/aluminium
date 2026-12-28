@@ -63,6 +63,16 @@ mod native {
 
     type CaseFn = fn() -> Result<(), String>;
     pub const CASES: &[(&str, CaseFn)] = &[
+        #[cfg(target_os = "macos")]
+        (
+            "a_small_switch_keeps_its_slot_through_a_scroller_change",
+            a_small_switch_keeps_its_slot_through_a_scroller_change,
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "the_reference_follows_scroller_changes_but_checks_native_widths",
+            the_reference_follows_scroller_changes_but_checks_native_widths,
+        ),
         (
             "the_row_step_runs_after_layout_and_before_every_native_paint",
             row_step::runs_before_every_native_paint,
@@ -107,6 +117,97 @@ mod native {
             linux::a_capture_of_a_squeezed_window_is_what_it_shows,
         ),
     ];
+
+    #[cfg(target_os = "macos")]
+    fn a_small_switch_keeps_its_slot_through_a_scroller_change() -> Result<(), String> {
+        use aluminium_testkit::{
+            examples::{scenario, Example},
+            Locator, ScenarioTarget,
+        };
+        use objc2_app_kit::NSScrollerStyle;
+
+        let gallery = scenario(Example::named("gallery-rs"));
+        let mut driver = aluminium_testkit::native::launch(gallery.app())?;
+        driver.driver.set_scroller_style(NSScrollerStyle::Overlay);
+        let mut target = DriverTarget::new(driver, gallery.app());
+        let id = Locator::test_id("controls.switch-off.small").resolve(&target.tree())?;
+        let switch = target.driver.driver.view(id).unwrap();
+        let before = switch.frame();
+        assert_eq!(before.size, switch.fittingSize());
+        assert!(target.tree().problems.is_empty());
+        target
+            .driver
+            .driver
+            .set_scroller_style(NSScrollerStyle::Legacy);
+        target.wait(0);
+        let after = switch.frame();
+        assert_ne!(before.origin.x, after.origin.x);
+        assert_eq!(before.size, after.size);
+        let problems = target.tree().problems;
+        if !problems.is_empty() {
+            return Err(problems.join("\n"));
+        }
+        // The comparison must still detect both a misplaced and a resized switch.
+        for resize in [false, true] {
+            let mut wrong = after;
+            if resize {
+                wrong.size.width += 2.0;
+            } else {
+                wrong.origin.x += 2.0;
+            }
+            switch.setFrame(wrong);
+            let problems = target.tree().problems;
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(
+                problems[0].starts_with(&format!("{id} Switch: frame is ")),
+                "{problems:?}"
+            );
+        }
+        switch.setFrame(after);
+        Ok(())
+    }
+
+    /// A style change after launch replaces the driver's metrics. The native
+    /// and reference frames must still compare at their new widths.
+    #[cfg(target_os = "macos")]
+    fn the_reference_follows_scroller_changes_but_checks_native_widths() -> Result<(), String> {
+        use aluminium_testkit::{Locator, ScenarioTarget};
+        use objc2_app_kit::NSScrollerStyle;
+
+        let scenario = aluminium_testkit::conformance::scenarios()
+            .into_iter()
+            .find(|s| s.name == "scroll-to-visible")
+            .unwrap();
+        let mut native = aluminium_testkit::native::launch(scenario.app())?;
+        native.driver.set_scroller_style(NSScrollerStyle::Overlay);
+        let mut target = DriverTarget::new(native, scenario.app());
+        let jump = Locator::from("Jump").resolve(&target.tree())?;
+        let button = target.driver.driver.view(jump).unwrap();
+        let full = button.frame().size;
+        for style in [NSScrollerStyle::Legacy, NSScrollerStyle::Overlay] {
+            target.driver.driver.set_scroller_style(style);
+            target.wait(0);
+            let problems = target.tree().problems;
+            if !problems.is_empty() {
+                return Err(problems.join("\n"));
+            }
+            let width = button.frame().size.width;
+            assert_eq!(width < full.width, style == NSScrollerStyle::Legacy);
+        }
+
+        // A stale native gutter with overlay metrics is still a fault.
+        let mut wrong = full;
+        wrong.width -= 17.0;
+        button.setFrameSize(wrong);
+        target.wait(0);
+        let problems = target.tree().problems;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with(&format!("{jump} Button: frame is ")),
+            "{problems:?}"
+        );
+        Ok(())
+    }
 
     /// A sidebar with settings: on Windows it ends in a Settings button,
     /// built before the content, so a reference on another platform numbers

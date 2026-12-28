@@ -1,5 +1,7 @@
 //! Buttons and toggles: `Button`, `Checkbox`, `Switch`.
 
+use std::cell::Cell;
+
 use aluminium_core::protocol::{ButtonRole, ButtonStyle, Prop};
 
 use objc2::runtime::{AnyObject, Sel};
@@ -34,6 +36,28 @@ pub(super) fn create_checkbox(
     NativeWidget::Checkbox(button)
 }
 
+/// A switch draws at its natural size inside the core's layout slot.
+/// Keep the slot so a change of control size alone can centre it again.
+pub(super) struct Switch {
+    control: objc2::rc::Retained<NSSwitch>,
+    pub(super) slot: Cell<Option<NSRect>>,
+}
+
+impl std::ops::Deref for Switch {
+    type Target = NSSwitch;
+
+    fn deref(&self) -> &NSSwitch {
+        &self.control
+    }
+}
+
+/// AppKit's fitting size still describes the previous control size
+/// until the switch has laid out, even on a newly created switch.
+pub(super) fn set_switch_size(switch: &NSSwitch, size: objc2_app_kit::NSControlSize) {
+    switch.setControlSize(size);
+    switch.layoutSubtreeIfNeeded();
+}
+
 pub(super) fn create_switch(
     mtm: MainThreadMarker,
     target: &AnyObject,
@@ -45,7 +69,10 @@ pub(super) fn create_switch(
         switch.setTarget(Some(target));
         switch.setAction(action);
     }
-    NativeWidget::Switch(switch)
+    NativeWidget::Switch(Switch {
+        control: switch,
+        slot: Cell::new(None),
+    })
 }
 
 /// Apply a button-family prop: `Text` (button and checkbox titles) and

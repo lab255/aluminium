@@ -136,3 +136,64 @@ fn overlay_scroll_bars_or_a_zero_gutter_move_nothing() {
         assert_eq!(frames(&gallery(Some(metrics))), reference, "{metrics:?}");
     }
 }
+
+#[test]
+fn replacing_scroll_metrics_resets_the_gutter_without_a_resize() {
+    let mut ui = gallery(Some(ScrollMetrics::OVERLAY));
+    let full = frames(&ui);
+    let legacy = ScrollMetrics::new(GUTTER, false);
+    let narrow = frames(&gallery(Some(legacy)));
+    assert_ne!(full, narrow);
+    for (metrics, expected) in [(legacy, narrow), (ScrollMetrics::OVERLAY, full)] {
+        ui.core().set_metrics(Scrollbars(metrics));
+        ui.apply_mutations(ui.core().flush());
+        assert_eq!(frames(&ui), expected, "{metrics:?}");
+    }
+}
+
+/// The driver installs a new style after both cores have built the
+/// window. The next click flushes its layout before the comparison.
+#[test]
+fn a_running_reference_follows_the_drivers_scroll_style() {
+    use aluminium_core::inspect::NativeAction;
+    use aluminium_core::prelude::*;
+    use aluminium_testkit::{DriverTarget, HeadlessDriver, Locator, ScenarioTarget};
+
+    let app = || {
+        App::new().window(
+            Window::new("Scroll", || {
+                Scroll::new(
+                    Column::new()
+                        .padding(16.0)
+                        .child(Button::new("Jump"))
+                        .child(Spacer::fixed(2000.0)),
+                )
+                .into()
+            })
+            .size(420.0, 640.0),
+        )
+    };
+    // The replacement also reports macOS. The shadow must keep the
+    // original platform and take only the new scroll metrics.
+    let driver = HeadlessDriver::on_platform(
+        app(),
+        aluminium_core::headless::headless_capabilities(),
+        Platform::Windows,
+    );
+    let mut target = DriverTarget::new(driver, app());
+    let jump = Locator::from("Jump").resolve(&target.tree()).unwrap();
+    for (style, width) in [
+        (ScrollMetrics::new(GUTTER, false), 371.0),
+        (ScrollMetrics::OVERLAY, 388.0),
+    ] {
+        target.driver.ui().core().set_metrics(Scrollbars(style));
+        target.perform(jump, &NativeAction::Click).unwrap();
+        let problems = target.tree().problems;
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(target.shadow.ui.widget(jump).frame.width, width);
+        assert_eq!(
+            target.shadow.ui.core().metrics().platform(),
+            Platform::Windows
+        );
+    }
+}

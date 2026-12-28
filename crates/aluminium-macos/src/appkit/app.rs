@@ -444,10 +444,11 @@ pub(super) struct Shared {
     /// The transaction whose group is open, while a change inside one is
     /// applied (`animation.rs`).
     pub(super) animating: Cell<Option<super::animation::Transaction>>,
-    /// The probed control metrics the core reads, when this backend
-    /// installed its own (`LaunchOptions::platform_metrics`); cleared when
-    /// the system fonts change.
-    pub(super) metrics: Option<super::metrics::MetricsCache>,
+    /// Template for native metrics. Each scroller style gets its own
+    /// snapshot sharing the same control and text measurement caches.
+    pub(super) metrics: Option<super::metrics::MacMetrics>,
+    /// A change delivered by a nested run loop while applying a batch.
+    pub(super) scroller_style_pending: Cell<bool>,
     /// Clones of the AppKit text measurers in use (the core's layout
     /// measurer, when it is one, and the metrics' chrome probe), sharing
     /// their caches: cleared when the system fonts change.
@@ -490,10 +491,14 @@ impl Shared {
             let cache = super::metrics::MetricsCache::default();
             let probe = MacTextMeasurer::new();
             text_measurers.push(probe.clone());
-            core.set_metrics(super::metrics::MacMetrics::new(mtm, cache.clone(), probe));
-            Some(cache)
+            let metrics = super::metrics::MacMetrics::new(mtm, cache, probe);
+            core.set_metrics(metrics.clone());
+            Some(metrics)
         } else {
-            core.set_metrics(super::metrics::ConformanceMetrics(mtm));
+            let style = objc2_app_kit::NSScroller::preferredScrollerStyle(mtm);
+            core.set_metrics(super::metrics::ConformanceMetrics(
+                super::metrics::scroll_metrics(mtm, style),
+            ));
             None
         };
 
@@ -575,6 +580,7 @@ impl Shared {
             animating: Cell::new(None),
             metrics,
             text_measurers,
+            scroller_style_pending: Cell::new(false),
             wake_key: Cell::new(0),
             row_step_observer: Default::default(),
             services: RefCell::new(super::services::Services::new(options.test_driver)),
@@ -752,6 +758,9 @@ impl Shared {
             self.stop_all_timers();
             self.stop_event_loop(mtm);
         } else {
+            if self.scroller_style_pending.replace(false) {
+                self.follow_scroller_style();
+            }
             self.finish_wake();
         }
     }
@@ -978,11 +987,13 @@ impl Shared {
                             NativeWidget::DatePicker(picker) => picker.frame_in(slot),
                             _ => slot,
                         };
-                        (
-                            entry.view().retain(),
-                            matches!(entry.widget, NativeWidget::Switch(_)),
-                            rect,
-                        )
+                        let is_switch = if let NativeWidget::Switch(switch) = &entry.widget {
+                            switch.slot.set(Some(slot));
+                            true
+                        } else {
+                            false
+                        };
+                        (entry.view().retain(), is_switch, rect)
                     })
                 };
                 match view {

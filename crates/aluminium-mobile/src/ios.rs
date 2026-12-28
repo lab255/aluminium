@@ -73,7 +73,7 @@
 //!   action's handler block, so programmatic changes and clamps never emit
 //!   `SelectionChanged`.
 //! * **Switch** — a bare `UISwitch`. Its native 51×31 pt footprint cannot be
-//!   resized, so a plain container view owns the protocol frame (40×22 by
+//!   resized, so a plain container view owns the protocol frame (54×24 by
 //!   default) and the switch is scaled (affine transform) and centered
 //!   inside it — the same trick as the composed checkbox's mini-switch,
 //!   with the scale derived from the frame instead of fixed.
@@ -111,9 +111,9 @@ use std::rc::{Rc, Weak};
 
 use crate::rules::{self, SceneUse, ScreenRect};
 use aluminium_core::{
-    AluError, App, Appearance, Backend, Capabilities, ColorValue, ControlMetrics, ControlSize,
-    DefaultMetrics, Event, ImageFit, Mutation, NativeParent, PlatformMetrics, Prop, Rect, Rgba,
-    Size, SystemColor, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
+    AluError, App, Backend, Capabilities, ColorValue, Event, ImageFit, Mutation, NativeParent,
+    Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind,
+    WindowId,
 };
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -154,7 +154,7 @@ const CHECKBOX_SWITCH_SCALE: CGFloat = 20.0 / 51.0;
 
 /// `UISwitch`'s fixed native footprint (UIKit ignores frame sizes for it).
 /// A standalone `Switch` is scaled by `frame / native` (capped at 1×) and
-/// centered in its protocol frame, which defaults to 40×22 logical points.
+/// centered in its protocol frame, which defaults to 54×24 logical points.
 const SWITCH_NATIVE_W: CGFloat = 51.0;
 const SWITCH_NATIVE_H: CGFloat = 31.0;
 
@@ -1066,7 +1066,7 @@ impl Shared {
             ));
         }
         if let NativeWidget::Switch { switch_, .. } = &entry.native {
-            // Scale the fixed-size native switch to fit the frame (40×22 by
+            // Scale the fixed-size native switch to fit the frame (54×24 by
             // default) and center it; the cap at 1× means a larger frame
             // just centers the control, per the contract. `center` is in the
             // container's coordinates and is transform-safe.
@@ -2300,37 +2300,12 @@ impl Backend for IosBackend {
             AluError::Backend("IosBackend::run must be called on the main thread".into())
         })?;
         core.set_measurer(UiKitMeasurer::new());
-        core.set_metrics(UiKitMetrics);
+        core.set_metrics(crate::ios_metrics::IosMetrics);
         core.set_capabilities(capabilities());
         PENDING_CORE.with(|slot| *slot.borrow_mut() = Some(core));
         let delegate_class = NSString::from_class(AppDelegate::class());
         // Never returns; the delegate picks the core up from PENDING_CORE.
         UIApplication::main(None, Some(&delegate_class), mtm)
-    }
-}
-
-/// The core's default metrics, which are AppKit's, except where UIKit draws
-/// a control differently enough to clip it: `UILabel` has no padding, where
-/// AppKit's label cell has 2pt on each side.
-///
-/// The control sizes and the 13pt body font are still a Mac's, smaller than
-/// iPadOS's own (17pt, 44pt targets).
-struct UiKitMetrics;
-
-impl PlatformMetrics for UiKitMetrics {
-    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
-        match kind {
-            WidgetKind::Label => ControlMetrics::chrome(0.0, 0.0).with_text_inset(0.0),
-            _ => DefaultMetrics.control_metrics(kind, size),
-        }
-    }
-
-    fn body_font(&self) -> TextStyle {
-        DefaultMetrics.body_font()
-    }
-
-    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
-        DefaultMetrics.system_color(color, appearance)
     }
 }
 

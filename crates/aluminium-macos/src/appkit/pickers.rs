@@ -115,8 +115,7 @@ impl FieldOutsets {
     }
 }
 
-/// Use the outsets applied at the last SetFrame, even if a property
-/// such as control size has since changed.
+/// The outsets applied to the current native frame.
 pub(super) fn field_outsets(view: &NSView) -> FieldOutsets {
     if any_date_picker_made() {
         if let Some(field) = view.downcast_ref::<AluDatePicker>() {
@@ -161,6 +160,15 @@ define_class!(
     pub(super) struct AluDatePicker;
 
     impl AluDatePicker {
+        // AppKit can change this independently of the core's layout.
+        // SAFETY: overrides NSView's setter with the same signature.
+        #[unsafe(method(setUserInterfaceLayoutDirection:))]
+        fn set_direction(&self, direction: NSUserInterfaceLayoutDirection) {
+            // SAFETY: the superclass implementation, same argument.
+            let _: () = unsafe { msg_send![super(self), setUserInterfaceLayoutDirection: direction] };
+            self.refresh_frame();
+        }
+
         // A calendar's arrow keys change its value and send no action.
         // SAFETY: the signature matches `NSResponder`'s `keyDown:`.
         #[unsafe(method(keyDown:))]
@@ -292,6 +300,17 @@ impl AluDatePicker {
         };
         self.ivars().outsets.set(outsets);
         outsets.frame_in(slot)
+    }
+
+    /// A kept picker can change its drawing without a new SetFrame.
+    /// Undo the old outsets before computing the new ones.
+    pub(super) fn refresh_frame(&self) {
+        let frame = self.frame();
+        let slot = self.ivars().outsets.get().slot(frame);
+        let adjusted = self.frame_in(slot);
+        if adjusted != frame {
+            self.setFrame(adjusted);
+        }
     }
 
     /// AppKit can intercept Escape in the event queue. If it reaches
@@ -1114,7 +1133,10 @@ pub(super) fn apply_prop(entry: &WidgetEntry, prop: &Prop) -> bool {
                 picker.show(picker.ivars().shown.get());
             }
             Prop::DateParts(parts) => picker.setDatePickerElements(elements(*parts)),
-            Prop::DateStyle(style) => picker.setDatePickerStyle(picker_style(*style)),
+            Prop::DateStyle(style) => {
+                picker.setDatePickerStyle(picker_style(*style));
+                picker.refresh_frame();
+            }
             Prop::Enabled(enabled) => picker.set_enabled(*enabled),
             // AppKit gives the date itself as the value: these are its words.
             Prop::Text(words) => super::a11y::set_value_words(picker, words),
@@ -1156,12 +1178,20 @@ pub(super) fn put_back(sender: &AnyObject) -> bool {
 }
 
 impl Shared {
+    /// Retain the picker across calls into AppKit that can re-enter focus handling.
+    pub(super) fn date_picker(&self, id: WidgetId) -> Option<Retained<AluDatePicker>> {
+        match &self.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::DatePicker(picker) => Some(picker.clone()),
+            _ => None,
+        }
+    }
+
     /// The system's locale, clock or time zone changed, or the day did: the
     /// native pickers write dates its way from now on, and today is another
     /// day.
     pub(super) fn follow_locale(&self) {
         if let Some(metrics) = &self.metrics {
-            metrics.clear_dates();
+            metrics.cache.clear_dates();
         }
         if !any_date_picker_made() {
             return;
