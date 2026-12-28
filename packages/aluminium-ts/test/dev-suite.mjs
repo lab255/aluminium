@@ -265,6 +265,30 @@ run({ title: 'Two' }, () => Text(() => (n === m ? 'one' : 'two')));
     }
   });
 
+  await test('a file that is empty for a moment is being saved', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'alu watch '));
+    try {
+      const save = (text) => writeFileSync(join(dir, 'a'), text);
+      const paths = new Set(['a']);
+      const watcher = new Watcher(dir, { poll: 100, debounce: 30 });
+      save('1');
+      watcher.look(paths, 0);
+      assert.deepEqual(watcher.look(paths, 30), paths);
+      save('');
+      assert.equal(watcher.look(paths, 1000), null);
+      assert.equal(watcher.look(paths, 1400), null);
+      save('22');
+      assert.equal(watcher.look(paths, 1420), null);
+      assert.deepEqual(watcher.look(paths, 1450), paths);
+      // One that stays empty was emptied.
+      save('');
+      assert.equal(watcher.look(paths, 2000), null);
+      assert.deepEqual(watcher.look(paths, 2500), paths);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   await test('a file that takes the place of another is seen, whatever its size and time', () => {
     const dir = mkdtempSync(join(tmpdir(), 'alu watch '));
     try {

@@ -35,6 +35,7 @@ class Dev {
       env: PLAIN,
     });
     this.lines = [];
+    this.read = [];
     this.wake = () => {};
     this.ended = new Promise((done) => this.child.on('exit', done));
     for (const from of [this.child.stdout, this.child.stderr]) {
@@ -51,12 +52,13 @@ class Dev {
 
   async line() {
     for (const deadline = Date.now() + 20_000; this.lines.length === 0; ) {
-      assert.ok(Date.now() < deadline, 'no line in time');
+      assert.ok(Date.now() < deadline, `no line in time, after:\n${this.read.join('\n')}`);
       await new Promise((done) => {
         this.wake = done;
         setTimeout(done, 100);
       });
     }
+    this.read.push(this.lines[0]);
     return this.lines.shift();
   }
 
