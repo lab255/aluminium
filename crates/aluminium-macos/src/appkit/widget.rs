@@ -879,6 +879,10 @@ pub(super) fn apply_control_size(entry: &WidgetEntry) {
             // The rows were fitted at their old size.
             super::choice::layout_radio_rows(buttons);
         }
+        NativeWidget::DatePicker(picker) => {
+            picker.setControlSize(size);
+            picker.refresh_frame();
+        }
         NativeWidget::NumberInput { field, stepper, .. } => {
             field.setControlSize(size);
             stepper.setControlSize(size);

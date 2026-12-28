@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WindowCapture};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{ColorUpdate, Date};
+use aluminium_core::protocol::{ColorUpdate, Date, Mutation, Prop};
 use aluminium_core::{
     show_alert, AlertBehavior, AlertOptions, ButtonRole, DatePicker, DatePickerStyle, Rgba,
     WidgetId, WidgetKind, WindowId,
@@ -54,6 +54,38 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::a_fields_calendar_goes_with_the_field",
         a_fields_calendar_goes_with_the_field,
+    ),
+    (
+        "pickers::a_calendar_closes_before_a_hosted_pane_collapses",
+        a_calendar_closes_before_a_hosted_pane_collapses,
+    ),
+    (
+        "pickers::a_calendar_closes_before_a_hosted_pane_toggles",
+        a_calendar_closes_before_a_hosted_pane_toggles,
+    ),
+    (
+        "pickers::a_calendar_closes_when_the_app_moves_focus",
+        a_calendar_closes_when_the_app_moves_focus,
+    ),
+    (
+        "pickers::the_date_field_recovers_focus_after_another_window_opens",
+        the_date_field_recovers_focus_after_another_window_opens,
+    ),
+    (
+        "pickers::a_background_responder_change_leaves_the_calendar_alone",
+        a_background_responder_change_leaves_the_calendar_alone,
+    ),
+    (
+        "pickers::unbound_modified_escape_keeps_the_calendar_window_usable",
+        unbound_modified_escape_keeps_the_calendar_window_usable,
+    ),
+    (
+        "pickers::a_modified_escape_is_a_shortcut_with_a_calendar_open",
+        a_modified_escape_is_a_shortcut_with_a_calendar_open,
+    ),
+    (
+        "pickers::a_kept_date_field_reapplies_its_frame",
+        a_kept_date_field_reapplies_its_frame,
     ),
     (
         "pickers::only_the_owning_field_has_calendar_focus",
@@ -647,6 +679,306 @@ fn a_fields_calendar_goes_with_the_field() {
     assert_eq!(overlay(), None);
     assert!(a_date(&driver, "2025-02-03"));
     assert_eq!(take_log(), [""; 0]);
+}
+
+fn a_calendar_closes_before_a_hosted_pane_collapses() {
+    collapse_with_calendar(false);
+}
+
+fn a_calendar_closes_before_a_hosted_pane_toggles() {
+    collapse_with_calendar(true);
+}
+
+fn collapse_with_calendar(toggle: bool) {
+    use aluminium_core::protocol::{PaneRole, SplitPane};
+    use aluminium_core::{Pane, SplitView};
+
+    for index in [0, 2] {
+        take_log();
+        let mut driver = driver(
+            App::new().window(
+                Window::new("Dates", || {
+                    let pane = || {
+                        Pane::new(
+                            Column::new().padding(24.0).child(
+                                DatePicker::new(signal(day("2024-10-16")))
+                                    .on_change(|_| log("changed")),
+                            ),
+                        )
+                        .collapsible()
+                    };
+                    SplitView::new()
+                        .pane(pane().size(220.0).sidebar())
+                        .pane(Pane::new(Text::new("Content")).size(360.0))
+                        .pane(pane().inspector())
+                        .into()
+                })
+                .size(900.0, 500.0),
+            ),
+        );
+        let controller = driver.sidebar_controller(WINDOW).expect("hosted split");
+        let item = controller.splitViewItems().objectAtIndex(index);
+        let fields = of_kind(&driver, WidgetKind::DatePicker);
+        let field = driver
+            .view(fields[index / 2])
+            .unwrap()
+            .downcast::<NSDatePicker>()
+            .unwrap();
+        assert!(!item.isCollapsed());
+        open_calendar(&mut driver, &field);
+        if toggle {
+            // Send the action directly, as a menu can, bypassing the toolbar.
+            // SAFETY: both actions accept a nil sender.
+            unsafe {
+                if index == 0 {
+                    controller.toggleSidebar(None);
+                } else {
+                    controller.toggleInspector(None);
+                }
+            }
+        } else {
+            let mut panes = vec![
+                SplitPane::new(220.0)
+                    .role(PaneRole::Sidebar)
+                    .collapsible(true),
+                SplitPane::new(360.0),
+                SplitPane::new(318.0)
+                    .role(PaneRole::Inspector)
+                    .collapsible(true),
+            ];
+            panes[index].collapsed = true;
+            panes[index].size = 0.0;
+            let id = only(&driver, WidgetKind::SplitView);
+            driver.apply(vec![Mutation::SetProp {
+                id,
+                prop: Prop::SplitPanes(panes),
+            }]);
+        }
+        assert_eq!(overlay(), None, "as pane {index} starts collapsing");
+        assert!(driver.pump_until(Duration::from_secs(3), |_| item.isCollapsed()));
+        driver.run_for(SETTLE);
+        assert_eq!(overlay(), None);
+        assert_eq!(take_log(), [""; 0]);
+    }
+}
+
+fn a_calendar_closes_when_the_app_moves_focus() {
+    let mut driver = app(|| {
+        let date = signal(day("2024-10-16"));
+        Column::new()
+            .padding(20.0)
+            .child(shown_date(date))
+            .child(DatePicker::new(date).on_change(|_| log("changed")))
+            .child(TextInput::new())
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(|| log("cancel")),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    let owner = only(&driver, WidgetKind::DatePicker);
+    let input = only(&driver, WidgetKind::TextInput);
+    open_calendar(&mut driver, &field);
+    driver.apply(vec![Mutation::Focus { id: owner }]);
+    assert!(overlay().is_some(), "the same field keeps its calendar");
+    driver.apply(vec![Mutation::Focus { id: input }]);
+    driver.run_for(SETTLE);
+    assert_eq!(overlay(), None);
+    assert!(driver.snapshot(input).unwrap().focused);
+    assert!(!driver.snapshot(owner).unwrap().focused);
+    assert_picker_window_key(&driver);
+    // A native focus move without a click goes through the same loss.
+    open_calendar(&mut driver, &field);
+    driver.perform(input, NativeAction::Focus);
+    driver.run_for(SETTLE);
+    assert_eq!(overlay(), None);
+    assert!(driver.snapshot(input).unwrap().focused);
+    assert!(a_date(&driver, "2024-10-16"));
+    assert_eq!(take_log(), [""; 0]);
+}
+
+fn calendar_with_companion() -> (MacosTestDriver, Retained<NSDatePicker>) {
+    let mut driver = app(|| {
+        let date = signal(day("2024-10-16"));
+        Column::new()
+            .padding(20.0)
+            .child(shown_date(date))
+            .child(DatePicker::new(date).on_change(|_| log("changed")))
+            .into()
+    });
+    let field = date_picker(&driver);
+    open_calendar(&mut driver, &field);
+    driver
+        .core()
+        .handle()
+        .run_on_ui(|| {
+            aluminium_core::runtime::open_window(
+                Window::new("Companion", || {
+                    Column::new()
+                        .child(
+                            TextInput::new()
+                                .autofocus()
+                                .on_focus(|got| log(if got { "focused" } else { "blurred" })),
+                        )
+                        .child(
+                            TextInput::new()
+                                .text(|| "second".into())
+                                .on_focus(|_| log("second")),
+                        )
+                        .into()
+                })
+                .size(300.0, 180.0),
+            );
+        })
+        .unwrap();
+    assert!(driver.pump_until(Duration::from_secs(3), |d| {
+        d.window(WindowId(2)).is_some_and(|w| w.isKeyWindow())
+    }));
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["focused"]);
+    make_key(&mut driver, WINDOW);
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["blurred"]);
+    (driver, field)
+}
+
+fn the_date_field_recovers_focus_after_another_window_opens() {
+    let (driver, _) = calendar_with_companion();
+    assert_picker_window_key(&driver);
+    let owner = only(&driver, WidgetKind::DatePicker);
+    assert!(driver.snapshot(owner).unwrap().focused);
+    assert!(a_date(&driver, "2024-10-16"));
+}
+
+fn a_background_responder_change_leaves_the_calendar_alone() {
+    let (mut driver, field) = calendar_with_companion();
+    // AppKit may have dismissed the panel when the companion became key.
+    if overlay().is_none() {
+        open_calendar(&mut driver, &field);
+    }
+    let second = driver.view(find_text(&driver, "second")).unwrap();
+    let background = driver.window(WindowId(2)).unwrap();
+    assert_picker_window_key(&driver);
+    assert!(!background.isKeyWindow());
+    assert!(background.makeFirstResponder(Some(&second)));
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), [""; 0]);
+    assert!(overlay().is_some());
+    let owner = only(&driver, WidgetKind::DatePicker);
+    assert!(driver.snapshot(owner).unwrap().focused);
+    assert_picker_window_key(&driver);
+    assert!(!background.isKeyWindow());
+    post_key(&mut driver, Key::ArrowDown);
+    assert!(!a_date(&driver, "2024-10-16"));
+    assert_eq!(take_log(), ["changed"]);
+    post_key(&mut driver, Key::Escape);
+    assert_picker_window_key(&driver);
+}
+
+fn unbound_modified_escape_keeps_the_calendar_window_usable() {
+    let mut driver = app(|| {
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(signal(day("2024-10-16"))).on_change(|_| log("changed")))
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(|| log("cancel")),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    open_calendar(&mut driver, &field);
+    driver
+        .send_key(WINDOW, Key::Escape, Modifiers::SHIFT)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert_picker_window_key(&driver);
+    let owner = only(&driver, WidgetKind::DatePicker);
+    assert!(driver.snapshot(owner).unwrap().focused);
+    assert_eq!(take_log(), [""; 0]);
+    if overlay().is_some() {
+        post_key(&mut driver, Key::Escape);
+    }
+    open_calendar(&mut driver, &field);
+    post_key(&mut driver, Key::Escape);
+    assert_picker_window_key(&driver);
+    assert_eq!(take_log(), [""; 0]);
+}
+
+fn a_modified_escape_is_a_shortcut_with_a_calendar_open() {
+    let mut driver = app(|| {
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(signal(day("2024-10-16"))))
+            .child(
+                Button::new("Shortcut")
+                    .shortcut(aluminium_core::Shortcut::new(Key::Escape, Modifiers::SHIFT))
+                    .on_click(|| log("shortcut")),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    open_calendar(&mut driver, &field);
+    driver
+        .send_key(WINDOW, Key::Escape, Modifiers::SHIFT)
+        .unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(take_log(), ["shortcut"]);
+    assert!(overlay().is_some());
+    post_key(&mut driver, Key::Escape);
+    assert_eq!(overlay(), None);
+    assert_eq!(take_log(), [""; 0]);
+}
+
+fn a_kept_date_field_reapplies_its_frame() {
+    use aluminium_core::protocol::DateStyle;
+    use objc2_app_kit::NSUserInterfaceLayoutDirection as Direction;
+
+    let mut driver = app(|| {
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(signal(day("2024-10-16"))))
+            .into()
+    });
+    let id = only(&driver, WidgetKind::DatePicker);
+    let field = date_picker(&driver);
+    let slot = driver.snapshot(id).unwrap().frame;
+    let adjusted = NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        == 26;
+    let check = |driver: &MacosTestDriver, left: f64| {
+        let frame = field.frame();
+        let expanded = adjusted && left != 0.0;
+        assert_eq!(
+            frame.origin.x,
+            f64::from(slot.x) - if expanded { left } else { 0.0 }
+        );
+        assert_eq!(
+            frame.size.width,
+            f64::from(slot.width) + if expanded { 5.0 } else { 0.0 }
+        );
+        assert_eq!(driver.snapshot(id).unwrap().frame, slot);
+    };
+    let set =
+        |driver: &mut MacosTestDriver, prop| driver.apply(vec![Mutation::SetProp { id, prop }]);
+    field.setUserInterfaceLayoutDirection(Direction::LeftToRight);
+    check(&driver, 1.0);
+    set(&mut driver, Prop::ControlSize(ControlSize::Small));
+    check(&driver, 0.0);
+    set(&mut driver, Prop::ControlSize(ControlSize::Regular));
+    check(&driver, 1.0);
+    set(&mut driver, Prop::DateStyle(DateStyle::Calendar));
+    check(&driver, 0.0);
+    set(&mut driver, Prop::DateStyle(DateStyle::Field));
+    check(&driver, 1.0);
+    field.setUserInterfaceLayoutDirection(Direction::RightToLeft);
+    check(&driver, 4.0);
+    field.setUserInterfaceLayoutDirection(Direction::LeftToRight);
+    check(&driver, 1.0);
 }
 
 /// A calendar can cover multiple fields. Disabling a neighbour must
