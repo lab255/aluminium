@@ -55,16 +55,22 @@ window 1 "Notifications" 820x600
       Surface #103 [20,20 0x0] hidden
       Label #104 "From" [20,20 0x0] hidden
       Label #105 "From" [32,313 0x0] hidden
-      Label #106 "From" [30,325 35x19]
-      NumberInput #107 [399,321 72x24] value=22
-      Label #108 ":" [477,324 12x19]
-      NumberInput #109 [495,321 72x24] value=0
-      Divider #110 [32,353 547x1]
-      Surface #111 [20,20 0x0] hidden
-      Label #112 "To" [20,20 0x0] hidden
-      Label #113 "To" [32,354 0x0] hidden
-      Label #114 "To" [30,366 20x19]
-      NumberInput #115 [399,362 72x24] value=7
-      Label #116 ":" [477,365 12x19]
-      NumberInput #117 [495,362 72x24] value=0
-      Label #118 "Notifications are silenced between these times." [30,400 304x16]
+      Label #106 "From" [30,324 35x19]
+      Surface #107 [495,321 72x24]
+        Surface #108 [8,2 22x20]
+          Label #109 "22" [1,1 20x19]
+        Label #110 ":" [30,3 12x19]
+        Surface #111 [42,2 22x20]
+          Label #112 "00" [1,1 20x19]
+      Divider #113 [32,353 547x1]
+      Surface #114 [20,20 0x0] hidden
+      Label #115 "To" [20,20 0x0] hidden
+      Label #116 "To" [32,354 0x0] hidden
+      Label #117 "To" [30,365 20x19]
+      Surface #118 [495,362 72x24]
+        Surface #119 [8,2 22x20]
+          Label #120 "07" [1,1 20x19]
+        Label #121 ":" [30,3 12x19]
+        Surface #122 [42,2 22x20]
+          Label #123 "00" [1,1 20x19]
+      Label #124 "Notifications are silenced between these times." [30,400 304x16]

@@ -194,6 +194,11 @@ const LANGUAGES: [&str; 4] = ["English", "Deutsch", "Français", "日本語"];
 const TEXT_SIZES: (f64, f64) = (10.0, 24.0);
 /// The Cache size slider's range, in gigabytes.
 const CACHE_SIZES: (f64, f64) = (0.0, 10.0);
+/// The default quiet hours, from and to: 22:00 and 07:00.
+const QUIET_HOURS: (Time, Time) = match (Time::new(22, 0, 0), Time::new(7, 0, 0)) {
+    (Ok(from), Ok(to)) => (from, to),
+    _ => panic!("times of day"),
+};
 /// How much of the export each tick of its timer completes.
 const EXPORT_STEP: f64 = 0.05;
 /// The export timer's period, in milliseconds.
@@ -246,8 +251,8 @@ pub struct Prefs {
     pub replies: Signal<bool>,
     pub weekly_summary: Signal<bool>,
     pub quiet_hours: Signal<bool>,
-    pub quiet_from: (Signal<f64>, Signal<f64>),
-    pub quiet_to: (Signal<f64>, Signal<f64>),
+    pub quiet_from: Signal<Time>,
+    pub quiet_to: Signal<Time>,
 
     // Advanced
     pub server_url: Signal<String>,
@@ -294,8 +299,8 @@ impl Prefs {
             replies: signal(false),
             weekly_summary: signal(false),
             quiet_hours: signal(false),
-            quiet_from: (signal(0.0), signal(0.0)),
-            quiet_to: (signal(0.0), signal(0.0)),
+            quiet_from: signal(Time::default()),
+            quiet_to: signal(Time::default()),
             server_url: signal(String::new()),
             port: signal(String::new()),
             cache_size: signal(0.0),
@@ -330,10 +335,8 @@ impl Prefs {
             self.replies.set(true);
             self.weekly_summary.set(false);
             self.quiet_hours.set(true);
-            self.quiet_from.0.set(22.0);
-            self.quiet_from.1.set(0.0);
-            self.quiet_to.0.set(7.0);
-            self.quiet_to.1.set(0.0);
+            self.quiet_from.set(QUIET_HOURS.0);
+            self.quiet_to.set(QUIET_HOURS.1);
             self.server_url.set("https://sync.example.com".into());
             self.port.set("8443".into());
             self.cache_size.set(2.0);
@@ -705,10 +708,6 @@ fn swatches(accent: Signal<usize>) -> View {
     row.into()
 }
 
-/// The width of a number field that holds two or three digits and its
-/// stepper. No token sizes a field by its content.
-const NUMBER_WIDTH: f32 = 72.0;
-
 /// The swatch diameter: the macOS accent picker's dot. No token sizes a
 /// colour dot.
 const SWATCH: f32 = 20.0;
@@ -754,33 +753,31 @@ struct AccountRow {
 }
 
 fn accounts(p: Prefs) -> View {
-    let banner = show(
-        move || !p.banner_dismissed.get() && p.expired().is_some(),
-        move || {
-            // A short title, and the account in a message that wraps, so
-            // the actions stay in the window at its minimum width. The
-            // message follows the account's name (the banner is rebuilt
-            // when it changes).
-            // TODO(WS-10A): a banner whose title wraps and whose actions
-            // stack under its text when narrow.
-            Dyn::new(move || {
-                let name = p.expired().map(|a| a.name.get()).unwrap_or_default();
-                Banner::new(Severity::Info, "Sign-in needed")
-                    .message(format!("Sign in again to keep “{name}” in sync."))
-                    .action("Sign In", move || {
-                        if let Some(account) = p.expired() {
-                            account.needs_sign_in.set(false);
-                        }
-                    })
-                    .on_dismiss(move || p.banner_dismissed.set(true))
-                    .test_id("accounts.banner")
-                    .into()
-            })
-            .into()
-        },
-    );
-    // TODO(WS-10B2): `Section::rows_keyed` (a form section whose rows follow
-    // the accounts) when it lands; until then a list in a group.
+    let asks = move || !p.banner_dismissed.get() && p.expired().is_some();
+    let banner = show(asks, move || {
+        // A short title, and the account in a message that wraps, so
+        // the actions stay in the window at its minimum width. The
+        // message follows the account's name (the banner is rebuilt
+        // when it changes).
+        // TODO(WS-10A): a banner whose title wraps and whose actions
+        // stack under its text when narrow.
+        Dyn::new(move || {
+            let name = p.expired().map(|a| a.name.get()).unwrap_or_default();
+            Banner::new(Severity::Info, "Sign-in needed")
+                .message(format!("Sign in again to keep “{name}” in sync."))
+                .action("Sign In", move || {
+                    if let Some(account) = p.expired() {
+                        account.needs_sign_in.set(false);
+                    }
+                })
+                .on_dismiss(move || p.banner_dismissed.set(true))
+                .test_id("accounts.banner")
+                .into()
+        })
+        .into()
+    });
+    // A list in a group rather than `Section::rows_keyed`: its rows are
+    // selected, which a form's are not.
     let list = List::new(
         move || {
             p.accounts.with(|all| {
@@ -810,7 +807,8 @@ fn accounts(p: Prefs) -> View {
         },
     )
     .label("Accounts")
-    // The group's card is the list's: no box of its own inside it (R5-W16).
+    // The group's card is the list's: no box of its own inside it (R5-W16),
+    // and no fill (below).
     .style(aluminium::components::content::ListStyle::Pane)
     .sizing(aluminium::components::content::ListSizing::FitContent)
     .selection(p.selected_account);
@@ -825,11 +823,12 @@ fn accounts(p: Prefs) -> View {
     });
     VStack::new()
         .spacing(Space::Group)
-        .child(banner)
+        // The slot goes with the banner, or its gap would stay.
+        .child(Column::new().hidden(move || !asks()).child(banner))
         // Add Account… in the group's footer row, under its list.
         .child(
             Group::new("Accounts")
-                .child(list)
+                .child(on_the_group(list))
                 .child(HStack::new().child(Button::command("account.add"))),
         )
         .child(selected)
@@ -839,6 +838,12 @@ fn accounts(p: Prefs) -> View {
                 .child(Button::command("account.remove")),
         )
         .into()
+}
+
+/// `list` with no fill of its own, so that the group's surface shows through
+/// it: a list paints the control background, a slab inside a card (POL-G9).
+fn on_the_group(list: impl Into<View>) -> View {
+    ThemeScope::modify(|t| t.components.list.rest.background = None, list).into()
 }
 
 fn account_form(a: Account) -> View {
@@ -860,8 +865,9 @@ fn account_form(a: Account) -> View {
                     with_trailing(
                         NumberInput::new(1.0, 120.0)
                             .step(1.0)
-                            .bind(a.sync_minutes)
-                            .width(NUMBER_WIDTH),
+                            // No width: the control's own has room for its
+                            // number and its buttons on every platform.
+                            .bind(a.sync_minutes),
                         Text::new("minutes").color(ColorToken::SecondaryLabel),
                     )
                 })),
@@ -874,26 +880,13 @@ fn notifications(p: Prefs) -> View {
     let dependent =
         move |label: &str, on: Signal<bool>| Field::new(label, move || Switch::new().bind(on));
     let quiet = move || allow.get() && p.quiet_hours.get();
-    let time = move |label: &'static str, (hours, minutes): (Signal<f64>, Signal<f64>)| {
+    // The picker shows the hours and the minutes as the user's clock does,
+    // with two digits for the minutes ("22:00").
+    let time = move |label: &str, id: &'static str, at: Signal<Time>| {
         Field::new(label, move || {
-            HStack::new()
-                .align(Align::Center)
-                .child(
-                    NumberInput::new(0.0, 23.0)
-                        .step(1.0)
-                        .width(NUMBER_WIDTH)
-                        .bind(hours)
-                        .enabled(quiet),
-                )
-                .child(Text::new(":").color(ColorToken::SecondaryLabel))
-                .child(
-                    NumberInput::new(0.0, 59.0)
-                        .step(1.0)
-                        .width(NUMBER_WIDTH)
-                        .bind(minutes)
-                        .enabled(quiet)
-                        .a11y_label(format!("{label}, minutes")),
-                )
+            // In a row of its own: alone in a field it would be as wide as
+            // a text field, and a time needs no more than its own width.
+            Row::new().child(TimePicker::new(at).enabled(quiet).test_id(id))
         })
     };
     // The sections under the switch follow it, their labels dimmed with
@@ -912,8 +905,8 @@ fn notifications(p: Prefs) -> View {
                 .enabled(allow)
                 .footer("Notifications are silenced between these times.")
                 .field(dependent("Enabled", p.quiet_hours))
-                .field(time("From", p.quiet_from))
-                .field(time("To", p.quiet_to)),
+                .field(time("From", "notifications.from", p.quiet_from))
+                .field(time("To", "notifications.to", p.quiet_to)),
         )
         .into()
 }

@@ -134,24 +134,28 @@ fn with_allow_notifications_off_every_dependent_row_is_disabled_and_skipped_by_t
         (WidgetKind::Switch, "Replies"),
         (WidgetKind::Switch, "Weekly summary"),
         (WidgetKind::Switch, "Enabled"),
-        (WidgetKind::NumberInput, "From"),
-        (WidgetKind::NumberInput, "From, minutes"),
-        (WidgetKind::NumberInput, "To"),
-        (WidgetKind::NumberInput, "To, minutes"),
     ];
     for (kind, label) in dependents {
         assert!(ui.widget(control(&ui, kind, label)).enabled, "{label}");
     }
 
+    // The parts of the two times take the keys.
+    let times = TIME_PARTS.map(|id| ui.find_by_test_id(id).expect(id));
+    for id in times {
+        assert!(ui.widget(id).enabled);
+    }
+
     let allow = control(&ui, WidgetKind::Switch, "Allow notifications");
     ui.flip(allow);
     assert!(!p.allow_notifications.get());
-    let disabled: Vec<WidgetId> = dependents
+    let mut disabled: Vec<WidgetId> = dependents
         .iter()
         .map(|&(kind, label)| control(&ui, kind, label))
         .collect();
-    for (&id, (_, label)) in disabled.iter().zip(dependents) {
-        assert!(!ui.widget(id).enabled, "{label} is disabled");
+    disabled.extend(times);
+    for &id in &disabled {
+        let w = ui.widget(id);
+        assert!(!w.enabled, "{:?} is disabled", w.a11y_label);
     }
 
     // Tab from the master switch visits every focusable widget once round
@@ -583,4 +587,39 @@ fn an_ordinary_launch_runs_the_export_and_a_capture_scene_holds_it_still() {
     ui.flush();
     assert_eq!(p.export.get(), Some(0.55));
     assert!(ui.has_text("55%"));
+}
+
+/// What the quiet hours' pickers are made of, by test id.
+const TIME_PARTS: [&str; 4] = [
+    "notifications.from.hour",
+    "notifications.from.minute",
+    "notifications.to.hour",
+    "notifications.to.minute",
+];
+
+/// POL-W16: the quiet hours read as times of day, their minutes always in
+/// two digits: 22:00, and midnight too.
+#[test]
+fn quiet_hours_have_two_digit_minutes() {
+    let (mut ui, p) = launch();
+    go(&mut ui, p, Pane::Notifications);
+    let shown = |ui: &HeadlessUi| {
+        TIME_PARTS.map(|id| {
+            let part = ui.absolute_frame(ui.find_by_test_id(id).expect(id));
+            let inside = |f: aluminium::Rect| {
+                let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+                x > part.x && x < part.x + part.width && y > part.y && y < part.y + part.height
+            };
+            let labels = ui.widgets.iter().filter(|(id, w)| {
+                w.kind == WidgetKind::Label
+                    && !ui.is_hidden(**id)
+                    && inside(ui.absolute_frame(**id))
+            });
+            labels.map(|(_, w)| w.text.clone()).collect::<String>()
+        })
+    };
+    assert_eq!(shown(&ui), ["22", "00", "07", "00"]);
+    p.quiet_from.set(aluminium::prelude::Time::default());
+    ui.flush();
+    assert_eq!(shown(&ui), ["00", "00", "07", "00"]);
 }
