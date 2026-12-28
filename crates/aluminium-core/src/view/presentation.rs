@@ -280,9 +280,11 @@ type Deferred = (Option<WindowId>, Box<dyn FnOnce()>);
 
 #[derive(Default)]
 pub(crate) struct PresentationState {
-    /// Owns app-lifetime reactive state: the environment signal and the
-    /// menu bar's rebuild effect. Disposed at shutdown.
+    /// Owns app-lifetime reactive state: the menu bar's rebuild effect.
+    /// Disposed at shutdown.
     app_scope: Option<Scope>,
+    /// Owns the signals of the platform ([`init_signals`]), for as long.
+    signals_scope: Option<Scope>,
     environment: Option<Signal<Environment>>,
     /// The user's calendar locale, while a mounted date picker follows it,
     /// and how many do.
@@ -407,6 +409,7 @@ impl PresentationState {
     pub(crate) fn take_for_shutdown(&mut self) -> PresentationState {
         PresentationState {
             app_scope: self.app_scope.take(),
+            signals_scope: self.signals_scope.take(),
             environment: self.environment.take(),
             calendar_locale: self.calendar_locale.take(),
             calendar_locale_users: self.calendar_locale_users.clone(),
@@ -498,10 +501,13 @@ impl PresentationState {
     }
 }
 
-/// Create the app-lifetime scope and the environment signal. Called by
-/// `UiCore::init` before any window is built, so `use_environment` works
-/// while building.
-pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
+/// Create the signals that views read of the platform, unless they are there:
+/// before anything is built, which for an ops client is before
+/// [`init_app`]. What is built without them never hears of a change.
+pub(crate) fn init_signals(host: &mut dyn PresentationHost) {
+    if host.presentation().signals_scope.is_some() {
+        return;
+    }
     let (scope, (env, locale, metrics, insets)) = create_scope(|| {
         (
             signal(Environment::default()),
@@ -511,11 +517,20 @@ pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn
         )
     });
     let state = host.presentation();
-    state.app_scope = Some(scope);
+    state.signals_scope = Some(scope);
     state.environment = Some(env);
     state.calendar_locale = Some(locale);
     state.metrics_changes = Some(metrics);
     state.chrome.insets = Some(insets);
+}
+
+/// Create the app-lifetime scope. Called by `UiCore::init` before any window
+/// is built, so `use_environment` works while building.
+pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
+    init_signals(host);
+    let (scope, ()) = create_scope(|| ());
+    let state = host.presentation();
+    state.app_scope = Some(scope);
     state.chrome.set_reopen(reopen);
 }
 
@@ -548,7 +563,8 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
     state.metrics_changes = None;
     state.batch_animation = None;
     drop(std::mem::take(&mut state.chrome));
-    if let Some(scope) = state.app_scope.take() {
+    let scopes = [state.app_scope.take(), state.signals_scope.take()];
+    for scope in scopes.into_iter().flatten() {
         dispose_scope(scope);
     }
     drop(state.take_parked());
@@ -1199,7 +1215,7 @@ pub(crate) fn take_alert(
     Some((alert.callback, answer))
 }
 
-/// The environment signal (created by [`init_app`]; gone after shutdown).
+/// The environment signal (created by [`init_signals`]; gone after shutdown).
 pub(crate) fn environment_signal(host: &mut dyn PresentationHost) -> Option<Signal<Environment>> {
     host.presentation().environment
 }

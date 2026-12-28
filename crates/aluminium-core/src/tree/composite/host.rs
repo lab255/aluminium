@@ -2353,6 +2353,7 @@ pub(crate) fn ready(rc: &Rc<RefCell<CoreInner>>, capabilities_changed: bool) {
     let expanded: Vec<NodeId> = {
         let mut inner = rc.borrow_mut();
         inner.composite.ready = true;
+        crate::view::presentation::init_signals(&mut *inner);
         if capabilities_changed {
             let inner = &*inner;
             inner
