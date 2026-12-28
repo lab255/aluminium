@@ -32,7 +32,7 @@ mod app {
     const ROWS: usize = 60;
 
     pub fn app() -> App {
-        App::new().window(Window::new("First frame", ui))
+        App::new().window(Window::new("First frame", ui).size(640.0, 640.0))
     }
 
     fn ui() -> View {
@@ -88,6 +88,8 @@ mod app {
                     .child(
                         TextInput::new()
                             .placeholder("Your name")
+                            // Let the list shrink while the field keeps its height.
+                            .flex_shrink(0.0)
                             .bind(name)
                             .test_id("name"),
                     )
