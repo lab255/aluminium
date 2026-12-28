@@ -1006,7 +1006,9 @@ fn composing_search(
     }
     mark(&editor, "に");
     driver.pump(SETTLE);
-    assert_eq!(field.stringValue().to_string(), format!("{before}に"));
+    // (Not the field's own text: asking for it has the field take the
+    // editor's, which AppKit otherwise does not do as it is disabled.)
+    assert_eq!(editor.string().to_string(), format!("{before}に"));
     assert!(editor.hasMarkedText());
     take_log();
     (driver, field, editor)
@@ -1178,10 +1180,9 @@ fn a_composition_that_goes_with_its_toolbar_reports_nothing() {
 /// Commit and cancellation are told apart by what the input method did, not
 /// by the texts: here it answers the app disabling the field, in the middle
 /// of a batch, by taking its text out or by committing another. After the first
-/// the app's write stands. After the second the user's text wins, as much of
-/// it as the field, which AppKit has read by then, shows.
+/// the app's write stands. After the second the user's text wins.
 fn how_a_composition_ends_inside_a_batch_is_the_input_methods_word() {
-    for (last, expected, reported) in [("", "server", None), ("日本", "に", Some("に"))] {
+    for (last, expected, reported) in [("", "server", None), ("日本", "日本", Some("日本"))] {
         for after in [false, true] {
             let what = format!("{last:?}, written after: {after}");
             let (mut driver, field, editor) = composing_search("");

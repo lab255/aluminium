@@ -25,6 +25,30 @@ use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "text::a_composition_the_app_ends_in_a_text_input_is_reported_once",
+        a_composition_the_app_ends_in_a_text_input_is_reported_once,
+    ),
+    (
+        "text::a_composition_the_app_ends_in_a_text_area_is_reported_once",
+        a_composition_the_app_ends_in_a_text_area_is_reported_once,
+    ),
+    (
+        "text::a_write_in_the_batch_that_ends_a_composition_gives_way_to_it",
+        a_write_in_the_batch_that_ends_a_composition_gives_way_to_it,
+    ),
+    (
+        "text::a_composition_ended_behind_the_sheet_of_the_same_batch_is_reported",
+        a_composition_ended_behind_the_sheet_of_the_same_batch_is_reported,
+    ),
+    (
+        "text::an_input_method_that_takes_its_text_back_as_the_field_goes_cancels",
+        an_input_method_that_takes_its_text_back_as_the_field_goes_cancels,
+    ),
+    (
+        "text::a_composing_field_that_is_removed_reports_nothing",
+        a_composing_field_that_is_removed_reports_nothing,
+    ),
+    (
         "text::a_composition_goes_on_while_the_field_moves_among_its_siblings",
         a_composition_goes_on_while_the_field_moves_among_its_siblings,
     ),
@@ -1066,4 +1090,283 @@ fn a_bound_text_area_keeps_the_commit_over_a_held_write() {
     commit(&mut driver, &editor, "日本");
     assert_eq!(text_of(&driver, area), "日本");
     find_text(&driver, "Value: 日本");
+}
+
+/// How the app itself ends a composition, from code that runs on its own
+/// (a timer, a reply from a server), not in answer to the user.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AppEnds {
+    Disables,
+    Hides,
+    HidesItsParent,
+}
+
+/// The state of an [`ended_by_the_app`] window.
+#[derive(Clone, Copy)]
+struct Model {
+    value: Signal<String>,
+    enabled: Signal<bool>,
+    hidden: Signal<bool>,
+    parent_hidden: Signal<bool>,
+    /// Every text the input's handler heard.
+    heard: Signal<Vec<String>>,
+}
+
+/// A window with a text widget bound to a model, focused, that shows "ab",
+/// typed, and then "ni", composed. The model has forgotten what it heard.
+fn composing_input(kind: WidgetKind) -> (MacosTestDriver, WidgetId, Retained<NSTextView>, Model) {
+    thread_local!(static MODEL: Cell<Option<Model>> = const { Cell::new(None) });
+    let mut driver = driver(
+        App::new().window(
+            Window::new("IME", move || {
+                let model = Model {
+                    value: signal(String::new()),
+                    enabled: signal(true),
+                    hidden: signal(false),
+                    parent_hidden: signal(false),
+                    heard: signal(Vec::new()),
+                };
+                MODEL.set(Some(model));
+                let hear = move |text: String| model.heard.update(|heard| heard.push(text));
+                let input: View = if kind == WidgetKind::TextArea {
+                    TextArea::new()
+                        .bind(model.value)
+                        .on_input(hear)
+                        .enabled(move || model.enabled.get())
+                        .hidden(move || model.hidden.get())
+                        .into()
+                } else {
+                    TextInput::new()
+                        .bind(model.value)
+                        .on_input(hear)
+                        .enabled(move || model.enabled.get())
+                        .hidden(move || model.hidden.get())
+                        .into()
+                };
+                Column::new()
+                    .padding(16.0)
+                    .child(
+                        Surface::new()
+                            .hidden(move || model.parent_hidden.get())
+                            .child(input),
+                    )
+                    .into()
+            })
+            .size(320.0, 240.0),
+        ),
+    );
+    make_key(&mut driver, WindowId(1));
+    let input = only(&driver, kind);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = editor_of(&driver, input);
+    type_at_end(&mut driver, &editor, "ab");
+    mark(&mut driver, &editor, "ni");
+    let model = MODEL.get().expect("the window was built");
+    assert_eq!(model.value.get(), "abni", "provisional text is passed on");
+    model.heard.set(Vec::new());
+    (driver, input, editor, model)
+}
+
+/// Apply what the app's own code asked for, outside any event.
+fn flush(driver: &mut MacosTestDriver) {
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.run_for(SETTLE);
+}
+
+/// Disabling a field, or hiding it, ends the composition in it. AppKit
+/// commits the marked text then, as it does when the focus moves on, and
+/// the field shows it. The app hears it, once, as committed; what the app
+/// writes from then on shows, also while the field is disabled or hidden,
+/// and when it no longer is, the user goes on with it.
+fn the_app_ends_a_composition(kind: WidgetKind, how: AppEnds) {
+    let what = format!("{kind:?}, {how:?}");
+    let (mut driver, input, editor, model) = composing_input(kind);
+    let gone = |gone: bool| match how {
+        AppEnds::Disables => model.enabled.set(!gone),
+        AppEnds::Hides => model.hidden.set(gone),
+        AppEnds::HidesItsParent => model.parent_hidden.set(gone),
+    };
+    gone(true);
+    flush(&mut driver);
+    assert!(!has_marked_text(&editor), "{what}: the composition is over");
+    assert_eq!(text_of(&driver, input), "abni", "{what}: nothing is lost");
+    assert_eq!(model.value.get(), "abni", "{what}: the app agrees");
+    assert_eq!(model.heard.get(), ["abni"], "{what}: heard once");
+
+    model.value.set("later".into());
+    flush(&mut driver);
+    assert_eq!(text_of(&driver, input), "later", "{what}: a write shows");
+
+    gone(false);
+    flush(&mut driver);
+    assert_eq!(text_of(&driver, input), "later", "{what}: back again");
+    model.value.set("again".into());
+    flush(&mut driver);
+    assert_eq!(text_of(&driver, input), "again", "{what}: so does the next");
+
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = editor_of(&driver, input);
+    type_at_end(&mut driver, &editor, "x");
+    assert_eq!(model.value.get(), "againx", "{what}: the user goes on");
+}
+
+fn a_composition_the_app_ends_in_a_text_input_is_reported_once() {
+    for how in [AppEnds::Disables, AppEnds::Hides, AppEnds::HidesItsParent] {
+        the_app_ends_a_composition(WidgetKind::TextInput, how);
+    }
+}
+
+/// (A text area that is hidden keeps its marked text until the input method
+/// commits it, which only a real one does: `NSTextView` has no field editor
+/// to give up.)
+fn a_composition_the_app_ends_in_a_text_area_is_reported_once() {
+    the_app_ends_a_composition(WidgetKind::TextArea, AppEnds::Disables);
+}
+
+/// A write the backend gets while the text is still marked, or right after
+/// the field is disabled but before the app can know what became of the
+/// marked text: the user's text wins over both, as over any held write, and
+/// the app hears it.
+fn a_write_in_the_batch_that_ends_a_composition_gives_way_to_it() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        for after in [false, true] {
+            // Also what the app heard last, and what the user composed.
+            for text in ["server", "ab", "abni"] {
+                let what = format!("{kind:?}, {text:?} written after: {after}");
+                let (mut driver, input, _, model) = composing_input(kind);
+                let set = |prop| Mutation::SetProp { id: input, prop };
+                let mut batch = vec![set(Prop::Enabled(false))];
+                batch.insert(usize::from(after), set(Prop::Text(text.into())));
+                driver.apply(batch);
+                driver.run_for(SETTLE);
+                assert_eq!(text_of(&driver, input), "abni", "{what}");
+                assert_eq!(model.heard.get(), ["abni"], "{what}");
+                assert_eq!(model.value.get(), "abni", "{what}");
+                model.value.set("later".into());
+                flush(&mut driver);
+                assert_eq!(text_of(&driver, input), "later", "{what}");
+            }
+        }
+    }
+}
+
+/// The batch that disables the composing field also shows a sheet. That
+/// blocks new input, but the field had taken this text: it is delivered.
+fn a_composition_ended_behind_the_sheet_of_the_same_batch_is_reported() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        let (mut driver, input, _, model) = composing_input(kind);
+        driver.hold_next_alert();
+        driver.apply(vec![
+            Mutation::SetProp {
+                id: input,
+                prop: Prop::Enabled(false),
+            },
+            Mutation::ShowAlert {
+                id: 7001,
+                window: WindowId(1),
+                style: AlertStyle::Informational,
+                title: "Sheet".into(),
+                message: String::new(),
+                buttons: vec![AlertButton::new("OK")],
+                behavior: AlertBehavior::Block,
+                presentation: AlertPresentation::Native,
+                suppression: None,
+            },
+        ]);
+        driver.run_for(SETTLE);
+        let shown = driver.window(WindowId(1)).expect("window").attachedSheet();
+        assert!(shown.is_some(), "{kind:?}: the sheet is up");
+        assert_eq!(text_of(&driver, input), "abni", "{kind:?}");
+        assert_eq!(model.heard.get(), ["abni"], "{kind:?}");
+    }
+}
+
+/// Commit and cancellation are told apart by what the input method did, not
+/// by the texts: here it answers the app disabling the field by taking its
+/// text out. The app's write stands then.
+fn an_input_method_that_takes_its_text_back_as_the_field_goes_cancels() {
+    let (mut driver, input, editor, model) = composing_input(WidgetKind::TextInput);
+    let taking = editor.clone();
+    let done = Cell::new(false);
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        if !done.replace(true) {
+            let empty = NSString::from_str("");
+            // SAFETY: as in `compose`.
+            unsafe {
+                let _: () = msg_send![
+                    &*taking,
+                    setMarkedText: &*empty,
+                    selectedRange: NSRange::new(0, 0),
+                    replacementRange: NSRange::new(isize::MAX as usize, 0)
+                ];
+            }
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    let name = NSString::from_str("NSTextDidEndEditingNotification");
+    // SAFETY: the observer is removed below, before the block goes.
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(Some(&name), Some(&editor), None, &block)
+    };
+    model.value.set("server".into());
+    model.enabled.set(false);
+    flush(&mut driver);
+    // SAFETY: the token of the observer added above.
+    unsafe { center.removeObserver((*token).as_ref()) };
+    assert_eq!(model.heard.get(), Vec::<String>::new(), "no user edit");
+    assert_eq!(text_of(&driver, input), "server");
+    assert_eq!(model.value.get(), "server");
+}
+
+/// The app stops showing the composing field, disabled first or not: nobody
+/// is there to hear of its text.
+fn a_composing_field_that_is_removed_reports_nothing() {
+    thread_local!(static SHOWN: Cell<Option<Signal<bool>>> = const { Cell::new(None) });
+    for disables in [false, true] {
+        let heard = Rc::new(RefCell::new(Vec::<String>::new()));
+        let hear = heard.clone();
+        let mut driver = driver(App::new().window(Window::new("IME", move || {
+            let shown = signal(true);
+            SHOWN.set(Some(shown));
+            let hear = hear.clone();
+            Column::new()
+                .padding(16.0)
+                .child(Dyn::new(move || {
+                    let hear = hear.clone();
+                    if shown.get() {
+                        TextInput::new()
+                            .on_input(move |text| hear.borrow_mut().push(text))
+                            .into()
+                    } else {
+                        Text::new("gone").into()
+                    }
+                }))
+                .into()
+        })));
+        let input = only(&driver, WidgetKind::TextInput);
+        compose(&mut driver, input, "ni");
+        heard.borrow_mut().clear();
+        SHOWN.get().expect("the window was built").set(false);
+        let mut batch = driver.core().flush();
+        if disables {
+            batch.insert(
+                0,
+                Mutation::SetProp {
+                    id: input,
+                    prop: Prop::Enabled(false),
+                },
+            );
+        }
+        driver.apply(batch);
+        driver.run_for(SETTLE);
+        find_text(&driver, "gone");
+        assert_eq!(
+            *heard.borrow(),
+            Vec::<String>::new(),
+            "disabled: {disables}"
+        );
+    }
 }
