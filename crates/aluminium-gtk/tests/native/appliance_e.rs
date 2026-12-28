@@ -850,6 +850,7 @@ fn web_a_page_reports_unicode_titles_and_messages() {
         return;
     };
     w.js(r"document.title='title\ud800🌎'; aluminium.postMessage('post\udc00🌎'); ''");
+    assert_eq!(w.page_title(), "title\u{fffd}🌎");
     // The engine can replace a UTF-16 unit before returning the bytes.
     // The surrounding text must pass through either way.
     assert!(pump_until(&mut w.driver, WEB, |_| {

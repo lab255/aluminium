@@ -227,7 +227,14 @@ mod imp {
     }
 
     fn page_text(value: &webkit6::javascriptcore::Value) -> Option<String> {
-        value
+        // JavaScriptCore can stop converting at the first unpaired UTF-16
+        // unit. Replace those before asking for bytes. In Unicode mode the
+        // regex sees a valid pair as one code point outside this range.
+        let convert = value
+            .context()?
+            .evaluate(r"s => String(s).replace(/[\uD800-\uDFFF]/gu, '\uFFFD')")?;
+        convert
+            .function_callv(std::slice::from_ref(value))?
             .to_string_as_bytes()
             .map(|bytes| String::from_utf8_lossy(bytes.as_ref()).into_owned())
     }
