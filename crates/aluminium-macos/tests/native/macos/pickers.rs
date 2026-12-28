@@ -64,6 +64,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_calendar_closes_before_a_hosted_pane_toggles,
     ),
     (
+        "pickers::a_calendar_closes_when_the_app_moves_focus",
+        a_calendar_closes_when_the_app_moves_focus,
+    ),
+    (
         "pickers::only_the_owning_field_has_calendar_focus",
         only_the_owning_field_has_calendar_focus,
     ),
@@ -736,6 +740,43 @@ fn collapse_with_calendar(toggle: bool) {
         assert_eq!(overlay(), None);
         assert_eq!(take_log(), [""; 0]);
     }
+}
+
+fn a_calendar_closes_when_the_app_moves_focus() {
+    let mut driver = app(|| {
+        let date = signal(day("2024-10-16"));
+        Column::new()
+            .padding(20.0)
+            .child(shown_date(date))
+            .child(DatePicker::new(date).on_change(|_| log("changed")))
+            .child(TextInput::new())
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(|| log("cancel")),
+            )
+            .into()
+    });
+    let field = date_picker(&driver);
+    let owner = only(&driver, WidgetKind::DatePicker);
+    let input = only(&driver, WidgetKind::TextInput);
+    open_calendar(&mut driver, &field);
+    driver.apply(vec![Mutation::Focus { id: owner }]);
+    assert!(overlay().is_some(), "the same field keeps its calendar");
+    driver.apply(vec![Mutation::Focus { id: input }]);
+    driver.run_for(SETTLE);
+    assert_eq!(overlay(), None);
+    assert!(driver.snapshot(input).unwrap().focused);
+    assert!(!driver.snapshot(owner).unwrap().focused);
+    assert_picker_window_key(&driver);
+    // A native focus move without a click goes through the same loss.
+    open_calendar(&mut driver, &field);
+    driver.perform(input, NativeAction::Focus);
+    driver.run_for(SETTLE);
+    assert_eq!(overlay(), None);
+    assert!(driver.snapshot(input).unwrap().focused);
+    assert!(a_date(&driver, "2024-10-16"));
+    assert_eq!(take_log(), [""; 0]);
 }
 
 /// A calendar can cover multiple fields. Disabling a neighbour must

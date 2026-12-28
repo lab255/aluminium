@@ -1156,6 +1156,14 @@ pub(super) fn put_back(sender: &AnyObject) -> bool {
 }
 
 impl Shared {
+    /// Retain the picker across calls into AppKit that can re-enter focus handling.
+    pub(super) fn date_picker(&self, id: WidgetId) -> Option<Retained<AluDatePicker>> {
+        match &self.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::DatePicker(picker) => Some(picker.clone()),
+            _ => None,
+        }
+    }
+
     /// The system's locale, clock or time zone changed, or the day did: the
     /// native pickers write dates its way from now on, and today is another
     /// day.
