@@ -3668,6 +3668,163 @@ fn a_column_the_user_resized_keeps_its_width() {
     assert_eq!(sent_widths(&ui), [150.0, 80.0, 370.0], "in its order");
 }
 
+/// The bounds of a flexible column hold for the width it starts with too:
+/// its ideal, given or not, and one the app kept from before.
+#[test]
+fn a_column_starts_within_its_bounds() {
+    let bounds = |min, ideal: Option<f32>, max| TableColumnWidth::Flexible {
+        min: Some(Length::Points(min)),
+        ideal: ideal.map(Length::Points),
+        max: Some(Length::Points(max)),
+    };
+    let sent = |first: TableColumnWidth, layout: TableLayout| {
+        let ui = run(macos(), 480.0, 400.0, move || {
+            let column = |id: &str| TableColumn::new(id, "", |vm: &Vm| Cell::text(vm.name.clone()));
+            Table::new(|| vms(20), |vm: &Vm| vm.id)
+                .column(column("a").width(first))
+                .column(column("b").width(bounds(100.0, None, 900.0)))
+                .layout(signal(layout.clone()))
+                .into()
+        });
+        sent_widths(&ui)
+    };
+    let kept = |width| {
+        let mut layout = TableLayout::default();
+        layout.widths.push(("a".into(), width));
+        layout
+    };
+    let none = TableLayout::default;
+    assert_eq!(
+        sent(bounds(60.0, None, 80.0), none()),
+        [80.0, 400.0],
+        "omitted"
+    );
+    assert_eq!(sent(bounds(60.0, Some(300.0), 80.0), none()), [80.0, 400.0]);
+    assert_eq!(sent(bounds(60.0, Some(10.0), 80.0), none()), [80.0, 400.0]);
+    assert_eq!(sent(bounds(60.0, None, 80.0), kept(300.0)), [80.0, 400.0]);
+    assert_eq!(sent(bounds(60.0, None, 80.0), kept(20.0)), [60.0, 420.0]);
+    // No `min` given: the title's width does not undo what the user chose.
+    let titled = TableColumnWidth::Flexible {
+        min: None,
+        ideal: None,
+        max: Some(Length::Points(80.0)),
+    };
+    assert_eq!(sent(titled, kept(300.0)), [80.0, 400.0]);
+    assert_eq!(sent(titled, kept(5.0)), [5.0, 475.0]);
+    // A fixed column's width is where it starts: the user may change it.
+    let fixed = TableColumnWidth::Fixed(Length::Points(70.0));
+    assert_eq!(sent(fixed, kept(150.0)), [150.0, 330.0]);
+}
+
+/// `n` rows with a view in them whose text wraps in the width left.
+fn wrapping(n: u32) -> HeadlessUi {
+    run(macos(), 200.0, 400.0, move || {
+        Table::new(move || vms(n), |vm: &Vm| vm.id)
+            .column(TableColumn::new("note", "Note", |vm: &Vm| {
+                let text = format!("vm {} has a note of several words that wraps", vm.id);
+                Cell::view(move || Text::new(text.clone()).wrap())
+            }))
+            .into()
+    })
+}
+
+/// Rows measured at another width of their column, and out of view since,
+/// are estimates again: the scroll range does not keep heights that no row
+/// has any more. The topmost row stays where it is (W6-BF).
+#[test]
+fn heights_measured_at_another_width_are_forgotten() {
+    let window = crate::protocol::WindowId(1);
+    let mut ui = wrapping(300);
+    let table = the_table(&ui);
+    let narrow = ui.table(table).height_of(0);
+    ui.scroll_table_to_offset(table, 6_000.0);
+    assert!(ui.table(table).row(0).is_none(), "out of view");
+    assert_eq!(ui.table(table).height_of(0), narrow, "kept");
+    let anchor = ui.table(table).anchor().expect("a topmost row");
+    ui.resize(window, 900.0, 400.0);
+    let t = ui.table(table);
+    assert_eq!(t.anchor(), Some(anchor), "the topmost row does not move");
+    let estimate = t.model.as_ref().unwrap().row_height;
+    assert_eq!(t.height_of(0), estimate);
+    let wide = t.height_of(anchor.0);
+    assert!(wide < narrow, "{wide} of {narrow}");
+    // The core places its rows by the same heights.
+    let label = ui.find_by_text(&format!(
+        "vm {} has a note of several words that wraps",
+        anchor.0
+    ));
+    let (frame, _) = ui.host_placement(label.expect("its text")).unwrap();
+    let top = ui.table(table).top_of(anchor.0) - ui.table(table).offset();
+    assert!(
+        frame.y >= top as f32 - 0.5 && frame.y + frame.height <= top as f32 + wide + 0.5,
+        "{frame:?} in the row at {top}"
+    );
+}
+
+/// What a step of a live resize costs is by the rows held, not by how many
+/// were measured before: they are forgotten once.
+#[test]
+fn a_live_resize_forgets_measured_heights_once() {
+    let window = crate::protocol::WindowId(1);
+    let mut ui = wrapping(600);
+    let table = the_table(&ui);
+    for top in (0..600).step_by(15) {
+        ui.scroll_table_to(table, top);
+    }
+    ui.scroll_table_to(table, 300);
+    let mut forgotten = Vec::new();
+    for step in 1..=20 {
+        ui.resize(window, 200.0 + 10.0 * step as f32, 400.0);
+        forgotten.push(ui.table(table).forgotten());
+    }
+    assert_eq!(forgotten, [1; 20], "at the first step");
+    // Rows that wrap are measured and go, at one width: once more.
+    ui.resize(window, 200.0, 400.0);
+    assert_eq!(ui.table(table).forgotten(), 1);
+    ui.scroll_table_to(table, 500);
+    ui.resize(window, 210.0, 400.0);
+    ui.resize(window, 220.0, 400.0);
+    assert_eq!(ui.table(table).forgotten(), 2);
+}
+
+/// The backend sets its metrics again when a table's inset is another one
+/// (GTK's scroll bar setting): a table on screen follows.
+#[test]
+fn an_open_table_follows_a_new_inset() {
+    use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
+    use crate::protocol::{
+        Appearance, ControlSize, Rgba, SystemColor, TableLook, TableStyle, TextStyle,
+    };
+    struct Kept(f32);
+    impl PlatformMetrics for Kept {
+        fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+            DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> crate::theme::Platform {
+            crate::theme::Platform::MacOS
+        }
+        fn table_inset(&self, _: TableStyle, _: Option<&TableLook>) -> f32 {
+            self.0
+        }
+    }
+    let layout = signal(TableLayout::default());
+    let window = Window::new("t", move || three_columns(layout)).size(480.0, 400.0);
+    let app = App::new().window(window).theme(macos());
+    let mut ui = HeadlessUi::with_metrics(app, Kept(0.0));
+    assert_eq!(sent_widths(&ui).iter().sum::<f32>(), 480.0);
+    for (kept, room) in [(16.0, 464.0), (0.0, 480.0)] {
+        ui.core().set_metrics(Kept(kept));
+        ui.flush();
+        assert_eq!(sent_widths(&ui).iter().sum::<f32>(), room, "{kept} kept");
+    }
+}
+
 /// The padding a platform's own table style puts round its rows is not the
 /// columns' to share, nor is a scroll bar beside them.
 #[test]

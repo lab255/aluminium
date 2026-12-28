@@ -53,7 +53,7 @@ use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::theme::{LayoutMetrics, Platform};
 use aluminium_core::Edges;
 use gtk4::prelude::*;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 /// The sizes every control is measured at.
@@ -97,6 +97,9 @@ enum Table {
         calendar: RefCell<Option<(String, Size)>>,
         /// A colour well's, at each of [`SIZES`].
         well: OnceCell<Box<[ControlMetrics; SIZES.len()]>>,
+        /// The width a scroll bar beside the rows takes, until the setting or
+        /// the theme changes.
+        scroll_bar: Cell<Option<f32>>,
     },
 }
 
@@ -123,7 +126,16 @@ impl Metrics {
             palette: Box::new(palette),
             calendar: RefCell::default(),
             well: OnceCell::new(),
+            scroll_bar: Cell::new(None),
         }))
+    }
+
+    /// The scroll bar setting or the theme changed: measure a table's inset
+    /// again when it is asked for.
+    pub(crate) fn forget_scroll_bar(&self) {
+        if let Table::Measured { scroll_bar, .. } = &*self.0 {
+            scroll_bar.set(None);
+        }
     }
 
     /// Whether these are GTK's own sizes, so the core lays controls out by
@@ -195,8 +207,15 @@ impl PlatformMetrics for Metrics {
     /// columns do not move as rows come and go.
     fn table_inset(&self, _: TableStyle, look: Option<&TableLook>) -> f32 {
         let border = look.map_or(0.0, |l| 2.0 * l.border_width.max(0.0));
+        let Table::Measured { scroll_bar, .. } = &*self.0 else {
+            return border;
+        };
+        if let Some(width) = scroll_bar.get() {
+            return border + width;
+        }
         let overlay = gtk4::Settings::default().is_none_or(|s| s.is_gtk_overlay_scrolling());
-        if overlay || matches!(&*self.0, Table::CoreDefault) {
+        if overlay {
+            scroll_bar.set(Some(0.0));
             return border;
         }
         // A scrolled window's own: GTK's theme draws a line beside it that
@@ -204,7 +223,9 @@ impl PlatformMetrics for Metrics {
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Always);
         let bar = scrolled.vscrollbar();
-        border + bar.measure(gtk4::Orientation::Horizontal, -1).1 as f32
+        let width = bar.measure(gtk4::Orientation::Horizontal, -1).1 as f32;
+        scroll_bar.set(Some(width));
+        border + width
     }
 
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {

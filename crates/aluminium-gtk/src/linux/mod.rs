@@ -197,6 +197,8 @@ pub(crate) struct Shared {
     /// What the core sizes controls with: measured from GTK, or the core's
     /// defaults when the test driver substitutes a measurer.
     metrics: metrics::Metrics,
+    /// Whether [`table_insets_changed`] is about to tell the core.
+    insets_queued: Cell<bool>,
     /// Scripted file-panel responses from the test driver, used in order;
     /// `None` until it scripts one (panels are then real GTK panels).
     dialog_script: RefCell<Option<std::collections::VecDeque<Option<Vec<std::path::PathBuf>>>>>,
@@ -615,6 +617,7 @@ impl Shared {
             compositions: RefCell::new(HashMap::new()),
             frame_check,
             settings_handlers: RefCell::new(Vec::new()),
+            insets_queued: Cell::new(false),
             style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
             changed_numbers: RefCell::default(),
@@ -677,6 +680,13 @@ impl Shared {
                     shared.css.flush();
                     // System colours come from the theme: re-read them.
                     sync_appearance(&shared);
+                    table_insets_changed(&shared);
+                }
+            }));
+            let weak = Rc::downgrade(self);
+            handlers.push(settings.connect_gtk_overlay_scrolling_notify(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    table_insets_changed(&shared);
                 }
             }));
         }
@@ -699,6 +709,7 @@ impl Shared {
                     palette::invalidate();
                     sync_appearance(&shared);
                     sync_environment(&shared);
+                    table_insets_changed(&shared);
                 }
             }));
         self.settings_handlers.replace(handlers);
@@ -1565,6 +1576,37 @@ pub(crate) fn sync_environment(shared: &Rc<Shared>) {
 /// Most reports one [`sync_appearance`] delivers per window: a bound for
 /// apps whose report handlers keep flipping the override.
 const APPEARANCE_ROUNDS_PER_WINDOW: usize = 8;
+
+/// What a table keeps of its width beside the columns may be another now
+/// (`Metrics::table_inset`): the core works the open tables' columns out
+/// again. Once GTK is done with the change, and no batch is being applied.
+fn table_insets_changed(shared: &Rc<Shared>) {
+    shared.metrics.forget_scroll_bar();
+    if shared.insets_queued.replace(true) {
+        return;
+    }
+    let weak = Rc::downgrade(shared);
+    glib::idle_add_local_once(move || {
+        if let Some(shared) = weak.upgrade() {
+            refresh_insets(&shared);
+        }
+    });
+}
+
+fn refresh_insets(shared: &Rc<Shared>) {
+    if shared.suppress.get() {
+        // Not from the loop again: a driver being torn down stays suppressed,
+        // and runs the loop until nothing is left in it.
+        let later: AfterBatchFn = Box::new(refresh_insets);
+        shared.after_batch.borrow_mut().push(later);
+        return;
+    }
+    shared.insets_queued.set(false);
+    shared.metrics.forget_scroll_bar();
+    shared.core.set_metrics(shared.metrics.clone());
+    let batch = shared.core.flush();
+    apply(shared, batch);
+}
 
 /// Render the effective appearance and report it to every window whose
 /// last report differs: on creation, on system changes, on overrides.

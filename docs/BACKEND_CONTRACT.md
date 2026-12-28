@@ -2874,6 +2874,27 @@ border, a scroll bar that takes room beside the rows. While the user
 drags a border it sends `ColumnResized`; the core answers with the widths of the
 other columns. The header is `theme::table_header_height` tall.
 
+The core asks for the inset when a table mounts or is resized, when its look
+changes, and when the backend sets its metrics again. So a backend calls
+`UiCore::set_metrics` again, and applies the batch, when the inset becomes
+another one for a reason of the platform's (GTK: the scroll bar setting or
+the theme); an open table then takes its new widths. A window's live resize
+asks at each step: keep what is slow to measure until then.
+
+The widths may be fractions. A backend with whole pixels rounds the columns'
+edges and not each width, so that the last edge is still the table's.
+
+When a column gets another width, the core forgets the heights of the rows it
+does not hold, if a view in one of them made its row taller
+(`ForgetRowHeights`, then `PutRows` for the held rows). The backend keeps the
+topmost row where it is on screen.
+
+A platform that draws a selection in a state the core does not hear of
+(AppKit's grey one, in a window that is not the key one) asks
+`UiCore::row_text(id)` which labels in a hosted view are drawn as the row's
+own title or detail, and recolours those only. Any other label has a colour
+of the app's.
+
 **Identity and revisions.** A model holds at most `u32::MAX` rows, so a
 `RowRange` ends at or before `u32::MAX` (`RowRange::new` refuses one that
 would not; a decoded one that does is a core bug). A `RowId` lasts as long as its key is in the
@@ -3397,7 +3418,7 @@ In-process additions a backend may override, with their defaults:
 | Addition | Default |
 |---|---|
 | `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
-| `PlatformMetrics::table_inset(TableStyle, Option<&TableLook>) -> f32` | the scroll bar's reserved width. AppKit adds its style's padding, GTK its look's border |
+| `PlatformMetrics::table_inset(TableStyle, Option<&TableLook>) -> f32` | the scroll bar's reserved width. AppKit adds its style's padding, GTK its look's border. When it changes, set the metrics again |
 | `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour. AppKit (`NSLocale`, `NSDateFormatter`), Win32 (`GetLocaleInfoEx`) and GTK (`LC_TIME`) give the user's |
 | `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00. The three desktop backends give the user's local time |
 | `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, presented, frame_times}` | a missing readback |

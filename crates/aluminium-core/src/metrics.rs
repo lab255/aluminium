@@ -341,6 +341,12 @@ pub trait PlatformMetrics {
     /// for its border, and a scroll bar that takes room beside them. A
     /// table's flexible columns share the rest. Defaults to the scroll
     /// bar's.
+    ///
+    /// Tables ask again when their look changes, and when the backend sets
+    /// its metrics again ([`UiCore::set_metrics`](crate::UiCore::set_metrics)):
+    /// so it does that when the answer is another one for any other reason
+    /// (the user's scroll bar setting, the platform's theme). They ask at
+    /// each step of a window's resize, so keep what is slow to measure.
     fn table_inset(&self, style: TableStyle, look: Option<&TableLook>) -> f32 {
         let _ = (style, look);
         self.scroll_metrics().reserved()

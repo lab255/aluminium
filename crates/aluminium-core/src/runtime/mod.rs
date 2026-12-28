@@ -546,6 +546,7 @@ impl UiCore {
         // event, and release the core before running.
         let _current_core = context::CurrentCoreGuard::enter(&self.inner);
         crate::view::presentation::refresh_calendar_locale();
+        crate::view::presentation::metrics_changed();
         if themes.is_empty() {
             return;
         }

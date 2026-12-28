@@ -13,6 +13,13 @@ pub(super) struct Column {
     pub flexible: bool,
 }
 
+impl Column {
+    /// `width` within the column's bounds; the least wins over the most.
+    pub fn bounded(min: f32, width: f32, max: Option<f32>) -> f32 {
+        max.map_or(width, |max| width.min(max)).max(min)
+    }
+}
+
 /// The widths of a table's columns while it is shown. Columns are in their
 /// declared order throughout.
 #[derive(Debug, Default)]

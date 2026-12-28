@@ -288,6 +288,9 @@ pub(crate) struct PresentationState {
     /// and how many do.
     calendar_locale: Option<Signal<Option<Rc<CalendarLocale>>>>,
     calendar_locale_users: Rc<Cell<usize>>,
+    /// Counts how often the backend's metrics were set
+    /// ([`use_metrics_changes`]).
+    metrics_changes: Option<Signal<u64>>,
     /// The next menu item id; shared with menu lowering, which runs app
     /// code and so cannot hold the core borrowed.
     next_menu_item: Rc<Cell<u64>>,
@@ -407,6 +410,7 @@ impl PresentationState {
             environment: self.environment.take(),
             calendar_locale: self.calendar_locale.take(),
             calendar_locale_users: self.calendar_locale_users.clone(),
+            metrics_changes: self.metrics_changes.take(),
             next_menu_item: self.next_menu_item.clone(),
             menu_items: std::mem::take(&mut self.menu_items),
             shown_bar: self.shown_bar.take(),
@@ -498,10 +502,11 @@ impl PresentationState {
 /// `UiCore::init` before any window is built, so `use_environment` works
 /// while building.
 pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
-    let (scope, (env, locale, insets)) = create_scope(|| {
+    let (scope, (env, locale, metrics, insets)) = create_scope(|| {
         (
             signal(Environment::default()),
             signal(None),
+            signal(0),
             signal(HashMap::<WindowId, crate::protocol::WindowInsets>::new()),
         )
     });
@@ -509,6 +514,7 @@ pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn
     state.app_scope = Some(scope);
     state.environment = Some(env);
     state.calendar_locale = Some(locale);
+    state.metrics_changes = Some(metrics);
     state.chrome.insets = Some(insets);
     state.chrome.set_reopen(reopen);
 }
@@ -539,6 +545,7 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
     }
     state.environment = None;
     state.calendar_locale = None;
+    state.metrics_changes = None;
     state.batch_animation = None;
     drop(std::mem::take(&mut state.chrome));
     if let Some(scope) = state.app_scope.take() {
@@ -1241,6 +1248,29 @@ pub(crate) fn refresh_calendar_locale() {
     };
     let now = metrics.calendar_locale();
     batch(|| locale.set(Some(Rc::new(now))));
+}
+
+/// Tracks the backend setting its metrics again, for what reads one that no
+/// theme holds (a table's inset).
+pub(crate) fn use_metrics_changes() -> impl Fn() + Clone + 'static {
+    let changes =
+        crate::runtime::with_current_host(|host, _, _| host.presentation().metrics_changes);
+    let changes = changes.flatten();
+    move || {
+        if let Some(changes) = changes {
+            changes.get();
+        }
+    }
+}
+
+/// The backend set its metrics. Call it with the core current and not
+/// borrowed.
+pub(crate) fn metrics_changed() {
+    let changes =
+        crate::runtime::with_current_host(|host, _, _| host.presentation().metrics_changes);
+    if let Some(changes) = changes.flatten() {
+        batch(|| changes.update(|n| *n += 1));
+    }
 }
 
 /// An animation for [`with_animation`](crate::with_animation): a duration and a timing curve.

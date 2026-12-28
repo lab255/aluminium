@@ -94,6 +94,10 @@ pub const TESTS: &[(&str, fn())] = &[
         flexible_columns_end_at_the_tables_edge,
     ),
     (
+        "table::a_resize_forgets_heights_and_keeps_the_topmost_row",
+        a_resize_forgets_heights_and_keeps_the_topmost_row,
+    ),
+    (
         "table::a_hosted_detail_reads_on_the_selection_drawn",
         a_hosted_detail_reads_on_the_selection_drawn,
     ),
@@ -1276,6 +1280,59 @@ fn flexible_columns_end_at_the_tables_edge() {
             );
         }
     }
+}
+
+/// `count` rows with a view in them whose text wraps in a narrow window.
+fn wrapping(count: u32) -> App {
+    App::new().window(
+        Window::new("Notes", move || {
+            Table::new(move || (0..count).collect(), |i: &u32| *i)
+                .label("Notes")
+                .column(TableColumn::new("note", "Note", |i: &u32| {
+                    let text = format!("Machine {i} has a note of a good many words, so that it wraps onto several lines");
+                    Cell::view(move || Text::new(text.clone()).wrap())
+                }))
+                .into()
+        })
+        .size(200.0, 400.0),
+    )
+}
+
+/// Rows measured while a column was narrow, and gone since, do not keep
+/// their heights when it is wide; the topmost row stays where it is on
+/// screen (W6-BF).
+fn a_resize_forgets_heights_and_keeps_the_topmost_row() {
+    let mut d = driver(wrapping(300));
+    let id = table_of(&d);
+    let table = table_view(&d, id);
+    d.scroll_table(id, 150).unwrap();
+    d.pump(SETTLE);
+    // Partly scrolled past.
+    let mut at = table.visibleRect().origin;
+    at.y += 7.0;
+    table.scrollPoint(at);
+    d.pump(SETTLE);
+    let first = |d: &mut MacosTestDriver| {
+        let frames = d.presented(id).unwrap();
+        let row = &frames.last().expect("a frame").rows[0];
+        (row.index, row.y, row.height)
+    };
+    let (index, y, tall) = first(&mut d);
+    let before = table.frame().size.height;
+    d.resize_window(W, 700.0, 400.0).unwrap();
+    d.pump(SETTLE);
+    let (index_after, y_after, low) = first(&mut d);
+    let after = table.frame().size.height;
+    println!("row {index} at {y}, {tall} tall; then {index_after} at {y_after}, {low} tall");
+    println!("extent {before}, then {after}");
+    assert!(y < 0.0, "the topmost row is cut");
+    assert_eq!(index_after, index);
+    assert!((y_after - y).abs() <= 1.0, "moved from {y} to {y_after}");
+    assert!(low < tall, "the text wrapped before only");
+    assert!(
+        after <= 300.0 * f64::from(low) + 60.0,
+        "{after} for 300 rows of {low}: heights of the old width"
+    );
 }
 
 /// Give native view `id` the keyboard, as a click on it does.

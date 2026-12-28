@@ -186,7 +186,8 @@ impl SortOrder {
 #[derive(Clone, PartialEq, Debug, Default)]
 #[non_exhaustive]
 pub struct TableLayout {
-    /// Each resized column's width, by column id.
+    /// Each resized column's width, by column id. A `min` and `max` the app
+    /// gives a flexible column hold for it.
     pub widths: Vec<(String, f32)>,
     /// The columns' order, by id; empty for the declared order.
     pub order: Vec<String>,
@@ -2042,7 +2043,15 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                 if *last.borrow() != now {
                     *last.borrow_mut() = now.clone();
                     let columns = column_ids(&now);
-                    *native.widths.borrow_mut() = column_widths(&now);
+                    let widths: Vec<(ColumnId, f32)> = column_widths(&now);
+                    let narrower_or_wider = widths.iter().any(|w| {
+                        native
+                            .widths
+                            .borrow()
+                            .iter()
+                            .any(|o| o.0 == w.0 && o.1 != w.1)
+                    });
+                    *native.widths.borrow_mut() = widths;
                     native.rows_geometry.set((now.row_height, now.row_gap));
                     native.handle.emit_all(vec![Mutation::SetProp {
                         id,
@@ -2054,6 +2063,10 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                         .core
                         .borrow_mut()
                         .set_columns(columns, &*native, &mut out);
+                    // Text in a view wraps at the new widths.
+                    if narrower_or_wider {
+                        native.core.borrow_mut().widths_changed(&mut out);
+                    }
                     // Hosted cells take their columns' new widths.
                     native.size_rows(None, &mut out);
                     native.apply(out);
@@ -2851,8 +2864,10 @@ fn column_widths<T>(
                     let min = min.map_or(least, |l| l.resolve(t));
                     // No token names a column's ideal width: twice what
                     // the title needs, so a flexible column has room.
-                    let ideal = ideal.map_or(min * 2.0, |l| l.resolve(t)).max(min);
-                    (min, ideal, max.map(|l| l.resolve(t)))
+                    let ideal = ideal.map_or(min * 2.0, |l| l.resolve(t));
+                    let max = max.map(|l| l.resolve(t));
+                    let ideal = super::columns::Column::bounded(min, ideal, max);
+                    (min, ideal, max)
                 }
             })
         })
@@ -2907,6 +2922,11 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
     let flexible: Vec<bool> = columns
         .iter()
         .map(|c| matches!(c.width, TableColumnWidth::Flexible { .. }))
+        .collect();
+    // The columns whose least width is the app's, not the title's.
+    let least_set: Vec<bool> = columns
+        .iter()
+        .map(|c| matches!(c.width, TableColumnWidth::Flexible { min: Some(_), .. }))
         .collect();
     let shares: Rc<RefCell<super::columns::Widths>> = Rc::default();
     // `Fit` columns grow to the widest cell built so far: what the rows'
@@ -3006,7 +3026,9 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
     let kept = {
         let look = look.clone();
         let last = StdCell::new(0.0);
+        let changes = crate::view::presentation::use_metrics_changes();
         move || {
+            changes();
             let look = look();
             // The core may be busy with the change this follows.
             let now = crate::runtime::with_current_host(|host, _, _| host.metrics());
@@ -3022,9 +3044,26 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             let own = |id: &String| layout.widths.iter().find(|(c, _)| c == id).map(|w| w.1);
             let column = |i: usize, spec: &TableColumnSpec| {
                 let set = own(&ids[i].0);
+                // A width kept from before is within the bounds the app gives
+                // the column now. The title's own width is no such bound: the
+                // layout says what the user chose.
+                let bounded = |w: f32| {
+                    let min = if least_set[i] {
+                        spec.min
+                    } else {
+                        spec.min.min(w)
+                    };
+                    match flexible[i] {
+                        true => super::columns::Column::bounded(min, w, spec.max),
+                        false => w,
+                    }
+                };
                 super::columns::Column {
                     min: spec.min,
-                    width: set.unwrap_or(spec.width.max(fit.with(|f| f[i]))),
+                    width: match set {
+                        Some(width) => bounded(width),
+                        None => spec.width.max(fit.with(|f| f[i])),
+                    },
                     max: spec.max,
                     flexible: flexible[i] && set.is_none(),
                 }
@@ -3238,7 +3277,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                     let order = layout_positions(&ids, &now.order);
                     let columns = untrack(|| sharing(&now));
                     let mut shares = shares.borrow_mut();
-                    shares.resized(&columns, &order, at, width, &now.widths);
+                    shares.resized(&columns, &order, at, columns[at].width, &now.widths);
                     drop(shares);
                     layout.set(now);
                 }

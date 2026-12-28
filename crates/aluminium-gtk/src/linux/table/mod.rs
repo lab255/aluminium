@@ -981,7 +981,8 @@ impl Table {
                 })
                 .collect()
         };
-        for ((_, column), spec) in columns.iter().zip(&model.columns) {
+        let widths = whole_widths(&model.columns);
+        for (((_, column), spec), width) in columns.iter().zip(&model.columns).zip(widths) {
             column.set_title(Some(&spec.title));
             column.set_resizable(spec.resizable);
             if spec.width > 0.0 {
@@ -989,7 +990,7 @@ impl Table {
                 // columns: GTK adds nothing, or a column the user made
                 // narrower would grow back.
                 column.set_expand(false);
-                column.set_fixed_width(spec.width.round() as i32);
+                column.set_fixed_width(width);
             } else {
                 column.set_fixed_width(-1);
                 column.set_expand(true);
@@ -1892,8 +1893,11 @@ impl Table {
             .state
             .model
             .as_ref()
-            .and_then(|m| m.columns.iter().find(|c| c.id == column))
-            .is_some_and(|c| c.width.round() as i32 == width);
+            .and_then(|m| {
+                let at = m.columns.iter().position(|c| c.id == column)?;
+                Some(whole_widths(&m.columns)[at] == width)
+            })
+            .unwrap_or(false);
         if !same {
             super::dispatch(
                 &shared,
@@ -2285,4 +2289,35 @@ fn bitset_ranges(set: &gtk4::Bitset) -> Vec<RowRange> {
     }
     ranges.extend(RowRange::new(start, last - start + 1));
     ranges
+}
+
+/// The columns' widths in GTK's whole pixels: their edges are rounded, not
+/// each width, or the columns together would be wider than the table.
+pub(super) fn whole_widths(columns: &[aluminium_core::protocol::TableColumnSpec]) -> Vec<i32> {
+    let mut edge = 0.0f32;
+    let width = |spec: &aluminium_core::protocol::TableColumnSpec| {
+        let from = edge.round();
+        edge += spec.width.max(0.0);
+        (edge.round() - from) as i32
+    };
+    columns.iter().map(width).collect()
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::whole_widths;
+    use aluminium_core::protocol::{ColumnId, TableColumnSpec};
+
+    fn whole(widths: &[f32]) -> Vec<i32> {
+        let spec = |(i, w): (usize, &f32)| TableColumnSpec::new(ColumnId(i as u32), "", *w);
+        whole_widths(&widths.iter().enumerate().map(spec).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_last_columns_edge_is_the_tables() {
+        assert_eq!(whole(&[100.5; 4]), [101, 100, 101, 100], "402 in all");
+        assert_eq!(whole(&[33.3; 3]).iter().sum::<i32>(), 100);
+        assert_eq!(whole(&[100.0, 80.0, 220.0]), [100, 80, 220]);
+        assert!(whole(&[]).is_empty());
+    }
 }
