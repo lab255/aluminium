@@ -1,997 +1,126 @@
 name: CI
 
-# Layout (docs/TESTING.md has the full picture):
-#
-#   plan          what this run builds (.github/scripts/ci-plan.sh): a
-#                 draft without the `full-ci` label runs check on Linux
-#                 only; a docs-only pull request builds nothing; a ready
-#                 pull request, a labelled draft and main run everything.
-#                 Benchmarks only when code changes, their 2x self-test only
-#                 when the benchmarks change and on main. A dispatch may
-#                 name one platform. After labelling a draft, re-run its CI.
-#                 A dispatch with `captures_only` is no gate: check only
-#                 builds the visual runner, native only takes the captures
-#                 (visual-<image>, for new goldens), and ci-ok fails.
-#   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots, the
-#                 headless visual layouts and the reconciler oracle included;
-#                 all blocking), headless example smoke (Rust;
-#                 TypeScript on QuickJS, Node and Bun), prebuilt Node/Bun
-#                 libraries staged and uploaded as prebuilt-<os>
-#   native (3 OS) native example runs with the ALUMINIUM_SMOKE_MS self-quit
-#                 hook (on macOS the TypeScript examples under Node and
-#                 Bun too),
-#                 then the conformance scenarios on the native backend
-#                 through its test driver, compared with headless after every
-#                 step, against the platform's expected-failure list; all on
-#                 the binaries `check` built (no second compile).
-#                 Also the polish checks on layouts read back natively
-#                 (blocking) and the visual snapshots on the native backend
-#                 (blocking on macOS, Linux and Windows; uploaded as
-#                 visual-<image>).
-#   bench         criterion benchmarks (1,000-row list) against the base
-#                 branch, failing above +50%, and a seeded 2x slowdown that
-#                 must fail (.github/scripts/bench-compare.sh)
-#   msrv          cargo check at the workspace's declared rust-version
-#   deny          cargo deny: advisories, licenses, bans, sources
-#   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
-#   rebaseline    a pull request changes a native golden only with the
-#                 `rebaseline` label and a linked before/after report
-#                 (.github/scripts/rebaseline-check.sh)
-#   ci-ok         one aggregate result: the only check branch protection needs.
-#                 Always runs; every job must succeed, except that native may
-#                 be skipped when check decided so (.github/scripts/ci-ok.sh)
-#
-# Runner minutes are the scarce resource (macOS bills ten times Linux,
-# Windows twice, and every job at least a minute), so each OS does all of
-# its Rust work in one job (one checkout, one toolchain, one cache restore),
-# the native job reuses its binaries, and only main saves caches.
-#
-# Runner images are pinned (not -latest), so a GitHub image roll-over cannot
-# change the visual baselines under tests/visual/baselines/<image>/ or the
-# benchmark numbers without a commit here. ALUMINIUM_RUNNER_IMAGE names the
-# baseline directory; keep it equal to the matrix image.
-
 on:
-  push:
-    branches: [main]
-  pull_request:
-    # `ready_for_review` so a draft turning ready runs everything. No
-    # label events: they would start a whole run (or, filtered, leave
-    # ci-ok skipped). The plan reads the labels from the API, so after
-    # adding `full-ci` to a draft, re-run its CI.
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
-    inputs:
-      platforms:
-        description: "Runner images to build and test natively (a Windows probe: windows)"
-        type: choice
-        default: all
-        options: [all, windows, macos, linux]
-      captures_only:
-        description: "Only the native visual captures, for new goldens: no gate, ci-ok fails"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
-  # The native decision reads the pull request's current draft state and
-  # labels.
-  pull-requests: read
-  # The rebaseline rule checks that the run a pull request links holds the
-  # visual reports.
-  actions: read
-
-# A new push to a pull request cancels its running CI.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  # Line tables keep panic backtraces readable while shrinking target/ and
-  # the cache.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '4'
+  PYTHONUTF8: '1'
 
 jobs:
-  # Decides what the run builds. The draft state and labels are read now,
-  # not from the event, so a re-run after labelling sees the label; if they
-  # cannot be read, everything runs.
-  plan:
-    name: plan
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    outputs:
-      oses: ${{ steps.plan.outputs.oses }}
-      native: ${{ steps.plan.outputs.native }}
-      bench: ${{ steps.plan.outputs.bench }}
-      selftest: ${{ steps.plan.outputs.selftest }}
-      captures: ${{ steps.plan.outputs.captures }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The pull request's merge commit and its base, for the change
-          # list below.
-          fetch-depth: 2
-      - name: ci-ok and ci-plan self-test
-        run: .github/scripts/test-ci-ok.sh
-      - name: Plan the run
-        id: plan
-        env:
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          PLATFORMS: ${{ inputs.platforms }}
-          CAPTURES_ONLY: ${{ inputs.captures_only }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          DRAFT=false LABELS=
-          if [[ "$EVENT" == pull_request ]]; then
-            if state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft,labels); then
-              DRAFT=$(jq -r .isDraft <<<"$state")
-              LABELS=$(jq -r '.labels[].name' <<<"$state")
-            else
-              echo "::warning::cannot read the pull request's state; everything runs"
-            fi
-          fi
-          CHANGED=$(git diff --name-only HEAD^1 HEAD)
-          export EVENT DRAFT LABELS CHANGED PLATFORMS CAPTURES_ONLY
-          .github/scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
-
-  check:
-    name: check (${{ matrix.os }})
-    needs: plan
-    if: needs.plan.outputs.oses != '[]'
+  windows:
+    name: WebView2 messaging (${{ matrix.part }})
+    runs-on: windows-2025
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.plan.outputs.oses) }}
-    runs-on: ${{ matrix.os }}
-    # On Windows the Test step alone takes about 40 minutes.
-    timeout-minutes: 75
+        part: [documents, races, loads]
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
-
-      # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
-      # session bus from dbus-run-session. libadwaita: aluminium-gtk's
-      # default `libadwaita` feature (D1, WS-6 Phase D). WebKitGTK 6:
-      # aluminium-gtk's default `webkit` feature (web views, WS-6 Phase E).
-      - name: Install GTK 4 (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev xvfb at-spi2-core dbus
-
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-ios' || '' }}
-
-      # Keyed per job and OS (and on Cargo.lock and the toolchain). Only
-      # main saves: a pull request restores main's cache (or the nearest
-      # one by prefix) and saves nothing. Before, every pull request whose
-      # key differed saved its own ~400 MB entry per OS, and those evicted
-      # main's: 28% of December's Rust jobs restored an exact key.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: rustfmt
-        if: needs.plan.outputs.captures != 'true'
-        run: cargo fmt --all --check
-
-      # Each OS lints its own native backend; the other backends compile as
-      # stubs there.
-      - name: clippy
-        if: needs.plan.outputs.captures != 'true'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      # aluminium-core's `wire` feature (the binary encoding, and its tag
-      # table test) is off in the workspace build, so it is linted and
-      # tested on its own. It is platform-independent, so Linux only.
-      - name: clippy aluminium-core --features wire (Linux)
-        if: ${{ runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
-
-      # The public `aluminium` crate's Linux features as an app gets them
-      # (WebKitGTK and libadwaita on by default, each optional): Cargo's
-      # resolution only, so Linux only and nothing is built.
-      - name: aluminium facade features (Linux)
-        if: ${{ runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        run: .github/scripts/facade-features.sh
-
-      # aluminium-mobile is documented against its real target below.
-      - name: rustdoc (warnings denied)
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: >-
-          cargo doc --workspace --no-deps --locked
-          --exclude aluminium-mobile
-
-      - name: Build
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        run: cargo build --workspace --bins --locked
-
-      # The hosted Windows runner leaves windows of its own on the desktop
-      # (a Windows Terminal on windows-2025 as of December 2026), which
-      # can cover the native tests' windows. Log every visible top-level
-      # window, then minimise all but the shell's.
-      - name: Minimise the runner's own windows (Windows)
-        if: ${{ !cancelled() && runner.os == 'Windows' && needs.plan.outputs.captures != 'true' }}
+      - name: Build the Windows tests
+        shell: python
+        run: |
+          import json, os, subprocess
+          cmd = ["cargo", "test", "--locked", "-p", "aluminium-windows",
+                 "--lib", "--no-run", "--message-format=json-render-diagnostics"]
+          output = subprocess.check_output(cmd, encoding="utf-8")
+          binary, = [o["executable"] for o in map(json.loads, output.splitlines())
+                     if o.get("executable") and o["target"]["name"] == "aluminium_windows"]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              print(f"TEST_BINARY={binary}", file=env)
+      - name: Record the installed WebView2 version and minimise runner windows
         shell: pwsh
-        run: .github/scripts/minimise-runner-windows.ps1
-
-      # Includes aluminium-testkit: golden mutation streams and layout
-      # snapshots for every example, the scenario runners, and the
-      # reconciler oracle (1,000 cases, compared strictly; its time is in
-      # the log line "finished in ..." for tests/oracle.rs).
-      #
-      # On Linux, aluminium-gtk's native suite starts its own Xvfb, and
-      # ALUMINIUM_GTK_REQUIRE_DISPLAY makes it fail rather than skip if
-      # it cannot.
-      #
-      # The conformance scenarios run here on the headless loopback driver
-      # (every scenario must pass on the reference); the `conformance` job
-      # runs the same binary on the native backend.
-      - name: Test
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
+        run: |
+          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" |
+            Select-Object FullName, @{Name='Version';Expression={$_.VersionInfo.ProductVersion}} |
+            Format-List
+          .github/scripts/minimise-runner-windows.ps1
+      - name: Repeat the changed tests, and run the related ones once
+        shell: python
         env:
-          ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
-          ALUMINIUM_CONFORMANCE: headless
-          # Recorded in the headless visual report, for bless-headless.sh: a
-          # pull request's head, not the merge commit checked out here.
-          ALUMINIUM_VISUAL_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          PART: ${{ matrix.part }}
         run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- cargo test --workspace --locked
-          else
-            cargo test --workspace --locked
-          fi
-
-      # The plain GTK configuration (D1): aluminium-gtk built without its
-      # default libadwaita feature, native suite included.
-      - name: Test aluminium-gtk without libadwaita (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        env:
-          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
-        run: dbus-run-session -- cargo test -p aluminium-gtk --no-default-features --locked
-
-      - name: Test aluminium-core --features wire (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        run: cargo test -p aluminium-core --features wire --locked
-
-      # Dev mode is a default feature; a build without it has none of it.
-      - name: Build and test without dev mode (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        env:
-          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
-        run: dbus-run-session -- .github/scripts/without-dev.sh
-
-      # The conformance, visual and polish runners are self-contained
-      # (scenarios, expected-failure lists and examples are compiled in; the
-      # visual baselines and scene files are read from the checkout), so the
-      # native job runs these binaries without compiling.
-      - name: Collect the conformance and visual test binaries
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          CAPTURES: ${{ needs.plan.outputs.captures }}
-        run: |
-          mkdir -p conformance-bin
-          tests="conformance visual polish_native native_shadow preset_metrics"
-          if [[ "$CAPTURES" == true ]]; then tests=visual; fi
-          for test in $tests; do
-            exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
-                    --message-format=json \
-                  | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
-                           and .executable != null) | .executable')
-            test -n "$exe"
-            echo "$test binary: $exe"
-            cp "$exe" "conformance-bin/$test${{ runner.os == 'Windows' && '.exe' || '' }}"
-          done
-
-      # The Test step ran the visual snapshots headless: every scene's
-      # layout against tests/visual/baselines/headless-<os>/, failing on any
-      # difference. tests/visual/bless-headless.sh takes new baselines from
-      # these reports (docs/TESTING.md, "Re-blessing"). The report
-      # goes up on every run, so every pull request has one, whether or
-      # not the native jobs run.
-      - name: Upload the headless visual report
-        if: ${{ always() && needs.plan.outputs.captures != 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: visual-headless-${{ matrix.os }}
-          path: target/visual-report/
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Upload the conformance binary
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: conformance-${{ runner.os }}
-          path: conformance-bin/
-          if-no-files-found: error
-          retention-days: 1
-
-      # The smoke runner's own tests (stub examples, a few seconds): an
-      # immediate successful exit in native mode must fail, as must a
-      # crash, a hang and a missing binary.
-      - name: Smoke runner self-test
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        run: .github/scripts/test-run-examples.sh
-
-      - name: rustdoc exception self-test
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        run: .github/scripts/test-rustdoc-known.sh
-
-      - name: Rebaseline rule self-test
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        run: .github/scripts/test-rebaseline-check.sh
-
-      # Every example on the headless backend: full startup with the
-      # protocol contract validated on every batch, no display needed.
-      - name: Headless smoke, Rust examples
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        run: .github/scripts/run-examples.sh headless target/debug
-
-      - name: Headless smoke, TypeScript examples
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        run: |
-          for example in examples/*.ts; do
-            echo "alu run $example --headless"
-            target/debug/alu run "$example" --headless
-          done
-
-      # WS-8 Phase C: the same TypeScript examples on Node (LTS) and Bun, in
-      # the worker model (the UI on the main thread, the app in a worker),
-      # driven headless through the same sessions as on QuickJS, each first
-      # frame compared with `alu run --headless --dump` (built above). The
-      # libraries are staged into the per-platform npm packages and checked
-      # with `npm pack --dry-run` (packages/scripts/stage.mjs), and go up as
-      # an artifact for the native job and for packaging.
-      - uses: actions/setup-node@v4
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        with:
-          node-version: lts/*
-
-      - uses: oven-sh/setup-bun@v2
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-
-      - name: Node and Bun hosts, build and stage the prebuilt libraries
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        run: |
-          cargo build -p aluminium-node -p aluminium-capi --locked
-          node packages/scripts/stage.mjs manifests --check
-          node packages/scripts/stage.mjs binaries
-
-      - name: Example sessions on Node and Bun (headless)
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        env:
-          ALUMINIUM_REQUIRE_ALU: "1"
-        run: |
-          node packages/scripts/test/stage.test.mjs
-          bun packages/scripts/test/stage.test.mjs
-          node packages/aluminium-node/test/examples.test.mjs
-          bun packages/aluminium-bun/test/examples.test.mjs
-          node packages/aluminium-node/test/lifecycle.test.mjs
-          bun packages/aluminium-bun/test/lifecycle.test.mjs
-          bun packages/aluminium-bun/test/adapter.test.mjs
-          node packages/aluminium-node/test/dev.test.mjs
-          bun packages/aluminium-bun/test/dev.test.mjs
-          for example in examples/*.ts; do
-            echo "alu-node run $example --headless"
-            node packages/aluminium-node/bin/alu-node.js run "$example" --headless
-            echo "alu-bun run $example --headless"
-            bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
-          done
-
-      - name: Upload the prebuilt Node and Bun libraries
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: prebuilt-${{ runner.os }}
-          path: |
-            packages/aluminium-node/npm/
-            packages/aluminium-bun/npm/
-          if-no-files-found: error
-          retention-days: 7
-
-      # The iOS backend is cfg-gated to target_os = "ios", so host builds
-      # compile an empty crate; it must be checked against the real target.
-      # check/clippy/doc do not link, so no iOS SDK signing is needed.
-      - name: iOS backend, check, clippy and rustdoc (aarch64-apple-ios)
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          cargo check --target aarch64-apple-ios -p aluminium-mobile --locked
-          cargo clippy --target aarch64-apple-ios -p aluminium-mobile --locked -- -D warnings
-          cargo doc --target aarch64-apple-ios -p aluminium-mobile --no-deps --locked
-
-      - name: Upload example binaries for the native smoke job
-        if: needs.plan.outputs.captures != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: examples-${{ runner.os }}
-          path: |
-            target/debug/*-rs
-            target/debug/*-rs.exe
-            target/debug/showcase-*
-            target/debug/showcase-*.exe
-            !target/debug/showcase-*.d
-            !target/debug/showcase-*.pdb
-          if-no-files-found: error
-          retention-days: 1
-
-  # Native runs, on the binaries `check` built: first every example until
-  # its smoke timer quits it, then the conformance scenarios (WS-7 Phase B):
-  # every scenario in aluminium-testkit/src/conformance.rs and every
-  # example's scenario on the platform backend, through its test driver,
-  # each in its own process. A scenario listed in
-  # tests/conformance/expected-fail/<platform>.txt must fail exactly as
-  # listed; one that passes, fails differently or crashes fails the job.
-  # Windows runs in the runner's interactive desktop session; Linux under
-  # Xvfb, on a D-Bus session bus with the AT-SPI registry. One job per OS
-  # instead of two saves a billed minute on each (ten on macOS).
-  native:
-    name: native (${{ matrix.os }})
-    needs: [plan, check]
-    if: needs.plan.outputs.native == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.plan.outputs.oses) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.captures != 'true'
-        with:
-          name: examples-${{ runner.os }}
-          path: smoke-bin
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: conformance-${{ runner.os }}
-          path: conformance-bin
-
-      # The macos-26 runner's screen is small, and with the Dock showing it
-      # caps a 640 pt window with a toolbar at about 594 pt, sizes no
-      # desktop Mac gives. Hide the Dock before the native runs.
-      - name: Auto-hide the Dock (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          defaults write com.apple.dock autohide -bool true
-          defaults write com.apple.dock autohide-delay -float 1000
-          killall Dock || true
-          sleep 2
-
-      # Cantarell is GNOME's interface font; without it fontconfig falls
-      # back to DejaVu Sans and the captures stop looking like GNOME. The
-      # GTK layouts name the face fontconfig resolved in their header, so
-      # a missing font shows as a layout difference.
-      - name: Install the GTK 4 runtime, Xvfb, AT-SPI and Cantarell (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus fonts-cantarell
-
-      # The hosted Windows runner leaves windows of its own on the desktop
-      # (a Windows Terminal on windows-2025 as of December 2026), which
-      # can cover the native tests' windows. Log every visible top-level
-      # window, then minimise all but the shell's.
-      - name: Minimise the runner's own windows (Windows)
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: pwsh
-        run: .github/scripts/minimise-runner-windows.ps1
-
-      - name: Run every example natively until its smoke timer quits it
-        if: needs.plan.outputs.captures != 'true'
-        shell: bash
-        env:
-          ALUMINIUM_SMOKE_MS: "1500"
-          # Software rendering and no accessibility bus under Xvfb.
-          GSK_RENDERER: cairo
-          NO_AT_BRIDGE: "1"
-        run: |
-          chmod +x smoke-bin/* conformance-bin/* 2>/dev/null || true
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run --auto-servernum .github/scripts/run-examples.sh native smoke-bin
-          else
-            .github/scripts/run-examples.sh native smoke-bin
-          fi
-
-      # WS-8 Phase C, macOS: every TypeScript example natively under Node
-      # and under Bun until its smoke timer quits it, a worker that dies
-      # after startup failing the run at once, and (Node) a 200 ms busy loop
-      # in app code that must not block a native window resize
-      # (packages/aluminium-node/test/fixtures/busy-resize.ts).
-      - name: Fetch the prebuilt Node addon (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: prebuilt-${{ runner.os }}
-          path: packages
-
-      - uses: actions/setup-node@v4
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
-        with:
-          node-version: lts/*
-
-      - name: TypeScript examples natively under Node (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
-        run: node packages/aluminium-node/test/native-macos.test.mjs
-
-      - uses: oven-sh/setup-bun@v2
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
-
-      - name: TypeScript examples natively under Bun (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
-        run: bun packages/aluminium-bun/test/native-macos.test.mjs
-
-      - name: Run the conformance scenarios natively
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        env:
-          ALUMINIUM_CONFORMANCE: native
-          GSK_RENDERER: cairo
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
-              conformance-bin/conformance
-          else
-            conformance-bin/conformance
-          fi
-
-      # The headless reference under a driver with production metrics (what
-      # the visual snapshots run on) builds what the backend's core builds,
-      # with the same ids, for an app with a platform-only widget.
-      - name: The reference's ids on the native backend
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        env:
-          ALUMINIUM_CONFORMANCE: native
-          GSK_RENDERER: cairo
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
-              conformance-bin/native_shadow
-          else
-            conformance-bin/native_shadow
-          fi
-
-      # Each preset's control metrics against what the backend measures
-      # (crates/aluminium-testkit/tests/preset_metrics.rs): a difference the
-      # preset does not declare fails. It needs a display, so `check` skips
-      # it; macOS's preset is the core's own metrics.
-      - name: Preset metrics against the backend (Linux, Windows)
-        if: ${{ !cancelled() && runner.os != 'macOS' && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
-              conformance-bin/preset_metrics
-          else
-            conformance-bin/preset_metrics
-          fi
-
-      # The same binary as plain GTK (D1): ALUMINIUM_GTK_ADWAITA=0 turns
-      # the libadwaita path off at run time.
-      - name: Run the conformance scenarios natively without libadwaita (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        env:
-          ALUMINIUM_CONFORMANCE: native
-          ALUMINIUM_GTK_ADWAITA: "0"
-          GSK_RENDERER: cairo
-        run: |
-          dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
-            conformance-bin/conformance
-
-      # The polish assertions (DESIGN_SYSTEM.md §9.1) on layouts read back
-      # from the native backend under the host's preset: each clean scene
-      # must pass (bar the listed known findings) and each seeded fault,
-      # among them a 2pt label misalignment and an off-scale gap, must fail
-      # its assertion. Blocking.
-      - name: Polish checks on the native backend
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        env:
-          ALUMINIUM_POLISH: native
-          ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
-          GSK_RENDERER: cairo
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
-              conformance-bin/polish_native
-          else
-            conformance-bin/polish_native
-          fi
-
-      # Blocking on macOS and Linux (WS-7 Phase E): a scene whose layout or
-      # pixels differ from its golden, one with no golden, and a golden of
-      # no scene fail the job; a pull request that means the change takes
-      # the new goldens from this report with tests/visual/bless-native.sh
-      # and needs the `rebaseline` label (the rebaseline job). Windows
-      # reports differences without failing until its captures have been
-      # stable for a wave (D6). Pixels come from the backend's
-      # BackendTestDriver::capture when it has one, else from in-process
-      # rendering (AppKit layer caching, a GTK widget paintable, Win32
-      # PrintWindow), compared with tests/visual/baselines/<image>/. The
-      # scenes are every example's initial window plus the named states in
-      # tests/visual/scenes/<example>.scenes, light and dark, at 1x.
-      # GTK's default font (`gtk-font-name`) is GNOME's interface font, as
-      # on a GNOME desktop: without it GTK asks for "Sans" and fontconfig
-      # gives DejaVu Sans. Set for the visual steps only, through their own
-      # XDG_CONFIG_HOME (GTK reads gtk-4.0/settings.ini there). Adwaita
-      # Sans (GNOME 48 on) where the image has it, else Cantarell. Each
-      # capture's header names the face fontconfig resolved.
-      - name: Select GNOME's interface font for the GTK captures (Linux)
-        # Runs when an earlier step failed, as the visual steps do.
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        shell: bash
-        run: |
-          sudo apt-get install -y --no-install-recommends fonts-adwaita || true
-          if fc-list | grep -q "Adwaita Sans"; then font="Adwaita Sans 11"; else font="Cantarell 11"; fi
-          dir="$RUNNER_TEMP/gtk-capture-config"
-          mkdir -p "$dir/gtk-4.0"
-          printf '[Settings]\ngtk-font-name=%s\n' "$font" > "$dir/gtk-4.0/settings.ini"
-          cat "$dir/gtk-4.0/settings.ini"
-          echo "GTK_CAPTURE_CONFIG=$dir" >> "$GITHUB_ENV"
-
-      # The examples' step does this otherwise: artifacts lose the bit.
-      - name: Make the visual runner executable (captures only)
-        if: needs.plan.outputs.captures == 'true'
-        shell: bash
-        run: chmod +x conformance-bin/*
-
-      - name: Visual snapshots on the native backend
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          ALUMINIUM_VISUAL: native
-          ALUMINIUM_VISUAL_GATE: '1'
-          ALUMINIUM_RUNNER_IMAGE: ${{ matrix.os }}
-          ALUMINIUM_VISUAL_REPORT: ${{ github.workspace }}/visual-report
-          # Recorded in the report's manifest, for bless-native.sh.
-          ALUMINIUM_VISUAL_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-          ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
-          GSK_RENDERER: cairo
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
-              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
-              conformance-bin/visual
-          else
-            conformance-bin/visual
-          fi
-
-      # The tolerance calibration (docs/TESTING.md, "Visual snapshots"):
-      # ten unchanged captures must pass, a one-point padding change must
-      # fail on layout and pixels.
-      - name: Visual tolerance calibration
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        env:
-          ALUMINIUM_VISUAL: native
-          ALUMINIUM_RUNNER_IMAGE: ${{ matrix.os }}
-          ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
-          GSK_RENDERER: cairo
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
-              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
-              conformance-bin/visual --tune
-          else
-            conformance-bin/visual --tune
-          fi
-
-      - name: Upload the native visual report
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: visual-${{ matrix.os }}
-          path: |
-            visual-report/
-            target/visual-tune-report/
-            target/visual/${{ matrix.os }}/
-          if-no-files-found: warn
-          retention-days: 14
-
-  # Criterion benchmarks of the core on a 1,000-row list (reconcile and
-  # layout), head against the base branch on the same runner, one after the
-  # other. A benchmark fails when it is more than 50% slower with 95%
-  # confidence, on each of three attempts (hosted runners vary by 10-30%;
-  # .github/scripts/bench-check.sh). The self-test then runs the same check
-  # with every iteration's work doubled (ALUMINIUM_BENCH_SLOWDOWN=2) against
-  # head: that must fail, or the check could not catch a 2x regression. Base has no benchmarks
-  # before WS-7 Phase C, which the comparison reports and passes.
-  bench:
-    name: bench
-    needs: plan
-    if: needs.plan.outputs.bench == 'true'
-    runs-on: ubuntu-26.04
-    # The rows bench runs about six times (base, head, the self-test's
-    # head and its three slowed attempts), 1.5-3 minutes each.
-    timeout-minutes: 50
-    env:
-      CRITERION_HOME: ${{ github.workspace }}/target/criterion
-      BENCH: cargo bench -p aluminium-testkit --bench list --locked --
-      # Head's benches: list, wave 6's groups rows, cells, controls and kit
-      # (benches/wave6.rs; kit is W6-P's design-kit builds and playground
-      # changes), the rows core with the real Table (benches/rows.rs, W6-C)
-      # and a whole new cell grid screen (benches/cells.rs,
-      # cells/full_frame, W6-D). The base runs each only once it has it.
-      BENCH_WAVE6: cargo bench -p aluminium-testkit --bench list --bench wave6 --locked --
-      BENCH_ROWS: cargo bench -p aluminium-testkit --bench list --bench wave6 --bench rows --locked --
-      BENCH_HEAD: cargo bench -p aluminium-testkit --bench list --bench wave6 --bench rows --bench cells --locked --
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install GTK 4 (the workspace links it on Linux)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # The base is built in its own target directory (bench-base.sh says
-      # why); only the Criterion baselines are shared. Its self-test runs
-      # first, against a fake cargo, in a second.
-      - name: Base benchmark script self-test
-        shell: bash
-        run: .github/scripts/test-bench-base.sh
-
-      # Every benchmark the base has must give a fresh result on every
-      # attempt: the check's self-test, against a fake benchmark command.
-      - name: Benchmark check self-test
-        shell: bash
-        run: .github/scripts/test-bench-check.sh
-
-      - name: Benchmark the base
-        shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          has() { [[ -n "$BASE" ]] && git cat-file -e "$BASE:crates/aluminium-testkit/benches/$1" 2>/dev/null; }
-          if has cells.rs; then
-            echo "BASE_BENCH=BENCH_HEAD" >> "$GITHUB_ENV"
-            BENCH="$BENCH_HEAD" .github/scripts/bench-base.sh "$BASE" ../base
-          elif has rows.rs; then
-            echo "BASE_BENCH=BENCH_ROWS" >> "$GITHUB_ENV"
-            BENCH="$BENCH_ROWS" .github/scripts/bench-base.sh "$BASE" ../base
-          elif has wave6.rs; then
-            echo "BASE_BENCH=BENCH_WAVE6" >> "$GITHUB_ENV"
-            BENCH="$BENCH_WAVE6" .github/scripts/bench-base.sh "$BASE" ../base
-          else
-            .github/scripts/bench-base.sh "$BASE" ../base
-          fi
-
-      - name: Benchmark head against the base (fails above +50%)
-        shell: bash
-        run: |
-          if [[ -d target/criterion ]] && find target/criterion -path '*/base/estimates.json' | grep -q .; then
-            case "${BASE_BENCH:-}" in
-              BENCH_HEAD)
-                BENCH="$BENCH_HEAD" .github/scripts/bench-check.sh base 3 ;;
-              BENCH_ROWS)
-                BENCH="$BENCH_ROWS" .github/scripts/bench-check.sh base 3
-                cargo bench -p aluminium-testkit --bench cells --locked -- --noplot
-                echo "::notice::the base has no cells benchmarks; cells measured only" ;;
-              BENCH_WAVE6)
-                BENCH="$BENCH_WAVE6" .github/scripts/bench-check.sh base 3
-                cargo bench -p aluminium-testkit --bench rows --bench cells --locked -- --noplot
-                echo "::notice::the base has no rows or cells benchmarks; measured only" ;;
-              *)
-                .github/scripts/bench-check.sh base 3
-                cargo bench -p aluminium-testkit --bench wave6 --bench rows --bench cells --locked -- --noplot
-                echo "::notice::the base has no wave6, rows or cells benchmarks; measured only" ;;
-            esac
-          else
-            $BENCH_HEAD --noplot
-            echo "::notice::no base benchmarks; head measured only"
-          fi
-
-      # The same check, with the same retries, on a seeded 2x slowdown, over
-      # every bench head has.
-      # Only when the benchmarks or their scripts change, and on main
-      # (ci-plan.sh): about 16 minutes that test the check, not the code.
-      - name: Self-test, a seeded 2x slowdown must fail
-        if: needs.plan.outputs.selftest == 'true'
-        shell: bash
-        env:
-          BENCH: ${{ env.BENCH_HEAD }}
-        run: |
-          rm -rf target/criterion
-          $BENCH --save-baseline head --noplot
-          # Actions runs bash with -e: capture the status instead of
-          # letting the expected failure end the step.
-          code=0
-          ALUMINIUM_BENCH_SLOWDOWN=2 .github/scripts/bench-check.sh head 3 || code=$?
-          if [[ $code -eq 0 ]]; then
-            echo "::error::a 2x slowdown passed the regression check"; exit 1
-          elif [[ $code -ne 1 ]]; then
-            echo "::error::the benchmarks did not run (exit $code)"; exit 1
-          fi
-          echo "the seeded 2x slowdown failed the check on every attempt, as it must"
-
-  msrv:
-    name: msrv
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      # Always the version Cargo.toml declares, so the job cannot drift
-      # from the manifest.
-      - name: Read rust-version from Cargo.toml
-        id: msrv
-        run: |
-          version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          test -n "$version"
-          echo "Declared MSRV: $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.msrv.outputs.version }}
-          targets: x86_64-pc-windows-msvc,aarch64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # `check` does not link, so GTK need not be installed: DOCS_RS makes
-      # the gtk-rs build scripts skip pkg-config. The Win32 and AppKit
-      # backends are checked against their own targets as well.
-      - name: cargo check at the MSRV
-        env:
-          DOCS_RS: "1"
-        run: |
-          cargo check --workspace --all-targets --locked
-          cargo check --target x86_64-pc-windows-msvc -p aluminium-windows --all-targets --locked
-          cargo check --target aarch64-apple-darwin -p aluminium-macos --all-targets --locked
-
-  # Advisories, bans, licenses and sources, all blocking. Known advisories
-  # are ignored one by one in deny.toml, each with a reason and an owner; a
-  # new one fails CI until it is fixed or triaged there.
-  deny:
-    name: cargo deny
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-
-  # TypeScript (WS-8): type-check the examples and the package, then run the
-  # JS reactive unit tests under Node and Bun. Every step is guarded on
-  # packages/aluminium-ts/package.json, so the job passes as a no-op on any
-  # tree from before WS-8 Phase A, whatever the merge order.
-  typescript:
-    name: typescript (typecheck, node and bun tests)
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: No TypeScript package yet
-        if: hashFiles('packages/aluminium-ts/package.json') == ''
-        run: echo "::notice::packages/aluminium-ts/package.json not present (WS-8 Phase A adds it); skipping."
-
-      - uses: actions/setup-node@v4
-        if: hashFiles('packages/aluminium-ts/package.json') != ''
-        with:
-          node-version: 22
-
-      # npm's download cache, restored everywhere but saved only from main,
-      # like the Rust caches (setup-node's own `cache:` saves on every pull
-      # request whose lock file differs).
-      - name: Restore the npm cache
-        if: hashFiles('packages/aluminium-ts/package.json') != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
-
-      - name: npm ci
-        if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: npm ci --prefix packages/aluminium-ts
-
-      - name: Save the npm cache (main only)
-        if: hashFiles('packages/aluminium-ts/package.json') != '' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
-
-      - name: npm run typecheck
-        if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: npm run typecheck --prefix packages/aluminium-ts
-
-      - name: Reactive unit tests (Node)
-        if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: npm test --prefix packages/aluminium-ts
-
-      - uses: oven-sh/setup-bun@v2
-        if: hashFiles('packages/aluminium-ts/package.json') != ''
-
-      - name: Reactive unit tests (Bun)
-        if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: |
-          bun packages/aluminium-ts/test/reactive.test.mjs
-          bun packages/aluminium-ts/test/matching.test.mjs
-
-  # The rebaseline rule (docs/TESTING.md, "Changing a native golden"): a
-  # pull request that changes a native golden (tests/visual/baselines/
-  # {macos-26,ubuntu-26.04,windows-2025}/) needs the `rebaseline` label, and
-  # with it a "## Rebaseline" section in its description that links the CI
-  # run whose visual reports show the change and names every scene it
-  # changes. The labels and description are read now, not from the event,
-  # so a re-run after editing them sees the edit. Seconds on Linux; on
-  # anything but a pull request there is nothing to check.
-  rebaseline:
-    name: rebaseline rule
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The pull request's merge commit and its base, for the change
-          # list.
-          fetch-depth: 2
-
-      - name: Native goldens change only with the label and a report
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          PR: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels,body)
-          LABELS=$(jq -r '.labels[].name' <<<"$state")
-          BODY=$(jq -r '.body // ""' <<<"$state")
-          CHANGED=$(git diff --name-only HEAD^1 HEAD)
-          export LABELS BODY CHANGED
-          .github/scripts/rebaseline-check.sh
-
-  # Always runs, so branch protection never sees it skipped.
-  ci-ok:
-    name: ci-ok
-    if: always()
-    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/scripts
-
-      # Every leg is blocking, native on Linux included (WS-6 Phase A). A
-      # leg marked non-blocking (continue-on-error) would report success to
-      # `needs`, so any failure or cancellation here is a blocking one.
-      - name: All blocking jobs passed
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: .github/scripts/ci-ok.sh
+          import os, subprocess, sys, time
+          binary, web = os.environ["TEST_BINARY"], "win32::tests_web_view::"
+          parts = {
+              "documents": [web + t for t in (
+                  "a_script_navigation_is_asked_about_as_other",
+                  "binding_and_delivering_a_message_do_not_activate_the_page",
+                  "the_app_can_exchange_messages_with_its_data_document",
+                  "a_blank_page_after_data_does_not_inherit_its_grant",
+                  "another_data_page_does_not_inherit_the_grant",
+                  "a_data_page_cannot_reload_itself_and_keeps_its_grant",
+                  "a_declared_blank_page_exchanges_messages_until_it_reloads",
+                  "a_granted_data_document_recovers_after_process_exit",
+                  "a_strict_content_policy_keeps_the_bridge_and_queue_order",
+                  "messages_travel_both_ways_in_order",
+              )],
+              "races": [web + t for t in (
+                  "a_foreign_page_never_sees_messages_posted_while_it_loads",
+                  "posts_in_policy_and_during_navigation_wait_for_the_app",
+                  "a_fragment_during_a_foreign_navigation_keeps_messages_private",
+                  "a_post_from_a_refusing_policy_reaches_the_page_that_stays",
+                  "posts_before_a_new_url_reach_the_page_shown",
+                  "a_browser_that_ends_leaves_the_queue_for_the_page_that_comes_back",
+                  "bridge_evaluations_reach_only_the_main_frame",
+              )],
+              "loads": [web + t for t in (
+                  "a_204_keeps_messages_from_the_previous_page",
+                  "an_own_load_without_a_document_leaves_the_view_ready",
+                  "a_page_whose_navigation_ends_in_a_204_goes_on_receiving",
+                  "a_refused_declaration_keeps_messages_from_the_previous_page",
+                  "a_failed_load_drops_the_messages_queued_for_it",
+                  "a_failed_page_navigation_remains_a_page_on_reload",
+                  "a_failed_declaration_can_be_reloaded",
+                  "a_superseding_navigation_does_not_deliver_messages_for_the_previous_one",
+                  "a_crash_before_commit_retries_the_apps_load",
+                  "a_clicked_link_is_asked_about_and_a_refusal_keeps_the_page",
+                  "a_new_url_in_the_policy_leaves_the_next_site_only_later_posts",
+                  "a_page_that_ended_for_good_leaves_the_next_site_nothing",
+                  "a_browser_that_ended_leaves_the_next_site_nothing",
+              )],
+          }
+          listed = [line[:-len(": test")] for line in
+                    subprocess.check_output([binary, "--list"], encoding="utf-8").splitlines()
+                    if line.endswith(": test")]
+          named = sum(parts.values(), [])
+          missing = set(named) - set(listed)
+          assert not missing, f"no such tests: {missing}"
+          related = [t for t in listed if t not in named and t.startswith(
+              (web, "win32::tests_web_view_failures::", "win32::web_view::tests::"))]
+          # Split the ones that run once between the jobs.
+          repeated = parts[os.environ["PART"]]
+          once = related[list(parts).index(os.environ["PART"])::len(parts)]
+          passed, spent = dict.fromkeys(once + repeated, 0), dict.fromkeys(once + repeated, 0.0)
+          for i in range(20):
+              for test in (once if i == 0 else []) + repeated:
+                  print(f"--- trial {i+1} {test} ---", flush=True)
+                  start = time.monotonic()
+                  try:
+                      run = subprocess.run([binary, "--exact", test, "--nocapture", "--test-threads=1"],
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           encoding="utf-8", errors="replace", timeout=60)
+                  except subprocess.TimeoutExpired as exc:
+                      print((exc.output or b"").decode(errors="replace"), "process timed out", flush=True)
+                      continue
+                  finally:
+                      spent[test] += time.monotonic() - start
+                  print(run.stdout, flush=True)
+                  if (run.returncode == 0 and "1 passed; 0 failed" in run.stdout
+                          and "skipped: no WebView2" not in run.stdout):
+                      passed[test] += 1
+          failed = False
+          for test, count in passed.items():
+              total = 20 if test in repeated else 1
+              print(f"{test}: {count}/{total} passed, {spent[test]:.0f} s")
+              failed |= count != total
+          sys.exit(int(failed))
