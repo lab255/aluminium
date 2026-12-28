@@ -167,6 +167,13 @@ fn owned() {
     assert_eq!(reported.len(), 7, "{reported:?}");
 }
 
+/// What is one record's and could pass for another's.
+#[test]
+fn mixups() {
+    let reported = play_with("mixups", "mixups");
+    assert_eq!(reported.len(), 4, "{reported:?}");
+}
+
 /// Rows that cannot be shown are never the ones of another account.
 #[test]
 fn broken() {

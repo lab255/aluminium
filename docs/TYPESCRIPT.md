@@ -451,7 +451,8 @@ where one holds state that must survive (a focused editor), let it read a
 signal and leave the object as it is. An editor that has the focus stays in
 a table until the focus leaves it, also if its row's object is replaced, but
 not when the table shows another collection: it goes with what was typed in it
-and not reported.
+and not reported. Every view is built again then, also by a function that is
+the same one, as it may have read what belongs to the other collection.
 
 The handlers of a row menu get the keys of the rows it was opened for: the
 selection when the row is in it, and otherwise that row. The menu stays open
@@ -466,12 +467,16 @@ What runs is the handler that the menu had when it opened, also if it was
 replaced since for the same collection. One that was made while the list
 showed another collection runs only if it is still what the command has, as a
 handler does that serves every collection, with the title and confirmation
-that it had. If the function that gives
-`contextMenu` throws, the menu stays as it was; once the list shows another
-collection it has none, until the function gives one. In a menu of rows a
-command also runs nothing where it is disabled by the time it was chosen, or
-where the window's `commands` or its own `enabled` threw for the collection
-shown now.
+that it had. A handler that is a method runs on the object that the menu has
+now. If the function that gives `contextMenu` throws, the menu stays as it
+was; once the list shows another collection it has none, until the function
+gives one. In a menu of rows a command also runs nothing where it is disabled
+by the time the app hears of the choice, also if its handler was replaced
+since, or where the window's `commands` or its own `enabled` threw for the
+collection shown now.
+
+The keys 42 and '42' are two rows: where one takes the other's place, the menu
+closes, and a choice made for the first runs nothing.
 
 Row keys tell rows apart only within one collection, so the menu closes when
 the list shows another one. What counts is what `items` gives now: a closure or
@@ -489,7 +494,8 @@ and stays as it was shown last. In another collection there is no last one:
 the row is blank until it can be shown. If `items`, `key` or `sortBy` throws,
 the rows stay as they are, and all of them go if they are another
 collection's. A closure that throws and gave a `RowStore` before counts as
-another, as nobody knows which store it would have given.
+another, as nobody knows which store it would have given. The same goes for the
+`items` and the `footer` of `ui.Sidebar`, each by itself.
 
 A picker or `ui.Select` that is open closes, and what is half typed is dropped,
 where its value is another `signal`, `computed` or `memo`. A value the user
@@ -662,10 +668,11 @@ run({
   field gives it another `id`.
   Two fields without signals that look alike are told apart by `id`.
 * **A menu that is open is a snapshot.** Choosing an item runs the handler
-  it was shown with, even if the app has replaced or disabled it since. (Where
-  the core builds the rows of a list again, the open menu goes on with the
-  newest handlers, or closes if its entries are others by then; and a choice for
-  rows that are gone, disabled or of another collection by then runs nothing,
+  it was shown with, even if the app has replaced or disabled it since. (In a
+  menu of rows one that is disabled by then runs nothing. Where the core
+  builds the rows of a list again, the open menu goes on with the newest
+  handlers, or closes if its entries are others by then; and a choice for rows
+  that are gone, disabled or of another collection by then runs nothing,
   whether it is the menu's own or a command of the window's.) The
   package lets go of old handlers when no menu can call them any more.
 * A handler cannot refuse what caused it, as the UI thread does not wait for

@@ -279,7 +279,7 @@ from it.
   again and cannot take back what happened to another record. Of a menu of
   rows it checks the keys in `row_menu` as well, against the rows it has now:
   a row that is gone or disabled runs nothing. The npm package does this for
-  the menus of rows, `Select` and the date, time and colour pickers. Four
+  the menus of rows, `Select` and the date, time and colour pickers. Five
   things follow:
   * The node and the keys may be right and the callback not: `SetCommands`
     and the rows can be in two batches, and one of them refused. So a binding
@@ -290,8 +290,10 @@ from it.
     record had does not. What was made in the turn that brings the rows, and
     is there no more at its end, counts as made before them. A new title or
     confirmation makes a new callback, as the user chose by what they read.
-    A command that is disabled by now runs nothing, nor does one that the
-    menu has not had for these rows.
+    A command that is disabled by now runs nothing, whichever callback was
+    chosen. The user chose by the titles of the submenus too, and the event
+    names only the command: so the menu (`SetContextMenu`) goes in the batch
+    of the `subject`, before it, also if it was sent already.
   * Where the app's code fails to give the menu, the commands or their
     `enabled` for the new rows, the binding still has those for the rows
     before. They are not for these: the npm package takes the menu off the
@@ -302,11 +304,16 @@ from it.
     From then on the core may show what the node was before, or a part of
     both, so an edit of what the binding believes is there is not enough: the
     next thing it sends for the node has to be all of it (`items`, not
-    `rows`), with a new `subject`, also where the node stands for the same.
+    `rows`). It comes with a new `subject` unless the core has named the last
+    one in an event: then the node is what it was, and a new number would only
+    end what the user is typing in a row.
     A `subject` that was on its way at the refusal may have arrived without
     what was sent before it, another `subject` or edits of the rows. If the
     node has not named it yet, it proves nothing, and its events are dropped
     too.
+  * The id of a view in a row says what to build, not for whom. Rows whose
+    content is the same keep their views, so a binding gives the views of
+    another record's rows new ids, also where the app's function is the same.
   * A binding that cannot tell whether a new value is another record or the
     next step of a drag sends no `subject`, and then the event is taken for
     the new one. That is a picker given a plain value in the npm package: it

@@ -512,6 +512,8 @@ function beforeFlush(who, f) {
  * shown has to be of what the number says.
  */
 const others = new Set();
+/** The nodes that are to be told all again, and are what they were (see `sendAgain`). */
+const again = new Set();
 
 let turns = 0;
 let inTurn = false;
@@ -551,6 +553,8 @@ function flushOps(within = false) {
       // What is told of another number has to show all that this is of.
       else if (m.unsure) sendAgain(m);
     }
+    for (const m of again) if (m.unsure && nodes.get(m.id) === m) sendAgain(m);
+    again.clear();
   }
   sendFocus();
   let ops = pending;
@@ -561,6 +565,9 @@ function flushOps(within = false) {
   }
   shell.settle(ops, within);
   if (!within) {
+    const menus = [...others].filter((m) => ROW_MENUS.has(m.view.spec.name)).flatMap(shell.menuFor);
+    const has = new Set(menus.map((op) => op.SetContextMenu.id));
+    if (menus.length > 0) ops = ops.filter((op) => !has.has(op.SetContextMenu?.id)).concat(menus);
     for (const m of others) ops.push({ SetCompositeProp: { id: m.id, name: 'subject', value: { Int: m.subject } } });
     others.clear();
   }
@@ -705,7 +712,8 @@ function openWindow(win, options, root) {
  *  is laid out as that is. */
 function isRoot(view) {
   if (!(view instanceof Component)) return false;
-  return !passes(view) || ![...view.slots.values()].flat().some((child) => child instanceof V);
+  const plain = (child) => child instanceof V || (child instanceof Component && !isRoot(child));
+  return !passes(view) || ![...view.slots.values()].flat().some(plain);
 }
 
 /** Open the window with `view` in it, or empty; in its scope. */
@@ -904,6 +912,7 @@ function stop() {
   shell.clear();
   beforeNextFlush.clear();
   others.clear();
+  again.clear();
   pending = [];
 }
 
@@ -1993,30 +2002,87 @@ function sameSource(a, b) {
   return !isSignal(a.given) && !isSignal(b.given) && a.value === b.value;
 }
 
+const isKeyed = (m) => m.keys.length > 0 || m.inKeyed;
+
 /** No rows, where there were some: any that come later are others. */
 const NO_ROWS = { given: undefined, value: undefined, store: false };
 
 /** The rows of `m` (those of its prop `name`) come from `source` now. Whether
  *  that is another one: nothing made from the one before is for its rows. The
  *  core has to hear of it where it keeps some of that: an open menu, or the
- *  view in a row that has the focus. */
+ *  view in a row that has the focus. How sure it is: `'keyed'` if the app says
+ *  that it is the same, `'maybe'` for two plain arrays, else `'surely'`. */
 function rowsFrom(m, name, source) {
   const before = m.sources.get(name);
   m.sources.set(name, source);
   const another = before !== undefined && !sameSource(before, source);
-  if (another && (m.menu || m.rows?.hostsViews())) ofAnother(m);
-  return another;
+  if (!another) return null;
+  ofAnother(m, m.menu || m.rows?.hostsViews());
+  if (isKeyed(m)) return 'keyed';
+  return before.store || source.store || isSignal(before.given) || isSignal(source.given) ? 'surely' : 'maybe';
 }
 
 /**
  * The node `m` goes on and is of something else: what the user has open there
  * was for that, and closes. A key of the app's says that it is the same.
+ * `tell`: whether the core has to hear of it.
  */
-function ofAnother(m) {
-  if (m.keys.length > 0 || m.inKeyed) return;
+function ofAnother(m, tell = true) {
+  if (isKeyed(m)) return;
   m.switched = switchOver();
-  renumber(m);
+  if (tell) renumber(m);
   shell.ofAnother(m);
+  leaveParts(m);
+}
+
+/**
+ * Follow the rows in the prop `name` of a sidebar, its items or its footer.
+ * Where the app cannot give them, those that are there stay while they are of
+ * the same record; of another, there are none until it can.
+ */
+function followPart(m, name, given, convert) {
+  m.parts ??= new Map();
+  if (!m.parts.has(name)) m.parts.set(name, { made: 0, failed: false });
+  const part = m.parts.get(name);
+  const show = (value) => {
+    const wire = convert(value);
+    rowsFrom(m, name, { given, value, store: false });
+    shell.gave(part);
+    setProp(m, name, wire);
+  };
+  const failed = (e) => {
+    report('error in reactive prop', e);
+    part.failed = true;
+    // Which rows they would have been, nobody knows.
+    const none = { given, value: undefined, store: false };
+    if (!sameSource(m.sources.get(name) ?? none, none)) rowsFrom(m, name, none);
+    leaveParts(m);
+  };
+  if (!isReactive(given)) {
+    try {
+      show(given);
+    } catch (e) {
+      if (!m.sources.has(name)) throw e;
+      failed(e);
+    }
+    return;
+  }
+  createEffect(() => {
+    try {
+      show(read(given));
+    } catch (e) {
+      failed(e);
+    }
+  });
+}
+
+/** The parts of the sidebar `m` that failed, and are another record's, go. */
+function leaveParts(m) {
+  for (const [name, part] of m.parts ?? []) {
+    if (!shell.outdated(part, m.switched)) continue;
+    m.sources.set(name, { given: m.sources.get(name)?.given, value: undefined, store: false });
+    if (JSON.stringify(m.told.get(name) ?? 'Null') !== '"Null"') setProp(m, name, 'Null');
+  }
 }
 
 /** How often a node went on as something else, or came with a menu of rows. */
@@ -2049,13 +2115,16 @@ function edited(m) {
 function setProp(m, name, value) {
   m.told?.set(name, value);
   emit({ SetCompositeProp: { id: m.id, name, value } });
-  if (m.unsure && !others.has(m)) renumber(m);
+  if (!m.unsure || others.has(m)) return;
+  again.add(m);
+  schedule();
 }
 
-/** Tell the core all that `m` shows, and that it is of something else: what
- *  it has may be of what `m` was before. */
+/** Tell the core all that `m` shows. What it has may be of what `m` was before,
+ *  if it never named the last number of `m`: then with another number. If it
+ *  did, `m` is what it was, and so is what the user types there. */
 function sendAgain(m) {
-  if (!others.has(m)) renumber(m);
+  if (!others.has(m) && m.heard !== m.subject) renumber(m);
   m.unsure = false;
   if (m.rows) m.rows.sendAll();
   else for (const [name, value] of m.told) emit({ SetCompositeProp: { id: m.id, name, value } });
@@ -2128,6 +2197,7 @@ function configureComponent(m, view, win, fresh, content) {
     for (const name of old.values.keys()) {
       if (view.values.has(name)) continue;
       if (m.sources.has(name)) m.sources.set(name, NO_ROWS);
+      m.parts?.delete(name);
       setProp(m, name, 'Null');
       if (name === NAMED_BY.get(spec.name)) m.name = undefined;
     }
@@ -2138,15 +2208,16 @@ function configureComponent(m, view, win, fresh, content) {
   const text = spec.editor ? spec.reported.get('TextChanged') : null;
   for (const [name, value] of view.values) {
     const p = spec.props.get(name);
+    const convert = (v) => wireValue(p, v, `ui.${spec.name} ${name}`);
+    // Those of a list or table are followed by its adapter.
+    if (spec.name === 'Sidebar' && (name === 'items' || name === 'footer')) {
+      followPart(m, name, value, convert);
+      continue;
+    }
     let first = !old || !old.values.has(name);
     track(
       value,
-      (v) => {
-        const wire = wireValue(p, v, `ui.${spec.name} ${name}`);
-        // Those of a list or table are followed by its adapter.
-        if (spec.name === 'Sidebar' && (name === 'items' || name === 'footer')) rowsFrom(m, name, { given: value, value: v, store: false });
-        return wire;
-      },
+      convert,
       (wire) => {
         if (p === text && !first) {
           // A write into an editor names the edit it answers, so that one
@@ -2522,6 +2593,7 @@ class M {
     this.unsure = false; // whether the core may show what it was before (see `refused`)
     this.told = undefined; // its props as they were sent last, where they may be another record's
     this.sources = new Map(); // where its rows come from, by prop
+    this.parts = undefined; // of a sidebar: when the app gave each of those (see `followPart`)
     this.key = undefined; // that path among its siblings, while they are matched
     this.name = undefined; // what it goes by without one, as it is shown
     this.label = ''; // a plain view's accessible name, as it is shown
@@ -3392,6 +3464,7 @@ export const __internals = {
   emitRaw,
   emitSelection,
   sendAgain,
+  renumber,
   heard,
   edited,
   fillWindow,

@@ -90,14 +90,14 @@ const fresh = new Set();
 let began = 0;
 
 /** The app gave `one`, which it could not at the last try if `failed`. */
-function gave(one) {
+export function gave(one) {
   one.made = began;
   one.failed = false;
   fresh.add(one);
 }
 /** Whether `one` is for the rows before the switch `switched`, and what is for
  *  those that are shown now could not be read. */
-const outdated = (one, switched) => one.failed && one.made < switched;
+export const outdated = (one, switched) => one.failed && one.made < switched;
 /** The ids whose `enabled` or `checked` changed since the last flush. */
 const changedState = new Set();
 /** The commands ops of this batch name: a menu may go again before it is sent. */
@@ -372,11 +372,18 @@ const isStill = (known, item) => known.handler === item.handler && known.look ==
 function wireCommand(item) {
   let known = registered.get(item.id);
   if (!known || !isStill(known, item)) {
-    const run = (keys) => item.run(keys);
-    run.made = item.made;
-    known = { handler: item.handler, look: looks(item), callback: register(run), run };
-    registered.set(item.id, known);
+    const one = { item, handler: item.handler, look: looks(item) };
+    // The same function may be a method of another object by now.
+    one.run = (keys) => {
+      const now = commands().get(item.id);
+      (now && registered.get(item.id) === one && isStill(one, now) ? now : one.item).run(keys);
+    };
+    one.run.made = item.made;
+    one.callback = register(one.run);
+    registered.set(item.id, one);
+    known = one;
   }
+  known.item = item;
   const { enabled, checked } = item;
   return { ...schema.defaults.command, id: item.id, ...item.look, enabled, checked, callback: known.callback };
 }
@@ -389,7 +396,6 @@ function endTurn(known) {
     // What came after it could not be built, so it may be for the rows before.
     if (one.failed || one.from?.failed) continue;
     one.made = began;
-    for (const id of one.shows ?? []) one.offered.set(id, began);
     const own = registered.get(one.id);
     if (own && known.get(one.id) === one) own.run.made = began;
   }
@@ -419,6 +425,7 @@ export function settle(ops, within) {
       for (const name of STANDARD) if (source.standard?.[name]) standard[name] = true;
     }
     for (const id of [...registered.keys()]) if (!items.has(id)) registered.delete(id);
+    for (const m of partial) ops.push(...menuFor(m));
     const op = {
       SetCommands: { commands: [...items.values()].map(wireCommand), groups: [...groups.values()], standard },
     };
@@ -463,7 +470,7 @@ export function configureMenu(m, value, rows) {
     return;
   }
   if (!m.menu) {
-    m.menu = { items: new Map(), sent: '[]', shows: [], offered: new Map(), made: 0, failed: false, withdrawn: false };
+    m.menu = { items: new Map(), sent: '[]', made: 0, failed: false, withdrawn: false };
     // What was made before knows nothing of these rows.
     if (rows) m.switched = I.switchOver();
   }
@@ -497,7 +504,6 @@ export function configureMenu(m, value, rows) {
     sources.set(menu, menu);
     changed();
     wire = knownOnly(wire, 'a context menu');
-    menu.shows = commandsIn(wire);
     const json = JSON.stringify(wire);
     if (json === menu.sent) return;
     menu.sent = json;
@@ -505,7 +511,24 @@ export function configureMenu(m, value, rows) {
   });
 }
 
-const commandsIn = (list) => list.flatMap((e) => (e.Submenu ? commandsIn(e.Submenu.entries) : (e.Command ?? [])));
+/** The menus that were sent without the commands that were gone. */
+const partial = new Set();
+
+/**
+ * The menu of the rows of `m`, for the batch that says of which record they
+ * are: the user reads its titles, and those of its submenus, as that record's.
+ * One sent before may have been refused. The core takes none that names a
+ * command which is gone: it is without that until there is one again.
+ */
+export function menuFor(m) {
+  if (!m.menu) return [];
+  const all = commands();
+  const whole = JSON.parse(m.menu.sent);
+  const entries = namedOnly(whole, (id) => all.has(id));
+  if (JSON.stringify(entries) === m.menu.sent) partial.delete(m);
+  else partial.add(m);
+  return [{ SetContextMenu: { id: m.id, entries } }];
+}
 
 /** The rows of `m` are of another record now. */
 export function ofAnother(m) {
@@ -558,14 +581,13 @@ const namesRows = ({ node, subject, keys }) =>
  * core may have refused what the app sent for these rows.
  */
 function isFor(m, id, callback) {
-  const { switched, menu } = m;
+  const { switched } = m;
   const item = commands().get(id);
+  // What the app says now comes first, also for one that was replaced. It may
+  // not have been able to say what it has for this record.
+  if (item && (!item.enabled || outdated(item.from, switched) || outdated(item.asked, switched))) return false;
   const own = registered.get(id);
-  // The core may show the entries that the rows before had.
-  if (!menu.shows.includes(id) && !(menu.offered.get(id) >= switched)) return false;
-  if (!item || own?.callback !== callback || !isStill(own, item)) return callbacks.get(callback)?.made >= switched;
-  // The app could not say what it has for this record.
-  return item.enabled && !outdated(item.from, switched) && !outdated(item.asked, switched);
+  return (item && own?.callback === callback && isStill(own, item)) || callbacks.get(callback)?.made >= switched;
 }
 
 /** A command was chosen; one of a menu of rows is for those, or for nothing. */
@@ -584,6 +606,7 @@ function commandEvent({ id, callback, window, row_menu: menu }) {
 export function dropMenu(m) {
   if (!m.menu) return;
   sources.delete(m.menu);
+  partial.delete(m);
   m.menu = null;
   changed();
 }
@@ -597,6 +620,11 @@ function knownOnly(list, what) {
     else I.report(what, new I.ViewError(`there is no command '${id}'`));
     return !!item;
   };
+  return namedOnly(list, known);
+}
+
+/** `list` without the entries of commands that are not `known`. */
+function namedOnly(list, known) {
   const walk = (entries) =>
     entries.flatMap((e) => {
       if (e.Command !== undefined) return known(e.Command) ? [e] : [];

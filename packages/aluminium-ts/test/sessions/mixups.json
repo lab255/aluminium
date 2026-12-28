@@ -1,0 +1,85 @@
+[
+  { "name": "a view made by the same function is of the account shown", "do": [
+    {"check": "text", "is": "Red words"},
+    {"cmd": "menu", "path": ["Do", "Go"]},
+    {"check": "text", "is": "Blue words"},
+    {"check": "count", "of": "Red words", "is": 1},
+    {"cmd": "focus", "label": "Description"},
+    {"cmd": "type", "label": "Description", "text": "Blue draft"},
+    {"check": "text", "is": "Blue: Blue draft"},
+    {"check": "text", "is": "Red: Red words"},
+    {"cmd": "menu", "path": ["Do", "Go"]},
+    {"check": "text", "is": "Red words"}
+  ] },
+  { "name": "and so is the object whose method a command calls", "do": [
+    {"cmd": "contextMenu", "label": "Listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "1: erase Red/42"},
+    {"cmd": "menu", "path": ["Do", "Go"]},
+    {"cmd": "contextMenu", "label": "Listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "2: erase Blue/42"},
+    {"cmd": "menu", "path": ["Do", "Go"]},
+    {"cmd": "contextMenu", "label": "Listed"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"check": "text", "is": "3: erase Red/42"}
+  ] },
+  { "name": "a submenu says whose rows they are, also where the core refused it first", "do": [
+    {"cmd": "contextMenu", "label": "Listed"},
+    {"cmd": "choose", "path": ["Delete from Red", "Delete it"]},
+    {"check": "text", "is": "4: delete Red/42"},
+    {"cmd": "menu", "path": ["Do", "Go, a toast, and the core has no such command"]},
+    {"check": "text", "is": "Blue draft"},
+    {"cmd": "contextMenu", "label": "Listed"},
+    {"cmd": "choose", "path": ["Delete from Red", "Delete it"], "refused": true},
+    {"cmd": "dismiss"},
+    {"cmd": "contextMenu", "label": "Listed"},
+    {"cmd": "choose", "path": ["Delete from Blue", "Delete it"]},
+    {"check": "text", "is": "5: delete Blue/42"},
+    {"cmd": "menu", "path": ["Do", "The command is there"]},
+    {"cmd": "menu", "path": ["Do", "Go"]}
+  ] },
+  { "name": "what the user types in a row stays, whatever else the core refuses", "do": [
+    {"cmd": "focus", "label": "Draft 2"},
+    {"cmd": "type", "label": "Draft 2", "text": "kept too"},
+    {"cmd": "focus", "label": "Draft 1"},
+    {"cmd": "type", "label": "Draft 1", "text": "unsubmitted"},
+    {"cmd": "menu", "path": ["Do", "The core has no such command"]},
+    {"cmd": "menu", "path": ["Do", "Edit the other row"]},
+    {"check": "text", "is": "unsubmitted"},
+    {"cmd": "menu", "path": ["Do", "The command is there"]}
+  ] },
+  { "name": "the items of the sidebar go where the next account's cannot be read", "do": [
+    {"check": "text", "is": "Red items"},
+    {"check": "text", "is": "Red footer"},
+    {"cmd": "menu", "path": ["Do", "Go, the items are not loaded"]},
+    {"check": "count", "of": "Red items", "is": 0},
+    {"check": "count", "of": "Blue items", "is": 0},
+    {"check": "text", "is": "Blue footer"},
+    {"cmd": "contextMenu", "label": "Blue footer"},
+    {"cmd": "choose", "path": ["Delete it"]},
+    {"check": "text", "is": "6: delete Blue/99"},
+    {"cmd": "menu", "path": ["Do", "Loaded"]},
+    {"check": "text", "is": "Blue items"},
+    {"cmd": "contextMenu", "label": "Blue items"},
+    {"cmd": "choose", "path": ["Delete it"]},
+    {"check": "text", "is": "7: delete Blue/42"}
+  ] },
+  { "name": "and so does the footer", "do": [
+    {"cmd": "menu", "path": ["Do", "Go, the footer is not loaded"]},
+    {"check": "text", "is": "Red items"},
+    {"check": "count", "of": "Blue footer", "is": 0},
+    {"check": "count", "of": "Red footer", "is": 0},
+    {"cmd": "menu", "path": ["Do", "Loaded"]},
+    {"check": "text", "is": "Red footer"}
+  ] },
+  { "name": "a key of another type is another row", "do": [
+    {"cmd": "contextMenu", "label": "Local"},
+    {"cmd": "choose", "path": ["Delete it"]},
+    {"check": "text", "is": "8: delete the number 42"},
+    {"cmd": "menu", "path": ["Do", "Upload"]},
+    {"cmd": "contextMenu", "label": "Remote"},
+    {"cmd": "choose", "path": ["Delete it"]},
+    {"check": "text", "is": "9: delete the string 42"}
+  ] }
+]

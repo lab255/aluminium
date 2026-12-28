@@ -10,11 +10,14 @@ let runtime;
 let ops = [];
 /** The same ops, by batch. */
 let batches = [];
+/** Each command as it was sent last. */
+const known = new Map();
 const reported = [];
 globalThis[Symbol.for('aluminium.host')] = {
   attach: (to) => (runtime = to),
   send: (batch) => {
     const all = JSON.parse(batch);
+    for (const { SetCommands: c } of all) for (const command of c?.commands ?? []) known.set(command.id, command);
     batches.push(all);
     ops.push(...all);
   },
@@ -43,6 +46,7 @@ const inside = () => Dyn(() => Column(Text('')));
 show({ title: 'plain' }, inside);
 show({ title: 'scoped' }, () => ui.ControlSizeScope({ controlSize: 'small' }, inside()));
 show({ title: 'both' }, () => Dyn(() => ui.ControlSizeScope({ controlSize: 'small' }, inside())));
+show({ title: 'nested' }, () => ui.ControlSizeScope({ controlSize: 'small' }, ui.ControlSizeScope({ controlSize: 'large' }, Column(Text('')))));
 show({ title: 'list' }, () => ui.ControlSizeScope({ controlSize: 'small' }, ui.List({ items: ['ada'], key: (key) => key, row: (title) => ({ title }) })));
 runtime.loaded();
 runtime.start();
@@ -503,7 +507,7 @@ test('edits that failed in the middle are made once they can be', async () => {
   assert.deepEqual(props(failed), []);
   assert.equal(reported.splice(0).length, 1);
   const now = await sent(() => stores[0].update(3, (row) => Object.assign(row, { is: 'last' })));
-  assert.deepEqual(props(now), ['items', 'subject']);
+  assert.deepEqual(props(now), ['items']);
   assert.deepEqual(JSON.stringify(now).match(/(?<="title",{"Text":")\w+/g), ['new', 'ada', 'bea', 'last']);
 });
 
@@ -528,7 +532,8 @@ test('after a refusal the core has all rows before a menu can open for them', as
 test('after a refusal an edit in the same store sends all rows once', async () => {
   const { stores, props } = await listOfTwo();
   runtime.dispatch([refused]);
-  assert.deepEqual(props(await sent(() => stores[0].push(named('cyd')))), ['items', 'subject']);
+  // The rows are what they were, and so is what the user types in one: no number.
+  assert.deepEqual(props(await sent(() => stores[0].push(named('cyd')))), ['items']);
   assert.deepEqual(props(await sent(() => stores[0].push(named('dan')))), ['rows']);
   assert.equal(reported.splice(0).length, 1);
 });
@@ -985,7 +990,7 @@ test('a scope round a plain view is not the root of its window, which that fills
     const { root } = opening.find((op) => op.OpenWindow?.options.title === title).OpenWindow;
     return opening.find((op) => op.CreateNode?.id === root).CreateNode.kind;
   };
-  for (const title of ['one', 'plain', 'scoped', 'both']) assert.equal(kind(title), 'Column', title);
+  for (const title of ['one', 'plain', 'scoped', 'both', 'nested']) assert.equal(kind(title), 'Column', title);
   assert.notEqual(kind('list'), 'Column');
 });
 
@@ -1030,6 +1035,151 @@ test('a command in a menu of rows runs nothing while it is disabled, or not know
       assert.ok(reported.splice(0).length >= (still ? 1 : 2), way);
     }
   }
+});
+
+test(
+  'what the app disables runs nothing, also where it replaced the handler as well',
+  everyWay(async ({ kind, named, menuFirst, way }) => {
+    const may = signal(true);
+    const app = await accounts(kind, { named, menuFirst, state: { enabled: () => may.get() } });
+    const [open, again] = [app.core.open(app.node)[0], app.core.open(app.node)[0]];
+    app.turn(() =>
+      batch(() => {
+        may.set(false);
+        app.version.set(1);
+      }),
+    );
+    open();
+    assert.deepEqual(app.ran, [], way);
+    app.turn(() => may.set(true));
+    again();
+    assert.deepEqual(app.ran, ['0.0'], way);
+  }),
+);
+
+test('a row whose key is of another type now is another row', async () => {
+  const view = () => Text('view');
+  const ids = (list) => [...JSON.stringify(list).matchAll(/"(?:accessory|view)",{"Int":(\d+)/g)].map(([, id]) => id);
+  for (const kind of ['List', 'Table']) {
+    for (const how of ['update', 'setAll']) {
+      const ran = [];
+      const store = new RowStore([{ id: 42 }, { id: 7 }]);
+      const contextMenu = [{ title: 'Remove', onInvoke: ([key]) => ran.push(key) }];
+      const shape = kind === 'List' ? { row: () => ({ title: 'Row', accessory: view }) } : { columns: [{ id: 'name', title: 'Name', cell: () => ({ view }) }] };
+      await sent(() => shown.set(() => Text('')));
+      const first = await sent(() => shown.set(() => ui[kind]({ items: store, key: ({ id }) => id, contextMenu, ...shape })));
+      const id = first.find((op) => op.SetContextMenu).SetContextMenu.id;
+      const { callback } = known.get(`@${id}/0`);
+      const choose = (subject, key) =>
+        runtime.dispatch([{ Command: { id: `@${id}/0`, callback, window: 1, row_menu: { node: id, subject, keys: [key] } } }]);
+      choose(0, '42');
+      assert.deepEqual(ran.splice(0), [42]);
+      const now = await sent(() => (how === 'update' ? store.update(0, () => ({ id: '42' })) : store.setAll([{ id: '42' }, { id: 7 }])));
+      assert.equal(ids(now).filter((id) => !ids(first).includes(id)).length, 1, `${kind}, ${how}: its view`);
+      choose(0, '42');
+      assert.deepEqual(ran, [], `${kind}, ${how}: made for the row before`);
+      const { value } = now.at(-1).SetCompositeProp;
+      choose(value.Int, '42');
+      choose(value.Int, '7');
+      assert.deepEqual(ran, ['42', 7], `${kind}, ${how}`);
+      const later = await sent(() => store.update(1, () => ({ id: 7 })));
+      assert.ok(!later.some((op) => op.SetCompositeProp?.name === 'subject'));
+    }
+  }
+});
+
+test('a view made by the same function is made again for other rows, and only for them', async () => {
+  const view = () => Text('view');
+  const shape = { key: ({ id }) => id, row: () => ({ title: 'Row', accessory: view }) };
+  const [red, blue] = [0, 1].map(() => [{ id: 1 }, { id: 2 }]);
+  const ids = (list) => JSON.stringify(list).match(/(?<="accessory\\?",\{\\?"Int\\?":)\d+/g) ?? [];
+  const views = async (build, change) => {
+    await sent(() => shown.set(() => Text('')));
+    const first = ids(await sent(() => shown.set(build)));
+    assert.equal(first.length, 2);
+    return ids(await sent(change)).filter((id) => !first.includes(id)).length;
+  };
+  // Stores, and signals, of the very same rows.
+  const at = signal(0);
+  const stores = [red, red].map((rows) => new RowStore(rows));
+  assert.equal(await views(() => ui.List({ ...shape, items: () => stores[at.get()] }), () => at.set(1)), 2);
+  const signals = [signal(red), signal(red)];
+  assert.equal(await views(() => Dyn(() => ui.List({ ...shape, items: signals[at.get()] })), () => at.set(0)), 2);
+  // Two plain arrays may be of one record: the rows say.
+  const rows = signal(red);
+  const list = () => Dyn(() => ui.List({ ...shape, items: rows.get() }));
+  assert.equal(await views(list, () => rows.set([...red])), 0);
+  assert.equal(await views(list, () => rows.set([red[0], blue[1]])), 1);
+  rows.set(red);
+  assert.equal(await views(list, () => rows.set(blue)), 2);
+  // An edit is of the same record.
+  assert.equal(await views(() => ui.List({ ...shape, items: stores[0] }), () => stores[0].update(0, (row) => ({ ...row }))), 0);
+});
+
+test('a part of a sidebar that cannot be read stays for the same record, and goes for another', async () => {
+  for (const part of ['items', 'footer']) {
+    const ran = [];
+    for (const [contextMenu, first] of [undefined, [{ title: 'Remove', onInvoke: () => ran.push(part) }]].flatMap((menu) => [[menu, true], [menu, false]])) {
+      const [at, fails] = [signal(0), signal(false)];
+      const other = part === 'items' ? 'footer' : 'items';
+      const rows = (name, key) => [{ key, title: `${name} ${key}` }];
+      const failing = (name) => () => {
+        if (fails.get()) throw new Error('not loaded');
+        return rows(name, part);
+      };
+      // The first is the same for all, and may fail before the other says that the record is another.
+      const same = failing('any');
+      const last = (now, name) => now.findLast((op) => op.SetCompositeProp?.name === name)?.SetCompositeProp.value;
+      for (const given of [failing, () => same]) {
+        at.set(0);
+        fails.set(false);
+        await sent(() => shown.set(() => Text('')));
+        await sent(() =>
+          shown.set(() =>
+            Dyn(() => {
+              const name = `account ${at.get()}`;
+              const [mine, its] = [{ [part]: given(name) }, { [other]: signal(rows(name, other)) }];
+              return ui.Sidebar({ ...(first ? mine : its), ...(first ? its : mine), contextMenu });
+            }),
+          ),
+        );
+        const what = `${part}, first: ${first}, menu: ${!!contextMenu}, a function for all: ${given !== failing}`;
+        assert.equal(last(await sent(() => fails.set(true)), part), undefined, what);
+        assert.equal(last(await sent(() => fails.set(false)), part) === undefined, false, what);
+        const now = await sent(() =>
+          batch(() => {
+            fails.set(true);
+            at.set(1);
+          }),
+        );
+        assert.equal(last(now, part), 'Null', what);
+        assert.match(JSON.stringify(last(now, other)), /account 1/, what);
+        if (contextMenu) {
+          // Where the core shows them still, they are nothing to act on.
+          const { id } = now.findLast((op) => op.SetCompositeProp?.name === 'subject').SetCompositeProp;
+          const { subject } = internals.nodes.get(id);
+          const { callback } = known.get(`@${id}/0`);
+          for (const [key, runs] of [[part, 0], [other, 1]]) {
+            runtime.dispatch([{ Command: { id: `@${id}/0`, callback, window: 1, row_menu: { node: id, subject, keys: [key] } } }]);
+            assert.equal(ran.splice(0).length, runs, `${what}: ${key}`);
+          }
+        }
+        assert.match(JSON.stringify(last(await sent(() => fails.set(false)), part)), given === failing ? /account 1/ : /any/, what);
+        assert.ok(reported.splice(0).length > 0);
+      }
+    }
+  }
+});
+
+test('the menu of rows comes with their number, without the commands that are gone', async () => {
+  const app = await accounts('List', { named: true });
+  app.turn(() => own.set(() => []));
+  assert.deepEqual(app.core.menus.get(app.node), [{ Command: 'remove' }]);
+  // The core takes no menu that names a command which is gone.
+  app.go();
+  assert.deepEqual(app.core.menus.get(app.node), []);
+  app.turn(() => own.set(() => [{ id: 'remove', title: 'Remove', onInvoke: () => app.ran.push('back') }]));
+  assert.deepEqual(app.choose(), [1, 'back']);
 });
 
 test('a list of another store is told to be of something else where its rows have views', async () => {
