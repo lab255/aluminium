@@ -287,6 +287,24 @@ On macOS this needs an unsandboxed shell (a sandboxed process gets no
 window server). On Linux it needs `DISPLAY` (for example under `xvfb-run`).
 `--list` lists the scenarios; other arguments filter by substring.
 
+**iOS.** From an Apple Silicon Mac with a simulator:
+
+```sh
+tests/conformance/ios/run-simulator.sh            # every scenario
+tests/conformance/ios/run-simulator.sh form       # by substring; one that matches nothing fails
+```
+
+An iOS app starts no processes, and `UIApplicationMain` never gives the main
+thread back. So the same test binary, built for the simulator and put in a
+bundle, is the test app: `aluminium_mobile::run_tests` starts the application
+and runs one scenario from its run loop, and `IosTestDriver` turns that loop.
+The binary built for the Mac (`ALUMINIUM_CONFORMANCE=ios-simulator`) launches
+the app once per scenario with `simctl`, reads the outcome from a file the app
+writes, and judges it against `expected-fail/ios.txt` like any other
+platform's. Under the driver a window has the size the app asks for, without safe area or keyboard,
+so that frames compare; those rules, and real touches, are the UI test's
+(`examples/ipad-rs/test-simulator.sh`). CI does not run it.
+
 **What is compared.** `DriverTarget` (with `compare` on, the default)
 compares every tree it reads with its headless shadow, widget by widget:
 kind, frame, enabled, effective visibility, and the kind's own state (text,
@@ -312,6 +330,10 @@ its owner, the workstream whose change will remove the line:
 <scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 ```
 
+The header of [`ios.txt`](../tests/conformance/expected-fail/ios.txt) defines
+the iOS owner tags (`HOST-<n>`). Use `(owner unplanned)` for work that has
+no assigned owner.
+
 The same file lists the native visual scenes the platform cannot capture,
 as `visual/<scene>: …`. A line without a reason or an owner does not parse,
 and a run prints its expected failures by owner.
@@ -323,7 +345,7 @@ and a run prints its expected failures by owner.
 |---|---|
 | `missing-hook <hook>` | the driver lacks a hook (table below) |
 | `missing-readback <field>` | the driver cannot read a `Field` back |
-| `mismatch <subject>.<field>,...` | after the step, the platform differs from the reference in these fields of these subjects: `#<widget id>` or `window<id>`, as the message prints them (`#4.text`, `window1.size`), so the same field differing on another widget is another failure |
+| `mismatch <subject>.<field>,...` | after the step, the platform differs from the reference in these fields of these subjects: `#<widget id>` or `window<id>`, as the message prints them (`#4.text`, `window1.size`), so the same field differing on another widget is another failure; `.widget` is a widget the platform lacks, `.extra` one only the platform has |
 | `expectation` | an `expect…` step does not hold |
 | `a11y-mismatch <fingerprint>` | the accessibility trees differ in exactly these differences: the fingerprint is `FailureKind::a11y_fingerprint` of the difference lines (16 hex digits, as the failure prints it), so another or an extra difference is another failure; an entry's reason quotes the differences |
 | `refused` | the driver has the hook but refused to act |
@@ -364,6 +386,13 @@ broken layout at the step of a listed missing hook, the listed field
 differing on another widget, a helper process that outlives the child)
 must be judged an expected failure only in the listed cases, each within
 4.5 s (`cargo test -p aluminium-testkit --test conformance -- --self-test`).
+For iOS the same faults go through the app in the simulator, except the helper
+process, and three cases run on the UIKit backend itself: a scenario broken on
+purpose must fail, a pass must fail if the app then crashes in an exit handler,
+and the scenario must pass unbroken from a second copy of the app that has no
+`UIApplicationSceneManifest` in its `Info.plist`. `simctl` hides an app's exit
+status, so the app reports it from its first exit handler; a crash after that,
+in a system library's own clean-up, is not seen.
 
 **The examples.** Every example's scenario (`aluminium_testkit::examples`)
 runs natively too. The examples' `interval`s are frozen by default

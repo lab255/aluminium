@@ -51,6 +51,7 @@
 //! | Rotation / split-view resizes → `WindowResized` | Implemented (`viewDidLayoutSubviews`) |
 //! | On-screen keyboard → `WindowResized` | Implemented |
 //! | Safe-area handling (content view inset from notch/home indicator) | Implemented |
+//! | Test driver ([`run_tests`], [`IosTestDriver`]) | Runs the conformance scenarios in the simulator (`tests/conformance/ios/run-simulator.sh`) |
 //! | Android backend | **Design only** — JNI → `android.widget` mapping in `README.md`, no code |
 //!
 //! On non-iOS targets this crate compiles to documentation only; the
@@ -74,4 +75,4 @@ mod ios_metrics;
 mod rules;
 
 #[cfg(target_os = "ios")]
-pub use ios::{launch, IosBackend};
+pub use ios::{launch, run_tests, IosBackend, IosTestDriver};

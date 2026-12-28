@@ -416,8 +416,10 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
-          cargo check --target aarch64-apple-ios -p aluminium-mobile --locked
-          cargo clippy --target aarch64-apple-ios -p aluminium-mobile --locked -- -D warnings
+          cargo check --target aarch64-apple-ios -p aluminium-mobile -p ipad-rs --locked
+          cargo clippy --target aarch64-apple-ios -p aluminium-mobile -p ipad-rs --locked -- -D warnings
+          # The iOS half of the test kit, which no job runs.
+          cargo check --target aarch64-apple-ios -p aluminium-testkit --test conformance --locked
           cargo doc --target aarch64-apple-ios -p aluminium-mobile --no-deps --locked
 
       - name: Upload example binaries for the native smoke job

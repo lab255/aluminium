@@ -7,7 +7,7 @@ concrete design for an Android backend.
 
 | Piece | State |
 |-------|-------|
-| iOS backend (`IosBackend`, `launch`) | **Runs in the iPad simulator (iOS 27.3), not tried on a device.** `examples/ipad-rs` draws a label, button, text input and scroll view, and a UI test taps, types on the on-screen keyboard, scrolls and rotates it. The other widget kinds listed below type-check (enforced in CI) but have not been looked at on iOS. |
+| iOS backend (`IosBackend`, `launch`) | **Runs in the iPad simulator (iOS 27.3), not tried on a device.** `examples/ipad-rs` draws a label, button, text input and scroll view, and a UI test taps, types on the on-screen keyboard, scrolls and rotates it. The conformance scenarios for those four pass; `tests/conformance/expected-fail/ios.txt` lists what the others lack. The other widget kinds listed below type-check (enforced in CI) but have not been looked at on iOS. |
 | Text measurement | Implemented (`NSString` `boundingRectWithSize:…` + `UIFont systemFontOfSize:`, cached fonts). |
 | Rotation / iPad split-view | Implemented: `viewDidLayoutSubviews` → `Event::WindowResized` with the safe-area size. |
 | On-screen keyboard | Implemented: a docked keyboard shortens the content view (`WindowResized`), and the field being edited is scrolled into view. |
@@ -51,8 +51,9 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   SDK at launch if it does not use scenes, so the backend names its own scene
   delegate. Keep the `UIApplicationSceneManifest` key in the app's
   `Info.plist`, with `UIApplicationSupportsMultipleScenes` false and no scene
-  configurations, as `examples/ipad-rs/Info.plist` has it: no test covers a
-  launch without it.
+  configurations, as `examples/ipad-rs/Info.plist` has it. The conformance run
+  launches an app without the key on iOS 27, and it starts; on iOS 17 to 26,
+  where an app opts in to scenes with this key, nobody has tried.
 * Only an ordinary application scene gets the windows. An external display's
   scene, which iOS before 27 connects by itself, is left empty, and a second
   application scene does not take the windows while the first is connected.
@@ -82,11 +83,23 @@ What the core protocol has and this backend does not do yet:
 * **Stale against the contract:** the checkbox's 24pt glyph column (the core
   now reserves 22pt) and the radio rows' pitch (`RADIO_ROW_GAP`).
 
+## Tests
+
+* `src/rules.rs` has unit tests that run on any host.
+* `tests/conformance/ios/run-simulator.sh` runs the test kit's scenarios inside
+  a test app, through `IosTestDriver` (`src/ios/driver.rs`), and compares every
+  widget with the headless reference. What fails, and which card is to fix it,
+  is in `tests/conformance/expected-fail/ios.txt`.
+* `examples/ipad-rs/test-simulator.sh` is a UI test, for what needs a real
+  touch, the on-screen keyboard, the safe area or a rotation: the driver sends
+  actions to the controls, and gives windows a size of their own.
+
 ## Try it in the simulator
 
 ```sh
 examples/ipad-rs/run-simulator.sh    # build, bundle, install, launch
 examples/ipad-rs/test-simulator.sh   # drive it with touches (needs xcodegen)
+tests/conformance/ios/run-simulator.sh   # the conformance scenarios
 ```
 
 No signing identity or Xcode project is needed: the script puts the binary and
