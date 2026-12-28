@@ -72,6 +72,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_modified_escape_is_a_shortcut_with_a_calendar_open,
     ),
     (
+        "pickers::a_kept_date_field_reapplies_its_frame",
+        a_kept_date_field_reapplies_its_frame,
+    ),
+    (
         "pickers::only_the_owning_field_has_calendar_focus",
         only_the_owning_field_has_calendar_focus,
     ),
@@ -806,6 +810,54 @@ fn a_modified_escape_is_a_shortcut_with_a_calendar_open() {
     post_key(&mut driver, Key::Escape);
     assert_eq!(overlay(), None);
     assert_eq!(take_log(), [""; 0]);
+}
+
+fn a_kept_date_field_reapplies_its_frame() {
+    use aluminium_core::protocol::DateStyle;
+    use objc2_app_kit::NSUserInterfaceLayoutDirection as Direction;
+
+    let mut driver = app(|| {
+        Column::new()
+            .padding(20.0)
+            .child(DatePicker::new(signal(day("2024-10-16"))))
+            .into()
+    });
+    let id = only(&driver, WidgetKind::DatePicker);
+    let field = date_picker(&driver);
+    let slot = driver.snapshot(id).unwrap().frame;
+    let adjusted = NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        == 26;
+    let check = |driver: &MacosTestDriver, left: f64| {
+        let frame = field.frame();
+        let expanded = adjusted && left != 0.0;
+        assert_eq!(
+            frame.origin.x,
+            f64::from(slot.x) - if expanded { left } else { 0.0 }
+        );
+        assert_eq!(
+            frame.size.width,
+            f64::from(slot.width) + if expanded { 5.0 } else { 0.0 }
+        );
+        assert_eq!(driver.snapshot(id).unwrap().frame, slot);
+    };
+    let set =
+        |driver: &mut MacosTestDriver, prop| driver.apply(vec![Mutation::SetProp { id, prop }]);
+    field.setUserInterfaceLayoutDirection(Direction::LeftToRight);
+    check(&driver, 1.0);
+    set(&mut driver, Prop::ControlSize(ControlSize::Small));
+    check(&driver, 0.0);
+    set(&mut driver, Prop::ControlSize(ControlSize::Regular));
+    check(&driver, 1.0);
+    set(&mut driver, Prop::DateStyle(DateStyle::Calendar));
+    check(&driver, 0.0);
+    set(&mut driver, Prop::DateStyle(DateStyle::Field));
+    check(&driver, 1.0);
+    field.setUserInterfaceLayoutDirection(Direction::RightToLeft);
+    check(&driver, 4.0);
+    field.setUserInterfaceLayoutDirection(Direction::LeftToRight);
+    check(&driver, 1.0);
 }
 
 /// A calendar can cover multiple fields. Disabling a neighbour must
