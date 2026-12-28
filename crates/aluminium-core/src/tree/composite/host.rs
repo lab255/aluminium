@@ -828,7 +828,8 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
 
 /// The prop every kind takes with which a client says that the node, though
 /// it stays, stands for something else from now on (`Op::SetCompositeProp`).
-/// It has no value.
+/// Its value is a number of the client's, which the node's events name from
+/// then on (`AppEvent::Node`).
 pub(crate) const SUBJECT: &str = "subject";
 
 /// The composite `id` of the core that is current.
@@ -891,6 +892,15 @@ fn set_prop(
 ) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
     if name == SUBJECT {
+        let Value::Int(number @ 0..) = value else {
+            return Err(OpError::BadPropValue {
+                id,
+                name: name.to_string(),
+            });
+        };
+        rc.borrow_mut()
+            .shell_ops
+            .set_subject(id, number.unsigned_abs());
         another_subject(rc, &state);
         return Ok(());
     }
@@ -2057,7 +2067,13 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
         (kind, _) => kind,
     };
     let seq = seq.unwrap_or(inner.tree.nodes[key].text_seq);
-    inner.app_events.push(AppEvent::Node { id, seq, kind });
+    let subject = inner.shell_ops.subject_of(id);
+    inner.app_events.push(AppEvent::Node {
+        id,
+        seq,
+        subject,
+        kind,
+    });
 }
 
 /// Keep a client window's size and appearance for its composites. Call

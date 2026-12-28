@@ -71,8 +71,8 @@ use std::path::PathBuf;
 pub use native_path::NativePath;
 pub use spec::{
     CallbackId, CellRequest, ColumnLayout, CommandGroupSpec, CommandRoleSpec, CommandSpec,
-    DialogSpec, DismissalSpec, MenuEntrySpec, StandardCommandsSpec, ToastActionSpec, ToastSpec,
-    ToolbarItemRoleSpec, ToolbarItemSpec,
+    DialogSpec, DismissalSpec, MenuEntrySpec, RowMenuChoice, StandardCommandsSpec, ToastActionSpec,
+    ToastSpec, ToolbarItemRoleSpec, ToolbarItemSpec,
 };
 #[doc(hidden)]
 pub use store::prop_defaults;
@@ -191,7 +191,12 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 21 (wave 6, W6-Q): encoding unchanged; every composite kind takes
 /// `subject` ([`Op::SetCompositeProp`]), which a core before it refuses as an
 /// unknown prop.
-pub const PROTOCOL_VERSION: u32 = 21;
+///
+/// Version 22 (wave 6, W6-Q2): the value of `subject` is a number the client
+/// chooses, and [`AppEvent::Node`] has `subject`, the last one the core had
+/// applied to the node when it produced the event. [`AppEvent::Command`] ends
+/// with `row_menu`, the rows of the menu it was chosen in.
+pub const PROTOCOL_VERSION: u32 = 22;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -562,12 +567,14 @@ pub enum Op {
     /// slider's `value`) updates the control in place; any other prop
     /// re-renders the composite, patching its native widgets.
     ///
-    /// Every kind takes `subject`, whatever its value: the node stays, and
-    /// stands for something else from now on. What the user has open on it
+    /// Every kind takes `subject`, an `Int` of the client's that is not
+    /// negative: the node stays, and stands for something else from now on. What the user has open on it
     /// (the menu of its rows, a select's choices, a picker's flyout) was for
     /// what it stood for, and closes with nothing chosen. Send it in the batch
     /// that has the props of the new one, at any place: nothing that a
-    /// rebuild in front of it keeps for the control goes to the node.
+    /// rebuild in front of it keeps for the control goes to the node. Each one
+    /// says so, whatever its number, which tells the client what an event is of
+    /// ([`AppEvent::Node`]): give a node another each time.
     SetCompositeProp {
         id: NodeId,
         name: String,
@@ -738,9 +745,14 @@ pub enum AppEvent {
     /// A node the client listens to reported an event. `seq` numbers the
     /// node's text edits: it is the count of [`NodeEventKind::TextChanged`]
     /// events the node has had, including this one (see [`Op::SetText`]).
+    /// `subject` is the last number the client gave the node as its `subject`
+    /// ([`Op::SetCompositeProp`]) when the core produced the event, and 0
+    /// before the first: where the client has sent another since, the event is
+    /// of what the node stood for before.
     Node {
         id: NodeId,
         seq: u64,
+        subject: u64,
         kind: NodeEventKind,
     },
     /// A window opened with [`Op::OpenWindow`] reported an event.
@@ -776,11 +788,13 @@ pub enum AppEvent {
     Dialog { id: u64, action: Option<usize> },
     /// The user invoked command `id` from a menu, a shortcut or the
     /// toolbar. `callback` is the registration as it was shown: an open
-    /// menu is a snapshot.
+    /// menu is a snapshot. `row_menu` is there when it was chosen in the menu
+    /// of rows of a list, a table or a sidebar, and in no other case.
     Command {
         id: String,
         callback: CallbackId,
         window: Option<WindowId>,
+        row_menu: Option<RowMenuChoice>,
     },
     /// Nothing can invoke these callbacks any more; the client may drop
     /// them. Each id is retired once.

@@ -6910,7 +6910,7 @@ export const schema = {
     "OptionAsMeta",
     "Figures"
   ],
-  "protocolVersion": 21,
+  "protocolVersion": 22,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -7197,6 +7197,9 @@ export const schema = {
                 "seq": "U64"
               },
               {
+                "subject": "U64"
+              },
+              {
                 "kind": {
                   "TYPENAME": "NodeEventKind"
                 }
@@ -7350,6 +7353,13 @@ export const schema = {
                 "window": {
                   "OPTION": {
                     "TYPENAME": "WindowId"
+                  }
+                }
+              },
+              {
+                "row_menu": {
+                  "OPTION": {
+                    "TYPENAME": "RowMenuChoice"
                   }
                 }
               }
@@ -10798,6 +10808,23 @@ export const schema = {
         {
           "detail": {
             "TYPENAME": "ColorValue"
+          }
+        }
+      ]
+    },
+    "RowMenuChoice": {
+      "STRUCT": [
+        {
+          "node": {
+            "TYPENAME": "NodeId"
+          }
+        },
+        {
+          "subject": "U64"
+        },
+        {
+          "keys": {
+            "SEQ": "STR"
           }
         }
       ]
