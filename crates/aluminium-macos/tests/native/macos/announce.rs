@@ -2,11 +2,12 @@
 //! backend posts to assistive apps.
 //!
 //! A process cannot observe its own accessibility notifications, so this
-//! program defines the AppKit function the backend calls. The linker takes
-//! this definition for the backend's calls (AppKit's own calls do not come
-//! here); it records them and passes them on to AppKit.
+//! program defines the two AppKit functions that post one. The linker takes
+//! these definitions for the backend's calls (AppKit's own calls do not come
+//! here); they record each and pass it on to AppKit.
 
 use std::cell::RefCell;
+use std::ffi::CStr;
 use std::sync::OnceLock;
 
 use aluminium_core::headless::HeadlessUi;
@@ -46,7 +47,8 @@ thread_local! {
     static POSTED: RefCell<Vec<Posted>> = const { RefCell::new(Vec::new()) };
 }
 
-type Post =
+type Post = unsafe extern "C-unwind" fn(&AnyObject, &NSString);
+type PostWithUserInfo =
     unsafe extern "C-unwind" fn(&AnyObject, &NSString, Option<&NSDictionary<NSString, AnyObject>>);
 
 /// Stands in for AppKit's own (see the module docs).
@@ -57,6 +59,32 @@ unsafe extern "C-unwind" fn NSAccessibilityPostNotificationWithUserInfo(
     info: Option<&NSDictionary<NSString, AnyObject>>,
 ) {
     static NEXT: OnceLock<usize> = OnceLock::new();
+    record(element, name, info);
+    let next = appkits(&NEXT, c"NSAccessibilityPostNotificationWithUserInfo");
+    // SAFETY: AppKit's function, of this very type, with the arguments given.
+    unsafe { std::mem::transmute::<usize, PostWithUserInfo>(next)(element, name, info) }
+}
+
+/// Stands in for AppKit's own (see the module docs).
+#[no_mangle]
+unsafe extern "C-unwind" fn NSAccessibilityPostNotification(element: &AnyObject, name: &NSString) {
+    static NEXT: OnceLock<usize> = OnceLock::new();
+    record(element, name, None);
+    let next = appkits(&NEXT, c"NSAccessibilityPostNotification");
+    // SAFETY: AppKit's function, of this very type, with the arguments given.
+    unsafe { std::mem::transmute::<usize, Post>(next)(element, name) }
+}
+
+/// The address of AppKit's own function `name`.
+fn appkits(next: &OnceLock<usize>, name: &CStr) -> usize {
+    // SAFETY: a C string; the next definition is AppKit's.
+    let next =
+        *next.get_or_init(|| unsafe { libc::dlsym(libc::RTLD_NEXT, name.as_ptr()) as usize });
+    assert_ne!(next, 0, "AppKit has {name:?}");
+    next
+}
+
+fn record(element: &AnyObject, name: &NSString, info: Option<&NSDictionary<NSString, AnyObject>>) {
     // SAFETY: the constants are immutable NSStrings.
     let (text_key, priority_key) =
         unsafe { (NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey) };
@@ -71,18 +99,6 @@ unsafe extern "C-unwind" fn NSAccessibilityPostNotificationWithUserInfo(
             priority.map(|p| p.as_isize()),
         ));
     });
-    let next = *NEXT.get_or_init(|| {
-        // SAFETY: a C string; the next definition is AppKit's.
-        unsafe {
-            libc::dlsym(
-                libc::RTLD_NEXT,
-                c"NSAccessibilityPostNotificationWithUserInfo".as_ptr(),
-            ) as usize
-        }
-    });
-    assert_ne!(next, 0, "AppKit has the function");
-    // SAFETY: AppKit's function, of this very type, with the arguments given.
-    unsafe { std::mem::transmute::<usize, Post>(next)(element, name, info) }
 }
 
 /// What was posted since the last call.
@@ -172,8 +188,8 @@ fn a_window_that_is_hidden_or_gone_still_announces_and_takes_no_focus() {
 }
 
 /// A status is a group with the subrole WebKit gives ARIA's `status`. When
-/// its text changes the backend posts nothing itself: the app's `announce`
-/// is what is read, once.
+/// its text changes the backend posts nothing itself, in either way there is
+/// to post: only the app's `announce`, once.
 fn a_status_is_webkits_status_and_its_change_posts_nothing() {
     let app = || {
         App::new().window(Window::new("Status", || {
@@ -209,5 +225,16 @@ fn a_status_is_webkits_status_and_its_change_posts_nothing() {
     click(&mut driver, "Save");
     headless.click("Save");
     assert_eq!(driver.a11y_tree(), headless.a11y_tree());
-    assert_eq!(posted(), [announcement("Saved", 50)], "read once");
+    assert_eq!(posted(), [announcement("Saved", 50)], "announced once");
+
+    // A live region event would have been seen, however it is posted.
+    let live = NSString::from_str("AXLiveRegionChanged");
+    // SAFETY: a live view of ours and a notification name, on the main
+    // thread.
+    unsafe {
+        objc2_app_kit::NSAccessibilityPostNotification(&status, &live);
+        objc2_app_kit::NSAccessibilityPostNotificationWithUserInfo(&status, &live, None);
+    }
+    let seen = (live.to_string(), false, None, None);
+    assert_eq!(posted(), [seen.clone(), seen]);
 }
