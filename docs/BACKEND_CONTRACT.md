@@ -2951,12 +2951,13 @@ core sends nothing; the headless reference records each message in
 
 UIKit (`aluminium-mobile`) does not have it yet and does not declare it.
 
-**One message is read once.** A view that shows such a message has
+**One message is announced once.** A view that shows such a message has
 `AccessibilityRole::Status`, and the app also calls `announce`. The role
-only says what the view is; a backend raises no live region event when a
-status changes, so only `announce` is heard:
+only says what the view is: a backend sends one announcement for each
+`Announce`, and no live region event when a status changes. That is what
+Aluminium sends; what is spoken, and when, is up to the screen reader.
 
-| | `Status` is | Not raised |
+| | `Status` is | Never sent for its changes |
 |---|---|---|
 | AppKit | a group with the subrole `AXApplicationStatus`, WebKit's for ARIA `status` | `AXLiveRegionChanged` |
 | Win32 | a group with the localized control type "status" and UIA `LiveSetting` polite, as browsers expose ARIA `status` | `LiveRegionChanged` |

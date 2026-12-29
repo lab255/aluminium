@@ -1521,7 +1521,7 @@ pub fn set_clipboard_text(text: impl Into<String>) -> bool {
 /// the message is empty, or no core is building or handling an event on
 /// this thread. Give the message's own view the
 /// [`AccessibilityRole::Status`](crate::AccessibilityRole::Status) role too:
-/// the message is still read once. [`announce_with`] sets the priority.
+/// the message is still announced once. [`announce_with`] sets the priority.
 pub fn announce(message: impl Into<String>) -> bool {
     announce_with(message, AnnouncementPriority::Polite)
 }
