@@ -38,14 +38,32 @@ pub const TESTS: &[(&str, fn())] = &[
     ("memory::list_sizes", list_sizes),
 ];
 
+/// Whether this run asked for the scenarios; else they are not listed.
+pub fn wanted() -> bool {
+    std::env::var("ALU_MEMORY").is_ok_and(|v| v == "1")
+}
+
+/// What a system tool prints about this process.
+fn ask(tool: &str, args: &[&str]) -> Result<String, String> {
+    let id = std::process::id().to_string();
+    let out = Command::new(tool).args(args).arg(id).output();
+    let out = out.map_err(|e| format!("{tool}: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // leaks(1) ends with 1 when it found some.
+    match out.status.code() {
+        Some(0 | 1) if !text.trim().is_empty() => Ok(text),
+        code => Err(format!(
+            "{tool} ended with {code:?}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
+}
+
 /// The live heap objects of this process, by class.
-fn heap() -> BTreeMap<String, i64> {
-    let out = Command::new("/usr/bin/heap")
-        .args(["-sumObjectFields", &std::process::id().to_string()])
-        .output()
-        .expect("heap");
+fn heap() -> Result<BTreeMap<String, i64>, String> {
+    let out = ask("/usr/bin/heap", &["-sumObjectFields"])?;
     let mut all = BTreeMap::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in out.lines() {
         let mut parts = line.split_whitespace();
         let (Some(count), Some(_bytes), Some(_avg)) = (parts.next(), parts.next(), parts.next())
         else {
@@ -55,15 +73,14 @@ fn heap() -> BTreeMap<String, i64> {
             *all.entry(parts.collect::<Vec<_>>().join(" ")).or_insert(0) += count;
         }
     }
-    all
+    match all.is_empty() {
+        false => Ok(all),
+        true => Err("/usr/bin/heap named no classes".into()),
+    }
 }
 
 /// Do `round` until memory settled, then `rounds` times, and report.
 fn measure(name: &str, rounds: u32, mut round: impl FnMut(u32)) {
-    if std::env::var_os("ALU_MEMORY").is_none() {
-        println!("memory: skipped (set ALU_MEMORY=1)");
-        return;
-    }
     let rounds = std::env::var("ALU_MEMORY_ROUNDS")
         .ok()
         .and_then(|r| r.parse().ok())
@@ -86,26 +103,27 @@ fn measure(name: &str, rounds: u32, mut round: impl FnMut(u32)) {
         kb(first, middle),
         kb(middle, end),
     );
-    let mut grown: Vec<_> = after
-        .iter()
-        .map(|(class, n)| (n - before.get(class).unwrap_or(&0), class))
-        .filter(|(more, _)| *more >= i64::from(rounds))
-        .collect();
-    grown.sort_by(|a, b| b.cmp(a));
-    for (more, class) in grown.iter().take(14) {
-        println!(
-            "  {:+.2} a round: {class}",
-            *more as f64 / f64::from(rounds * 2)
-        );
-    }
-    let leaks = Command::new("/usr/bin/leaks")
-        .args(["-list", "-nostacks", &std::process::id().to_string()])
-        .output()
-        .expect("leaks");
-    for line in String::from_utf8_lossy(&leaks.stdout).lines() {
-        if line.contains("total leaked bytes") {
-            println!("  leaks: {line}");
+    match (before, after) {
+        (Ok(before), Ok(after)) => {
+            let mut grown: Vec<_> = after
+                .iter()
+                .map(|(class, n)| (n - before.get(class).unwrap_or(&0), class))
+                .filter(|(more, _)| *more >= i64::from(rounds))
+                .collect();
+            grown.sort_by(|a, b| b.cmp(a));
+            for (more, class) in grown.iter().take(14) {
+                let each = *more as f64 / f64::from(rounds * 2);
+                println!("  {each:+.2} a round: {class}");
+            }
         }
+        (Err(e), _) | (_, Err(e)) => println!("  classes: not measured, {e}"),
+    }
+    match ask("/usr/bin/leaks", &["-list", "-nostacks"]) {
+        Ok(text) => match text.lines().find(|l| l.contains("total leaked bytes")) {
+            Some(line) => println!("  leaks: {line}"),
+            None => println!("  leaks: not measured, no total in the answer"),
+        },
+        Err(e) => println!("  leaks: not measured, {e}"),
     }
 }
 
@@ -327,10 +345,6 @@ fn whole_apps() {
 
 /// What a list takes, by its rows and by how many of them it builds.
 fn list_sizes() {
-    if std::env::var_os("ALU_MEMORY").is_none() {
-        println!("memory: skipped (set ALU_MEMORY=1)");
-        return;
-    }
     for (count, rows) in [
         (100, BuildRows::Visible),
         (100_000, BuildRows::Visible),
