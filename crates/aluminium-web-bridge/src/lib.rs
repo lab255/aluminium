@@ -41,9 +41,10 @@ pub enum Incoming<'a> {
 }
 
 /// A message of the app's, stamped with the declaration it was posted
-/// under. [`Bridge::deliver`] gives it to no page of another one.
+/// under. [`Bridge::deliver`] gives it to no page of another one. A backend
+/// keeps these, not text, for whatever a message has to wait.
 #[derive(Clone, Debug)]
-pub(crate) struct Post {
+pub struct Post {
     text: String,
     declaration: u64,
     /// Its place among the view's posts.
@@ -179,7 +180,7 @@ impl Bridge {
     /// sign-in. Keep the earlier messages in order when the queue fills.
     pub fn has_room<'a>(
         &self,
-        pending: impl ExactSizeIterator<Item = &'a String>,
+        pending: impl ExactSizeIterator<Item = &'a Post>,
         message: &str,
     ) -> bool {
         let fits = self.waiting.len() + pending.len() < MAX_MESSAGES
@@ -188,7 +189,7 @@ impl Bridge {
                 .waiting
                 .iter()
                 .map(|p| p.text.len())
-                .chain(pending.map(String::len))
+                .chain(pending.map(|p| p.text.len()))
                 .sum::<usize>()
                 <= MAX_BYTES - message.len();
         if !fits && !self.overflow_logged.replace(true) {
@@ -198,7 +199,7 @@ impl Bridge {
     }
 
     /// Stamp `text` as posted under the declaration in force.
-    pub(crate) fn post(&mut self, text: String) -> Post {
+    pub fn post(&mut self, text: String) -> Post {
         self.posts += 1;
         Post {
             text,
@@ -211,14 +212,25 @@ impl Bridge {
     /// Whether the declaration `post` was made under still stands. A new
     /// `Url` on the same HTTP(S) origin (or the same document otherwise)
     /// does not replace it.
-    pub(crate) fn current(&self, post: &Post) -> bool {
+    pub fn current(&self, post: &Post) -> bool {
         post.declaration == self.declaration
+    }
+
+    /// Drop what waits in `queued` for a declaration that was replaced:
+    /// [`deliver`](Self::deliver) refuses it anyway, and it must not take
+    /// up room. For just after [`declare`](Self::declare); how many went.
+    pub fn drop_replaced(&self, queued: &mut Vec<Post>) -> usize {
+        let before = queued.len();
+        queued.retain(|post| self.current(post));
+        let count = before - queued.len();
+        dropped(count, "the app declared another page");
+        count
     }
 
     /// The script that delivers `post`, however it came to be sent now:
     /// `None` if its declaration was replaced or the document shown may
     /// not receive.
-    pub(crate) fn deliver(&self, post: &Post) -> Option<String> {
+    pub fn deliver(&self, post: &Post) -> Option<String> {
         if !self.current(post) {
             self.log_drop();
             return None;
@@ -229,11 +241,7 @@ impl Bridge {
     /// Document-start scripts can run after commit on a streamed response.
     /// Repeat the same binding before delivering the queue, in script order.
     /// Messages already waiting for the app survive a sign-in detour.
-    ///
-    /// `queued` counts as posted now: a backend that keeps plain text over
-    /// a new declaration must drop it itself.
-    pub fn finish(&mut self, queued: Vec<String>) -> Vec<String> {
-        let queued = queued.into_iter().map(|m| self.post(m)).collect();
+    pub fn finish(&mut self, queued: Vec<Post>) -> Vec<String> {
         let (binding, posts) = self.finish_posts(queued);
         binding
             .into_iter()
@@ -326,7 +334,7 @@ impl Bridge {
 
     /// Check again inside the destination document. Script evaluation is
     /// asynchronous and a different document may be current by then.
-    pub fn delivery(&self, message: &str) -> Option<String> {
+    fn delivery(&self, message: &str) -> Option<String> {
         let Some(doc) = self.recipient() else {
             self.log_drop();
             return None;
@@ -336,6 +344,12 @@ impl Bridge {
             doc.key,
             js_string(message)
         ))
+    }
+}
+
+fn dropped(count: usize, why: &str) {
+    if count > 0 {
+        eprintln!("aluminium: {count} web message(s) dropped ({why})");
     }
 }
 
@@ -410,6 +424,16 @@ pub fn js_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `texts` as posted now.
+    fn posts(b: &mut Bridge, texts: &[&str]) -> Vec<Post> {
+        texts.iter().map(|t| b.post((*t).into())).collect()
+    }
+
+    fn finish(b: &mut Bridge, texts: &[&str]) -> Vec<String> {
+        let queued = posts(b, texts);
+        b.finish(queued)
+    }
 
     fn posted(bridge: &Bridge) -> String {
         format!("{}hello", bridge.document.as_ref().unwrap().key)
@@ -588,10 +612,10 @@ mod tests {
             assert!(b.delivery("hello").is_none(), "{start} to {landing}");
             assert_eq!(b.receive(true, "hi"), None);
             assert!(b.incoming(true, "").is_none());
-            let held = b.finish(vec!["waiting".into()]);
+            let held = finish(&mut b, &["waiting"]);
             assert!(!held.iter().any(|script| script.contains("waiting")));
             b.commit(start, Load::Page);
-            let ready = b.finish(vec!["later".into()]);
+            let ready = finish(&mut b, &["later"]);
             assert!(ready[1].contains("waiting"));
             assert!(ready[2].contains("later"));
             assert_eq!(b.receive(true, &posted(&b)), Some("hello"));
@@ -676,7 +700,7 @@ mod tests {
         b.commit(second, Load::Declare);
         assert!(b.delivery("before").is_some());
         b.declare(first);
-        let scripts = b.finish(vec!["waiting".into()]);
+        let scripts = finish(&mut b, &["waiting"]);
         assert!(scripts.is_empty());
         assert!(b.incoming(true, "").is_none());
         b.commit(first, Load::Declare);
@@ -691,17 +715,39 @@ mod tests {
         let limit = 16 * 1024 * 1024;
         let document = "é".repeat(limit / 2);
         assert!(b.has_room(std::iter::empty(), &document));
-        b.finish(vec![document, "over".into()]);
-        b.finish(vec!["also over".into()]);
+        finish(&mut b, &[&document, "over"]);
+        finish(&mut b, &["also over"]);
         assert_eq!(b.waiting.len(), 1);
         assert_eq!(b.waiting[0].text.len(), limit);
         assert!(b.overflow_logged.get());
         assert!(!b.has_room(std::iter::empty(), "later"));
         b.declare("https://next.test/");
         assert!(!b.overflow_logged.get());
-        let pending = ["a".repeat(limit - 1)];
+        let pending = posts(&mut b, &[&"a".repeat(limit - 1)]);
         assert!(!b.has_room(pending.iter(), "é"));
         assert!(b.has_room(pending.iter(), "b"));
+    }
+
+    /// A backend that keeps its queue over a new declaration, in a load
+    /// that never came or in a restart, still gives none of it to the next
+    /// page.
+    #[test]
+    fn what_waited_for_a_replaced_page_is_not_finished_into_the_next() {
+        for (next, stands) in [("https://b.test/", false), ("https://a.test/2", true)] {
+            let mut b = Bridge::default();
+            b.declare("https://a.test/");
+            let mut queued = posts(&mut b, &["for a"]);
+            b.clear();
+            b.declare(next);
+            let mut kept = queued.clone();
+            assert_eq!(b.drop_replaced(&mut kept), usize::from(!stands));
+            assert_eq!(kept.len(), usize::from(stands));
+            queued.extend(posts(&mut b, &["for next"]));
+            b.commit(next, Load::Declare);
+            let scripts = b.finish(queued);
+            assert_eq!(scripts.iter().any(|s| s.contains("for a")), stands);
+            assert!(scripts.last().unwrap().contains("for next"));
+        }
     }
 
     #[test]
@@ -718,7 +764,7 @@ mod tests {
         let mut b = Bridge::default();
         b.declare("https://app.test/");
         b.commit("https://sign-in.test/", Load::Declare);
-        b.finish(vec![String::new(); 1025]);
+        finish(&mut b, &[""; 1025]);
         assert_eq!(b.waiting.len(), 1024);
         assert!(!b.has_room(std::iter::empty(), ""));
         b.commit("https://app.test/", Load::Page);
