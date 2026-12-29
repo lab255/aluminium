@@ -311,3 +311,33 @@ pub fn click_native(driver: &mut MacosTestDriver, control: &objc2_app_kit::NSVie
     }
     driver.run_for(SETTLE);
 }
+
+/// This process's physical footprint, in bytes: what Activity Monitor
+/// shows as its memory, compressed pages included, so memory pressure on
+/// the machine does not make it look smaller.
+pub fn footprint() -> u64 {
+    #[repr(C)]
+    struct RusageInfoV0 {
+        uuid: [u8; 16],
+        user_time: u64,
+        system_time: u64,
+        pkg_idle_wkups: u64,
+        interrupt_wkups: u64,
+        pageins: u64,
+        wired_size: u64,
+        resident_size: u64,
+        phys_footprint: u64,
+        proc_start_abstime: u64,
+        proc_exit_abstime: u64,
+    }
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RusageInfoV0) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<RusageInfoV0>::zeroed();
+    // SAFETY: RUSAGE_INFO_V0 (0) fills a `rusage_info_v0`, which this
+    // struct lays out.
+    let ok = unsafe { proc_pid_rusage(std::process::id() as i32, 0, info.as_mut_ptr()) };
+    assert_eq!(ok, 0, "proc_pid_rusage");
+    // SAFETY: filled above.
+    unsafe { info.assume_init() }.phys_footprint
+}
