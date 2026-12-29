@@ -105,6 +105,31 @@ run({ title: 'Fine' }, () => Column(Text('hello')));
     assert_eq!(text(&out.stderr), "");
 }
 
+/// `announce()` at the top of a module, before anything runs, says that
+/// nothing is read and leaves the app to start; in the root it is sent.
+#[test]
+fn announcing_before_run_does_not_stop_the_app() {
+    let path = script(
+        "announce-early",
+        r#"
+import { Column, Text, announce, run } from 'aluminium';
+console.log('early', announce(''), announce('Too early'));
+run({ title: 'Early' }, () => {
+  console.log('root', announce(''), announce('Ready'));
+  return Column(Text('hello'));
+});
+console.log('declared', announce(''), announce('Still too early'));
+"#,
+    );
+    let out = run_headless(&path);
+    assert_eq!(text(&out.stderr), "");
+    assert_eq!(
+        text(&out.stdout),
+        "early false false\ndeclared false false\nroot false true\n"
+    );
+    assert!(out.status.success());
+}
+
 #[test]
 fn a_throwing_root_exits_nonzero_and_names_the_typescript_line() {
     let source = r#"

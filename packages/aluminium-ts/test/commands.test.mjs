@@ -4,6 +4,8 @@
 // Run like reactive.test.mjs.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { test, run } from './harness.mjs';
 
 let runtime;
@@ -28,6 +30,10 @@ globalThis[Symbol.for('aluminium.host')] = {
 const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, announce, registerFont, useWindow } = await import('../index.js');
 const { __internals: internals, __coverage: coverage } = await import('../index.js');
 const { register } = await import('../shell.js');
+
+/** What `announce` says at the top of a module, before the app runs. */
+const early = [announce(''), announce('Early'), announce('Early', { priority: 'assertive' })];
+const earlyOps = ops.length;
 
 /** What is shown, made again for each test. */
 const shown = signal(() => Text(''));
@@ -1429,6 +1435,31 @@ test('announce() sends one op for the window it concerns, and none that is not r
   const unable = await sent(() => assert.equal(announce('Saved', { window: one }), false));
   assert.equal(unable.filter((op) => op.Announce).length, 1);
 });
+
+test('announce() says and sends nothing before the app runs', () => {
+  assert.deepEqual(early, [false, false, false]);
+  assert.equal(earlyOps, 0);
+  assert.deepEqual(opening.filter((op) => op.Announce), []);
+});
+
+test('announce() sends nothing for a window that what was queued closes', async () => {
+  runtime.capabilities(JSON.stringify({ announcements: true }));
+  const win = [...internals.windows.values()].at(-1);
+  const all = await sent(() => {
+    internals.beforeFlush(win, () => internals.closeWindow(win));
+    assert.equal(announce('Too late', { window: win.handle }), false);
+  });
+  assert.deepEqual(all.filter((op) => op.CloseWindow || op.Announce), [{ CloseWindow: { window: win.id } }]);
+});
+
+for (const end of ['stop', 'close']) {
+  test(`announce() says and sends nothing once the app has ended (${end})`, () => {
+    const app = fileURLToPath(new URL('./fixtures/announce-end.mjs', import.meta.url));
+    const { stdout, stderr } = spawnSync(process.execPath, [app, end], { encoding: 'utf8' });
+    assert.equal(stderr, '');
+    assert.deepEqual(JSON.parse(stdout), { said: [true, false, false, false, false], announced: ['While it runs'] });
+  });
+}
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));
 

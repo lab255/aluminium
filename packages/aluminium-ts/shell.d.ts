@@ -211,12 +211,13 @@ export interface AnnounceOptions {
 /**
  * Have a screen reader read `message` out, without moving the focus: a
  * finished task, a number of results. An empty message does nothing.
- * Give the view that shows the message the role `'status'`; a change of its
- * text is not read by itself, so the message is read once. A toast announces
- * itself.
+ * Give the view that shows the message the role `'status'`; Aluminium asks
+ * for nothing to be read when its text changes, only for the message, once. A
+ * toast announces itself.
  *
- * `false` when nothing will be read: an empty message, a closed window, or a
- * platform without `capabilities.announcements`. `true` does not say that a
- * screen reader is running.
+ * `false` when nothing is sent to be read: an empty message, a closed window,
+ * an app that does not run (before the `run()` root is built, or after the
+ * app has ended), or a platform without `capabilities.announcements`. `true`
+ * does not say that a screen reader is running.
  */
 export function announce(message: string, options?: AnnounceOptions): boolean;

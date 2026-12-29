@@ -1051,12 +1051,22 @@ export function announce(message, options = {}) {
     return I.wireEnum('AnnouncementPriority', options.priority ?? 'polite', 'priority');
   });
   const win = options.window ? I.windowOf(options.window, 'announce') : I.busyWindow();
+  const heard = () => I.live() && (!win || win.open);
+  // First: what the backend can do is not known before the app runs.
+  if (message === '' || !heard()) return false;
   // Not followed: an effect that announces does not run again for this.
-  const able = untrack(() => I.capabilities.announcements);
-  if (message === '' || (win && !win.open)) return false;
-  // Sent in any case: the core says once, in debug builds, what is missing.
-  send('announce()', options.window?._by, win, () => ({ Announce: { window: win ? win.id : null, message, priority } }));
-  return able;
+  let said = untrack(() => I.capabilities.announcements);
+  const show = () => {
+    I.flushOps(true);
+    // What was queued can close the window, or end the app.
+    if (!heard()) said = false;
+    // Sent without the capability too: the core says once, in debug builds,
+    // what is missing.
+    else I.host().send(JSON.stringify([{ Announce: { window: win ? win.id : null, message, priority } }]));
+  };
+  const later = () => (win?.afterOpen ? win.afterOpen.push(show) : show());
+  I.act('announce()', options.window?._by, later, () => (said = false));
+  return said;
 }
 
 // ---------------------------------------------------------------------------

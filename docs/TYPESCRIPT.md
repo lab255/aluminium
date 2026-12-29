@@ -728,12 +728,14 @@ run({ title: 'Export' }, () =>
 * `announce(message)` moves no focus, and an empty message does nothing.
 * It waits its turn. `announce(message, { priority: 'assertive' })` goes
   before what waits; keep it for what the user has to hear now.
-* The role `status` tells what the view is. A change of its text is not read
-  by itself on any platform, so the message above is read once. A toast
-  announces itself.
-* It returns `false` when nothing will be read, as on a platform without
-  `capabilities.announcements`. `true` does not say that a screen reader is
-  running.
+* The role `status` tells what the view is. When its text changes, Aluminium
+  sends no event that asks for it to be read, so the message above is asked
+  for once. What is spoken is up to the screen reader. A toast announces
+  itself.
+* It returns `false` when nothing is sent: for an empty message or a closed
+  window, before the app runs (at the top of a module) and after it has
+  ended, and on a platform without `capabilities.announcements`. `true` does
+  not say that a screen reader is running.
 
 ### What the platform can do
 
