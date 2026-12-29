@@ -51,6 +51,8 @@ ok "plan failed, all skipped"             1 "$(needs failure '' '' '' skipped sk
 ok "plan cancelled"                       1 "$(needs cancelled '' '' '' skipped skipped skipped)"
 ok "native failed"                        1 "$(needs success "$ALL" true true success failure)"
 ok "native cancelled"                     1 "$(needs success "$ALL" true true success cancelled)"
+ok "iPad simulator failed"                1 "$(needs success "$ALL" true true success failure | jq '.plan.outputs.ios = "true"')"
+ok "native skipped with iPad requested"   1 "$(needs success "$ALL" true true success skipped | jq '.plan.outputs.ios = "true"')"
 ok "native failed where not planned"      1 "$(needs success "$LINUX" false false success failure skipped)"
 ok "check failed, native skipped"         1 "$(needs success "$ALL" true true failure skipped)"
 ok "msrv failed"                          1 "$(needs success "$ALL" true true success success success failure)"
@@ -64,11 +66,11 @@ ok "not the needs object"                 1 "[]"
 ok "empty"                                1 ""
 
 # plan <name> <expected "oses native bench selftest"> EVENT DRAFT LABELS CHANGED [PLATFORMS]
-#      [CAPTURES_ONLY]; a captures-only plan has a fifth value, true
+#      [CAPTURES_ONLY]. Keep the names of optional outputs.
 plan() {
   local name=$1 want=$2 have
   have=$(EVENT=$3 DRAFT=$4 LABELS=$5 CHANGED=$6 PLATFORMS=${7:-} CAPTURES_ONLY=${8:-} "$here/ci-plan.sh" 2>/dev/null \
-    | sed 's/^[a-z]*=//' | paste -sd' ' -)
+    | sed -E 's/^(oses|native|bench|selftest)=//' | paste -sd' ' -)
   [[ $have == "$want" ]] || fail "plan $name: '$have', expected '$want'"
 }
 
@@ -84,7 +86,7 @@ plan "dispatch, windows"             '["windows-2025"] true false false' workflo
 plan "dispatch, macos"               '["macos-26"] true false false'  workflow_dispatch ""    ""              ""   macos
 plan "dispatch, linux"               "$LINUX true false false"        workflow_dispatch ""    ""              ""   linux
 plan "dispatch, windows, all of it"  '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows false
-plan "dispatch, windows, captures"   '["windows-2025"] true false false true' workflow_dispatch "" ""       ""   windows true
+plan "dispatch, windows, captures"   '["windows-2025"] true false false captures=true' workflow_dispatch "" "" "" windows true
 plan "captures only on a dispatch"   "$ALL true true false"           pull_request      false ""              "$core" "" true
 plan "ready, docs only"              "[] false false false"           pull_request      false ""              "$docs"
 plan "draft, docs only"              "[] false false false"           pull_request      true  ""              "$docs"
@@ -99,8 +101,50 @@ plan "draft, old native label"       "$LINUX false false false"       pull_reque
 plan "draft, full-ci label"          "$ALL true true false"           pull_request      true  $'x\nfull-ci'   "$backend"
 plan "draft, full-ci-ish label"      "$LINUX false false false"       pull_request      true  "full-ci-ish"   "$backend"
 plan "draft, no changes listed"      "$LINUX false false false"       pull_request      true  ""              ""
+plan "ready, iPad"                   "ios=true $ALL true true false" pull_request false $'x\nios-simulator\ny' "$core"
+plan "ready, iPad near miss"         "$ALL true true false" pull_request false ios-simulator-old "$core"
+plan "draft, full and iPad"          "ios=true $ALL true true false" pull_request true $'full-ci\nios-simulator' "$core"
+plan "draft, iPad"                   "$LINUX false false false" pull_request true ios-simulator "$core"
+plan "docs only, iPad"               "[] false false false" pull_request false ios-simulator "$docs"
+plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'full-ci\nios-simulator' "$docs"
+plan "push ignores iPad label"       "$ALL true true true" push "" ios-simulator "$core"
+plan "dispatch ignores iPad label"   "$ALL true false false" workflow_dispatch "" ios-simulator ""
+
+# Notices go to the log. Only the plan itself goes to GITHUB_OUTPUT.
+notice() {
+  EVENT=pull_request DRAFT=$1 LABELS=$2 CHANGED=$3 "$here/ci-plan.sh" 2>&1 >/dev/null
+}
+[[ $(notice true ios-simulator "$core") == *"::notice::iPad suite requested but not run"*"full-ci"* ]] \
+  || fail "missing iPad notice for a draft"
+[[ $(notice false ios-simulator "$docs") == *"::notice::iPad suite requested but not run"*"Docs-only"* ]] \
+  || fail "missing iPad notice for docs"
+[[ $(notice true "" "$core") != *"::notice::"* ]] || fail "iPad notice without a request"
+[[ $(notice false ios-simulator "$core") != *"::notice::"* ]] || fail "iPad notice for a planned run"
 if EVENT=workflow_dispatch PLATFORMS=bsd "$here/ci-plan.sh" >/dev/null 2>&1; then
   fail "plan accepted an unknown platform"
+fi
+
+# Device names repeat. Pick by numeric version, then prefer the default
+# model. A runner without a usable iPad must fail, even if it has phones.
+devices='{"devices":{
+  "com.apple.CoreSimulator.SimRuntime.iOS-26-9":[
+    {"name":"iPad Pro 11-inch (M5)","isAvailable":true,"udid":"older"}],
+  "com.apple.CoreSimulator.SimRuntime.iOS-26-10":[
+    {"name":"iPad Pro 11-inch (M5)","isAvailable":true,"udid":"wanted"},
+    {"name":"iPad mini","isAvailable":true,"udid":"other"}],
+  "com.apple.CoreSimulator.SimRuntime.iOS-27-0":[
+    {"name":"iPad Air","isAvailable":false,"udid":"unavailable"},
+    {"name":"iPhone 17","isAvailable":true,"udid":"phone"}],
+  "com.apple.CoreSimulator.SimRuntime.iOS-16-4":[
+    {"name":"iPad Air","isAvailable":true,"udid":"too-old"}]
+}}'
+device() { jq -er -f "$here/ios-simulator.jq"; }
+[[ $(device <<<"$devices") == wanted ]] || fail "iPad selection"
+unusable=$(jq '.devices |= with_entries(select(.key | contains("iOS-26-") | not))' <<<"$devices")
+if reason=$(device <<<"$unusable" 2>&1); then
+  fail "accepted a runner without a usable iPad"
+elif [[ $reason != *"No available iPad simulator"* ]]; then
+  fail "missing iPad diagnostic: $reason"
 fi
 
 # The workflow: ci-ok runs whatever happened (no label or event filter),

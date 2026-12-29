@@ -3,9 +3,9 @@ name: CI
 # Layout (docs/TESTING.md has the full picture):
 #
 #   plan          what this run builds (.github/scripts/ci-plan.sh): a
-#                 draft without the `full-ci` label runs check on Linux
-#                 only; a docs-only pull request builds nothing; a ready
-#                 pull request, a labelled draft and main run everything.
+#                 draft defaults to check on Linux only, a docs-only pull
+#                 request to no builds. A ready pull request, a draft with
+#                 full-ci and main run the regular matrix.
 #                 Benchmarks only when code changes, their 2x self-test only
 #                 when the benchmarks change and on main. A dispatch may
 #                 name one platform. After labelling a draft, re-run its CI.
@@ -27,7 +27,8 @@ name: CI
 #                 Also the polish checks on layouts read back natively
 #                 (blocking) and the visual snapshots on the native backend
 #                 (blocking on macOS, Linux and Windows; uploaded as
-#                 visual-<image>).
+#                 visual-<image>). The ios-simulator label adds iPad
+#                 conformance only when native (macos-26) already runs.
 #   bench         criterion benchmarks (1,000-row list) against the base
 #                 branch, failing above +50%, and a seeded 2x slowdown that
 #                 must fail (.github/scripts/bench-compare.sh)
@@ -97,13 +98,14 @@ env:
 jobs:
   # Decides what the run builds. The draft state and labels are read now,
   # not from the event, so a re-run after labelling sees the label; if they
-  # cannot be read, everything runs.
+  # cannot be read, fail the plan so a simulator request cannot be missed.
   plan:
     name: plan
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       oses: ${{ steps.plan.outputs.oses }}
+      ios: ${{ steps.plan.outputs.ios }}
       native: ${{ steps.plan.outputs.native }}
       bench: ${{ steps.plan.outputs.bench }}
       selftest: ${{ steps.plan.outputs.selftest }}
@@ -127,12 +129,18 @@ jobs:
         run: |
           DRAFT=false LABELS=
           if [[ "$EVENT" == pull_request ]]; then
-            if state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft,labels); then
-              DRAFT=$(jq -r .isDraft <<<"$state")
-              LABELS=$(jq -r '.labels[].name' <<<"$state")
-            else
-              echo "::warning::cannot read the pull request's state; everything runs"
-            fi
+            for attempt in 1 2 3; do
+              if state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft,labels); then
+                break
+              fi
+              if [[ $attempt == 3 ]]; then
+                echo "::error::Cannot read pull request labels after three attempts. Re-run CI."
+                exit 1
+              fi
+              sleep 2
+            done
+            DRAFT=$(jq -r .isDraft <<<"$state")
+            LABELS=$(jq -r '.labels[].name' <<<"$state")
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
           export EVENT DRAFT LABELS CHANGED PLATFORMS CAPTURES_ONLY
@@ -418,7 +426,7 @@ jobs:
         run: |
           cargo check --target aarch64-apple-ios -p aluminium-mobile -p aluminium-apple-web -p ipad-rs --locked
           cargo clippy --target aarch64-apple-ios -p aluminium-mobile -p aluminium-apple-web -p ipad-rs --locked -- -D warnings
-          # The iOS half of the test kit, which no job runs.
+          # Check the iOS half even when simulator tests were not requested.
           cargo check --target aarch64-apple-ios -p aluminium-testkit --test conformance --locked
           cargo doc --target aarch64-apple-ios -p aluminium-mobile -p aluminium-apple-web --no-deps --locked
 
@@ -456,7 +464,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.oses) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Allow time for the requested simulator run and its failure log.
+    timeout-minutes: ${{ matrix.os == 'macos-26' && needs.plan.outputs.ios == 'true' && 55 || 30 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -713,6 +722,30 @@ jobs:
             target/visual-tune-report/
             target/visual/${{ matrix.os }}/
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: iPad simulator conformance
+        id: simulator
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.ios == 'true' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          exec > >(tee "$RUNNER_TEMP/ios-simulator.log") 2>&1
+          xcodebuild -version
+          xcrun simctl list runtimes
+          DEVICE=$(xcrun simctl list devices available -j | jq -er -f .github/scripts/ios-simulator.jq)
+          echo "Using iPad simulator $DEVICE"
+          rustup target add aarch64-apple-ios-sim
+          chmod +x conformance-bin/conformance
+          ALUMINIUM_IOS_HARNESS=conformance-bin/conformance \
+            DEVICE="$DEVICE" tests/conformance/ios/run-simulator.sh
+
+      - name: Upload the iPad simulator log
+        if: ${{ always() && (steps.simulator.outcome == 'failure' || steps.simulator.outcome == 'cancelled') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator
+          path: ${{ runner.temp }}/ios-simulator.log
           retention-days: 14
 
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and

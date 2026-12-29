@@ -883,7 +883,6 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     if scenario.name == "wake" {
         // The Post button joins its worker before the click batch ends.
         // Also post while idle, so only the installed waker can drain it.
-        use aluminium_core::inspect::BackendTestDriver;
         let handle = driver.driver.core().handle();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -892,8 +891,12 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
         .join()
         .unwrap()
         .unwrap();
-        driver.pump(Duration::from_secs(1));
-        if rx.try_recv() != Ok(std::thread::current().id()) {
+        let mut ran = None;
+        driver.driver.pump_until(Duration::from_secs(10), |_| {
+            ran = rx.try_recv().ok();
+            ran.is_some()
+        });
+        if ran != Some(std::thread::current().id()) {
             return Err(Failure::process(
                 "idle wake",
                 "worker post did not run on the UI thread",
@@ -1109,7 +1112,26 @@ fn self_test(mode: Mode) -> Result<(), String> {
         ),
     };
     let mut problems = Vec::new();
+    let mut checked = 0;
     for &(scenario, fault, want) in cases {
+        if fault == NO_MANIFEST {
+            let runtime = std::env::var("ALUMINIUM_IOS_RUNTIME")
+                .map_err(|_| "missing simulator runtime version")?;
+            let major = runtime
+                .split('.')
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .ok_or_else(|| format!("invalid simulator runtime version {runtime:?}"))?;
+            if major < 27 {
+                println!(
+                    "self-test: skipped {NO_MANIFEST} on iOS {runtime}. Before iOS 27, \
+                     UIApplicationSceneManifest opts the app into scenes."
+                );
+                continue;
+            }
+        }
+        checked += 1;
         let started = Instant::now();
         let limit = match (mode, fault) {
             (Mode::Simulator, "hang") | (Mode::Headless, _) => hang_limit,
@@ -1147,10 +1169,7 @@ fn self_test(mode: Mode) -> Result<(), String> {
         }
     }
     if problems.is_empty() {
-        println!(
-            "self-test: the verdict accepts only the listed failures ({} cases)",
-            cases.len()
-        );
+        println!("self-test: the verdict accepts only the listed failures ({checked} cases)");
         Ok(())
     } else {
         Err(format!(
