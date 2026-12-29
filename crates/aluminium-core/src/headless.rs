@@ -33,6 +33,8 @@ use std::time::Duration;
 
 mod cells;
 mod chrome;
+mod downloads;
+pub use downloads::DownloadStart;
 pub(crate) mod detached;
 mod table;
 pub use cells::{HeadlessGrid, Wave6Props};
@@ -444,6 +446,8 @@ type BatchCall = Box<dyn FnOnce(&mut HeadlessUi)>;
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
 pub struct HeadlessUi {
+    downloads: downloads::Downloads,
+    pub existing_paths: std::collections::HashSet<PathBuf>,
     core: UiCore,
     pub widgets: HashMap<WidgetId, FakeWidget>,
     pub windows: HashMap<WindowId, FakeWindow>,
@@ -599,6 +603,9 @@ pub fn headless_capabilities() -> Capabilities {
         // Modelled: `HeadlessUi::{fail_load, end_page_process, step_slider}`
         // and the standard shortcuts in `press_key`.
         web_view_failures: true,
+        web_downloads: true,
+        web_navigation_downloads: true,
+        web_download_export: false,
         standard_menu_bar: true,
         slider_step: true,
         // Wave 5 phase 5b-7: recorded (`FakeWindow::placement`) and
@@ -706,6 +713,7 @@ impl HeadlessUi {
         if !core.keyboard_platform_set() {
             core.set_keyboard_platform(crate::theme::Platform::MacOS);
         }
+        core.set_download_clock(0);
         core.set_capabilities(capabilities);
         core.set_panic_policy(PanicPolicy::Unwind);
         let scroll_offsets = ScrollOffsets::default();
@@ -717,6 +725,8 @@ impl HeadlessUi {
             order: 0,
             quit: false,
             timers: HashMap::new(),
+            downloads: Default::default(),
+            existing_paths: Default::default(),
             file_dialogs: HashMap::new(),
             system_appearance: Appearance::Light,
             children: HashMap::new(),
@@ -838,6 +848,7 @@ impl HeadlessUi {
         self.apply_depth -= 1;
         if self.apply_depth == 0 {
             self.run_row_step();
+            self.settle_downloads();
         }
     }
 
@@ -1310,6 +1321,23 @@ impl HeadlessUi {
                 Mutation::StopTimer { id } => {
                     self.timers.remove(&id);
                 }
+                Mutation::AnswerWebDownload {
+                    id,
+                    download,
+                    answer,
+                } => self.download_mutation(id, download, Some(answer)),
+                Mutation::CancelWebDownload { id, download } => {
+                    self.download_mutation(id, download, None)
+                }
+                Mutation::DownloadNavigation { id, navigation } => {
+                    assert!(self.widgets.contains_key(&id));
+                    assert!(self
+                        .chrome
+                        .navigation_decisions
+                        .insert(navigation, false)
+                        .is_none());
+                    self.downloads.navigation.insert(navigation);
+                }
                 Mutation::ShowFileDialog {
                     id,
                     window,
@@ -1424,6 +1452,14 @@ impl HeadlessUi {
     }
 
     fn event(&mut self, event: Event) {
+        let choice = match &event {
+            Event::FileDialogCompleted { id, path } => path.as_ref().map(|p| (*id, p)),
+            Event::FileDialogFinished(result) => result.paths.first().map(|p| (result.id, p)),
+            _ => None,
+        };
+        if let Some((id, path)) = choice.filter(|(_, path)| self.existing_paths.contains(*path)) {
+            self.core.confirm_download_replacement(id, path);
+        }
         let batch = self.core.handle_event(event);
         self.apply(batch);
     }
@@ -1933,6 +1969,7 @@ impl HeadlessUi {
     /// Advance the deterministic clock; simultaneous timers fire by ascending id.
     pub fn advance_timers(&mut self, elapsed_ms: u64) {
         self.chrome.clock_ms = self.chrome.clock_ms.saturating_add(elapsed_ms);
+        self.core.set_download_clock(self.chrome.clock_ms);
         let mut due = Vec::new();
         for (&id, (period, elapsed)) in &mut self.timers {
             // In u128: a period near `u64::MAX` plus a jump must not overflow.

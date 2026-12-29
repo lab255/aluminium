@@ -59,6 +59,10 @@ impl NavigationAsk {
         self.subframe
     }
 
+    pub fn download(self) {
+        self.answer(WKNavigationActionPolicy::Download);
+    }
+
     pub fn allow(self) {
         self.answer(WKNavigationActionPolicy::Allow);
     }

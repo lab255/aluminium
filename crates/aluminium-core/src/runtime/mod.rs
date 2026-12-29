@@ -122,6 +122,7 @@ pub(crate) struct CoreInner {
     windows: Vec<WindowState>,
     timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
+    downloads: downloads::Downloads,
     file_dialogs: HashMap<u64, PendingFileDialog>,
     /// Running, quitting, or ended; see [`Lifecycle`].
     lifecycle: Lifecycle,
@@ -204,6 +205,7 @@ impl CoreInner {
             }
             doomed.extend(lost);
             for (node, widget) in &removed.detached {
+                self.forget_downloads(*widget);
                 let handlers = self.handlers.remove(widget);
                 let focus = self.focus_handles.remove(widget);
                 if let Some(handle) = &focus {
@@ -243,6 +245,7 @@ impl CoreInner {
         for id in removed.widgets {
             // App closures (and what they capture) are dropped once the
             // core is released: their `Drop` may touch the UI.
+            self.forget_downloads(id);
             let handlers = self.handlers.remove(&id);
             self.presentation.park(handlers);
             // W6-C: the owner of a widget of the tree goes with it.
@@ -353,6 +356,7 @@ struct PendingFileDialog {
 
 mod client;
 mod context;
+pub mod downloads;
 mod events;
 mod focus;
 mod focus_ring;
@@ -438,6 +442,7 @@ impl UiCore {
             windows: Vec::new(),
             timers: HashMap::new(),
             next_file_dialog: 1,
+            downloads: Default::default(),
             file_dialogs: HashMap::new(),
             lifecycle: Lifecycle::Running,
             capabilities: Capabilities::default(),
@@ -890,9 +895,11 @@ impl UiCore {
         }
         context::release_parked(&self.inner);
         self.settle_focus();
+        downloads::drain(&self.inner);
         let mut inner = self.inner.borrow_mut();
         modal_focus::drop_unreachable(&mut inner);
         let mut out = inner.tree.finish();
+        inner.download_batch(&self.inner, &mut out);
         inner.presentation.chrome.batches += 1;
         // The batch's animation, if any, covers the whole batch.
         if let Some(animation) = inner.presentation.take_batch_animation() {
@@ -1006,6 +1013,10 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
         let _window = context::CurrentWindowGuard::enter(Some(window));
         guarded(&mut || dispose_scope(scope));
     }
+    // A direct quit leaves the widget tree intact. Release download
+    // listeners now, outside the borrow, just as for removed views.
+    let mut downloads = Some(std::mem::take(&mut inner.borrow_mut().downloads));
+    guarded(&mut || drop(downloads.take()));
     guarded(&mut || shutdown_app_state(inner));
     guarded(&mut || shell_ops::shutdown(inner));
     // The composite host's scopes: composites, op themes, token styles.

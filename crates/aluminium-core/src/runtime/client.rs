@@ -108,7 +108,15 @@ impl UiCore {
                     .any(|w| w.id == *window && w.transient),
                 _ => false,
             };
+            if super::downloads::op(&self.inner, op) {
+                continue;
+            }
             super::tree::composite::host::apply_op(&self.inner, op.clone())?;
+            if let Op::Listen { id, events } = op {
+                if !events.contains(super::tree::EventMask::DOWNLOADS) {
+                    super::downloads::unlisten(&self.inner, *id);
+                }
+            }
             // Each close that leaves no window open ends the app (under the
             // policy), wherever it falls in the batch.
             let mut inner = self.inner.borrow_mut();
@@ -266,6 +274,8 @@ impl UiCore {
             | Event::ToolbarOverflowShown { .. }
             | Event::ToolbarSearchChanged { .. }
             | Event::SplitChanged(_)
+            | Event::WebDownloadChanged(_)
+            | Event::WebDownloadRequested(_)
             | Event::NavigationRequested(_)
             | Event::WebViewNavigated { .. }
             | Event::WebViewTitleChanged { .. }

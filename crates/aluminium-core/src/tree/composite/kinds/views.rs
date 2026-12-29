@@ -130,6 +130,54 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
         });
     }
     let mut web = WebView::new(c.text("url"));
+    web.download_config().node = Some(c.id());
+    let config = web.download_config();
+    if let Value::Int(v) = c.value("downloadLive") {
+        config.limits.live = v.max(0) as usize;
+    }
+    if let Value::Int(v) = c.value("downloadLiveInApp") {
+        config.limits.live_in_app = v.max(0) as usize;
+    }
+    if let Value::Int(v) = c.value("downloadPanels") {
+        config.limits.panels = usize::try_from(v).ok();
+    }
+    if let Value::Int(v) = c.value("downloadWithinMs") {
+        config.limits.within = std::time::Duration::from_millis(v.max(0) as u64);
+    }
+    if let Some(v) = c.opt_text("downloadTitle") {
+        config.strings.title = v;
+    }
+    if let Some(v) = c.opt_text("downloadMessage") {
+        config.strings.message = v;
+    }
+    if let Some(v) = c.opt_text("downloadMore") {
+        config.strings.more = v;
+    }
+    if let Some(v) = c.opt_text("downloadPageTitle") {
+        config.strings.page_title = v;
+    }
+    if let Some(v) = c.opt_text("downloadPageMessage") {
+        config.strings.page_message = v;
+    }
+    if let Some(v) = c.opt_text("downloadPageMore") {
+        config.strings.page_more = v;
+    }
+    if let Some(v) = c.opt_text("downloadFileTitle") {
+        config.strings.file_title = v;
+    }
+    if let Some(v) = c.opt_text("downloadFileMessage") {
+        config.strings.file_message = v;
+    }
+    if let Some(v) = c.opt_text("downloadFileMore") {
+        config.strings.file_more = v;
+    }
+    if let Some(v) = c.opt_text("downloadAllow") {
+        config.strings.allow = v;
+    }
+    if let Some(v) = c.opt_text("downloadRefuse") {
+        config.strings.refuse = v;
+    }
+
     if let Value::Int(restarts) = c.value("maxRestarts") {
         web = web.max_restarts(restarts.clamp(0, u32::MAX as i64) as u32);
     }
@@ -172,8 +220,50 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
         "How many times in a row the page starts again after its process ended \
          (the platform view's default, 3, when unset).",
     ),
+    PropSpec::new(
+        "downloadLive",
+        PropType::Int,
+        PropDefault::Null,
+        "Download policy.",
+    ),
+    PropSpec::new(
+        "downloadLiveInApp",
+        PropType::Int,
+        PropDefault::Null,
+        "Download policy.",
+    ),
+    PropSpec::new(
+        "downloadPanels",
+        PropType::Int,
+        PropDefault::Null,
+        "Download policy.",
+    ),
+    PropSpec::new(
+        "downloadWithinMs",
+        PropType::Int,
+        PropDefault::Null,
+        "Download policy.",
+    ),
+    PropSpec::opt_text("downloadTitle", "Download panel wording."),
+    PropSpec::opt_text("downloadMessage", "Download panel wording."),
+    PropSpec::opt_text("downloadMore", "Download panel wording."),
+    PropSpec::opt_text("downloadPageTitle", "Download panel wording."),
+    PropSpec::opt_text("downloadPageMessage", "Download panel wording."),
+    PropSpec::opt_text("downloadPageMore", "Download panel wording."),
+    PropSpec::opt_text("downloadFileTitle", "Download panel wording."),
+    PropSpec::opt_text("downloadFileMessage", "Download panel wording."),
+    PropSpec::opt_text("downloadFileMore", "Download panel wording."),
+    PropSpec::opt_text("downloadAllow", "Download panel wording."),
+    PropSpec::opt_text("downloadRefuse", "Download panel wording."),
 ])
-.events(&["Navigated", "TitleChanged", "Message", "LoadFailed"]);
+.events(&[
+    "Navigated",
+    "TitleChanged",
+    "Message",
+    "LoadFailed",
+    "DownloadRequested",
+    "DownloadChanged",
+]);
 
 pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
     // Kept across renders: it holds what was appended before the log was

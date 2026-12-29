@@ -397,6 +397,29 @@ impl MacosTestDriver {
         super::web_view::set_calm(calm);
     }
 
+    /// Last directory used for staging, including after the transfer ended.
+    pub fn last_download_stage(&self) -> Option<std::path::PathBuf> {
+        self.shared.state.borrow().last_download_stage.clone()
+    }
+
+    /// Number of live transfers, including any waiting for response headers.
+    pub fn web_view_downloads_live(&self, id: WidgetId) -> Option<usize> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.downloads_live()),
+            _ => None,
+        }
+    }
+
+    /// A download can end a navigation without a page load or a refusal.
+    pub fn web_view_downloads_ended(&self, id: WidgetId) -> Option<u64> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.downloads_ended()),
+            _ => None,
+        }
+    }
+
     /// How many navigations of web view `id`'s page the core refused.
     pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
         let st = self.shared.state.borrow();

@@ -1123,29 +1123,72 @@ fn a_composition_that_ends_as_it_began_still_wins_over_a_write() {
 /// The batch that disables the composing field also shows a sheet. That
 /// blocks new input, but the field had taken this text: it is delivered.
 fn a_composed_search_is_delivered_behind_the_sheet_of_the_same_batch() {
-    let (mut driver, field, _) = composing_search("ab");
-    let query = QUERY.with(|q| q.borrow().unwrap());
-    let (window, item) = (WindowId(1), item_id(&driver, "Search"));
+    let window = WindowId(1);
+    let query = signal(String::from("ab"));
+    let find = FocusHandle::new();
+    let search = find.clone();
+    let app = App::new().window(
+        Window::new("Notes", || {
+            Button::new("Show")
+                .on_click(|| {
+                    aluminium_core::show_alert(
+                        aluminium_core::AlertOptions::new("Sheet")
+                            .style(AlertStyle::Informational)
+                            .button(AlertButton::new("OK"))
+                            .behavior(AlertBehavior::Block)
+                            .presentation(AlertPresentation::Native),
+                        |_| {},
+                    );
+                })
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(700.0, 300.0)
+        .toolbar(move || {
+            Toolbar::new().item(
+                ToolbarItem::search("Search")
+                    .placement(ToolbarPlacement::Search)
+                    .text(move || query.get())
+                    .focus_handle(&search)
+                    .on_change(move |t| {
+                        log(format!("search {t}"));
+                        query.set(t);
+                    }),
+            )
+        }),
+    );
+    let mut driver = driver(app);
+    make_key(&mut driver, window);
+    find.focus();
+    flush(&mut driver);
+    let field = search_field(&driver);
+    let editor = field
+        .currentEditor()
+        .unwrap()
+        .downcast::<NSTextView>()
+        .unwrap();
+    editor.setSelectedRange(objc2_foundation::NSRange::new(2, 0));
+    mark(&editor, "に");
+    driver.pump(SETTLE);
+    assert_eq!(field.stringValue().to_string(), "abに");
+    assert!(editor.hasMarkedText());
+    take_log();
     driver.hold_next_alert();
-    driver.apply(vec![
+    // Register the alert through the core without moving focus from
+    // the composing editor before this batch disables the field.
+    let mut batch = driver.core().handle_event(aluminium_core::Event::Clicked {
+        id: only(&driver, WidgetKind::Button),
+    });
+    batch.insert(
+        0,
         Mutation::SetToolbarItemState {
             window,
-            item,
+            item: item_id(&driver, "Search"),
             enabled: false,
             checked: None,
         },
-        Mutation::ShowAlert {
-            id: 7001,
-            window,
-            style: AlertStyle::Informational,
-            title: "Sheet".into(),
-            message: String::new(),
-            buttons: vec![AlertButton::new("OK")],
-            behavior: AlertBehavior::Block,
-            presentation: AlertPresentation::Native,
-            suppression: None,
-        },
-    ]);
+    );
+    driver.apply(batch);
     driver.run_for(QUIET);
     let shown = driver.window(window).unwrap().attachedSheet().is_some();
     assert!(shown, "the sheet is up");

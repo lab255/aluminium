@@ -80,6 +80,9 @@ export const schema = {
     "toolbars",
     "tooltips",
     "transactions",
+    "web_download_export",
+    "web_downloads",
+    "web_navigation_downloads",
     "web_view",
     "web_view_failures",
     "window_activation",
@@ -5009,7 +5012,9 @@ export const schema = {
         "Navigated",
         "TitleChanged",
         "Message",
-        "LoadFailed"
+        "LoadFailed",
+        "DownloadRequested",
+        "DownloadChanged"
       ],
       "name": "WebView",
       "outerLayout": true,
@@ -5061,6 +5066,186 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download policy.",
+          "fields": [],
+          "name": "downloadLive",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download policy.",
+          "fields": [],
+          "name": "downloadLiveInApp",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download policy.",
+          "fields": [],
+          "name": "downloadPanels",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download policy.",
+          "fields": [],
+          "name": "downloadWithinMs",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadTitle",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadMessage",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadMore",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadPageTitle",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadPageMessage",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadPageMore",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadFileTitle",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadFileMessage",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadFileMore",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadAllow",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Download panel wording.",
+          "fields": [],
+          "name": "downloadRefuse",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
         }
       ],
       "slots": [],
@@ -6465,6 +6650,7 @@ export const schema = {
       "allowed_extensions": [],
       "default_filename": null,
       "directories": false,
+      "message": null,
       "multiple": false,
       "presentation": "Modal",
       "title": ""
@@ -6571,6 +6757,7 @@ export const schema = {
     "CLICKED": 1,
     "CONTENT": 4096,
     "DISMISSED": 2048,
+    "DOWNLOADS": 65536,
     "FOCUS": 128,
     "HOVER": 64,
     "INVOKED": 512,
@@ -6615,6 +6802,14 @@ export const schema = {
     "Dismissed": {
       "handler": "onDismiss",
       "mask": "DISMISSED"
+    },
+    "DownloadChanged": {
+      "handler": "onDownload",
+      "mask": "DOWNLOADS"
+    },
+    "DownloadRequested": {
+      "handler": "onDownload",
+      "mask": "DOWNLOADS"
     },
     "Invoked": {
       "handler": "onInvoke",
@@ -6797,7 +6992,9 @@ export const schema = {
     "CellsResized",
     "CellsCleared",
     "AccessibilityAdjusted",
-    "RowMenuShown"
+    "RowMenuShown",
+    "DownloadRequested",
+    "DownloadChanged"
   ],
   "nodeIdReserved": "9223372036854775808",
   "nodeKinds": [
@@ -6910,7 +7107,7 @@ export const schema = {
     "OptionAsMeta",
     "Figures"
   ],
-  "protocolVersion": 22,
+  "protocolVersion": 23,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -8261,6 +8458,38 @@ export const schema = {
         }
       }
     },
+    "DownloadAnswer": {
+      "ENUM": {
+        "0": {
+          "Save": {
+            "STRUCT": [
+              {
+                "path": {
+                  "TYPENAME": "NativePath"
+                }
+              },
+              {
+                "overwrite": "BOOL"
+              }
+            ]
+          }
+        },
+        "1": {
+          "Ask": {
+            "STRUCT": [
+              {
+                "name": {
+                  "OPTION": "STR"
+                }
+              }
+            ]
+          }
+        },
+        "2": {
+          "Refuse": "UNIT"
+        }
+      }
+    },
     "Easing": {
       "ENUM": {
         "0": {
@@ -8350,6 +8579,11 @@ export const schema = {
         {
           "presentation": {
             "TYPENAME": "DialogPresentation"
+          }
+        },
+        {
+          "message": {
+            "OPTION": "STR"
           }
         }
       ]
@@ -9191,6 +9425,56 @@ export const schema = {
             "NEWTYPE": "BOOL"
           }
         },
+        "30": {
+          "DownloadRequested": {
+            "STRUCT": [
+              {
+                "download": "U64"
+              },
+              {
+                "url": "STR"
+              },
+              {
+                "name": "STR"
+              },
+              {
+                "mime": "STR"
+              },
+              {
+                "size": {
+                  "OPTION": "U64"
+                }
+              },
+              {
+                "origin": {
+                  "OPTION": "STR"
+                }
+              },
+              {
+                "trusted": "BOOL"
+              },
+              {
+                "user_initiated": {
+                  "OPTION": "BOOL"
+                }
+              }
+            ]
+          }
+        },
+        "31": {
+          "DownloadChanged": {
+            "STRUCT": [
+              {
+                "download": "U64"
+              },
+              {
+                "state": {
+                  "TYPENAME": "WebDownloadState"
+                }
+              }
+            ]
+          }
+        },
         "4": {
           "ValueChanged": {
             "NEWTYPE": "F64"
@@ -9745,6 +10029,42 @@ export const schema = {
               }
             ]
           }
+        },
+        "30": {
+          "AnswerDownload": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "download": "U64"
+              },
+              {
+                "answer": {
+                  "TYPENAME": "DownloadAnswer"
+                }
+              }
+            ]
+          }
+        },
+        "31": {
+          "CancelDownload": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "download": "U64"
+              }
+            ]
+          }
+        },
+        "32": {
+          "EndDownloads": "UNIT"
         },
         "4": {
           "RemoveNode": {
@@ -11641,6 +11961,74 @@ export const schema = {
               }
             }
           }
+        }
+      }
+    },
+    "WebDownloadFailure": {
+      "ENUM": {
+        "0": {
+          "Exists": "UNIT"
+        },
+        "1": {
+          "NotWritable": "UNIT"
+        },
+        "2": {
+          "NoSpace": "UNIT"
+        },
+        "3": {
+          "Network": "UNIT"
+        },
+        "4": {
+          "Interrupted": "UNIT"
+        },
+        "5": {
+          "Other": "UNIT"
+        }
+      }
+    },
+    "WebDownloadState": {
+      "ENUM": {
+        "0": {
+          "Running": {
+            "STRUCT": [
+              {
+                "received": "U64"
+              },
+              {
+                "total": {
+                  "OPTION": "U64"
+                }
+              }
+            ]
+          }
+        },
+        "1": {
+          "Finished": {
+            "STRUCT": [
+              {
+                "path": {
+                  "TYPENAME": "NativePath"
+                }
+              }
+            ]
+          }
+        },
+        "2": {
+          "Failed": {
+            "STRUCT": [
+              {
+                "reason": {
+                  "TYPENAME": "WebDownloadFailure"
+                }
+              },
+              {
+                "detail": "STR"
+              }
+            ]
+          }
+        },
+        "3": {
+          "Cancelled": "UNIT"
         }
       }
     },

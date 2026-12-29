@@ -1743,9 +1743,21 @@ WebView::new("https://example.com")
     .on_message(|message| println!("{message}"))
 ```
 
-* The app decides every navigation it did not start itself. Requests for a
-  new window are denied unless `on_navigation` allows them, and then the
-  page loads in the same view.
+* The app decides ordinary page navigations it did not start itself.
+  Requests for a new window are denied unless `on_navigation` allows them,
+  and then the page loads in the same view. On macOS 11.3 and later,
+  links marked for download bypass `on_navigation`. An ordinary navigation
+  can also become a download when the app returns `NavigationAnswer::Download`,
+  the response is an attachment or WebKit cannot display it.
+* Downloads open a save panel by default. Use `on_download` to decide
+  for each request. Call `ask` or `ask_as` to show the panel, `refuse` to
+  decline, or `save_to` or `save_over` to choose a destination. Only
+  `save_over` permits replacing an existing file without asking.
+  Any frame can request a download. Check `request.trusted()` before
+  saving automatically. Follow progress with `on_change` on the returned
+  handle, or call `cancel`. Closing the view or quitting stops transfers.
+  See [web downloads](BACKEND_CONTRACT.md#web-downloads) for the trust rules,
+  limits and platform support.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
   page. The page calls `window.aluminium.postMessage(text)` to send back.
   Only the main frame of a [trusted document](MIGRATING.md#web-view-messages)

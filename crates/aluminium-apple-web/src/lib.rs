@@ -32,7 +32,10 @@ pub use dialog::{PageOrigin, ScriptDialog};
 use failure::load_failure;
 pub use text::page_text;
 pub use web_kit::{new_web_view, WKWebView};
+pub use web_view::downloads::{
+    answer_download, cancel_all_downloads, cancel_download, file_error, DownloadTarget, FileError,
+};
 pub use web_view::{
-    decide_navigation, new_window, post_message, reload, script_result, set_calm, when_answered,
-    CommitOrigin, Host, WebView,
+    decide_navigation, download_navigation, new_window, post_message, reload, script_result,
+    set_calm, when_answered, CommitOrigin, Host, WebView,
 };

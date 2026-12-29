@@ -1201,13 +1201,46 @@ export function Pane(props: PaneProps, content: SlotChild): View;
 
 /** Props of {@link WebView}. */
 export interface WebViewProps extends CommonProps, LayoutProps {
+  downloadLimits?: import('./index.js').DownloadLimits;
+  downloadStrings?: import('./index.js').DownloadStrings;
+  onDownload?: import('./index.js').DownloadHandler;
   /** The page's address. */
   url: Dynamic<string>;
   /** How many times in a row the page starts again after its process ended (the platform view's default, 3, when unset). */
   maxRestarts?: Dynamic<number>;
+  /** Download policy. */
+  downloadLive?: Dynamic<number>;
+  /** Download policy. */
+  downloadLiveInApp?: Dynamic<number>;
+  /** Download policy. */
+  downloadPanels?: Dynamic<number>;
+  /** Download policy. */
+  downloadWithinMs?: Dynamic<number>;
+  /** Download panel wording. */
+  downloadTitle?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadMessage?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadMore?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadPageTitle?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadPageMessage?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadPageMore?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadFileTitle?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadFileMessage?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadFileMore?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadAllow?: Dynamic<string | null>;
+  /** Download panel wording. */
+  downloadRefuse?: Dynamic<string | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
-  /** The page went to another address. */
+  /** The page went to another address. Keep the displayed address separate from `url`. Writing a changed address back to `url` resets download panel counts and refusals. Each new WebView starts fresh. Reuse the current view for new-window requests to keep its counts and decisions. */
   onNavigate?: (url: string) => void;
   /** The page's title changed. */
   onTitleChange?: (title: string) => void;

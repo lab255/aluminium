@@ -2,6 +2,18 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Web view downloads on macOS
+
+Starting with wire 23, macOS 11.3 and later offer a save panel by default.
+This includes attachments that WebKit previously displayed, responses it
+cannot show and links marked for download. A marked download link bypasses
+`on_navigation`. Apps that restrict what users can save need a separate
+download policy. To refuse all files, use
+`.on_download(|request| { request.refuse(); })` in Rust or
+`onDownload: () => 'refuse'` in TypeScript.
+
+See [WebView](WIDGETS.md#webview) for automatic saves, trust and cancellation.
+
 ## Web view messages
 
 Web view messages use the origin of the URL the app declares. The main
