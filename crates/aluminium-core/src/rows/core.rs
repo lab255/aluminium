@@ -161,6 +161,9 @@ pub struct RowsCore<K> {
     /// The sum of `heights`, kept as they change: the rows' total height
     /// without a walk of every height measured.
     heights_sum: f64,
+    /// Some of `heights` is of a released row whose views made it taller:
+    /// it holds at the widths the columns had then.
+    heights_by_width: bool,
     /// An edit since the last [`RowsCore::prune_heights`] removed rows.
     removed_rows: bool,
     pins: HashMap<RowId, Vec<Pin>>,
@@ -233,6 +236,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             sent: HashMap::new(),
             heights: HashMap::new(),
             heights_sum: 0.0,
+            heights_by_width: false,
             removed_rows: false,
             pins: HashMap::new(),
             stale: HashSet::new(),
@@ -993,7 +997,9 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 out.extend(cells.into_iter().map(Out::Unmount));
             }
             self.hosted_widgets.retain(|_, r| r != id);
-            self.grown.remove(id);
+            if let Some(grown) = self.grown.remove(id) {
+                self.heights_by_width |= grown.height() > grown.own;
+            }
             self.pins.remove(id);
             self.stale.remove(id);
             self.settling.retain(|s| s != id);
@@ -1552,6 +1558,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         };
         self.heights.clear();
         self.heights_sum = 0.0;
+        self.heights_by_width = false;
         out.push(Out::Mutation(Mutation::ForgetRowHeights { id }));
         let rows = self.held();
         self.sent.clear();
@@ -1564,6 +1571,37 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             .collect();
         if !made.is_empty() {
             self.emit_put(made, out);
+        }
+    }
+
+    /// A column is wider or narrower: the measured heights of released rows
+    /// are estimates again, if a view made any of them (the held ones are
+    /// measured by the caller). The backend keeps the topmost row where it
+    /// is. A live resize pays for this once, not at each step: until such a
+    /// row is released again there is nothing to forget, and then what it
+    /// costs is by the rows held, not by all that were measured.
+    pub fn widths_changed(&mut self, out: &mut Vec<Out>) {
+        let Some(id) = self.table else {
+            return;
+        };
+        if !std::mem::take(&mut self.heights_by_width) {
+            return;
+        }
+        let mut rows: Vec<TableRow> = Vec::with_capacity(self.held.len());
+        for (id, index) in &self.held {
+            if let Some(sent) = self.sent.get(id) {
+                let mut row = sent.clone();
+                row.index = *index;
+                rows.push(row);
+            }
+        }
+        rows.sort_unstable_by_key(|row| row.index);
+        self.heights = rows.iter().map(|row| (row.id, row.height)).collect();
+        self.heights_sum = rows.iter().map(|row| f64::from(row.height)).sum();
+        out.push(Out::Mutation(Mutation::ForgetRowHeights { id }));
+        if !rows.is_empty() {
+            self.stats.put_rows += 1;
+            out.push(Out::Mutation(Mutation::PutRows { id, rows }));
         }
     }
 

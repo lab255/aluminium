@@ -8,7 +8,7 @@ use crate::components::content::{
 use crate::headless::{headless_capabilities, HeadlessUi};
 use crate::protocol::{Capabilities, Key, Modifiers, Mutation, RowRange, WidgetId, WidgetKind};
 use crate::reactive::{signal, Signal};
-use crate::{App, Text, View, Window};
+use crate::{App, Column, Text, View, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -191,6 +191,83 @@ fn a_lists_trailing_views_keep_their_width() {
     assert!(!hosts.is_empty(), "no hosted trailing views");
     for w in hosts {
         assert!(w.frame.width > 0.0, "{:?} is {:?}", w.kind, w.frame);
+    }
+}
+
+/// A native list's detail, alone or before an accessory, is drawn by a
+/// control over the row, in the colour the row itself draws its second
+/// line in: on the accent while the list has the focus, on the grey one
+/// without it, at rest (W6-BF: it stayed dark grey on the blue row).
+#[test]
+fn a_native_rows_detail_follows_the_rows_state() {
+    use crate::protocol::Appearance;
+    use crate::theme::Platform;
+    for (platform, appearance) in [Platform::MacOS, Platform::Windows, Platform::Linux]
+        .into_iter()
+        .flat_map(|p| [(p, Appearance::Light), (p, Appearance::Dark)])
+    {
+        for accessory in [false, true] {
+            let items = signal(vms(5));
+            let selection = signal(Some(1u32));
+            let mut ui = run(Theme::for_platform(platform), 480.0, 400.0, move || {
+                Column::new()
+                    .child(TextInput::new().test_id("elsewhere"))
+                    .child(
+                        List::new(
+                            move || items.get(),
+                            |vm: &Vm| vm.id,
+                            move |vm| {
+                                let row = ListRow::new(vm.name.clone())
+                                    .detail(format!("detail {}", vm.id));
+                                match accessory {
+                                    true => row.accessory(Button::new("Go")),
+                                    false => row,
+                                }
+                            },
+                        )
+                        .selection(selection)
+                        .build_rows(BuildRows::Visible),
+                    )
+                    .into()
+            });
+            ui.set_appearance(appearance);
+            ui.flush();
+            let table = the_table(&ui);
+            let colour = |ui: &HeadlessUi, id: u32| {
+                let label = ui.find_by_text(&format!("detail {id}")).expect("detail");
+                ui.widgets[&label].text_color.expect("a colour")
+            };
+            let look = |ui: &HeadlessUi| ui.table(table).look.expect("a look");
+            let what = format!("{platform:?} {appearance:?}, accessory {accessory}");
+            let of = |c: crate::protocol::ColorValue| c.placeholder_rgba();
+
+            assert_eq!(
+                colour(&ui, 1),
+                of(look(&ui).selected_unfocused.detail),
+                "{what}: selected, unfocused"
+            );
+            assert_eq!(colour(&ui, 2), of(look(&ui).row.detail), "{what}: at rest");
+            ui.focus(table);
+            ui.flush();
+            assert_eq!(
+                colour(&ui, 1),
+                of(look(&ui).selected.detail),
+                "{what}: selected, focused"
+            );
+            selection.set(Some(2));
+            ui.flush();
+            assert_eq!(colour(&ui, 1), of(look(&ui).row.detail), "{what}: left");
+            assert_eq!(colour(&ui, 2), of(look(&ui).selected.detail), "{what}: new");
+            // Text to act on elsewhere: the selection loses the accent.
+            let field = ui.find_by_test_id("elsewhere").expect("the field");
+            ui.focus(field);
+            ui.flush();
+            assert_eq!(
+                colour(&ui, 2),
+                of(look(&ui).selected_unfocused.detail),
+                "{what}: focus gone"
+            );
+        }
     }
 }
 
@@ -688,7 +765,8 @@ fn a_shown_header_takes_its_height_from_the_rows_viewport() {
         snapshot.theme(),
         &snapshot.type_style(crate::theme::TextRole::Body),
     );
-    assert!(header >= crate::theme::TABLE_HEADER_MIN);
+    // AppKit's own header (`theme/table.rs`).
+    assert_eq!(header, 28.0);
     let (a, b) = (ui.table(with), bare.table(without));
     assert_eq!(b.viewport() - a.viewport(), f64::from(header));
     let shown = |t: &crate::headless::HeadlessTable| t.visible().unwrap().count;
@@ -1757,7 +1835,8 @@ fn a_row_settles_before_its_views_fill_it() {
 fn a_row_holds_its_views_as_they_grow_and_shrink() {
     for (tables, columns) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
         let long = signal(true);
-        let window = Window::new("T", filled(columns, long)).size(480.0, 400.0);
+        // Narrow, so the columns that share it wrap the long text.
+        let window = Window::new("T", filled(columns, long)).size(100.0 * columns as f32, 400.0);
         let app = App::new().window(window);
         let mut ui = match tables {
             true => HeadlessUi::new(app),
@@ -3327,4 +3406,554 @@ fn a_focused_hosted_control_does_not_stay_in_another_collection() {
             }
         }
     }
+}
+
+/// New rows and a new selection from one handler: the app's word is the
+/// last one, in every kind of list, whatever became of the rows selected
+/// before (W6-BF: the list wrote its old selection, or none, over it).
+#[test]
+fn a_selection_set_with_new_rows_wins() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Source {
+        Store,
+        Closure,
+    }
+    let rows = |ids: &[u32]| -> Vec<Vm> {
+        let all = vms(40);
+        ids.iter().map(|i| all[*i as usize].clone()).collect()
+    };
+    let views = ["list", "table", "sidebar"];
+    for (view, build) in views
+        .into_iter()
+        .flat_map(|v| [(v, BuildRows::Visible), (v, BuildRows::All)])
+    {
+        for (source, multiple, rows_first) in [Source::Store, Source::Closure]
+            .into_iter()
+            .flat_map(|s| [(s, false), (s, true)])
+            .flat_map(|(s, m)| [(s, m, false), (s, m, true)])
+        {
+            let what = format!(
+                "{view} {build:?}, {source:?}, multiple {multiple}, rows first {rows_first}"
+            );
+            let first: Vec<u32> = (0..20).collect();
+            let store = RowStore::new(rows(&first));
+            let items = signal(rows(&first));
+            let one = signal(Some(5u32));
+            let many = signal(vec![5u32, 6]);
+            let mut ui = {
+                let store = store.clone();
+                run(macos(), 480.0, 400.0, move || {
+                    if view == "table" {
+                        let table = match source {
+                            Source::Store => Table::from_store(&store, |vm: &Vm| vm.id),
+                            Source::Closure => Table::new(move || items.get(), |vm: &Vm| vm.id),
+                        };
+                        let table = table
+                            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                                Cell::text(vm.name.clone())
+                            }))
+                            .build_rows(build);
+                        return match multiple {
+                            true => table.multi_selection(many).into(),
+                            false => table.selection(one).into(),
+                        };
+                    }
+                    let row = |vm: &Vm| ListRow::new(vm.name.clone());
+                    let list = match source {
+                        Source::Store => List::from_store(&store, |vm: &Vm| vm.id, row),
+                        Source::Closure => List::new(move || items.get(), |vm: &Vm| vm.id, row),
+                    };
+                    let list = list.build_rows(build).style(match view {
+                        "sidebar" => crate::components::content::ListStyle::Sidebar,
+                        _ => crate::components::content::ListStyle::Plain,
+                    });
+                    match multiple {
+                        true => list.multi_selection(many).into(),
+                        false => list.selection(one).into(),
+                    }
+                })
+            };
+            let write = |ids: &[u32], select: Option<&[u32]>| {
+                crate::reactive::batch(|| {
+                    let set_rows = || match source {
+                        Source::Store => store.set_all(rows(ids)),
+                        Source::Closure => items.set(rows(ids)),
+                    };
+                    if rows_first {
+                        set_rows();
+                    }
+                    if let Some(keys) = select {
+                        one.set(keys.first().copied());
+                        many.set(keys.to_vec());
+                    }
+                    if !rows_first {
+                        set_rows();
+                    }
+                });
+            };
+            let table = ui
+                .widgets
+                .iter()
+                .find(|(_, w)| w.kind == WidgetKind::Table)
+                .map(|(id, _)| *id);
+            let mut check = |shown: &[u32], keys: &[u32], step: &str| {
+                ui.flush();
+                match multiple {
+                    true => assert_eq!(many.get(), keys, "{what}: {step}"),
+                    false => assert_eq!(one.get(), keys.first().copied(), "{what}: {step}"),
+                }
+                let Some(table) = table else { return };
+                let selected: Vec<u32> = ui
+                    .table(table)
+                    .selection
+                    .iter()
+                    .flat_map(|r| r.first..r.first + r.count)
+                    .map(|i| shown[i as usize])
+                    .collect();
+                let keys = &keys[..if multiple {
+                    keys.len()
+                } else {
+                    keys.len().min(1)
+                }];
+                assert_eq!(selected, keys, "{what}: {step}, drawn");
+            };
+            // The rows selected before are gone; the new ones were not there.
+            write(&[20, 21, 22, 23], Some(&[21, 23]));
+            check(&[20, 21, 22, 23], &[21, 23], "all new");
+            // The one selected before is still there.
+            write(&[21, 22, 23], Some(&[22, 23]));
+            check(&[21, 22, 23], &[22, 23], "the old one stays");
+            // The new selection takes the old one's place in the rows.
+            write(&[30, 31, 32], Some(&[31, 32]));
+            check(&[30, 31, 32], &[31, 32], "same places");
+            // None is a word too.
+            write(&[31, 32, 33], Some(&[]));
+            check(&[31, 32, 33], &[], "none");
+            // Without a word from the app the selection follows its rows.
+            write(&[31, 32, 33], Some(&[32, 33]));
+            check(&[31, 32, 33], &[32, 33], "again");
+            write(&[33, 32], None);
+            let kept: &[u32] = if multiple && table.is_some() {
+                &[33, 32]
+            } else {
+                &[32, 33]
+            };
+            check(&[33, 32], kept, "reordered");
+            write(&[35, 36], None);
+            check(&[35, 36], &[], "gone");
+        }
+    }
+}
+
+/// A selection the app set with the rows it replaced names a row that is
+/// disabled or not among the new ones: nothing is selected, and the app's
+/// signal says so. What the user then selects is written as ever.
+#[test]
+fn a_selection_set_with_rows_that_refuse_it_is_cleared() {
+    for target in [2u32, 99] {
+        let store = RowStore::new(vms(5));
+        let selection = signal(Some(1u32));
+        let shown = store.clone();
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            Table::from_store(&shown, |vm: &Vm| vm.id)
+                .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                    Cell::text(vm.name.clone())
+                }))
+                .disabled(|vm: &Vm| vm.cpu == 0)
+                .selection(selection)
+                .into()
+        });
+        let table = the_table(&ui);
+        let mut rows = vms(4);
+        rows[2].cpu = 0;
+        rows[0].cpu = 1;
+        crate::reactive::batch(|| {
+            store.set_all(rows);
+            selection.set(Some(target));
+        });
+        ui.flush();
+        assert_eq!(selection.get(), None, "{target}");
+        assert!(ui.table(table).selection.is_empty(), "{target}");
+        ui.click_row(table, 3);
+        assert_eq!(selection.get(), Some(3), "{target}");
+    }
+}
+
+/// A table of a flexible name, a fixed count and a flexible note.
+fn three_columns(layout: Signal<TableLayout>) -> crate::view::View {
+    let flexible = |ideal| TableColumnWidth::Flexible {
+        min: Some(Length::Points(60.0)),
+        ideal: Some(Length::Points(ideal)),
+        max: None,
+    };
+    Table::new(|| vms(30), |vm: &Vm| vm.id)
+        .column(
+            TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                .width(flexible(100.0)),
+        )
+        .column(
+            TableColumn::new("cpu", "CPU", |vm: &Vm| Cell::text(vm.cpu.to_string()))
+                .width(TableColumnWidth::Fixed(Length::Points(80.0))),
+        )
+        .column(
+            TableColumn::new("note", "Note", |vm: &Vm| Cell::text(vm.name.clone()))
+                .width(flexible(200.0)),
+        )
+        .reorderable_columns(true)
+        .layout(layout)
+        .into()
+}
+
+fn sent_widths(ui: &HeadlessUi) -> Vec<f32> {
+    let model = ui.table(the_table(ui)).model.clone().unwrap();
+    model.columns.iter().map(|c| c.width).collect()
+}
+
+/// The docs' promise: flexible columns share the width the others leave,
+/// at the table's first size and at each later one, so the last column ends
+/// at the table's edge (W6-BF: they kept their ideal widths).
+#[test]
+fn flexible_columns_share_the_width_left() {
+    let layout = signal(TableLayout::default());
+    let mut ui = run(macos(), 480.0, 400.0, move || three_columns(layout));
+    let window = crate::protocol::WindowId(1);
+    let wide = ui.widgets[&the_table(&ui)].frame.width;
+    assert_eq!(wide, 480.0);
+    assert_eq!(sent_widths(&ui), [150.0, 80.0, 250.0]);
+    ui.resize(window, 600.0, 400.0);
+    assert_eq!(sent_widths(&ui), [210.0, 80.0, 310.0]);
+    ui.resize(window, 300.0, 400.0);
+    let widths = sent_widths(&ui);
+    assert_eq!(widths.iter().sum::<f32>(), 300.0, "{widths:?}");
+    assert!(widths.iter().all(|w| *w >= 60.0), "{widths:?}");
+    // No room for every least width: the table scrolls sideways.
+    ui.resize(window, 150.0, 400.0);
+    assert_eq!(sent_widths(&ui), [60.0, 80.0, 60.0]);
+    ui.resize(window, 480.0, 400.0);
+    assert_eq!(sent_widths(&ui), [150.0, 80.0, 250.0], "as at first");
+}
+
+/// The width a user gives a column stays, in the layout and in a new table
+/// width; the flexible ones make room for it.
+#[test]
+fn a_column_the_user_resized_keeps_its_width() {
+    let layout = signal(TableLayout::default());
+    let mut ui = run(macos(), 480.0, 400.0, move || three_columns(layout));
+    let (window, table) = (crate::protocol::WindowId(1), the_table(&ui));
+    let resize = |ui: &mut HeadlessUi, column, width| {
+        ui.deliver(Event::ColumnResized {
+            id: table,
+            column: ColumnId(column),
+            width,
+        });
+    };
+    resize(&mut ui, 1, 200.0);
+    assert_eq!(layout.get().widths, [("name".to_string(), 200.0)]);
+    assert_eq!(sent_widths(&ui), [200.0, 80.0, 200.0]);
+    ui.resize(window, 600.0, 400.0);
+    assert_eq!(sent_widths(&ui), [200.0, 80.0, 320.0]);
+    // The last one narrower: the first stays, and so does the free room.
+    resize(&mut ui, 3, 100.0);
+    assert_eq!(sent_widths(&ui), [200.0, 80.0, 100.0]);
+    // The app forgets both: shared as at first.
+    layout.set(TableLayout::default());
+    ui.flush();
+    assert_eq!(sent_widths(&ui), [210.0, 80.0, 310.0]);
+    // A layout the app kept from before.
+    let mut kept = TableLayout::default();
+    kept.widths.push(("note".into(), 150.0));
+    kept.order = vec!["note".into(), "cpu".into(), "name".into()];
+    layout.set(kept);
+    ui.flush();
+    assert_eq!(sent_widths(&ui), [150.0, 80.0, 370.0], "in its order");
+}
+
+/// The bounds of a flexible column hold for the width it starts with too:
+/// its ideal, given or not, and one the app kept from before.
+#[test]
+fn a_column_starts_within_its_bounds() {
+    let bounds = |min, ideal: Option<f32>, max| TableColumnWidth::Flexible {
+        min: Some(Length::Points(min)),
+        ideal: ideal.map(Length::Points),
+        max: Some(Length::Points(max)),
+    };
+    let sent = |first: TableColumnWidth, layout: TableLayout| {
+        let ui = run(macos(), 480.0, 400.0, move || {
+            let column = |id: &str| TableColumn::new(id, "", |vm: &Vm| Cell::text(vm.name.clone()));
+            Table::new(|| vms(20), |vm: &Vm| vm.id)
+                .column(column("a").width(first))
+                .column(column("b").width(bounds(100.0, None, 900.0)))
+                .layout(signal(layout.clone()))
+                .into()
+        });
+        sent_widths(&ui)
+    };
+    let kept = |width| {
+        let mut layout = TableLayout::default();
+        layout.widths.push(("a".into(), width));
+        layout
+    };
+    let none = TableLayout::default;
+    assert_eq!(
+        sent(bounds(60.0, None, 80.0), none()),
+        [80.0, 400.0],
+        "omitted"
+    );
+    assert_eq!(sent(bounds(60.0, Some(300.0), 80.0), none()), [80.0, 400.0]);
+    assert_eq!(sent(bounds(60.0, Some(10.0), 80.0), none()), [80.0, 400.0]);
+    assert_eq!(sent(bounds(60.0, None, 80.0), kept(300.0)), [80.0, 400.0]);
+    assert_eq!(sent(bounds(60.0, None, 80.0), kept(20.0)), [60.0, 420.0]);
+    // No `min` given: the title's width does not undo what the user chose.
+    let titled = TableColumnWidth::Flexible {
+        min: None,
+        ideal: None,
+        max: Some(Length::Points(80.0)),
+    };
+    assert_eq!(sent(titled, kept(300.0)), [80.0, 400.0]);
+    assert_eq!(sent(titled, kept(5.0)), [5.0, 475.0]);
+    // A fixed column's width is where it starts: the user may change it.
+    let fixed = TableColumnWidth::Fixed(Length::Points(70.0));
+    assert_eq!(sent(fixed, kept(150.0)), [150.0, 330.0]);
+}
+
+/// The width a column's title needs is a default: the app's `max` and
+/// `ideal`, and a width kept from before, win over it, also as the least the
+/// backend lets the user drag to. Only a `min` raises a width, also over a
+/// `max`.
+#[test]
+fn a_titles_width_is_no_bound() {
+    let points = |v: Option<f32>| v.map(Length::Points);
+    let shown = |min, ideal, max, kept: Option<f32>| {
+        let mut layout = TableLayout::default();
+        layout.widths.extend(kept.map(|w| ("a".to_string(), w)));
+        run(macos(), 900.0, 400.0, move || {
+            let column = |id: &str, title: &str| {
+                TableColumn::new(id, title, |vm: &Vm| Cell::text(vm.name.clone()))
+            };
+            let width = TableColumnWidth::Flexible {
+                min: points(min),
+                ideal: points(ideal),
+                max: points(max),
+            };
+            let rest = TableColumnWidth::Fixed(Length::Points(700.0));
+            Table::new(|| vms(20), |vm: &Vm| vm.id)
+                .column(column("a", &"A long title ".repeat(4)).width(width))
+                .column(column("b", "B").width(rest))
+                .layout(signal(layout.clone()))
+                .into()
+        })
+    };
+    let first = |ui: &HeadlessUi| {
+        let c = &ui.table(the_table(ui)).model.as_ref().unwrap().columns[0];
+        (c.width, c.min, c.max)
+    };
+    let of = |min, ideal, max, kept| first(&shown(min, ideal, max, kept));
+    let most = (80.0, 80.0, Some(80.0));
+    assert_eq!(of(None, None, Some(80.0), None), most);
+    assert_eq!(of(None, None, Some(80.0), Some(300.0)), most);
+    assert_eq!(of(None, None, None, Some(60.0)), (60.0, 60.0, None));
+    assert_eq!(of(None, Some(120.0), None, None), (200.0, 120.0, None));
+    let own = of(Some(90.0), None, Some(200.0), Some(60.0));
+    assert_eq!(own, (90.0, 90.0, Some(200.0)), "the app's own `min`");
+    let crossed = of(Some(100.0), None, Some(80.0), None);
+    assert_eq!(crossed, (100.0, 100.0, Some(100.0)), "`min` over `max`");
+    // Dragged wider, it can be dragged back as far as it was.
+    let mut ui = shown(None, None, None, Some(60.0));
+    let batch = ui.core().handle_event(Event::ColumnResized {
+        id: the_table(&ui),
+        column: crate::protocol::ColumnId(1),
+        width: 150.0,
+    });
+    ui.apply_mutations(batch);
+    ui.flush();
+    assert_eq!(first(&ui), (150.0, 60.0, None));
+}
+
+/// `n` rows with a view in them whose text wraps in the width left.
+fn wrapping(n: u32) -> HeadlessUi {
+    run(macos(), 200.0, 400.0, move || {
+        Table::new(move || vms(n), |vm: &Vm| vm.id)
+            .column(TableColumn::new("note", "Note", |vm: &Vm| {
+                let text = format!("vm {} has a note of several words that wraps", vm.id);
+                Cell::view(move || Text::new(text.clone()).wrap())
+            }))
+            .into()
+    })
+}
+
+/// Rows measured at another width of their column, and out of view since,
+/// are estimates again: the scroll range does not keep heights that no row
+/// has any more. The topmost row stays where it is (W6-BF).
+#[test]
+fn heights_measured_at_another_width_are_forgotten() {
+    let window = crate::protocol::WindowId(1);
+    let mut ui = wrapping(300);
+    let table = the_table(&ui);
+    let narrow = ui.table(table).height_of(0);
+    ui.scroll_table_to_offset(table, 6_000.0);
+    assert!(ui.table(table).row(0).is_none(), "out of view");
+    assert_eq!(ui.table(table).height_of(0), narrow, "kept");
+    let anchor = ui.table(table).anchor().expect("a topmost row");
+    ui.resize(window, 900.0, 400.0);
+    let t = ui.table(table);
+    assert_eq!(t.anchor(), Some(anchor), "the topmost row does not move");
+    let estimate = t.model.as_ref().unwrap().row_height;
+    assert_eq!(t.height_of(0), estimate);
+    let wide = t.height_of(anchor.0);
+    assert!(wide < narrow, "{wide} of {narrow}");
+    // The core places its rows by the same heights.
+    let label = ui.find_by_text(&format!(
+        "vm {} has a note of several words that wraps",
+        anchor.0
+    ));
+    let (frame, _) = ui.host_placement(label.expect("its text")).unwrap();
+    let top = ui.table(table).top_of(anchor.0) - ui.table(table).offset();
+    assert!(
+        frame.y >= top as f32 - 0.5 && frame.y + frame.height <= top as f32 + wide + 0.5,
+        "{frame:?} in the row at {top}"
+    );
+}
+
+/// What a step of a live resize costs is by the rows held, not by how many
+/// were measured before: they are forgotten once.
+#[test]
+fn a_live_resize_forgets_measured_heights_once() {
+    let window = crate::protocol::WindowId(1);
+    let mut ui = wrapping(600);
+    let table = the_table(&ui);
+    for top in (0..600).step_by(15) {
+        ui.scroll_table_to(table, top);
+    }
+    ui.scroll_table_to(table, 300);
+    let mut forgotten = Vec::new();
+    for step in 1..=20 {
+        ui.resize(window, 200.0 + 10.0 * step as f32, 400.0);
+        forgotten.push(ui.table(table).forgotten());
+    }
+    assert_eq!(forgotten, [1; 20], "at the first step");
+    // Rows that wrap are measured and go, at one width: once more.
+    ui.resize(window, 200.0, 400.0);
+    assert_eq!(ui.table(table).forgotten(), 1);
+    ui.scroll_table_to(table, 500);
+    ui.resize(window, 210.0, 400.0);
+    ui.resize(window, 220.0, 400.0);
+    assert_eq!(ui.table(table).forgotten(), 2);
+}
+
+/// The backend sets its metrics again when a table's inset is another one
+/// (GTK's scroll bar setting): a table on screen follows.
+#[test]
+fn an_open_table_follows_a_new_inset() {
+    use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
+    use crate::protocol::{
+        Appearance, ControlSize, Rgba, SystemColor, TableLook, TableStyle, TextStyle,
+    };
+    struct Kept(f32);
+    impl PlatformMetrics for Kept {
+        fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+            DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> crate::theme::Platform {
+            crate::theme::Platform::MacOS
+        }
+        fn table_inset(&self, _: TableStyle, _: Option<&TableLook>) -> f32 {
+            self.0
+        }
+    }
+    let layout = signal(TableLayout::default());
+    let window = Window::new("t", move || three_columns(layout)).size(480.0, 400.0);
+    let app = App::new().window(window).theme(macos());
+    let rust = HeadlessUi::with_metrics(app, Kept(0.0));
+    // An ops client's first batch comes before the core starts.
+    let core = crate::UiCore::new(App::new());
+    core.set_metrics(Kept(0.0));
+    core.set_capabilities(crate::headless::headless_capabilities());
+    core.apply_ops(&a_client_table()).expect("the ops");
+    let mut client = HeadlessUi::from_core(core, crate::headless::headless_capabilities());
+    let batch = client.core().init();
+    client.apply_mutations(batch);
+    client.flush();
+    for (whose, mut ui) in [("rust", rust), ("client", client)] {
+        assert_eq!(sent_widths(&ui).iter().sum::<f32>(), 480.0, "{whose}");
+        for (kept, room) in [(16.0, 464.0), (0.0, 480.0)] {
+            ui.core().set_metrics(Kept(kept));
+            ui.flush();
+            let width = sent_widths(&ui).iter().sum::<f32>();
+            assert_eq!(width, room, "{whose}: {kept} kept");
+        }
+    }
+}
+
+/// A window of 480 points filled by a table of two columns.
+fn a_client_table() -> Vec<crate::tree::Op> {
+    use crate::tree::composite::{CompositeKind, Value};
+    use crate::tree::{NodeId, NodeKind, Op, WindowOptions};
+    let id = NodeId(1);
+    let column = |key: &str| {
+        let text = |t: &str| Value::Text(t.into());
+        Value::Record(vec![("key".into(), text(key)), ("title".into(), text(key))])
+    };
+    vec![
+        Op::CreateNode {
+            id,
+            kind: NodeKind::Composite(CompositeKind::named("Table")),
+        },
+        Op::SetCompositeProp {
+            id,
+            name: "columns".into(),
+            value: Value::List(vec![column("a"), column("b")]),
+        },
+        Op::OpenWindow {
+            window: crate::protocol::WindowId(1),
+            options: WindowOptions::new("t").size(480.0, 400.0),
+            root: id,
+        },
+    ]
+}
+
+/// The padding a platform's own table style puts round its rows is not the
+/// columns' to share, nor is a scroll bar beside them.
+#[test]
+fn flexible_columns_leave_the_platforms_padding() {
+    use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics, ScrollMetrics};
+    use crate::protocol::{
+        Appearance, ControlSize, Rgba, SystemColor, TableLook, TableStyle, TextStyle,
+    };
+    struct Padded;
+    impl PlatformMetrics for Padded {
+        fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+            DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> crate::theme::Platform {
+            crate::theme::Platform::MacOS
+        }
+        fn scroll_metrics(&self) -> ScrollMetrics {
+            ScrollMetrics::new(15.0, false)
+        }
+        fn table_inset(&self, _: TableStyle, look: Option<&TableLook>) -> f32 {
+            let padding = if look.is_some() { 0.0 } else { 32.0 };
+            padding + self.scroll_metrics().reserved()
+        }
+    }
+    let room = |theme: Theme| {
+        let layout = signal(TableLayout::default());
+        let window = Window::new("t", move || three_columns(layout)).size(480.0, 400.0);
+        let ui = HeadlessUi::with_metrics(App::new().window(window).theme(theme), Padded);
+        sent_widths(&ui).iter().sum::<f32>()
+    };
+    assert_eq!(room(macos()), 480.0 - 32.0 - 15.0, "AppKit's own style");
+    let kit = crate::theme::DesignKit::aluminium().build();
+    assert_eq!(room(kit), 480.0 - 15.0, "drawn");
 }

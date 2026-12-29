@@ -663,7 +663,10 @@ fn a_crash_before_commit_retries_the_apps_load() {
     p.load(site.url("interrupted"));
     let first = site.request(&mut p, "interrupted");
     p.post("waiting");
-    assert!(super::web_view::declaring(&p.driver.session().shared, id));
+    // The server can have the request before WebView2 says that it starts.
+    assert!(p.driver.pump_until(WAIT, |d| {
+        super::web_view::declaring(&d.session().shared, id)
+    }));
     assert_eq!(super::web_view::queued(&p.driver.session().shared, id), 1);
     assert!(end_browser() > 0, "no browser process");
     assert!(p.driver.pump_until(WAIT, |d| {
@@ -671,7 +674,9 @@ fn a_crash_before_commit_retries_the_apps_load() {
     }));
     drop(first);
     let retry = site.request(&mut p, "interrupted");
-    assert!(super::web_view::declaring(&p.driver.session().shared, id));
+    assert!(p.driver.pump_until(WAIT, |d| {
+        super::web_view::declaring(&d.session().shared, id)
+    }));
     assert_eq!(super::web_view::queued(&p.driver.session().shared, id), 1);
     bridge_tests::respond(retry, &bridge_tests::html("interrupted"));
     p.wait_loaded("/interrupted");

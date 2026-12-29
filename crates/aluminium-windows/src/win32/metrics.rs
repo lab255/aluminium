@@ -15,7 +15,7 @@ use std::ffi::c_void;
 
 use aluminium_core::metrics::{ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, Rgba, Size, SystemColor, TextStyle, WidgetKind,
+    Appearance, ControlSize, Rgba, Size, SystemColor, TableLook, TableStyle, TextStyle, WidgetKind,
 };
 use aluminium_core::{ControlMetrics, DefaultMetrics, LayoutMetrics, PlatformMetrics};
 
@@ -188,6 +188,14 @@ impl PlatformMetrics for Win32Metrics {
     /// leaves the clearance out.
     fn scroll_metrics(&self) -> ScrollMetrics {
         ScrollMetrics::OVERLAY.with_clearance(super::overlay_scroll::CLEARANCE)
+    }
+
+    /// A table's scroll indicator lies over the rows, and the focus ring of
+    /// a row stops short of it: the columns end there too, or the ring runs
+    /// into the last one's text. Also while the rows fit, so the columns do
+    /// not move as rows come and go.
+    fn table_inset(&self, _: TableStyle, _: Option<&TableLook>) -> f32 {
+        super::overlay_scroll::CLEARANCE
     }
 
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {

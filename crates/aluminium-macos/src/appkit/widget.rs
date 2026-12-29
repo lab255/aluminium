@@ -271,7 +271,7 @@ impl Shared {
         let action = Some(sel!(aluAction:));
 
         let widget = match kind {
-            WidgetKind::Label => text::create_label(mtm),
+            WidgetKind::Label => text::create_label(mtm, id),
             WidgetKind::Button => button::create_button(mtm, target, action),
             WidgetKind::TextInput => text::create_text_input(mtm, &delegate, target, action),
             WidgetKind::SecureInput => text::create_secure_input(mtm, &delegate, target, action),

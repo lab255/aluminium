@@ -365,12 +365,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             if !badges.is_empty() {
                 list = list.accessory(move |key| {
                     let badge = badges.iter().find(|(k, _)| k == key)?.1.clone();
-                    let key = key.clone();
-                    let selected = move || {
-                        !settings_page.is_some_and(|page| page.get())
-                            && selection.with(|s| s.as_ref() == Some(&key))
-                    };
-                    Some(badge_view(badge, selected))
+                    Some(badge_view(badge))
                 });
             }
             column = column.child(View::from(list).at(Place::part(&place, "list")));
@@ -430,39 +425,39 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
 /// list shows a count as plain secondary text (a filled pill there means
 /// unread or attention); GNOME's sidebars and Windows' navigation views show
 /// it as a pill (an InfoBadge on Windows), on the theme's badge style.
-/// A plain count on the `selected` row takes the row's label colour, since
-/// secondary text on the selection fill is too faint to read (3.95:1 in
-/// macOS dark). In a design kit the label is not solved on that fill, so
-/// while the row draws it (its list has focus) the count takes the selected
-/// label, as the row's title does.
-fn badge_view(badge: Bound<String>, selected: impl Fn() -> bool + 'static) -> View {
+/// A plain count on the selected row takes the colour of the row's title,
+/// with the list's focus and without it, since secondary text on the
+/// selection fill is too faint to read (3.95:1 in macOS dark).
+fn badge_view(badge: Bound<String>) -> View {
     let text = badge.clone();
     let hidden = move || badge.get().is_empty();
     let theme = use_theme();
     // Read in the accessory's scope, where the count is mounted.
     let on_selection = || {
         crate::reactive::use_context::<crate::components::content::DrawnState>()
-            .is_some_and(|row| row.get() == ControlState::Selected)
+            .and_then(|row| row.on_selection())
     };
+    let plain = untrack(|| theme.with(|t| !badge_is_pill(t.idiom.platform)));
+    let mut count = Text::dynamic(move || text.get())
+        .text_style(TextRole::Caption)
+        .dynamic_color(move || {
+            theme.with(|t| match badge_is_pill(t.idiom.platform) {
+                true => (t.components.badge.rest.foreground).unwrap_or(ColorToken::OnAccent.into()),
+                false => on_selection()
+                    .map_or(ColorToken::SecondaryLabel.into(), crate::theme::Color::from),
+            })
+        });
+    if plain {
+        count
+            .el_mut()
+            .handlers
+            .set_row_text(crate::rows::RowText::Title);
+    }
     let surface = crate::components::content::paint_with(
         Surface::new()
             .padding((Space::Xs, Space::Xxs))
             .hidden(hidden)
-            .child(
-                Text::dynamic(move || text.get())
-                    .text_style(TextRole::Caption)
-                    .dynamic_color(move || {
-                        theme.with(|t| match badge_is_pill(t.idiom.platform) {
-                            true => (t.components.badge.rest.foreground)
-                                .unwrap_or(ColorToken::OnAccent.into()),
-                            false if t.native_palette.is_none() && on_selection() => {
-                                ColorToken::SelectedLabel.into()
-                            }
-                            false if selected() => ColorToken::Label.into(),
-                            false => ColorToken::SecondaryLabel.into(),
-                        })
-                    }),
-            ),
+            .child(count),
         |t| match badge_is_pill(t.idiom.platform) {
             true => t.components.badge,
             false => ComponentStyle::default(),

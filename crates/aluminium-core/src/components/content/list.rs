@@ -1852,22 +1852,29 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
     };
     let hosted: table::HostedFn<T> = {
         let row = row.clone();
+        let look = {
+            let theme = theme.clone();
+            memo(move || RowLook::resolve(&theme, list_style))
+        };
         Rc::new(move |item: &T| {
             let ListRow { props, accessory } = row(item);
-            let view: Option<View> = match (accessory, props.detail) {
-                (Some(a), Some(d)) => Some(Row::new().child(Text::new(d)).child(a).into()),
-                (Some(a), None) => Some(a),
-                (None, Some(d)) => Some(Text::new(d).color(ColorToken::SecondaryLabel).into()),
-                (None, None) => None,
-            };
-            let cell = RefCell::new(view);
-            match cell.borrow().is_some() {
-                true => {}
-                false => return Vec::new(),
+            if accessory.is_none() && props.detail.is_none() {
+                return Vec::new();
             }
+            let parts = RefCell::new((accessory, props.detail));
+            // Runs in the mounted cell's scope: what it makes follows the
+            // row's state, as a composed row's accessory does.
             let build: Rc<dyn Fn() -> View> = Rc::new(move || {
-                cell.borrow_mut()
-                    .take()
+                let state = crate::reactive::use_context::<table::HostedRowState>().map_or_else(
+                    || Rc::new(|| ControlState::Rest) as Rc<dyn Fn() -> ControlState>,
+                    |s| s.0,
+                );
+                crate::reactive::provide_context(DrawnState {
+                    state: state.clone(),
+                    look,
+                });
+                let (accessory, detail) = parts.take();
+                row_trailing(detail, accessory, look, &state, Space::Control)
                     .unwrap_or_else(|| Column::new().into())
             });
             vec![(ColumnId(1), build)]
@@ -2007,6 +2014,8 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
                 look.map(|l| in_box(&theme, l))
             })
         },
+        // Its one column fills the table.
+        shown_width: None,
     });
     // In the list's box, the rows inset as the composed list's are
     // (`inset`): they fall at the same frames either way.
@@ -2345,12 +2354,54 @@ fn in_box(theme: &ThemeHandle, mut look: crate::protocol::TableLook) -> crate::p
 /// The state a row is drawn in, for a view in it (a sidebar's badge) whose
 /// colour depends on the row's fill: context of the accessory's scope.
 #[derive(Clone)]
-pub(crate) struct DrawnState(Rc<dyn Fn() -> ControlState>);
+pub(crate) struct DrawnState {
+    state: Rc<dyn Fn() -> ControlState>,
+    look: Memo<RowLook>,
+}
 
 impl DrawnState {
-    /// The state now (tracked).
-    pub(crate) fn get(&self) -> ControlState {
-        (self.0)()
+    /// The colour the row's title is drawn in while the row draws a
+    /// selection, `None` while it draws none (tracked).
+    pub(crate) fn on_selection(&self) -> Option<ColorValue> {
+        let state = (self.state)();
+        matches!(state, ControlState::Selected | ControlState::Pressed)
+            .then(|| self.look.with(|l| l.paint(state).title))
+    }
+}
+
+/// `text` where it reads on a selected row's `fill`, else `title`, the
+/// row's title on the same fill: a secondary label is solved for the
+/// list's background, and on the platforms' grey selections it is under
+/// 4.5:1 (3.75:1 on macOS, 3.10:1 on GNOME). System colours are taken at
+/// their reference values. Tracked.
+fn legible_on_selection(
+    theme: &ThemeHandle,
+    list_style: ListStyle,
+    (text, title, fill): (ColorValue, ColorValue, ColorValue),
+) -> ColorValue {
+    use crate::theme::kit::color_space::{composite, contrast_ratio};
+    use crate::theme::kit::{reference_system_color, ContrastClass};
+    if text == title {
+        return text;
+    }
+    let (appearance, increase) = (theme.appearance(), theme.increase_contrast());
+    let platform = theme.with(|t| t.idiom.platform);
+    let concrete = |c: ColorValue| match c {
+        ColorValue::Rgba(c) => c,
+        ColorValue::System(s) => reference_system_color(platform, s, appearance, increase),
+    };
+    let token = |t: ColorToken| concrete(theme.resolve(t));
+    let list = match list_style {
+        ListStyle::Sidebar => ColorToken::SidebarBackground,
+        _ => ColorToken::ControlBackground,
+    };
+    let under = composite(token(list), token(ColorToken::WindowBackground));
+    let fill = composite(concrete(fill), under);
+    let ratio = |c| contrast_ratio(composite(concrete(c), fill), fill);
+    // A title that reads no better changes nothing.
+    match ratio(text) >= ContrastClass::TextOnFill.minimum(false) || ratio(title) <= ratio(text) {
+        true => text,
+        false => title,
     }
 }
 
@@ -2483,6 +2534,10 @@ impl RowLook {
                 indicator: theme.resolve(mark),
             }
         };
+        let on_selection = |p: RowPaint| RowPaint {
+            subtitle: legible_on_selection(theme, list_style, (p.subtitle, p.title, p.background)),
+            ..p
+        };
         Self {
             height,
             icon,
@@ -2493,18 +2548,18 @@ impl RowLook {
             indicator,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
             hovered: paint(ControlState::Hover, ColorToken::SecondaryLabel),
-            selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
+            selected: on_selection(paint(ControlState::Selected, ColorToken::SelectedLabel)),
             // A style whose unfocused selection takes the selected text
             // (Fluent's) gives the subtitle that colour too under high
             // contrast, on the system's selection fill.
-            unfocused: paint(
+            unfocused: on_selection(paint(
                 ControlState::Pressed,
                 if high && style.pressed.foreground == Some(ColorToken::SelectedLabel.into()) {
                     ColorToken::SelectedLabel
                 } else {
                     ColorToken::SecondaryLabel
                 },
-            ),
+            )),
             focused: paint(ControlState::Focused, ColorToken::SecondaryLabel),
             disabled: RowPaint {
                 // The style's own disabled colour, else the dimmed label.
@@ -2639,6 +2694,39 @@ fn holds_number_input(view: &View) -> bool {
     }
 }
 
+/// What a row shows at its trailing edge: its detail, in the subtitle's
+/// colour, which follows the row's state, before any accessory (review
+/// r1 #4). The same for the composed and the native list.
+fn row_trailing(
+    detail: Option<String>,
+    accessory: Option<View>,
+    look: Memo<RowLook>,
+    row_state: &Rc<dyn Fn() -> ControlState>,
+    gap: impl Into<Length>,
+) -> Option<View> {
+    let Some(detail) = detail else {
+        return accessory;
+    };
+    let mut detail = Text::new(detail);
+    detail
+        .el_mut()
+        .handlers
+        .set_row_text(crate::rows::RowText::Detail);
+    let detail: View = row_prop(detail, Prop::TextColor(None), look, row_state, |p| {
+        Prop::TextColor(Some(p.subtitle))
+    })
+    .into();
+    Some(match accessory {
+        None => detail,
+        Some(accessory) => Row::new()
+            .align(Align::Center)
+            .gap(gap)
+            .child(detail)
+            .child(accessory)
+            .into(),
+    })
+}
+
 /// A row's texts with a [`shrinkable`] `accessory` after them, `gap` apart.
 fn beside_accessory(mut texts: Column, gap: f32, accessory: View) -> Row {
     texts.el_mut().style.flex_shrink = TEXT_SHRINK;
@@ -2761,30 +2849,7 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
             .into(),
         );
     }
-    // The detail in the subtitle's colour, which follows the row's state,
-    // before any accessory (review r1 #4).
-    let accessory = match (props.detail.take(), accessory) {
-        (None, accessory) => accessory,
-        (Some(detail), accessory) => {
-            let detail: View = row_prop(
-                Text::new(detail),
-                Prop::TextColor(None),
-                look,
-                &row_state,
-                |p| Prop::TextColor(Some(p.subtitle)),
-            )
-            .into();
-            Some(match accessory {
-                None => detail,
-                Some(accessory) => Row::new()
-                    .align(Align::Center)
-                    .gap(l.gap)
-                    .child(detail)
-                    .child(accessory)
-                    .into(),
-            })
-        }
-    };
+    let accessory = row_trailing(props.detail.take(), accessory, look, &row_state, l.gap);
     let inset_vertical = match props.subtitle {
         Some(_) => l.subtitle_inset_vertical,
         None => l.inset_vertical,
@@ -2823,7 +2888,10 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
             Some(accessory) => {
                 // Rows are built in one scope, so the row's state is context
                 // of a scope of the accessory's own.
-                let drawn = DrawnState(row_state.clone());
+                let drawn = DrawnState {
+                    state: row_state.clone(),
+                    look,
+                };
                 let accessory = super::scoped(move || {
                     crate::reactive::provide_context(drawn);
                     shrinkable(accessory)
@@ -2899,4 +2967,92 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         surface = surface.child(selection_indicator(size, look, &row_state));
     }
     tagged(surface, tags::LIST_ROW).into()
+}
+
+#[cfg(test)]
+mod selection_contrast_tests {
+    use super::*;
+    use crate::headless::HeadlessUi;
+    use crate::protocol::{Appearance, Environment, Rgba};
+    use crate::theme::kit::color_space::{composite, contrast_ratio};
+    use crate::theme::kit::{built_in_kits, reference_system_color, ContrastClass};
+    use crate::theme::{Platform, Theme};
+
+    /// Every built-in theme with the platform it is measured on.
+    fn themes() -> Vec<(Rc<Theme>, Platform)> {
+        let mut out = Vec::new();
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            out.push((Rc::new(Theme::for_platform(platform)), platform));
+            out.push((Rc::new(Theme::aluminium()), platform));
+            for kit in built_in_kits() {
+                out.push((Rc::new(kit.build_for(platform)), platform));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_text_of_a_selected_row_reads_on_its_fill() {
+        let mut failed = Vec::new();
+        for (theme, platform) in themes() {
+            let name = theme.name.clone();
+            let slot: Rc<RefCell<Option<ThemeHandle>>> = Rc::default();
+            let keep = slot.clone();
+            let app = crate::App::new()
+                .window(crate::Window::new("t", move || {
+                    *keep.borrow_mut() = Some(use_theme());
+                    Column::new().into()
+                }))
+                .theme((*theme).clone());
+            let mut ui = HeadlessUi::new(app);
+            let handle = slot.borrow_mut().take().unwrap();
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                for increase in [false, true] {
+                    ui.set_appearance(appearance);
+                    ui.set_environment(Environment {
+                        increase_contrast: increase,
+                        ..Default::default()
+                    });
+                    ui.flush();
+                    let concrete = |c: ColorValue| -> Rgba {
+                        match c {
+                            ColorValue::Rgba(c) => c,
+                            ColorValue::System(s) => {
+                                reference_system_color(platform, s, appearance, increase)
+                            }
+                        }
+                    };
+                    for style in [ListStyle::Plain, ListStyle::Pane, ListStyle::Sidebar] {
+                        let look = untrack(|| RowLook::resolve(&handle, style));
+                        let under = match style {
+                            ListStyle::Sidebar => ColorToken::SidebarBackground,
+                            _ => ColorToken::ControlBackground,
+                        };
+                        let window = concrete(handle.resolve(ColorToken::WindowBackground));
+                        let under = composite(concrete(handle.resolve(under)), window);
+                        for (state, p) in
+                            [("focused", look.selected), ("unfocused", look.unfocused)]
+                        {
+                            let fill = composite(concrete(p.background), under);
+                            for (text, c) in [("title", p.title), ("subtitle", p.subtitle)] {
+                                let ratio = contrast_ratio(composite(concrete(c), fill), fill);
+                                if ratio < ContrastClass::TextOnFill.minimum(false) {
+                                    failed.push(format!(
+                                        "{name} on {platform:?}, {appearance:?}, more contrast \
+                                         {increase}, {style:?}, {state}: the {text} is {ratio:.2}:1"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{}:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
 }

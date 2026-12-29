@@ -16,12 +16,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aluminium_core::components::content::{BuildRows, Cell, List, ListRow, Table, TableColumn};
+use aluminium_core::components::content::{
+    BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
+};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
-use aluminium_core::theme::{TextRole, ThemePlace};
-use aluminium_core::TextInput;
+use aluminium_core::theme::{Length, TextRole, ThemePlace};
+use aluminium_core::tree::composite::{CompositeKind, Value};
+use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
+use aluminium_core::{TextInput, UiCore};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 
@@ -96,6 +100,14 @@ pub const CASES: &[Case] = &[
     (
         "table_scrolls_and_selects_with_overlay_scrolling_off",
         scrolls_and_selects_with_overlay_scrolling_off,
+    ),
+    (
+        "table_an_open_table_follows_the_scroll_bar_setting",
+        an_open_table_follows_the_scroll_bar_setting,
+    ),
+    (
+        "table_a_resize_forgets_heights_and_keeps_the_topmost_row",
+        a_resize_forgets_heights_and_keeps_the_topmost_row,
     ),
     (
         "table_cell_text_lines_up_under_the_header_titles",
@@ -1014,15 +1026,40 @@ fn an_atspi_client_scrolling_the_bar_reaches_the_core() {
     assert!((100..200).contains(&top), "half way: {top}");
 }
 
-/// With overlay scrolling off (classic scroll bars that take width), the
-/// table still scrolls, selects and draws whole rows; the last column ends
-/// inside the rows' area.
+/// `gtk-overlay-scrolling` is every test's: put back, also after a failure.
+struct OverlayScrolling(gtk4::Settings, bool);
+
+impl OverlayScrolling {
+    fn hold() -> Self {
+        let settings = gtk4::Settings::default().expect("GTK settings");
+        let was = settings.is_gtk_overlay_scrolling();
+        OverlayScrolling(settings, was)
+    }
+
+    fn set(&self, on: bool) {
+        self.0.set_gtk_overlay_scrolling(on);
+    }
+}
+
+impl Drop for OverlayScrolling {
+    fn drop(&mut self) {
+        self.set(self.1);
+    }
+}
+
+/// With overlay scrolling off (`gtk-overlay-scrolling`, the user's setting:
+/// classic scroll bars that take width), the table still scrolls, selects
+/// and draws whole rows; the last column ends inside the rows' area.
 fn scrolls_and_selects_with_overlay_scrolling_off() {
+    let setting = OverlayScrolling::hold();
+    setting.set(false);
     let (mut d, id) = three_hundred();
     let scrolled = d.table_scrolled(id).unwrap();
-    scrolled.set_overlay_scrolling(false);
     d.pump(SETTLE);
-    assert!(!scrolled.is_overlay_scrolling());
+    assert!(
+        !scrolled.vscrollbar().has_css_class("overlay-indicator"),
+        "the scroll bar stands beside the rows"
+    );
     assert!(d.wheel_table(id, 4).unwrap());
     let top = assert_scrolled(&mut d, id, "wheel, overlay scrolling off");
     d.click_table_row(id, top + 1, Modifiers::NONE).unwrap();
@@ -1033,6 +1070,14 @@ fn scrolls_and_selects_with_overlay_scrolling_off() {
     let columns = d.table_text_columns(id).unwrap();
     let bar = scrolled.vscrollbar();
     let rows_right = scrolled.width() as f32 - bar.width() as f32;
+    // The columns fill the rows' area to the scroll bar and no further.
+    let across = scrolled.hadjustment();
+    assert!(
+        (across.upper() - across.page_size()).abs() < 1.0,
+        "the columns are {} wide in {}",
+        across.upper(),
+        across.page_size()
+    );
     for column in &columns {
         for (_, _, end) in &column.cells {
             assert!(
@@ -1042,6 +1087,182 @@ fn scrolls_and_selects_with_overlay_scrolling_off() {
             );
         }
     }
+}
+
+/// The user's scroll bar setting changes while the table is open: the
+/// columns make room for the bar, and take the room back, and end where the
+/// rows' area does, also where each is a fraction of a pixel. So does a table
+/// of an ops client, whose first batch comes before the core starts.
+fn an_open_table_follows_the_scroll_bar_setting() {
+    let setting = OverlayScrolling::hold();
+    setting.set(true);
+    let app = boot(
+        App::new().window(
+            Window::new("Machines", || {
+                let column = |id: &str| {
+                    TableColumn::new(id, id, |i: &u32| Cell::text(format!("Machine {i}"))).width(
+                        TableColumnWidth::Flexible {
+                            min: None,
+                            ideal: Some(Length::Points(150.1)),
+                            max: None,
+                        },
+                    )
+                };
+                Table::new(|| (0..300u32).collect(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(column("a"))
+                    .column(column("b"))
+                    .column(column("c"))
+                    .column(column("d"))
+                    .into()
+            })
+            .size(602.0, 400.0),
+        ),
+    );
+    follows_the_scroll_bar_setting("rust", app, &setting);
+    setting.set(true);
+    let core = UiCore::new(App::new());
+    core.apply_ops(&a_client_table()).expect("the ops");
+    let mut client = GtkTestDriver::from_core(core).expect("GTK driver");
+    client.pump(SETTLE);
+    follows_the_scroll_bar_setting("client", client, &setting);
+}
+
+/// [`an_open_table_follows_the_scroll_bar_setting`], for the table of `d`.
+fn follows_the_scroll_bar_setting(whose: &str, mut d: GtkTestDriver, setting: &OverlayScrolling) {
+    let id = table_of(&d);
+    let scrolled = d.table_scrolled(id).unwrap();
+    let mut check = |bar: bool| {
+        d.pump(SETTLE);
+        let across = scrolled.hadjustment();
+        let taken = match bar {
+            true => scrolled.vscrollbar().width(),
+            false => 0,
+        };
+        println!(
+            "{whose}, bar {bar} ({taken} wide): columns {} in {} of {}",
+            across.upper(),
+            across.page_size(),
+            scrolled.width()
+        );
+        assert_eq!(bar, taken > 0, "{whose}: a bar beside the rows");
+        assert!(
+            across.upper() <= across.page_size(),
+            "{whose}, bar {bar}: nothing scrolls sideways"
+        );
+        let mut columns = 0;
+        let view = d.table_view(id).unwrap();
+        let view = view.downcast::<gtk4::ColumnView>().expect("a column view");
+        for column in view.columns().iter::<gtk4::ColumnViewColumn>() {
+            columns += column.unwrap().fixed_width();
+        }
+        // The bar's own border is not in its width.
+        let room = across.page_size();
+        assert!(
+            (f64::from(scrolled.width() - taken) - room).abs() <= 2.0,
+            "{whose}, bar {bar}: {room} left beside {taken}"
+        );
+        assert_eq!(
+            f64::from(columns),
+            room,
+            "{whose}, bar {bar}: the columns end at the edge"
+        );
+    };
+    check(false);
+    setting.set(false);
+    check(true);
+    setting.set(true);
+    check(false);
+    // A change that comes as the window goes does not hold up its end.
+    setting.set(false);
+    drop(d);
+}
+
+/// A window of 602 points filled by a table of four columns and 300 rows.
+fn a_client_table() -> Vec<Op> {
+    let text = |t: &str| Value::Text(t.into());
+    let id = NodeId(1);
+    let column =
+        |key: &str| Value::Record(vec![("key".into(), text(key)), ("title".into(), text(key))]);
+    let row = |i: u32| {
+        let cells = Value::List(vec![text(&format!("Machine {i}")); 4]);
+        Value::Record(vec![
+            ("key".into(), text(&i.to_string())),
+            ("cells".into(), cells),
+        ])
+    };
+    let prop = |name: &str, value| Op::SetCompositeProp {
+        id,
+        name: name.into(),
+        value,
+    };
+    vec![
+        Op::CreateNode {
+            id,
+            kind: NodeKind::Composite(CompositeKind::named("Table")),
+        },
+        prop(
+            "columns",
+            Value::List(["a", "b", "c", "d"].map(column).into()),
+        ),
+        prop("items", Value::List((0..300).map(row).collect())),
+        Op::OpenWindow {
+            window: W,
+            options: WindowOptions::new("Machines").size(602.0, 400.0),
+            root: id,
+        },
+    ]
+}
+
+/// Rows measured while a column was narrow, and gone since, do not keep
+/// their heights when it is wide; the topmost row stays where it is on
+/// screen (W6-BF).
+fn a_resize_forgets_heights_and_keeps_the_topmost_row() {
+    let mut d = boot(
+        App::new().window(
+            Window::new("Notes", || {
+                Table::new(|| (0..300u32).collect(), |i: &u32| *i)
+                    .label("Notes")
+                    .column(TableColumn::new("note", "Note", |i: &u32| {
+                        let text = format!("Machine {i} has a note. {}", "Many words. ".repeat(12));
+                        Cell::view(move || Text::new(text.clone()).wrap())
+                    }))
+                    .into()
+            })
+            .size(200.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    d.scroll_table(id, 150).unwrap();
+    d.pump(SETTLE);
+    // Partly scrolled past.
+    let down = d.table_scrolled(id).unwrap().vadjustment();
+    down.set_value(down.value() + 7.0);
+    d.pump(SETTLE);
+    let first = |d: &mut GtkTestDriver| {
+        let frames = d.presented(id).unwrap();
+        let row = &frames.last().expect("a frame").rows[0];
+        (row.index, row.y, row.height)
+    };
+    let extent = |d: &GtkTestDriver| d.table_scrolled(id).unwrap().vadjustment().upper();
+    let (index, y, tall) = first(&mut d);
+    let before = extent(&d);
+    d.resize_window(W, 1_400.0, 400.0).unwrap();
+    d.pump(SETTLE);
+    let (index_after, y_after, low) = first(&mut d);
+    println!("row {index} at {y}, {tall} tall; then {index_after} at {y_after}, {low} tall");
+    println!("extent {before}, then {}", extent(&d));
+    println!("view {} wide", d.table_view(id).unwrap().width());
+    assert!(y < 0.0, "the topmost row is cut");
+    assert_eq!(index_after, index);
+    assert!((y_after - y).abs() <= 1.0, "moved from {y} to {y_after}");
+    assert!(low < tall, "the text wrapped before only");
+    // The header is not in it.
+    assert!(
+        extent(&d) <= 300.0 * f64::from(low) + 1.0,
+        "{} for 300 rows of {low}: heights of the old width",
+        extent(&d)
+    );
 }
 
 // ---------------------------------------------------------------------------

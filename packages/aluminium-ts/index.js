@@ -50,7 +50,7 @@ import {
 import { schema } from './schema.js';
 import * as shell from './shell.js';
 import { heldCells } from './rows.js';
-import { cellInput, framesDue, isFrameTimer } from './cells.js';
+import { cellInput, isNodeTimer, nodeTimer } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
 import * as ui from './ui.js';
@@ -478,6 +478,12 @@ function emitSelection(id, op) {
   schedule();
 }
 
+/** Tell the core once more that `value` is what `m` has selected: the user
+ *  chose a row that the app has taken away meanwhile. */
+function selectAgain(m, value) {
+  emitSelection(m.id, { SetCompositeProp: { id: m.id, name: 'selected', value } });
+}
+
 /** Ops for a batch of their own, after the one that is queued. */
 let apart = [];
 
@@ -517,6 +523,9 @@ const again = new Set();
 
 let turns = 0;
 let inTurn = false;
+/** The number of the batch that what is queued now goes in. */
+let batches = 0;
+const batchNow = () => batches;
 
 /** The flush that runs what `beforeFlush` queued, by its number; else 0. */
 const flushTurn = () => (inTurn ? turns : 0);
@@ -559,6 +568,7 @@ function flushOps(within = false) {
   sendFocus();
   let ops = pending;
   pending = [];
+  batches++;
   if (within && others.size > 0) {
     pending = ops.filter(ofOthers);
     ops = ops.filter((op) => !ofOthers(op));
@@ -2175,6 +2185,14 @@ function editsAnother(old, view) {
   return before !== now && (isSignal(before) || isSignal(now));
 }
 
+/** Whether the sidebar `m` has a destination with the core's `key`. */
+function hasDestination(m, key) {
+  return ['items', 'footer'].some((name) => {
+    const rows = m.told.get(name)?.List ?? [];
+    return rows.some(({ Record: fields }, i) => (fields.find(([field]) => field === 'key')?.[1].Text ?? String(i)) === key);
+  });
+}
+
 /** Apply the component `view` to the node `m`: see `configure`. */
 function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
@@ -2312,9 +2330,15 @@ function componentEvent(m, seq, kind, subject = m.subject) {
   let [event, payload] = typeof kind === 'string' ? [kind, undefined] : Object.entries(kind)[0];
   const { view } = m;
   if (dev !== null) dev.componentEvent(m, event, payload);
+  m.rows?.acted(event, payload);
   // Each command chosen in it names its rows (see `chosenRows` in shell.js).
   if (event === 'RowMenuShown' || isLate(m, event, subject)) return;
   if (view.adapter && view.adapter.event(m, event, payload)) return;
+  if (event === 'Selected' && view.spec.name === 'Sidebar' && !payload.every((key) => hasDestination(m, key))) {
+    // The core keeps a destination that goes, and says no more of it.
+    if (m.told.has('selected')) selectAgain(m, m.told.get('selected'));
+    return;
+  }
   let value = payload;
   let more;
   if (event === 'TextChanged' && view.spec.clears) {
@@ -3370,7 +3394,7 @@ function dispatch(events) {
     batch(() => {
       if (event.Node) nodeEvent(event.Node);
       else if (event.Window) windowEvent(event.Window.window, event.Window.kind);
-      else if (event.Timer && isFrameTimer(event.Timer.id)) framesDue(event.Timer.id);
+      else if (event.Timer && isNodeTimer(event.Timer.id)) nodeTimer(event.Timer.id);
       else if (event.Timer) {
         const timers = globalThis[TIMERS];
         try {
@@ -3472,6 +3496,8 @@ export const __internals = {
   emitApart,
   emitRaw,
   emitSelection,
+  selectAgain,
+  batchNow,
   sendAgain,
   renumber,
   heard,

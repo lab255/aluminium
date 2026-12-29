@@ -19,6 +19,7 @@
 //! tag the widgets they create for the `polish` assertions ([`tags`]).
 //! See `docs/COMPONENTS.md`.
 
+mod columns;
 mod feedback;
 mod form;
 mod group;

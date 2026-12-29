@@ -127,6 +127,27 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// Columns that share the width end where a row's focus ring does, short of
+/// the scroll indicator: the ring does not run into the last column's text.
+/// With few rows too, so that they stay as rows come and go.
+#[test]
+fn shared_columns_end_clear_of_the_scroll_indicator() {
+    let _serial = serial();
+    for count in [3, 1_000] {
+        let mut driver = start(native(machines(count, false)));
+        let id = table_of(&driver);
+        driver.pump(SETTLE);
+        let tables = driver.session().shared.tables.borrow();
+        let state = &tables.tables[&id].state;
+        let (columns, width) = (state.columns_width(), state.viewport().0);
+        let clear = f64::from(super::super::overlay_scroll::CLEARANCE);
+        assert!(
+            (columns - (width - clear)).abs() < 0.51,
+            "{count} rows: {columns} of {width} points"
+        );
+    }
+}
+
 /// Mount and scroll at 1,000, 100,000 and 1,000,000 rows: each mounts in
 /// bounded time with only the rows in view built, scrolls to its middle,
 /// and draws no placeholder over the first mount. The times are printed

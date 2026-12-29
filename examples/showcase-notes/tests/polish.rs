@@ -85,52 +85,6 @@ const KNOWN: &[Known] = &[
         contains: &["text Rgba { r: 0, g: 0, b: 0, a: 112 }", "(Light)"],
         why: SINCE_9D_MERGE,
     },
-    // In dark, the polish model draws the boxed list's last row on #404040
-    // (macOS) or #424242 (GNOME), where the secondary label (white at 55%)
-    // is 4.41:1 or 4.33:1. Only those two subtitles (the last row of the
-    // Work list and of the search results) on those colours. The app
-    // colours text only with tokens; the boxed style goes with
-    // ListStyle::Pane (TODO(WS-10B2) in main.rs).
-    Known {
-        preset: Some("macos"),
-        assertion: "contrast",
-        contains: &[
-            "\"2 Nov · Ship wave 4. ",
-            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 64, g: 64, b: 64, a: 255 }",
-            "(Dark)",
-        ],
-        why: "WS-9D: the boxed list's last row in the polish model's macOS dark",
-    },
-    Known {
-        preset: Some("macos"),
-        assertion: "contrast",
-        contains: &[
-            "\"Mon · Draft of the 0.4 notes: ",
-            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 64, g: 64, b: 64, a: 255 }",
-            "(Dark)",
-        ],
-        why: "WS-9D: the boxed list's last row in the polish model's macOS dark",
-    },
-    Known {
-        preset: Some("gnome"),
-        assertion: "contrast",
-        contains: &[
-            "\"2 Nov · Ship wave 4. ",
-            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 66, g: 66, b: 66, a: 255 }",
-            "(Dark)",
-        ],
-        why: "WS-9D: the boxed list's last row in the polish model's GNOME dark",
-    },
-    Known {
-        preset: Some("gnome"),
-        assertion: "contrast",
-        contains: &[
-            "\"Mon · Draft of the 0.4 notes: ",
-            "text Rgba { r: 255, g: 255, b: 255, a: 140 } on Rgba { r: 66, g: 66, b: 66, a: 255 }",
-            "(Dark)",
-        ],
-        why: "WS-9D: the boxed list's last row in the polish model's GNOME dark",
-    },
     // A centred empty state's insets are whatever centring leaves.
     Known {
         preset: None,

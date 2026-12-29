@@ -911,7 +911,9 @@ fn the_users_columns_are_reported_and_can_be_given_back() {
         let columns = &ui.table(id).model.as_ref().unwrap().columns;
         columns.iter().map(|c| (c.title.clone(), c.width)).collect()
     };
-    let size = shown(&ui)[1].1;
+    // The other column takes the width the user's leaves.
+    let width: f32 = shown(&ui).iter().map(|c| c.1).sum();
+    let size = width - 200.0;
     let reported = |ui: &mut HeadlessUi| match &heard(ui)[..] {
         [AppEvent::Node {
             kind: NodeEventKind::ColumnsChanged(columns),
@@ -1918,4 +1920,426 @@ fn an_editor_stays_in_a_row_that_may_be_of_something_else() {
         assert!(click(&mut ui), "{way:?}");
         assert_eq!(shown(heard(&mut ui)), Some(2), "{way:?}");
     }
+}
+
+/// `items` (or an edit of the rows) and `selected` in one batch: the
+/// client's selection stands, and is not reported back to it as the
+/// user's.
+#[test]
+fn a_selection_written_with_new_rows_wins() {
+    each(|kind, build_rows| {
+        for (mode, first, then) in [
+            ("Single", &["ada"][..], &["dan"][..]),
+            ("Multiple", &["ada", "bea"][..], &["cyd", "dan"][..]),
+        ] {
+            for (by_edit, rows_first) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let at = format!("{kind}, {build_rows}, {mode}, edit {by_edit}, {rows_first}");
+                let keys = |keys: &[&str]| {
+                    prop(
+                        1,
+                        "selected",
+                        Value::List(keys.iter().map(|k| text(k)).collect()),
+                    )
+                };
+                let mut ui = rows_of(kind, build_rows, &["ada", "bea"]);
+                let listen = Op::Listen {
+                    id: NodeId(1),
+                    events: EventMask::SELECTION,
+                };
+                apply(&mut ui, &[listen]);
+                apply(&mut ui, &[prop(1, "selection", text(mode)), keys(first)]);
+                ui.core().take_app_events();
+                assert_eq!(selected_titles(&ui), first, "{at}: before");
+                let rows = match by_edit {
+                    true => splice(kind, 0, 2, &["bea", "cyd", "dan"]),
+                    false => items(kind, &["bea", "cyd", "dan"]),
+                };
+                let mut ops = vec![rows, keys(then)];
+                if !rows_first {
+                    ops.reverse();
+                }
+                apply(&mut ui, &ops);
+                assert_eq!(ui.core().take_app_events(), [], "{at}: nothing to report");
+                assert_eq!(selected_titles(&ui), then, "{at}");
+            }
+        }
+    });
+}
+
+/// The selected row is deleted and its neighbour selected in one batch, as
+/// a "Delete" command does: the neighbour stays selected, and the client is
+/// told of no selection it did not make.
+#[test]
+fn a_deleted_rows_neighbour_is_selected_with_the_new_rows() {
+    each(|kind, build_rows| {
+        for (by_edit, rows_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let at = format!("{kind}, {build_rows}, edit {by_edit}, {rows_first}");
+            let select = |key: &str| prop(1, "selected", Value::List(vec![text(key)]));
+            let mut ui = rows_of(kind, build_rows, &["ada", "bea", "cyd"]);
+            let listen = Op::Listen {
+                id: NodeId(1),
+                events: EventMask::SELECTION,
+            };
+            apply(&mut ui, &[listen]);
+            apply(
+                &mut ui,
+                &[prop(1, "selection", text("Single")), select("bea")],
+            );
+            ui.core().take_app_events();
+            let rows = match by_edit {
+                true => splice(kind, 1, 1, &[]),
+                false => items(kind, &["ada", "cyd"]),
+            };
+            let mut ops = vec![rows, select("cyd")];
+            if !rows_first {
+                ops.reverse();
+            }
+            apply(&mut ui, &ops);
+            assert_eq!(ui.core().take_app_events(), [], "{at}: nothing to report");
+            assert_eq!(selected_titles(&ui), ["cyd"], "{at}");
+        }
+    });
+}
+
+/// The same in a sidebar, whose destinations are its `items`.
+#[test]
+fn a_destination_written_with_a_sidebars_new_items_wins() {
+    let destinations = |keys: &[&str]| {
+        let records = keys
+            .iter()
+            .map(|k| record(&[("key", text(k)), ("title", text(k))]));
+        prop(1, "items", Value::List(records.collect()))
+    };
+    let select = |key: &str| prop(1, "selected", text(key));
+    for items_first in [false, true] {
+        for next in ["cyd", "dan"] {
+            let mut ui = client(&[
+                create(1, "Sidebar"),
+                destinations(&["ada", "bea", "cyd"]),
+                select("bea"),
+                Op::Listen {
+                    id: NodeId(1),
+                    events: EventMask::SELECTION,
+                },
+                open(1),
+            ]);
+            ui.core().take_app_events();
+            let mut ops = vec![destinations(&["ada", "cyd", "dan"]), select(next)];
+            if !items_first {
+                ops.reverse();
+            }
+            apply(&mut ui, &ops);
+            assert_eq!(ui.core().take_app_events(), [], "{next}, {items_first}");
+            assert_eq!(selected_titles(&ui), [next], "{items_first}");
+        }
+    }
+}
+
+/// What the client hears of the selection while `ops` run.
+fn selections_heard(ui: &mut HeadlessUi, ops: &[Op]) -> Vec<Vec<String>> {
+    apply(ui, ops);
+    let events = ui.core().take_app_events().into_iter();
+    let heard = events.filter_map(|event| match event {
+        AppEvent::Node {
+            kind: NodeEventKind::Selected(keys),
+            ..
+        } => Some(keys),
+        _ => None,
+    });
+    heard.collect()
+}
+
+/// The three kinds that select rows, each way it is built, as a list with
+/// `rows` and its `selection` and `selected` props.
+type Selecting<'a> = &'a dyn Fn(&[&str]) -> Vec<Op>;
+fn each_that_selects(mut check: impl FnMut(&str, bool, &mut HeadlessUi, Selecting, Selecting)) {
+    let listen = Op::Listen {
+        id: NodeId(1),
+        events: EventMask::SELECTION,
+    };
+    each(|kind, build_rows| {
+        for multiple in [false, true] {
+            let mut ui = rows_of(kind, build_rows, &["a", "b"]);
+            let mode = if multiple { "Multiple" } else { "Single" };
+            apply(&mut ui, &[listen.clone(), prop(1, "selection", text(mode))]);
+            ui.core().take_app_events();
+            let rows = |keys: &[&str]| vec![items(kind, keys)];
+            let select = |keys: &[&str]| {
+                let keys = keys.iter().map(|k| text(k)).collect();
+                vec![prop(1, "selected", Value::List(keys))]
+            };
+            let at = format!("{kind}, {build_rows}, {mode}");
+            check(&at, multiple, &mut ui, &rows, &select);
+        }
+    });
+    let records = |keys: &[&str]| {
+        let of = |k: &&str| record(&[("key", text(k)), ("title", text(k))]);
+        Value::List(keys.iter().map(of).collect())
+    };
+    let select = |keys: &[&str]| {
+        let key = keys.first().map_or(Value::Null, |k| text(k));
+        vec![prop(1, "selected", key)]
+    };
+    for pinned in ["items", "footer"] {
+        let rows = |keys: &[&str]| vec![prop(1, pinned, records(keys))];
+        let mut ops = vec![create(1, "Sidebar"), prop(1, "items", records(&["home"]))];
+        ops.extend(rows(&["a", "b"]));
+        ops.extend([listen.clone(), open(1)]);
+        let mut ui = client(&ops);
+        ui.core().take_app_events();
+        check(
+            &format!("Sidebar, {pinned}"),
+            false,
+            &mut ui,
+            &rows,
+            &select,
+        );
+    }
+}
+
+const NONE: [Vec<String>; 0] = [];
+
+/// The client is told, once, of a selection that is not the one it asked
+/// for; the key that was refused is not selected when its row comes.
+#[test]
+fn a_refused_selection_is_reported_once_and_does_not_come_back() {
+    each_that_selects(|at, _, ui, rows, select| {
+        assert_eq!(selections_heard(ui, &select(&["a"])), NONE, "{at}: a row");
+        for rows_first in [false, true] {
+            let at = format!("{at}, {rows_first}");
+            // The selected row goes, and the one asked for is not there.
+            let mut parts = [rows(&["b", "c"]), select(&["gone"])];
+            if !rows_first {
+                parts.reverse();
+            }
+            let heard = selections_heard(ui, &parts.concat());
+            assert_eq!(heard, [[""; 0]], "{at}: refused");
+            assert_eq!(selected_titles(ui), NONE.concat(), "{at}");
+            let heard = selections_heard(ui, &rows(&["a", "b", "gone"]));
+            assert_eq!(heard, NONE, "{at}: its row came");
+            assert_eq!(
+                selected_titles(ui),
+                NONE.concat(),
+                "{at}: nothing by itself"
+            );
+            // Asked again, now that it can be.
+            let heard = selections_heard(ui, &select(&["gone"]));
+            assert_eq!(heard, NONE, "{at}: accepted");
+            assert_eq!(selected_titles(ui), ["gone"], "{at}");
+            let heard = selections_heard(ui, &[rows(&["a", "b"]), select(&["a"])].concat());
+            assert_eq!(heard, NONE, "{at}: another");
+        }
+        // Refused over and over, it is told each time: the client has
+        // written its own wish over the last answer.
+        for _ in 0..2 {
+            assert_eq!(selections_heard(ui, &select(&["gone"])), [[""; 0]], "{at}");
+        }
+        // The selected row goes, and nothing else is asked for.
+        assert_eq!(selections_heard(ui, &select(&["b"])), NONE, "{at}");
+        let heard = selections_heard(ui, &rows(&["a", "c"]));
+        if at.starts_with("Sidebar") {
+            // Its items are filtered, say: the window is where it was.
+            assert_eq!(heard, NONE, "{at}: its row went");
+            assert_eq!(selections_heard(ui, &rows(&["a", "b"])), NONE, "{at}");
+            assert_eq!(selected_titles(ui), ["b"], "{at}: its row is back");
+        } else {
+            assert_eq!(heard, [[""; 0]], "{at}: its row went");
+        }
+    });
+}
+
+/// A sidebar keeps its destination while a filter hides it: the client may
+/// write that key again, and another one that is not there is refused.
+#[test]
+fn a_hidden_destination_written_again_is_no_fresh_request() {
+    each_that_selects(|at, _, ui, rows, select| {
+        if !at.starts_with("Sidebar") {
+            return;
+        }
+        assert_eq!(selections_heard(ui, &select(&["a"])), NONE, "{at}");
+        assert_eq!(selections_heard(ui, &rows(&["c"])), NONE, "{at}: hidden");
+        assert_eq!(selections_heard(ui, &select(&["a"])), NONE, "{at}: again");
+        let both = [select(&["a"]), rows(&["d"])].concat();
+        assert_eq!(selections_heard(ui, &both), NONE, "{at}: with others");
+        assert_eq!(selections_heard(ui, &rows(&["a", "d"])), NONE, "{at}");
+        assert_eq!(selected_titles(ui), ["a"], "{at}: it is back");
+        // Two of one batch: the first was never taken.
+        let gone = [rows(&["d"]), select(&["gone"]), select(&["gone"])].concat();
+        assert_eq!(selections_heard(ui, &gone), [[""; 0]], "{at}: another");
+        // The user goes to a destination that the client is taking away, and
+        // the client writes its own again, which a filter hides.
+        for (own, accepted) in [("a", true), ("gone", false)] {
+            let at = format!("{at}, then {own}");
+            let start = [rows(&["a", "b"]), select(&["a"])].concat();
+            assert_eq!(selections_heard(ui, &start), NONE, "{at}");
+            press_row(ui, "b");
+            assert_eq!(selections_heard(ui, &[]), [["b"]], "{at}: the user");
+            assert_eq!(selections_heard(ui, &rows(&["d"])), NONE, "{at}: both go");
+            let heard = selections_heard(ui, &select(&[own]));
+            let refused = [[""; 0]];
+            assert_eq!(heard, refused[usize::from(accepted)..], "{at}");
+            assert_eq!(selections_heard(ui, &rows(&["a", "b"])), NONE, "{at}");
+            let selected: &[&str] = if accepted { &["a"] } else { &[] };
+            assert_eq!(selected_titles(ui), selected, "{at}");
+        }
+    });
+}
+
+/// Click the composed row that is named `title`.
+fn press_row(ui: &mut HeadlessUi, title: &str) {
+    let mut widgets = ui.widgets.iter();
+    let (id, _) = widgets
+        .find(|(_, w)| w.a11y_label.as_deref() == Some(title))
+        .expect("a row");
+    let (id, f) = (*id, ui.absolute_frame(*id));
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let button = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(window, x, y, button);
+    ui.pointer_up(window, x, y, button);
+}
+
+/// The same where only some of the keys are refused, and none is by the
+/// order they are in: a selection is a set.
+#[test]
+fn a_selection_is_compared_with_the_one_asked_for_as_a_set() {
+    each_that_selects(|at, multiple, ui, rows, select| {
+        if !multiple {
+            return;
+        }
+        for rows_first in [false, true] {
+            let at = format!("{at}, {rows_first}");
+            let heard = selections_heard(ui, &[rows(&["a", "b"]), select(&["b", "a"])].concat());
+            assert_eq!(heard, NONE, "{at}: another order");
+            assert_eq!(selected_titles(ui), ["a", "b"], "{at}");
+            let mut parts = [rows(&["b", "c"]), select(&["b", "gone"])];
+            if !rows_first {
+                parts.reverse();
+            }
+            let heard = selections_heard(ui, &parts.concat());
+            assert_eq!(heard, [["b"]], "{at}: partly refused");
+            // The accepted ones are the same rows, and one is missing.
+            let heard = selections_heard(ui, &select(&["b", "gone"]));
+            assert_eq!(heard, [["b"]], "{at}: and again");
+            let heard = selections_heard(ui, &rows(&["b", "c", "gone"]));
+            assert_eq!(heard, NONE, "{at}: its row came");
+            assert_eq!(selected_titles(ui), ["b"], "{at}: nothing by itself");
+            let mut parts = [rows(&["x", "b", "c"]), select(&["c", "b"])];
+            if !rows_first {
+                parts.reverse();
+            }
+            let heard = selections_heard(ui, &parts.concat());
+            assert_eq!(heard, NONE, "{at}: another order, with new rows");
+            assert_eq!(selected_titles(ui), ["b", "c"], "{at}");
+            // The rows change places under the selection.
+            let heard = selections_heard(ui, &rows(&["c", "b", "a"]));
+            assert_eq!(heard, NONE, "{at}: sorted");
+        }
+    });
+}
+
+/// The rows and the selection as they are when the list is first shown.
+#[test]
+fn a_list_first_shown_reports_a_key_it_has_no_row_for() {
+    each(|kind, build_rows| {
+        for shown_later in [false, true] {
+            let at = format!("{kind}, {build_rows}, {shown_later}");
+            let list = [
+                create(1, "Page"),
+                create(2, kind),
+                match name_column_of(kind) {
+                    Op::SetCompositeProp { name, value, .. } => prop(2, &name, value),
+                    other => other,
+                },
+                prop(2, "buildRows", text(build_rows)),
+                prop(2, "selection", text("Multiple")),
+                prop(2, "selected", Value::List(vec![text("b"), text("gone")])),
+                prop(
+                    2,
+                    "items",
+                    Value::List(vec![row(kind, "a"), row(kind, "b")]),
+                ),
+                Op::Listen {
+                    id: NodeId(2),
+                    events: EventMask::SELECTION,
+                },
+            ];
+            let put = Op::InsertChild {
+                parent: NodeId(1),
+                child: NodeId(2),
+                before: None,
+            };
+            let mut ui = client(&[create(9, "Page"), open(9)]);
+            let mut ops = list.to_vec();
+            ops.push(match open(1) {
+                Op::OpenWindow { options, root, .. } => Op::OpenWindow {
+                    window: WindowId(2),
+                    options,
+                    root,
+                },
+                other => other,
+            });
+            let heard = match shown_later {
+                false => selections_heard(&mut ui, &[&ops[..], &[put]].concat()),
+                true => {
+                    assert_eq!(selections_heard(&mut ui, &ops), NONE, "{at}: not built");
+                    selections_heard(&mut ui, &[put])
+                }
+            };
+            assert_eq!(heard, [["b"]], "{at}");
+            assert_eq!(selected_titles(&ui), ["b"], "{at}");
+        }
+    });
+}
+
+/// The titles of the rows drawn selected.
+fn selected_titles(ui: &HeadlessUi) -> Vec<String> {
+    let table = ui.widgets.iter().find(|(_, w)| w.kind == WidgetKind::Table);
+    if let Some((id, _)) = table {
+        let table = ui.table(*id);
+        let rows = table
+            .selection
+            .iter()
+            .flat_map(|r| r.first..r.first + r.count);
+        return rows
+            .map(|i| table.row(i).expect("a row on screen").cells[0].text.clone())
+            .collect();
+    }
+    let mut rows: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| w.chrome.a11y_selected)
+        .filter_map(|w| w.a11y_label.clone())
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// A batch that fails is applied up to the op that fails, a selection
+/// waiting for its rows too; one the core refuses fails in its place.
+#[test]
+fn a_selection_waiting_for_its_rows_keeps_the_batch_contract() {
+    let select = |value| prop(1, "selected", value);
+    let bad = || prop(1, "nonsense", Value::Null);
+    let mut ui = rows_of("List", "Visible", &["ada", "bea"]);
+    apply(&mut ui, &[prop(1, "selection", text("Single"))]);
+    let refused = [
+        select(Value::List(vec![text("bea")])),
+        bad(),
+        items("List", &["cyd"]),
+    ];
+    assert!(ui.core().apply_ops(&refused).is_err());
+    ui.flush();
+    assert_eq!(
+        on_screen(&ui, &ROWS),
+        "ada bea",
+        "the rows were not reached"
+    );
+    assert_eq!(selected_titles(&ui), ["bea"], "the selection was");
+    let refused = [select(Value::Bool(true)), items("List", &["cyd"])];
+    assert!(ui.core().apply_ops(&refused).is_err());
+    ui.flush();
+    assert_eq!(on_screen(&ui, &ROWS), "ada bea", "nothing after it");
 }

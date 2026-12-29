@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics, ScrollMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, DateParts, DateStyle, Rgba, Size, SystemColor, TextMeasurer,
-    TextStyle, WidgetKind,
+    Appearance, ControlSize, DateParts, DateStyle, Rgba, Size, SystemColor, TableLook, TableStyle,
+    TextMeasurer, TextStyle, WidgetKind,
 };
 
 use aluminium_core::theme::LayoutMetrics;
@@ -30,7 +30,7 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSButton, NSColorSpace,
     NSColorWell, NSControl, NSControlSize, NSFont, NSPopUpButton, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSSlider, NSStepper, NSSwitch, NSTextField, NSView,
+    NSProgressIndicatorStyle, NSSlider, NSStepper, NSSwitch, NSTableViewStyle, NSTextField, NSView,
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
@@ -48,6 +48,7 @@ const SAMPLE: &str = "Sample";
 pub(super) struct MetricsCache(
     Rc<RefCell<Vec<(WidgetKind, ControlSize, ControlMetrics)>>>,
     Rc<RefCell<DateSizes>>,
+    Rc<RefCell<Vec<(NSTableViewStyle, f32)>>>,
 );
 
 impl MetricsCache {
@@ -272,6 +273,11 @@ impl PlatformMetrics for ConformanceMetrics {
     fn scroll_metrics(&self) -> ScrollMetrics {
         self.0
     }
+
+    /// A table's scroll bars are overlays whatever the user's are.
+    fn table_inset(&self, _: TableStyle, _: Option<&TableLook>) -> f32 {
+        0.0
+    }
 }
 
 impl PlatformMetrics for MacMetrics {
@@ -324,6 +330,22 @@ impl PlatformMetrics for MacMetrics {
             byte(c.greenComponent()),
             byte(c.blueComponent()),
             byte(c.alphaComponent()),
+        )
+    }
+
+    fn table_inset(&self, style: TableStyle, look: Option<&TableLook>) -> f32 {
+        // A table's scroll bars are overlays whatever the user's are, and
+        // a look's border is drawn over the rows.
+        let style = super::table::native_style(style, look.is_some());
+        let paddings = &self.cache.2;
+        let cached = paddings.borrow().iter().find(|(s, _)| *s == style).copied();
+        cached.map_or_else(
+            || {
+                let padding = table_padding(self.mtm, style);
+                paddings.borrow_mut().push((style, padding));
+                padding
+            },
+            |(_, padding)| padding,
         )
     }
 
@@ -406,6 +428,22 @@ pub(crate) fn measured_spacing(mtm: MainThreadMarker) -> MeasuredSpacing {
         stack_spacing,
         grid_spacing,
     }
+}
+
+/// How much wider than its columns AppKit makes a table of `style`: the
+/// padding at both sides of its rows (32 points for `.inset`, 12 for
+/// `.fullWidth` on macOS 27), measured from a table with one column.
+fn table_padding(mtm: MainThreadMarker, style: NSTableViewStyle) -> f32 {
+    use objc2_app_kit::{NSTableColumn, NSTableView, NSTableViewColumnAutoresizingStyle};
+    let table = NSTableView::new(mtm);
+    table.setIntercellSpacing(NSSize::new(0.0, 0.0));
+    table.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::NoColumnAutoresizing);
+    table.setStyle(style);
+    let column = NSTableColumn::new(mtm);
+    column.setWidth(100.0);
+    table.addTableColumn(&column);
+    table.tile();
+    (table.frame().size.width - column.width()).max(0.0) as f32
 }
 
 /// The height of a sidebar (source list) row at the user's "Sidebar icon

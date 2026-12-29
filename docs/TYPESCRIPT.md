@@ -382,7 +382,10 @@ JavaScript does not count one with a default (`(_, index = 0) => index`),
 so it never gets the index, and the console reports two rows with one key.
 `onSelect` gets the
 key or `null`, and with `multiSelection` or `selectionMode: 'multiple'` the
-keys.
+keys. A selection the user made just before the app took one of its rows away
+does nothing: neither the signal nor `onSelect` hears of it, and what the app
+has selected stays. If the app changes the rows or the selection of that list again
+before the UI has answered, it may hear instead what the UI has left selected.
 
 **Change a row by replacing its object.** `row` and `cell` are called again
 only for an object that is new, or when a signal they read changes. A

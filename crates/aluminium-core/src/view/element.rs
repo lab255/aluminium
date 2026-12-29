@@ -114,8 +114,8 @@ pub(crate) struct Handlers {
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
-    /// What only a picker, a select or a part of a press area
-    /// has.
+    /// What only a picker, a select, a part of a press area or a row's own
+    /// text has.
     pub part: Option<Rc<PartHandlers>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
@@ -132,6 +132,9 @@ pub(crate) enum PartHandlers {
     Menu(super::presentation::ContextMenuSource),
     /// The press area this is the surface or a target of.
     Press(Rc<PressArea>),
+    /// The label is drawn as one of its row's own texts
+    /// ([`UiCore::row_text`](crate::UiCore::row_text)).
+    RowText(crate::rows::RowText),
 }
 
 /// One press target made of a surface and what is drawn in it or before it
@@ -285,6 +288,18 @@ impl Handlers {
             PartHandlers::Menu(source) => Some(source),
             _ => None,
         }
+    }
+
+    pub fn row_text(&self) -> Option<crate::rows::RowText> {
+        match self.part.as_deref()? {
+            PartHandlers::RowText(text) => Some(*text),
+            _ => None,
+        }
+    }
+
+    /// The label is drawn as its row's `text`.
+    pub fn set_row_text(&mut self, text: crate::rows::RowText) {
+        self.part = Some(Rc::new(PartHandlers::RowText(text)));
     }
 
     pub(crate) fn set_press_area(&mut self, area: &Rc<PressArea>) {
