@@ -395,6 +395,12 @@ impl Dumper<'_> {
             ct::IMAGE => R::Image,
             ct::PANE => R::ScrollArea,
             ct::GROUP if self.has_radio_rows(element) => R::RadioGroup,
+            ct::GROUP
+                if unsafe { element.CurrentLocalizedControlType() }?
+                    == super::a11y::STATUS_CONTROL_TYPE =>
+            {
+                R::Status
+            }
             ct::GROUP => R::Group,
             ct::SEPARATOR => R::Separator,
             ct::HYPERLINK => R::Link,
