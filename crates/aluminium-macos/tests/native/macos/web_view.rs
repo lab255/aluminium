@@ -173,6 +173,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_split_response_exchanges_messages,
     ),
     (
+        "web_view::a_new_url_drops_what_waited_for_the_last",
+        a_new_url_drops_what_waited_for_the_last,
+    ),
+    (
         "web_view::messages_wait_across_sign_in",
         messages_wait_across_sign_in,
     ),
@@ -738,6 +742,9 @@ fn a_split_page_can_send_before_its_image_loads() {
 }
 fn a_split_response_exchanges_messages() {
     bridge_tests::split_response(&mut open(None));
+}
+fn a_new_url_drops_what_waited_for_the_last() {
+    bridge_tests::new_url(&mut open(None));
 }
 fn messages_wait_across_sign_in() {
     bridge_tests::sign_in(&mut open(None));

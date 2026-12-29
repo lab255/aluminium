@@ -884,7 +884,7 @@ fn timer(shared: &Rc<Shared>, host: HWND, timer: usize) {
     };
     let now = Instant::now();
     match (timer, stage) {
-        (SCRIPT_TIMER, _) => drive(shared, id),
+        (SCRIPT_TIMER, _) => resume(shared, id),
         (RETRY_TIMER, Stage::Waiting) => start(shared, id),
         (DEADLINE_TIMER, Stage::Creating(_)) => match until {
             Some(until) if until > now => arm(host, DEADLINE_TIMER, until),
@@ -1429,11 +1429,21 @@ fn evaluated(shared: &Rc<Shared>, id: WidgetId, call: u64, result: Result<String
     match answer {
         Answer::Stale => {}
         Answer::Next => drive(shared, id),
-        // SAFETY: a timer of a live window of this thread.
-        Answer::Later => unsafe {
-            SetTimer(Some(host), SCRIPT_TIMER, SCRIPT_RETRY_MS, None);
-        },
+        Answer::Later => {
+            // SAFETY: a timer of a live window of this thread.
+            if unsafe { SetTimer(Some(host), SCRIPT_TIMER, SCRIPT_RETRY_MS, None) } == 0 {
+                resume(shared, id);
+            }
+        }
     }
+}
+
+/// The pause after a bridge script that failed is over.
+fn resume(shared: &Rc<Shared>, id: WidgetId) {
+    if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
+        v.page.resume();
+    }
+    drive(shared, id);
 }
 
 /// The app is about to load something else itself: first send the page
