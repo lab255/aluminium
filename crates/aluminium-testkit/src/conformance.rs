@@ -616,6 +616,7 @@ pub fn scenarios() -> Vec<Scenario> {
         surface_roles(),
         split_view(),
         web_view(),
+        web_download(),
         web_view_failure(),
         web_view_new_url(),
         log_view(),
@@ -2824,6 +2825,39 @@ fn web_view() -> Scenario {
     .expect_shown(&format!("{first}, navigated {PAGE}"))
     .web_set_page_title(Locator::nth(WidgetKind::WebView, 0), "Page")
     .expect_shown(&format!("{first}, navigated {PAGE}, title Page"))
+}
+
+/// Turning a page navigation into a download leaves the page in place.
+/// Refuse the file so every runner can exercise the end without disk access.
+fn web_download() -> Scenario {
+    Scenario::new("web-download", || {
+        window("Files", || {
+            let result = signal("waiting");
+            Column::new()
+                .child(Text::dynamic(move || result.get().to_string()))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigation(|_| NavigationAnswer::Download)
+                        .on_download(move |request| {
+                            request.refuse().on_change(move |state| {
+                                if state == WebDownloadState::Cancelled {
+                                    result.set("cancelled");
+                                }
+                            });
+                        })
+                        .on_message(move |_| result.set("page still here"))
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    .web_navigate(
+        Locator::nth(WidgetKind::WebView, 0),
+        "data:text/plain,report",
+    )
+    .expect_shown("cancelled")
+    .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
+    .expect_shown("page still here")
 }
 
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose

@@ -4,6 +4,7 @@
 #
 # iOS owner tags
 #   HOST-7      iOS sizes and text styles
+#   HOST-10     Web view downloads
 #   HOST-15     Multiple windows
 #   HOST-16     Commands, menus, toolbars and sidebars
 #   unplanned   No owner assigned yet
@@ -110,3 +111,5 @@ showcase-settings: step 0 mismatch #11.widget,#14.widget,#17.widget,#2.widget,#2
 theme-rs: step 0 mismatch #2.widget,#4.widget,#46.value,#6.widget,#745.widget,#748.widget,#753.value,#754.frame,#754.value,#788.widget,#798.widget,#801.widget,#808.widget,#813.widget,#817.widget — not drawn: Shape; UIProgressView keeps its own height; UISlider keeps a 32-bit value (owner unplanned)
 tictactoe-rs: step 0 mismatch #2.widget,#26.widget,#27.widget,#4.text,#5.extra,#6.extra — not drawn: Shape; surfaces take no clicks (owner unplanned)
 todo-rs: step 0 mismatch #2.widget — not drawn: Shape (owner unplanned)
+
+web-download: step 1 expectation — UIKit lacks the download export flow (owner HOST-10)

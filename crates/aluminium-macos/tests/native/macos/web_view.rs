@@ -23,6 +23,8 @@ use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
 
 use super::common::{driver, find_text, only};
 
+mod downloads;
+
 pub const TESTS: &[(&str, fn())] = &[
     ("web_view::resend_opened_dialog", resend_opened_dialog),
     ("web_view::resend_closed_dialog", resend_closed_dialog),
@@ -47,6 +49,24 @@ pub const TESTS: &[(&str, fn())] = &[
         "web_view::web_shortcuts_composition",
         web_shortcuts_composition,
     ),
+    ("web_view::download_starts", downloads::starts),
+    ("web_view::download_destinations", downloads::destinations),
+    ("web_view::download_panel_replace", downloads::panel_replace),
+    ("web_view::download_full_disk", downloads::full_disk),
+    ("web_view::download_panel_races", downloads::panel_races),
+    ("web_view::download_panel", downloads::panel),
+    ("web_view::download_withdraw", downloads::withdraw),
+    ("web_view::download_teardown", downloads::teardown),
+    ("web_view::download_pending_limit", downloads::pending_limit),
+    ("web_view::download_pending_trust", downloads::pending_trust),
+    ("web_view::download_pending_frame", downloads::pending_frame),
+    ("web_view::download_burst", downloads::burst),
+    (
+        "web_view::download_cleanup_on_panic",
+        downloads::panic_cleanup,
+    ),
+    ("web_view::download_page_changes", downloads::page_changes),
+    ("web_view::download_cancel", downloads::cancel),
     (
         "web_view::web_hosts_are_shown_whole",
         web_hosts_are_shown_whole,

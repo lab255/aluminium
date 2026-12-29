@@ -15,6 +15,7 @@ use crate::UiCore;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod downloads;
 mod rows;
 mod split;
 mod surface;
@@ -786,6 +787,8 @@ const KNOWN_EVENTS: &[&str] = &[
     "TitleChanged",
     "Message",
     "LoadFailed",
+    "DownloadRequested",
+    "DownloadChanged",
     // A cell grid's (W6-D).
     "CellInput",
     "CellsResized",

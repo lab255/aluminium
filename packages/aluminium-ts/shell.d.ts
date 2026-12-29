@@ -122,6 +122,8 @@ export function invokeCommand(id: string): void;
 
 /** Options for {@link openFileDialog}. */
 export interface OpenFileOptions {
+  /** Additional text where the platform supports it. */
+  message?: string;
   title?: string;
   /** Without the dot: `['png', 'jpg']`. Default: every file. */
   allowedExtensions?: readonly string[];

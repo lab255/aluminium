@@ -959,7 +959,10 @@ export function install(host) {
     before = new Set(I.nodes.keys());
     let lost;
     try {
-      lost = batch(() => as(generation, () => replace(old, generation, plans)));
+      lost = batch(() => as(generation, () => {
+        I.endDownloads();
+        return replace(old, generation, plans);
+      }));
     } catch (e) {
       stop(generation, e);
       return;

@@ -699,3 +699,65 @@ fn a_c_client_registers_fonts_by_path_and_by_bytes() {
     assert!(is_registered(FamilyId::new("C Typable Bytes")));
     unsafe { alu_app_free(app) };
 }
+
+#[test]
+fn a_json_client_takes_a_download_and_answers_through_its_handle() {
+    use aluminium_core::headless::DownloadStart;
+    use aluminium_core::protocol::WidgetKind;
+    use aluminium_core::tree::composite::CompositeKind;
+
+    unsafe extern "C" fn answer(data: *mut c_void, bytes: *const u8, len: usize) {
+        // SAFETY: the event bytes are valid during this call.
+        let batch = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let events: Vec<serde_json::Value> = serde_json::from_slice(batch).unwrap();
+        for event in events {
+            let question = &event["Node"]["kind"]["DownloadRequested"];
+            if question["name"] == "survey.pdf" && question["download"] == 1 {
+                let ops = br#"[{"AnswerDownload":{"id":1,"download":1,"answer":{"Ask":{"name":"edited.pdf"}}}}]"#;
+                handle_apply(data.cast(), ops);
+            }
+        }
+    }
+    let app = new_app(ALU_FORMAT_JSON);
+    let handle = handle_of(app);
+    // SAFETY: the callback and handle outlive the app.
+    assert_eq!(
+        unsafe { alu_app_set_event_callback(app, Some(answer), handle.cast()) },
+        AluStatus::Ok
+    );
+    let mut ops: Vec<serde_json::Value> = serde_json::from_str(COUNTER).unwrap();
+    let open = ops.pop().unwrap();
+    let ops = serde_json::json!([
+        {"CreateNode":{"id":1,"kind":{"Composite":CompositeKind::named("WebView").0}}},
+        {"SetCompositeProp":{"id":1,"name":"url","value":{"Text":"https://example.org"}}},
+        {"Listen":{"id":1,"events":65536}},open
+    ]);
+    assert_eq!(apply(app, ops.to_string().as_bytes()), AluStatus::Ok);
+    // SAFETY: a live app with no concurrent users.
+    let core = unsafe { &*app }.core().clone();
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    ui.apply_mutations(ui.core().init());
+    ui.start_download(
+        ui.only(WidgetKind::WebView),
+        DownloadStart::new("blob:report")
+            .name("survey")
+            .mime("application/pdf"),
+    );
+    ui.flush();
+    assert_eq!(
+        ui.file_dialogs
+            .values()
+            .next()
+            .unwrap()
+            .options
+            .default_filename
+            .as_deref(),
+        Some("edited.pdf")
+    );
+    drop(ui);
+    // SAFETY: each handle is released once, after the last use.
+    unsafe {
+        alu_app_free(app);
+        alu_handle_free(handle);
+    }
+}

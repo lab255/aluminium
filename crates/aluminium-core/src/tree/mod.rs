@@ -197,7 +197,9 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// applied to the node when it produced the event. [`AppEvent::Command`] ends
 /// with `row_menu`, the rows of the menu it was chosen in. Every composite kind
 /// takes `maybeSubject` as well ([`Op::SetCompositeProp`]).
-pub const PROTOCOL_VERSION: u32 = 22;
+///
+/// Version 23 adds web downloads and a file dialog message.
+pub const PROTOCOL_VERSION: u32 = 23;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -362,7 +364,9 @@ impl EventMask {
     /// [`NodeEventKind::CellsResized`] (version 16) and
     /// [`NodeEventKind::CellsCleared`] (version 20).
     pub const CELLS: EventMask = EventMask(1 << 15);
-    /// Every event.
+    /// Accept responsibility for answering each download request.
+    pub const DOWNLOADS: EventMask = EventMask(1 << 16);
+    /// All reporting events. Bits that require an answer are always opt-in.
     pub const ALL: EventMask = EventMask((1 << 16) - 1);
 
     /// Whether every event in `other` is in `self`.
@@ -703,12 +707,25 @@ pub enum Op {
         source: crate::fonts::FontSource,
         figures: Option<crate::protocol::Figures>,
     },
+    AnswerDownload {
+        id: NodeId,
+        download: u64,
+        answer: crate::protocol::DownloadAnswer,
+    },
+    CancelDownload {
+        id: NodeId,
+        download: u64,
+    },
+    EndDownloads,
 }
 
 impl Op {
     /// The op's name, `"Op::SetProp"`, for errors and logs.
     pub fn name(&self) -> &'static str {
         match self {
+            Op::AnswerDownload { .. } => "Op::AnswerDownload",
+            Op::CancelDownload { .. } => "Op::CancelDownload",
+            Op::EndDownloads => "Op::EndDownloads",
             Op::CreateNode { .. } => "Op::CreateNode",
             Op::SetProp { .. } => "Op::SetProp",
             Op::SetStyle { .. } => "Op::SetStyle",
@@ -959,6 +976,20 @@ pub enum NodeEventKind {
     /// ([`Op::SetContextMenu`]) opens for the rows with these keys, in row
     /// order. Always sent, before any [`AppEvent::Command`] of that menu.
     RowMenuShown(Vec<String>),
+    DownloadRequested {
+        download: u64,
+        url: String,
+        name: String,
+        mime: String,
+        size: Option<u64>,
+        origin: Option<String>,
+        trusted: bool,
+        user_initiated: Option<bool>,
+    },
+    DownloadChanged {
+        download: u64,
+        state: crate::protocol::WebDownloadState,
+    },
 }
 
 /// What happened to a window. See the matching [`Event`] variants.

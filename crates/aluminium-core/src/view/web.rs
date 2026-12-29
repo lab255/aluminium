@@ -94,16 +94,44 @@ impl WebView {
         Self { el, fallback: None }
     }
 
+    /// Choose a download destination. Check the request's origin and trust
+    /// before saving automatically. Without a handler the user is asked.
+    pub fn on_download(mut self, f: impl Fn(crate::DownloadRequest) + 'static) -> Self {
+        super::chrome::supports(|c| c.web_downloads, "web_downloads", "web downloads");
+        self.download_config().handler = Some(Rc::new(f));
+        self
+    }
+    pub fn download_limits(mut self, limits: crate::DownloadLimits) -> Self {
+        self.download_config().limits = limits;
+        self
+    }
+    pub fn download_strings(mut self, strings: crate::DownloadStrings) -> Self {
+        self.download_config().strings = strings;
+        self
+    }
+    pub(crate) fn download_config(&mut self) -> &mut crate::runtime::downloads::Settings {
+        Rc::make_mut(self.el.handlers.web.get_or_insert_with(Default::default))
+    }
+
     /// Decide each navigation the page starts: `true` allows it. Runs in
     /// the event's batch; the core answers the backend at once. The app's
     /// own loads (its URL, [`WebViewHandle::reload`]) and the toolkit's
     /// restarts after the page's process ended are not asked about.
-    pub fn on_navigation(mut self, f: impl Fn(&NavigationRequest) -> bool + 'static) -> Self {
-        self.el.handlers.on_navigation = Some(Rc::new(f));
+    pub fn on_navigation<A: Into<crate::NavigationAnswer>>(
+        mut self,
+        f: impl Fn(&NavigationRequest) -> A + 'static,
+    ) -> Self {
+        self.download_config().navigation = Some(Rc::new(move |n| f(n).into()));
         self
     }
 
     /// Run `f` with the URL after each navigation completes.
+    ///
+    /// Keep the displayed address separate from the URL passed to
+    /// [`WebView::new`]. Writing a changed address back to that input
+    /// starts an app load and resets download panel counts and refusals.
+    /// Each new web view starts with its own counts and decisions. To
+    /// keep them, let approved new-window requests load in the current view.
     pub fn on_navigated(mut self, f: impl Fn(String) + 'static) -> Self {
         self.el.handlers.on_navigated = Some(Rc::new(f));
         self

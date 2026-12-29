@@ -103,8 +103,36 @@ impl DialogRequest {
     }
 }
 
+/// The pending core request that owns this sheet.
+#[derive(Clone, Copy)]
+enum SheetOwner {
+    File(u64),
+    Alert(u64),
+}
+impl SheetOwner {
+    fn pending(self, shared: &Shared) -> bool {
+        match self {
+            Self::File(id) => shared.core.file_dialog_pending(id),
+            Self::Alert(id) => shared.core.window_alert_pending(id),
+        }
+    }
+}
+impl DialogRequest {
+    fn sheet_owner(&self) -> Option<SheetOwner> {
+        match self {
+            Self::File { id, .. } => Some(SheetOwner::File(*id)),
+            Self::Alert {
+                id,
+                window: Some(_),
+                ..
+            } => Some(SheetOwner::Alert(*id)),
+            _ => None,
+        }
+    }
+}
 /// A sheet on screen, by its window.
 pub(super) struct SheetUp {
+    owner: Option<SheetOwner>,
     web: Option<Rc<WebPanel>>,
     sheet: Retained<NSWindow>,
     /// The alert's title; `None` for a file panel.
@@ -127,6 +155,11 @@ pub(super) struct SheetUp {
 pub(super) struct ModalUp {
     window: WindowId,
     silent: Rc<Cell<bool>>,
+}
+
+pub(super) enum FileAnswer {
+    Respond(Option<Vec<PathBuf>>),
+    Hold,
 }
 
 /// An armed test-driver answer to an alert.
@@ -364,6 +397,7 @@ impl Shared {
                 }
                 other => other,
             };
+            let owner = request.sheet_owner();
             let web = match &request {
                 DialogRequest::Web { panel, .. } => Some(panel.clone()),
                 _ => None,
@@ -372,7 +406,7 @@ impl Shared {
                 continue; // its window closed
             };
             if sheet {
-                self.begin_sheet(built, web);
+                self.begin_sheet(built, web, owner);
                 continue;
             }
             if let Some(outcome) = self.run_modal(built) {
@@ -498,6 +532,9 @@ impl Shared {
                             panel.setNameFieldStringValue(&NSString::from_str(filename));
                         }
                         configure_file_panel(&panel, &options, true);
+                        if self.core.is_download_panel(id) {
+                            panel.setExtensionHidden(false);
+                        }
                         panel
                     }
                     other => {
@@ -659,10 +696,14 @@ impl Shared {
     fn take_file_answer(&self) -> Option<Option<Vec<PathBuf>>> {
         let mut st = self.state.borrow_mut();
         let responses = st.file_dialog_responses.as_mut()?;
-        Some(responses.pop_front().unwrap_or_else(|| {
-            unarmed("a file panel", "respond_to_next_file_dialog");
-            None
-        }))
+        match responses.pop_front() {
+            Some(FileAnswer::Respond(paths)) => Some(paths),
+            Some(FileAnswer::Hold) => None,
+            None => {
+                unarmed("a file panel", "respond_to_next_file_dialog");
+                Some(None)
+            }
+        }
     }
 
     /// Whether a dialog the test driver armed an answer for has not
@@ -761,7 +802,12 @@ impl Shared {
     /// handler only stops the answer timer; the sheet keeps its window's
     /// slot until AppKit has detached it, and is reported from a timer on
     /// a clean stack (see [`after_detach`]).
-    fn begin_sheet(self: &Rc<Self>, built: Built, web: Option<Rc<WebPanel>>) {
+    fn begin_sheet(
+        self: &Rc<Self>,
+        built: Built,
+        web: Option<Rc<WebPanel>>,
+        owner: Option<SheetOwner>,
+    ) {
         let silent = Rc::new(Cell::new(false));
         let sheet = built.dialog.window();
         let window = built.window;
@@ -784,6 +830,20 @@ impl Shared {
             if let Some(timer) = answer {
                 timer.invalidate();
             }
+            // AppKit has just confirmed the selection. A file appearing
+            // during sheet detachment or the transfer must be protected.
+            if response == NSModalResponseOK && !ended.get() {
+                if let Some(SheetOwner::File(id)) = owner {
+                    if shared.core.is_download_panel(id) {
+                        let path = ending
+                            .downcast_ref::<NSSavePanel>()
+                            .and_then(|panel| panel_paths(panel).into_iter().next());
+                        if let Some(path) = path.filter(|p| p.symlink_metadata().is_ok()) {
+                            shared.core.confirm_download_replacement(id, &path);
+                        }
+                    }
+                }
+            }
             let (weak, ended, finish, ending) =
                 (weak.clone(), ended.clone(), finish.clone(), ending.clone());
             after_detach(host.clone(), ending.clone(), move || {
@@ -801,7 +861,13 @@ impl Shared {
                     }
                 }
                 shared.remember_control_values();
-                if ended.get() || shared.state.borrow().quit {
+                if shared.state.borrow().quit {
+                    return;
+                }
+                if ended.get() {
+                    // A withdrawn sheet has no outcome to dispatch. Its
+                    // successor can only start once AppKit lets go of it.
+                    shared.run_dialogs();
                     return;
                 }
                 shared.report_hovers();
@@ -842,6 +908,7 @@ impl Shared {
         st.sheets_up.insert(
             window,
             SheetUp {
+                owner,
                 web,
                 sheet,
                 alert: built.dialog.alert_title(),
@@ -863,6 +930,36 @@ impl Shared {
             }
             Dialog::Panel(panel) => {
                 panel.beginSheetModalForWindow_completionHandler(&built.host, &handler)
+            }
+        }
+    }
+
+    /// A download may disappear while its window lives on. Remove just
+    /// its file or confirmation sheet, leaving an unrelated alert or page dialog in place.
+    pub(super) fn dismiss_obsolete_sheets(&self) {
+        let mut st = self.state.borrow_mut();
+        let quit = st.quit;
+        let obsolete = |owner: SheetOwner| quit || !owner.pending(self);
+        let close: Vec<_> = st
+            .sheets_up
+            .iter()
+            .filter_map(|(&win, up)| up.owner.is_some_and(obsolete).then_some(win))
+            .collect();
+        st.pending_dialogs
+            .retain(|d| !d.sheet_owner().is_some_and(obsolete));
+        for win in close {
+            if let Some(up) = st.sheets_up.get_mut(&win) {
+                // Retain the slot until after_detach, including when
+                // the core sent another panel in this very batch.
+                up.owner = None;
+                up.silent.set(true);
+                if let Some(timer) = up.answer.take() {
+                    timer.invalidate();
+                }
+                let (host, sheet) = (up.host.clone(), up.sheet.clone());
+                drop(st);
+                host.endSheet_returnCode(&sheet, NSModalResponseAbort);
+                st = self.state.borrow_mut();
             }
         }
     }
@@ -954,6 +1051,9 @@ fn panel_paths(panel: &NSSavePanel) -> Vec<PathBuf> {
 
 #[allow(deprecated)]
 fn configure_file_panel(panel: &NSSavePanel, options: &FileDialogOptions, extensions: bool) {
+    if let Some(message) = &options.message {
+        panel.setMessage(Some(&NSString::from_str(message)));
+    }
     if !options.title.is_empty() {
         panel.setTitle(Some(&NSString::from_str(&options.title)));
     }
