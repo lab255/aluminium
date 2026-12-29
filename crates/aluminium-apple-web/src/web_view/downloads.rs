@@ -68,6 +68,7 @@ impl Transfer {
         // SAFETY: the engine has no further decisions to make. An outstanding
         // destination callback is answered with nil in Drop instead.
         unsafe {
+            eprintln!("[cancel] {:p} pending={}", &*self.engine, self.pending.is_some());
             self.engine.setDelegate(None);
             if self.pending.is_none() {
                 self.engine.cancel(None);
@@ -124,9 +125,11 @@ fn reserve_slot(
     if replaces_main_click {
         let mut table = downloads.borrow_mut();
         if let Some(previous) = table.main_click.upgrade() {
+            eprintln!("[replaced] main click before {policy:p}");
             table.expire(&previous);
         }
     }
+    eprintln!("[policy] {policy:p} trusted={trusted} main_click={replaces_main_click}");
     if !has_room() {
         return None;
     }
@@ -152,7 +155,9 @@ fn claim_slot(
         table.next += 1;
         (table.next, table.converted(policy))
     };
-    (running && (reserved == Some(trusted) || has_room())).then_some(number)
+    let allowed = running && (reserved == Some(trusted) || has_room());
+    eprintln!("[converted] {policy:p} number={number} reserved={reserved:?} trusted={trusted} allowed={allowed}");
+    allowed.then_some(number)
 }
 
 pub(super) fn attachment(response: &WKNavigationResponse) -> bool {
@@ -371,6 +376,7 @@ impl WebDelegate {
             trusted,
             || self.has_room(trusted),
         ) else {
+            eprintln!("[late refusal] {policy:p}");
             // SAFETY: no delegate or destination decision is installed.
             unsafe { engine.cancel(None) };
             return;
@@ -452,6 +458,7 @@ impl WebDelegate {
         let Some(n) = table.number(engine) else {
             return;
         };
+        eprintln!("[ended] {engine:p} error={error:?}");
         let mut item = table.live.remove(&n).unwrap();
         drop(table);
         let result = complete(item.running.take(), item.size, error);
