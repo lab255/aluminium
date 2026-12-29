@@ -184,6 +184,13 @@ pub(super) fn look_rules(class: &str, look: &TableLook) -> String {
          box-shadow: none; border: none; }}",
         css(look.header.title)
     );
+    // The titles are in a box, which libadwaita gives 40 % of the button's
+    // colour, and more under the pointer.
+    let _ = writeln!(
+        s,
+        "columnview.{class} > header > button > box {{ color: {}; }}",
+        css(look.header.title)
+    );
     let _ = writeln!(
         s,
         "columnview.{class} > header > button sort-indicator {{ color: {}; }}",
