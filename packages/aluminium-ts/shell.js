@@ -1,5 +1,5 @@
 // aluminium/shell — what an app has beside its views: commands, context
-// menus, toolbars, file dialogs, dialogs and toasts (docs/TYPESCRIPT.md,
+// menus, toolbars, file dialogs, dialogs, toasts and announcements (docs/TYPESCRIPT.md,
 // "Commands, menus and dialogs").
 //
 // A command, a toast's action and a hosted cell's factory each have a
@@ -7,7 +7,7 @@
 // was shown, even when the app has replaced it since. The package keeps a
 // callback until the core retires its id, and never uses an id again.
 
-import { effect as createEffect, createScope } from './reactive.js';
+import { effect as createEffect, createScope, untrack } from './reactive.js';
 import { schema } from './schema.js';
 import { __internals as I } from './index.js';
 
@@ -1041,6 +1041,22 @@ export function showToast(options) {
     if (action) toast.action = { title: action.title, callback: register(() => action.onInvoke()) };
     return { ShowToast: { window: win.id, toast } };
   });
+}
+
+/** Have a screen reader read `message` out, without moving the focus. */
+export function announce(message, options = {}) {
+  if (typeof message !== 'string') throw new TypeError('announce(): message must be a string');
+  const priority = checked('announce', () => {
+    only(options, ['priority', 'window'], 'its options');
+    return I.wireEnum('AnnouncementPriority', options.priority ?? 'polite', 'priority');
+  });
+  const win = options.window ? I.windowOf(options.window, 'announce') : I.busyWindow();
+  // Not followed: an effect that announces does not run again for this.
+  const able = untrack(() => I.capabilities.announcements);
+  if (message === '' || (win && !win.open)) return false;
+  // Sent in any case: the core says once, in debug builds, what is missing.
+  send('announce()', options.window?._by, win, () => ({ Announce: { window: win ? win.id : null, message, priority } }));
+  return able;
 }
 
 // ---------------------------------------------------------------------------

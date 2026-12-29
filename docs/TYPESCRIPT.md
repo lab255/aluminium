@@ -703,6 +703,38 @@ run({
   dialog, file dialog or toast belongs to a window by the same rule as an
   alert, below.
 
+### Announcements
+
+A screen reader reads what has the focus. What changes elsewhere, such as a
+finished task or the number of results, it reads when the app says so:
+
+```ts
+import { announce, run, signal, Surface, Text, ui } from 'aluminium';
+
+const status = signal('');
+
+run({ title: 'Export' }, () =>
+  ui.Page({},
+    ui.Button({
+      label: 'Export',
+      onInvoke: () => {
+        status.set('Exported 12 notes');
+        announce('Exported 12 notes');
+      },
+    }),
+    Surface(Text(() => status.get())).accessibilityRole('status')));
+```
+
+* `announce(message)` moves no focus, and an empty message does nothing.
+* It waits its turn. `announce(message, { priority: 'assertive' })` goes
+  before what waits; keep it for what the user has to hear now.
+* The role `status` tells what the view is. A change of its text is not read
+  by itself on any platform, so the message above is read once. A toast
+  announces itself.
+* It returns `false` when nothing will be read, as on a platform without
+  `capabilities.announcements`. `true` does not say that a screen reader is
+  running.
+
 ### What the platform can do
 
 `capabilities` says it by name, and is right from the first render on:

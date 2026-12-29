@@ -1,4 +1,4 @@
-// Commands, menus, toolbars, dialogs and toasts (docs/TYPESCRIPT.md,
+// Commands, menus, toolbars, dialogs, toasts and announcements (docs/TYPESCRIPT.md,
 // "Commands, menus and dialogs"). Import them from 'aluminium'.
 
 import type { AlertButton, AlertOptions, Child, Dynamic, Signal, WindowHandle } from './index.js';
@@ -192,3 +192,31 @@ export interface ToastOptions {
 
 /** Show a short message that goes away by itself. */
 export function showToast(options: string | ToastOptions): void;
+
+/** Options for {@link announce}. */
+export interface AnnounceOptions {
+  /**
+   * `'polite'` waits until the screen reader has read what it is reading.
+   * `'assertive'` goes before what waits: only for what the user has to hear
+   * now, such as a lost connection. Default: `'polite'`.
+   */
+  priority?: 'polite' | 'assertive';
+  /**
+   * The window it concerns. Default: the one whose handler is running, or
+   * the only one; the app when neither tells.
+   */
+  window?: WindowHandle;
+}
+
+/**
+ * Have a screen reader read `message` out, without moving the focus: a
+ * finished task, a number of results. An empty message does nothing.
+ * Give the view that shows the message the role `'status'`; a change of its
+ * text is not read by itself, so the message is read once. A toast announces
+ * itself.
+ *
+ * `false` when nothing will be read: an empty message, a closed window, or a
+ * platform without `capabilities.announcements`. `true` does not say that a
+ * screen reader is running.
+ */
+export function announce(message: string, options?: AnnounceOptions): boolean;

@@ -2,7 +2,7 @@
 // of the app's in its stack: `promise.then(showToast.bind(…))`. The names are
 // those of the table in docs/design/DEV_MODE.md, §3.7; dev-suite.mjs compares.
 import {
-  createHandle, invokeCommand, keep, onReload, openFileDialog, registerFont, run, saveFileDialog, showAlert, showDialog, showToast, signal, Text, ui, useWindow,
+  announce, createHandle, invokeCommand, keep, onReload, openFileDialog, registerFont, run, saveFileDialog, showAlert, showDialog, showToast, signal, Text, ui, useWindow,
 } from 'aluminium';
 import type { WindowHandle } from 'aluminium';
 
@@ -42,6 +42,7 @@ const withHandle = (window: WindowHandle): Calls => {
     'saveFileDialog()': saveFileDialog.bind(null, { window }),
     'showDialog()': showDialog.bind(null, { title: `${version} dialog`, window, content: () => Text(`in the dialog of ${version}`) }),
     'showToast()': showToast.bind(null, { message: `${version} toast`, window }),
+    'announce()': announce.bind(null, `${version} news`, { window }),
   };
 };
 

@@ -251,7 +251,9 @@ export type AccessibilityRole =
   | 'scrollArea'
   | 'separator'
   | 'list'
-  | 'listItem';
+  | 'listItem'
+  /** A message such as a number of results; {@link announce} has it read. */
+  | 'status';
 
 /** A button's semantic role: `default` answers Enter, `cancel` Escape. */
 export type ButtonRole = 'normal' | 'default' | 'cancel' | 'destructive';

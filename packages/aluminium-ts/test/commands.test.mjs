@@ -25,7 +25,7 @@ globalThis[Symbol.for('aluminium.host')] = {
   teardown() {},
   platform: 'macos',
 };
-const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, registerFont, useWindow } = await import('../index.js');
+const { run: show, signal, batch, ui, Column, Dyn, List, RowStore, Text, onCleanup, effect, showDialog, showToast, announce, registerFont, useWindow } = await import('../index.js');
 const { __internals: internals, __coverage: coverage } = await import('../index.js');
 const { register } = await import('../shell.js');
 
@@ -1406,6 +1406,28 @@ test('downloads take an explicit answer and follow their number across a change 
   runtime.dispatch([]);
   assert.ok(!ops.some((op) => op.AnswerDownload));
   await sent(() => shown.set(() => Text('after')));
+});
+
+test('announce() sends one op for the window it concerns, and none that is not read', async () => {
+  runtime.capabilities(JSON.stringify({ announcements: true }));
+  const said = [];
+  const announced = (await sent(() => {
+    said.push(announce('Saved', { window: one }), announce('Offline', { window: one, priority: 'assertive' }), announce('', { window: one }));
+    // Several windows and none that is busy: the app says it.
+    said.push(announce('Done'));
+  })).filter((op) => op.Announce).map((op) => op.Announce);
+  assert.deepEqual(said, [true, true, false, true]);
+  assert.deepEqual(announced, [
+    { window: 1, message: 'Saved', priority: 'Polite' },
+    { window: 1, message: 'Offline', priority: 'Assertive' },
+    { window: null, message: 'Done', priority: 'Polite' },
+  ]);
+  assert.throws(() => announce(), /message must be a string/);
+  assert.throws(() => announce('x', { priority: 'loud' }), /invalid priority "loud"/);
+  runtime.capabilities(JSON.stringify({ announcements: false }));
+  // The core is told all the same: it says in debug builds what is missing.
+  const unable = await sent(() => assert.equal(announce('Saved', { window: one }), false));
+  assert.equal(unable.filter((op) => op.Announce).length, 1);
 });
 
 test('nothing else was reported', () => assert.deepEqual(reported, []));

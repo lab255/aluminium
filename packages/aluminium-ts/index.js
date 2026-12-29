@@ -59,7 +59,7 @@ export { ui };
 export { batch, untrack, onCleanup };
 export { RowStore } from './rows.js';
 export { cellStyle, cellWidth } from './cells.js';
-export { invokeCommand, openFileDialog, saveFileDialog, showDialog, showToast } from './shell.js';
+export { announce, invokeCommand, openFileDialog, saveFileDialog, showDialog, showToast } from './shell.js';
 
 const HOST = Symbol.for('aluminium.host');
 const TIMERS = Symbol.for('aluminium.timers');
@@ -3584,6 +3584,7 @@ export const __internals = {
   buildRoot,
   claims,
   busyWindow,
+  capabilities,
   closeWindow,
   component,
   componentEvent,
