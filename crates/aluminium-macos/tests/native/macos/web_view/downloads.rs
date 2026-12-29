@@ -66,6 +66,7 @@ fn server() -> Server {
                     return;
                 }
                 if path.starts_with("/pending/") {
+                    eprintln!("[HTTP] holding {path}");
                     while !release.load(Ordering::Acquire) {
                         std::thread::sleep(Duration::from_millis(10));
                     }
@@ -751,6 +752,7 @@ fn start_pending(driver: &mut MacosTestDriver, id: WidgetId, in_frame: bool, lim
             .evaluate_js(id, &format!("{target}.sendFile({i})"), WAIT)
             .unwrap();
         let live = driver.web_view_downloads_live(id).unwrap();
+        eprintln!("[JS] {i} live {live}");
         assert!(live <= limit, "{live} live after click {i}, limit {limit}");
     }
     assert!(

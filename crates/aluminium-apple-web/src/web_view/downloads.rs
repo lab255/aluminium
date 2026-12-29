@@ -167,6 +167,11 @@ impl WebDelegate {
         {
             // SAFETY: the delegate has not been installed. No destination
             // callback is outstanding.
+            eprintln!(
+                "[WK] refusing {engine:p} trusted={} live={}",
+                trusted_frame.is_some(),
+                self.ivars().downloads.borrow().live.len()
+            );
             unsafe { engine.cancel(None) };
             return;
         }
@@ -174,6 +179,11 @@ impl WebDelegate {
             let mut table = self.ivars().downloads.borrow_mut();
             table.next += 1;
             let n = table.next;
+            eprintln!(
+                "[WK] accepted {engine:p} as {n}, trusted={} live={}",
+                trusted_frame.is_some(),
+                table.live.len() + 1
+            );
             table.live.insert(
                 n,
                 Transfer {
@@ -200,6 +210,10 @@ impl WebDelegate {
         handler: &DynBlock<dyn Fn(*mut NSURL)>,
     ) {
         let mut table = self.ivars().downloads.borrow_mut();
+        eprintln!(
+            "[WK] destination {engine:p} {name:?} {:?}",
+            response.URL().map(|u| url_string(&u))
+        );
         let Some(download) = table.number(engine) else {
             drop(table);
             handler.call((std::ptr::null_mut(),));
@@ -242,6 +256,10 @@ impl WebDelegate {
     }
     pub(super) fn download_ended(&self, engine: &WKDownload, error: Option<&NSError>) {
         let mut table = self.ivars().downloads.borrow_mut();
+        eprintln!(
+            "[WK] end {engine:p} {error:?} live before={}",
+            table.live.len()
+        );
         let Some(n) = table.number(engine) else {
             return;
         };
@@ -275,13 +293,15 @@ impl WebDelegate {
             .live
             .extract_if(|_, t| t.pending.is_none() && t.running.is_none())
             .collect();
-        for (_, t) in items {
+        for (n, t) in items {
+            eprintln!("[WK] cancel {n}");
             t.cancel();
         }
     }
     pub(super) fn cancel_downloads(&self) {
         let items = std::mem::take(&mut self.ivars().downloads.borrow_mut().live);
-        for (_, t) in items {
+        for (n, t) in items {
+            eprintln!("[WK] cancel {n}");
             t.cancel();
         }
     }
