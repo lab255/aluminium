@@ -102,6 +102,9 @@ pub(crate) struct Loads {
     main_request: Option<String>,
     /// A load has started and not finished.
     loading: bool,
+    /// The app went back to a part of the page shown while a load was under
+    /// way: messages posted since are for that page.
+    returned: bool,
     /// The URL of the document WebKit last committed (or moved to within
     /// itself), which the view's URI is not while a load is provisional.
     committed: String,
@@ -127,6 +130,7 @@ impl Loads {
         let same_document = url.contains('#')
             && !self.committed.is_empty()
             && without_fragment(url) == without_fragment(&self.committed);
+        self.returned = same_document && self.loading;
         self.outstanding = (!same_document).then(|| Outstanding {
             url: url.to_owned(),
             decided: false,
@@ -147,6 +151,7 @@ impl Loads {
         self.main_request = None;
         self.requested_url = self.outstanding.take_if(|r| r.decided).map(|r| r.url);
         self.loading = true;
+        self.returned = false;
         self.requested_url.is_some()
     }
 
@@ -173,13 +178,21 @@ impl Loads {
     /// `LoadEvent::Finished`: whether the waiting messages go now.
     pub(crate) fn finished(&mut self) -> bool {
         self.loading = false;
+        self.returned = false;
         self.outstanding.is_none()
     }
 
-    /// A load failed: whether the waiting messages were for it (none is
-    /// outstanding), so they are dropped.
-    pub(crate) fn failed_drops(&self) -> bool {
-        self.outstanding.is_none()
+    /// The page's process ended: no address is a part of the page shown
+    /// until another commits.
+    pub(crate) fn process_ended(&mut self) {
+        self.committed.clear();
+    }
+
+    /// A load failed, or was only `stopped`: whether the waiting messages
+    /// were for it (none is outstanding, and the app did not stop it to go
+    /// back to the page shown), so they are dropped.
+    pub(crate) fn failed_drops(&self, stopped: bool) -> bool {
+        self.outstanding.is_none() && !(stopped && self.returned)
     }
 
     /// Whether a message posted now goes at once.
@@ -202,7 +215,7 @@ mod imp {
         Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
         DEFAULT_WEB_VIEW_RESTARTS,
     };
-    use aluminium_web_bridge::{Bridge, Incoming, Load};
+    use aluminium_web_bridge::{Bridge, Incoming, Load, Post};
     use gtk4::gio;
     use gtk4::glib;
     use gtk4::prelude::*;
@@ -282,10 +295,11 @@ mod imp {
         requested: Load,
         provisional: Option<Load>,
         /// Messages waiting for the page to finish loading, in order.
-        queued: Vec<String>,
+        queued: Vec<Post>,
         /// The title last reported.
         title: String,
-        /// Messages dropped because their load failed (for tests).
+        /// Messages dropped because their load failed or the app set another
+        /// `Url` (for tests).
         pub(crate) dropped: usize,
         /// Messages handed to a page (for tests).
         pub(crate) delivered: usize,
@@ -445,13 +459,14 @@ mod imp {
             let (weak, st) = (Rc::downgrade(shared), state.clone());
             view.connect_load_failed(move |_, _, uri, error| {
                 let reason = failure_reason(error);
+                let stopped = reason.is_none();
                 let tls = st.borrow_mut().tls_failed.take().as_deref() == Some(uri);
                 if let (Some(reason), false) = (reason, tls) {
                     let failure = WebViewFailure::new(id, uri, reason).detail(error.to_string());
                     report(&weak, &st, failure);
                 }
                 let mut state = st.borrow_mut();
-                if state.loads.failed_drops() && !state.queued.is_empty() {
+                if state.loads.failed_drops(stopped) && !state.queued.is_empty() {
                     eprintln!(
                         "aluminium-gtk: web view {id}: loading {uri:?} failed ({error}); \
                          dropping {} queued message(s)",
@@ -487,10 +502,13 @@ mod imp {
         pub(crate) fn load(&self, url: &str) {
             {
                 let mut state = self.state.borrow_mut();
+                let state = &mut *state;
                 state.url = url.to_string();
                 state.restarts = 0;
                 let wanted = normalize(url);
                 state.bridge.declare(&wanted);
+                // What waited for another page goes nowhere.
+                state.dropped += state.bridge.drop_replaced(&mut state.queued);
                 state.failed = None;
                 if state.provisional.is_some() {
                     state.provisional = Some(Load::Page);
@@ -566,7 +584,8 @@ mod imp {
             let now = {
                 let mut state = self.state.borrow_mut();
                 if state.loads.ready() || state.bridge.has_room(state.queued.iter(), &message) {
-                    state.queued.push(message);
+                    let post = state.bridge.post(message);
+                    state.queued.push(post);
                 }
                 if state.loads.ready() {
                     // Any left by a load stopped without a successor go
@@ -619,7 +638,7 @@ mod imp {
             self.state.borrow().delivered
         }
 
-        /// Messages dropped with a failed load.
+        /// Messages dropped with a failed load or for a new `Url`.
         pub(crate) fn dropped(&self) -> usize {
             self.state.borrow().dropped
         }
@@ -664,9 +683,9 @@ mod imp {
     }
 
     /// Hand `messages` to the page, in order.
-    fn deliver(view: &webkit6::WebView, state: &RefCell<WebState>, messages: Vec<String>) {
+    fn deliver(view: &webkit6::WebView, state: &RefCell<WebState>, messages: Vec<Post>) {
         for message in messages {
-            let Some(script) = state.borrow().bridge.delivery(&message) else {
+            let Some(script) = state.borrow().bridge.deliver(&message) else {
                 continue;
             };
             state.borrow_mut().delivered += 1;
@@ -778,6 +797,7 @@ mod imp {
             // The page is gone; its messages never reach a later one.
             state.queued.clear();
             state.bridge.clear();
+            state.loads.process_ended();
             state.provisional = Some(load);
             if state.restarts < state.max_restarts {
                 state.restarts += 1;
@@ -1125,9 +1145,45 @@ mod tests {
         loads.request(B);
         loads.allowed(B);
         loads.started();
-        assert!(loads.failed_drops());
+        assert!(loads.failed_drops(false) && loads.failed_drops(true));
         loads.request(C);
-        assert!(!loads.failed_drops(), "a newer load is outstanding");
+        assert!(!loads.failed_drops(false), "a newer load is outstanding");
+    }
+
+    #[test]
+    fn stopping_a_load_to_go_back_keeps_the_messages_posted_since() {
+        let mut loads = at_a();
+        loads.request(B);
+        loads.allowed(B);
+        loads.started();
+        loads.request(&format!("{A}#x"));
+        assert!(!loads.ready(), "B has not ended yet");
+        assert!(!loads.failed_drops(true), "they are for A");
+        assert!(loads.failed_drops(false), "a failure shows an error page");
+        assert!(loads.finished(), "they go to A");
+        // The next load is one like any other.
+        loads.request(B);
+        loads.allowed(B);
+        loads.started();
+        assert!(loads.failed_drops(true));
+    }
+
+    #[test]
+    fn a_fragment_of_a_page_whose_process_ended_is_a_new_document() {
+        let mut loads = at_a();
+        loads.process_ended();
+        for restart in [A.to_owned(), format!("{A}#x")] {
+            loads.request(&restart);
+            loads.uri_changed(&restart);
+            assert!(!loads.ready(), "{restart}");
+        }
+        loads.allowed(&format!("{A}#x"));
+        assert!(loads.started());
+        loads.committed(&format!("{A}#x"));
+        assert!(loads.confirmed(&format!("{A}#x")));
+        assert!(loads.finished());
+        loads.request(&format!("{A}#y"));
+        assert!(loads.ready(), "a part of the page again");
     }
 
     #[test]

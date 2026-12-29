@@ -15,7 +15,7 @@ use crate::headless::{field_of, tab_direction, Armed, FieldValues};
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::HEADLESS_TITLEBAR_INSETS;
-use aluminium_core::headless::{headless_capabilities, never_resolves};
+use aluminium_core::headless::{headless_capabilities, never_resolves, WebMessages};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
     next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, NativeStatusItem,
@@ -68,8 +68,10 @@ pub struct MirrorWidget {
     pub a11y_label: Option<String>,
     /// `Prop::AccessibilityRole`, to tell a themed drop-down.
     pub a11y_role: Option<aluminium_core::AccessibilityRole>,
-    /// The messages the core posted to a web view's page.
+    /// The messages that reached a web view's pages.
     pub posted_messages: Vec<String>,
+    /// Those waiting for the page the batch loads.
+    messages: WebMessages,
     /// A web view's address whose load failed last, which a reload loads
     /// again; `None` once a page loads.
     pub failed_url: Option<String>,
@@ -361,6 +363,7 @@ impl Mirror {
                         a11y_label: None,
                         a11y_role: None,
                         posted_messages: Vec::new(),
+                        messages: WebMessages::default(),
                         failed_url: None,
                         failures: 0,
                         key_equivalent: None,
@@ -678,7 +681,8 @@ impl Mirror {
                         WidgetKind::WebView,
                         "contract: PostWebMessage to {id}"
                     );
-                    w.posted_messages.push(message.clone());
+                    let now = w.messages.post(message.clone());
+                    w.posted_messages.extend(now);
                 }
                 Mutation::AppendText { id, text } => {
                     let w = self.widget_mut(*id, "AppendText");
@@ -770,6 +774,10 @@ impl Mirror {
                 }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
             }
+        }
+        // A new `Url` loads after the batch that set it.
+        for w in self.widgets.values_mut() {
+            w.posted_messages.extend(w.messages.loaded());
         }
         // A context menu appears after the batch, if its widget is still
         // there and visible; a newer one replaces the one on screen. One for
@@ -1240,7 +1248,10 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
             trim_lines(w);
         }
         Prop::SplitPanes(panes) => w.split_panes = panes.clone(),
-        Prop::Url(_) => w.failed_url = None,
+        Prop::Url(url) => {
+            w.failed_url = None;
+            w.messages.declare(url);
+        }
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }

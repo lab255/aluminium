@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 use aluminium_core::protocol::{
     Event, WebViewFailure, WebViewFailureReason, WidgetId, DEFAULT_WEB_VIEW_RESTARTS,
 };
-use aluminium_web_bridge::{is_script, Bridge, Incoming, Load};
+use aluminium_web_bridge::{is_script, Bridge, Incoming, Load, Post};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -196,7 +196,7 @@ pub struct WebView {
     /// can an address be a fragment of the page shown.
     alive: bool,
     /// Messages waiting for the page to finish loading, in order.
-    queued: Vec<String>,
+    queued: Vec<Post>,
     /// How many load failures this view has reported (test driver
     /// readback: a failed load leaves no other trace a test can wait on).
     failures_reported: u32,
@@ -772,10 +772,10 @@ impl WebView {
         Some((self.view.clone(), self.bridge.finish(queued)))
     }
 
-    fn deliveries(&self, queued: Vec<String>) -> Vec<String> {
+    fn deliveries(&self, queued: Vec<Post>) -> Vec<String> {
         queued
             .into_iter()
-            .filter_map(|m| self.bridge.delivery(&m))
+            .filter_map(|p| self.bridge.deliver(&p))
             .collect()
     }
 
@@ -786,6 +786,10 @@ impl WebView {
         self.restarts = 0;
         self.failed = None;
         self.bridge.declare(url);
+        // What waited for another page goes nowhere, however long it did:
+        // that page may not have come, or have come back after its process
+        // ended.
+        self.bridge.drop_replaced(&mut self.queued);
         self.open(url, Load::Declare, CommitOrigin::App);
         self.report_pending();
     }
@@ -1129,11 +1133,13 @@ pub fn reload(host: &Rc<dyn Host>, id: WidgetId) -> bool {
 pub fn post_message(host: &dyn Host, id: WidgetId, message: String) -> bool {
     let now = with_web(host, id, |web| {
         if web.loaded && web.queued.is_empty() {
-            let script = web.bridge.delivery(&message)?;
+            let post = web.bridge.post(message);
+            let script = web.bridge.deliver(&post)?;
             return Some((web.view.clone(), script));
         }
         if web.bridge.has_room(web.queued.iter(), &message) {
-            web.queued.push(message);
+            let post = web.bridge.post(message);
+            web.queued.push(post);
         }
         None
     });

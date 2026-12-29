@@ -362,6 +362,97 @@ mod apple {
         assert!(!host.events.borrow().iter().any(titles));
     }
 
+    /// What waits for one page is not for the page the app asks for next,
+    /// unless that is of the same site.
+    fn a_new_address_drops_what_waits(host: &Rc<OneView>, one: &str, two: &str) {
+        // Has `/one` and the first half of `/part`, and no answer for others.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                // Of its own: a connection can come long before its request.
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut request = [0; 4096];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    let whole = request[..read].starts_with(b"GET /one");
+                    if whole || request[..read].starts_with(b"GET /part") {
+                        let page = PAGE.replace("NAME", if whole { "site" } else { "part" });
+                        let length = page.len() + if whole { 0 } else { 100 };
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                             Connection: close\r\nContent-Length: {length}\r\n\r\n{page}"
+                        );
+                    }
+                    // Until the browser lets go of it.
+                    while stream.read(&mut request).is_ok_and(|read| read > 0) {}
+                });
+            }
+        });
+        let slow = format!("{site}/slow");
+        let part = format!("{site}/part");
+        let same = format!("{site}/one");
+        let fragment = format!("{one}#next");
+
+        /// What becomes of the first page before the app asks for the next.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Then {
+            JustAsked,
+            OnItsWay,
+            Committed,
+            ProcessEnded,
+        }
+        use Then::*;
+        let mut results = Vec::new();
+        let mut wanted = Vec::new();
+        for (first, then, next, name, kept) in [
+            (&*slow, JustAsked, two, "two", false),
+            (&slow, OnItsWay, two, "two", false),
+            (&part, Committed, two, "two", false),
+            (&part, ProcessEnded, two, "two", false),
+            // The page shown, which ends the load without a new document.
+            (&slow, OnItsWay, &fragment, "one", false),
+            (&slow, OnItsWay, &same, "site", true),
+            (&part, ProcessEnded, &same, "site", true),
+        ] {
+            host.with(|web| web.load(one));
+            at_work(host, "before");
+            host.events.borrow_mut().clear();
+            host.with(|web| web.load(first));
+            match then {
+                JustAsked => {}
+                OnItsWay => host.turn(0.3),
+                Committed | ProcessEnded => host.arrived("/part"),
+            }
+            assert!(post_message(&**host, ID, "for the first".into()));
+            if then == ProcessEnded {
+                host.end_process();
+                // Loaded again, with the message still waiting.
+                host.arrived("/part");
+            }
+            host.with(|web| web.load(next));
+            for text in ["for the next", "end"] {
+                assert!(post_message(&**host, ID, text.into()));
+            }
+            let mut got = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while got.last() != Some(&format!("{name} got end")) && Instant::now() < deadline {
+                host.turn(0.02);
+                got.extend(host.events.borrow_mut().drain(..).filter_map(|e| match e {
+                    Event::WebViewMessage { message, .. } => Some(message),
+                    _ => None,
+                }));
+            }
+            results.push((first, then, next, got));
+            let texts = ["for the first", "for the next", "end"];
+            let texts = texts[usize::from(!kept)..].iter();
+            let texts = texts.map(|t| format!("{name} got {t}")).collect();
+            wanted.push((first, then, next, texts));
+        }
+        assert_eq!(results, wanted);
+    }
+
     /// WebKit can say that nothing loads before a load of the app's has
     /// begun. That is not its end: the page is still the app's, and gets
     /// its messages.
@@ -710,6 +801,7 @@ mod apple {
         );
 
         loads_that_come_to_nothing(&host, &url("one"));
+        a_new_address_drops_what_waits(&host, &url("one"), &url("two"));
         loads_that_begin_late(&host, &url("one"), &url("two"));
         a_fragment_of_a_page_that_is_gone(&host, &url("one"));
         a_process_that_ends_during_a_look(&host, &url("one"), &url("two"));

@@ -617,6 +617,7 @@ pub fn scenarios() -> Vec<Scenario> {
         split_view(),
         web_view(),
         web_view_failure(),
+        web_view_new_url(),
         log_view(),
         window_insets(),
         toolbar(),
@@ -2873,6 +2874,52 @@ fn web_view_failure() -> Scenario {
     .click_awaiting_web_failures("Reload", web(), 2)
     .expect_web_failures(web(), 2)
     .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
+}
+
+/// `Url` and `PostWebMessage` in one batch: a message is for the `Url` in
+/// force when the app posted it. The page set next does not get what waited
+/// for the first, and going back to an address does not bring it back.
+fn web_view_new_url() -> Scenario {
+    let web = || Locator::nth(WidgetKind::WebView, 0);
+    Scenario::new("web-view-new-url", || {
+        window("Web", || {
+            let (url, last) = (signal(String::from("about:blank")), signal(String::new()));
+            let handle = WebViewHandle::new();
+            let shown = handle.clone();
+            let visit = move |pages: &'static [&'static str]| {
+                let handle = handle.clone();
+                move || {
+                    for page in pages {
+                        url.set((*page).into());
+                        handle.post_message(format!("for {page}"));
+                    }
+                }
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("page {}", last.get())))
+                .child(Button::new("Next").on_click(visit(&[PAGE, SECOND_PAGE])))
+                .child(Button::new("Back").on_click(visit(&[PAGE, SECOND_PAGE, PAGE])))
+                .child(
+                    WebView::new(move || url.get())
+                        .on_message(move |m| last.set(m))
+                        .handle(&shown)
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    // What was posted for a page says that it has come: posted from sooner,
+    // the script can run in the page it is about to replace.
+    .click("Next")
+    .expect_web_messages(web(), &["for about:blank?second"])
+    .web_post_from_page(web(), "one")
+    .expect_shown("page one")
+    .click("Back")
+    .expect_web_messages(web(), &["for about:blank?second", "for about:blank?page"])
+    .web_post_from_page(web(), "two")
+    .expect_shown("page two")
 }
 
 /// `Step` on a slider: a value between two steps goes to the nearer, and

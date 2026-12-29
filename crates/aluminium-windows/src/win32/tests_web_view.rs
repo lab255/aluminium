@@ -900,6 +900,14 @@ fn a_split_response_exchanges_messages() {
 }
 
 #[test]
+fn a_new_url_drops_what_waited_for_the_last() {
+    let _serial = serial();
+    if runtime() {
+        bridge_tests::new_url(&mut open(None));
+    }
+}
+
+#[test]
 fn messages_wait_across_sign_in() {
     let _serial = serial();
     if runtime() {
