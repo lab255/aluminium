@@ -458,6 +458,42 @@ export interface SplitChange {
   collapsed: boolean[];
 }
 
+export interface DownloadLimits {
+  live?: number;
+  liveInApp?: number;
+  /** null disables the extra confirmation for a burst of save panels. */
+  panels?: number | null;
+  withinMs?: number;
+}
+
+export type DownloadStrings = Partial<Record<
+  'title' | 'message' | 'more' | 'pageTitle' | 'pageMessage' | 'pageMore' |
+  'fileTitle' | 'fileMessage' | 'fileMore' | 'allow' | 'refuse', string
+>>;
+
+export type DownloadChange =
+  | { state: 'running'; received: number; total: number | null }
+  | { state: 'finished'; path: import('./shell.js').ChosenPath }
+  | { state: 'failed'; reason: import('./wire.js').WebDownloadFailure; detail: string }
+  | { state: 'cancelled' };
+
+export interface DownloadRequest {
+  readonly download: number;
+  readonly url: string;
+  readonly name: string;
+  readonly mime: string;
+  readonly size: number | null;
+  readonly origin: string | null;
+  readonly trusted: boolean;
+  readonly userInitiated: boolean | null;
+  onChange(listener: (change: DownloadChange) => void): void;
+  cancel(): void;
+}
+
+export type DownloadAnswer = 'ask' | 'refuse' | { path: import('./shell.js').ChosenPath; overwrite?: boolean };
+/** Check trusted before saving automatically. Without a handler the user is asked. */
+export type DownloadHandler = (request: DownloadRequest) => DownloadAnswer | Promise<DownloadAnswer>;
+
 /** Why a `ui.WebView`'s page did not load. */
 export interface LoadFailure {
   url: string;

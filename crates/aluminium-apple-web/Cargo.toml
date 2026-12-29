@@ -14,6 +14,7 @@ web-inspector = []
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 aluminium-core = { workspace = true }
 aluminium-web-bridge = { workspace = true }
+url = "2"
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-core-foundation = { workspace = true }
@@ -29,8 +30,11 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKWebViewConfiguration",
     "WKNavigation",
     "WKNavigationAction",
+    "WKNavigationResponse",
     "WKBackForwardList",
     "WKBackForwardListItem",
+    "WKDownload",
+    "WKDownloadDelegate",
     "WKNavigationDelegate",
     "WKUIDelegate",
     "WKFrameInfo",

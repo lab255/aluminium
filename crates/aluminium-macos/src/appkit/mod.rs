@@ -51,6 +51,7 @@ mod container;
 mod context_menu;
 mod delegate;
 mod dialog;
+mod downloads;
 mod driver;
 mod driver_kinds;
 mod environment;

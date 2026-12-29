@@ -362,6 +362,15 @@ mod imp {
     pub(crate) struct WebView {
         pub(crate) view: webkit6::WebView,
         pub(crate) state: Rc<RefCell<WebState>>,
+        downloads: Option<(webkit6::NetworkSession, glib::SignalHandlerId)>,
+    }
+
+    impl Drop for WebView {
+        fn drop(&mut self) {
+            if let Some((session, signal)) = self.downloads.take() {
+                session.disconnect(signal);
+            }
+        }
     }
 
     impl WebView {
@@ -495,7 +504,25 @@ mod imp {
                 }
                 send(&weak, Event::WebViewTitleChanged { id, title });
             });
-            WebView { view, state }
+            // WebKitGTK would otherwise silently write to Downloads. Sessions
+            // can be shared by several views, including ones outside Aluminium.
+            let downloads = view.network_session().map(|session| {
+                let owner = view.downgrade();
+                let signal = session.connect_download_started(move |_, download| {
+                    if let Some(view) = owner.upgrade() {
+                        if download.web_view().as_ref() == Some(&view) {
+                            download.cancel();
+                            eprintln!("aluminium: download refused, WebKitGTK downloads are not supported yet");
+                        }
+                    }
+                });
+                (session, signal)
+            });
+            WebView {
+                view,
+                state,
+                downloads,
+            }
         }
 
         /// `Prop::Url`: the app's own load, which is not asked about.

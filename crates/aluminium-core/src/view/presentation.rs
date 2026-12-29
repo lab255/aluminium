@@ -1077,6 +1077,16 @@ pub(crate) fn request_alert(
     options: AlertOptions,
     callback: AlertCallback,
 ) {
+    request_tracked_alert(host, window, options, callback);
+}
+
+/// A confirmation owned by a view can be withdrawn when the view goes away.
+pub(crate) fn request_tracked_alert(
+    host: &mut dyn PresentationHost,
+    window: Option<WindowId>,
+    options: AlertOptions,
+    callback: AlertCallback,
+) -> Option<u64> {
     let capabilities = host.capabilities();
     let supported = match window {
         Some(_) => capabilities.alerts,
@@ -1097,7 +1107,7 @@ pub(crate) fn request_alert(
         };
         host.presentation()
             .defer_in(window, Box::new(move || callback(answer)));
-        return;
+        return None;
     }
     let AlertOptions {
         style,
@@ -1176,6 +1186,7 @@ pub(crate) fn request_alert(
             suppression,
         },
     });
+    Some(id)
 }
 
 /// The next completion owed whose window is still open (or that has no

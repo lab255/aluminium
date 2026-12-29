@@ -2,7 +2,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
@@ -241,6 +240,8 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_placement = true;
     capabilities.alert_suppression = true;
     capabilities.web_view_failures = true;
+    capabilities.web_downloads = objc2::available!(macos = 11.3);
+    capabilities.web_navigation_downloads = capabilities.web_downloads;
     capabilities.standard_menu_bar = true;
     capabilities.slider_step = true;
     capabilities.split_views = true;
@@ -309,15 +310,17 @@ pub(super) struct State {
     pub(super) alert_reports: usize,
     /// The last alert and file panel presented, for the test driver.
     pub(super) last_alert: Option<Retained<objc2_app_kit::NSAlert>>,
+    /// Test driver readback for verifying staging directory cleanup.
+    pub(super) last_download_stage: Option<std::path::PathBuf>,
     pub(super) last_file_panel: Option<Retained<objc2_app_kit::NSSavePanel>>,
     /// Every dialog presented, in order, for the test driver: its title
     /// and whether another dialog was still up on its window (or, for an
     /// app-modal one, anywhere) as it was presented.
     pub(super) presented_dialogs: Vec<(String, bool)>,
     /// The test driver's armed answers to the next file panels, in order
-    /// (`None` outside the driver): `None` cancels, `Some(paths)` chooses.
+    /// (`None` outside the driver).
     /// See `MacosTestDriver::respond_to_next_file_dialog`.
-    pub(super) file_dialog_responses: Option<VecDeque<Option<Vec<PathBuf>>>>,
+    pub(super) file_dialog_responses: Option<VecDeque<super::dialog::FileAnswer>>,
     /// How many app-modal dialogs' loops are running (see
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
@@ -531,6 +534,7 @@ impl Shared {
                 alert_responses: options.test_driver.then(VecDeque::new),
                 alert_reports: 0,
                 last_alert: None,
+                last_download_stage: None,
                 last_file_panel: None,
                 presented_dialogs: Vec::new(),
                 file_dialog_responses: options.test_driver.then(VecDeque::new),
@@ -651,6 +655,7 @@ impl Shared {
         for mutation in batch {
             self.apply_mutation(mutation);
         }
+        self.dismiss_obsolete_sheets();
         let (pending, mut focus_requests, appearances, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
@@ -1047,7 +1052,23 @@ impl Shared {
             }
             Mutation::Destroy { id } => self.destroy_widget(id),
             Mutation::CloseWindow { window } => self.close_window(window),
-            Mutation::Quit => self.state.borrow_mut().quit = true,
+            Mutation::Quit => {
+                // A contained panic emits only Quit. Downloads awaiting
+                // headers aren't yet known to the core either.
+                let ids: Vec<_> = {
+                    let mut st = self.state.borrow_mut();
+                    st.quit = true;
+                    st.widgets
+                        .iter()
+                        .filter_map(|(&id, entry)| {
+                            matches!(entry.widget, NativeWidget::WebView(_)).then_some(id)
+                        })
+                        .collect()
+                };
+                for id in ids {
+                    aluminium_apple_web::cancel_all_downloads(&**self, id);
+                }
+            }
             Mutation::SetWindowAppearance { window, appearance } => {
                 // Clone the handle out first: `setAppearance:` synchronously
                 // fires `viewDidChangeEffectiveAppearance`, which borrows
@@ -1138,6 +1159,9 @@ impl Shared {
             | Mutation::SetActivationPolicy { .. }
             | Mutation::AppendText { .. }
             | Mutation::DecideNavigation { .. }
+            | Mutation::DownloadNavigation { .. }
+            | Mutation::AnswerWebDownload { .. }
+            | Mutation::CancelWebDownload { .. }
             | Mutation::PostWebMessage { .. }
             | Mutation::ReloadWebView { .. }) => self.apply_service_mutation(mutation),
             cells @ (Mutation::UpdateCells { .. } | Mutation::PasteCells { .. }) => {

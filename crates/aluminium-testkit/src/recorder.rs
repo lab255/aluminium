@@ -22,7 +22,10 @@ use aluminium_core::protocol::{
     NativeToolbar, SplitPane, StatusItemId, ToolbarItemId, ToolbarItemKind,
     SPLIT_DIVIDER_THICKNESS,
 };
-use aluminium_core::protocol::{WebViewFailure, WebViewFailureReason};
+use aluminium_core::protocol::{
+    WebDownloadAnswer, WebDownloadChange, WebDownloadRequest, WebDownloadState, WebViewFailure,
+    WebViewFailureReason,
+};
 use aluminium_core::{
     App, Appearance, ButtonRole, Environment, Event, FileDialogResult, HeuristicMeasurer, Key,
     MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
@@ -230,6 +233,9 @@ pub struct Mirror {
     /// The core's decisions, by navigation id.
     pub navigation_decisions: BTreeMap<u64, bool>,
     next_navigation: u64,
+    download_navigations: BTreeSet<u64>,
+    answered_downloads: BTreeSet<(WidgetId, u64)>,
+    cancelled_downloads: Vec<(WidgetId, u64)>,
     /// Widgets the core asked to scroll into view.
     pub scrolled_into_view: Vec<WidgetId>,
     /// Those of them to scroll to after the batch.
@@ -660,6 +666,30 @@ impl Mirror {
                         found.enabled = *enabled;
                         found.checked = *checked;
                     }
+                }
+                Mutation::DownloadNavigation { id, navigation } => {
+                    self.widget_mut(*id, "DownloadNavigation");
+                    assert!(self
+                        .navigation_decisions
+                        .insert(*navigation, false)
+                        .is_none());
+                    self.download_navigations.insert(*navigation);
+                }
+                Mutation::AnswerWebDownload {
+                    id,
+                    download,
+                    answer,
+                } => {
+                    self.widget_mut(*id, "AnswerWebDownload");
+                    assert!(self.answered_downloads.insert((*id, *download)));
+                    if matches!(answer, WebDownloadAnswer::Refuse) {
+                        self.cancelled_downloads.push((*id, *download));
+                    }
+                }
+                Mutation::CancelWebDownload { id, download } => {
+                    self.widget_mut(*id, "CancelWebDownload");
+                    assert!(self.answered_downloads.contains(&(*id, *download)));
+                    self.cancelled_downloads.push((*id, *download));
                 }
                 Mutation::DecideNavigation {
                     id,
@@ -1785,7 +1815,20 @@ impl RecordingTarget {
                         .ok_or_else(|| {
                             format!("the core did not decide navigation {navigation}")
                         })?;
-                    if allow {
+                    if self.mirror.download_navigations.remove(&navigation) {
+                        let download = navigation;
+                        self.event(Event::WebDownloadRequested(Box::new(WebDownloadRequest {
+                            id: *id,
+                            download,
+                            url: url.clone(),
+                            name: String::new(),
+                            mime: String::new(),
+                            size: None,
+                            origin: None,
+                            trusted: false,
+                            user_initiated: None,
+                        })));
+                    } else if allow {
                         self.load(*id, url.clone());
                     }
                 }
@@ -1978,6 +2021,15 @@ impl RecordingTarget {
         }
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
+        }
+        for (id, download) in std::mem::take(&mut self.mirror.cancelled_downloads) {
+            if self.mirror.widgets.contains_key(&id) {
+                self.event(Event::WebDownloadChanged(WebDownloadChange {
+                    id,
+                    download,
+                    state: WebDownloadState::Cancelled,
+                }));
+            }
         }
         // Reloads of a failed address, as headless retries them.
         for (id, url) in std::mem::take(&mut self.mirror.reload_retries) {
