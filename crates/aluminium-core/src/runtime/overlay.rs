@@ -8,6 +8,7 @@
 //! public API).
 
 use super::context::{CURRENT_CORE, CURRENT_WINDOW_ID};
+use super::focus::FocusHandle;
 use super::modal_focus::{ModalFocus, ModalState, ReturnTo};
 use super::mount::{insert_node, set_host, spawn_dyn_effect};
 use super::tree::NodeId;
@@ -31,6 +32,79 @@ pub(crate) struct OverlayRecord {
     pub(super) modal: Option<ModalState>,
     /// Where closing a modal one returns the focus to.
     pub(super) returns: Option<Rc<ReturnTo>>,
+    /// A popover's anchor, without which it closes.
+    anchor: Option<AnchorWatch>,
+}
+
+/// The anchor of an open popover, to close it when that is lost
+/// ([`AnchorLost`](crate::view::AnchorLost)).
+struct AnchorWatch {
+    anchor: FocusHandle,
+    /// The widget it was bound to last: a rebuild may bind another handle to
+    /// the same widget.
+    widget: Option<WidgetId>,
+    /// Whether it has been on show, and enabled at the end of a batch, since
+    /// the popover opened: only then is it lost by being hidden or disabled.
+    shown: bool,
+    enabled: bool,
+    close: Rc<dyn Fn()>,
+}
+
+impl AnchorWatch {
+    /// Whether the anchor is gone, or is hidden or disabled and was not before.
+    fn lost(&mut self, inner: &CoreInner) -> bool {
+        self.widget = self.anchor.widget().or(self.widget);
+        let Some(widget) = self.widget else {
+            return false;
+        };
+        if inner.window_of_widget(widget).is_none() {
+            return true;
+        }
+        let shown = inner.shows_widget(widget);
+        let enabled = !inner.tree.is_disabled(widget);
+        if (self.shown && !shown) || (self.enabled && !enabled) {
+            return true;
+        }
+        (self.shown, self.enabled) = (shown, enabled);
+        false
+    }
+}
+
+/// Close the popovers that lost their anchors in this batch, for the end of
+/// it. Whether there were any: `on_dismiss` may have changed something else.
+pub(super) fn close_unanchored(rc: &Rc<RefCell<CoreInner>>) -> bool {
+    let (lost, closed) = {
+        let mut inner = rc.borrow_mut();
+        if !inner.presentation.is_outermost_dispatch() || !inner.running() {
+            return false;
+        }
+        let mut overlays = std::mem::take(&mut inner.presentation.chrome.overlays);
+        let (mut lost, mut closed) = (Vec::new(), Vec::new());
+        for record in &mut overlays {
+            let open = record.is_open();
+            let Some(watch) = &mut record.anchor else {
+                continue;
+            };
+            if !open {
+                // Holds the app's closures no longer than it must.
+                closed.extend(record.anchor.take());
+            } else if watch.lost(&inner) {
+                lost.push((record.window, watch.close.clone()));
+                closed.extend(record.anchor.take());
+            }
+        }
+        inner.presentation.chrome.overlays = overlays;
+        (lost, closed)
+    };
+    drop(closed);
+    let any = !lost.is_empty();
+    let _current_core = super::context::CurrentCoreGuard::enter(rc);
+    for (window, close) in lost {
+        let _current_window = super::context::CurrentWindowGuard::enter(Some(window));
+        crate::reactive::batch(|| close());
+    }
+    super::context::release_parked(rc);
+    any
 }
 
 impl OverlayRecord {
@@ -138,6 +212,32 @@ impl OverlayMount {
             opener: None,
             returns: None,
         }
+    }
+
+    /// Run `close` once `anchor`, which this overlay points at, is lost;
+    /// `None` for an overlay that stays then. In place of what was watched
+    /// before.
+    pub(crate) fn watch_anchor(&self, watch: Option<(FocusHandle, Rc<dyn Fn()>)>) {
+        let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
+            return;
+        };
+        let watch = watch.map(|(anchor, close)| AnchorWatch {
+            widget: anchor.widget(),
+            // As it is now, but for a build, which goes by the end of it.
+            shown: anchor.widget().is_some_and(|widget| {
+                let inner = core.try_borrow();
+                inner.is_ok_and(|inner| inner.shows_widget(widget))
+            }),
+            enabled: false,
+            anchor,
+            close,
+        });
+        let before = core.try_borrow_mut().ok().and_then(|mut inner| {
+            let overlays = &mut inner.presentation.chrome.overlays;
+            let record = overlays.iter_mut().find(|record| record.host == host)?;
+            std::mem::replace(&mut record.anchor, watch)
+        });
+        drop(before);
     }
 
     /// Unmount the overlay's content. Returns whether it was open.
@@ -398,6 +498,7 @@ pub(crate) fn mount_overlay(
             open,
             modal: modal.map(ModalState::new),
             returns: returns.clone(),
+            anchor: None,
         });
     Some(OverlayMount {
         core: Rc::downgrade(&rc),

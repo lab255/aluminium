@@ -9,6 +9,10 @@
 //! `cargo test -p aluminium-macos --test native [FILTER...]` runs the tests
 //! whose names contain any filter; `--list` lists them. On other platforms
 //! the target is empty.
+//!
+//! A test that is still running after five minutes is stuck: the run prints
+//! the process's stacks and ends (`ALUMINIUM_TEST_STUCK_SECS` changes the
+//! limit).
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -60,8 +64,57 @@ mod macos {
     mod window_controls;
 
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     type Test = (&'static str, fn());
+
+    /// Far longer than any test takes, also on a busy machine: a test that
+    /// is still running then is stuck.
+    const STUCK: Duration = Duration::from_secs(300);
+
+    /// Ends a run whose test is stuck, and says where. A test's own time
+    /// limits need the main thread back from AppKit, so a call that never
+    /// returns would otherwise hold the run until something else stops it,
+    /// with nothing in the log.
+    struct Watchdog(Arc<Mutex<Option<(&'static str, Instant)>>>);
+
+    impl Watchdog {
+        fn new() -> Self {
+            let current = Arc::new(Mutex::new(None::<(&'static str, Instant)>));
+            let watched = current.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some((name, since)) = *watched.lock().unwrap() else {
+                    continue;
+                };
+                if since.elapsed() >= limit() {
+                    println!(
+                        "test {name} ... STUCK for {:?}, the process:",
+                        since.elapsed()
+                    );
+                    let _ = std::process::Command::new("/usr/bin/sample")
+                        .args([&std::process::id().to_string(), "2", "-file", "/dev/stdout"])
+                        .status();
+                    std::process::exit(101);
+                }
+            });
+            Self(current)
+        }
+
+        fn watch(&self, test: Option<&'static str>) {
+            *self.0.lock().unwrap() = test.map(|name| (name, Instant::now()));
+        }
+    }
+
+    /// [`STUCK`], or `ALUMINIUM_TEST_STUCK_SECS` (for a debugger, or to try
+    /// the watchdog).
+    fn limit() -> Duration {
+        std::env::var("ALUMINIUM_TEST_STUCK_SECS")
+            .ok()
+            .and_then(|secs| secs.parse().ok())
+            .map_or(STUCK, Duration::from_secs)
+    }
 
     fn tests() -> Vec<Test> {
         let mut tests = Vec::new();
@@ -142,8 +195,11 @@ mod macos {
         println!("\nrunning {} native tests", selected.len());
         let mut failed = Vec::new();
         let mut leftovers = common::Leftovers::default();
+        let watchdog = Watchdog::new();
         for (name, test) in &selected {
+            watchdog.watch(Some(name));
             let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
+            watchdog.watch(None);
             // Its driver is gone, and so must everything it put on screen
             // be: the next tests ask AppKit for this app's windows.
             let left = leftovers.new_ones();

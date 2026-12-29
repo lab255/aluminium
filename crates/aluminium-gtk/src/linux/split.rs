@@ -56,6 +56,16 @@ impl Split {
         }
     }
 
+    /// Whether `widget` is one of the dividers' hit areas, which take the
+    /// presses there.
+    pub(crate) fn is_divider(&self, widget: &gtk4::Widget) -> bool {
+        let state = self.state.borrow();
+        state
+            .dividers
+            .iter()
+            .any(|hit| hit.upcast_ref::<gtk4::Widget>() == widget)
+    }
+
     /// The container of pane `pane`.
     pub(crate) fn pane(&self, pane: usize) -> Option<Canvas> {
         self.state.borrow().containers.get(pane).cloned()
@@ -200,6 +210,8 @@ fn attach_drag(canvas: &Canvas, shared: &Rc<Shared>, id: WidgetId, state: &Rc<Re
                 })
         });
         let Some(divider) = hit else {
+            // GTK ends the drag within the call, and the end reads the state.
+            drop(state);
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
         };
@@ -209,6 +221,7 @@ fn attach_drag(canvas: &Canvas, shared: &Rc<Shared>, id: WidgetId, state: &Rc<Re
         let pane = state.panes[divider];
         let start = offsets[divider] + if pane.collapsed { 0.0 } else { shown[divider] };
         state.drag = Some((divider, start));
+        drop(state);
         gesture.set_state(gtk4::EventSequenceState::Claimed);
     });
     // Every motion, and the release (whose offset may carry the last

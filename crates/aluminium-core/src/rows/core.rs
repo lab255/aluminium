@@ -1261,6 +1261,24 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         self.refresh(&rows, true, source, out);
     }
 
+    /// The rows, which the caller has as they are by now, are of something
+    /// else than before. A pin is for a control of what the row was: the
+    /// hosted cells it kept from being built again are now, and that control
+    /// goes, the one with the focus or under the pointer too.
+    pub fn of_another(&mut self, source: &dyn RowSource, out: &mut Vec<Out>) {
+        let mut waiting: HashSet<RowId> = self.pins.drain().map(|(id, _)| id).collect();
+        waiting.extend(self.stale.drain());
+        waiting.extend(self.settling.drain(..));
+        self.holders.clear();
+        let mut rows: Vec<u32> = waiting
+            .iter()
+            .filter_map(|id| self.held.get(id).copied())
+            .collect();
+        rows.sort_unstable();
+        self.refresh(&rows, true, source, out);
+        self.release_excess(out);
+    }
+
     /// Widget `widget` is hosted in row `row` (its events pin the row).
     pub fn hosted_widget(&mut self, widget: WidgetId, row: RowId, on: bool) {
         if on {

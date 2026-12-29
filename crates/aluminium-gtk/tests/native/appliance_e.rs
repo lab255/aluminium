@@ -86,6 +86,14 @@ pub const CASES: &[Case] = &[
         web_a_split_response_exchanges_messages,
     ),
     (
+        "web_a_new_url_drops_what_waited_for_the_last",
+        web_a_new_url_drops_what_waited_for_the_last,
+    ),
+    (
+        "web_a_new_url_drops_what_waited_for_a_restart",
+        web_a_new_url_drops_what_waited_for_a_restart,
+    ),
+    (
         "web_messages_wait_across_sign_in",
         web_messages_wait_across_sign_in,
     ),
@@ -348,6 +356,10 @@ pub const CASES: &[Case] = &[
     (
         "popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it",
         popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it,
+    ),
+    (
+        "popover_a_press_in_it_beside_its_controls_leaves_it_open",
+        popover_a_press_in_it_beside_its_controls_leaves_it_open,
     ),
     (
         "popover_has_its_shadow_on_every_side",
@@ -975,6 +987,36 @@ fn web_a_split_response_exchanges_messages() {
     if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
         bridge_tests::split_response(&mut w);
     }
+}
+
+fn web_a_new_url_drops_what_waited_for_the_last() {
+    if let Some(mut w) = open_web(&url("a"), Some(|_| true)) {
+        bridge_tests::new_url(&mut w);
+    }
+}
+
+/// The page's process ends, and the app posts while the page loads again.
+fn web_a_new_url_drops_what_waited_for_a_restart() {
+    use bridge_tests::{html, respond, Site};
+    let Some(mut w) = open_web(&url("a"), Some(|_| true)) else {
+        return;
+    };
+    let first = bridge_tests::show_first(&mut w);
+    let web = w.web;
+    assert!(w.driver.end_web_process(web));
+    let held = first.request(&mut w, "first");
+    w.post("for first");
+    let next = Site::new();
+    w.set_url(&next.url("next"));
+    w.post("for next");
+    respond(next.request(&mut w, "next"), &html("next"));
+    w.wait_title("next");
+    assert!(pump_until(&mut w.driver, WEB, |d| d
+        .page_messages(web)
+        .is_some_and(|m| !m.is_empty())));
+    w.driver.pump(Duration::from_millis(300));
+    assert_eq!(w.driver.page_messages(web).unwrap(), ["for next"]);
+    drop(held);
 }
 
 fn web_messages_wait_across_sign_in() {
@@ -2982,6 +3024,24 @@ fn popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     key(&mut driver, Key::Escape);
     assert!(details(&driver).is_none());
     assert_eq!(dismissed.get(), 2, "Escape dismissed it once");
+}
+
+/// The label lets the press through, and the panel takes it: it is not one
+/// on the scrim beneath.
+fn popover_a_press_in_it_beside_its_controls_leaves_it_open() {
+    let dismissed = Rc::new(Cell::new(0));
+    let mut driver = boot(popover_app(Edge::Bottom, dismissed.clone(), false));
+    let info = find_text(&driver, "Info").expect("Info");
+    click(&mut driver, info);
+    let d = window_frame(&driver, details(&driver).expect("popover shown"));
+    // On the label, and on the panel's padding.
+    for (x, y) in [(d.x + 5.0, d.y + 5.0), (d.x - 4.0, d.y - 4.0)] {
+        click_at(&mut driver, x, y);
+        assert!(details(&driver).is_some(), "pressed at {x},{y}");
+    }
+    assert_eq!(dismissed.get(), 0);
+    click_at(&mut driver, 300.0, 240.0);
+    assert_eq!(dismissed.get(), 1);
 }
 
 /// The shadow shows on every side of a shown popover, the anchor's side

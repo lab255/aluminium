@@ -573,7 +573,7 @@ pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};
 pub(crate) use overlay::key_surface;
 pub use overlay::{
-    show_modal_overlay, show_overlay, Dismissal, Edge, FocusOnClose, OverlayHandle,
+    show_modal_overlay, show_overlay, AnchorLost, Dismissal, Edge, FocusOnClose, OverlayHandle,
     OverlayPlacement, Popover, POPOVER_GAP,
 };
 pub use presentation::Animation;

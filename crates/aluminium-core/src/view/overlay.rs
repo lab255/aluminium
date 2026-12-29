@@ -114,6 +114,28 @@ pub enum FocusOnClose {
     Leave,
 }
 
+/// What a [`Popover`] does when the widget it points at
+/// ([`Popover::anchor`]) goes while it is open: it is removed, disabled, or
+/// hidden, itself or with what it is in.
+///
+/// A widget built again counts as the same one while the popover's handle is
+/// bound to it, or its widget is kept. A popover shown for a widget that is
+/// disabled already, or is by the end of the handler that shows it (a button
+/// with `enabled(!open)`), does not close for that, as a disabled anchor
+/// still has a place to point at. The same goes for one that is hidden
+/// already, until it is removed. An anchor that only scrolls out of view is
+/// not lost.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum AnchorLost {
+    /// It closes, as if dismissed: `on_dismiss` runs, and focus that was in
+    /// it goes where [`FocusOnClose`] says, if that can take it.
+    #[default]
+    Dismiss,
+    /// It stays open where it is, until it is dismissed or closed.
+    Keep,
+}
+
 /// A surface that is not seen, nor found by the pointer, the keyboard's
 /// focus or assistive apps, and runs `action` for the key of `role`:
 /// Return or Escape, from any control in its window or modal surface.
@@ -126,6 +148,13 @@ pub(crate) fn key_surface(role: ButtonRole, action: impl Fn() + 'static) -> Surf
     surface.el_mut().style = absolute([None; 4]);
     surface.el_mut().push_static_prop(Prop::ButtonRole(role));
     surface
+}
+
+/// The panel of an overlay with a scrim beneath. A press in it that nothing
+/// there takes, on a label or beside one, is the panel's: only one outside
+/// reaches the scrim, which may close the overlay.
+pub(crate) fn takes_presses(panel: Surface) -> Surface {
+    panel.on_pointer_events(crate::protocol::PointerMask::PRESS, |_| {})
 }
 
 /// A shown overlay: close it, or ask whether it is still shown.
@@ -869,7 +898,8 @@ pub(crate) fn show_modal(
 /// A popover: content in a platform-styled surface next to an anchor
 /// widget, dismissed by a click outside it, by Escape (from anywhere in
 /// it, including a focused text field), or by [`OverlayHandle::close`].
-/// [`Popover::dismissal`] changes the first two.
+/// [`Popover::dismissal`] changes the first two. It also closes when its
+/// anchor goes ([`Popover::anchor_lost`]).
 ///
 /// ```no_run
 /// use aluminium_core::view::{Button, Popover, Text};
@@ -891,6 +921,7 @@ pub struct Popover {
     on_dismiss: Option<Rc<dyn Fn()>>,
     on_escape: Option<Rc<dyn Fn()>>,
     focus_on_close: FocusOnClose,
+    anchor_lost: AnchorLost,
     size: (f32, f32),
     content_size: Option<Rc<dyn Fn() -> (f32, f32)>>,
 }
@@ -908,6 +939,7 @@ impl Popover {
             on_dismiss: None,
             on_escape: None,
             focus_on_close: FocusOnClose::default(),
+            anchor_lost: AnchorLost::default(),
             size: STATUS_POPOVER_SIZE,
             content_size: None,
         }
@@ -938,6 +970,13 @@ impl Popover {
     /// ([`FocusOnClose`]).
     pub fn focus_on_close(mut self, focus: FocusOnClose) -> Self {
         self.focus_on_close = focus;
+        self
+    }
+
+    /// What it does when its anchor is removed, hidden or disabled: it
+    /// closes by default ([`AnchorLost`]).
+    pub fn anchor_lost(mut self, then: AnchorLost) -> Self {
+        self.anchor_lost = then;
         self
     }
 
@@ -1015,6 +1054,7 @@ impl Popover {
             on_dismiss,
             on_escape,
             focus_on_close,
+            anchor_lost,
             size: window_size,
             content_size,
         } = self;
@@ -1113,7 +1153,7 @@ impl Popover {
                     .el_mut()
                     .push_static_prop(Prop::ButtonRole(ButtonRole::Cancel));
             }
-            let mut panel = Surface::new()
+            let mut panel = takes_presses(Surface::new())
                 .role(SurfaceRole::Popover)
                 .padding(POPOVER_PADDING)
                 .autofocus()
@@ -1159,6 +1199,13 @@ impl Popover {
             held: Some(held.clone()),
         };
         *slot.borrow_mut() = Some(handle.clone());
+        let watched = anchor_focus
+            .clone()
+            .filter(|_| anchor_lost == AnchorLost::Dismiss);
+        handle.mount.watch_anchor(watched.map(|anchor| {
+            let handle = handle.clone();
+            (anchor, Rc::new(move || handle.close()) as Rc<dyn Fn()>)
+        }));
         // An anchor in a table's hosted cell: its row stays built while
         // the popover is open, though it scrolls out of view.
         if let Some(anchor) = anchor_focus {

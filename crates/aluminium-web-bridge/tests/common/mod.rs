@@ -239,6 +239,34 @@ pub(super) fn check_after_stop(b: &mut impl Browser) {
     assert_eq!(b.messages(), ["first"]);
 }
 
+/// What waits for a page that has not come, or not finished, is not for the
+/// page the app asks for next.
+pub fn new_url(b: &mut impl Browser) {
+    let _first = show_first(b);
+    for (at, committed) in [false, true].into_iter().enumerate() {
+        let (slow, next) = (Site::new(), Site::new());
+        b.load(slow.url("slow"));
+        let mut held = slow.request(b, "slow");
+        if committed {
+            // The page is there, but never finished.
+            respond(held, &format!("{}<img src='/image'>", html("slow")));
+            held = slow.request(b, "image");
+            until(b, |b| b.messages().iter().any(|m| m == "slow"));
+        }
+        b.post("for slow");
+        b.load(next.url("next"));
+        b.post("for next");
+        respond(next.request(b, "next"), &html("next"));
+        b.loaded("next");
+        until(b, |b| b.received().len() > at);
+        for _ in 0..10 {
+            b.pump();
+        }
+        assert_eq!(b.received(), vec!["for next"; at + 1]);
+        drop(held);
+    }
+}
+
 pub fn refused(b: &mut impl Browser) {
     let _first = show_first(b);
     let second = Site::new();

@@ -13,17 +13,40 @@ use std::time::Duration;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{NavigationKind, NavigationRequest};
-use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Key, Modifiers, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker};
 use objc2_app_kit::{NSAlert, NSApplication, NSTextField, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
 
 use super::common::{driver, find_text, only};
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("web_view::resend_opened_dialog", resend_opened_dialog),
+    ("web_view::resend_closed_dialog", resend_closed_dialog),
+    (
+        "web_view::resend_in_another_window",
+        resend_in_another_window,
+    ),
+    ("web_view::button_on_web_resend", button_on_web_resend),
+    ("web_view::roles_after_focus_moves", roles_after_focus_moves),
+    ("web_view::edit_after_focus_moves", edit_after_focus_moves),
+    (
+        "web_view::command_after_focus_moves",
+        command_after_focus_moves,
+    ),
+    ("web_view::web_shortcuts_editor", web_shortcuts_editor),
+    (
+        "web_view::web_shortcuts_native_history",
+        web_shortcuts_native_history,
+    ),
+    ("web_view::web_shortcuts_fallback", web_shortcuts_fallback),
+    (
+        "web_view::web_shortcuts_composition",
+        web_shortcuts_composition,
+    ),
     (
         "web_view::web_hosts_are_shown_whole",
         web_hosts_are_shown_whole,
@@ -148,6 +171,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "web_view::a_split_response_exchanges_messages",
         a_split_response_exchanges_messages,
+    ),
+    (
+        "web_view::a_new_url_drops_what_waited_for_the_last",
+        a_new_url_drops_what_waited_for_the_last,
     ),
     (
         "web_view::messages_wait_across_sign_in",
@@ -300,6 +327,7 @@ struct Seen {
     navigated: RefCell<Vec<String>>,
     titles: RefCell<Vec<String>>,
     messages: RefCell<Vec<String>>,
+    on_message: RefCell<Option<Box<dyn FnOnce()>>>,
     /// Run once when the web view reports navigating to `b.html`.
     on_b: RefCell<Option<Box<dyn FnOnce()>>>,
 }
@@ -323,13 +351,17 @@ fn open(policy: Option<Policy>) -> Page {
 
 /// [`open`] with "Run" in `role`.
 fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
+    open_with_app(policy, role, App::new(), false)
+}
+
+fn open_with_app(policy: Option<Policy>, role: ButtonRole, app: App, with_input: bool) -> Page {
     let dir = pages();
     let url = signal(file_url(&dir, "a.html"));
     let action: Action = Rc::default();
     let seen = Rc::new(Seen::default());
     let handle = WebViewHandle::new();
     let (a, s, h) = (action.clone(), seen.clone(), handle.clone());
-    let app = App::new().window(
+    let app = app.window(
         Window::new("Web", move || {
             let a = a.clone();
             let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
@@ -345,7 +377,12 @@ fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
                     s2.navigated.borrow_mut().push(u)
                 })
                 .on_title_changed(move |t| s3.titles.borrow_mut().push(t))
-                .on_message(move |m| s4.messages.borrow_mut().push(m));
+                .on_message(move |m| {
+                    s4.messages.borrow_mut().push(m);
+                    if let Some(run) = s4.on_message.borrow_mut().take() {
+                        run();
+                    }
+                });
             let policy = policy.clone();
             web = web.on_navigation(move |r| {
                 s1.requests
@@ -357,14 +394,19 @@ fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
                     None => !r.new_window,
                 }
             });
-            Column::new()
-                .child(Button::new("Run").role(role).on_click(move || {
-                    if let Some(f) = a.borrow_mut().as_mut() {
-                        f();
-                    }
-                }))
-                .child(web)
-                .into()
+            let mut run = Button::new("Run").role(role);
+            if with_input {
+                run = run.shortcut(aluminium_core::Shortcut::primary('x'));
+            }
+            let mut column = Column::new().child(run.on_click(move || {
+                if let Some(f) = a.borrow_mut().as_mut() {
+                    f();
+                }
+            }));
+            if with_input {
+                column = column.child(TextInput::new());
+            }
+            column.child(web).into()
         })
         .size(480.0, 360.0),
     );
@@ -700,6 +742,9 @@ fn a_split_page_can_send_before_its_image_loads() {
 }
 fn a_split_response_exchanges_messages() {
     bridge_tests::split_response(&mut open(None));
+}
+fn a_new_url_drops_what_waited_for_the_last() {
+    bridge_tests::new_url(&mut open(None));
 }
 fn messages_wait_across_sign_in() {
     bridge_tests::sign_in(&mut open(None));
@@ -1757,4 +1802,338 @@ fn web_emoji_layout_is_bounded() {
         .informativeText()
         .to_string()
         .contains("97952 more characters not shown"));
+}
+
+fn shortcut_page(app: App) -> Page {
+    let mut p = open_with_app(None, ButtonRole::Normal, app, true);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.js(r#"(() => {
+        window.keys = [];
+        document.addEventListener('keydown', e => {
+            if (e.metaKey) {
+                keys.push(e.isComposing ? "marked:" + e.key : e.key);
+                if (window.veto) e.preventDefault();
+            }
+        });
+        field.oninput = e => keys.push(e.inputType);
+        return 'ready';
+    })()"#);
+    p
+}
+
+fn send(p: &mut Page, c: char, modifiers: Modifiers) {
+    p.driver
+        .key_press(p.window, Key::Character(c), modifiers)
+        .unwrap();
+}
+
+fn expect_keys(p: &mut Page, expected: &str) {
+    let start = std::time::Instant::now();
+    while p.js("keys.join(',')") != expected && start.elapsed() < WAIT {
+        p.settle(Duration::from_millis(30));
+    }
+    p.settle(Duration::from_millis(120));
+    assert_eq!(p.js("keys.splice(0).join(',')"), expected);
+}
+
+fn web_shortcuts_editor() {
+    use aluminium_core::Shortcut;
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    let mut p = shortcut_page(App::new().menu_bar(move || {
+        let count = count.clone();
+        MenuBar::new().menu(Menu::standard_edit()).menu(
+            Menu::new("File").item(
+                MenuItem::new("Save", move || count.set(count.get() + 1))
+                    .shortcut(Shortcut::primary('s')),
+            ),
+        )
+    }));
+    // An editor with its own history has no native undo entries.
+    p.js("window.veto = true");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    send(&mut p, 'z', Modifiers::PRIMARY | Modifiers::SHIFT);
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    send(&mut p, 'b', Modifiers::PRIMARY);
+    send(&mut p, 's', Modifiers::PRIMARY);
+    expect_keys(&mut p, "z,Z,a,b");
+    assert_eq!(calls.get(), 1);
+    p.driver.choose_menu_item(&["Edit", "Undo"]).unwrap();
+    p.driver.choose_menu_item(&["Edit", "Redo"]).unwrap();
+    expect_keys(&mut p, "z,Z");
+}
+
+// Like a native text field, the web editor gets its editing shortcuts
+// even if the app uses the same key. Unlike a native text field it can
+// hand one back.
+fn web_shortcuts_fallback() {
+    let (mut p, calls) = archive_page();
+    p.js("window.veto = true");
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    expect_keys(&mut p, "a");
+    assert_eq!(calls.get(), 0);
+    p.js("window.veto = false");
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    expect_keys(&mut p, "a");
+    assert_eq!(calls.get(), 1);
+}
+
+fn web_shortcuts_native_history() {
+    // Naming the app installs a shell Edit menu with explicit shortcuts.
+    let mut p = shortcut_page(App::new().name("Editor"));
+    send(&mut p, 'w', Modifiers::NONE);
+    expect_keys(&mut p, "insertText");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    expect_keys(&mut p, "z,historyUndo");
+    assert_eq!(p.js("field.value"), "");
+    send(&mut p, 'z', Modifiers::PRIMARY | Modifiers::SHIFT);
+    expect_keys(&mut p, "Z,historyRedo");
+    assert_eq!(p.js("field.value"), "w");
+    // AppKit may have changed the title to "Undo Typing".
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let edit = app
+        .mainMenu()
+        .unwrap()
+        .itemWithTitle(&NSString::from_str("Edit"))
+        .unwrap()
+        .submenu()
+        .unwrap();
+    edit.update();
+    let undo = edit
+        .itemArray()
+        .iter()
+        .find(|i| i.action() == Some(objc2::sel!(undo:)))
+        .unwrap();
+    assert!(undo.isEnabled());
+    edit.performActionForItemAtIndex(edit.indexOfItem(&undo));
+    expect_keys(&mut p, "z,historyUndo");
+    assert_eq!(p.js("field.value"), "");
+
+    let id = only(&p.driver, WidgetKind::TextInput);
+    p.driver.perform(id, NativeAction::Focus);
+    let input = p
+        .driver
+        .input_view(id)
+        .unwrap()
+        .downcast::<NSTextField>()
+        .unwrap();
+    send(&mut p, 'x', Modifiers::NONE);
+    p.settle(Duration::from_millis(100));
+    assert_eq!(input.stringValue().to_string(), "x");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    p.settle(Duration::from_millis(100));
+    assert_eq!(input.stringValue().to_string(), "");
+    expect_keys(&mut p, "");
+}
+
+fn web_shortcuts_composition() {
+    let mut p = shortcut_page(App::new().name("Editor"));
+    let responder = p.driver.window(p.window).unwrap().firstResponder().unwrap();
+    let current = NSRange::new(isize::MAX as usize, 0);
+    p.js("window.veto = true");
+    // SAFETY: send NSTextInputClient's composition and commit to the
+    // first responder just as an input method does.
+    unsafe {
+        let _: () = msg_send![&*responder, setMarkedText: &*NSString::from_str("ni"),
+            selectedRange: NSRange::new(2,0), replacementRange: current];
+    }
+    expect_keys(&mut p, "insertCompositionText");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    expect_keys(&mut p, "marked:z");
+    assert_eq!(p.js("field.value"), "ni");
+    // SAFETY: as above.
+    unsafe {
+        let _: () = msg_send![&*responder, insertText: &*NSString::from_str("你"), replacementRange: current];
+    }
+    let start = std::time::Instant::now();
+    while p.js("field.value") != "你" && start.elapsed() < WAIT {
+        p.settle(Duration::from_millis(30));
+    }
+    assert_eq!(p.js("field.value"), "你");
+}
+
+fn archive_page() -> (Page, Rc<std::cell::Cell<i32>>) {
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    let p = shortcut_page(App::new().menu_bar(move || {
+        let count = count.clone();
+        MenuBar::new().menu(
+            Menu::new("View").item(
+                MenuItem::new("Archive", move || count.set(count.get() + 1))
+                    .shortcut(aluminium_core::Shortcut::primary('a')),
+            ),
+        )
+    }));
+    (p, calls)
+}
+
+fn move_to_input(p: &mut Page) -> Retained<objc2_app_kit::NSTextView> {
+    let id = only(&p.driver, WidgetKind::TextInput);
+    p.driver.perform(id, NativeAction::Focus);
+    let field = p
+        .driver
+        .input_view(id)
+        .unwrap()
+        .downcast::<NSTextField>()
+        .unwrap();
+    let editor = field
+        .currentEditor()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSTextView>()
+        .unwrap();
+    editor.setString(&NSString::from_str("untouched"));
+    editor.setSelectedRange(NSRange::new(2, 0));
+    editor
+}
+
+fn command_after_focus_moves() {
+    let (mut p, calls) = archive_page();
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    let editor = move_to_input(&mut p);
+    expect_keys(&mut p, "a");
+    assert_eq!(calls.get(), 1);
+    assert_eq!(editor.selectedRange(), NSRange::new(2, 0));
+    assert_eq!(editor.string().to_string(), "untouched");
+}
+
+fn edit_after_focus_moves() {
+    let mut p = shortcut_page(App::new().name("Editor"));
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    let editor = move_to_input(&mut p);
+    expect_keys(&mut p, "a");
+    assert_eq!(editor.selectedRange(), NSRange::new(2, 0));
+}
+
+fn roles_after_focus_moves() {
+    let mut clicks = Vec::new();
+    for (role, key) in [
+        (ButtonRole::Default, Key::Enter),
+        (ButtonRole::Cancel, Key::Escape),
+    ] {
+        let mut p = open_with_app(None, role, App::new(), true);
+        let count = Rc::new(std::cell::Cell::new(0));
+        let n = count.clone();
+        *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
+        p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+        p.js("(() => {field.blur();window.pressed='';document.onkeydown=e=>window.pressed=e.key;return 'ok'})()");
+        press(&mut p, key);
+        let editor = move_to_input(&mut p);
+        p.driver.pump_until(WAIT, |_| count.get() > 0);
+        p.settle(Duration::from_millis(120));
+        assert!(!p.js("pressed").is_empty(), "{key:?}");
+        clicks.push(count.get());
+        assert_eq!(editor.string().to_string(), "untouched");
+    }
+    assert_eq!(clicks, [1, 1], "Default and Cancel");
+}
+
+// Aluminium buttons do not handle performKeyEquivalent: themselves. Only
+// the second pass through the window's key routing can invoke this one.
+fn button_on_web_resend() {
+    let mut p = shortcut_page(App::new());
+    let count = Rc::new(std::cell::Cell::new(0));
+    let n = count.clone();
+    *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
+    send(&mut p, 'x', Modifiers::PRIMARY);
+    expect_keys(&mut p, "x");
+    assert_eq!(count.get(), 1);
+}
+
+fn resend_in_another_window() {
+    let (mut p, calls) = archive_page();
+    p.run(|| {
+        open_window(Window::new("Other", || Text::new("Other").into()));
+    });
+    let other = p.driver.window(WindowId(2)).unwrap();
+    super::common::make_key(&mut p.driver, p.window);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    other.makeKeyAndOrderFront(None);
+    expect_keys(&mut p, "a");
+    assert!(other.isKeyWindow());
+    assert_eq!(calls.get(), 0);
+}
+
+fn message_on_key(p: &mut Page) {
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    assert_eq!(p.js("(() => {field.blur();document.onkeydown=e=>window.aluminium.postMessage(e.key);return document.activeElement.tagName})()"), "BODY");
+}
+
+fn resend_opened_dialog() {
+    use aluminium_core::components::shell::{AlertAction, Dialog};
+    let mut results = Vec::new();
+    for key in [Key::Enter, Key::Escape] {
+        let mut p = open(None);
+        message_on_key(&mut p);
+        let dialog = Rc::new(RefCell::new(None));
+        let opened = dialog.clone();
+        *p.seen.on_message.borrow_mut() = Some(Box::new(move || {
+            *opened.borrow_mut() = Some(
+                Dialog::new("Confirm", || Text::new("Delete this?"))
+                    .action(AlertAction::default("Delete"))
+                    .action(AlertAction::cancel())
+                    .show(),
+            );
+        }));
+        press(&mut p, key);
+        assert!(p.driver.pump_until(WAIT, |_| dialog.borrow().is_some()));
+        p.settle(Duration::from_millis(500));
+        let handle = dialog.borrow_mut().take().unwrap();
+        results.push(handle.is_open());
+        handle.close();
+    }
+    assert_eq!(
+        results,
+        [true, true],
+        "neither Return nor Escape answers the dialog it opened"
+    );
+}
+
+fn resend_closed_dialog() {
+    use aluminium_core::components::shell::{AlertAction, Dialog, DialogHandle};
+    let (mut p, pressed) = open_with_default_button();
+    let url = file_url(&p.dir, "b.html");
+    let dialog: Rc<RefCell<Option<DialogHandle>>> = Rc::default();
+    let opened = dialog.clone();
+    let seen = p.seen.clone();
+    p.run(move || {
+        let d = opened.clone();
+        let seen = seen.clone();
+        let url = url.clone();
+        *opened.borrow_mut() = Some(
+            Dialog::new("Page", move || {
+                let d = d.clone();
+                let seen = seen.clone();
+                WebView::new(url.clone())
+                    .height(140.0)
+                    .on_navigated(move |url| seen.navigated.borrow_mut().push(url))
+                    .on_message(move |_| d.borrow_mut().take().unwrap().close())
+            })
+            .action(AlertAction::cancel())
+            .show(),
+        );
+    });
+    let n = pressed.clone();
+    *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
+    p.id = p
+        .driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| {
+            id != p.id
+                && p.driver
+                    .snapshot(id)
+                    .is_some_and(|s| s.kind == WidgetKind::WebView)
+        })
+        .unwrap();
+    p.wait_loaded("b.html");
+    message_on_key(&mut p);
+    press(&mut p, Key::Enter);
+    assert!(p.driver.pump_until(WAIT, |_| dialog.borrow().is_none()));
+    p.settle(Duration::from_millis(500));
+    assert_eq!(
+        pressed.get(),
+        0,
+        "Return reached the button beneath the closed dialog"
+    );
 }

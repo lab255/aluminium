@@ -64,6 +64,35 @@ pub(crate) fn keyboard_overlap(keyboard: ScreenRect, screen: ScreenRect, view: S
     (view.bottom() - keyboard.y).clamp(0.0, view.height.max(0.0))
 }
 
+/// Where a dialog that would be at `dialog` in `area` goes instead, if a
+/// floating `keyboard` covers some of it: above the keyboard or below it, where
+/// there is more space. A keyboard the system reports at the bottom edge is
+/// docked, or hidden.
+pub(crate) fn beside_keyboard(
+    keyboard: ScreenRect,
+    area: ScreenRect,
+    dialog: ScreenRect,
+) -> Option<ScreenRect> {
+    const SLACK: f64 = 1.0;
+    let floats =
+        keyboard.width > 0.0 && keyboard.height > 0.0 && keyboard.bottom() < area.bottom() - SLACK;
+    let covers = keyboard.x < dialog.right()
+        && dialog.x < keyboard.right()
+        && keyboard.y < dialog.bottom()
+        && dialog.y < keyboard.bottom();
+    if !floats || !covers {
+        return None;
+    }
+    let above = (keyboard.y - area.y).max(0.0);
+    let below = (area.bottom() - keyboard.bottom()).max(0.0);
+    let (y, height) = if above >= below {
+        (area.y, above)
+    } else {
+        (keyboard.bottom(), below)
+    };
+    Some(ScreenRect { y, height, ..area })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +156,22 @@ mod tests {
         let lowest = rect(340.0, 950.0, 320.0, 260.0);
         assert_eq!(keyboard_overlap(lowest, SCREEN, SMALL), 0.0);
         assert_eq!(keyboard_overlap(lowest, SCREEN, SCREEN), 0.0);
+    }
+
+    #[test]
+    fn a_dialog_goes_beside_a_floating_keyboard() {
+        let dialog = rect(257.0, 455.0, 320.0, 300.0);
+        let low = rect(250.0, 700.0, 320.0, 260.0);
+        let above = rect(0.0, 0.0, 834.0, 700.0);
+        assert_eq!(beside_keyboard(low, SCREEN, dialog), Some(above));
+        let high = rect(250.0, 300.0, 320.0, 260.0);
+        let below = rect(0.0, 560.0, 834.0, 650.0);
+        assert_eq!(beside_keyboard(high, SCREEN, dialog), Some(below));
+        // Out of its way, at the bottom edge, or not there.
+        let aside = rect(0.0, 500.0, 200.0, 260.0);
+        for keyboard in [aside, DOCKED, rect(0.0, 0.0, 0.0, 0.0)] {
+            assert_eq!(beside_keyboard(keyboard, SCREEN, dialog), None);
+        }
     }
 
     #[test]

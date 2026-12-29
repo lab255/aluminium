@@ -880,9 +880,14 @@ impl UiCore {
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
         self.settle_widths();
-        self.run_owed_completions();
-        // Again for what the completions changed.
-        self.settle_widths();
+        loop {
+            self.run_owed_completions();
+            // Again for what the completions changed.
+            self.settle_widths();
+            if !overlay::close_unanchored(&self.inner) {
+                break;
+            }
+        }
         self.close_pending_windows();
         let quit_requested = std::mem::take(&mut self.inner.borrow_mut().quit_request_pending);
         if quit_requested && self.inner.borrow().running() {

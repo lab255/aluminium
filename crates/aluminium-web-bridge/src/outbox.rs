@@ -11,7 +11,7 @@
 use std::collections::{HashMap, VecDeque};
 use url::Url;
 
-use crate::{Bridge, Load, Post};
+use crate::{dropped, Bridge, Load, Post};
 
 /// The limits for messages a loaded page has not taken yet. It answers
 /// each script, so only a page that hangs lets them pile up.
@@ -133,6 +133,9 @@ pub struct Outbox {
     binding: Option<Binding>,
     /// The script under way: one at a time, for the document shown.
     evaluating: Option<Evaluation>,
+    /// A script failed and goes again after a pause: until
+    /// [`resume`](Self::resume), or for another document.
+    paused: bool,
 }
 
 impl Outbox {
@@ -480,6 +483,7 @@ impl Outbox {
         self.bridge.clear();
         self.unsend();
         self.binding = None;
+        self.paused = false;
         let posts = self.take_shown();
         if self.pending_request().is_some() {
             dropped(posts.len(), "another page replaces the one that ended");
@@ -604,7 +608,11 @@ impl Outbox {
     /// document's key itself: it does nothing in another document that is
     /// there by the time it runs.
     pub fn next_script(&mut self) -> Option<(u64, String)> {
-        if self.evaluating.is_some() || !self.considering.is_empty() || !self.requests.is_empty() {
+        if self.evaluating.is_some()
+            || self.paused
+            || !self.considering.is_empty()
+            || !self.requests.is_empty()
+        {
             return None;
         }
         // The page can send before it finishes loading. It receives only
@@ -627,7 +635,9 @@ impl Outbox {
     }
 
     /// The engine answered script `call`: it ran (even if it threw), or it
-    /// failed.
+    /// failed. After [`Answer::Later`] nothing goes, whatever happens in
+    /// the meantime, until [`resume`](Self::resume): a second try at once
+    /// would likely fail too, and be the last.
     pub fn answered(&mut self, call: u64, ran: bool) -> Answer {
         if self.evaluating.as_ref().map(|e| e.call) != Some(call) {
             return Answer::Stale;
@@ -635,9 +645,15 @@ impl Outbox {
         if ran {
             self.evaluating = None;
         } else if self.unsend() {
+            self.paused = true;
             return Answer::Later;
         }
         Answer::Next
+    }
+
+    /// The pause after a script that failed is over.
+    pub fn resume(&mut self) {
+        self.paused = false;
     }
 
     /// Everything the document shown still has to get, as one script,
@@ -732,14 +748,15 @@ impl Outbox {
         self.bridge.clear();
         self.binding = None;
         self.evaluating = None;
+        self.paused = false;
         self.data_url = None;
         dropped(self.take_shown().len(), "the page was replaced");
     }
 
     /// Whether `text` can wait for a load along with the others.
     fn has_room(&self, text: &str) -> bool {
-        let waiting: Vec<&String> = self.queue.iter().map(|(_, p)| &p.text).collect();
-        self.bridge.has_room(waiting.into_iter(), text)
+        let waiting = self.queue.iter().map(|(_, post)| post);
+        self.bridge.has_room(waiting, text)
     }
 
     /// The load a message posted now waits for.
@@ -793,12 +810,6 @@ impl Outbox {
     fn find_request(&self, url: &str) -> Option<usize> {
         let wanted = canonical(url);
         self.requests.iter().position(|r| r.url == wanted)
-    }
-}
-
-fn dropped(count: usize, why: &str) {
-    if count > 0 {
-        eprintln!("aluminium: {count} web message(s) dropped ({why})");
     }
 }
 

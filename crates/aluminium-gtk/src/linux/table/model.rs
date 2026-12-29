@@ -17,7 +17,7 @@
 //! these; the view maps the two through the anchor (a row and its distance
 //! from the top edge), where both agree (`super::sync`).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use aluminium_core::inspect::{PresentedFrame, PresentedRow, TableRowSnapshot};
 use aluminium_core::protocol::{
@@ -179,7 +179,6 @@ pub(crate) struct TableState {
     clicked: Option<ClickedRow>,
     /// Placeholders drawn or read.
     pub(crate) misses: u64,
-    pub(crate) platform_held: BTreeSet<RowId>,
     /// The typed prefix and the time of its last character, ms.
     typed: (String, u64),
     /// Frames drawn since the driver last asked.
@@ -965,14 +964,6 @@ impl TableState {
     #[allow(dead_code)]
     pub(crate) fn locate(&mut self, request: u64, query: RowQuery) {
         self.locates.push_back((request, query));
-    }
-
-    pub(crate) fn hold(&mut self, row: RowId, held: bool) -> bool {
-        if held {
-            self.platform_held.insert(row)
-        } else {
-            self.platform_held.remove(&row)
-        }
     }
 
     // ---- input -----------------------------------------------------------

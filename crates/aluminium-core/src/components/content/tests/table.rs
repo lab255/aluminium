@@ -2235,10 +2235,12 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
     assert!(ui.find_by_text(&format!("Info {row}")).is_none());
 }
 
-/// A press on a disabled row focuses the list, as the native tables do,
-/// and selects nothing: the same with or without `BuildRows::Visible`.
+/// A press on a disabled row selects nothing, with or without
+/// `BuildRows::Visible`. The native table is what is pressed there, and
+/// takes the focus; a row of its own is a disabled widget, and nothing comes
+/// of its press.
 #[test]
-fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
+fn a_press_on_a_disabled_row_selects_nothing() {
     for build in [None, Some(BuildRows::Visible)] {
         let items = signal(vms(5));
         let selection = signal(Some(1u32));
@@ -2257,8 +2259,9 @@ fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
                 .child(list)
                 .into()
         });
-        ui.focus(ui.find_by_text("Before").unwrap());
-        let list = match build {
+        let before = ui.find_by_text("Before").unwrap();
+        ui.focus(before);
+        let focused = match build {
             Some(_) => {
                 let table = the_table(&ui);
                 ui.click_row(table, 2);
@@ -2266,10 +2269,10 @@ fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
             }
             None => {
                 list::press(&mut ui, "vm 2", Modifiers::NONE);
-                list::list_widget(&ui)
+                before
             }
         };
-        assert_eq!(ui.focused(), Some(list), "{build:?}: the list takes focus");
+        assert_eq!(ui.focused(), Some(focused), "{build:?}");
         assert_eq!(selection.get(), Some(1), "{build:?}: nothing selected");
     }
 }
@@ -3274,4 +3277,54 @@ fn a_repeated_key_warns_once() {
     let repeated: Vec<&String> = warnings.iter().filter(|w| w.contains("same key")).collect();
     assert_eq!(repeated.len(), 1, "{warnings:?}");
     assert!(repeated[0].contains("\"Machines\""), "{}", repeated[0]);
+}
+
+/// Two collections whose rows have the same keys, and the app goes from one
+/// to the other while a control of a row has the focus: a table (and a list)
+/// is built for the other, so no row keeps a control of the first.
+#[test]
+fn a_focused_hosted_control_does_not_stay_in_another_collection() {
+    for list in [false, true] {
+        let stores = ["red", "green"].map(|name| {
+            let mut rows = vms(3);
+            rows[1].name = name.into();
+            RowStore::new(rows)
+        });
+        let at = signal(0usize);
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            let stores = stores.clone();
+            crate::view::Dyn::new(move || {
+                let store = &stores[at.get()];
+                let input = |vm: &Vm| TextInput::new().bind(signal(vm.name.clone()));
+                if list {
+                    return List::from_store(
+                        store,
+                        |vm: &Vm| vm.id,
+                        move |vm| ListRow::new(format!("row {}", vm.id)).accessory(input(vm)),
+                    )
+                    .build_rows(BuildRows::Visible)
+                    .into();
+                }
+                Table::from_store(store, |vm: &Vm| vm.id)
+                    .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                        let vm = vm.clone();
+                        Cell::view(move || input(&vm))
+                    }))
+                    .into()
+            })
+            .into()
+        });
+        for (from, to) in [("red", "green"), ("green", "red"), ("red", "green")] {
+            let input = ui.find_by_text(from).expect("the input of the row");
+            ui.focus(input);
+            ui.type_text(input, &format!("{from} draft"));
+            ui.focus(input);
+            at.update(|n| *n = 1 - *n);
+            ui.flush();
+            assert!(ui.find_by_text(to).is_some(), "{to}, list: {list}");
+            for old in [from.to_string(), format!("{from} draft")] {
+                assert!(ui.find_by_text(&old).is_none(), "{old}, list: {list}");
+            }
+        }
+    }
 }

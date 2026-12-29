@@ -422,20 +422,17 @@ impl Composite {
     /// from its entries as they are each time it opens. A kind that shows
     /// it says so ([`super::CompositeSpec::takes_context_menu`]).
     pub(crate) fn client_menu(&self) -> Option<Rc<dyn Fn() -> Menu>> {
-        crate::runtime::shell_ops::client_menu(&self.core.upgrade()?, self.id())
+        crate::runtime::shell_ops::client_menu(&self.core.upgrade()?, self.id(), None)
     }
 
     /// [`Composite::client_menu`] for rows: `RowMenuShown` names the rows it
-    /// opens for before any command of it is invoked.
+    /// opens for, and so does each command chosen in it.
     pub(crate) fn row_menu(&self) -> Option<impl Fn(Vec<String>) -> Menu + Clone + 'static> {
-        let menu = self.client_menu()?;
+        self.client_menu()?;
         let (core, id) = (self.core.clone(), self.id());
-        Some(move |keys: Vec<String>| {
-            let menu = menu();
-            if let Some(rc) = core.upgrade().filter(|_| !menu.is_empty()) {
-                crate::runtime::shell_ops::row_menu_shown(&rc, id, keys);
-            }
-            menu
+        Some(move |keys: Vec<String>| match core.upgrade() {
+            Some(rc) => crate::runtime::shell_ops::row_menu(&rc, id, keys),
+            None => Menu::new(""),
         })
     }
 

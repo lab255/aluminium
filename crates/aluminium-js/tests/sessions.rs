@@ -86,7 +86,12 @@ fn named(value: Value, is: &Value) -> Value {
 }
 
 fn play(name: &str) {
-    let ScriptApp { app, errors, .. } = load_app(&session(&format!("{name}.ts"))).expect("load");
+    assert!(play_with(name, name).is_empty());
+}
+
+/// Play `name`.json against `app`.ts: the errors that the app reported.
+fn play_with(name: &str, app: &str) -> Vec<String> {
+    let ScriptApp { app, errors, .. } = load_app(&session(&format!("{app}.ts"))).expect("load");
     let mut ui = app.headless();
     let script = std::fs::read_to_string(session(&format!("{name}.json"))).expect("the script");
     let script: Value = serde_json::from_str(&script).expect("JSON");
@@ -109,7 +114,9 @@ fn play(name: &str) {
             }
         }
     }
-    assert!(errors.is_empty(), "{:?}", errors.messages());
+    let reported = errors.messages();
+    println!("{reported:?}");
+    reported
 }
 
 /// The same random changes of a form or a list, made with the core's own
@@ -131,6 +138,66 @@ fn mixed() {
          ALUMINIUM_BLESS=1 cargo test -p aluminium-js --test sessions mixed"
     );
     play("mixed");
+}
+
+// `late.json` is not here: this engine runs on the UI thread and hears of what
+// the user did before they can do more, so no event of its is late.
+
+/// The core refuses a batch in the middle of a switch: what it still shows is
+/// for nothing, and the next one shows and reaches the same rows.
+#[test]
+fn rejected() {
+    let reported = play_with("rejected", "rejected");
+    assert_eq!(reported.len(), 3, "{reported:?}");
+}
+
+/// Each refusal comes with a toast or a font in the turn, which the core has in
+/// a batch of its own; it cannot read the font either.
+#[test]
+fn turned() {
+    let reported = play_with("turned", "rejected");
+    assert_eq!(reported.len(), 9, "{reported:?}");
+}
+
+/// A menu's commands and an editor in a row are of the account they were made
+/// for, also where the core or the app fails in the middle of a switch.
+#[test]
+fn owned() {
+    let reported = play_with("owned", "owned");
+    assert_eq!(reported.len(), 7, "{reported:?}");
+}
+
+/// What is one record's and could pass for another's.
+#[test]
+fn mixups() {
+    let reported = play_with("mixups", "mixups");
+    assert_eq!(reported.len(), 4, "{reported:?}");
+}
+
+/// Rows that cannot be shown are never the ones of another account.
+#[test]
+fn broken() {
+    let reported = play_with("broken", "broken");
+    assert_eq!(reported.len(), 22, "{reported:?}");
+}
+
+/// The core takes every kind wherever a view may be.
+#[test]
+fn placed() {
+    play("placed");
+}
+
+/// What the user began for one account ends there, and what they type stays
+/// where the app only draws the same rows again.
+#[test]
+fn drafts() {
+    play("drafts");
+}
+
+/// What the app changes in what it declared is what runs and is shown.
+#[test]
+fn inplace() {
+    play("inplace");
 }
 
 #[test]

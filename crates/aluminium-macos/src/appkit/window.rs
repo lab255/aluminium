@@ -5,7 +5,8 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use aluminium_core::protocol::{
-    Event, WindowActivation, WindowControls, WindowId, WindowInsets, WindowPlacement, WindowStyle,
+    Event, Key, Modifiers, WidgetId, WindowActivation, WindowControls, WindowId, WindowInsets,
+    WindowPlacement, WindowStyle,
 };
 
 use objc2::rc::Retained;
@@ -779,9 +780,36 @@ define_class!(
             }
         }
 
+        // Web editors can keep history entirely outside NSUndoManager.
+        // Give a menu selection the same keydown as the shortcut. When
+        // WebKit declines it, performKeyEquivalent: below does the native
+        // action directly, without generating another key.
+        // SAFETY: standard one-argument responder actions.
+        #[unsafe(method(undo:))]
+        fn undo(&self, sender: Option<&AnyObject>) {
+            if !self.web_history(sender, false) {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), undo: sender] };
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(redo:))]
+        fn redo(&self, sender: Option<&AnyObject>) {
+            if !self.web_history(sender, true) {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), redo: sender] };
+            }
+        }
+
         // SAFETY: as above.
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            if (item.action() == Some(sel!(undo:)) || item.action() == Some(sel!(redo:)))
+                && self.web_focus().is_some()
+            {
+                return true.into();
+            }
             if !self.ivars().controls.zoomable && item.action() == Some(sel!(performZoom:)) {
                 return false.into();
             }
@@ -870,7 +898,7 @@ define_class!(
             // keys arrive here only from inside `sendEvent:`'s handling.
             let ours = event.r#type() == NSEventType::KeyDown
                 && super::keyboard::is_command_key(event)
-                && !self.already_seen(event);
+                && (super::keyboard::is_web_resend(event) || !self.already_seen(event));
             match self.ivars().shared.upgrade().filter(|_| ours) {
                 Some(shared) => {
                     shared.state.borrow_mut().in_event += 1;
@@ -885,6 +913,37 @@ define_class!(
 );
 
 impl AluWindow {
+    fn web_focus(&self) -> Option<WidgetId> {
+        if !self.isKeyWindow() {
+            return None;
+        }
+        self.ivars().shared.upgrade()?.web_view_responder(self)
+    }
+
+    fn web_history(&self, sender: Option<&AnyObject>, redo: bool) -> bool {
+        if !sender.is_some_and(|s| s.downcast_ref::<NSMenuItem>().is_some()) {
+            return false;
+        }
+        let Some(id) = self.web_focus() else {
+            return false;
+        };
+        let mut modifiers = Modifiers::META;
+        if redo {
+            modifiers |= Modifiers::SHIFT;
+        }
+        let Some(event) = super::keyboard::key_event(self, Key::Character('z'), modifiers) else {
+            return false;
+        };
+        let modal = self
+            .ivars()
+            .shared
+            .upgrade()
+            .and_then(|s| s.topmost_modal(self));
+        super::keyboard::remember_web_key(&event, id, modal.as_ref());
+        self.firstResponder()
+            .is_some_and(|r| r.performKeyEquivalent(&event))
+    }
+
     /// `beginSearchInteraction` is about to bring the toolbar search field
     /// `field` on screen. When its animation ends AppKit focuses the field
     /// (again), even if something else took focus in the meantime; the

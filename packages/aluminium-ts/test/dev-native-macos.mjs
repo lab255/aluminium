@@ -131,8 +131,13 @@ try {
       });
       const { outcome, runtimeErrors, lost } = results[i - 1];
       assert.deepEqual([outcome, runtimeErrors, lost.remounted], ['applied', [], []]);
+      // One look at least that began after this save, however slow looking is.
+      const before = looks;
+      await until(`a look after save ${i}`, () => {
+        if (samplingError) throw samplingError;
+        return looks > before + 1;
+      });
     }
-    await sleep(300);
   } finally {
     saving = false;
     await watching;

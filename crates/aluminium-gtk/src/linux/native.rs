@@ -566,6 +566,8 @@ fn build(
             };
             let style = super::canvas::SurfaceStyle::default();
             canvas.set_surface_style(style);
+            // Until a prop gives it a use for the pointer.
+            canvas.set_pass_through(true);
             Native::Surface {
                 canvas,
                 style,

@@ -7,6 +7,7 @@ use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Mutation, Prop};
 use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::{GtkTestDriver, ShapeColors};
 use gtk4::prelude::*;
@@ -114,6 +115,46 @@ pub const CASES: &[Case] = &[
     (
         "a_pointer_drag_is_captured_outside_the_frame",
         a_pointer_drag_is_captured_outside_the_frame,
+    ),
+    (
+        "a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in",
+        a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in,
+    ),
+    (
+        "a_press_handed_to_the_sibling_beneath_is_like_any_other",
+        a_press_handed_to_the_sibling_beneath_is_like_any_other,
+    ),
+    (
+        "a_press_on_a_disabled_widget_is_nobodys",
+        a_press_on_a_disabled_widget_is_nobodys,
+    ),
+    (
+        "a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu",
+        a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu,
+    ),
+    (
+        "a_disabled_cell_takes_no_tap_and_no_accessible_press",
+        a_disabled_cell_takes_no_tap_and_no_accessible_press,
+    ),
+    (
+        "the_first_click_after_a_wait_counts",
+        the_first_click_after_a_wait_counts,
+    ),
+    (
+        "so_does_the_first_after_a_table_or_a_tool_waits",
+        so_does_the_first_after_a_table_or_a_tool_waits,
+    ),
+    (
+        "a_press_in_a_pane_of_a_split_view_is_the_panes",
+        a_press_in_a_pane_of_a_split_view_is_the_panes,
+    ),
+    (
+        "a_press_on_a_scroll_bar_or_a_divider_is_not_the_surfaces_beneath",
+        a_press_on_a_scroll_bar_or_a_divider_is_not_the_surfaces_beneath,
+    ),
+    (
+        "a_press_let_through_to_a_button_is_the_buttons_or_nobodys",
+        a_press_let_through_to_a_button_is_the_buttons_or_nobodys,
     ),
     (
         "a_press_goes_through_a_focusable_surface_that_takes_none",
@@ -1323,6 +1364,742 @@ fn a_pointer_drag_is_captured_outside_the_frame() {
         !has_event(&driver, |e| matches!(e, Event::Clicked { .. })),
         "released outside: no click"
     );
+}
+
+/// A surface that takes no press lies over siblings that do, all in a
+/// surface that takes presses: each press goes where the reference says, to
+/// the sibling beneath, and where that does not reach, to what they are in.
+fn a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in() {
+    const OVER: [&str; 9] = [
+        "bare",
+        "text",
+        "nested",
+        "divider",
+        "focusable",
+        "hover",
+        "tooltip",
+        "cursor",
+        "menu",
+    ];
+    fn app(over: &'static str, clicks: bool) -> App {
+        App::new().window(
+            Window::new("Pointer", move || {
+                let part = |width: f32| Surface::new().width(width).height(60.0);
+                let up = Edges {
+                    top: -60.0,
+                    ..Edges::default()
+                };
+                let beneath = part(60.0).test_id("beneath");
+                let beneath = match clicks {
+                    true => beneath.on_click(|| {}),
+                    false => beneath.on_pointer_events(PointerMask::PRESS, |_| {}),
+                };
+                let top = part(120.0).margin(up).test_id("over");
+                let top = match over {
+                    "text" => top.child(
+                        Text::new("Some text that is long")
+                            .width(120.0)
+                            .height(60.0),
+                    ),
+                    "nested" => {
+                        top.child(part(120.0).child(part(120.0).focusable(true).a11y_label("In")))
+                    }
+                    "divider" => top.child(Divider::new()),
+                    "focusable" => top.focusable(true).a11y_label("Over"),
+                    "hover" => top.on_hover(|_| {}),
+                    "tooltip" => top.tooltip("Over"),
+                    "cursor" => top.cursor(CursorKind::PointingHand),
+                    "menu" => top.context_menu(|| Menu::new("").item(MenuItem::new("Item", || {}))),
+                    _ => top,
+                };
+                Surface::new()
+                    .test_id("pad")
+                    .on_pointer_events(PointerMask::PRESS, |_| {})
+                    .child(beneath)
+                    .child(top)
+                    .into()
+            })
+            .size(400.0, 240.0),
+        )
+    }
+    let mut wrong = Vec::new();
+    for over in OVER {
+        for clicks in [true, false] {
+            let mut driver = boot(app(over, clicks));
+            let reference = HeadlessUi::new(app(over, clicks));
+            let [pad, beneath] = ["pad", "beneath"].map(|id| by_test_id(app(over, clicks), id));
+            for (x, y, target) in [
+                (30.0, 1.0, beneath),
+                (30.0, 30.0, beneath),
+                (90.0, 30.0, pad),
+            ] {
+                let what = format!("{over}, clicks: {clicks}, at {x},{y}");
+                assert_eq!(
+                    reference.hit_test(WindowId(1), x, y),
+                    Some(target),
+                    "{what}"
+                );
+                driver.pointer_move(pad, x, y).unwrap();
+                driver.pump(SETTLE);
+                driver.clear_events();
+                driver.pointer_button(1, true).unwrap();
+                driver.pump(SETTLE);
+                driver.pointer_button(1, false).unwrap();
+                driver.pump(SETTLE);
+                let mut got: Vec<_> = pointer_events(&driver)
+                    .iter()
+                    .map(|e| (e.id, e.phase))
+                    .collect();
+                if has_event(&driver, |e| *e == Event::Clicked { id: beneath }) {
+                    got.push((beneath, PointerPhase::Up));
+                }
+                let expected = match target == beneath && clicks {
+                    true => vec![(beneath, PointerPhase::Up)],
+                    false => vec![(target, PointerPhase::Down), (target, PointerPhase::Up)],
+                };
+                if got != expected {
+                    wrong.push(format!("{what}: {got:?}, not {expected:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A press handed to the sibling beneath is a press like any other: it is
+/// captured, positions are the sibling's own, and what lies over it keeps
+/// its hover and gets the focus it asks for on a click.
+fn a_press_handed_to_the_sibling_beneath_is_like_any_other() {
+    fn app(shown: Signal<bool>, focusable: bool, clicks: bool) -> App {
+        App::new().window(
+            Window::new("Pointer", move || {
+                let beneath = Surface::new()
+                    .width(60.0)
+                    .height(60.0)
+                    .test_id("beneath")
+                    .hidden(move || !shown.get());
+                let beneath = match clicks {
+                    true => beneath.on_click(|| {}),
+                    false => {
+                        beneath.on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, |_| {})
+                    }
+                };
+                let over = Surface::new()
+                    .width(120.0)
+                    .height(80.0)
+                    .margin(Edges {
+                        top: -70.0,
+                        ..Edges::default()
+                    })
+                    .on_hover(|_| {})
+                    .test_id("over");
+                Column::new()
+                    .align(Align::Start)
+                    .padding(20.0)
+                    .child(beneath)
+                    .child(match focusable {
+                        true => over.focusable(true).a11y_label("Over"),
+                        false => over,
+                    })
+                    .child(Button::new("Hide").on_click(move || shown.set(false)))
+                    .into()
+            })
+            .size(400.0, 240.0),
+        )
+    }
+    let ids = || ["beneath", "over"].map(|id| by_test_id(app(signal(true), true, false), id));
+    let [beneath, over] = ids();
+    let mut driver = boot(app(signal(true), true, false));
+    driver.pointer_move(beneath, 10.0, 12.0).unwrap();
+    driver.pump(SETTLE);
+    let hovered = |e: &Event| {
+        *e == Event::HoverChanged {
+            id: over,
+            hovered: true,
+        }
+    };
+    assert!(has_event(&driver, hovered), "{:?}", driver.events());
+    driver.clear_events();
+    driver.pointer_button(1, true).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.captured(beneath), "a press captures the pointer");
+    driver.pointer_move(beneath, 200.0, 30.0).unwrap();
+    driver.pump(SETTLE);
+    driver.pointer_button(1, false).unwrap();
+    driver.pump(SETTLE);
+    assert!(!driver.captured(beneath));
+    let events = pointer_events(&driver);
+    assert!(events.iter().all(|e| e.id == beneath), "{events:?}");
+    let ends = [events.first().unwrap(), events.last().unwrap()].map(|e| {
+        let at = (e.x.round(), e.y.round());
+        (e.phase, at, e.click_count)
+    });
+    let (down, up) = (PointerPhase::Down, PointerPhase::Up);
+    assert_eq!(ends, [(down, (10.0, 12.0), 1), (up, (200.0, 30.0), 1)]);
+    assert!(events.iter().any(|e| e.phase == PointerPhase::Move));
+    // It was not a press on the surface above, which takes the focus.
+    assert_eq!(driver.focused(), None);
+    drop(driver);
+
+    // Hidden while it holds the pointer.
+    let mut driver = boot(app(signal(true), false, false));
+    driver.pointer_move(beneath, 10.0, 12.0).unwrap();
+    driver.pump(SETTLE);
+    driver.pointer_button(1, true).unwrap();
+    driver.pump(SETTLE);
+    driver.clear_events();
+    click_text(&mut driver, "Hide");
+    driver.pointer_button(1, false).unwrap();
+    driver.pump(SETTLE);
+    let phases: Vec<_> = pointer_events(&driver).iter().map(|e| e.phase).collect();
+    assert_eq!(phases, [PointerPhase::Cancel]);
+    drop(driver);
+
+    // A click ends where it began.
+    let mut driver = boot(app(signal(true), false, true));
+    for (to, clicked) in [(50.0, true), (90.0, false), (30.0, true)] {
+        driver.pointer_move(beneath, 10.0, 12.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_move(beneath, to, 12.0).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        let got = has_event(&driver, |e| *e == Event::Clicked { id: beneath });
+        assert_eq!(got, clicked, "released at {to}");
+    }
+}
+
+/// A button beneath: GTK sends it the press when what lies over it has no
+/// use for the pointer. Beneath one that has, nothing comes of the press
+/// (the contract's known exception); what both are in does not get it.
+fn a_press_let_through_to_a_button_is_the_buttons_or_nobodys() {
+    for hover in [false, true] {
+        let mut driver = boot(
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let up = Edges {
+                        top: -60.0,
+                        ..Edges::default()
+                    };
+                    let over = Surface::new().width(120.0).height(60.0).margin(up);
+                    Surface::new()
+                        .on_pointer_events(PointerMask::PRESS, |_| {})
+                        .child(
+                            Button::new("Beneath")
+                                .width(120.0)
+                                .height(60.0)
+                                .on_click(|| {}),
+                        )
+                        .child(match hover {
+                            true => over.on_hover(|_| {}),
+                            false => over,
+                        })
+                        .into()
+                })
+                .size(400.0, 240.0),
+            ),
+        );
+        let button = find_text(&driver, "Beneath").unwrap();
+        driver.pointer_move(button, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        let clicked = has_event(&driver, |e| *e == Event::Clicked { id: button });
+        assert_eq!(clicked, !hover, "{:?}", driver.events());
+        assert_eq!(pointer_events(&driver), [], "hover: {hover}");
+    }
+}
+
+/// A disabled widget takes its press, and nothing comes of it, for what is
+/// beneath it, what it is in and itself. What lets a press through does so
+/// disabled too.
+fn a_press_on_a_disabled_widget_is_nobodys() {
+    // What is disabled, whether something with a tooltip lies over it, and
+    // whether the press is for the surface beneath.
+    let cases = [
+        ("button", false, false),
+        ("button", true, false),
+        ("surface", false, false),
+        ("surface", true, false),
+        ("focusable", true, false),
+        ("cell", false, false),
+        ("cell", true, false),
+        ("cell with events", false, false),
+        ("cell with events", true, false),
+        ("label", false, true),
+        ("label", true, true),
+        ("group", false, true),
+        ("inside", false, false),
+    ];
+    let mut wrong = Vec::new();
+    for (what, covered, goes_on) in cases {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let part = || Surface::new().width(120.0).height(60.0);
+                    let up = Edges {
+                        top: -60.0,
+                        ..Edges::default()
+                    };
+                    let button = || Button::new("Off").width(120.0).height(60.0).enabled(false);
+                    let beneath = part().test_id("beneath").on_click(|| {});
+                    if what == "inside" {
+                        return Column::new()
+                            .align(Align::Start)
+                            .child(beneath.child(button()))
+                            .into();
+                    }
+                    let off: View = match what {
+                        "button" => button().margin(up).into(),
+                        "surface" => part().margin(up).test_id("off").on_click(|| {}).into(),
+                        "focusable" => part()
+                            .margin(up)
+                            .test_id("off")
+                            .focusable(true)
+                            .on_click(|| {})
+                            .into(),
+                        // It stays sensitive, for the keys.
+                        "cell" | "cell with events" => {
+                            let cell = part()
+                                .margin(up)
+                                .test_id("off")
+                                .focusable(true)
+                                .a11y_role(AccessibilityRole::Cell)
+                                .on_click(|| {});
+                            match what {
+                                "cell" => cell.into(),
+                                _ => cell.on_pointer_events(PointerMask::PRESS, |_| {}).into(),
+                            }
+                        }
+                        "label" => Text::new("Off")
+                            .width(120.0)
+                            .height(60.0)
+                            .margin(up)
+                            .test_id("off")
+                            .into(),
+                        _ => part()
+                            .margin(up)
+                            .test_id("off")
+                            .child(Text::new("In").width(120.0).height(60.0))
+                            .into(),
+                    };
+                    let mut all = Column::new().align(Align::Start).child(beneath).child(off);
+                    if covered {
+                        all = all.child(part().margin(up).tooltip("Over"));
+                    }
+                    all.into()
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let beneath = by_test_id(app(), "beneath");
+        if !matches!(what, "button" | "inside") {
+            // As the themed controls do it: apps have no such setting.
+            let id = by_test_id(app(), "off");
+            let prop = Prop::Enabled(false);
+            driver.apply_mutations(vec![Mutation::SetProp { id, prop }]);
+        }
+        driver.pointer_move(beneath, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        let clicks: Vec<_> = driver
+            .events()
+            .iter()
+            .filter(|e| matches!(e, Event::Clicked { .. } | Event::Pointer(_)))
+            .cloned()
+            .collect();
+        let expected = match goes_on {
+            true => vec![Event::Clicked { id: beneath }],
+            false => Vec::new(),
+        };
+        if clicks != expected {
+            wrong.push(format!("{what}, covered: {covered}: {clicks:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a disabled cell loses is its press: the keys and the wheel reach it,
+/// and a secondary press opens its menu, or does nothing where it has none.
+fn a_disabled_cell_keeps_its_keys_its_wheel_and_its_menu() {
+    for menu in [false, true] {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let cell = Surface::new()
+                        .width(120.0)
+                        .min_height(600.0)
+                        .focusable(true)
+                        .a11y_role(AccessibilityRole::Cell)
+                        .test_id("cell")
+                        .on_click(|| {})
+                        .on_pointer_events(PointerMask::PRESS, |_| {})
+                        .on_key_down(|_, _| {});
+                    let cell = match menu {
+                        true => {
+                            cell.context_menu(|| Menu::new("").item(MenuItem::new("Item", || {})))
+                        }
+                        false => cell,
+                    };
+                    Scroll::new(cell).grow().into()
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let cell = by_test_id(app(), "cell");
+        let prop = Prop::Enabled(false);
+        driver.apply_mutations(vec![Mutation::SetProp { id: cell, prop }]);
+        driver.pointer_move(cell, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(3, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(3, false).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(pointer_events(&driver), [], "menu: {menu}");
+        let asked = |e: &Event| matches!(e, Event::ContextMenuRequested { id, .. } if *id == cell);
+        assert_eq!(has_event(&driver, asked), menu, "{:?}", driver.events());
+        if menu {
+            continue;
+        }
+
+        driver.apply_mutations(vec![Mutation::Focus { id: cell }]);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(cell));
+        driver.clear_events();
+        driver.key_press(WindowId(1), Key::ArrowRight, Modifiers::NONE);
+        driver.pump(SETTLE);
+        let key = |e: &Event| matches!(e, Event::KeyDown { id, .. } if *id == cell);
+        assert!(has_event(&driver, key), "{:?}", driver.events());
+        // A press takes no focus away either.
+        driver.pointer_button(1, true).unwrap();
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(cell));
+
+        // Scrolls as an enabled one does.
+        let top = |driver: &GtkTestDriver| {
+            let widget = driver.native_widget(cell).unwrap();
+            let window = driver.window(WindowId(1)).unwrap();
+            widget.compute_bounds(&window).unwrap().y()
+        };
+        for enabled in [true, false] {
+            let prop = Prop::Enabled(enabled);
+            driver.apply_mutations(vec![Mutation::SetProp { id: cell, prop }]);
+            let before = top(&driver);
+            driver.wheel(WindowId(1), (30.0, 100.0), false, 1).unwrap();
+            driver.pump(SETTLE);
+            let after = top(&driver);
+            assert!(after < before, "enabled: {enabled}, {before} -> {after}");
+        }
+    }
+}
+
+/// The routes to a click that do not come as a pointer's press: a finger's
+/// tap, and the press action of assistive technology, with and without
+/// pointer events (which have the action, but no gesture for taps).
+fn a_disabled_cell_takes_no_tap_and_no_accessible_press() {
+    let mut wrong = Vec::new();
+    for events in [false, true] {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let cell = Surface::new()
+                        .width(120.0)
+                        .height(60.0)
+                        .focusable(true)
+                        .a11y_role(AccessibilityRole::Cell)
+                        .a11y_label("Day")
+                        .test_id("cell")
+                        .on_click(|| {});
+                    match events {
+                        true => cell.on_pointer_events(PointerMask::PRESS, |_| {}).into(),
+                        false => cell.into(),
+                    }
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let cell = by_test_id(app(), "cell");
+        for enabled in [true, false] {
+            let prop = Prop::Enabled(enabled);
+            driver.apply_mutations(vec![Mutation::SetProp { id: cell, prop }]);
+            driver.pump(SETTLE);
+            let mut check = |driver: &GtkTestDriver, route: &str| {
+                let clicked = has_event(driver, |e| *e == Event::Clicked { id: cell });
+                if clicked != enabled {
+                    wrong.push(format!(
+                        "{route}, events: {events}, enabled: {enabled}, clicked: {clicked}"
+                    ));
+                }
+            };
+            // Xvfb has no touch screen: the gesture gets the signals that a
+            // tap gives it. It is there where nothing else reports clicks.
+            let widget = driver.native_widget(cell).unwrap();
+            let gestures: Vec<gtk4::GestureClick> = widget
+                .observe_controllers()
+                .iter::<gtk4::glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast().ok())
+                .collect();
+            assert_eq!(gestures.len(), usize::from(!events));
+            driver.clear_events();
+            for tap in &gestures {
+                tap.emit_by_name::<()>("pressed", &[&1i32, &30.0f64, &30.0f64]);
+                tap.emit_by_name::<()>("released", &[&1i32, &30.0f64, &30.0f64]);
+                driver.pump(SETTLE);
+                check(&driver, "tap");
+            }
+            if crate::harness::accessibility_bus_available() {
+                driver.clear_events();
+                let _ = driver.a11y_do_action(cell, 0);
+                driver.pump(SETTLE);
+                check(&driver, "accessible press");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A form disabled while it saves: the pointer rests where it is, and its
+/// first click afterwards counts, on what is in the form and on what is
+/// disabled itself.
+fn the_first_click_after_a_wait_counts() {
+    let mut wrong = Vec::new();
+    for what in ["surface", "surface with events", "button"] {
+        let app = move || {
+            App::new().window(
+                Window::new("Pointer", move || {
+                    let part = || Surface::new().width(120.0).height(60.0).test_id("part");
+                    let part: View = match what {
+                        "surface" => part().on_click(|| {}).into(),
+                        "surface with events" => part()
+                            .on_click(|| {})
+                            .on_pointer_events(PointerMask::PRESS, |_| {})
+                            .into(),
+                        _ => Button::new("Go")
+                            .width(120.0)
+                            .height(60.0)
+                            .test_id("part")
+                            .into(),
+                    };
+                    Column::new()
+                        .align(Align::Start)
+                        .child(Surface::new().test_id("group").child(part))
+                        .into()
+                })
+                .size(400.0, 240.0),
+            )
+        };
+        let mut driver = boot(app());
+        let part = by_test_id(app(), "part");
+        driver.pointer_move(part, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        for disabled in ["group", "part"] {
+            let id = by_test_id(app(), disabled);
+            // At once, and with frames drawn in between.
+            for wait in [false, true] {
+                for enabled in [false, true] {
+                    let prop = Prop::Enabled(enabled);
+                    driver.apply_mutations(vec![Mutation::SetProp { id, prop }]);
+                    if wait || enabled {
+                        driver.pump(SETTLE);
+                    }
+                }
+                driver.clear_events();
+                driver.pointer_button(1, true).unwrap();
+                driver.pump(SETTLE);
+                driver.pointer_button(1, false).unwrap();
+                driver.pump(SETTLE);
+                let clicked = |e: &&Event| **e == Event::Clicked { id: part };
+                let clicks = driver.events().iter().filter(clicked).count();
+                if clicks != 1 {
+                    wrong.push(format!(
+                        "{what}, {disabled} disabled, wait: {wait}: {clicks} clicks"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same of a table's row and a toolbar's button.
+fn so_does_the_first_after_a_table_or_a_tool_waits() {
+    use aluminium_core::components::content::{Cell, Table, TableColumn};
+    use aluminium_core::protocol::WidgetKind;
+    use aluminium_core::view::{Toolbar, ToolbarItem};
+    let window = WindowId(1);
+    let app = App::new().window(
+        Window::new("Waits", || {
+            let name = |i: &u32| Cell::text(format!("Person {i}"));
+            Table::new(|| (0..3u32).collect::<Vec<_>>(), |i: &u32| *i)
+                .label("People")
+                .column(TableColumn::new("name", "Name", name))
+                .multi_selection(signal(Vec::<u32>::new()))
+                .into()
+        })
+        .size(500.0, 300.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::button("Tool").on_action(|| {}))),
+    );
+    let mut driver = boot(app);
+    let mut all = driver.widgets().into_iter();
+    let (table, _) = all
+        .find(|(_, kind)| *kind == WidgetKind::Table)
+        .expect("the table");
+    let list = driver.native_widget(table).unwrap();
+    let row = descendants(&list)
+        .into_iter()
+        .filter(|w| w.css_name() == "row" && w.is_mapped())
+        .nth(1)
+        .expect("a row");
+    let tool = descendants(driver.window(window).unwrap().upcast_ref())
+        .into_iter()
+        .find(|w| {
+            let button = w.downcast_ref::<gtk4::Button>();
+            button.is_some_and(|b| b.label().as_deref() == Some("Tool"))
+        })
+        .expect("the toolbar's button");
+    let click = |driver: &mut GtkTestDriver| {
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        driver.events()
+    };
+    let rest_on = |driver: &mut GtkTestDriver, widget: &gtk4::Widget| {
+        let bounds = widget.compute_bounds(&list).expect("in one window");
+        let at = bounds.center();
+        driver.pointer_move(table, at.x(), at.y()).unwrap();
+    };
+
+    rest_on(&mut driver, &tool);
+    let item = click(&mut driver).iter().find_map(|e| match e {
+        Event::ToolbarAction { item, .. } => Some(*item),
+        _ => None,
+    });
+    let item = item.expect("the tool's first click");
+    for enabled in [false, true] {
+        driver.apply_mutations(vec![Mutation::SetToolbarItemState {
+            window,
+            item,
+            enabled,
+            checked: None,
+        }]);
+    }
+    let events = click(&mut driver);
+    let acted = |e: &Event| matches!(e, Event::ToolbarAction { .. });
+    let tool = events.iter().any(acted);
+
+    rest_on(&mut driver, &row);
+    driver.pump(SETTLE);
+    for enabled in [false, true] {
+        let prop = Prop::Enabled(enabled);
+        driver.apply_mutations(vec![Mutation::SetProp { id: table, prop }]);
+    }
+    let events = click(&mut driver);
+    let chosen = |e: &Event| matches!(e, Event::RowSelectionChanged { .. });
+    let row = events.iter().any(chosen);
+    assert_eq!((tool, row), (true, true), "(tool, row)");
+}
+
+/// The split view denies its own drag for a press that is on no divider, and
+/// the press goes on as in any other widget.
+fn a_press_in_a_pane_of_a_split_view_is_the_panes() {
+    let app = || {
+        App::new().window(
+            Window::new("Pointer", || {
+                let pad = |id| Surface::new().grow().test_id(id).on_click(|| {});
+                SplitView::new()
+                    .pane(Pane::new(pad("pad")).size(150.0))
+                    .pane(Pane::new(pad("other")))
+                    .into()
+            })
+            .size(400.0, 200.0),
+        )
+    };
+    let mut driver = boot(app());
+    for id in ["pad", "other"] {
+        let pad = by_test_id(app(), id);
+        driver.pointer_move(pad, 60.0, 100.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        assert!(
+            has_event(
+                &driver,
+                |e| matches!(e, Event::Clicked { id, .. } if *id == pad)
+            ),
+            "{id}: {:?}",
+            driver.events()
+        );
+    }
+}
+
+/// The scroll bar over a clickable surface, and the divider beside one, take
+/// their presses: they are the backend's, and nothing goes through them.
+fn a_press_on_a_scroll_bar_or_a_divider_is_not_the_surfaces_beneath() {
+    let pad = |id| Surface::new().grow().test_id(id).on_click(|| {});
+    let scroll = move || {
+        App::new().window(
+            Window::new("Pointer", move || {
+                Scroll::new(pad("pad").min_height(2000.0)).grow().into()
+            })
+            .size(240.0, 200.0),
+        )
+    };
+    let split = move || {
+        App::new().window(
+            Window::new("Pointer", move || {
+                SplitView::new()
+                    .pane(Pane::new(pad("pad")).size(150.0))
+                    .pane(Pane::new(pad("other")))
+                    .into()
+            })
+            .size(400.0, 200.0),
+        )
+    };
+    for (what, app, on, beside) in [
+        ("scroll bar", &scroll as &dyn Fn() -> App, 237.0, 100.0),
+        ("divider", &split, 149.0, 100.0),
+    ] {
+        let pad = by_test_id(app(), "pad");
+        let mut driver = boot(app());
+        if what == "scroll bar" {
+            // It shows, and takes the pointer, once there is something to do.
+            driver.wheel(WindowId(1), (100.0, 100.0), false, 1).unwrap();
+        }
+        // Beside it first: a press on the scroll bar scrolls the pad away.
+        for (x, clicked) in [(beside, true), (on, false)] {
+            driver.pointer_move(pad, x, 100.0).unwrap();
+            driver.pump(SETTLE);
+            driver.clear_events();
+            driver.pointer_button(1, true).unwrap();
+            driver.pump(SETTLE);
+            driver.pointer_button(1, false).unwrap();
+            driver.pump(SETTLE);
+            let got = has_event(&driver, |e| matches!(e, Event::Clicked { .. }));
+            assert_eq!(got, clicked, "{what}, at {x}: {:?}", driver.events());
+        }
+    }
 }
 
 /// A press on a surface inside a draggable one goes through it, focusable

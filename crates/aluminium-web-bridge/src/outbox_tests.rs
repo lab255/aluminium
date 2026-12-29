@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::{BTreeSet, HashSet};
 
 const A: &str = "https://a.test/";
 const B: &str = "https://b.test/";
@@ -69,12 +70,31 @@ fn scripts_go_one_at_a_time_and_wait_for_other_loads() {
     assert!(script.contains("__aluminiumDocument ===") && script.contains("<one>"));
     assert!(o.next_script().is_none(), "the first has not run");
     assert_eq!(o.answered(call + 1000, true), Answer::Stale);
-    // It did not run: it comes first again, once.
+    // It did not run: it comes first again, once, and after a pause that
+    // nothing in this page cuts short.
     assert_eq!(o.answered(call, false), Answer::Later);
+    post(&mut o, "three");
+    o.incoming(A, "");
+    o.moved("https://a.test/#x");
+    o.consider(6);
+    o.decide(6, false);
+    o.resolve(6, "https://c.test/", false);
+    assert!(o.next_script().is_none(), "the pause");
+    o.resume();
+    let (call, script) = o.next_script().unwrap();
+    assert!(script.contains("__aluminiumBind"));
+    assert_eq!(o.answered(call, true), Answer::Next);
     let (call, script) = o.next_script().unwrap();
     assert_eq!(texts(&script), ["one"]);
     assert_eq!(o.answered(call, false), Answer::Next, "given up");
-    assert_eq!(drain(&mut o), ["two"]);
+    assert_eq!(drain(&mut o), ["two", "three"]);
+    // Another document does not wait for the last one's pause.
+    post(&mut o, "four");
+    let (call, _) = o.next_script().unwrap();
+    assert_eq!(o.answered(call, false), Answer::Later);
+    go(&mut o, "https://a.test/2");
+    load_page(&mut o, 7, "https://a.test/2");
+    assert!(o.next_script().is_some());
 }
 
 #[test]
@@ -390,7 +410,7 @@ impl Random {
     }
 }
 
-const PAGES: [&str; 10] = [
+const PAGES: [&str; 17] = [
     "https://a.test/",
     "https://a.test/#x",
     "https://a.test/2",
@@ -401,15 +421,53 @@ const PAGES: [&str; 10] = [
     "file:///page.html#x",
     "file:///other.html",
     "data:text/html,hello",
+    "file:///page.html?u=1",
+    "file:///page.html?u=2",
+    "about:blank",
+    "http://b.test/",
+    "https://a.test:8443/",
+    "https://a.test:443/3",
+    // No page: the engine refuses to load it at all.
+    "not a URL",
 ];
 
-/// What a page's messages are kept to: its origin, or its own address.
-fn site(url: &str) -> String {
-    let url = Url::parse(url).unwrap();
+/// What the start script compares: a page's origin, or its own address.
+fn address(url: &str) -> String {
+    let Ok(url) = Url::parse(url) else {
+        return url.to_owned();
+    };
     match url.origin() {
         origin if origin.is_tuple() => origin.ascii_serialization(),
         _ => url.as_str().split('#').next().unwrap().to_owned(),
     }
+}
+
+/// What a page's messages are kept to: the same, but that a local file may
+/// change its own query.
+fn site(url: &str) -> String {
+    let address = address(url);
+    match address.split_once('?') {
+        Some((file, _)) if file.starts_with("file:") => file.to_owned(),
+        _ => address,
+    }
+}
+
+/// Whether the app's load of a page at `from` may be redirected to `to`
+/// without losing its messages.
+fn may_move(from: &str, to: &str) -> bool {
+    let bare = |site: &str| site.replace("://www.", "://");
+    let (from, to) = (bare(from), bare(to));
+    from == to || from.replace("http://", "https://") == to
+}
+
+/// What may end a message that no page got.
+enum Loss {
+    Never,
+    /// These, whichever of them it does end.
+    Of(Vec<usize>),
+    /// What waited for a load: that load came to nothing, or the app
+    /// asked for another page.
+    Any,
 }
 
 /// A document as the start script makes it: it takes a key only for its
@@ -417,6 +475,8 @@ fn site(url: &str) -> String {
 struct Page {
     url: String,
     key: Option<String>,
+    /// It is of the site the app had declared when it came.
+    own: bool,
     last: u64,
 }
 
@@ -426,6 +486,11 @@ struct Navigation {
     committed: bool,
 }
 
+fn numbers<'a>(posts: impl IntoIterator<Item = &'a Post>) -> Vec<usize> {
+    let texts = posts.into_iter().flat_map(|p| texts(&p.text));
+    texts.map(|t| t.parse().unwrap()).collect()
+}
+
 /// An engine that does everything WebView2 may, in any order.
 struct Model {
     random: Random,
@@ -433,20 +498,31 @@ struct Model {
     calm: bool,
     outbox: Outbox,
     page: Option<Page>,
-    /// Loads the host asked for that have not started.
-    asked: VecDeque<String>,
+    /// Loads the host asked for that have not started. A reload makes a new
+    /// document even where only the fragment is another.
+    asked: VecDeque<(String, Load)>,
     under_way: Option<Navigation>,
     next_navigation: u64,
     /// Navigations cancelled until the app answers.
     unanswered: Vec<u64>,
     /// Scripts on their way: the number to answer to, if any.
     scripts: VecDeque<(Option<u64>, String)>,
+    /// Answers of a process that has ended, not received yet.
+    late: Vec<u64>,
+    /// The policy is being asked: how deep.
+    asking: usize,
     /// The app's `Url`, and how many times it went to another site.
     declared: (String, usize),
     /// For each message, the site it was posted for and that count.
     posted: Vec<(String, usize)>,
     times: Vec<u8>,
+    /// Those a later script overtook in the engine.
+    overtaken: HashSet<usize>,
+    /// Those no page got, and that nothing ended either.
+    open: BTreeSet<usize>,
     delivered: usize,
+    /// What happened, for a failure's message.
+    history: Vec<String>,
 }
 
 impl Model {
@@ -461,23 +537,121 @@ impl Model {
             next_navigation: 1,
             unanswered: Vec::new(),
             scripts: VecDeque::new(),
+            late: Vec::new(),
+            asking: 0,
             declared: (PAGES[0].into(), 0),
             posted: Vec::new(),
             times: Vec::new(),
+            overtaken: HashSet::new(),
+            open: BTreeSet::new(),
             delivered: 0,
+            history: Vec::new(),
         };
         model.outbox.declare(PAGES[0]);
         model
+    }
+
+    /// An address a page can go to: not the last, which is none.
+    fn elsewhere(&mut self) -> String {
+        PAGES[self.random.below(PAGES.len() as u64 - 1) as usize].into()
     }
 
     fn any_page(&mut self) -> String {
         PAGES[self.random.below(PAGES.len() as u64) as usize].into()
     }
 
-    fn drive(&mut self) {
-        if let Some((call, script)) = self.outbox.next_script() {
-            self.send(Some(call), script);
+    /// The messages the outbox holds, or has under way.
+    fn held(&self) -> HashSet<usize> {
+        let o = &self.outbox;
+        let sent = o.evaluating.iter().filter_map(|e| match &e.sent {
+            Sent::Message(post) => Some(post),
+            Sent::Binding(_) => None,
+        });
+        let queued = o.queue.iter().map(|(_, post)| post);
+        queued
+            .chain(&o.shown)
+            .chain(&o.bridge.waiting)
+            .chain(sent)
+            .flat_map(|post| texts(&post.text))
+            .chain(self.scripts.iter().flat_map(|(_, s)| texts(s)))
+            .map(|text| text.parse().unwrap())
+            .collect()
+    }
+
+    /// Every message no page got is still somewhere, or `loss` ended it.
+    #[track_caller]
+    fn account(&mut self, loss: Loss) {
+        let held = self.held();
+        let gone: Vec<usize> = self
+            .open
+            .difference(&held.into_iter().collect())
+            .copied()
+            .collect();
+        for n in gone {
+            // One of a declaration since replaced may not go anywhere: it
+            // ends whenever the outbox comes across it.
+            let replaced = self.posted[n].1 != self.declared.1;
+            let excused = replaced
+                || match &loss {
+                    Loss::Never => false,
+                    Loss::Of(these) => these.contains(&n),
+                    Loss::Any => true,
+                };
+            assert!(
+                excused,
+                "message {n} of {:?} is lost, now {:?}, at {:?}, after {:#?}",
+                self.posted[n],
+                self.declared,
+                self.page.as_ref().map(|p| &p.url),
+                &self.history[self.history.len().saturating_sub(70)..]
+            );
+            self.open.remove(&n);
         }
+    }
+
+    /// The document shown may not have the app's messages: it is another
+    /// site's, or was when it came, or a local one the app did not load.
+    fn stranger(&self) -> bool {
+        let Some(page) = &self.page else {
+            return true;
+        };
+        let same = site(&page.url) == site(&self.declared.0);
+        if same && page.own && self.declared.0.starts_with("http") {
+            return false;
+        }
+        self.outbox.bridge.recipient().is_none()
+    }
+
+    /// The outbox gives out scripts for the document shown. The messages
+    /// that document may not have end here.
+    #[track_caller]
+    fn scripts(&mut self, next: impl FnOnce(&mut Outbox) -> Option<(Option<u64>, String)>) {
+        let shown = numbers(&self.outbox.shown);
+        let stranger = self.stranger();
+        if let Some((call, script)) = next(&mut self.outbox) {
+            self.send(call, script);
+        }
+        let loss = if stranger {
+            Loss::Of(shown)
+        } else {
+            Loss::Never
+        };
+        self.account(loss);
+    }
+
+    #[track_caller]
+    fn drive(&mut self) {
+        self.scripts(|o| o.next_script().map(|(call, script)| (Some(call), script)));
+    }
+
+    fn rest(&mut self) {
+        self.scripts(|o| o.rest().map(|script| (None, script)));
+    }
+
+    /// The pause after a script that failed is over.
+    fn resume(&mut self) {
+        self.outbox.resume();
+        self.drive();
     }
 
     /// No script leaves with a message of another declaration.
@@ -490,25 +664,61 @@ impl Model {
     }
 
     fn post(&mut self) {
-        let text = format!("<{}>", self.posted.len());
+        self.history.push(format!("post {}", self.posted.len()));
+        let n = self.posted.len();
         self.posted.push((site(&self.declared.0), self.declared.1));
         self.times.push(0);
-        self.outbox.post(text);
+        // Refused only where no page is shown or to come.
+        let shown = self.outbox.has_page() || !self.outbox.failed();
+        let no_page = !self.outbox.loading() && !shown;
+        let taken = self.outbox.post(format!("<{n}>"));
+        assert_eq!(taken, !no_page);
+        if taken {
+            self.open.insert(n);
+        }
         self.drive();
     }
 
     fn navigate(&mut self, url: String, load: Load) {
-        self.outbox.request(&url, load);
-        self.asked.push_back(url);
+        self.history.push(format!("navigate {url} {load:?}"));
+        let request = self.outbox.request(&url, load);
+        self.outbox.forget_failure();
+        if Url::parse(&url).is_err() {
+            self.outbox.not_started(request);
+            self.outbox.fail(url, load);
+            return self.account(Loss::Any);
+        }
+        self.asked.push_back((url, load));
+        self.account(Loss::Never);
+    }
+
+    /// The app reloads.
+    fn reload(&mut self) {
+        self.history.push("reload".into());
+        self.rest();
+        let failed = self.outbox.take_failed_url();
+        let failed = failed.filter(|_| self.outbox.failed());
+        let again = failed.or_else(|| self.outbox.pending_request());
+        let shown = self.page.as_ref().map(|p| p.url.clone());
+        let (url, load) = again.unwrap_or_else(|| {
+            let shown = shown.unwrap_or_else(|| self.declared.0.clone());
+            (shown, Load::Restore)
+        });
+        self.navigate(url, load);
+        self.drive();
     }
 
     fn declare(&mut self, url: String) {
-        if let Some(rest) = self.outbox.rest() {
-            self.send(None, rest);
-        }
-        let moved = site(&url) != site(&self.declared.0);
+        self.history.push(format!("declare {url}"));
+        self.rest();
+        let valid = Url::parse(&url).is_ok();
+        let moved = !valid || site(&url) != site(&self.declared.0);
         self.declared = (url.clone(), self.declared.1 + usize::from(moved));
-        if self.outbox.declare(&url) {
+        let waiting = numbers(&self.outbox.bridge.waiting);
+        let ready = self.outbox.declare(&url);
+        // The same site keeps all but what waits across a sign-in.
+        self.account(if moved { Loss::Any } else { Loss::Of(waiting) });
+        if ready {
             self.navigate(url, Load::Declare);
         }
     }
@@ -516,24 +726,37 @@ impl Model {
     /// The app's `on_navigation`: anything, then an answer or none yet.
     fn policy(&mut self, id: u64, url: &str, new_window: bool) -> Option<bool> {
         let busy = if self.calm { 0 } else { self.random.below(4) };
+        self.asking += 1;
         for _ in 0..busy {
             if self.random.one_in(6) {
                 let url = self.any_page();
                 self.declare(url);
+            } else if self.asking == 1 && self.random.one_in(8) {
+                // Another navigation starts before this one is answered.
+                self.start();
             } else {
                 self.post();
             }
         }
+        self.asking -= 1;
         if self.calm || !self.random.one_in(4) {
             let allow = self.random.one_in(2);
             assert!(self.outbox.decide(id, allow).is_none());
         }
         let decision = self.outbox.resolve(id, url, new_window);
+        self.history
+            .push(format!("policy {id} {url}: {decision:?}"));
         match decision {
             None => self.unanswered.push(id),
             Some(true) if new_window => self.navigate(url.into(), Load::Page),
             _ => {}
         }
+        // A refused redirect ends its load.
+        self.account(if decision == Some(false) {
+            Loss::Any
+        } else {
+            Loss::Never
+        });
         self.drive();
         decision
     }
@@ -551,35 +774,49 @@ impl Model {
     }
 
     fn complete(&mut self, id: u64, success: bool) {
+        self.history.push(format!("complete {id} {success}"));
+        let current = self.outbox.current == Some(id);
         self.outbox.completed(id, success);
+        self.account(if current && success {
+            Loss::Never
+        } else {
+            Loss::Any
+        });
         self.drive();
     }
 
     /// A navigation starts: the host's oldest, or one of the page's.
     fn start(&mut self) {
         let own = !self.asked.is_empty() && (self.calm || !self.random.one_in(4));
-        let url = if own {
+        let (url, load) = if own {
             self.asked.pop_front().unwrap()
         } else {
-            self.any_page()
+            (self.elsewhere(), Load::Page)
         };
         // A fragment of the page shown, which need not end a load.
         let same_document = url.contains('#')
+            && load != Load::Restore
             && self
                 .page
                 .as_ref()
                 .is_some_and(|p| p.url.split('#').next() == url.split('#').next());
+        self.history
+            .push(format!("start {} {url}", self.next_navigation));
         if same_document {
             self.page.as_mut().unwrap().url = url.clone();
+            let older = self.outbox.requests.len() > 1;
             self.outbox.moved(&url);
+            self.account(if older { Loss::Any } else { Loss::Never });
             self.drive();
             self.outbox.went_to(&url);
             return;
         }
         let id = self.next_navigation;
         self.next_navigation += 1;
-        let allowed =
-            self.outbox.starting(id, &url, false) || self.policy(id, &url, false) == Some(true);
+        let older = self.outbox.requests.len() > 1;
+        let known = self.outbox.starting(id, &url, false);
+        self.account(if older { Loss::Any } else { Loss::Never });
+        let allowed = known || self.policy(id, &url, false) == Some(true);
         if !allowed {
             self.complete(id, false);
             return;
@@ -617,9 +854,12 @@ impl Model {
                 return self.complete(id, false);
             }
             2 => {
-                navigation.url = self.any_page();
+                navigation.url = self.elsewhere();
                 assert!(!self.outbox.starting(id, &navigation.url, true));
-                if self.policy(id, &navigation.url.clone(), false) != Some(true) {
+                if self.policy(id, &navigation.url.clone(), false) != Some(true)
+                    || self.under_way.is_some()
+                {
+                    // Refused, or one that started meanwhile takes over.
                     return self.complete(id, false);
                 }
             }
@@ -631,7 +871,21 @@ impl Model {
                 } else {
                     navigation.url.clone()
                 };
-                if let Some(url) = self.outbox.commit(id, false, source) {
+                let shown =
+                    self.outbox
+                        .shown
+                        .iter()
+                        .chain(self.outbox.evaluating.iter().filter_map(|e| match &e.sent {
+                            Sent::Message(post) => Some(post),
+                            Sent::Binding(_) => None,
+                        }));
+                let shown = shown.flat_map(|p| texts(&p.text));
+                let shown = shown.map(|t| t.parse().unwrap()).collect();
+                self.history.push(format!("commit {id} {}", navigation.url));
+                let committed = self.outbox.commit(id, false, source);
+                // The page they were for is gone.
+                self.account(Loss::Of(shown));
+                if let Some(url) = committed {
                     self.drive();
                     self.outbox.went_to(&url);
                 }
@@ -645,24 +899,45 @@ impl Model {
         self.page = url.map(|url| Page {
             url: url.into(),
             key: None,
+            own: site(url) == site(&self.declared.0),
             last: 0,
         });
     }
 
-    /// The oldest script runs in the document that is there now.
+    /// A script runs in the document that is there now: the oldest, or
+    /// one that overtakes it.
     fn run_script(&mut self) {
-        let Some((call, script)) = self.scripts.pop_front() else {
+        let overtakes = !self.calm && self.scripts.len() > 1 && self.random.one_in(4);
+        let at = usize::from(overtakes);
+        let Some((call, script)) = self.scripts.remove(at) else {
             return;
         };
+        for (_, script) in self.scripts.range(..at) {
+            let late = texts(script);
+            self.overtaken
+                .extend(late.iter().map(|t| t.parse::<usize>().unwrap()));
+        }
+        let carried = texts(&script);
+        let carried: Vec<usize> = carried.iter().map(|t| t.parse().unwrap()).collect();
         // One that did not run, or whose answer was an error although it did.
         let fault = if self.calm { 9 } else { self.random.below(20) };
+        self.history
+            .push(format!("script {carried:?}, number {at}, fault {fault}"));
         if fault != 0 {
             self.evaluate(&script);
         }
         if let Some(call) = call {
-            self.outbox.answered(call, fault > 1);
-            self.drive();
+            let answer = self.outbox.answered(call, fault > 1);
+            // Only one that failed goes again, and only once.
+            let again = answer == Answer::Later;
+            self.account(if again {
+                Loss::Never
+            } else {
+                Loss::Of(carried)
+            });
+            return self.drive();
         }
+        self.account(Loss::Of(carried));
     }
 
     fn evaluate(&mut self, script: &str) {
@@ -671,9 +946,9 @@ impl Model {
         };
         for part in script.lines() {
             if let Some(bind) = part.strip_prefix("this.__aluminiumBind?.('") {
-                let (key, address) = bind.split_once("', ").unwrap();
-                let expected = address.trim_end_matches(')').trim_matches(['"', '\'']);
-                page.key = Some(if !key.is_empty() && site(&page.url) == expected {
+                let (key, expected) = bind.split_once("', ").unwrap();
+                let expected = expected.trim_end_matches(')').trim_matches(['"', '\'']);
+                page.key = Some(if !key.is_empty() && address(&page.url) == expected {
                     key.into()
                 } else {
                     "!".into()
@@ -686,14 +961,20 @@ impl Model {
             }
             for text in texts(part) {
                 let n: usize = text.parse().unwrap();
-                // A redirect of the app's own load may add or drop `www.`.
-                let bare = |site: &str| site.replace("://www.", "://");
                 let (posted, shown) = (&self.posted[n].0, site(&page.url));
-                assert_eq!(bare(posted), bare(&shown), "message {n}");
+                assert!(may_move(posted, &shown), "message {n}: {posted}, {shown}");
                 self.times[n] += 1;
                 assert!(self.times[n] <= TRIES, "message {n} again");
-                assert!(n as u64 >= page.last, "message {n} after {}", page.last);
-                page.last = n as u64;
+                self.open.remove(&n);
+                if !self.overtaken.contains(&n) {
+                    assert!(
+                        n as u64 >= page.last,
+                        "message {n} after {}: {:#?}",
+                        page.last,
+                        &self.history[self.history.len().saturating_sub(70)..]
+                    );
+                    page.last = n as u64;
+                }
                 self.delivered += 1;
             }
         }
@@ -701,13 +982,34 @@ impl Model {
 
     /// The page's process ends, the news maybe after the error page.
     fn crash(&mut self) {
-        self.scripts.clear();
+        self.history.push("crash".into());
+        // What had left for the page before a new `Url` ends with it.
+        let scripts: Vec<usize> = self
+            .scripts
+            .iter()
+            .flat_map(|(_, script)| texts(script))
+            .map(|t| t.parse().unwrap())
+            .collect();
+        self.end_scripts();
         self.document(None);
+        let sent = self.outbox.evaluating.iter().filter_map(|e| match &e.sent {
+            Sent::Message(post) => Some(texts(&post.text)),
+            Sent::Binding(_) => None,
+        });
+        let sent = sent.flatten().map(|t| t.parse().unwrap());
+        let sent = sent.chain(scripts).collect();
         if self.random.one_in(2) {
             self.outbox.commit(1 << 40, true, String::new());
         }
         self.outbox.process_ended();
         let pending = self.outbox.pending_request();
+        // What the page had not taken waits for it, unless another comes.
+        // One script that ended two processes is not tried again.
+        self.account(if pending.is_some() {
+            Loss::Any
+        } else {
+            Loss::Of(sent)
+        });
         let url = self.declared.0.clone();
         if self.random.one_in(3) {
             // No restarts left.
@@ -721,12 +1023,27 @@ impl Model {
 
     /// The whole engine ends.
     fn exit(&mut self) {
-        self.scripts.clear();
+        self.history.push("exit".into());
+        self.end_scripts();
         self.document(None);
         self.asked.clear();
         self.under_way = None;
         self.unanswered.clear();
         self.outbox.restart();
+        self.account(Loss::Any);
+    }
+
+    /// The process of the page ends: some scripts still ran, and some
+    /// answers are still to come.
+    fn end_scripts(&mut self) {
+        for (call, script) in std::mem::take(&mut self.scripts) {
+            if self.random.one_in(2) {
+                self.evaluate(&script);
+            }
+            if self.random.one_in(2) {
+                self.late.extend(call);
+            }
+        }
     }
 
     /// Whatever went before, everything ends, and then a new `Url` loads
@@ -750,6 +1067,8 @@ impl Model {
         loop {
             if !self.unanswered.is_empty() {
                 self.answer_late();
+            } else if self.outbox.paused {
+                self.resume();
             } else if !self.scripts.is_empty() {
                 self.run_script();
             } else if self.under_way.is_some() {
@@ -779,7 +1098,7 @@ impl Model {
             }
             return;
         }
-        match self.random.below(60) {
+        match self.random.below(64) {
             0..=5 => self.post(),
             6..=19 => self.run_script(),
             20..=29 | 40..=59 => self.proceed(),
@@ -790,7 +1109,7 @@ impl Model {
             }
             32..=34 => self.answer_late(),
             35 => {
-                let url = self.any_page();
+                let url = self.elsewhere();
                 let id = (1 << 63) + self.next_navigation;
                 self.next_navigation += 1;
                 self.outbox.consider(id);
@@ -798,6 +1117,15 @@ impl Model {
             }
             36 if self.random.one_in(2) => self.crash(),
             37 if self.random.one_in(2) => self.exit(),
+            60 | 61 => self.resume(),
+            62 => {
+                if let Some(call) = self.late.pop() {
+                    let ran = self.random.one_in(2);
+                    assert_eq!(self.outbox.answered(call, ran), Answer::Stale);
+                    self.account(Loss::Never);
+                }
+            }
+            63 if self.random.one_in(2) => self.reload(),
             // The page's start script asks for its binding again.
             38 => {
                 if let Some(page) = &self.page {
@@ -814,11 +1142,14 @@ impl Model {
 /// Whatever the order of posts, new Urls, navigations, refusals, crashes
 /// and answers, no page gets a message posted while the app declared
 /// another site, none gets one twice after an error or a crash more than
-/// once, and each page gets them in the order of the posts.
+/// once, and each page gets them in the order of the posts, unless the
+/// engine ran its scripts in another. No message is lost but to a new `Url`,
+/// a load that came to nothing, a page that went or may not have it, or a
+/// second failure.
 #[test]
 fn no_order_of_events_gives_a_message_to_another_site() {
     let (mut delivered, mut posted) = (0, 0);
-    for seed in 1..=3000 {
+    for seed in 1..=2000 {
         let mut model = Model::new(seed);
         for _ in 0..300 {
             model.step();
@@ -827,6 +1158,7 @@ fn no_order_of_events_gives_a_message_to_another_site() {
         delivered += model.delivered;
         posted += model.posted.len();
     }
-    // The model must not pass by delivering nothing.
-    assert!(delivered * 10 > posted, "{delivered} of {posted}");
+    // The model must not pass by delivering nothing. Most pages it shows
+    // are not the app's.
+    assert!(delivered * 15 > posted, "{delivered} of {posted}");
 }

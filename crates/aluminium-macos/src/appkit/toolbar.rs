@@ -1392,7 +1392,8 @@ impl ToolbarDelegate {
         if let Some(field) = search.filter(|_| !enabled) {
             if let Some(editor) = marked_editor(&field) {
                 let this = (self.retain(), ToolbarItemId(field.tag() as u64));
-                super::text::while_disabling(&editor, this, || field.setEnabled(false));
+                let this = super::text::Disabling::Search(this);
+                super::text::while_disabling(&editor, this, &field);
             }
         }
         let quiet = self.ivars().quiet.replace(true);

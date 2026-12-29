@@ -52,8 +52,10 @@ pub struct WidgetChrome {
     pub failures: u32,
     /// Restarts in a row, and the clock at the last one.
     restarts: (u32, u64),
-    /// Messages the core posted to the page, in order.
+    /// Messages that reached a page, in order.
     pub posted_messages: Vec<String>,
+    /// Those still waiting for one.
+    pub(super) messages: WebMessages,
     /// A log view's line cap (0: none).
     pub max_lines: u32,
     pub follow_tail: bool,
@@ -67,6 +69,52 @@ pub struct WidgetChrome {
     pub field_chrome: bool,
     /// A plain editor with no field box (`Prop::Borderless`).
     pub borderless: bool,
+}
+
+/// The app's messages waiting for the page at a web view's `Url`, which
+/// loads once the batch that set it has been applied.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WebMessages {
+    url: String,
+    loading: bool,
+    waiting: Vec<String>,
+}
+
+impl WebMessages {
+    /// The app sets `Url`: what waited for another page ends, except for one
+    /// of the same HTTP(S) origin or with another fragment only.
+    pub fn declare(&mut self, url: &str) {
+        fn scope(url: &str) -> &str {
+            let page = url.split('#').next().unwrap_or(url);
+            match page.split_once("://") {
+                Some(("http" | "https", rest)) => {
+                    let host = rest.find(['/', '?']).unwrap_or(rest.len());
+                    &page[..page.len() - rest.len() + host]
+                }
+                _ => page,
+            }
+        }
+        if scope(&self.url) != scope(url) {
+            self.waiting.clear();
+        }
+        self.url = url.to_owned();
+        self.loading = true;
+    }
+
+    /// The app posts `message`: it, if the page shown gets it now.
+    pub fn post(&mut self, message: String) -> Option<String> {
+        if self.loading {
+            self.waiting.push(message);
+            return None;
+        }
+        Some(message)
+    }
+
+    /// The page has loaded: what it gets.
+    pub fn loaded(&mut self) -> Vec<String> {
+        self.loading = false;
+        std::mem::take(&mut self.waiting)
+    }
 }
 
 /// Phase D state of the fake app.
@@ -166,6 +214,7 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         }
         Prop::Url(url) => {
             expect_kind(w, "Url", &[WidgetKind::WebView]);
+            w.chrome.messages.declare(&url);
             w.chrome.current_url = url.clone();
             w.chrome.url = url;
             w.chrome.page_lost = false;
@@ -374,7 +423,8 @@ impl HeadlessUi {
                     .get_mut(&id)
                     .unwrap_or_else(|| panic!("PostWebMessage for unknown widget {id}"));
                 expect_kind(w, "PostWebMessage", &[WidgetKind::WebView]);
-                w.chrome.posted_messages.push(message);
+                let now = w.chrome.messages.post(message);
+                w.chrome.posted_messages.extend(now);
             }
             Mutation::AppendText { id, text } => {
                 let w = self

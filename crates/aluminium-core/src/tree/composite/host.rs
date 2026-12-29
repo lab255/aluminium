@@ -828,8 +828,14 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
 
 /// The prop every kind takes with which a client says that the node, though
 /// it stays, stands for something else from now on (`Op::SetCompositeProp`).
-/// It has no value.
+/// Its value is a number of the client's, which the node's events name from
+/// then on (`AppEvent::Node`).
 pub(crate) const SUBJECT: &str = "subject";
+
+/// [`SUBJECT`] of a client that cannot tell whether the node stands for
+/// something else, as with two lists of rows: the views in rows stay, with
+/// what the user is typing there, and all the rest is as for that.
+pub(crate) const MAYBE_SUBJECT: &str = "maybeSubject";
 
 /// The composite `id` of the core that is current.
 fn current_composite(id: NodeId) -> Option<Rc<CompositeState>> {
@@ -854,8 +860,9 @@ pub(crate) fn subjects_of(id: NodeId) -> Option<Rc<Cell<u64>>> {
 }
 
 /// The composite `state` stands for something else: what the user opened on it
-/// acts on what it stood for, so that closes, with nothing chosen.
-fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState) {
+/// acts on what it stood for, so that closes, with nothing chosen. `maybe`: see
+/// [`MAYBE_SUBJECT`].
+fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, maybe: bool) {
     state.subjects.set(state.subjects.get() + 1);
     let menu = {
         let inner = rc.borrow();
@@ -865,6 +872,9 @@ fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState) {
     if let Some(widget) = menu {
         let handle = crate::runtime::context::host_handle(rc);
         crate::view::presentation::close_menu_of(&handle, widget);
+    }
+    if maybe && state.spec.rows.is_some() {
+        return;
     }
     let close = state.on_another.borrow().clone();
     if let Some(close) = close {
@@ -890,8 +900,17 @@ fn set_prop(
     value: Value,
 ) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
-    if name == SUBJECT {
-        another_subject(rc, &state);
+    if name == SUBJECT || name == MAYBE_SUBJECT {
+        let Value::Int(number @ 0..) = value else {
+            return Err(OpError::BadPropValue {
+                id,
+                name: name.to_string(),
+            });
+        };
+        rc.borrow_mut()
+            .shell_ops
+            .set_subject(id, number.unsigned_abs());
+        another_subject(rc, &state, name == MAYBE_SUBJECT);
         return Ok(());
     }
     let Some(spec) = state.spec.prop(name) else {
@@ -2057,7 +2076,13 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
         (kind, _) => kind,
     };
     let seq = seq.unwrap_or(inner.tree.nodes[key].text_seq);
-    inner.app_events.push(AppEvent::Node { id, seq, kind });
+    let subject = inner.shell_ops.subject_of(id);
+    inner.app_events.push(AppEvent::Node {
+        id,
+        seq,
+        subject,
+        kind,
+    });
 }
 
 /// Keep a client window's size and appearance for its composites. Call

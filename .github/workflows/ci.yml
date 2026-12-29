@@ -592,6 +592,8 @@ jobs:
       - name: Preset metrics against the backend (Linux, Windows)
         if: ${{ !cancelled() && runner.os != 'macOS' && needs.plan.outputs.captures != 'true' }}
         shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: native
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \

@@ -1039,25 +1039,33 @@ fn holding_timers_hides_overlay_scroll_bars() {
             .collect::<Vec<_>>()
     };
     let blank = |strip: &[Option<(u8, u8, u8, u8)>]| strip.iter().all(|p| *p == strip[0]);
-    driver
-        .wheel(MAIN, (100.0, 100.0), false, 1)
-        .expect("a wheel");
-    let until = Instant::now() + Duration::from_secs(5);
-    while blank(&strip(&driver)) {
-        assert!(Instant::now() < until, "the bar shows after a scroll");
+    // Scroll, there and back, so that the bar is due to show; whether it does.
+    let mut up = true;
+    let mut shows = |driver: &mut GtkTestDriver| {
+        up = !up;
+        driver.wheel(MAIN, (100.0, 100.0), up, 1).expect("a wheel");
         driver.pump(Duration::from_millis(20));
+        !blank(&strip(driver))
+    };
+    // On a busy machine the bar may have faded by the time it is looked at.
+    let limit = Duration::from_secs(30);
+    let until = Instant::now() + limit;
+    while !shows(&mut driver) {
+        assert!(Instant::now() < until, "the bar shows after a scroll");
     }
     driver.hold_timers(true);
-    driver.pump(SETTLE);
-    assert!(blank(&strip(&driver)), "held, it is hidden");
+    let until = Instant::now() + limit;
+    while shows(&mut driver) {
+        assert!(Instant::now() < until, "held, it is hidden");
+    }
+    // Hidden, not only faded: each of these would show it.
+    for _ in 0..10 {
+        assert!(!shows(&mut driver), "held, a scroll does not show it");
+    }
     driver.hold_timers(false);
-    driver
-        .wheel(MAIN, (100.0, 100.0), false, 1)
-        .expect("a wheel");
-    let until = Instant::now() + Duration::from_secs(5);
-    while blank(&strip(&driver)) {
+    let until = Instant::now() + limit;
+    while !shows(&mut driver) {
         assert!(Instant::now() < until, "let go, it shows again");
-        driver.pump(Duration::from_millis(20));
     }
 }
 

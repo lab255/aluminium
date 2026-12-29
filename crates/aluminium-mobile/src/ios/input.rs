@@ -3,10 +3,11 @@
 //! the window takes first responder and routes keys in subview order.
 use super::*;
 use aluminium_core::{ButtonRole, Key, Modifiers, Shortcut};
+use objc2::runtime::Bool;
 use objc2_foundation::{NSDate, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use objc2_ui_kit::{
-    UIEvent, UIKey, UIKeyModifierFlags as Flags, UIKeyboardHIDUsage as Hid, UIPressPhase,
-    UIPressesEvent, UISceneActivationState,
+    UIEvent, UIFocusUpdateContext, UIKey, UIKeyModifierFlags as Flags, UIKeyboardHIDUsage as Hid,
+    UIPressPhase, UIPressesEvent, UISceneActivationState,
 };
 
 #[derive(Default)]
@@ -41,6 +42,20 @@ define_class!(
             unsafe { let _: () = msg_send![super(self), sendEvent: event]; }
         }
 
+        /// With the keys of a hardware keyboard too, nothing behind a page's
+        /// `prompt` can be reached.
+        #[unsafe(method(shouldUpdateFocusInContext:))]
+        fn may_move_focus(&self, context: &UIFocusUpdateContext) -> Bool {
+            let state = RUNNING.get();
+            let prompt = state.and_then(|state| state.prompt_in(state.window_id(self)?));
+            if let Some(prompt) = prompt {
+                let next = context.nextFocusedView();
+                return Bool::new(next.is_none_or(|next| next.isDescendantOfView(&prompt)));
+            }
+            // SAFETY: the inherited implementation.
+            unsafe { msg_send![super(self), shouldUpdateFocusInContext: context] }
+        }
+
         #[unsafe(method(resignFirstResponder))]
         fn resign(&self) -> bool {
             // SAFETY: the inherited implementation.
@@ -69,6 +84,9 @@ impl AppWindow {
         let Some(window) = state.window_id(self) else {
             return false;
         };
+        if let Some(prompt) = state.prompt_in(window) {
+            prompt.hold_focus();
+        }
         // Also from a modifier alone, pressed or released.
         state.repeat_with(modifiers(presses.modifierFlags()));
         let mut handled = false;
@@ -436,6 +454,11 @@ impl Shared {
             }
         }
         let responder: &UIView = editor.as_deref().unwrap_or(&window);
+        // A page's `prompt` keeps it until the user has answered.
+        if self.focus_later(win, responder) {
+            self.focus_changed(id, true);
+            return self.focused.get() == Some(id);
+        }
         if !responder.isFirstResponder() && !responder.becomeFirstResponder() {
             return false;
         }
@@ -448,13 +471,20 @@ impl Shared {
     }
 
     pub(super) fn lose_focus(self: &Rc<Self>, id: WidgetId) {
-        let editor = self
-            .widgets
-            .borrow()
-            .get(&id.0)
-            .and_then(WidgetEntry::editor);
+        let (window, editor) = {
+            let widgets = self.widgets.borrow();
+            let entry = widgets.get(&id.0);
+            (
+                entry.and_then(|entry| entry.native.view().window()),
+                entry.and_then(WidgetEntry::editor),
+            )
+        };
         if let Some(view) = editor {
+            self.forget_focus(&view);
             view.resignFirstResponder();
+        } else if let Some(window) = window {
+            // What has no editor has the focus by way of the window.
+            self.forget_focus(&window);
         }
         self.focus_changed(id, false);
     }

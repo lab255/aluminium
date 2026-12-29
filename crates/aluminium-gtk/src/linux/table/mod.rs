@@ -95,6 +95,8 @@ pub(crate) struct Tables {
     /// The row step is running: a request made meanwhile waits for the
     /// next.
     stepping: bool,
+    /// The sliders in cells that the pointer drags.
+    drags: aluminium_core::backend::SliderDrags,
     pub(crate) css: TableCss,
     started: Instant,
     frame_times: Vec<FrameTime>,
@@ -108,6 +110,7 @@ impl Default for Tables {
         Self {
             by_id: HashMap::new(),
             stepping: false,
+            drags: Default::default(),
             css: TableCss::default(),
             started: Instant::now(),
             frame_times: Vec::new(),
@@ -201,9 +204,6 @@ struct Inner {
     frame: Option<Rect>,
     /// Placeholders bound (GTK's binds of rows not held).
     bound_misses: u64,
-    /// Rows a drag of a hosted slider holds (`RowHeld`), let go on the
-    /// release.
-    dragged: Vec<aluminium_core::protocol::RowId>,
 }
 
 impl Inner {
@@ -294,7 +294,6 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
             menu_watched: None,
             frame: None,
             bound_misses: 0,
-            dragged: Vec::new(),
         }),
         pushing: Cell::new(false),
         binding: Cell::new(false),
@@ -318,6 +317,12 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
     table.watch_host_drags();
     shared.tables.borrow_mut().by_id.insert(id, table.clone());
     table
+}
+
+/// Widget `id` goes. If it is a slider that is dragged in a cell, this is
+/// what to report after the batch: the release may never reach the table.
+pub(crate) fn slider_goes(shared: &Shared, id: WidgetId) -> Option<Event> {
+    shared.tables.try_borrow_mut().ok()?.drags.end(id)
 }
 
 /// `table` was destroyed.
@@ -390,7 +395,7 @@ pub(crate) fn apply_prop(table: &Rc<Table>, prop: &Prop) -> bool {
         Prop::Enabled(enabled) => {
             // The table and everything in it: GTK's list takes no click or
             // key while insensitive.
-            table.root.set_sensitive(*enabled);
+            crate::linux::pointer::set_sensitive(&table.root, *enabled);
             false
         }
         _ => false,
@@ -1633,42 +1638,27 @@ impl Table {
         let Some(key) = key else { return };
         let slider = {
             let state = shared.state.borrow();
-            super::focus::widget_for(&state, &picked)
-                .and_then(|id| state.widgets.get(&id))
-                .is_some_and(|e| e.kind == aluminium_core::protocol::WidgetKind::Slider)
+            super::focus::widget_for(&state, &picked).filter(|id| {
+                let entry = state.widgets.get(id);
+                entry.is_some_and(|e| e.kind == aluminium_core::protocol::WidgetKind::Slider)
+            })
         };
-        if !slider {
-            return;
-        }
-        let changed = self.inner.borrow_mut().state.hold(key.row, true);
-        if changed {
-            self.inner.borrow_mut().dragged.push(key.row);
-            super::dispatch(
-                &shared,
-                Event::RowHeld {
-                    id: self.id,
-                    row: key.row,
-                    held: true,
-                },
-            );
+        let Some(slider) = slider else { return };
+        let began = shared
+            .tables
+            .borrow_mut()
+            .drags
+            .begin(slider, self.id, key.row);
+        if let Some(event) = began {
+            super::dispatch(&shared, event);
         }
     }
 
     fn host_released(&self) {
         let Some(shared) = self.shared() else { return };
-        let dragged = std::mem::take(&mut self.inner.borrow_mut().dragged);
-        for row in dragged {
-            let changed = self.inner.borrow_mut().state.hold(row, false);
-            if changed {
-                super::dispatch(
-                    &shared,
-                    Event::RowHeld {
-                        id: self.id,
-                        row,
-                        held: false,
-                    },
-                );
-            }
+        let ended = shared.tables.borrow_mut().drags.end_in(self.id);
+        for event in ended {
+            super::dispatch(&shared, event);
         }
     }
 

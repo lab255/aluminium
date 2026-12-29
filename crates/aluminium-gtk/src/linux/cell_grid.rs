@@ -234,7 +234,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
         }
         Prop::Enabled(on) => {
             view.st().enabled = *on;
-            view.set_sensitive(*on);
+            super::pointer::set_sensitive(view, *on);
             if !on {
                 view.reset_input_method(true);
             }

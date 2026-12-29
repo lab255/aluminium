@@ -1,0 +1,33 @@
+[
+  { "name": "a command does what its declaration says when it is chosen", "do": [
+    {"cmd": "menu", "path": ["Do", "Show Blue"]},
+    {"check": "text", "is": "Document Blue, Red is active"},
+    {"cmd": "menu", "path": ["Document", "Delete"]},
+    {"check": "text", "is": "1: delete Blue"}
+  ] },
+  { "name": "the declaration of a document that is closed is not read again", "do": [
+    {"cmd": "menu", "path": ["Do", "Close Red"]},
+    {"check": "text", "is": "Document Blue, Blue is active"},
+    {"cmd": "menu", "path": ["Document", "Save"]},
+    {"check": "text", "is": "2: save Blue"}
+  ] },
+  { "name": "a column shows and sorts as it says then", "do": [
+    {"cmd": "table", "of": "Changed", "is": {"rows": [{"cells": ["old Bea"]}, {"cells": ["old Amy"]}]}},
+    {"cmd": "menu", "path": ["Do", "Change the column"]},
+    {"cmd": "menu", "path": ["Do", "Change the format"]},
+    {"cmd": "menu", "path": ["Do", "Add Cy"]},
+    {"cmd": "table", "of": "Changed", "is": {"rows": [{"cells": ["old Bea"]}, {"cells": ["old Amy"]}, {"cells": ["new Cy"]}]}},
+    {"cmd": "table", "of": "Formatted", "is": {"rows": [{"cells": ["Bea of rank 2"]}, {"cells": ["Amy of rank 3"]}, {"cells": ["Cy of rank 1"]}]}},
+    {"cmd": "header", "of": "Changed", "column": 0},
+    {"cmd": "table", "of": "Changed", "is": {"rows": [{"cells": ["new Cy"]}, {"cells": ["old Bea"]}, {"cells": ["old Amy"]}]}}
+  ] },
+  { "name": "a row that went from the array while its menu was open is not acted on", "do": [
+    {"cmd": "contextMenu", "label": "File b"},
+    {"cmd": "choose", "path": ["Delete the file"]},
+    {"check": "text", "is": "3: delete file b"},
+    {"cmd": "contextMenu", "label": "File r"},
+    {"cmd": "resize", "window": 1, "width": 700, "height": 900},
+    {"cmd": "choose", "path": ["Delete the file"]},
+    {"check": "text", "is": "3: delete file b"}
+  ] }
+]

@@ -238,6 +238,7 @@ fn an_ops_client_builds_the_same_native_tree_as_the_rust_builders() {
         [AppEvent::Node {
             id: NodeId(8),
             seq: 0,
+            subject: 0,
             kind: NodeEventKind::Invoked,
         }]
     );
@@ -374,6 +375,7 @@ fn a_bound_prop_drives_the_control_and_the_users_change_comes_back() {
         [AppEvent::Node {
             id: NodeId(1),
             seq: 0,
+            subject: 0,
             kind: NodeEventKind::Toggled(true),
         }]
     );
@@ -596,6 +598,7 @@ fn a_list_reports_the_users_selection_not_the_clients() {
     let selected = |keys: &[&str]| AppEvent::Node {
         id: NodeId(1),
         seq: 0,
+        subject: 0,
         kind: NodeEventKind::Selected(keys.iter().map(|k| k.to_string()).collect()),
     };
     // `client` asserts nothing was reported at mount.
@@ -1178,6 +1181,7 @@ fn a_text_composite_reports_its_editors_composition_and_edit_count() {
         let changed = |seq, text: &str, composing| AppEvent::Node {
             id: NodeId(1),
             seq,
+            subject: 0,
             kind: NodeEventKind::TextChanged {
                 text: text.into(),
                 composing,
@@ -1966,6 +1970,7 @@ fn a_date_picker_takes_and_reports_dates() {
     let node = |kind| AppEvent::Node {
         id: NodeId(1),
         seq: 0,
+        subject: 0,
         kind,
     };
     let at = |date: &str| {
@@ -2037,6 +2042,7 @@ fn a_color_picker_takes_and_reports_colours() {
     let node = |hex, committed| AppEvent::Node {
         id: NodeId(1),
         seq: 0,
+        subject: 0,
         kind: NodeEventKind::ColorChanged {
             color: color(hex),
             committed,
@@ -2469,12 +2475,51 @@ fn a_picker_drops_what_was_not_written_when_it_stands_for_something_else() {
         let mut c = Colours::open(&[("update", text(update))]);
         c.key(Key::ArrowUp);
         c.told();
-        c.set("subject", Value::Null);
+        c.set("subject", Value::Int(1));
         assert!(!c.is_open(), "{update}");
         c.set("value", text("#CC3333"));
         assert!(c.told().is_empty(), "{update}");
         assert!(dump(&c.ui).contains("#CC3333"), "{update}");
     }
+}
+
+/// An event has the number that the core heard last when it produced it. One
+/// that came in a batch the core refused is none of them, and the next is.
+#[test]
+fn an_event_names_the_subject_it_was_produced_for() {
+    let mut c = Colours::open(&[]);
+    let subjects = |c: &mut Colours| -> Vec<u64> {
+        if !c.is_open() {
+            c.key(Key::Space);
+        }
+        c.key(Key::ArrowUp);
+        c.key(Key::Enter);
+        let events = c.ui.core().take_app_events().into_iter();
+        let mut of: Vec<u64> = events
+            .filter_map(|e| match e {
+                AppEvent::Node { subject, kind, .. } => {
+                    assert!(matches!(kind, NodeEventKind::ColorChanged { .. }));
+                    Some(subject)
+                }
+                _ => None,
+            })
+            .collect();
+        of.dedup();
+        of
+    };
+    assert_eq!(subjects(&mut c), [0]);
+    // Produced before, and taken after.
+    c.key(Key::Space);
+    c.key(Key::ArrowUp);
+    c.key(Key::Enter);
+    let subject = |number| prop(1, "subject", Value::Int(number));
+    c.ui.core().apply_ops(&[subject(5)]).unwrap();
+    assert_eq!(subjects(&mut c), [0, 5]);
+    let batch = [Op::RemoveNode { id: NodeId(77) }, subject(6)];
+    assert!(c.ui.core().apply_ops(&batch).is_err());
+    assert_eq!(subjects(&mut c), [5]);
+    c.apply(&[subject(7)]);
+    assert_eq!(subjects(&mut c), [7]);
 }
 
 /// Where `subject` stands in a batch says nothing. In front of a scope that
@@ -2566,7 +2611,7 @@ fn subject_may_stand_anywhere_in_a_batch() {
             for i in (1..ops.len()).rev() {
                 ops.swap(i, below(i + 1));
             }
-            let subject = || prop(1, "subject", Value::Null);
+            let subject = || prop(1, "subject", Value::Int(1));
             let mut first = ops.clone();
             first.insert(0, subject());
             let expected = after(kind, &first, 0);
@@ -2609,7 +2654,7 @@ fn another_value_drops_what_was_half_typed_in_a_picker() {
         press(&mut ui, Key::Character('1'));
         press(&mut ui, Key::Character('9'));
         ui.core().take_app_events();
-        let subject = told.then(|| prop(1, "subject", Value::Null));
+        let subject = told.then(|| prop(1, "subject", Value::Int(1)));
         let mut ops: Vec<Op> = subject.into_iter().collect();
         ops.push(prop(1, "value", text("2024-05-06")));
         ui.core().apply_ops(&ops).unwrap();
@@ -3067,6 +3112,7 @@ fn selected_event(id: u64, keys: &[&str]) -> AppEvent {
     AppEvent::Node {
         id: NodeId(id),
         seq: 0,
+        subject: 0,
         kind: NodeEventKind::Selected(keys.iter().map(|k| k.to_string()).collect()),
     }
 }
@@ -3263,6 +3309,7 @@ fn a_navigable_row_reports_its_press() {
         [AppEvent::Node {
             id: NodeId(3),
             seq: 0,
+            subject: 0,
             kind: NodeEventKind::Invoked,
         }]
     );
@@ -3751,30 +3798,44 @@ fn holds(widget: &crate::headless::FakeWidget, prop: &Prop) -> bool {
 /// a widget prop of its own by that name, which would never be written.
 #[test]
 fn no_kind_has_a_prop_called_subject() {
-    let word = super::host::SUBJECT;
-    for spec in registry() {
-        let own = spec.prop(word).is_some();
-        let widgets = spec.client_props.iter();
-        let widgets = widgets.filter(|name| name.eq_ignore_ascii_case(word));
-        assert!(!own && widgets.count() == 0, "{}", spec.name);
+    for word in [super::host::SUBJECT, super::host::MAYBE_SUBJECT] {
+        for spec in registry() {
+            let own = spec.prop(word).is_some();
+            let widgets = spec.client_props.iter();
+            let widgets = widgets.filter(|name| name.eq_ignore_ascii_case(word));
+            assert!(!own && widgets.count() == 0, "{}", spec.name);
+        }
     }
 }
 
-/// Every kind takes it, with any value, when it is made and when it is shown,
-/// and sends the backend nothing for it.
+/// Every kind takes it, with a number, when it is made and when it is shown,
+/// and sends the backend nothing for it. Anything else is refused.
 #[test]
 fn every_kind_takes_subject() {
-    for spec in registry() {
-        let made = [create(1, spec.name), prop(1, "subject", Value::Null)];
+    let words = [super::host::SUBJECT, super::host::MAYBE_SUBJECT];
+    for (spec, word) in registry().iter().flat_map(|s| words.map(|w| (s, w))) {
+        let made = [create(1, spec.name), prop(1, word, Value::Int(1))];
         let core = UiCore::new(App::new());
         core.init();
         let taken = core.apply_ops(&made);
         assert!(taken.is_ok(), "{}: {taken:?}", spec.name);
 
         let mut ui = client(&filled(spec));
-        for value in [Value::Null, Value::Bool(true), text("another")] {
-            let batch = apply_and_take(&mut ui, &[prop(1, "subject", value)]);
+        for number in [7, 0, i64::MAX] {
+            let batch = apply_and_take(&mut ui, &[prop(1, word, Value::Int(number))]);
             assert!(batch.is_empty(), "{}: {batch:?}", spec.name);
+        }
+        let others = [
+            Value::Null,
+            Value::Bool(true),
+            text("1"),
+            Value::Number(1.0),
+            Value::Int(-1),
+        ];
+        for value in others {
+            let refused = ui.core().apply_ops(&[prop(1, word, value.clone())]);
+            let bad = matches!(&refused, Err(OpError::BadPropValue { .. }));
+            assert!(bad, "{}, {value:?}: {refused:?}", spec.name);
         }
         let other = ui.core().apply_ops(&[prop(1, "subjects", Value::Null)]);
         assert!(other.is_err(), "{}: only that word", spec.name);

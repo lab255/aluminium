@@ -804,6 +804,14 @@ by the backend; the core decides what the input shows once composition ends.
    `discarded_text`. The committed (or restored) text stands as in steps 4
    and 5.
 
+**When the app ends the composition**, by disabling or hiding the input or by
+moving the focus, the platform decides what becomes of the marked text (AppKit
+commits it), and the backend reports that end like any other, once the batch
+is applied: the core has no other way to know that the composition is over,
+and holds the app's writes until then. The input shows the text it reports. A
+`Text` later in the same batch is held like one during the composition. An
+input that is destroyed reports nothing.
+
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
 `Capabilities::ime_composition` false. `HeadlessUi::compose_text`,
@@ -1784,9 +1792,15 @@ pointer that takes pointer input. Native controls take it. A `Surface` or
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
 what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
-takes its press like any other, and nothing comes of it. (Known exception:
+takes its press like any other, and nothing comes of it. The core gives the
+panel of a popover, a dialog and a compact sidebar a mask with `PRESS`, so
+that a press on a label in it ends there, and not in the scrim beneath.
+(Known exception:
 on Windows a press that a surface lets through reaches the surfaces and
-shapes beneath, but not a native control or a table there: it does nothing.)
+shapes beneath, but not a native control or a table there: it does nothing.
+On GTK the same goes for a press let through by a label or an image, or by a
+surface that wants the pointer for something else: a hover handler, a
+tooltip, a cursor, a context menu, the focus or an accessible name.)
 
 **Capture.** A `Down` on a widget with `PRESS` captures the pointer for
 that widget until the `Up` of the same button:
@@ -2347,6 +2361,10 @@ Without it, the core shows the URL as a label.
   with the latest declaration, effective immediately. If a load fails or
   stops, messages for the new site can wait or be dropped with a log
   entry. They never go to a previous site still on screen.
+  A message is for the `Url` in force when the app posted it: whatever it
+  waited for, it is dropped once the app declares another `Url`. A `Url` on
+  the same HTTP(S) origin may keep it, and so may one that differs only in
+  its fragment or, for a local file, its query.
   Messages waiting for the app across a redirect to a separate sign-in
   site stay queued, in order, for the next trusted document. Messages to
   or from an already loaded untrusted page are dropped, with one log line
@@ -2362,11 +2380,7 @@ Without it, the core shows the URL as a label.
   A page that hangs for good holds the messages waiting for it, without a
   report to the app, until it answers, its process ends or another page
   replaces it.
-  On Windows a message is for the `Url` in force when the app posted it:
-  whatever it waited for, it is dropped once the app declares another
-  `Url`. A `Url` on the same HTTP(S) origin may keep it, and so may one
-  that differs only in its fragment or, for a local file, its query.
-  There, too, a loaded page takes messages one at a time. If it stops
+  On Windows a loaded page takes messages one at a time. If it stops
   answering, up to 65,536 messages and 64 MiB wait for it, and the newest
   is dropped with a log entry. What a page had not taken when its process
   ended waits for the page to come back, so there **delivery can repeat**:
@@ -2439,16 +2453,34 @@ Without it, the core shows the URL as a label.
   page for the keyboard itself, and doing both would move it twice. A page
   with the focus gets every hardware key but the window's Command
   shortcuts; keys it leaves unhandled do not come back to the window.
-  Script dialogs are alerts over the view's window, under macOS's rules
-  above, except that the offer to silence them is a button, which also
-  cancels the dialog, and the origin has up to four lines. A `prompt` also
-  names the origin above its field, where it stays in sight however long the
-  message is. In a window less than 450 points high there is space for one
-  line of it there, so a host that takes more loses labels as above; of three
-  very long labels or an IP address the last line stays in sight. In a window
-  less than 600 points high the text is of the default size at most. Dialogs are
-  cancelled as well when the scene disconnects, and when UIKit takes one
-  down with whatever it was presented over. File inputs are left to
+  Script dialogs come over the view's window, under macOS's rules above,
+  except that the offer to silence them is a button, which also cancels the
+  dialog, and the origin has up to four lines. At most 40 of the page's lines
+  are shown, and a last one says how many characters are not. An `alert` and a
+  `confirm` are UIKit's; in a window less than 600 points high their text is of
+  the default size at most. A `prompt` is a view of the backend's own that looks
+  the same. It lies over all of its window, which gets no touch, key or
+  accessibility focus until the user has answered; then the focus goes back to
+  where it was, or to the control the app has given it to meanwhile, once
+  nothing covers the window. As with an `alert`, the app hears nothing of the
+  focus the `prompt` takes and gives back. In a window behind, it takes the
+  focus, and gives it back, only when that window becomes the key one, so the
+  keyboard stays with what the user types in, and so does the focus for the app.
+  Nothing typed or pressed counts, and nothing gets into
+  the field, until the `prompt` has been on screen for half a second and the
+  keys have been quiet for as long. That begins again when its window becomes
+  the key one, when the app comes back to the front, and when something
+  presented over the `prompt`, which has the keyboard meanwhile, goes. Someone
+  who pauses for longer than that and types on without looking still types into
+  the `prompt`. The field changes, checks and suggests nothing. The dialog uses
+  what the keyboard leaves of the window, also a floating one. Where that is too
+  little, the text gets smaller, down to the default size, and the message is
+  cut, which then scrolls, but has a line at least. Next the origin loses labels
+  as above, and then lines from its beginning, so its end is always in sight,
+  though three very long labels or an address may not all be. Last, the field
+  and the buttons scroll with the message. Dialogs are cancelled as well when
+  the scene disconnects, and an `alert` or a `confirm` when UIKit takes it down
+  with whatever it was presented over. File inputs are left to
   WebKit's own menu and pickers. The menu can offer the camera, so any app
   whose pages can have a file input needs `NSCameraUsageDescription` in its
   `Info.plist`; iOS ends an app that opens the camera without it. Hiding a
@@ -2819,7 +2851,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 21: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 22: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2859,7 +2891,10 @@ Version 20 (W6-L2) lets a `SetToolbar` repeat the ids of items that stay, which
 the backend must then keep ([Toolbars](#toolbars)): the encoding of
 `SetToolbar` is as it was, so **a backend outside this repository has to be
 changed by hand**. Version 21 (W6-Q) changes nothing for a backend: every
-composite kind takes `subject` in the ops ([BINDINGS.md](BINDINGS.md)).
+composite kind takes `subject` in the ops ([BINDINGS.md](BINDINGS.md)). Nor
+does version 22 (W6-Q2): that `subject` is a number, that there is
+`maybeSubject`, and that the app events `Node` and `Command` say what they
+were produced for.
 A message with any other version is refused
 with a version error.
 

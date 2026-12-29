@@ -1234,7 +1234,7 @@ fn overlay_sidebar(
         ..crate::style::Style::default()
     };
     let shown_width = signal(width);
-    let mut panel = Surface::new()
+    let mut panel = crate::view::overlay::takes_presses(Surface::new())
         .role(SurfaceRole::Sidebar)
         .width(width)
         .on_key_down(move |key, _| {

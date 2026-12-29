@@ -108,9 +108,11 @@ mod dialog;
 mod driver;
 mod events;
 mod input;
+mod kept_focus;
+mod prompt;
 mod web_view;
 
-pub use driver::{run_tests, IosTestDriver, PageDialogSnapshot};
+pub use driver::{run_tests, IosTestDriver, PageDialogPlaces, PageDialogSnapshot, PromptInput};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -125,7 +127,7 @@ use aluminium_core::{
 };
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
     define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
@@ -416,6 +418,10 @@ struct Shared {
     page_dialogs: RefCell<Vec<Rc<dialog::PageDialog>>>,
     /// A timer is to look at them.
     page_dialogs_due: Cell<bool>,
+    /// What had the focus before a page's `prompt`.
+    kept_focus: kept_focus::KeptFocus,
+    /// A `prompt` is taking it right now.
+    taking_focus: Cell<bool>,
     timers: RefCell<HashMap<u64, Retained<objc2_foundation::NSTimer>>>,
     system_appearance: Cell<Option<Appearance>>,
     core: UiCore,
@@ -480,16 +486,27 @@ fn format_number(value: f64) -> String {
     value.to_string()
 }
 
-/// `field.setKeyboardType(kind)`. UITextField answers the text input traits
-/// by forwarding them, so its class has no such method, and in debug builds
-/// objc2's own `setKeyboardType` panics for that reason.
+/// `field.setKeyboardType(kind)`.
 fn set_keyboard_type(field: &UITextField, kind: UIKeyboardType) {
-    type Send = unsafe extern "C-unwind" fn(*const UITextField, objc2::runtime::Sel, isize);
-    // SAFETY: the declared signature of `setKeyboardType:` (a void method
-    // taking an NSInteger enum), which UITextField documents it answers.
+    // SAFETY: it takes an NSInteger enum, this one.
+    unsafe { set_text_trait(field, sel!(setKeyboardType:), kind.0) };
+}
+
+/// Set one of `field`'s text input traits. UITextField answers them by
+/// forwarding them, so its class has no such method, and in debug builds
+/// objc2's own setters panic for that reason.
+///
+/// # Safety
+///
+/// `setter` must be a void method of `UITextInputTraits` that takes one
+/// NSInteger enum, with `value` as a value.
+unsafe fn set_text_trait(field: &UITextField, setter: Sel, value: isize) {
+    type Send = unsafe extern "C-unwind" fn(*const UITextField, Sel, isize);
+    // SAFETY: the signature the caller promises, of a method UITextField
+    // documents it answers.
     unsafe {
         let send: Send = std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
-        send(field, sel!(setKeyboardType:), kind.0);
+        send(field, setter, value);
     }
 }
 
@@ -559,6 +576,8 @@ impl Shared {
             pending_window: Cell::new(None),
             page_dialogs: RefCell::default(),
             page_dialogs_due: Cell::new(false),
+            kept_focus: RefCell::default(),
+            taking_focus: Cell::new(false),
             timers: RefCell::default(),
             system_appearance: Cell::new(test_driver.then_some(Appearance::Light)),
             core,
@@ -2322,7 +2341,10 @@ impl EventProxy {
                 if !focused {
                     state.edited(id);
                 }
-                state.focus_changed(id, focused);
+                // A page's `prompt` only borrows the focus.
+                if focused || !state.is_kept(sender) {
+                    state.focus_changed(id, focused);
+                }
             }
         }
     }
@@ -2455,6 +2477,9 @@ define_class!(
             self.ivars().keyboard.set(unsafe { frame.CGRectValue() });
             if let Some(view) = self.view() {
                 view.setNeedsLayout();
+            }
+            if let Some(state) = self.ivars().state.upgrade() {
+                state.move_page_dialog(WindowId(self.ivars().window));
             }
         }
 

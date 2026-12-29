@@ -204,6 +204,11 @@ final class Tests: XCTestCase {
         let page = app.webViews.firstMatch
         let alert = app.alerts.firstMatch
 
+        // An alert that is there at the first key after the simulator has
+        // started takes no keys, in any app. So one key comes before.
+        app.typeKey(.leftArrow, modifierFlags: [])
+        sleep(1)
+
         page.buttons["Confirm"].tap()
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         XCTAssertTrue(alert.staticTexts["Web page"].exists)
@@ -216,15 +221,18 @@ final class Tests: XCTestCase {
         XCTAssertEqual(text("page-presses"), "Presses: 0")
 
         page.buttons["Prompt"].tap()
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        let field = alert.textFields.firstMatch
+        let prompt = app.otherElements["page-prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertTrue(prompt.staticTexts["Web page"].exists)
+        XCTAssertTrue(prompt.staticTexts["Your name?"].exists)
+        let field = prompt.textFields.firstMatch
         XCTAssertEqual(field.value as? String, "Ada")
         sleep(1)
         shot("18-page-prompt")
         XCTAssertEqual(text("page-size"), before, "the dialog moves, not the window")
         field.typeText("x")
         let typed = field.value as? String ?? ""
-        alert.buttons["OK"].tap()
+        prompt.buttons["OK"].tap()
         waitFor("the text") { self.text("page-said") == "The page said: \(typed)" }
         waitFor("no resize") { self.text("page-size") == before }
 
@@ -238,7 +246,30 @@ final class Tests: XCTestCase {
         waitFor("cancelled") { self.text("page-said") == "The page said: false" }
         page.buttons["Prompt"].tap()
         waitFor("cancelled at once") { self.text("page-said") == "The page said: null" }
-        XCTAssertFalse(alert.exists)
+        XCTAssertFalse(prompt.exists)
+    }
+
+    // The dialog stays usable when the device is turned, for which the system
+    // resizes the window, and Return is its. (Escape from here does not reach
+    // UIKit's own alerts either.)
+    func testAPromptAndATurnedDevice() {
+        _ = openPage()
+        let page = app.webViews.firstMatch
+        let prompt = app.otherElements["page-prompt"]
+        page.buttons["Prompt"].tap()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            sleep(2)
+            shot("18-page-prompt-turned-\(orientation.rawValue)")
+            XCTAssertTrue(prompt.staticTexts["Web page"].isHittable)
+            XCTAssertTrue(prompt.textFields.firstMatch.isHittable)
+            XCTAssertTrue(prompt.buttons["Cancel"].isHittable)
+        }
+        app.typeKey("\n", modifierFlags: [])
+        waitFor("the default") { self.text("page-said") == "The page said: Ada" }
+        waitFor("gone") { !prompt.exists }
+        XCTAssertEqual(text("page-presses"), "Presses: 0")
     }
 
     // WebKit's own menu and pickers.
