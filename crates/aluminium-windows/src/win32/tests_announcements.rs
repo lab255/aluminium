@@ -42,6 +42,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const PART: &str = "ALU_ANNOUNCEMENTS_PART";
 /// What a listener prints before each thing it hears.
 const HEARD: &str = "@heard";
+/// What it prints after that once it has subscribed.
+const READY: &str = "\tready";
 
 /// One event a screen reader gets from the app.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,7 +111,7 @@ impl Listener {
             heard: Vec::new(),
         };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while listener.lines.try_recv().is_err() {
+        while listener.lines.try_recv().as_deref() != Ok(READY) {
             assert!(Instant::now() < deadline, "the listener subscribed");
             driver.pump(Duration::from_millis(20));
         }
@@ -163,14 +165,17 @@ struct Handler {
 impl IUIAutomationNotificationEventHandler_Impl for Handler_Impl {
     fn HandleNotificationEvent(
         &self,
-        _sender: Ref<IUIAutomationElement>,
+        sender: Ref<IUIAutomationElement>,
         _kind: NotificationKind,
         processing: NotificationProcessing,
         display: &BSTR,
         activity: &BSTR,
     ) -> Result<()> {
-        // Aluminium's; other programs send theirs too.
-        if *activity == "aluminium.announce" {
+        // This app's announcements: other programs send notifications too,
+        // and another Aluminium app's have the same activity.
+        // SAFETY: a call on the live element UIA gave.
+        let process = unsafe { sender.ok()?.CurrentProcessId()? };
+        if process == self.of && *activity == "aluminium.announce" {
             println!("\n{HEARD}\t{}\t{display}", processing.0);
         }
         Ok(())
@@ -194,8 +199,8 @@ impl IUIAutomationEventHandler_Impl for Handler_Impl {
 }
 
 /// The listener process: prints what it hears until it is ended (or the app
-/// is, which closes its standard input). Without a process to listen to, as in a run of all tests, there
-/// is nothing to do.
+/// is, which closes its standard input). Without a process to listen to, as
+/// in a run of all tests, there is nothing to do.
 #[test]
 fn listener() {
     let Some(of) = std::env::var(PART).ok().and_then(|id| id.parse().ok()) else {
@@ -224,7 +229,7 @@ fn listener() {
                     &events,
                 )
                 .unwrap();
-            println!("\n{HEARD}\tready");
+            println!("\n{HEARD}{READY}");
             let _ = std::io::stdin().read_line(&mut String::new());
             let _ = automation.RemoveAllEventHandlers();
         }

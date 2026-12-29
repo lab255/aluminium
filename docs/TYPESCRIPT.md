@@ -733,9 +733,13 @@ run({ title: 'Export' }, () =>
   for once. What is spoken is up to the screen reader. A toast announces
   itself.
 * It returns `false` when nothing is sent: for an empty message or a closed
-  window, before the app runs (at the top of a module) and after it has
-  ended, and on a platform without `capabilities.announcements`. `true` does
-  not say that a screen reader is running.
+  window, before the app runs (at the top of a module on its initial load)
+  and after it has ended, and on a platform without
+  `capabilities.announcements`. `true` does not say that a screen reader is
+  running.
+* In dev mode, a hot reload sends the calls at the top of a module once, when
+  the reload commits; going back to the earlier version sends that version's
+  again.
 
 ### What the platform can do
 
