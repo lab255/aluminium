@@ -73,6 +73,10 @@ enum End {
     View,
 }
 
+/// Trial.
+#[path = "ios_dialog_trial.rs"]
+mod trial;
+
 struct Page {
     driver: IosTestDriver,
     id: WidgetId,
@@ -406,11 +410,31 @@ pub fn run_focus() {
 
 /// How a dialog says who asks: after another scenario, for the time it takes.
 pub fn run_who_asks() {
-    who_asks_stays_in_sight();
-    the_window_changes_size();
-    hosts_are_shown_whole();
-    the_end_of_the_host_stays_in_sight();
-    marks_stay_off_who_asks();
+    let part = std::env::var("ALUMINIUM_DIALOG_PART").unwrap_or_default();
+    if let Ok(file) = std::env::var("ALUMINIUM_DIALOG_PROBE") {
+        return trial::probe(&file, &part);
+    }
+    match &*part {
+        "sizes" => who_asks_stays_in_sight(),
+        "resize" => the_window_changes_size(),
+        "hosts" => hosts_are_shown_whole(),
+        "low" => the_end_of_the_host_stays_in_sight(),
+        "early" => early_input_does_not_count(),
+        "behind" => a_window_behind_leaves_the_keyboard(),
+        "buttons" => the_buttons_are_where_uikit_has_them(),
+        "focus" => a_prompt_has_the_focus_and_gives_it_back(),
+        "covered" => what_covers_a_prompt_has_the_keyboard(),
+        "back" => coming_back_to_the_app_starts_the_delay_again(),
+        "two" => the_focus_goes_back_after_two(),
+        "walk" => the_focus_is_where_it_belongs(),
+        "window" => a_prompt_in_a_window_behind_keeps_no_focus(),
+        "fields" => fields_that_pass_the_focus_on_come_to_rest(),
+        "handlers" => an_app_may_act_when_a_prompt_takes_the_focus(),
+        "touches" => touches_go_nowhere_while_a_prompt_goes(),
+        "away" => going_away(),
+        "marks" => marks_stay_off_who_asks(),
+        _ => trial::trigger(&part),
+    }
 }
 
 /// The user sees who asks, the message or how it begins, and the field, which
