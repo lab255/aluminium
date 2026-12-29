@@ -118,6 +118,10 @@ pub const CASES: &[Case] = &[
         the_header_is_as_tall_as_the_theme_says,
     ),
     (
+        "table_a_kits_header_titles_have_the_colour_it_gives",
+        a_kits_header_titles_have_the_colour_it_gives,
+    ),
+    (
         "table_rows_are_as_tall_as_the_core_measured_them",
         rows_are_as_tall_as_the_core_measured_them,
     ),
@@ -1335,6 +1339,58 @@ fn the_header_is_as_tall_as_the_theme_says() {
     let header = view.first_child().expect("a header");
     assert_eq!(header.css_name(), "header");
     assert_eq!(header.height() as f32, expected.round());
+}
+
+/// A drawn look's header titles have the look's colour, which its button
+/// has too: libadwaita's own 40 % of that would leave a kit's titles at
+/// 1.93:1.
+fn a_kits_header_titles_have_the_colour_it_gives() {
+    fn labels(widget: &gtk4::Widget, found: &mut Vec<gtk4::Widget>) {
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if c.css_name() == "label" {
+                found.push(c.clone());
+            }
+            labels(&c, found);
+            child = c.next_sibling();
+        }
+    }
+    let d = boot(
+        App::new().window(
+            Window::new("Machines", || {
+                aluminium_core::theme::ThemeScope::new_with(
+                    aluminium_core::theme::DesignKit::aluminium().build(),
+                    || -> View {
+                        Table::new(|| (0..50u32).collect(), |i: &u32| *i)
+                            .label("Machines")
+                            .column(TableColumn::new("name", "Name", |i: &u32| {
+                                Cell::text(format!("Machine {i}"))
+                            }))
+                            .column(TableColumn::new("cpu", "CPU", |i: &u32| {
+                                Cell::number(format!("{}%", i % 100))
+                            }))
+                            .into()
+                    },
+                )
+                .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let header = d.table_view(table_of(&d)).unwrap().first_child();
+    let header = header.expect("a header");
+    let mut button = header.first_child();
+    let mut titles = 0;
+    while let Some(b) = button {
+        let mut found = Vec::new();
+        labels(&b, &mut found);
+        for label in found {
+            assert_eq!(label.color(), b.color(), "a title's colour");
+            titles += 1;
+        }
+        button = b.next_sibling();
+    }
+    assert!(titles >= 2, "{titles} titles");
 }
 
 /// GTK's rows are exactly as tall as the core measured them (libadwaita's
