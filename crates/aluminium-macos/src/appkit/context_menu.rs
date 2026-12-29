@@ -112,7 +112,8 @@ fn keeps_editing_menu(kind: WidgetKind) -> bool {
 /// `(x, y)` from `view`'s top-left corner as a point in its own
 /// coordinates, flipped or not.
 pub(super) fn view_point(view: &NSView, x: f32, y: f32) -> NSPoint {
-    let (x, y) = (f64::from(x), f64::from(y));
+    let x = f64::from(x) + super::pickers::field_outsets(view).left;
+    let y = f64::from(y);
     if view.isFlipped() {
         NSPoint::new(x, y)
     } else {
@@ -127,7 +128,8 @@ pub(super) fn top_left_point(view: &NSView, point: NSPoint) -> (f32, f32) {
     } else {
         view.bounds().size.height - point.y
     };
-    (point.x as f32, y as f32)
+    let x = point.x - super::pickers::field_outsets(view).left;
+    (x as f32, y as f32)
 }
 
 impl Shared {
@@ -221,7 +223,7 @@ impl Shared {
         if view.isHiddenOrHasHiddenAncestor() {
             return false;
         }
-        let size = view.frame().size;
+        let size = super::pickers::field_outsets(&view).slot(view.frame()).size;
         self.dispatch(Event::ContextMenuRequested {
             id,
             x: (size.width / 2.0) as f32,

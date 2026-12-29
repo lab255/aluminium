@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSStatusItem, NSView,
 };
 use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
-use objc2_foundation::{NSError, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
+use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
 use super::driver::MacosTestDriver;
 use super::log_view::LogStats;
@@ -342,24 +342,9 @@ impl MacosTestDriver {
             .ok_or_else(|| format!("{id} is not a web view"))?;
         let result: Rc<std::cell::RefCell<Option<Result<String, String>>>> = Rc::default();
         let slot = result.clone();
-        let wrapped = format!("String((function () {{ return ({script}); }})())");
-        let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-            // SAFETY: WebKit passes a retained-for-the-call object or nil.
-            let answer = match unsafe { (value.as_ref(), error.as_ref()) } {
-                (_, Some(error)) => Err(error.localizedDescription().to_string()),
-                (Some(value), None) => Ok(value
-                    .downcast_ref::<NSString>()
-                    .map(|s| s.to_string())
-                    .unwrap_or_default()),
-                (None, None) => Ok(String::new()),
-            };
+        aluminium_apple_web::script_result(&view, script, move |answer| {
             *slot.borrow_mut() = Some(answer);
         });
-        // SAFETY: evaluating a script on the main thread; the block is
-        // copied by WebKit.
-        unsafe {
-            view.evaluateJavaScript_completionHandler(&NSString::from_str(&wrapped), Some(&done))
-        };
         let deadline = Instant::now() + timeout;
         while result.borrow().is_none() && Instant::now() < deadline {
             self.pump_slice(Duration::from_millis(10));
@@ -386,7 +371,7 @@ impl MacosTestDriver {
         // SAFETY: a plain property read on the main thread.
         unsafe { view.URL() }
             .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
+            .map(|s| aluminium_apple_web::page_text(&s))
     }
 
     /// Whether web view `id` is loading a page, as WebKit reports it.
@@ -400,7 +385,7 @@ impl MacosTestDriver {
     pub fn web_view_failures_reported(&self, id: WidgetId) -> Option<u32> {
         let st = self.shared.state.borrow();
         match st.widgets.get(&id).map(|e| &e.widget) {
-            Some(NativeWidget::WebView(web)) => Some(web.failures_reported),
+            Some(NativeWidget::WebView(web)) => Some(web.failures_reported()),
             _ => None,
         }
     }
@@ -416,7 +401,7 @@ impl MacosTestDriver {
     pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
         let st = self.shared.state.borrow();
         match st.widgets.get(&id).map(|e| &e.widget) {
-            Some(NativeWidget::WebView(web)) => Some(web.navigations_refused),
+            Some(NativeWidget::WebView(web)) => Some(web.navigations_refused()),
             _ => None,
         }
     }

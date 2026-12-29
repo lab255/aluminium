@@ -35,6 +35,7 @@ class Dev {
       env: PLAIN,
     });
     this.lines = [];
+    this.read = [];
     this.wake = () => {};
     this.ended = new Promise((done) => this.child.on('exit', done));
     for (const from of [this.child.stdout, this.child.stderr]) {
@@ -51,12 +52,13 @@ class Dev {
 
   async line() {
     for (const deadline = Date.now() + 20_000; this.lines.length === 0; ) {
-      assert.ok(Date.now() < deadline, 'no line in time');
+      assert.ok(Date.now() < deadline, `no line in time, after:\n${this.read.join('\n')}`);
       await new Promise((done) => {
         this.wake = done;
         setTimeout(done, 100);
       });
     }
+    this.read.push(this.lines[0]);
     return this.lines.shift();
   }
 
@@ -95,7 +97,28 @@ export function devCliTests(test, cli) {
       await dev.close();
     }
   };
+  const crlf = (word) => "import { signal } from 'aluminium';\r\nconst n = signal(0);\r\nexport const label = '" + word + "' + n.get();\r\n";
+  // Isolate the fake hosts and their changes to globals.
+  const simulated = (name, file, ...args) => typeof Bun === 'undefined' && test(name, () => {
+    const script = fileURLToPath(new URL(file, import.meta.url));
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  });
   return [
+    ...['drive', 'UNC'].map((kind) => simulated(
+      'a Windows ' + kind + ' stack names the source file', '../../aluminium-node/test/dev-stack.mjs', kind,
+    )),
+    simulated('Bun gets importable Windows paths for pins and packages', './dev-paths.mjs'),
+    test('dev keeps signals across a CRLF save', withDev(
+      crlf('one'),
+      ['--json'],
+      async (dev) => {
+        await dev.runs();
+        dev.save('label.ts', crlf('two'));
+        const result = await dev.event('result');
+        assert.deepEqual([result.outcome, result.kept.signals, result.lost.signals], ['applied', 1, []], JSON.stringify(result));
+      },
+    )),
     test('dev shows a save, and a broken one changes nothing', withDev("export const label = 'one';", [], async (dev) => {
       await dev.until('what you save shows at once');
       dev.save('label.ts', "export const label = 'two';");

@@ -3,6 +3,7 @@
 #![cfg(feature = "dev")]
 
 use serde_json::Value;
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -20,6 +21,8 @@ struct Dev {
     dir: PathBuf,
     child: Child,
     lines: Receiver<String>,
+    /// What was read of them, for a line that does not come.
+    read: RefCell<Vec<String>>,
 }
 
 impl Dev {
@@ -55,7 +58,12 @@ impl Dev {
         };
         read(Box::new(child.stdout.take().expect("piped")));
         read(Box::new(child.stderr.take().expect("piped")));
-        Dev { dir, child, lines }
+        Dev {
+            dir,
+            child,
+            lines,
+            read: RefCell::default(),
+        }
     }
 
     fn save(&self, path: &str, text: &str) {
@@ -63,9 +71,13 @@ impl Dev {
     }
 
     fn line(&self) -> String {
-        self.lines
-            .recv_timeout(Duration::from_secs(20))
-            .expect("a line in time")
+        let line = self.lines.recv_timeout(Duration::from_secs(20));
+        let line = line.unwrap_or_else(|e| {
+            let read = self.read.borrow().join("\n");
+            panic!("no line in time ({e}), after:\n{read}")
+        });
+        self.read.borrow_mut().push(line.clone());
+        line
     }
 
     /// Read until a line has `text`, and return all of them.
@@ -138,6 +150,25 @@ fn a_file_that_is_missing_is_waited_for() {
     assert_eq!(result["outcome"], "applied", "{result}");
 }
 
+/// A save empties the file and then writes it. On a busy machine there may be
+/// some time in between, and what is read then is no save.
+#[test]
+fn a_save_that_takes_its_time_is_one_save() {
+    let dev = Dev::start("export const label = 'one';", &["--json"]);
+    while dev.event("status")["state"] != "running" {}
+    // What the watcher sees first is no save, and is over by then.
+    std::thread::sleep(Duration::from_millis(300));
+    dev.save("label.ts", "");
+    std::thread::sleep(Duration::from_millis(200));
+    dev.save("label.ts", "export const label = 'two';");
+    let result = dev.event("result");
+    assert_eq!(
+        (&result["outcome"], &result["version"]),
+        (&"applied".into(), &1.into()),
+        "{result}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn an_entry_that_is_a_link_has_its_files_beside_what_it_leads_to() {
@@ -203,12 +234,22 @@ fn the_bench_prints_its_table_and_ends() {
     assert!(dev.child.wait().expect("it ends").success());
 }
 
+/// A directory that goes with this, also when the test fails.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A run that nobody asked to be in dev mode is not, whatever it is given.
 #[test]
 fn only_alu_dev_has_dev_mode() {
     let dir = std::env::temp_dir().join(format!("alu no dev {}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a directory");
-    let app = dir.join("app.ts");
+    let dir = Scratch(dir);
+    let app = dir.0.join("app.ts");
     // `keep` binds and the title is the app's own; nothing more is known.
     std::fs::write(&app, "import { run, ui } from 'aluminium'; run({ title: 'Plain' }, () => ui.Text({ text: 'x' }));").expect("a file");
     let mut run = Command::new(env!("CARGO_BIN_EXE_alu"));
@@ -234,5 +275,4 @@ fn only_alu_dev_has_dev_mode() {
             .output();
         assert_eq!(refused.expect("alu runs").status.code(), Some(2), "{flag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

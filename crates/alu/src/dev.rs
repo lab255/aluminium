@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 #[derive(Args)]
@@ -63,6 +63,7 @@ pub struct DevArgs {
 
 /// What ends the process so that it can start again with the same arguments.
 static RESTART: AtomicBool = AtomicBool::new(false);
+static START: Once = Once::new();
 
 pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
     let quit: Arc<Mutex<Option<DevClient>>> = Arc::default();
@@ -81,7 +82,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
         // The app ends its own way, if it still can.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(3));
-            restart();
+            restart_once(&START, start_again);
         });
     }));
     let session = DevSession::new(options);
@@ -137,7 +138,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode, aluminium::AluError> {
         script.app.run()?;
     }
     if RESTART.load(Ordering::SeqCst) {
-        restart();
+        restart_once(&START, start_again);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -155,9 +156,22 @@ fn headless(script: ScriptApp) {
     }
 }
 
-/// Start this program again, in place of this process where there is such a
-/// thing.
-fn restart() -> ! {
+/// The normal exit and its timeout can both get here. On Windows the
+/// parent stays alive waiting for the child, even after a timely exit.
+fn restart_once(once: &Once, start: impl FnOnce()) {
+    once.call_once(start);
+}
+
+#[test]
+fn exit_and_timeout_start_one_replacement() {
+    let once = Once::new();
+    let mut starts = 0;
+    restart_once(&once, || starts += 1);
+    restart_once(&once, || starts += 1);
+    assert_eq!(starts, 1);
+}
+
+fn start_again() {
     let mut args = std::env::args_os();
     let program =
         std::env::current_exe().unwrap_or_else(|_| args.next().unwrap_or_default().into());
@@ -269,9 +283,15 @@ fn follow(session: &DevSession, dir: &Path, timing: Timing, strict: bool) {
                 failed = None;
                 saved.clear();
             }
+            // The next save belongs to the new process. Retrying it here
+            // would also submit the pinned change again.
+            Ok(result) if result.outcome == Outcome::NeedsRestart => return,
             Ok(_) => failed = Some(files),
             // It started, but not whole: an error in its first version.
-            Err(_) => client.start("restart", json!({}), Box::new(|_| {})),
+            Err(_) => {
+                client.start("restart", json!({}), Box::new(|_| {}));
+                return;
+            }
         }
     }
 }
@@ -401,6 +421,17 @@ fn error_text(error: &Value, dir: &Path) -> String {
 // ---------------------------------------------------------------------------
 // `--bench`.
 
+/// Publish a complete save in the bench copy. Truncating the watched
+/// entry in place can look like a save of an empty module if the writer
+/// is descheduled for longer than the watcher's quiet period.
+fn save_bench_entry(entry: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let staged = entry.with_added_extension("alu-save");
+    std::fs::File::create_new(&staged)?.write_all(text.as_bytes())?;
+    std::fs::rename(staged, entry)
+}
+
 /// Save the entry file `n` times, in a copy that the watcher looks at.
 fn bench(session: &DevSession, timing: Timing, n: u32) {
     let client = session.client(Rights::READ | Rights::REPLACE);
@@ -426,12 +457,14 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
         let text = session.source(path).unwrap_or_default();
         if let Err(e) = write(path, &text) {
             eprintln!("alu dev: --bench: {e}");
+            let _ = std::fs::remove_dir_all(&dir);
             return;
         }
         if *path == entry {
             entry_text = text;
         }
     }
+    let entry = dir.join(entry);
     let (watched, looked_at) = (session.clone(), dir.clone());
     std::thread::spawn(move || follow(&watched, &looked_at, timing, false));
     std::thread::sleep(timing.poll * 3);
@@ -449,7 +482,7 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
         // Not in step with the poll.
         std::thread::sleep(timing.poll.mul_f64(f64::from(i * 37 % 100) / 100.0));
         let saved = Instant::now();
-        if let Err(e) = write(&entry, &format!("{entry_text}\n// {i}\n")) {
+        if let Err(e) = save_bench_entry(&entry, &format!("{entry_text}\n// {i}\n")) {
             eprintln!("alu dev: --bench: {e}");
             break;
         }
@@ -499,4 +532,61 @@ fn bench(session: &DevSession, timing: Timing, n: u32) {
         };
         println!("{name:<26} {:>8.1} {:>8.1}", at(0.5), at(0.95));
     }
+}
+
+/// Keep a second name for the file the watcher was reading. A save
+/// that truncated that file in place would change both names.
+#[test]
+fn a_bench_save_replaces_the_file_in_one_step() {
+    let dir = std::env::temp_dir().join(format!("alu bench save {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("app.ts");
+    let previous = dir.join("previous");
+    std::fs::write(&entry, "first").unwrap();
+    std::fs::hard_link(&entry, &previous).unwrap();
+    save_bench_entry(&entry, "second").unwrap();
+    let before = std::fs::read_to_string(previous).unwrap();
+    let after = std::fs::read_to_string(entry).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(before, "first");
+    assert_eq!(after, "second");
+}
+
+/// On Windows the old process stays alive waiting for the new one. Its
+/// watcher must have finished even though the process hasn't.
+#[test]
+fn a_pinned_change_ends_the_watcher() {
+    use std::sync::mpsc::channel;
+
+    let dir = std::env::temp_dir().join(format!("alu pinned {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("app.ts");
+    let pinned = dir.join("p.ts");
+    std::fs::write(
+        &entry,
+        "import { run, ui } from 'aluminium'; import './p'; run({ title: 'Test' }, () => ui.Text({ text: 'x' }));",
+    )
+    .unwrap();
+    std::fs::write(&pinned, "export const p = 1;").unwrap();
+    let mut options = DevOptions::default();
+    options.pinned.push("p.ts".into());
+    let (restart, requested) = channel();
+    options.on_restart = Some(Box::new(move |reason| restart.send(reason).unwrap()));
+    let session = DevSession::new(options);
+    let _ui = aluminium_js::load_app_dev(&entry, &session)
+        .unwrap()
+        .app
+        .headless();
+    std::fs::write(pinned, "export const p = 2;").unwrap();
+    let (done, finished) = channel();
+    let root = dir.clone();
+    std::thread::spawn(move || {
+        follow(&session, &root, Timing::default(), false);
+        done.send(()).unwrap();
+    });
+    let reason = requested.recv_timeout(Duration::from_secs(10));
+    let ended = finished.recv_timeout(Duration::from_secs(3));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(reason.unwrap(), aluminium_capi::dev::RestartReason::Pinned);
+    ended.expect("the old watcher must leave subsequent saves to the new app");
 }

@@ -94,7 +94,7 @@ impl MacosTestDriver {
     }
 
     /// Build `app` with a custom text measurer and the core's
-    /// `DefaultMetrics` instead of the ones measured from AppKit controls.
+    /// default control metrics, retaining the native scroll bar gutter.
     /// Conformance tests pass the headless backend's `HeuristicMeasurer`,
     /// so the core computes the same frames natively as it does headlessly
     /// and snapshots can be compared field by field.
@@ -203,7 +203,7 @@ impl MacosTestDriver {
     /// measured and cached so far; `None` when the driver uses the core's
     /// default metrics ([`MacosTestDriver::with_measurer`]).
     pub fn cached_control_metrics(&self) -> Option<usize> {
-        self.shared.metrics.as_ref().map(|m| m.len())
+        self.shared.metrics.as_ref().map(|m| m.cache.len())
     }
 
     /// How many fonts, strings and line heights the AppKit text measurers
@@ -1540,7 +1540,7 @@ fn is_focused(view: &NSView) -> bool {
 }
 
 fn ns_frame(view: &NSView) -> Rect {
-    let frame = view.frame();
+    let frame = super::pickers::field_outsets(view).slot(view.frame());
     Rect::new(
         frame.origin.x as f32,
         frame.origin.y as f32,
@@ -2290,9 +2290,29 @@ impl MacosTestDriver {
         super::metrics::sidebar_row_height(self.mtm)
     }
 
+    /// Lay out with a particular scroller style without changing the
+    /// system preference. Set the native scroll views' style separately.
+    pub fn set_scroller_style(&mut self, style: objc2_app_kit::NSScrollerStyle) {
+        self.shared.set_scroller_style(style);
+    }
+
+    /// The app's observer of changes to the preferred scroller style.
+    pub fn scroller_observer(
+        &self,
+    ) -> Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>> {
+        let st = self.shared.state.borrow();
+        st.environment_observers
+            .as_ref()
+            .unwrap()
+            .scroller
+            .1
+            .clone()
+    }
+
     /// The scroll bar's `(gutter, overlay)` for the user's scroller style.
     pub fn scroll_gutter(&self) -> (f32, bool) {
-        super::metrics::scroll_gutter(self.mtm)
+        let metrics = self.core().metrics().scroll_metrics();
+        (metrics.gutter, metrics.overlay)
     }
 
     /// The control metrics this backend reports for `kind` at `size`,
@@ -2436,7 +2456,7 @@ impl MacosTestDriver {
     /// widget that is not a web view.
     pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
         match &self.shared.state.borrow().widgets.get(&id)?.widget {
-            NativeWidget::WebView(web) => Some(web.received.clone()),
+            NativeWidget::WebView(web) => Some(web.received().to_vec()),
             _ => None,
         }
     }

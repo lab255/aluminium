@@ -60,6 +60,22 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "the controls' leading edges differ",
         "WS-7D follow-up (Windows cards)",
     ),
+    // The hour and the minute of a time picker are parts of one field, as
+    // high as it is less its border, and as wide as two digits: the field is
+    // the target, and a part is chosen by keyboard or by a press on it. The
+    // library draws them; macOS has AppKit's own control.
+    (
+        "windows",
+        "hit_targets",
+        "is 20x28, below the minimum hit target 32",
+        "W6-K1 (the drawn time field's parts)",
+    ),
+    (
+        "gnome",
+        "hit_targets",
+        "is 22x30, below the minimum hit target 34",
+        "W6-K1 (the drawn time field's parts)",
+    ),
 ];
 
 fn known(preset: Preset, message: &str) -> Option<usize> {
@@ -331,3 +347,163 @@ fn every_control_of_the_assembled_window_fits_at_minimum_and_default_sizes() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The assembled window under `preset` at its default size, on `pane`.
+fn window(preset: Preset, p: Prefs, pane: Pane) -> HeadlessUi {
+    p.pane.set(Some(pane));
+    let app = settings::app_sized(p, SIZE).theme(preset.theme());
+    let mut ui = HeadlessUi::with_metrics(app, polish::PresetMetrics::new(preset));
+    ui.flush();
+    ui
+}
+
+/// The frames of the visible widgets of `kind` that `picks` picks.
+fn frames(
+    ui: &HeadlessUi,
+    kind: aluminium::WidgetKind,
+    picks: impl Fn(&aluminium::headless::FakeWidget) -> bool,
+) -> Vec<aluminium::Rect> {
+    ui.widgets
+        .iter()
+        .filter(|(id, w)| w.kind == kind && !ui.is_hidden(**id) && picks(w))
+        .map(|(id, _)| ui.absolute_frame(*id))
+        .collect()
+}
+
+/// POL-G3: the number input is as wide as the control asks to be, not as
+/// the app says, nor wider. (The library's default for one is 200 points,
+/// whatever its range.)
+#[test]
+fn a_number_input_has_its_own_width() {
+    use aluminium::{App, NumberInput, Row, WidgetKind, Window};
+    for preset in Preset::ALL {
+        let alone = App::new()
+            .window(Window::new("Alone", || {
+                Row::new()
+                    .align(aluminium::Align::Start)
+                    .child(NumberInput::new(1.0, 120.0))
+                    .into()
+            }))
+            .theme(preset.theme());
+        let mut alone = HeadlessUi::with_metrics(alone, polish::PresetMetrics::new(preset));
+        alone.flush();
+        let own = frames(&alone, WidgetKind::NumberInput, |_| true)[0].width;
+        let ui = window(preset, Prefs::new(), Pane::Accounts);
+        let shown = frames(&ui, WidgetKind::NumberInput, |_| true);
+        assert_eq!(shown.len(), 1, "{preset}: Sync every");
+        assert_eq!(shown[0].width, own, "{preset}");
+    }
+}
+
+/// POL-W16: a time is as wide as its picker needs, not as a text field, and
+/// ends where the switches over it do.
+#[test]
+fn a_time_picker_is_no_wider_than_it_needs() {
+    use aluminium::prelude::{Time, TimePicker};
+    use aluminium::{signal, App, Row, WidgetKind, Window};
+    for preset in Preset::ALL {
+        let alone = App::new()
+            .window(Window::new("Alone", || {
+                Row::new()
+                    .align(aluminium::Align::Start)
+                    .child(TimePicker::new(signal(Time::default())).test_id("alone"))
+                    .into()
+            }))
+            .theme(preset.theme());
+        let mut alone = HeadlessUi::with_metrics(alone, polish::PresetMetrics::new(preset));
+        alone.flush();
+        let frame = |ui: &HeadlessUi, id: &str| {
+            ui.absolute_frame(ui.find_by_test_id(id).unwrap_or_else(|| panic!("{id}")))
+        };
+        let own = frame(&alone, "alone").width;
+        let ui = window(preset, Prefs::new(), Pane::Notifications);
+        let end = |f: aluminium::Rect| f.x + f.width;
+        let switches = frames(&ui, WidgetKind::Switch, |_| true);
+        for id in ["notifications.from", "notifications.to"] {
+            let shown = frame(&ui, id);
+            assert_eq!(shown.width, own, "{preset}: {id}");
+            assert_eq!(end(shown), end(switches[0]), "{preset}: {id} ends");
+        }
+    }
+}
+
+/// POL-G9: the accounts lie on the group's surface: the list, inside it,
+/// paints none of its own.
+#[test]
+fn the_accounts_are_on_the_groups_surface() {
+    for preset in Preset::ALL {
+        let ui = window(preset, Prefs::new(), Pane::Accounts);
+        let (id, list) = ui
+            .widgets
+            .iter()
+            .find(|(id, w)| {
+                w.a11y_role == Some(aluminium::AccessibilityRole::List)
+                    && w.a11y_label.as_deref() == Some("Accounts")
+                    && !ui.is_hidden(**id)
+            })
+            .expect("the list");
+        let clear = |c: Option<aluminium::Rgba>| c.is_none_or(|c| c.a == 0);
+        assert!(clear(list.background), "{preset}: {:?}", list.background);
+        let f = ui.absolute_frame(*id);
+        let group = ui.widgets.iter().find(|(id, w)| {
+            let g = ui.absolute_frame(**id);
+            w.kind == aluminium::WidgetKind::Surface
+                && !clear(w.background)
+                && g.x < f.x
+                && g.y < f.y
+                && g.x + g.width > f.x + f.width
+                && g.y + g.height > f.y + f.height
+        });
+        assert!(group.is_some(), "{preset}: a painted group round the list");
+    }
+}
+
+/// POL-G11: without its banner the pane starts where the banner did: its
+/// slot goes with it, and the gap under it.
+#[test]
+fn a_dismissed_banner_leaves_no_gap() {
+    use aluminium::WidgetKind;
+    let first = |ui: &HeadlessUi, title: &str| {
+        frames(ui, WidgetKind::Label, |w| w.text == title)
+            .into_iter()
+            // The window's sidebar has an Accounts too.
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap_or_else(|| panic!("{title} is shown"))
+    };
+    for preset in Preset::ALL {
+        let p = Prefs::new();
+        let mut ui = window(preset, p, Pane::Accounts);
+        let banner = frames(&ui, WidgetKind::Surface, |w| {
+            w.a11y_label.as_deref() == Some("Sign-in needed")
+        })[0];
+        assert!(first(&ui, "Selected account").y > banner.y);
+        let heading = |ui: &HeadlessUi| {
+            // The group's title: the topmost "Accounts" over the list.
+            let list = frames(ui, WidgetKind::Surface, |w| {
+                w.a11y_role == Some(aluminium::AccessibilityRole::List)
+                    && w.a11y_label.as_deref() == Some("Accounts")
+            })[0];
+            frames(ui, WidgetKind::Label, |w| w.text == "Accounts")
+                .into_iter()
+                .filter(|f| f.x > SIDEBAR_END && f.y < list.y)
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .expect("the group's title")
+        };
+        assert!(heading(&ui).y > banner.y + banner.height);
+        p.banner_dismissed.set(true);
+        ui.flush();
+        assert_eq!(heading(&ui).y, banner.y, "{preset}: dismissed");
+        // Signed in: no banner either.
+        p.banner_dismissed.set(false);
+        ui.flush();
+        assert!(heading(&ui).y > banner.y, "{preset}: back");
+        for account in p.accounts.get() {
+            account.needs_sign_in.set(false);
+        }
+        ui.flush();
+        assert_eq!(heading(&ui).y, banner.y, "{preset}: signed in");
+    }
+}
+
+/// Somewhere in the window's sidebar: what is further is in the pane.
+const SIDEBAR_END: f32 = 150.0;

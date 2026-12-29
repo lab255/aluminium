@@ -7,8 +7,12 @@
 //!   form on the leading side loads every parameter of that kit. Move any
 //!   control and the kit becomes *Custom*; **Reset** brings back the preset
 //!   it started from.
-//! * **Preview**: the leading column is `Theme::system()` with the
-//!   platform's native controls; the trailing column is the same form
+//! * **Preview**: the leading column is the platform default, what an app
+//!   gets that asks for nothing: `Theme::system()` with the tier each
+//!   platform chooses per control (native on macOS and GNOME, drawn in
+//!   Fluent for most on Windows). **View ▸ Native Controls Only** makes it
+//!   `ControlStyle::Native` instead, and its heading says so. The trailing
+//!   column is the same form
 //!   under a `ThemeScope` with the kit, drawn by the themed tier. Moving a
 //!   parameter patches widgets in place (`SetProp`, and `SetFrame` where a
 //!   metric changes): nothing in the preview is created or destroyed.
@@ -67,6 +71,7 @@ pub fn preset_kit(index: usize) -> DesignKit {
     }
 }
 
+const APPEARANCE_LABEL: &str = "Appearance";
 const APPEARANCES: [&str; 3] = ["Auto", "Light", "Dark"];
 
 // ---------------------------------------------------------------------------
@@ -95,6 +100,9 @@ pub struct State {
     /// Bumped whenever a built-in preset loads (a preset choice or Reset):
     /// the colour fields drop the text they could not parse.
     pub loads: Signal<u32>,
+    /// The preview's leading column has native controls only, not the
+    /// platform's choice.
+    pub native_only: Signal<bool>,
 }
 
 impl State {
@@ -107,6 +115,7 @@ impl State {
             copy_requests: signal(0),
             tab: signal(PreviewTab::Preview),
             loads: signal(0),
+            native_only: signal(false),
         }
     }
 
@@ -204,6 +213,13 @@ fn commands(state: State) -> Commands {
                 .on_invoke(move || state.tab.set(tab)),
         );
     }
+    commands = commands.command(
+        CommandGroup::View,
+        Command::new("view.native-only", "Native Controls Only")
+            .help("Show the platform's own controls beside the kit, also where it would choose drawn ones")
+            .checked_with(move || state.native_only.get())
+            .on_invoke(move || state.native_only.update(|on| *on = !*on)),
+    );
     for (index, name) in APPEARANCES.iter().enumerate() {
         commands = commands.command(
             CommandGroup::View,
@@ -251,16 +267,15 @@ fn ui(state: State) -> View {
         })
     });
     copy_toml_on_request(state);
+    let pane = parameter_pane_width();
 
     Column::new()
         .grow()
         .child(
             NavigationSplit::new(move || parameters(state), move || preview(state))
-                // The parameter pane: the form's label column plus a slider
-                // and its value, from the narrowest that fits a slider row
-                // to a width past which the sliders gain nothing. No token
-                // describes an inspector-like pane this wide.
-                .sidebar_width(WidthRange::new(280.0, PARAMETER_PANE, 420.0))
+                // A divider drag must leave room for the segmented rows too.
+                // Beyond 420 pt the sliders gain little from a wider pane.
+                .sidebar_width(WidthRange::new(pane, pane, 420.0))
                 .autosave("kit-playground"),
         )
         .child(status_bar(state))
@@ -818,6 +833,49 @@ pub const SECTIONS: [(&str, &[Param]); 4] = [
     ),
 ];
 
+/// The split needs a width before the page is laid out. Budget the widest
+/// label and the widest segmented control independently, using the same
+/// reference measurements on all platforms. This leaves room for a scroll
+/// bar without depending on its style or changing the split as it appears.
+fn parameter_pane_width() -> f32 {
+    use aluminium_core::{
+        DefaultMetrics, HeuristicMeasurer, PlatformMetrics, TextMeasurer, WidgetKind,
+    };
+
+    let theme = Theme::for_platform(DefaultMetrics.platform());
+    let body = DefaultMetrics.body_font();
+    let text = |s: &str| HeuristicMeasurer.measure(s, &body, None).width.ceil();
+    let padding = |insets: Option<Insets>| {
+        insets.map_or(0.0, |i| {
+            let edges = i.resolve(&theme);
+            edges.left + edges.right
+        })
+    };
+    let label = DefaultMetrics.control_metrics(WidgetKind::Label, ControlSize::Regular);
+    let segment = padding(theme.components.segment.rest.padding) + label.chrome.width;
+    let track = padding(theme.components.segmented.rest.padding);
+    let control = |items: &[&str]| track + items.iter().map(|s| text(s) + segment).sum::<f32>();
+    let mut caption = text(APPEARANCE_LABEL);
+    let mut choices = control(&APPEARANCES);
+    for param in SECTIONS.iter().flat_map(|(_, params)| params.iter()) {
+        if let Param::Choice(ChoiceParam {
+            label,
+            items,
+            style: ChoiceStyle::Segmented,
+            ..
+        }) = param
+        {
+            caption = caption.max(text(label));
+            choices = choices.max(control(items));
+        }
+    }
+    caption
+        + choices
+        + theme.space(Space::Control)
+        + padding(Some(Insets::ROW))
+        + padding(Some(Insets::PAGE))
+}
+
 /// The control for one parameter, as a form field.
 fn field(state: State, param: &'static Param) -> Field {
     let kit = state.kit;
@@ -957,11 +1015,11 @@ fn parameters(state: State) -> View {
             .a11y_label("Preset")
             .test_id("kit.preset")
     });
-    let appearance_row = Field::new("Appearance", move || {
+    let appearance_row = Field::new(APPEARANCE_LABEL, move || {
         HStack::new().child(
             Segmented::new(APPEARANCES)
                 .bind(state.appearance)
-                .a11y_label("Appearance")
+                .a11y_label(APPEARANCE_LABEL)
                 .test_id("kit.appearance")
                 .grow(),
         )
@@ -1056,7 +1114,7 @@ fn preview(state: State) -> View {
                 .tab(Tab::new(
                     PreviewTab::Preview,
                     PreviewTab::Preview.title(),
-                    move || side_by_side(with_kit),
+                    move || side_by_side(state, with_kit),
                 ))
                 .tab(Tab::new(
                     PreviewTab::Tokens,
@@ -1082,10 +1140,10 @@ const SAMPLE_PARTS: usize = 6;
 
 /// The platform default beside the kit: one grid, a row per part of the
 /// sample, so each part lines up with its twin.
-fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View + Copy + 'static) -> View {
-    // TODO(WS-2C): the columns are mounted with fixed tiers (native and
-    // themed); once a theme change can swap how `Auto` resolves, the
-    // leading column can be `Auto`.
+fn side_by_side(
+    state: State,
+    with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View + Copy + 'static,
+) -> View {
     let heading = |title: &str, subtitle: &str| {
         VStack::new()
             .spacing(Space::Related)
@@ -1125,13 +1183,22 @@ fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View + Copy + 's
     let wide = memo(move || breakpoint.get() == Breakpoint::Expanded);
     Scroll::new(Dyn::new(move || {
         let wide = wide.get();
+        // The platform default is the tier the platform chooses per control
+        // (POL-W10), not the native one: that has a name of its own.
+        let (title, subtitle, tier) = if state.native_only.get() {
+            (
+                "Forced native",
+                "ControlStyle::Native",
+                ControlStyle::Native,
+            )
+        } else {
+            ("Platform default", "Theme::system()", ControlStyle::Auto)
+        };
         let platform = column(
-            "Platform default",
-            "Theme::system()",
+            title,
+            subtitle,
             (0..SAMPLE_PARTS)
-                .map(|p| {
-                    ThemeScope::control_style(ControlStyle::Native, native.part(p)).into_view()
-                })
+                .map(|p| ThemeScope::control_style(tier, native.part(p)).into_view())
                 .collect(),
             wide,
         );
@@ -1315,18 +1382,16 @@ impl Sample {
 /// Every colour token as a swatch, then the metrics.
 /// How many swatch columns fit the preview pane of a window `width` wide:
 /// as many cards of [`SWATCH_WIDTH`] as fit beside the parameter pane, two
-/// to four. The longest token name (`ElevatedBackground`) fits a card that
-/// wide, so no name is cut off at the 720 pt minimum.
+/// to four. At the 720 pt minimum the two cards can be narrower. With
+/// Windows scroll bars, Sorbet can clip `ElevatedBackground` by a few points.
 pub fn swatch_columns(width: f32) -> usize {
-    let pane = width - PARAMETER_PANE - PREVIEW_INSETS;
+    let pane = width - parameter_pane_width() - PREVIEW_INSETS;
     ((pane / SWATCH_WIDTH) as usize).clamp(2, 4)
 }
 
 /// The narrowest swatch card that shows every token name whole (a card's
 /// own padding included). No token describes a sample card's width.
 const SWATCH_WIDTH: f32 = 165.0;
-/// The parameter pane's default width (see `sidebar_width`).
-const PARAMETER_PANE: f32 = 320.0;
 /// The preview's window margins and the swatch grid's gaps, together.
 const PREVIEW_INSETS: f32 = 64.0;
 
@@ -1646,7 +1711,9 @@ fn contrast(state: State) -> View {
                     .chain(std::iter::repeat_n(GridColumn::fit(), conditions.len())),
             )
             .row_spacing(Space::Related)
-            .column_spacing(if wide { Space::Group } else { Space::Control });
+            // Not a group's space: five of those leave the longest name
+            // ("SecondaryLabel / WindowBackground") too little on Windows.
+            .column_spacing(Space::Control.times(if wide { 2.0 } else { 1.0 }));
         let headers = wide
             .then_some("Pair")
             .into_iter()

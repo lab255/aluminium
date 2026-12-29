@@ -386,7 +386,6 @@ fn without_the_standard_bar_a_page_keeps_its_editing_shortcuts() {
             break;
         }
     }
-    let _ = std::fs::remove_file(file);
     assert_eq!(end, "3", "Command-A selected nothing in the page");
 }
 
@@ -523,16 +522,20 @@ impl Web {
     /// End the process WebKit runs this view's page in, as a crash does.
     fn end_process(&mut self) {
         let view = self.driver.view(self.id).expect("a view");
-        let page = web_view_in(&view).expect("a WKWebView");
-        // SAFETY: WebKit's own test hook, a getter returning a `pid_t`.
-        let pid: i32 = unsafe { msg_send![&*page, _webProcessIdentifier] };
-        assert!(pid > 0, "no content process");
-        let killed = std::process::Command::new("/bin/kill")
-            .args(["-KILL", &pid.to_string()])
-            .status()
-            .expect("kill");
-        assert!(killed.success());
+        end_web_process(&view);
     }
+}
+
+pub(super) fn end_web_process(view: &NSView) {
+    let page = web_view_in(view).expect("a WKWebView");
+    // SAFETY: WebKit's own test hook, a getter returning a `pid_t`.
+    let pid: i32 = unsafe { msg_send![&*page, _webProcessIdentifier] };
+    assert!(pid > 0, "no content process");
+    let killed = std::process::Command::new("/bin/kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
 }
 
 fn web_view_in(view: &NSView) -> Option<Retained<NSView>> {
@@ -545,11 +548,26 @@ fn web_view_in(view: &NSView) -> Option<Retained<NSView>> {
     view.subviews().iter().find_map(|v| web_view_in(&v))
 }
 
-fn temp_page(name: &str) -> (std::path::PathBuf, String) {
+/// A file that goes with this, also when the test fails.
+struct TempPage(std::path::PathBuf);
+
+impl AsRef<std::path::Path> for TempPage {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempPage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn temp_page(name: &str) -> (TempPage, String) {
     let file = std::env::temp_dir().join(format!("alu-{}-{name}.html", std::process::id()));
     std::fs::write(&file, format!("<title>{name}</title>{name}")).expect("a page");
     let url = format!("file://{}", file.display());
-    (file, url)
+    (TempPage(file), url)
 }
 
 fn a_page_that_cannot_be_loaded_is_reported_with_its_reason() {
@@ -592,14 +610,13 @@ fn a_page_that_cannot_be_loaded_is_reported_with_its_reason() {
     p.driver.apply(batch);
     p.wait_navigated(1);
     assert_eq!(p.failures.borrow().len(), 4);
-    let _ = std::fs::remove_file(file);
 }
 
 /// A navigation the app refuses, and a load a newer one replaces, stop
 /// without having failed.
 fn a_load_that_was_stopped_is_no_failure() {
-    let (a, first) = temp_page("first");
-    let (b, second) = temp_page("second");
+    let (_a, first) = temp_page("first");
+    let (_b, second) = temp_page("second");
     let mut p = web(&first, None);
     p.wait_navigated(1);
     let id = p.id;
@@ -612,14 +629,13 @@ fn a_load_that_was_stopped_is_no_failure() {
     p.wait_navigated(2);
     p.driver.run_for(Duration::from_millis(500));
     assert!(p.failures.borrow().is_empty(), "{:?}", p.failures);
-    let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
 }
 
 /// Three times by default, otherwise as often as the app says; then the
 /// failure, and nothing more until the app reloads, which starts the count
 /// again.
 fn a_page_whose_process_ends_is_loaded_again_as_often_as_allowed() {
-    let (file, url) = temp_page("restarts");
+    let (_file, url) = temp_page("restarts");
     for (asked, allowed) in [(None, 3), (Some(1), 1), (Some(0), 0)] {
         let mut p = web(&url, asked);
         p.wait_navigated(1);
@@ -640,7 +656,6 @@ fn a_page_whose_process_ends_is_loaded_again_as_often_as_allowed() {
         let shown = p.driver.evaluate_js(p.id, "document.title", WAIT);
         assert_eq!(shown.as_deref(), Ok("restarts"));
     }
-    let _ = std::fs::remove_file(file);
 }
 
 /// The app's address is no URL at all: its failure is reported, and a
@@ -662,7 +677,7 @@ fn a_reload_of_an_address_that_is_no_url_fails_again() {
 /// and the toolkit's restart after the page's process ends are neither
 /// asked about nor refused.
 fn a_reload_and_a_restart_are_never_put_to_the_apps_policy() {
-    let (file, url) = temp_page("policed");
+    let (_file, url) = temp_page("policed");
     let asked = Rc::new(Cell::new(0));
     let counted = asked.clone();
     let mut p = web_with(App::new(), &url, Some(1), move |_| {
@@ -676,7 +691,6 @@ fn a_reload_and_a_restart_are_never_put_to_the_apps_policy() {
     p.wait_navigated(3);
     assert_eq!(asked.get(), 0, "the policy was asked");
     assert!(p.failures.borrow().is_empty(), "{:?}", p.failures);
-    let _ = std::fs::remove_file(file);
 }
 
 /// A local server whose first answer to `/held` is a page and which then

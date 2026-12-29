@@ -116,11 +116,11 @@ quit:
 [Presentation primitives](#presentation-primitives).
 
 The Win32 `Switch` mapping is a **documented fallback**: Win32 has no
-native switch control, so it renders as an unlabeled checkbox. A `Switch`
-frame is a fixed 54×24 logical points (the natural `NSSwitch` footprint);
-when the native control's own size differs, the backend may center it at
-its natural size within the frame rather than stretch it — the AppKit
-backend does this for `NSSwitch`, which draws distorted when stretched.
+native switch control, so it renders as an unlabeled checkbox. The AppKit and headless
+`Switch` sizes in logical points are 44×20 (Small), 54×24 (Regular) and
+64×28 (Large). When the app gives a switch a different frame, the backend
+may center the control at its natural size within it. AppKit does this
+because stretching `NSSwitch` distorts it.
 
 Positioning model per platform:
 
@@ -768,6 +768,10 @@ by the backend; the core decides what the input shows once composition ends.
 1. **While composing**, send `TextEdited` with `composing: true` for each
    change. The core keeps passing the provisional text to the handlers but
    sends no `Text` for that widget.
+   A composition started over selected text replaces it. Removing the
+   selection is part of the composition, also where the toolkit does it
+   before there is marked text (GTK, on `preedit-start`): do not report it
+   as an edit of its own.
 2. **The marked-text guard.** A `Text` can still arrive while marked text
    exists, because the core sent it before it received the first
    `composing: true` edit. Hold it (the latest replaces an earlier one); do
@@ -2324,8 +2328,49 @@ Without it, the core shows the URL as a label.
   before the page's scripts run. `window.aluminium.postMessage(string)`
   reports `WebViewMessage { id, message }`. `PostWebMessage { id, message }`
   calls `window.aluminium.onmessage(message)` if the page has set it.
-  Messages are delivered in order, and one sent before the page loads
-  waits for it.
+  Both directions require the main frame and a trusted document. The
+  HTTP(S) origin (scheme, host and effective port) of the app's latest
+  `Url` stays trusted, including on return from another site. A redirect
+  of that load also establishes the landing origin if both addresses use
+  their default ports, the hosts match with or without a leading `www.`,
+  and the scheme is unchanged or goes from HTTP to HTTPS. Both origins
+  last until the next `Url`. Navigation policy alone grants no access.
+  For `about:blank`, `data:`, local files and custom schemes only the
+  app-loaded document counts. A page-initiated reload that loads ends that
+  grant, even if the app then calls `reload()`. One the engine refuses
+  changes nothing.
+  The document-start script announces itself with an empty transport
+  message. The backend repeats the committed document's binding in reply
+  and again at load completion. The announcement grants no access.
+  A bound document can send while subresources are loading and through
+  `pagehide` until the next commit. Delivery to the page requires a match
+  with the latest declaration, effective immediately. If a load fails or
+  stops, messages for the new site can wait or be dropped with a log
+  entry. They never go to a previous site still on screen.
+  Messages waiting for the app across a redirect to a separate sign-in
+  site stay queued, in order, for the next trusted document. Messages to
+  or from an already loaded untrusted page are dropped, with one log line
+  per document.
+  Each view can hold up to 1,024 outgoing app messages and 16 MiB of
+  UTF-8 text in total across sign-in and ordinary loading, including
+  pages that never finish loading. Drop the newest message if it would
+  exceed either limit. Log `web message dropped (waiting queue full)`
+  once until the queue is delivered or the app declares a new URL.
+  `post_message` still returns `true`. Smaller messages can fit later,
+  so gaps are possible. Before sending large data, wait for a "ready"
+  message from the page after it loads.
+  A page that hangs for good holds the messages waiting for it, without a
+  report to the app, until it answers, its process ends or another page
+  replaces it.
+  On Windows a message is for the `Url` in force when the app posted it:
+  whatever it waited for, it is dropped once the app declares another
+  `Url`. A `Url` on the same HTTP(S) origin may keep it, and so may one
+  that differs only in its fragment or, for a local file, its query.
+  There, too, a loaded page takes messages one at a time. If it stops
+  answering, up to 65,536 messages and 64 MiB wait for it, and the newest
+  is dropped with a log entry. What a page had not taken when its process
+  ended waits for the page to come back, so there **delivery can repeat**:
+  a message can reach the page before and after the end, twice at most.
 * **Failures.** A main-frame load that fails reports
   `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and
   the page before it stays. `reason` is a `WebViewFailureReason`; `detail` is
@@ -2343,12 +2388,73 @@ Without it, the core shows the URL as a label.
 * `ReloadWebView { id }` loads again what the view is for: the page shown,
   or, after a failure (an address that is no URL included), the address
   that failed.
+* A new `Url` replaces a load that has not committed, also when it only
+  changes the fragment of the page shown: that page stays, and is sent the
+  messages that wait.
+* A `javascript:` address is no page. macOS and iOS refuse it as they do an
+  address that is no URL: a log line (`not a URL`) and `WebViewLoadFailed`
+  with `Other`. GTK and Win32 do not check, and hand it to their engine as
+  it is.
 * **Not the app's policy.** A reload and an automatic restart are the
   app's and the toolkit's own loads, as a `Url` is: they are never sent as
   `NavigationRequested`, whatever the app's `on_navigation` would answer.
+* **macOS** presents file inputs and script dialogs as window sheets.
+  The sheet and the file panel identify the requesting frame's origin,
+  whole, on up to six lines, which begin at a dot or colon where they can.
+  A host that takes more loses whole labels at its beginning, with "…" in
+  their place, but never its last three; an IP address stays whole.
+  What always stays takes as many lines as it needs. A web view in a
+  child window can use a tracked parent. Without a tracked window or
+  parent the request is cancelled. File inputs can request several files
+  or a directory. WebKit does not expose `accept` to the panel, so apps
+  must check the types of selected files themselves.
+  Tall messages scroll within the sheet. The sheet shows at most 2,048
+  characters each of the message and prompt default and reports how many
+  more were omitted. A shortened default is read-only.
+  Accepting an unchanged default returns the full original value. An edited
+  answer uses the single-line text as displayed, with literal ⏎ characters
+  for line breaks, spaces for other controls and bidi controls omitted.
+  The message also omits bidi controls. Of the combining marks on one
+  character, message and default show at most four, those that are part of
+  the character included: a taller pile would cover the line above it.
+  From the third script dialog the user can silence further dialogs.
+  The view also mutes them automatically after three script dialogs that
+  page navigations cancel within three seconds of presentation. Both counts
+  and the mute cross sites until the app's own `Url` or `reload()` commits.
+  A change of fragment alone has no document commit and does not reset
+  them. Every document commit and closing the view cancel open requests.
+  So does the app's own `Url` or `reload()`, at once: WebKit begins the load
+  in the page's process, where an open dialog would hold it up until the
+  user answers. While that load is on its way the page's script dialogs are
+  cancelled unseen. This removes that one delay and no others: a page whose
+  script never ends can still hold up a load of its own site. A page's own
+  navigation cancels its requests only when it commits.
+  Web Inspector requires macOS 13.3 or later, the `web-inspector` feature
+  of `aluminium-macos` (off by default) and debug assertions.
 * **GTK** shows WebKit's error page after a failure, for which nothing is
   reported; a TLS failure is `Certificate`. WebKitGTK says why the web
   process ended (`detail`).
+* **iOS** reports a docked on-screen keyboard as a shorter window
+  (`WindowResized`), but not while the focus is in a page: WebKit moves its
+  page for the keyboard itself, and doing both would move it twice. A page
+  with the focus gets every hardware key but the window's Command
+  shortcuts; keys it leaves unhandled do not come back to the window.
+  Script dialogs are alerts over the view's window, under macOS's rules
+  above, except that the offer to silence them is a button, which also
+  cancels the dialog, and the origin has up to four lines. A `prompt` also
+  names the origin above its field, where it stays in sight however long the
+  message is. In a window less than 450 points high there is space for one
+  line of it there, so a host that takes more loses labels as above; of three
+  very long labels or an IP address the last line stays in sight. In a window
+  less than 600 points high the text is of the default size at most. Dialogs are
+  cancelled as well when the scene disconnects, and when UIKit takes one
+  down with whatever it was presented over. File inputs are left to
+  WebKit's own menu and pickers. The menu can offer the camera, so any app
+  whose pages can have a file input needs `NSCameraUsageDescription` in its
+  `Info.plist`; iOS ends an app that opens the camera without it. Hiding a
+  web view takes the focus away from its page. Web Inspector
+  requires iOS 16.4 or later, the `web-inspector` feature of
+  `aluminium-mobile` (off by default) and debug assertions.
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.

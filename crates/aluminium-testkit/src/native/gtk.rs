@@ -102,8 +102,9 @@ const WEB_SETTLE: Duration = Duration::from_millis(2000);
 
 /// Run `script` in web view `id`'s page, returning once WebKit has.
 fn run_in_page(driver: &mut GtkTestDriver, id: WidgetId, script: &str) -> Result<(), String> {
+    // The first page's process can take seconds to start.
     driver
-        .evaluate_js(id, &format!("({script}, \"\")"), WEB_SETTLE)
+        .evaluate_js(id, &format!("({script}, \"\")"), WEB_LOAD_WAIT)
         .map(drop)
 }
 
@@ -816,6 +817,16 @@ impl TestDriverExt for NativeDriver {
             }
             WindowAction::RequestClose => self.driver.request_close(window),
         }
+    }
+
+    fn window_content_limit(&self, window: WindowId) -> Option<(f32, f32)> {
+        let native = self.driver.window(window)?;
+        let area = self.driver.window_work_area(window)?;
+        let (width, height) = Self::content_size(&native);
+        Some((
+            width + (area.width() - native.width()) as f32,
+            height + (area.height() - native.height()) as f32,
+        ))
     }
 
     fn window(&self, window: WindowId) -> WindowReadback {

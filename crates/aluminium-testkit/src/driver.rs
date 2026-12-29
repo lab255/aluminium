@@ -88,6 +88,14 @@ pub trait TestDriverExt: BackendTestDriver {
     /// Read a window's state back from the native toolkit.
     fn window(&self, window: WindowId) -> WindowReadback;
 
+    /// The platform's opening limit in content points, allowing for the
+    /// window frame and bars. This is the monitor work area on AppKit and
+    /// GTK, and the maximum tracking size on Windows. Without a known
+    /// limit the reference keeps the size the app requested.
+    fn window_content_limit(&self, _window: WindowId) -> Option<(f32, f32)> {
+        None
+    }
+
     /// Let `ms` milliseconds of scenario time pass, running the native loop
     /// meanwhile. The default pumps until that much wall-clock time has
     /// elapsed. A driver with a virtual clock advances the clock instead.
@@ -146,12 +154,14 @@ pub trait TestDriverExt: BackendTestDriver {
     /// in production mode installs its own there; a test driver in heuristic
     /// mode keeps the core's defaults, which report macOS.
     ///
-    /// [`DriverTarget`] runs its shadow on this same value, whole: the
+    /// [`DriverTarget`] starts its shadow on this same value, whole: the
     /// idiom follows the platform (a Windows sidebar ends in a Settings
     /// button, a GNOME app presents its settings as a dialog), and a builder
     /// may read the body font, the spacing or a colour from `use_theme()`
     /// and build other widgets for it, with other ids. `None` (the default):
     /// the driver does not say, and the shadow keeps the core's defaults.
+    /// After launch only the scroll metrics follow a replacement, as
+    /// when AppKit switches between overlay and legacy scrollers.
     fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
         None
     }
@@ -332,6 +342,12 @@ const MENU_LIMIT: Duration = Duration::from_secs(2);
 /// waits for a native load to give up: a name that never resolves can take
 /// the resolver's whole timeout.
 const WEB_FAILURE_WAIT: Duration = Duration::from_secs(20);
+/// [`DriverTarget::page_wait`]'s default.
+const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
+/// A wait longer than this is printed: slow delivery stays visible.
+const SLOW_WEB_PAGE: Duration = Duration::from_secs(1);
+/// How long it then looks for a message too many.
+const WEB_MESSAGE_EXTRA: Duration = Duration::from_millis(200);
 /// How many wheel notches may bring a widget into view.
 const WHEEL_LIMIT: usize = 200;
 
@@ -344,6 +360,12 @@ pub struct DriverTarget<D> {
     /// settles. This is a wall-clock budget, not scenario time (see the
     /// module docs).
     pub settle: Duration,
+    /// How long a step waits for a web page: for the messages it should
+    /// have, and for what it reports to show in a compared tree. The page
+    /// is a process of its own, and the native loop is idle meanwhile.
+    pub page_wait: Duration,
+    /// The step under way, for a line about a long wait.
+    step: String,
     /// Compare every tree read with the shadow's (see the module docs).
     pub compare: bool,
     /// Without [`compare`](Self::compare), still require the driver's core
@@ -359,8 +381,15 @@ pub struct DriverTarget<D> {
     core_live: Option<BTreeSet<WidgetId>>,
     /// Ids the app has destroyed. The driver must not report them.
     retired: BTreeSet<WidgetId>,
-    /// Windows whose scale the shadow has taken from the driver.
-    scaled: BTreeSet<WindowId>,
+    /// Windows already checked for their opening size and scale.
+    opened: BTreeSet<WindowId>,
+}
+
+/// The line about a wait for a page that took long: the step, the time, and
+/// the first difference as it was when the wait began.
+fn slow_line(step: &str, waited: Duration, first: &str) -> String {
+    let (seconds, first) = (waited.as_secs_f32(), first.replace('\n', " "));
+    format!("testkit: {step} waited {seconds:.1} s for a page; before: {first}")
 }
 
 /// How [`DriverTarget`] prefixes an error from a driver hook that exists
@@ -379,7 +408,8 @@ pub(crate) const A11Y_PLATFORM: &str = "platform:";
 /// `<subject>.<field>`: the subject is a widget (`#4`) or a window
 /// (`window1`), the field a snapshot field (`text`, `frame`, ...), a
 /// [`Field`], `title` or `size` of a window, `widget` (missing natively),
-/// `retired` (destroyed by the app, still present natively) or `open`.
+/// `retired` (destroyed by the app, still present natively), `extra` (only
+/// native) or `open`.
 /// `None` if `problem` is not a comparison problem; the tests pin each
 /// shape.
 pub(crate) fn problem_subject(problem: &str) -> Option<String> {
@@ -398,6 +428,8 @@ pub(crate) fn problem_subject(problem: &str) -> Option<String> {
     };
     let field = if problem.contains(" was destroyed by the app, but the backend still has it") {
         "retired"
+    } else if problem.ends_with(": a native widget the reference does not have") {
+        "extra"
     } else if problem.ends_with(": no native widget") || problem.ends_with(" is missing natively") {
         "widget"
     } else if subject.starts_with("window") && problem.contains(" natively, but the app ") {
@@ -431,6 +463,10 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// adjustments ([`TestDriverExt::shadow_app`]), everything a view may
     /// build other widgets for.
     pub fn new(driver: D, shadow_app: App) -> Self {
+        Self::start(driver, shadow_app, true)
+    }
+
+    fn start(driver: D, shadow_app: App, compare: bool) -> Self {
         let shadow_app = driver.shadow_app(shadow_app);
         let capabilities = driver
             .capabilities()
@@ -448,15 +484,35 @@ impl<D: TestDriverExt> DriverTarget<D> {
             driver,
             shadow,
             settle: Duration::from_millis(50),
-            compare: true,
+            page_wait: WEB_PAGE_WAIT,
+            step: String::new(),
+            compare,
             check_ids: true,
             live,
             core_live,
             retired: BTreeSet::new(),
-            scaled: BTreeSet::new(),
+            opened: BTreeSet::new(),
         };
-        target.sync_scales();
-        target.sync_insets();
+        target.retire();
+        target
+    }
+
+    /// As [`new`](Self::new), for a driver that is not compared with the
+    /// reference ([`compare`](Self::compare) is off; the ids still have to
+    /// agree). The platform may have opened a window smaller than the app
+    /// asks for, on a screen that is too small for it. Its core built the
+    /// app at the size asked for and was told the real one then, so the
+    /// reference goes the same way: a view that depends on the width builds
+    /// the same widgets under the same ids. Compared runs do this only
+    /// where the window demonstrably filled the available space.
+    pub fn uncompared(driver: D, shadow_app: App) -> Self {
+        let mut target = Self::start(driver, shadow_app, false);
+        target.driver.pump(target.settle);
+        let windows: Vec<WindowId> = target.shadow.ui.windows.keys().copied().collect();
+        for window in windows {
+            target.follow_platform_size(window, None);
+        }
+        target.retire();
         target
     }
 
@@ -492,27 +548,26 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// the driver itself, not be copied from it.
     ///
     /// [`Step::Scale`]: crate::Step::Scale
-    fn sync_scales(&mut self) {
+    fn sync_openings(&mut self) {
         let windows: Vec<WindowId> = self.shadow.ui.windows.keys().copied().collect();
         for window in windows {
-            if self.scaled.insert(window) {
+            if self.opened.insert(window) {
                 let scale = self.driver.window_scale(window);
                 if scale != 1.0 && scale.is_finite() && scale > 0.0 {
                     self.shadow.ui.set_scale(window, scale);
+                }
+                if self.compare {
+                    if let Some(limit) = self.driver.window_content_limit(window) {
+                        self.follow_platform_size(window, Some(limit));
+                    }
                 }
             }
         }
     }
 
-    /// Resize the shadow's `window` to the content size the platform gave
-    /// it, where the driver reads one back and it differs. Only after a
-    /// scale change: the platform may then resize the window on its own
-    /// (Windows keeps a window inside the screen, so 1000 points at 2x on a
-    /// 1024-pixel screen come back about half as wide), and the app sees
-    /// that size, so the reference must too, or one side builds a compact
-    /// tree the other does not and their ids name different widgets. Any
-    /// other size difference stays a comparison problem.
-    fn follow_platform_size(&mut self, window: WindowId) {
+    /// The native content size when both windows are open and disagree.
+    fn different_size(&self, window: WindowId) -> Option<(f32, f32)> {
+        let w = self.shadow.ui.windows.get(&window)?;
         let WindowReadback::Native {
             width,
             height,
@@ -520,16 +575,53 @@ impl<D: TestDriverExt> DriverTarget<D> {
             ..
         } = self.driver.window(window)
         else {
+            return None;
+        };
+        (w.open && (w.width, w.height) != (width, height)).then_some((width, height))
+    }
+
+    /// Replay a platform resize after building at the requested size. A
+    /// responsive view may allocate different ids even if the very first
+    /// step then resizes both windows to the same size. Uncompared captures
+    /// and scale changes take the platform size unconditionally.
+    fn follow_platform_size(&mut self, window: WindowId, limit: Option<(f32, f32)>) {
+        let Some((width, height)) = self.different_size(window) else {
             return;
         };
-        let differs = self
-            .shadow
-            .ui
-            .windows
-            .get(&window)
-            .is_some_and(|w| w.open && (w.width != width || w.height != height));
-        if differs && width > 0.0 && height > 0.0 {
+        let w = &self.shadow.ui.windows[&window];
+        // Drivers already account for the frame. A reduced side must
+        // reach the limit and may round up by at most half a point.
+        let opening = |asked: f32, actual: f32, room: f32| {
+            if room > 0.0 && room <= actual && actual <= room + 0.5 && actual < asked {
+                actual
+            } else {
+                asked
+            }
+        };
+        let (width, height) = match limit {
+            Some((x, y)) => (opening(w.width, width, x), opening(w.height, height, y)),
+            None => (width, height),
+        };
+        if width > 0.0 && height > 0.0 && (w.width, w.height) != (width, height) {
             self.shadow.ui.resize(window, width, height);
+        }
+    }
+
+    /// Print a wait for a page, begun at `start`, that took long. `first` is
+    /// what was missing when it began.
+    fn say_if_slow(&self, start: Instant, first: impl FnOnce() -> String) {
+        let waited = start.elapsed();
+        if waited > SLOW_WEB_PAGE {
+            eprintln!("{}", slow_line(&self.step, waited, &first()));
+        }
+    }
+
+    /// A native event can replace the metrics object after the shadow
+    /// has started. Follow the platform's scroll style, never a measured
+    /// widget width: an incorrect native gutter must still fail.
+    fn sync_scroll_metrics(&mut self) {
+        if let Some(metrics) = self.driver.installed_metrics() {
+            self.shadow.set_scroll_metrics(metrics.scroll_metrics());
         }
     }
 
@@ -558,7 +650,8 @@ impl<D: TestDriverExt> DriverTarget<D> {
     /// ([`TestDriverExt::core_order`]). The two agree unless the caller
     /// turned [`check_ids`](Self::check_ids) off.
     fn retire(&mut self) {
-        self.sync_scales();
+        self.sync_scroll_metrics();
+        self.sync_openings();
         self.sync_insets();
         let shadow_now: BTreeSet<WidgetId> = self.shadow.ui.widgets.keys().copied().collect();
         let core_now = core_ids(&self.driver);
@@ -788,7 +881,9 @@ impl<D: TestDriverExt> DriverTarget<D> {
                     state.value = self.shadow.ui.widgets[&node.id].value.into();
                 }
             }
-            let differences = compare_trees(&native, &self.shadow.tree());
+            let differences = compare_with_limits(&native, &self.shadow.tree(), |id| {
+                self.driver.window_content_limit(id)
+            });
             tree.problems.extend(differences);
         } else if self.check_ids {
             if let Some(native) = self.driver.core_order() {
@@ -869,6 +964,14 @@ fn id_differences(
 /// Every difference between a native tree and the reference tree with the
 /// same structure, as problems. See the module docs for what is compared.
 pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
+    compare_with_limits(native, reference, |_| None)
+}
+
+fn compare_with_limits(
+    native: &Tree,
+    reference: &Tree,
+    limit: impl Fn(WindowId) -> Option<(f32, f32)>,
+) -> Vec<String> {
     let mut out = Vec::new();
     for want in &reference.windows {
         let Some(have) = native.windows.iter().find(|w| w.id == want.id) else {
@@ -885,8 +988,11 @@ pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
             ));
         }
         if have.width != want.width || have.height != want.height {
+            let reported = limit(have.id)
+                .map(|(w, h)| format!(" (reported limit {w}x{h})"))
+                .unwrap_or_default();
             out.push(format!(
-                "window {}: content size is {}x{} natively, {}x{} in the reference",
+                "window {}: content size is {}x{}{reported} natively, {}x{} in the reference",
                 want.id.0, have.width, have.height, want.width, want.height
             ));
         }
@@ -1005,6 +1111,11 @@ fn has_text(kind: WidgetKind) -> bool {
 }
 
 impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
+    fn begin_step(&mut self, index: usize, description: &str) {
+        self.step = format!("step {index} ({description})");
+        self.sync_scroll_metrics();
+    }
+
     fn tree(&self) -> Tree {
         self.driver_tree()
     }
@@ -1025,6 +1136,17 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     }
 
     fn window_action(&mut self, window: WindowId, action: &WindowAction) -> Result<(), String> {
+        // A resize at step zero would erase any remaining opening size
+        // fault before the first comparison. Leave it for that comparison.
+        if self.compare
+            && matches!(action, WindowAction::Resize { .. })
+            && self.different_size(window).is_some()
+        {
+            return Err(format!(
+                "window {} already differs in size before resize",
+                window.0
+            ));
+        }
         self.shadow.window_action(window, action)?;
         self.driver.perform_window(window, action);
         self.driver.pump(self.settle);
@@ -1048,7 +1170,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.shadow.input(input)?;
         self.driver.pump(self.settle);
         if let Input::Scale { window, .. } = input {
-            self.follow_platform_size(*window);
+            self.follow_platform_size(*window, None);
         }
         self.retire();
         Ok(())
@@ -1287,6 +1409,50 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
             .ok_or_else(|| crate::native::hooks::missing_readback_named("web_messages"))
     }
 
+    /// The loop is idle while a message is on its way through the page's
+    /// process, so [`settle`](Self::settle) alone does not wait for it.
+    fn wait_for_web_messages(
+        &mut self,
+        id: WidgetId,
+        at_least: usize,
+    ) -> Result<Vec<String>, String> {
+        let start = Instant::now();
+        let first = self.web_messages(id)?;
+        while self.web_messages(id)?.len() < at_least && start.elapsed() < self.page_wait {
+            self.driver.pump(Duration::from_millis(20));
+        }
+        self.say_if_slow(start, || {
+            format!("{id}'s page had {first:?}, not yet {at_least} message(s)")
+        });
+        // A message more than asked for arrives too. `pump` returns as soon
+        // as the loop is idle, so once is not long enough.
+        let start = Instant::now();
+        while start.elapsed() < WEB_MESSAGE_EXTRA {
+            self.driver.pump(Duration::from_millis(20));
+        }
+        self.sync_scroll_metrics();
+        self.web_messages(id)
+    }
+
+    /// A page's message, title or navigation can come after the script that
+    /// caused it has answered: a message waits in the page until the page is
+    /// bound, for one. A tree that differs for longer than that is wrong.
+    fn wait_for_pages(&mut self) {
+        let widgets = &self.shadow.ui.widgets;
+        if !self.compare || !widgets.values().any(|w| w.kind == WidgetKind::WebView) {
+            return;
+        }
+        let start = Instant::now();
+        let first = self.tree().problems.into_iter().next();
+        let mut settled = first.is_none();
+        while !settled && start.elapsed() < self.page_wait {
+            self.driver.pump(Duration::from_millis(20));
+            self.retire();
+            settled = self.tree().problems.is_empty();
+        }
+        self.say_if_slow(start, || first.unwrap_or_default());
+    }
+
     /// Natively ([`TestDriverExt::web_failures`]), waiting for a load to
     /// give up; the shadow's count must be the same.
     fn web_failures(&mut self, id: WidgetId, at_least: u32) -> Result<u32, String> {
@@ -1294,6 +1460,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
             .driver
             .web_failures(id, at_least, WEB_FAILURE_WAIT)
             .ok_or_else(|| crate::native::hooks::missing_readback_named("web_failures"))?;
+        self.sync_scroll_metrics();
         let reference = self.shadow.web_failures(id, at_least)?;
         if have == reference {
             Ok(have)
@@ -1363,6 +1530,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         motion: Motion,
     ) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
+        self.sync_scroll_metrics();
         let mut image = TestDriverExt::capture(&mut self.driver, window)?;
         if !self.driver.controls_animate() {
             return Ok(image);
@@ -1370,6 +1538,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         let mut same = 0;
         for _ in 0..REST_LIMIT {
             self.driver.pump(REST_FRAME);
+            self.sync_scroll_metrics();
             let next = TestDriverExt::capture(&mut self.driver, window)?;
             let still = (next.width, next.height) == (image.width, image.height)
                 && next.pixels == image.pixels;
@@ -1689,5 +1858,48 @@ impl TestDriverExt for HeadlessDriver {
                 .map(|n| (n.id, Some(n.parent)))
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_long_wait_names_the_step_the_time_and_the_difference() {
+        let waited = std::time::Duration::from_millis(1540);
+        assert_eq!(
+            super::slow_line(
+                "step 3 (click \"Post\")",
+                waited,
+                "#1 Label: text is \"a\nb\""
+            ),
+            "testkit: step 3 (click \"Post\") waited 1.5 s for a page; \
+             before: #1 Label: text is \"a b\""
+        );
+    }
+
+    use super::*;
+    use aluminium_core::prelude::*;
+
+    /// A widget only one side has is a listable difference, whichever side.
+    #[test]
+    fn a_widget_only_one_side_has_can_be_listed() {
+        let tree = |rows: usize| {
+            let app = App::new().window(Window::new("Rows", move || {
+                (0..rows)
+                    .fold(Column::new(), |column, _| column.child(Text::new("row")))
+                    .into()
+            }));
+            HeadlessTarget::new(app).tree()
+        };
+        let (one, two) = (tree(1), tree(2));
+        let id = two.in_order().last().unwrap().id;
+        let subjects = |native, reference| -> Vec<_> {
+            compare_trees(native, reference)
+                .iter()
+                .map(|problem| problem_subject(problem))
+                .collect()
+        };
+        assert!(subjects(&two, &one).contains(&Some(format!("{id}.extra"))));
+        assert!(subjects(&one, &two).contains(&Some(format!("{id}.widget"))));
     }
 }

@@ -305,6 +305,9 @@ impl AluSplitView {
         }
         let height = self.bounds().size.height;
         for ((container, pane), (at, size)) in panes.iter().zip(&model).zip(self.placement()) {
+            if pane.collapsed && !container.isHidden() {
+                super::pickers::close_calendar_in(container);
+            }
             container.setHidden(pane.collapsed);
             container.setFrame(NSRect::new(
                 NSPoint::new(f64::from(at), 0.0),

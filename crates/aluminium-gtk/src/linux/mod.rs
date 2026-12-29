@@ -202,6 +202,8 @@ pub(crate) struct Shared {
     dialog_script: RefCell<Option<std::collections::VecDeque<Option<Vec<std::path::PathBuf>>>>>,
     /// Open input-method compositions, by input.
     compositions: RefCell<HashMap<WidgetId, ime::Composition>>,
+    /// Notices a composition starting, before GTK deletes the selection.
+    preedit_start: ime::PreeditStart,
     /// The menu bar and the context menu on screen.
     menus: RefCell<menu::Menus>,
     /// Alerts on screen and queued.
@@ -613,6 +615,7 @@ impl Shared {
             event_log: RefCell::new(None),
             dialog_script: RefCell::new(None),
             compositions: RefCell::new(HashMap::new()),
+            preedit_start: ime::PreeditStart::default(),
             frame_check,
             settings_handlers: RefCell::new(Vec::new()),
             style_handlers: RefCell::new(Vec::new()),

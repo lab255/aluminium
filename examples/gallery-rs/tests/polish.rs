@@ -525,3 +525,57 @@ fn a_page_without_its_margin_fails_window_margin() {
         assert_eq!(window_margin(&kept), Vec::new(), "{preset}");
     }
 }
+
+/// The leading edges of the visible widgets of `kind` that `picks` picks.
+fn edges(
+    layout: &Layout,
+    kind: WidgetKind,
+    picks: impl Fn(&aluminium_testkit::polish::Node) -> bool,
+) -> Vec<f32> {
+    let nodes = layout.nodes.iter();
+    nodes
+        .filter(|n| n.visible && n.kind == kind && picks(n))
+        .map(|n| n.frame.x)
+        .collect()
+}
+
+/// POL-W15: the groups of a demonstration share their column of labels: the
+/// states of every matrix start at one edge, and so do the two fields of the
+/// metrics form.
+#[test]
+fn a_demonstrations_groups_share_a_label_column() {
+    for preset in Preset::ALL {
+        for page in [D::Controls, D::Layout] {
+            let layout = mount_with(MountOptions::new(preset, (960.0, 4000.0)), move || {
+                gallery::page(Gallery::new(), page)
+            });
+            let (what, edges) = match page {
+                D::Controls => (
+                    "Rest headings",
+                    edges(&layout, WidgetKind::Label, |n| n.text == "Rest"),
+                ),
+                // The fields beside the form's labels.
+                _ => {
+                    let rows: Vec<f32> = layout
+                        .nodes
+                        .iter()
+                        .filter(|n| n.visible && matches!(n.text.as_str(), "Name" | "Email"))
+                        .map(|n| n.frame.y + n.frame.height / 2.0)
+                        .collect();
+                    let beside = |y: f32, f: aluminium::Rect| y > f.y && y < f.y + f.height;
+                    (
+                        "fields",
+                        edges(&layout, WidgetKind::TextInput, |n| {
+                            rows.iter().any(|y| beside(*y, n.frame))
+                        }),
+                    )
+                }
+            };
+            assert!(edges.len() >= 2, "{preset}: {what}: {edges:?}");
+            assert!(
+                edges.iter().all(|x| *x == edges[0]),
+                "{preset}: {what} start at {edges:?}"
+            );
+        }
+    }
+}

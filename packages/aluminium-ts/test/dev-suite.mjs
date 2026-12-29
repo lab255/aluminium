@@ -107,9 +107,12 @@ export async function runDevSuite(host) {
 
   // -- Timers that are due while a version loads --------------------------------
 
-  // `sleep` is not the app's timer, and so the module waits for real.
+  // Wait independently of the app's timers, which cannot fire until the
+  // module finishes loading. Bun's node:timers/promises can use the wrapped
+  // global setTimeout if it was first imported after dev mode started.
+  const sleep = typeof Bun === 'undefined' ? "import { setTimeout as sleep } from 'node:timers/promises';" : 'const sleep = Bun.sleep;';
   const EARLY = [
-    ["from './lib';", "from './lib';\nimport { setTimeout as sleep } from 'node:timers/promises';"],
+    ["from './lib';", `from './lib';\n${sleep}`],
     ['// top level', "setTimeout(() => { throw new Error('too early'); }, 0); setTimeout(() => log.push('the next one'), 1); await sleep(40);"],
   ];
   await test('a timer that throws as a version goes live is told of with it', withApp({ loadTimeoutMs: 1000 }, async (app) => {
@@ -257,6 +260,30 @@ run({ title: 'Two' }, () => Text(() => (n === m ? 'one' : 'two')));
       assert.equal(watcher.look(paths, 130), null);
       assert.deepEqual(watcher.look(paths, 160), paths);
       assert.equal(watcher.unchanged(paths), true);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  await test('a file that is empty for a moment is being saved', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'alu watch '));
+    try {
+      const save = (text) => writeFileSync(join(dir, 'a'), text);
+      const paths = new Set(['a']);
+      const watcher = new Watcher(dir, { poll: 100, debounce: 30 });
+      save('1');
+      watcher.look(paths, 0);
+      assert.deepEqual(watcher.look(paths, 30), paths);
+      save('');
+      assert.equal(watcher.look(paths, 1000), null);
+      assert.equal(watcher.look(paths, 1400), null);
+      save('22');
+      assert.equal(watcher.look(paths, 1420), null);
+      assert.deepEqual(watcher.look(paths, 1450), paths);
+      // One that stays empty was emptied.
+      save('');
+      assert.equal(watcher.look(paths, 2000), null);
+      assert.deepEqual(watcher.look(paths, 2500), paths);
     } finally {
       rmSync(dir, { recursive: true });
     }

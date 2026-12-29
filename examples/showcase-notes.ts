@@ -334,6 +334,36 @@ function sidebar(): View {
   );
 }
 
+/**
+ * The Mac's text field starts its text 2 points in, its text area 5: what the
+ * title lacks, so a note's title and body have one text edge. (An app here is
+ * not told its platform; showcase-notes in Rust has each one's.)
+ */
+const TITLE_MARGIN = 3;
+
+/** `editor` with `side` more room at its left and right. */
+function withMargins(side: number, editor: View) {
+  return Column(editor).padding({ left: side, right: side });
+}
+
+/**
+ * How tall the heading over the notes is, in the Mac theme: its insets, a line
+ * of the headline and the gap before the search bar, then that field too.
+ */
+const HEAD = 36;
+const SEARCH_BAR = 24;
+
+/**
+ * An empty state in the middle of a pane, below its first `top` points. The
+ * room is one's with a message of three lines and a button, whatever this one
+ * has: the icons and titles of two panes beside each other then start at one
+ * height, though a message wraps in the narrow one.
+ */
+function inPane(top: number, empty: View): View {
+  return Column(Row(empty).align('start').minHeight(EMPTY_STATE)).justify('center').padding({ top }).grow();
+}
+const EMPTY_STATE = 204;
+
 /** The notes, selecting into `selection`; `menu` gives them a context menu. */
 function noteList(selection: typeof selected, menu: boolean): View {
   const searching = () => search.get().trim() !== '';
@@ -341,7 +371,9 @@ function noteList(selection: typeof selected, menu: boolean): View {
     // A small top inset: at the compact width the split's Show Sidebar row
     // above brings its own.
     Column(
-      ui.VStack({ gap: 'control' },
+      // Columns, not stacks, which move a label out by the room that a Mac has
+      // round its text: a row's labels stay at its inset.
+      Column(
         ui.Text({ text: () => (searching() ? 'Search Results' : placeTitle()), role: 'headline', wrap: true }),
         Show(() => searchBar.get(), () =>
           ui.HStack({ gap: 'control', align: 'center' },
@@ -363,8 +395,9 @@ function noteList(selection: typeof selected, menu: boolean): View {
               }),
             }),
           )),
-      ),
-    ).padding({ top: 4, left: 12, right: 12, bottom: 8 }),
+      ).gap(8),
+    // The heading starts where the rows' text does: 2 and 8 in.
+    ).padding({ top: 4, left: 10, right: 12, bottom: 8 }).minHeight(HEAD),
     ui.List({
       label: 'Notes',
       items: visible,
@@ -375,13 +408,13 @@ function noteList(selection: typeof selected, menu: boolean): View {
         if (ids[0] !== undefined) openNote(ids[0]);
       },
       contextMenu: menu ? ['note.move', { separator: true }, 'note.delete'] : undefined,
-      empty: ui.EmptyState({
+      empty: inPane(0, ui.EmptyState({
         title: () => (searching() ? `No Results for “${search.get().trim()}”` : 'No Notes'),
         icon: () => (searching() ? 'magnifyingglass' : 'folder'),
         message: () => (searching() ? 'Check the spelling or try another search.' : 'Notes in this folder appear here.'),
         action: () => (searching() ? null : 'New Note'),
         onInvoke: () => invokeCommand('note.new'),
-      }),
+      })),
       grow: true,
     }),
   );
@@ -392,13 +425,14 @@ function editor(back: boolean): View {
   return Dyn(() => {
     const id = selected.get();
     if (untrack(() => noteById(id)) === undefined) {
-      return ui.EmptyState({
+      // As far down as the list's own, which is under its heading.
+      return inPane(searchBar.get() ? HEAD + SEARCH_BAR : HEAD, ui.EmptyState({
         title: 'No Note Selected',
         icon: 'square.and.pencil',
         message: 'Select a note, or create a new one.',
         action: 'New Note',
         onInvoke: () => invokeCommand('note.new'),
-      });
+      }));
     }
     const note = () => noteById(id);
     // A full-width page: a readable column would leave the pane's sides
@@ -419,22 +453,29 @@ function editor(back: boolean): View {
       }),
       // The builders, for a text size of the app's own. A text control has a
       // width of its own, so these ask for the page's.
-      TextInput()
-        .value(() => note()?.title ?? '')
-        .onInput((title) => edit(id!, { title }))
-        .placeholder('Title')
-        .accessibilityLabel('Title')
-        .testId('editor.title')
-        .width('100%')
-        .fontSize(17),
-      TextArea()
-        .text(() => note()?.body ?? '')
-        .onInput((body) => edit(id!, { body }))
-        .accessibilityLabel('Note')
-        .testId('editor.body')
-        .width('100%')
-        .fontSize(14)
-        .grow(),
+      withMargins(TITLE_MARGIN,
+        TextInput()
+          .value(() => note()?.title ?? '')
+          .onInput((title) => edit(id!, { title }))
+          .placeholder('Title')
+          .accessibilityLabel('Title')
+          // On the page, as the body is: one document, not two fields.
+          .borderless()
+          .testId('editor.title')
+          .width('100%')
+          .fontSize(17),
+      ),
+      withMargins(0,
+        TextArea()
+          .text(() => note()?.body ?? '')
+          .onInput((body) => edit(id!, { body }))
+          .accessibilityLabel('Note')
+          .borderless()
+          .testId('editor.body')
+          .width('100%')
+          .fontSize(14)
+          .grow(),
+      ).grow(),
     );
     // Back sits just under the split's Show Sidebar row, which brings its own
     // padding: the page's top margin would double it.

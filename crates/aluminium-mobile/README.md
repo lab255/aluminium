@@ -1,23 +1,31 @@
 # aluminium-mobile
 
-Mobile backends for Aluminium: a **code-complete UIKit (iOS) backend** and a
+Mobile backends for Aluminium: a **UIKit (iOS) backend** and a
 concrete design for an Android backend.
 
 ## Status — honest version
 
 | Piece | State |
 |-------|-------|
-| iOS backend (`IosBackend`, `launch`) | **Code-complete, not yet verified on a device or simulator.** Written against `objc2-ui-kit` 0.3 with every API call checked against the crate source. The full module type-checks with zero warnings for the real target — `cargo check --target aarch64-apple-ios -p aluminium-mobile` and the matching clippy run are enforced in CI on the macOS runner (check/clippy do not link, so no signing setup is needed). It has never rendered a frame on iOS. Expect integration bugs, not design bugs. |
+| iOS backend (`IosBackend`, `launch`) | **Runs in the iPad simulator (iOS 27.3), not tried on a device.** `examples/ipad-rs` draws a label, button, text input and scroll view, and a UI test taps, types on the on-screen keyboard, scrolls and rotates it. The conformance scenarios for those four pass; `tests/conformance/expected-fail/ios.txt` lists what the others lack. The other widget kinds listed below type-check (enforced in CI) but have not been looked at on iOS. |
 | Text measurement | Implemented (`NSString` `boundingRectWithSize:…` + `UIFont systemFontOfSize:`, cached fonts). |
 | Rotation / iPad split-view | Implemented: `viewDidLayoutSubviews` → `Event::WindowResized` with the safe-area size. |
+| On-screen keyboard | Implemented: a docked keyboard shortens the content view (`WindowResized`), and the field being edited is scrolled into view. Not while the focus is in a web page: WebKit moves the page itself. |
+| Web views | Implemented (`src/ios/web_view.rs`), over the code shared with macOS (`aluminium-apple-web`). A page's dialogs show the whole host that asks, or whole labels of the end of a very long one, and piles of combining marks in the page's text are cut down so that they do not reach it. The conformance scenarios for web views pass, and the UI test types into a page. It also answers a page's dialogs, chooses it a photo, and types hardware keys into it. |
 | Safe areas | Implemented: widgets live in a content view inset from the notch / home indicator. |
 | Android backend | **Design only** (below). No code. |
 
 Platform-behavior notes (all documented in `src/ios.rs`):
 
-* `Mutation::Quit` is a **no-op** — iOS apps must not self-terminate (no
-  supported exit API; App Review rejects `exit()`); the OS owns process
-  lifetime. `CloseWindow` hides the `UIWindow`.
+* `Mutation::Quit` stops timers and preference observations. UIKit controls
+  process lifetime. `CloseWindow` removes the `UIWindow`.
+* The main run loop delivers timers and work posted by other threads.
+  Windows report light and dark appearance, including per-window overrides.
+  UIKit reports reduced motion and increased contrast.
+* Tab follows native sibling order after insertions and moves. Hidden
+  ancestors exclude their children. Text fields and text views keep marked
+  text while composing. The window routes hardware shortcuts and button
+  roles after giving editing and the input method priority.
 * `CreateWindow` sizes are ignored; iOS dictates geometry. The core receives
   the real size via `WindowResized` on the first layout pass.
 * `WidgetKind::Checkbox` is composed (UIKit has no checkbox): a container
@@ -46,8 +54,88 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   loss — unparseable input reverts the display and emits nothing.
 * `WidgetKind::Divider` is a `UIView` filled with the platform separator
   color; the 1 pt frame is the line, so orientation flips need no restyle.
-* Classic app-delegate lifecycle: the app's `Info.plist` must **not** declare
-  a `UIApplicationSceneManifest`.
+* `WidgetKind::WebView` is a `WKWebView`. While the focus is in a page, a
+  docked keyboard counts as covering nothing: the window keeps its size, no
+  `WindowResized` is sent, and WebKit moves the page. Native widgets below the
+  web view stay covered meanwhile. Safari's Web Inspector can open the page
+  only with this crate's `web-inspector` feature, off by default, in a build
+  with debug assertions (iOS 16.4).
+* A page's `alert`, `confirm` and `prompt` are `UIAlertController`s over the
+  web view's window, one at a time (`src/ios/dialog.rs`). Limits, the offer to
+  stop them and the answers are macOS's; `docs/BACKEND_CONTRACT.md` has them.
+  An alert has no checkbox, so the offer is a button, which also cancels.
+  A `prompt` names the page's origin twice: in the title, and in the line above
+  the field, which stays in sight when a long message has scrolled the title
+  away. A dialog that UIKit takes down with a controller below it is cancelled.
+* A file input is WebKit's own: its menu, and the photo and document pickers.
+  The menu can offer the camera on a device, so any app whose pages can have a
+  file input needs `NSCameraUsageDescription` in its `Info.plist`, also if it
+  never uses the camera itself: iOS ends an app that opens the camera without
+  it. Choosing photos or files needs no description.
+* While a page has the focus it gets every hardware key, except that the
+  window's shortcuts with Command come first. Taking the focus ends that of
+  the control that had it, and any key repeat.
+* `WindowResized` is sent when the size has changed, not after every layout.
+* Scene lifecycle, with one scene: UIKit stops an app linked with the iOS 27
+  SDK at launch if it does not use scenes, so the backend names its own scene
+  delegate. Keep the `UIApplicationSceneManifest` key in the app's
+  `Info.plist`, with `UIApplicationSupportsMultipleScenes` false and no scene
+  configurations, as `examples/ipad-rs/Info.plist` has it. The conformance run
+  launches an app without the key on iOS 27, and it starts; on iOS 17 to 26,
+  where an app opts in to scenes with this key, nobody has tried.
+* Only an ordinary application scene gets the windows. An external display's
+  scene, which iOS before 27 connects by itself, is left empty, and a second
+  application scene does not take the windows while the first is connected.
+  Every window fills the one scene, the newest on top. This decision and the
+  keyboard's overlap are in `src/rules.rs`, with tests that run on any host.
+
+## Known gaps
+
+What the core protocol has and this backend does not do yet:
+
+* **Keys a page has no use for** end in the page: WebKit does not say which
+  they are. On macOS they go on to the window's buttons and focus order.
+* **Ignored** props include accessibility props other than the identifier,
+  button styles, control sizes, numeric font weights, font families and
+  context menus.
+* **Untested on a real system event:** an external display connecting, the
+  system disconnecting and replacing the scene, and a floating keyboard.
+* **Drawn as an empty view:** `Surface` (its children show, its background,
+  border and clicks do not), `SecureInput`, `Shape`, `SplitView`,
+  `LogView`, `Table`, `DatePicker`, `ColorWell`, `CellGrid`.
+* **Colours:** system colours are the light-appearance table, also in dark
+  mode; only the default label colour follows it.
+* **Sizes are a Mac's:** 13pt text and 24pt controls. The core has no iOS
+  platform, so the theme's type scale and spacing are macOS'.
+* **Stale against the contract:** the checkbox's 24pt glyph column (the core
+  now reserves 22pt) and the radio rows' pitch (`RADIO_ROW_GAP`).
+
+## Tests
+
+* `src/rules.rs` has unit tests that run on any host.
+* `tests/conformance/ios/run-simulator.sh` runs the test kit's scenarios inside
+  a test app, through `IosTestDriver` (`src/ios/driver.rs`), and compares every
+  widget with the headless reference. What fails, and which card is to fix it,
+  is in `tests/conformance/expected-fail/ios.txt`.
+  The `environment` scenario injects an event into the driver. It checks how
+  the app responds, but does not change system settings or exercise UIKit's
+  notifications for reduced motion and increased contrast. The `wake` scenario
+  includes a worker post while the app is idle. The `window-focus` scenario
+  also checks which UIKit window is key after a request to focus a control.
+* `examples/ipad-rs/test-simulator.sh` is a UI test, for what needs a real
+  touch, the on-screen keyboard, the safe area or a rotation: the driver sends
+  actions to the controls, and gives windows a size of their own.
+
+## Try it in the simulator
+
+```sh
+examples/ipad-rs/run-simulator.sh    # build, bundle, install, launch
+examples/ipad-rs/test-simulator.sh   # drive it with touches (needs xcodegen)
+tests/conformance/ios/run-simulator.sh   # the conformance scenarios
+```
+
+No signing identity or Xcode project is needed: the script puts the binary and
+an `Info.plist` in a bundle.
 
 ## Building for iOS
 
@@ -119,8 +207,8 @@ exported `extern "C"` symbol — see the `launch` rustdoc for both patterns).
    ```
 
 3. `project.yml` (xcodegen): an `application` target with `main.m` as the
-   only source; link `libmy_app.a` plus `UIKit.framework`; add a plain
-   `Info.plist` **without** `UIApplicationSceneManifest`.
+   only source; link `libmy_app.a` plus `UIKit.framework`; add an
+   `Info.plist` (see `examples/ipad-rs/Info.plist`).
 4. `xcodegen && open MyApp.xcodeproj`, then build & run.
 
 ### What to verify first on a simulator

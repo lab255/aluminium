@@ -2,7 +2,7 @@
 //! through the core, new windows denied unless allowed (and then loaded
 //! in place), title changes, and messages both ways.
 //!
-//! Pages are local files in a fresh temporary directory: no network. Links
+//! Pages use local files, data URLs or loopback HTTP responses. Links
 //! are clicked with real mouse events at the link's position on screen.
 
 use std::cell::RefCell;
@@ -13,14 +13,117 @@ use std::time::Duration;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{NavigationKind, NavigationRequest};
-use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Key, Modifiers, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, MainThreadMarker};
+use objc2_app_kit::{NSAlert, NSApplication, NSTextField, NSView};
+use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
 
 use super::common::{driver, find_text, only};
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("web_view::resend_opened_dialog", resend_opened_dialog),
+    ("web_view::resend_closed_dialog", resend_closed_dialog),
+    (
+        "web_view::resend_in_another_window",
+        resend_in_another_window,
+    ),
+    ("web_view::button_on_web_resend", button_on_web_resend),
+    ("web_view::roles_after_focus_moves", roles_after_focus_moves),
+    ("web_view::edit_after_focus_moves", edit_after_focus_moves),
+    (
+        "web_view::command_after_focus_moves",
+        command_after_focus_moves,
+    ),
+    ("web_view::web_shortcuts_editor", web_shortcuts_editor),
+    (
+        "web_view::web_shortcuts_native_history",
+        web_shortcuts_native_history,
+    ),
+    ("web_view::web_shortcuts_fallback", web_shortcuts_fallback),
+    (
+        "web_view::web_shortcuts_composition",
+        web_shortcuts_composition,
+    ),
+    (
+        "web_view::web_hosts_are_shown_whole",
+        web_hosts_are_shown_whole,
+    ),
+    (
+        "web_view::web_marks_stay_off_who_asks",
+        web_marks_stay_off_who_asks,
+    ),
+    (
+        "web_view::web_app_load_does_not_wait_for_the_pages_dialogs",
+        web_app_load_does_not_wait_for_the_pages_dialogs,
+    ),
+    (
+        "web_view::web_restart_preserves_the_pending_reset",
+        web_restart_preserves_the_pending_reset,
+    ),
+    (
+        "web_view::web_emoji_layout_is_bounded",
+        web_emoji_layout_is_bounded,
+    ),
+    ("web_view::web_tall_glyphs_scroll", web_tall_glyphs_scroll),
+    (
+        "web_view::web_failed_app_load_keeps_the_mute",
+        web_failed_app_load_keeps_the_mute,
+    ),
+    (
+        "web_view::web_three_quick_cancellations_mute_across_sites",
+        web_three_quick_cancellations_mute_across_sites,
+    ),
+    (
+        "web_view::web_page_text_uses_unicode_replacement_and_preserves_defaults",
+        web_page_text_uses_unicode_replacement_and_preserves_defaults,
+    ),
+    (
+        "web_view::web_untouched_prompt_returns_the_full_default",
+        web_untouched_prompt_returns_the_full_default,
+    ),
+    (
+        "web_view::web_many_lines_fit_the_screen",
+        web_many_lines_fit_the_screen,
+    ),
+    (
+        "web_view::web_long_lines_fit_the_screen",
+        web_long_lines_fit_the_screen,
+    ),
+    (
+        "web_view::web_reload_loop_keeps_the_dialog_count",
+        web_reload_loop_keeps_the_dialog_count,
+    ),
+    (
+        "web_view::web_file_input_chooses_a_directory",
+        web_file_input_chooses_a_directory,
+    ),
+    (
+        "web_view::web_sheet_ends_when_only_the_view_is_removed",
+        web_sheet_ends_when_only_the_view_is_removed,
+    ),
+    (
+        "web_view::web_inspector_follows_the_build_profile",
+        web_inspector_follows_the_build_profile,
+    ),
+    (
+        "web_view::web_script_sheets_answer_alert_confirm_and_prompt",
+        web_script_sheets_answer_alert_confirm_and_prompt,
+    ),
+    (
+        "web_view::web_script_sheets_can_be_silenced_until_the_app_changes_url",
+        web_script_sheets_can_be_silenced_until_the_app_changes_url,
+    ),
+    (
+        "web_view::web_script_sheet_names_the_requesting_frame_and_closes_with_the_view",
+        web_script_sheet_names_the_requesting_frame_and_closes_with_the_view,
+    ),
+    (
+        "web_view::web_file_input_chooses_files_and_cancels",
+        web_file_input_chooses_files_and_cancels,
+    ),
     (
         "web_view::a_web_view_loads_its_url_and_reports_the_navigation_and_title",
         a_web_view_loads_its_url_and_reports_the_navigation_and_title,
@@ -46,8 +149,64 @@ pub const TESTS: &[(&str, fn())] = &[
         an_allowed_new_window_loads_in_the_same_web_view,
     ),
     (
+        "web_view::a_page_reports_unicode_titles_and_messages",
+        a_page_reports_unicode_titles_and_messages,
+    ),
+    (
         "web_view::a_script_title_change_is_reported",
         a_script_title_change_is_reported,
+    ),
+    (
+        "web_view::a_refused_declaration_keeps_messages_from_the_previous_page",
+        a_refused_declaration_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_view::a_204_keeps_messages_from_the_previous_page",
+        a_204_keeps_messages_from_the_previous_page,
+    ),
+    (
+        "web_view::a_split_page_can_send_before_its_image_loads",
+        a_split_page_can_send_before_its_image_loads,
+    ),
+    (
+        "web_view::a_split_response_exchanges_messages",
+        a_split_response_exchanges_messages,
+    ),
+    (
+        "web_view::messages_wait_across_sign_in",
+        messages_wait_across_sign_in,
+    ),
+    (
+        "web_view::the_page_can_save_until_commit",
+        the_page_can_save_until_commit,
+    ),
+    (
+        "web_view::a_fragment_change_keeps_the_bridge",
+        a_fragment_change_keeps_the_bridge,
+    ),
+    (
+        "web_view::a_failed_declaration_can_be_reloaded",
+        a_failed_declaration_can_be_reloaded,
+    ),
+    (
+        "web_view::a_failed_page_navigation_remains_a_page_on_reload",
+        a_failed_page_navigation_remains_a_page_on_reload,
+    ),
+    (
+        "web_view::an_interrupted_declaration_can_be_reloaded",
+        an_interrupted_declaration_can_be_reloaded,
+    ),
+    (
+        "web_view::a_data_url_with_characters_to_escape_reports_its_title",
+        a_data_url_with_characters_to_escape_reports_its_title,
+    ),
+    (
+        "web_view::the_app_can_exchange_messages_with_its_data_document",
+        the_app_can_exchange_messages_with_its_data_document,
+    ),
+    (
+        "web_view::messages_stay_with_the_declared_document",
+        messages_stay_with_the_declared_document,
     ),
     (
         "web_view::messages_travel_both_ways_in_order",
@@ -66,8 +225,8 @@ pub const TESTS: &[(&str, fn())] = &[
         typing_reaches_a_field_in_the_page,
     ),
     (
-        "web_view::after_a_failed_load_messages_go_to_the_page_still_shown",
-        after_a_failed_load_messages_go_to_the_page_still_shown,
+        "web_view::a_new_file_declaration_stops_delivery_to_the_previous_file",
+        a_new_file_declaration_stops_delivery_to_the_previous_file,
     ),
     (
         "web_view::two_quick_url_changes_load_the_second_without_asking",
@@ -116,8 +275,25 @@ fn page(name: &str) -> String {
     )
 }
 
+/// A directory of pages, which goes with this: also when the test fails, before
+/// or after the page has loaded.
+struct Pages(PathBuf);
+
+impl std::ops::Deref for Pages {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh directory holding `a.html`, `b.html` and `c.html`.
-fn pages() -> PathBuf {
+fn pages() -> Pages {
     let dir = std::env::temp_dir().join(format!(
         "aluminium-web-view-{}-{}",
         std::process::id(),
@@ -126,7 +302,8 @@ fn pages() -> PathBuf {
             .expect("clock")
             .as_nanos()
     ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = Pages(dir);
+    std::fs::create_dir_all(&*dir).expect("temp dir");
     std::fs::write(dir.join("a.html"), page("a")).expect("a.html");
     std::fs::write(dir.join("b.html"), page("b")).expect("b.html");
     std::fs::write(dir.join("c.html"), page("c")).expect("c.html");
@@ -146,6 +323,7 @@ struct Seen {
     navigated: RefCell<Vec<String>>,
     titles: RefCell<Vec<String>>,
     messages: RefCell<Vec<String>>,
+    on_message: RefCell<Option<Box<dyn FnOnce()>>>,
     /// Run once when the web view reports navigating to `b.html`.
     on_b: RefCell<Option<Box<dyn FnOnce()>>>,
 }
@@ -158,13 +336,7 @@ struct Page {
     handle: WebViewHandle,
     id: WidgetId,
     window: WindowId,
-    dir: PathBuf,
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: Pages,
 }
 
 /// A window with a "Run" button and a web view showing `a.html`, with
@@ -175,13 +347,17 @@ fn open(policy: Option<Policy>) -> Page {
 
 /// [`open`] with "Run" in `role`.
 fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
+    open_with_app(policy, role, App::new(), false)
+}
+
+fn open_with_app(policy: Option<Policy>, role: ButtonRole, app: App, with_input: bool) -> Page {
     let dir = pages();
     let url = signal(file_url(&dir, "a.html"));
     let action: Action = Rc::default();
     let seen = Rc::new(Seen::default());
     let handle = WebViewHandle::new();
     let (a, s, h) = (action.clone(), seen.clone(), handle.clone());
-    let app = App::new().window(
+    let app = app.window(
         Window::new("Web", move || {
             let a = a.clone();
             let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
@@ -197,7 +373,12 @@ fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
                     s2.navigated.borrow_mut().push(u)
                 })
                 .on_title_changed(move |t| s3.titles.borrow_mut().push(t))
-                .on_message(move |m| s4.messages.borrow_mut().push(m));
+                .on_message(move |m| {
+                    s4.messages.borrow_mut().push(m);
+                    if let Some(run) = s4.on_message.borrow_mut().take() {
+                        run();
+                    }
+                });
             let policy = policy.clone();
             web = web.on_navigation(move |r| {
                 s1.requests
@@ -209,14 +390,19 @@ fn open_with_role(policy: Option<Policy>, role: ButtonRole) -> Page {
                     None => !r.new_window,
                 }
             });
-            Column::new()
-                .child(Button::new("Run").role(role).on_click(move || {
-                    if let Some(f) = a.borrow_mut().as_mut() {
-                        f();
-                    }
-                }))
-                .child(web)
-                .into()
+            let mut run = Button::new("Run").role(role);
+            if with_input {
+                run = run.shortcut(aluminium_core::Shortcut::primary('x'));
+            }
+            let mut column = Column::new().child(run.on_click(move || {
+                if let Some(f) = a.borrow_mut().as_mut() {
+                    f();
+                }
+            }));
+            if with_input {
+                column = column.child(TextInput::new());
+            }
+            column.child(web).into()
         })
         .size(480.0, 360.0),
     );
@@ -492,6 +678,170 @@ fn a_script_title_change_is_reported() {
     );
 }
 
+fn a_page_reports_unicode_titles_and_messages() {
+    let mut p = open(None);
+    p.js(r"document.title='title\ud800🌎', aluminium.postMessage('post\udc00🌎'), 'ok'");
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |_| {
+        seen.titles.borrow().iter().any(|t| t == "title�🌎")
+            && seen.messages.borrow().iter().any(|m| m == "post�🌎")
+    }));
+}
+
+#[path = "../../../../aluminium-web-bridge/tests/common/mod.rs"]
+mod bridge_tests;
+
+impl bridge_tests::Browser for Page {
+    fn load(&mut self, address: String) {
+        let url = self.url;
+        self.run(move || url.set(address.clone()));
+    }
+    fn script(&mut self, js: &str) {
+        self.js(js);
+    }
+    fn post(&mut self, text: &'static str) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.post_message(text)));
+    }
+    fn reload(&mut self) {
+        let handle = self.handle.clone();
+        self.run(move || assert!(handle.reload()));
+    }
+    fn idle(&self) -> bool {
+        self.driver.web_view_loading(self.id) == Some(false)
+    }
+    fn failed(&self) -> bool {
+        self.driver.web_view_failures_reported(self.id) == Some(1)
+    }
+    fn pump(&mut self) {
+        self.driver.pump(Duration::from_millis(20));
+    }
+    fn loaded(&mut self, name: &str) {
+        self.wait_loaded(&format!("/{name}"));
+    }
+    fn messages(&self) -> Vec<String> {
+        self.seen.messages.borrow().clone()
+    }
+    fn received(&self) -> Vec<String> {
+        self.driver.page_messages(self.id).unwrap()
+    }
+}
+
+fn a_refused_declaration_keeps_messages_from_the_previous_page() {
+    bridge_tests::refused(&mut open(None));
+}
+fn a_204_keeps_messages_from_the_previous_page() {
+    bridge_tests::no_content(&mut open(None));
+}
+fn a_split_page_can_send_before_its_image_loads() {
+    bridge_tests::stalled_image(&mut open(None));
+}
+fn a_split_response_exchanges_messages() {
+    bridge_tests::split_response(&mut open(None));
+}
+fn messages_wait_across_sign_in() {
+    bridge_tests::sign_in(&mut open(None));
+}
+fn the_page_can_save_until_commit() {
+    bridge_tests::leaving(&mut open(None));
+}
+
+fn a_fragment_change_keeps_the_bridge() {
+    let mut p = open(None);
+    let (url, address) = (p.url, format!("{}#settings", p.url()));
+    p.run(move || url.set(address.clone()));
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.js("location.hash"), "#settings");
+    p.js("aluminium.postMessage('settings'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    let seen = p.seen.clone();
+    p.driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() == 2);
+    assert_eq!(*seen.messages.borrow(), ["settings", "a:from app"]);
+}
+
+fn a_failed_declaration_can_be_reloaded() {
+    let mut p = open(None);
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    let id = p.id;
+    let failed = p
+        .driver
+        .pump_until(WAIT, |d| d.web_view_failures_reported(id).unwrap_or(0) > 0);
+    assert!(
+        failed,
+        "requests {:?}, navigated {:?}",
+        p.seen.requests, p.seen.navigated
+    );
+    std::fs::write(p.dir.join("missing.html"), page("retry")).unwrap();
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.reload()));
+    p.wait_loaded("missing.html");
+    p.js("aluminium.postMessage('retried'), 'ok'");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["retried"]);
+}
+
+fn a_failed_page_navigation_remains_a_page_on_reload() {
+    bridge_tests::failed_page(&mut open(None));
+}
+
+fn an_interrupted_declaration_can_be_reloaded() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let mut p = open(None);
+    let id = p.id;
+    let address = file_url(&p.dir, "b.html");
+    p.driver.apply(vec![
+        Mutation::SetProp {
+            id,
+            prop: Prop::Url(address),
+        },
+        Mutation::ReloadWebView { id },
+    ]);
+    p.wait_loaded("b.html");
+    p.js("aluminium.postMessage('reloaded'), 'ok'");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["reloaded"]);
+}
+
+fn a_data_url_with_characters_to_escape_reports_its_title() {
+    let mut p = open(None);
+    bridge_tests::Browser::load(&mut p, r#"data:text/html,<title>a b</title>"x""#.to_owned());
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |_| {
+        seen.titles.borrow().iter().any(|title| title == "a b")
+    }));
+}
+
+fn the_app_can_exchange_messages_with_its_data_document() {
+    let mut p = open(None);
+    let url = p.url;
+    p.run(move || url.set("data:text/html,hello".to_owned()));
+    p.wait_loaded("data:text/html,hello");
+    p.js("window.aluminium.postMessage('from data'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    let id = p.id;
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.page_messages(id).is_some_and(|m| !m.is_empty())));
+    assert_eq!(p.driver.page_messages(id).unwrap(), ["from app"]);
+    assert_eq!(*p.seen.messages.borrow(), ["from data"]);
+}
+
+fn messages_stay_with_the_declared_document() {
+    let mut p = open(None);
+    p.js("location.href = 'about:blank', 'ok'");
+    p.wait_loaded("about:blank");
+    p.js("window.aluminium.postMessage('from blank'), 'ok'");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("from app")));
+    p.settle(Duration::from_millis(300));
+    assert_eq!(p.driver.page_messages(p.id), Some(Vec::new()));
+    assert!(p.seen.messages.borrow().is_empty());
+}
+
 fn messages_travel_both_ways_in_order() {
     let mut p = open(None);
     // Page to host.
@@ -617,10 +967,7 @@ fn typing_reaches_a_field_in_the_page() {
     assert_eq!(value, "hi", "the keys reached the page's field");
 }
 
-/// A load that fails (a missing file) leaves the page before it shown;
-/// a message posted then goes to that page, and never to the page the
-/// app loads next.
-fn after_a_failed_load_messages_go_to_the_page_still_shown() {
+fn a_new_file_declaration_stops_delivery_to_the_previous_file() {
     let mut p = open(None);
     let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
     p.run(move || url.set(missing.clone()));
@@ -628,17 +975,14 @@ fn after_a_failed_load_messages_go_to_the_page_still_shown() {
     assert_eq!(p.js("document.title"), "a", "a is still shown");
     let handle = p.handle.clone();
     p.run(move || assert!(handle.post_message("while a is shown")));
+    p.js("aluminium.postMessage('still shown'), 'ok'");
     let seen = p.seen.clone();
-    assert!(
-        p.driver
-            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
-        "the message reached no page"
-    );
-    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
-    p.run(move || url.set(b.clone()));
-    p.wait_loaded("b.html");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
     p.settle(Duration::from_millis(300));
-    assert_eq!(*p.seen.messages.borrow(), ["a:while a is shown"]);
+    assert_eq!(*seen.messages.borrow(), ["still shown"]);
+    assert!(p.driver.page_messages(p.id).unwrap().is_empty());
 }
 
 /// Two `Url`s set in quick succession (before WebKit asks about the
@@ -795,4 +1139,994 @@ fn return_the_page_leaves_unhandled_clicks_the_default_button() {
     p.settle(Duration::from_millis(300));
     assert_eq!(pressed.get(), 1, "the Default button, once");
     assert_eq!(p.js("document.getElementById('field').value"), "");
+}
+
+fn web_inspector_follows_the_build_profile() {
+    use objc2_foundation::NSObjectProtocol;
+    let page = open(None);
+    let view = page
+        .driver
+        .view(page.id)
+        .unwrap()
+        .downcast::<objc2_web_kit::WKWebView>()
+        .unwrap();
+    if view.respondsToSelector(objc2::sel!(isInspectable)) {
+        // SAFETY: the getter is available and this is the main thread.
+        assert_eq!(
+            unsafe { view.isInspectable() },
+            cfg!(all(debug_assertions, feature = "web-inspector"))
+        );
+    }
+}
+
+fn web_script_sheets_answer_alert_confirm_and_prompt() {
+    let mut p = open(None);
+    for answer in [Some(0), Some(0), Some(1), Some(0), Some(1)] {
+        p.driver.respond_to_next_alert(answer);
+    }
+    let result = p.js(
+        "alert('Notice'), JSON.stringify([confirm('OK?'), confirm('Cancel?'), \
+         prompt('Name','Ada'), prompt('Cancel','text')])",
+    );
+    assert_eq!(result, r#"[true,false,"Ada",null]"#);
+    let shown = p.driver.presented_dialogs();
+    assert_eq!(shown.len(), 5);
+    assert!(shown.iter().all(|(_, over)| !over));
+}
+
+fn web_script_sheets_can_be_silenced_until_the_app_changes_url() {
+    let mut p = open(None);
+    for i in 1..=2 {
+        p.driver.respond_to_next_alert(Some(0));
+        assert_eq!(p.js(&format!("alert('message {i}'), 'ok'")), "ok");
+        assert!(!p.driver.last_alert().unwrap().showsSuppressionButton());
+    }
+    p.driver.hold_next_alert();
+    p.js(r"setTimeout(() => aluminium.postMessage(prompt('Edit','before\nline')), 0), 'ok'");
+    assert!(p.driver.pump_until(WAIT, |d| d
+        .last_alert()
+        .is_some_and(|a| a.informativeText().to_string() == "Edit")));
+    let alert = p.driver.last_alert().unwrap();
+    let field = alert
+        .accessoryView()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSTextField>()
+        .unwrap();
+    assert_eq!(field.stringValue().to_string(), "before⏎line");
+    field.setStringValue(&objc2_foundation::NSString::from_str("before⏎line edited"));
+    alert
+        .suppressionButton()
+        .unwrap()
+        .setState(objc2_app_kit::NSControlStateValueOn);
+    // SAFETY: this is the live alert's own button on the main thread.
+    unsafe { alert.buttons().objectAtIndex(0).performClick(None) };
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(*p.seen.messages.borrow(), ["before⏎line edited"]);
+    assert_eq!(
+        p.js("JSON.stringify([confirm('again'),prompt('again')])"),
+        "[false,null]"
+    );
+    assert_eq!(p.driver.presented_dialogs().len(), 3);
+    p.js("setTimeout(() => location.assign('b.html'), 0), 'ok'");
+    p.wait_loaded("b.html");
+    assert_eq!(p.js("String(confirm('Still muted'))"), "false");
+    assert_eq!(p.driver.presented_dialogs().len(), 3);
+    let (url, next) = (p.url, file_url(&p.dir, "c.html"));
+    p.run(move || url.set(next.clone()));
+    p.wait_loaded("c.html");
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(p.js("String(confirm('New document'))"), "true");
+}
+
+fn web_script_sheet_names_the_requesting_frame_and_closes_with_the_view() {
+    let mut p = open(None);
+    let site = bridge_tests::Site::new();
+    p.driver.hold_next_alert();
+    p.js(&format!("document.body.appendChild(Object.assign(document.createElement('iframe'), {{src:'{}'}})), 'ok'", site.url("child")));
+    bridge_tests::respond(
+        site.request(&mut p, "child"),
+        "<script>confirm('From frame')</script>",
+    );
+    assert!(p.driver.pump_until(WAIT, |d| d.last_alert().is_some()));
+    let alert = p.driver.last_alert().unwrap();
+    assert_eq!(
+        alert.messageText().to_string(),
+        site.url("").trim_end_matches('/')
+    );
+    assert_eq!(alert.informativeText().to_string(), "From frame");
+    assert!(p.driver.window(p.window).unwrap().attachedSheet().is_some());
+    drop(p);
+}
+
+fn web_file_input_chooses_files_and_cancels() {
+    let mut p = open(None);
+    p.js(r#"(() => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.id = 'upload';
+        input.multiple = true;
+        input.onchange = () => aluminium.postMessage(Array.from(input.files, f => f.name).join(','));
+        input.oncancel = () => aluminium.postMessage('cancel');
+        document.body.prepend(input);
+        return 'ok';
+    })()"#);
+    p.driver
+        .respond_to_next_file_dialog(Some(vec![p.dir.join("b.html"), p.dir.join("c.html")]))
+        .unwrap();
+    p.click_until("upload", |p| !p.driver.presented_dialogs().is_empty());
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()));
+    assert_eq!(*p.seen.messages.borrow(), ["b.html,c.html"]);
+    let panel = p
+        .driver
+        .last_file_panel()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSOpenPanel>()
+        .unwrap();
+    assert!(
+        panel.allowsMultipleSelection() && panel.canChooseFiles() && !panel.canChooseDirectories()
+    );
+    p.js("document.getElementById('upload').value='', document.getElementById('upload').multiple=false, 'ok'");
+    p.driver.respond_to_next_file_dialog(None).unwrap();
+    p.click_until("upload", |p| p.driver.presented_dialogs().len() == 2);
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| seen.messages.borrow().len() == 2));
+    assert_eq!(*p.seen.messages.borrow(), ["b.html,c.html", "cancel"]);
+    assert_eq!(
+        p.js("String(document.getElementById('upload').files.length)"),
+        "0"
+    );
+}
+
+fn web_file_input_chooses_a_directory() {
+    let mut p = open(None);
+    p.js(r#"(() => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.id = 'folder';
+        input.webkitdirectory = true;
+        input.onchange = () => aluminium.postMessage(Array.from(input.files, f => f.name).sort().join(','));
+        document.body.prepend(input);
+        return 'ok';
+    })()"#);
+    p.driver
+        .respond_to_next_file_dialog(Some(vec![p.dir.to_path_buf()]))
+        .unwrap();
+    p.click_until("folder", |p| !p.driver.presented_dialogs().is_empty());
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "shown {:?}",
+        p.driver.presented_dialogs()
+    );
+    assert_eq!(*p.seen.messages.borrow(), ["a.html,b.html,c.html"]);
+    let panel = p
+        .driver
+        .last_file_panel()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSOpenPanel>()
+        .unwrap();
+    assert!(panel.canChooseDirectories() && !panel.canChooseFiles());
+}
+
+fn web_sheet_ends_when_only_the_view_is_removed() {
+    let visible = signal(true);
+    let mut driver = driver(App::new().window(Window::new("Page", move || {
+        Column::new()
+            .child(Text::new("Stays"))
+            .child(show(
+                move || visible.get(),
+                || WebView::new("about:blank").into(),
+            ))
+            .into()
+    })));
+    let id = only(&driver, WidgetKind::WebView);
+    let window = driver.window(WindowId(1)).unwrap();
+    assert!(driver.pump_until(WAIT, |d| d.web_view_url(id).as_deref()
+        == Some("about:blank")
+        && d.web_view_loading(id) == Some(false)));
+    driver.hold_next_alert();
+    driver
+        .evaluate_js(id, "setTimeout(() => alert('Notice'), 0), 'ok'", WAIT)
+        .unwrap();
+    assert!(driver.pump_until(WAIT, |_| window.attachedSheet().is_some()));
+    visible.set(false);
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    assert!(driver.pump_until(WAIT, |d| d.view(id).is_none()
+        && window.attachedSheet().is_none()));
+    assert!(window.isVisible());
+}
+
+fn web_reload_loop_keeps_the_dialog_count() {
+    let mut p = open(None);
+    for count in 1..=4 {
+        p.driver.respond_to_next_alert(Some(0));
+        p.js("alert('Again'), 'ok'");
+        assert_eq!(
+            p.driver.last_alert().unwrap().showsSuppressionButton(),
+            count >= 3
+        );
+        p.seen.navigated.borrow_mut().clear();
+        p.js("setTimeout(() => location.reload(), 0), 'ok'");
+        p.wait_loaded("a.html");
+    }
+    p.seen.navigated.borrow_mut().clear();
+    bridge_tests::Browser::reload(&mut p);
+    p.wait_loaded("a.html");
+    p.driver.respond_to_next_alert(Some(0));
+    p.js("alert('Fresh'), 'ok'");
+    assert!(!p.driver.last_alert().unwrap().showsSuppressionButton());
+}
+
+fn web_long_lines_fit_the_screen() {
+    check_web_sheet("'W'.repeat(100000)");
+}
+
+fn web_many_lines_fit_the_screen() {
+    check_web_sheet(r"'x\n'.repeat(400)");
+}
+
+fn check_web_sheet(body: &str) {
+    let mut p = open(None);
+    for _ in 0..2 {
+        p.driver.respond_to_next_alert(Some(0));
+        p.js("alert('One'), 'ok'");
+    }
+    p.driver.hold_next_alert();
+    p.js(&format!(
+        r"setTimeout(() => prompt('a\u202eb' + {body} + 'end', 'x\u2066y' + 'z'.repeat(100000)), 0), 'ok'"
+    ));
+    assert!(p.driver.pump_until(WAIT, |d| d
+        .last_alert()
+        .is_some_and(|a| a.accessoryView().is_some())));
+    p.driver.run_for(Duration::from_millis(500));
+    let alert = p.driver.last_alert().unwrap();
+    let window = alert.window();
+    let screen = window.screen().unwrap().visibleFrame();
+    let buttons = alert.buttons();
+    assert_eq!(buttons.count(), 2);
+    for button in buttons.iter().chain(alert.suppressionButton()) {
+        let rect = window.convertRectToScreen(button.convertRect_toView(button.bounds(), None));
+        assert!(
+            objc2_foundation::NSContainsRect(screen, rect),
+            "button {rect:?} outside {screen:?}"
+        );
+    }
+    assert!(alert.showsSuppressionButton());
+    let accessory = alert.accessoryView().unwrap();
+    let children = accessory.subviews();
+    let scroll = children
+        .iter()
+        .find_map(|v| v.downcast::<objc2_app_kit::NSScrollView>().ok())
+        .unwrap();
+    let body = scroll
+        .documentView()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSTextView>()
+        .unwrap();
+    let message = body.string().to_string();
+    assert!(message.starts_with("ab"));
+    if message.chars().count() > 2048 {
+        assert!(message.ends_with("\n… 97957 more characters not shown"));
+    } else {
+        assert!(message.ends_with("end"));
+    }
+    body.scrollRangeToVisible(objc2_foundation::NSRange::new(
+        message.encode_utf16().count() - 1,
+        1,
+    ));
+    assert!(scroll.contentView().bounds().origin.y > 0.0);
+    let field = children
+        .iter()
+        .find_map(|v| v.downcast::<objc2_app_kit::NSTextField>().ok())
+        .unwrap();
+    let text = field.stringValue().to_string();
+    assert!(text.starts_with("xy") && text.len() == 2048);
+    assert!(!field.isEditable());
+    assert!(alert.informativeText().to_string().contains("read-only"));
+    // SAFETY: the button belongs to the visible sheet on this thread.
+    unsafe { buttons.objectAtIndex(1).performClick(None) };
+}
+
+fn web_untouched_prompt_returns_the_full_default() {
+    let mut p = open(None);
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(
+        p.js(r"(() => {
+        const value = 'x'.repeat(100000) + '\r\n\u2066last';
+        return String(prompt('Keep?', value) === value);
+    })()"),
+        "true"
+    );
+}
+
+fn web_page_text_uses_unicode_replacement_and_preserves_defaults() {
+    let mut p = open(None);
+    for (script, result) in [
+        (r"alert('text\ud800🌎'), 'ok'", "ok"),
+        (r"confirm('text\ud800🌎')", "true"),
+        (r"prompt('text\ud800🌎','a\udc00b') === 'a\udc00b'", "true"),
+    ] {
+        p.driver.respond_to_next_alert(Some(0));
+        assert_eq!(p.js(script), result);
+        assert_eq!(
+            p.driver.last_alert().unwrap().informativeText().to_string(),
+            "text�🌎"
+        );
+    }
+}
+
+fn web_tall_glyphs_scroll() {
+    check_web_sheet(r"'\u{1242b}'.repeat(250)");
+}
+
+fn muted_page() -> Page {
+    let mut p = open(None);
+    for _ in 0..2 {
+        p.driver.respond_to_next_alert(Some(0));
+        p.js("alert('Notice'), 'ok'");
+    }
+    p.driver.hold_next_alert();
+    p.js("setTimeout(() => alert('Third'), 0), 'ok'");
+    assert!(p.driver.pump_until(WAIT, |d| d
+        .last_alert()
+        .is_some_and(|a| a.showsSuppressionButton())));
+    let alert = p.driver.last_alert().unwrap();
+    alert
+        .suppressionButton()
+        .unwrap()
+        .setState(objc2_app_kit::NSControlStateValueOn);
+    // SAFETY: this is the live sheet's button on the main thread.
+    unsafe { alert.buttons().objectAtIndex(0).performClick(None) };
+    p.js("alert('Muted'), 'ok'");
+    p
+}
+
+fn web_failed_app_load_keeps_the_mute() {
+    let mut p = muted_page();
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    let id = p.id;
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.web_view_failures_reported(id) == Some(1)));
+    p.js("alert('Still muted'), 'ok'");
+    assert_eq!(p.driver.presented_dialogs().len(), 3);
+}
+
+fn web_three_quick_cancellations_mute_across_sites() {
+    let mut p = open(None);
+    // A sheet left up for the user does not count toward automatic mute.
+    for i in 0..4 {
+        let site = bridge_tests::Site::new();
+        let path = format!("next{i}");
+        // Alternate sites so the next document can commit while the
+        // previous site's JavaScript is waiting on the sheet.
+        let mut url = site.url(&path);
+        if i % 2 == 1 {
+            url = url.replace("127.0.0.1", "localhost");
+        }
+        p.js(&format!(
+            "setTimeout(() => location.assign('{url}'), 0), 'ok'"
+        ));
+        let request = site.request(&mut p, &path);
+        p.driver.hold_next_alert();
+        let message = format!("Notice {i}");
+        p.js(&format!("setTimeout(() => alert('{message}'), 0), 'ok'"));
+        assert!(p.driver.pump_until(WAIT, |d| d
+            .last_alert()
+            .is_some_and(|a| a.informativeText().to_string() == message)));
+        match i {
+            0 => p.driver.run_for(Duration::from_millis(3250)),
+            1 => p.driver.run_for(Duration::from_millis(1500)),
+            _ => {}
+        }
+        bridge_tests::respond(request, "<title>Next</title>");
+        let seen = p.seen.clone();
+        assert!(
+            p.driver.pump_until(WAIT, |_| seen
+                .navigated
+                .borrow()
+                .iter()
+                .any(|u| u.ends_with(&path))),
+            "no commit for {url}"
+        );
+        p.wait_loaded(&path);
+    }
+    p.js("alert('Muted'), 'ok'");
+    assert_eq!(p.driver.presented_dialogs().len(), 4);
+}
+
+fn web_app_load_does_not_wait_for_the_pages_dialogs() {
+    let mut p = open(None);
+    let window = p.driver.window(p.window).unwrap();
+    // Ask again and again, with the page's own way out already pending.
+    let held = |p: &mut Page, message: &str| {
+        let site = bridge_tests::Site::new();
+        let url = site.url("own");
+        p.js(&format!(
+            "setTimeout(() => location.assign('{url}'), 0), 'ok'"
+        ));
+        let request = site.request(p, "own");
+        p.driver.hold_next_alert();
+        p.js(&format!(
+            "setTimeout(() => {{ for (let i = 0; i < 20; i++) confirm('{message}'); }}, 0), 'ok'"
+        ));
+        assert!(p.driver.pump_until(WAIT, |d| d
+            .last_alert()
+            .is_some_and(|a| a.informativeText().to_string() == message)));
+        (site, request)
+    };
+    let pending = held(&mut p, "First");
+    p.driver.run_for(Duration::from_millis(300));
+    assert!(window.attachedSheet().is_some(), "not for the page's own");
+    // Not through the button, which the sheet blocks.
+    p.url.set(file_url(&p.dir, "c.html"));
+    let batch = p.driver.core().flush();
+    p.driver.apply(batch);
+    p.wait_loaded("c.html");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| window.attachedSheet().is_none()));
+    assert_eq!(p.driver.presented_dialogs().len(), 1);
+    drop(pending);
+
+    let pending = held(&mut p, "Second");
+    p.seen.navigated.borrow_mut().clear();
+    assert!(p.handle.reload());
+    let batch = p.driver.core().flush();
+    p.driver.apply(batch);
+    let seen = p.seen.clone();
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| !seen.navigated.borrow().is_empty()));
+    p.wait_loaded("c.html");
+    assert!(p
+        .driver
+        .pump_until(WAIT, |_| window.attachedSheet().is_none()));
+    assert_eq!(p.driver.presented_dialogs().len(), 2);
+    drop(pending);
+    // The new page can ask.
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(p.js("String(confirm('New'))"), "true");
+}
+
+/// Have the web view show a page of `address`, which needs no server.
+fn become_page_of(p: &mut Page, address: &str) {
+    use objc2_foundation::{NSString, NSURL};
+    let view = p.driver.view(p.id).unwrap();
+    let page = NSString::from_str("<p>A page</p>");
+    let base = NSURL::URLWithString(&NSString::from_str(address)).unwrap();
+    // SAFETY: WKWebView's method; it returns an object or nil.
+    let _: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&view, loadHTMLString: &*page, baseURL: &*base] };
+    let host = address.split("//").nth(1).unwrap();
+    let seen = p.seen.clone();
+    assert!(p.driver.pump_until(WAIT, |_| seen
+        .navigated
+        .borrow()
+        .iter()
+        .any(|url| url.contains(host))));
+}
+
+/// The sheet of `script`, which stays up, and its title.
+fn held_sheet(p: &mut Page, script: &str) -> (Retained<NSAlert>, Retained<NSTextField>) {
+    let before = p.driver.presented_dialogs().len();
+    p.driver.hold_next_alert();
+    p.js(&format!("setTimeout(() => {script}, 0), 'ok'"));
+    assert!(p
+        .driver
+        .pump_until(WAIT, |d| d.presented_dialogs().len() > before));
+    p.driver.run_for(Duration::from_millis(500));
+    let alert = p.driver.last_alert().unwrap();
+    fn find(view: &NSView, text: &str) -> Option<Retained<NSTextField>> {
+        if let Some(field) = view.downcast_ref::<NSTextField>() {
+            if field.stringValue().to_string() == text {
+                return Some(Retained::from(field));
+            }
+        }
+        view.subviews().iter().find_map(|v| find(&v, text))
+    }
+    let content = alert.window().contentView().unwrap();
+    let title = find(&content, &alert.messageText().to_string()).expect("the title");
+    (alert, title)
+}
+
+/// The sheet and the open panel show the whole host that asks, on several lines, and whole labels of its end if even that is not enough.
+fn web_hosts_are_shown_whole() {
+    let mut p = open(None);
+    let [a, b, c, d] = [("a", 63), ("b", 63), ("c", 63), ("d", 61)].map(|(x, n)| x.repeat(n));
+    let long = format!("https://{a}.{b}.{c}.{d}");
+    let many = format!("https://{}evil.test", "bank.example.".repeat(18));
+    for address in [
+        "https://evilabank.example",
+        "https://login-mybank.example",
+        "https://evil-firstbank.example",
+        "https://xn--mybnk-xqa.example",
+        "https://[2001:db8:1234:5678:9abc:def0:1111:2222]:8443",
+        &long,
+        &many,
+    ] {
+        become_page_of(&mut p, address);
+        let shown = |text: &str| match text.replace('\n', "").split_once('…') {
+            None => assert_eq!(text.replace('\n', ""), address),
+            Some((scheme, end)) => {
+                assert!(address.len() > 200, "{text}");
+                assert_eq!(scheme, "https://");
+                assert!(
+                    end.starts_with('.') && end.matches('.').count() >= 3,
+                    "{text}"
+                );
+                assert!(address.ends_with(end), "{text}");
+            }
+        };
+        let (alert, title) = held_sheet(&mut p, r"confirm('line\n'.repeat(60))");
+        shown(&alert.messageText().to_string());
+        // All of it is drawn, and the buttons are on the screen.
+        let has = title.bounds().size;
+        let needs = title.cell().unwrap().cellSizeForBounds(NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(has.width, 10_000.0),
+        ));
+        assert!(needs.height <= has.height + 0.5, "{needs:?} in {has:?}");
+        let sheet = alert.window();
+        let screen = sheet.screen().unwrap().visibleFrame();
+        for button in alert.buttons().iter() {
+            let place = button.convertRect_toView(button.bounds(), None);
+            let place = sheet.convertRectToScreen(place);
+            assert!(
+                place.origin.y >= screen.origin.y
+                    && place.origin.y + place.size.height <= screen.origin.y + screen.size.height,
+                "{place:?} in {screen:?}"
+            );
+        }
+        // SAFETY: the button belongs to the visible sheet on this thread.
+        unsafe { alert.buttons().objectAtIndex(1).performClick(None) };
+        p.driver
+            .pump_until(WAIT, |d| d.attached_sheet(WindowId(1)).is_none());
+
+        p.driver.respond_to_next_file_dialog(None).unwrap();
+        p.js(
+            "(() => { const file = document.createElement('input'); file.type = 'file'; \
+             document.body.append(file); file.click(); return 'ok'; })()",
+        );
+        assert!(p.driver.pump_until(WAIT, |d| {
+            d.last_file_panel().is_some_and(|panel| {
+                panel
+                    .message()
+                    .to_string()
+                    .ends_with(&address[address.len() - 9..])
+            })
+        }));
+        let message = p.driver.last_file_panel().unwrap().message();
+        shown(&message.to_string());
+    }
+}
+
+/// However many marks a page stacks on a character, the title looks the same.
+fn web_marks_stay_off_who_asks() {
+    let picture = |marks: &str| {
+        let mut p = open(None);
+        become_page_of(&mut p, "https://page.test");
+        let (alert, title) =
+            held_sheet(&mut p, &format!("confirm(('x' + {marks} + ' ').repeat(3))"));
+        let content = alert.window().contentView().unwrap();
+        let place = title.convertRect_toView(title.bounds(), Some(&content));
+        let rep = content
+            .bitmapImageRepForCachingDisplayInRect(place)
+            .unwrap();
+        content.cacheDisplayInRect_toBitmapImageRep(place, &rep);
+        let size = (rep.pixelsWide(), rep.pixelsHigh());
+        let pixels: Vec<[f64; 4]> = (0..size.0 * size.1)
+            .map(|i| {
+                let color = rep.colorAtX_y(i % size.0, i / size.0).unwrap();
+                [
+                    color.redComponent(),
+                    color.greenComponent(),
+                    color.blueComponent(),
+                    color.alphaComponent(),
+                ]
+            })
+            .collect();
+        // SAFETY: the button belongs to the visible sheet on this thread.
+        unsafe { alert.buttons().objectAtIndex(0).performClick(None) };
+        (size, pixels)
+    };
+    let clean = picture("''");
+    assert!(clean.1.iter().any(|p| p != &clean.1[0]), "nothing drawn");
+    let marks = [
+        r"'\u0300'.repeat(200)",
+        r"'\u0300\u200d'.repeat(200)",
+        r"'\u20dd'.repeat(200)",
+        r"'\u0489'.repeat(200)",
+        // On a letter that has two already.
+        r"'\u01fa' + '\u0301'.repeat(200)",
+        r"'X' + '\u0301'.repeat(200)",
+    ];
+    for marks in marks {
+        let marked = picture(marks);
+        assert_eq!(clean.0, marked.0);
+        let pairs = clean.1.iter().flatten().zip(marked.1.iter().flatten());
+        let other = pairs.filter(|(a, b)| (*a - *b).abs() > 0.1).count();
+        assert_eq!(other, 0, "{marks} drawn over who asks");
+    }
+}
+
+fn web_restart_preserves_the_pending_reset() {
+    let mut p = muted_page();
+    let site = bridge_tests::Site::new();
+    bridge_tests::Browser::load(&mut p, site.url("pending"));
+    let first = site.request(&mut p, "pending");
+    let view = p.driver.view(p.id).unwrap();
+    super::typed_overrides::end_web_process(&view);
+    let retry = site.request(&mut p, "pending");
+    drop(first);
+    bridge_tests::respond(retry, "<title>Restarted</title>");
+    p.wait_loaded("pending");
+    p.driver.respond_to_next_alert(Some(0));
+    assert_eq!(p.js("String(confirm('New site'))"), "true");
+    assert!(!p.driver.last_alert().unwrap().showsSuppressionButton());
+}
+
+fn web_emoji_layout_is_bounded() {
+    let mut p = open(None);
+    p.driver.respond_to_next_alert(Some(0));
+    let start = std::time::Instant::now();
+    assert_eq!(
+        p.js(r"(() => {
+        const text = '🌎'.repeat(100000);
+        return String(prompt(text, text) === text);
+    })()"),
+        "true"
+    );
+    let elapsed = start.elapsed();
+    // About a second on a free Mac; without the limit on the text, over 30.
+    assert!(elapsed < WAIT, "prompt took {elapsed:?}");
+    let alert = p.driver.last_alert().unwrap();
+    assert!(alert
+        .informativeText()
+        .to_string()
+        .contains("97952 more characters not shown"));
+}
+
+fn shortcut_page(app: App) -> Page {
+    let mut p = open_with_app(None, ButtonRole::Normal, app, true);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.js(r#"(() => {
+        window.keys = [];
+        document.addEventListener('keydown', e => {
+            if (e.metaKey) {
+                keys.push(e.isComposing ? "marked:" + e.key : e.key);
+                if (window.veto) e.preventDefault();
+            }
+        });
+        field.oninput = e => keys.push(e.inputType);
+        return 'ready';
+    })()"#);
+    p
+}
+
+fn send(p: &mut Page, c: char, modifiers: Modifiers) {
+    p.driver
+        .key_press(p.window, Key::Character(c), modifiers)
+        .unwrap();
+}
+
+fn expect_keys(p: &mut Page, expected: &str) {
+    let start = std::time::Instant::now();
+    while p.js("keys.join(',')") != expected && start.elapsed() < WAIT {
+        p.settle(Duration::from_millis(30));
+    }
+    p.settle(Duration::from_millis(120));
+    assert_eq!(p.js("keys.splice(0).join(',')"), expected);
+}
+
+fn web_shortcuts_editor() {
+    use aluminium_core::Shortcut;
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    let mut p = shortcut_page(App::new().menu_bar(move || {
+        let count = count.clone();
+        MenuBar::new().menu(Menu::standard_edit()).menu(
+            Menu::new("File").item(
+                MenuItem::new("Save", move || count.set(count.get() + 1))
+                    .shortcut(Shortcut::primary('s')),
+            ),
+        )
+    }));
+    // An editor with its own history has no native undo entries.
+    p.js("window.veto = true");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    send(&mut p, 'z', Modifiers::PRIMARY | Modifiers::SHIFT);
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    send(&mut p, 'b', Modifiers::PRIMARY);
+    send(&mut p, 's', Modifiers::PRIMARY);
+    expect_keys(&mut p, "z,Z,a,b");
+    assert_eq!(calls.get(), 1);
+    p.driver.choose_menu_item(&["Edit", "Undo"]).unwrap();
+    p.driver.choose_menu_item(&["Edit", "Redo"]).unwrap();
+    expect_keys(&mut p, "z,Z");
+}
+
+// Like a native text field, the web editor gets its editing shortcuts
+// even if the app uses the same key. Unlike a native text field it can
+// hand one back.
+fn web_shortcuts_fallback() {
+    let (mut p, calls) = archive_page();
+    p.js("window.veto = true");
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    expect_keys(&mut p, "a");
+    assert_eq!(calls.get(), 0);
+    p.js("window.veto = false");
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    expect_keys(&mut p, "a");
+    assert_eq!(calls.get(), 1);
+}
+
+fn web_shortcuts_native_history() {
+    // Naming the app installs a shell Edit menu with explicit shortcuts.
+    let mut p = shortcut_page(App::new().name("Editor"));
+    send(&mut p, 'w', Modifiers::NONE);
+    expect_keys(&mut p, "insertText");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    expect_keys(&mut p, "z,historyUndo");
+    assert_eq!(p.js("field.value"), "");
+    send(&mut p, 'z', Modifiers::PRIMARY | Modifiers::SHIFT);
+    expect_keys(&mut p, "Z,historyRedo");
+    assert_eq!(p.js("field.value"), "w");
+    // AppKit may have changed the title to "Undo Typing".
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let edit = app
+        .mainMenu()
+        .unwrap()
+        .itemWithTitle(&NSString::from_str("Edit"))
+        .unwrap()
+        .submenu()
+        .unwrap();
+    edit.update();
+    let undo = edit
+        .itemArray()
+        .iter()
+        .find(|i| i.action() == Some(objc2::sel!(undo:)))
+        .unwrap();
+    assert!(undo.isEnabled());
+    edit.performActionForItemAtIndex(edit.indexOfItem(&undo));
+    expect_keys(&mut p, "z,historyUndo");
+    assert_eq!(p.js("field.value"), "");
+
+    let id = only(&p.driver, WidgetKind::TextInput);
+    p.driver.perform(id, NativeAction::Focus);
+    let input = p
+        .driver
+        .input_view(id)
+        .unwrap()
+        .downcast::<NSTextField>()
+        .unwrap();
+    send(&mut p, 'x', Modifiers::NONE);
+    p.settle(Duration::from_millis(100));
+    assert_eq!(input.stringValue().to_string(), "x");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    p.settle(Duration::from_millis(100));
+    assert_eq!(input.stringValue().to_string(), "");
+    expect_keys(&mut p, "");
+}
+
+fn web_shortcuts_composition() {
+    let mut p = shortcut_page(App::new().name("Editor"));
+    let responder = p.driver.window(p.window).unwrap().firstResponder().unwrap();
+    let current = NSRange::new(isize::MAX as usize, 0);
+    p.js("window.veto = true");
+    // SAFETY: send NSTextInputClient's composition and commit to the
+    // first responder just as an input method does.
+    unsafe {
+        let _: () = msg_send![&*responder, setMarkedText: &*NSString::from_str("ni"),
+            selectedRange: NSRange::new(2,0), replacementRange: current];
+    }
+    expect_keys(&mut p, "insertCompositionText");
+    send(&mut p, 'z', Modifiers::PRIMARY);
+    expect_keys(&mut p, "marked:z");
+    assert_eq!(p.js("field.value"), "ni");
+    // SAFETY: as above.
+    unsafe {
+        let _: () = msg_send![&*responder, insertText: &*NSString::from_str("你"), replacementRange: current];
+    }
+    let start = std::time::Instant::now();
+    while p.js("field.value") != "你" && start.elapsed() < WAIT {
+        p.settle(Duration::from_millis(30));
+    }
+    assert_eq!(p.js("field.value"), "你");
+}
+
+fn archive_page() -> (Page, Rc<std::cell::Cell<i32>>) {
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    let p = shortcut_page(App::new().menu_bar(move || {
+        let count = count.clone();
+        MenuBar::new().menu(
+            Menu::new("View").item(
+                MenuItem::new("Archive", move || count.set(count.get() + 1))
+                    .shortcut(aluminium_core::Shortcut::primary('a')),
+            ),
+        )
+    }));
+    (p, calls)
+}
+
+fn move_to_input(p: &mut Page) -> Retained<objc2_app_kit::NSTextView> {
+    let id = only(&p.driver, WidgetKind::TextInput);
+    p.driver.perform(id, NativeAction::Focus);
+    let field = p
+        .driver
+        .input_view(id)
+        .unwrap()
+        .downcast::<NSTextField>()
+        .unwrap();
+    let editor = field
+        .currentEditor()
+        .unwrap()
+        .downcast::<objc2_app_kit::NSTextView>()
+        .unwrap();
+    editor.setString(&NSString::from_str("untouched"));
+    editor.setSelectedRange(NSRange::new(2, 0));
+    editor
+}
+
+fn command_after_focus_moves() {
+    let (mut p, calls) = archive_page();
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    let editor = move_to_input(&mut p);
+    expect_keys(&mut p, "a");
+    assert_eq!(calls.get(), 1);
+    assert_eq!(editor.selectedRange(), NSRange::new(2, 0));
+    assert_eq!(editor.string().to_string(), "untouched");
+}
+
+fn edit_after_focus_moves() {
+    let mut p = shortcut_page(App::new().name("Editor"));
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    let editor = move_to_input(&mut p);
+    expect_keys(&mut p, "a");
+    assert_eq!(editor.selectedRange(), NSRange::new(2, 0));
+}
+
+fn roles_after_focus_moves() {
+    let mut clicks = Vec::new();
+    for (role, key) in [
+        (ButtonRole::Default, Key::Enter),
+        (ButtonRole::Cancel, Key::Escape),
+    ] {
+        let mut p = open_with_app(None, role, App::new(), true);
+        let count = Rc::new(std::cell::Cell::new(0));
+        let n = count.clone();
+        *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
+        p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+        p.js("(() => {field.blur();window.pressed='';document.onkeydown=e=>window.pressed=e.key;return 'ok'})()");
+        press(&mut p, key);
+        let editor = move_to_input(&mut p);
+        p.driver.pump_until(WAIT, |_| count.get() > 0);
+        p.settle(Duration::from_millis(120));
+        assert!(!p.js("pressed").is_empty(), "{key:?}");
+        clicks.push(count.get());
+        assert_eq!(editor.string().to_string(), "untouched");
+    }
+    assert_eq!(clicks, [1, 1], "Default and Cancel");
+}
+
+// Aluminium buttons do not handle performKeyEquivalent: themselves. Only
+// the second pass through the window's key routing can invoke this one.
+fn button_on_web_resend() {
+    let mut p = shortcut_page(App::new());
+    let count = Rc::new(std::cell::Cell::new(0));
+    let n = count.clone();
+    *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
+    send(&mut p, 'x', Modifiers::PRIMARY);
+    expect_keys(&mut p, "x");
+    assert_eq!(count.get(), 1);
+}
+
+fn resend_in_another_window() {
+    let (mut p, calls) = archive_page();
+    p.run(|| {
+        open_window(Window::new("Other", || Text::new("Other").into()));
+    });
+    let other = p.driver.window(WindowId(2)).unwrap();
+    super::common::make_key(&mut p.driver, p.window);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    send(&mut p, 'a', Modifiers::PRIMARY);
+    other.makeKeyAndOrderFront(None);
+    expect_keys(&mut p, "a");
+    assert!(other.isKeyWindow());
+    assert_eq!(calls.get(), 0);
+}
+
+fn message_on_key(p: &mut Page) {
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    assert_eq!(p.js("(() => {field.blur();document.onkeydown=e=>window.aluminium.postMessage(e.key);return document.activeElement.tagName})()"), "BODY");
+}
+
+fn resend_opened_dialog() {
+    use aluminium_core::components::shell::{AlertAction, Dialog};
+    let mut results = Vec::new();
+    for key in [Key::Enter, Key::Escape] {
+        let mut p = open(None);
+        message_on_key(&mut p);
+        let dialog = Rc::new(RefCell::new(None));
+        let opened = dialog.clone();
+        *p.seen.on_message.borrow_mut() = Some(Box::new(move || {
+            *opened.borrow_mut() = Some(
+                Dialog::new("Confirm", || Text::new("Delete this?"))
+                    .action(AlertAction::default("Delete"))
+                    .action(AlertAction::cancel())
+                    .show(),
+            );
+        }));
+        press(&mut p, key);
+        assert!(p.driver.pump_until(WAIT, |_| dialog.borrow().is_some()));
+        p.settle(Duration::from_millis(500));
+        let handle = dialog.borrow_mut().take().unwrap();
+        results.push(handle.is_open());
+        handle.close();
+    }
+    assert_eq!(
+        results,
+        [true, true],
+        "neither Return nor Escape answers the dialog it opened"
+    );
+}
+
+fn resend_closed_dialog() {
+    use aluminium_core::components::shell::{AlertAction, Dialog, DialogHandle};
+    let (mut p, pressed) = open_with_default_button();
+    let url = file_url(&p.dir, "b.html");
+    let dialog: Rc<RefCell<Option<DialogHandle>>> = Rc::default();
+    let opened = dialog.clone();
+    let seen = p.seen.clone();
+    p.run(move || {
+        let d = opened.clone();
+        let seen = seen.clone();
+        let url = url.clone();
+        *opened.borrow_mut() = Some(
+            Dialog::new("Page", move || {
+                let d = d.clone();
+                let seen = seen.clone();
+                WebView::new(url.clone())
+                    .height(140.0)
+                    .on_navigated(move |url| seen.navigated.borrow_mut().push(url))
+                    .on_message(move |_| d.borrow_mut().take().unwrap().close())
+            })
+            .action(AlertAction::cancel())
+            .show(),
+        );
+    });
+    let n = pressed.clone();
+    *p.action.borrow_mut() = Some(Box::new(move || n.set(n.get() + 1)));
+    p.id = p
+        .driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| {
+            id != p.id
+                && p.driver
+                    .snapshot(id)
+                    .is_some_and(|s| s.kind == WidgetKind::WebView)
+        })
+        .unwrap();
+    p.wait_loaded("b.html");
+    message_on_key(&mut p);
+    press(&mut p, Key::Enter);
+    assert!(p.driver.pump_until(WAIT, |_| dialog.borrow().is_none()));
+    p.settle(Duration::from_millis(500));
+    assert_eq!(
+        pressed.get(),
+        0,
+        "Return reached the button beneath the closed dialog"
+    );
 }

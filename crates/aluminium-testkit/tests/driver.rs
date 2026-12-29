@@ -9,7 +9,7 @@ use aluminium_testkit::{
     run, DriverTarget, Expect, HeadlessDriver, HeadlessTarget, Input, Locator, Motion, Scenario,
     ScenarioTarget, TestDriverExt, WindowAction, WindowReadback,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Wraps the loopback driver, optionally misbehaving.
 struct Faulty {
@@ -28,6 +28,7 @@ struct Faulty {
     stuck: bool,
     /// Report every window as unverifiable.
     no_window_readback: bool,
+    content_limit: Option<(f32, f32)>,
     /// Leave this widget out of the mounted native tree, as a backend that
     /// created it but never attached it to its window.
     unmounted: Option<WidgetId>,
@@ -43,6 +44,20 @@ struct Faulty {
     captures: usize,
     /// Report controls that animate whatever the environment holds.
     animates: bool,
+    /// How long what a page does takes to reach the core, if not at once.
+    page_late: Option<Duration>,
+    /// What pages did that has not reached it yet.
+    under_way: Vec<(Instant, Input)>,
+    /// The web view the two below are about.
+    page: Option<WidgetId>,
+    /// When the first message to it was seen.
+    posted: Option<Instant>,
+    /// How long the page takes to have the messages posted to it, as while
+    /// its process is busy.
+    page_busy: Duration,
+    /// The page gets one message more than was posted to it, this long
+    /// after those.
+    stray: Option<Duration>,
 }
 
 impl Faulty {
@@ -55,12 +70,19 @@ impl Faulty {
             reverse_menus: false,
             stuck: false,
             no_window_readback: false,
+            content_limit: None,
             unmounted: None,
             shifted: None,
             presses: Vec::new(),
             frames: Vec::new(),
             captures: 0,
             animates: true,
+            page_late: None,
+            under_way: Vec::new(),
+            page: None,
+            posted: None,
+            page_busy: Duration::ZERO,
+            stray: None,
         }
     }
 }
@@ -68,6 +90,18 @@ impl Faulty {
 impl BackendTestDriver for Faulty {
     fn pump(&mut self, max: Duration) {
         self.inner.pump(max);
+        while self
+            .under_way
+            .first()
+            .is_some_and(|(at, _)| *at <= Instant::now())
+        {
+            let (_, input) = self.under_way.remove(0);
+            self.inner.input(&input).unwrap();
+        }
+        let posted = self.page.and_then(|id| self.inner.web_messages(id));
+        if posted.is_some_and(|posted| !posted.is_empty()) {
+            self.posted.get_or_insert_with(Instant::now);
+        }
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let mut snapshot = self.inner.snapshot(id)?;
@@ -89,6 +123,9 @@ impl TestDriverExt for Faulty {
             self.inner.perform_window(window, action);
         }
     }
+    fn window_content_limit(&self, _: WindowId) -> Option<(f32, f32)> {
+        self.content_limit
+    }
     fn window(&self, window: WindowId) -> WindowReadback {
         if self.no_window_readback {
             WindowReadback::Unverifiable
@@ -105,6 +142,15 @@ impl TestDriverExt for Faulty {
         }
         match input {
             Input::PointerDown { .. } | Input::PointerUp { .. } if self.ignore_presses => Ok(()),
+            Input::WebNavigate { .. }
+            | Input::WebSetPageTitle { .. }
+            | Input::WebPostFromPage { .. }
+                if self.page_late.is_some() =>
+            {
+                let at = Instant::now() + self.page_late.unwrap();
+                self.under_way.push((at, input.clone()));
+                Ok(())
+            }
             Input::RespondToNextContextMenu(_) if self.ignore_answers => {
                 self.inner.input(&Input::RespondToNextContextMenu(None))
             }
@@ -127,6 +173,18 @@ impl TestDriverExt for Faulty {
             items.reverse();
         }
         Ok(opened)
+    }
+    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+        let mut messages = self.inner.web_messages(id)?;
+        let ready = self.posted.map(|at| at + self.page_busy);
+        if ready.is_none_or(|at| Instant::now() < at) {
+            messages.clear();
+        } else if let (Some(ready), Some(after)) = (ready, self.stray) {
+            if Instant::now() >= ready + after {
+                messages.push("stray".into());
+            }
+        }
+        Some(messages)
     }
     fn controls_animate(&self) -> bool {
         self.animates
@@ -1059,4 +1117,231 @@ fn the_reference_takes_the_size_the_platform_gives_after_a_scale_change() {
         (window.width, window.height, window.scale),
         (512.0, 384.0, 2.0)
     );
+}
+
+/// Cells in as many columns as the window has room for, each row matched by
+/// its place: a change of the width builds some cells again, not all.
+fn wrapping() -> App {
+    use aluminium_core::use_window_size;
+    App::new().window(
+        Window::new("Swatches", || {
+            let size = use_window_size();
+            let columns = memo(move || if size.get().width < 1060.0 { 3 } else { 4 });
+            Dyn::new(move || {
+                let cells: Vec<usize> = (0..12).collect();
+                let rows = cells.chunks(columns.get()).map(|row| {
+                    let row = row.iter().map(|i| Text::new(format!("cell {i}")).into());
+                    Row::new().children(row.collect::<Vec<View>>()).into()
+                });
+                Column::new().children(rows.collect::<Vec<View>>()).into()
+            })
+            .into()
+        })
+        .size(1100.0, 720.0),
+    )
+}
+
+/// The kit playground on CI's 1024-point screens: the platform opens the
+/// window narrower than the app asks for, after its core built the app. The
+/// reference takes the same way there, so their ids name the same widgets.
+/// Built at either size alone, or not told, it is refused.
+#[test]
+fn an_uncompared_reference_takes_the_size_the_platform_opened_a_window_at() {
+    let clamped = || {
+        let mut driver = HeadlessDriver::new(wrapping());
+        let (width, height) = (1024.0, 661.0);
+        driver.perform_window(WindowId(1), &WindowAction::Resize { width, height });
+        driver
+    };
+    let scenario = Scenario::new("opened", wrapping).capture("opened");
+    let mut target = DriverTarget::uncompared(clamped(), wrapping());
+    let report = run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    let layout = &report.captures[0].layout;
+    assert!(layout.contains("1024x661"), "{layout}");
+
+    let mut untold = DriverTarget::new(clamped(), wrapping());
+    untold.compare = false;
+    let error = run(&scenario, &mut untold).expect_err("the reference is wider");
+    assert!(
+        error.message.contains("their ids name different widgets"),
+        "{error}"
+    );
+    // One that builds other widgets is refused at the platform's size too.
+    let mut other = DriverTarget::uncompared(clamped(), removable(0));
+    assert!(run(&scenario, &mut other).is_err());
+    // A compared run still reports the size.
+    let mut compared = DriverTarget::new(clamped(), wrapping());
+    let error = run(&scenario, &mut compared).expect_err("compared");
+    assert!(error.message.contains("content size"), "{error}");
+}
+
+fn opened_at(
+    scenario: &Scenario,
+    room: (f32, f32),
+    (width, height): (f32, f32),
+) -> DriverTarget<Faulty> {
+    let mut driver = Faulty::new(scenario.app());
+    driver.content_limit = Some(room);
+    driver.perform_window(WindowId(1), &WindowAction::Resize { width, height });
+    DriverTarget::new(driver, scenario.app())
+}
+
+#[test]
+fn a_compared_opening_can_fill_either_or_both_sides_of_the_work_area() {
+    let scenario = Scenario::new("opened", wrapping).snapshot("opened");
+    for (room, actual) in [
+        ((1024., 800.), (1024., 720.)),
+        ((1280., 661.), (1100., 661.)),
+        ((1024., 661.), (1024., 661.)),
+        ((1023.5, 660.5), (1024., 661.)),
+    ] {
+        let mut target = opened_at(&scenario, room, actual);
+        run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+#[test]
+fn a_reduced_side_must_fill_the_work_area_with_only_rounding() {
+    let scenario = Scenario::new("opened", wrapping).snapshot("opened");
+    for (room, actual) in [
+        ((1280., 800.), (1024., 720.)),
+        ((1024., 800.), (1024., 719.)),
+        ((1280., 661.), (1099., 661.)),
+        ((1024., 661.), (1023., 661.)),
+        ((1024., 661.), (1024., 660.)),
+        ((1024., 661.), (1101., 661.)),
+        ((1024., 661.), (1084., 661.)),
+        ((1024., 661.), (1029., 661.)),
+        ((1024., 661.), (1028., 661.)),
+        ((1023.49, 661.), (1024., 661.)),
+        ((1024., 660.49), (1024., 661.)),
+        ((1024., 661.), (1024., 666.)),
+        ((1., 1.), (300., 200.)),
+    ] {
+        let mut target = opened_at(&scenario, room, actual);
+        let error = run(&scenario, &mut target).expect_err("wrong opening size");
+        assert!(
+            error.message.contains("content size"),
+            "{room:?} {actual:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_resize_at_step_zero_keeps_the_ids_from_opening_and_cannot_hide_a_wrong_size() {
+    use aluminium_testkit::examples::{scenario, Example};
+    let mut theme = scenario(Example::named("theme-rs"));
+    theme.steps.truncate(1);
+    let mut target = opened_at(&theme, (1024., 800.), (1024., 720.));
+    run(&theme, &mut target).unwrap_or_else(|e| panic!("{e}"));
+
+    // Windows 2025 on a 1024x768 desktop with a 48-pixel taskbar.
+    let mut tracked = opened_at(&theme, (1028., 681.), (1028., 681.));
+    run(&theme, &mut tracked).unwrap_or_else(|e| panic!("{e}"));
+
+    let mut wrong = opened_at(&theme, (1024., 800.), (1024., 719.));
+    let error = run(&theme, &mut wrong).expect_err("height changed too");
+    assert!(error.message.contains("content size"), "{error}");
+}
+
+#[test]
+fn an_opening_mismatch_reports_the_limit_and_keeps_its_classification() {
+    let scenario = Scenario::new("opened", labelled).snapshot("opened");
+    let mut target = opened_at(&scenario, (420., 320.), (420., 319.));
+    let error = run(&scenario, &mut target).expect_err("height below the limit");
+    assert!(error.message.contains("reported limit 420x320"), "{error}");
+    assert_eq!(error.kind.to_string(), "mismatch window1.size");
+}
+
+/// The loop goes idle long before a busy page has a message: the step waits
+/// for the page, and still counts one too many.
+#[test]
+fn web_messages_are_waited_for() {
+    let app = || {
+        App::new().window(
+            Window::new("Web", || {
+                let handle = WebViewHandle::new();
+                let post = handle.clone();
+                Column::new()
+                    .child(Button::new("Post").on_click(move || {
+                        post.post_message("hello");
+                    }))
+                    .child(WebView::new("about:blank").handle(&handle))
+                    .into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let page = || Locator::nth(WidgetKind::WebView, 0);
+    let scenario = Scenario::new("web messages", app)
+        .expect_web_messages(page(), &[])
+        .click("Post")
+        .expect_web_messages(page(), &["hello"]);
+    let run_with = |page_busy, stray| {
+        let mut driver = Faulty::new(scenario.app());
+        (driver.page_busy, driver.stray) = (page_busy, stray);
+        let mut target = DriverTarget::new(driver, scenario.app());
+        target.driver.page = Some(page().resolve(&target.shadow.tree()).unwrap());
+        run(&scenario, &mut target).map_err(Box::new)
+    };
+    // Longer than the look for one too many.
+    let busy = Duration::from_millis(400);
+    run_with(Duration::ZERO, None).unwrap();
+    run_with(busy, None).unwrap();
+    let error = run_with(busy, Some(Duration::from_millis(50))).unwrap_err();
+    assert_eq!(error.step, 2, "{error}");
+    assert!(error.message.contains("stray"), "{error}");
+}
+
+/// What a page reports can reach the app after the step that caused it: the
+/// step waits, and still fails where it never comes.
+#[test]
+fn what_a_page_reports_is_waited_for() {
+    let app = || {
+        App::new().window(
+            Window::new("Web", || {
+                let last = signal(String::from("none"));
+                Column::new()
+                    .child(Text::dynamic(move || format!("web {}", last.get())))
+                    .child(
+                        WebView::new("about:blank")
+                            .on_navigated(move |url| last.set(format!("navigated {url}")))
+                            .on_title_changed(move |t| last.set(format!("title {t}")))
+                            .on_message(move |m| last.set(format!("message {m}"))),
+                    )
+                    .into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let page = || Locator::nth(WidgetKind::WebView, 0);
+    let steps = [
+        Scenario::new("message", app)
+            .web_post_from_page(page(), "ping")
+            .expect_shown("web message ping"),
+        Scenario::new("navigation", app)
+            .web_navigate(page(), "about:blank?page")
+            .expect_shown("web navigated about:blank?page"),
+        Scenario::new("title", app)
+            .web_set_page_title(page(), "Page")
+            .expect_shown("web title Page"),
+    ];
+    for scenario in &steps {
+        let run_with = |late, wait| {
+            let mut driver = Faulty::new(scenario.app());
+            driver.page_late = Some(late);
+            let mut target = DriverTarget::new(driver, scenario.app());
+            target.page_wait = wait;
+            run(scenario, &mut target).map_err(Box::new)
+        };
+        let (soon, long) = (Duration::from_millis(100), Duration::from_secs(10));
+        // The tree is wrong when the step ends and right a little later:
+        // that passes on purpose.
+        run_with(soon, long).unwrap();
+        let error = run_with(long, soon).unwrap_err();
+        assert_eq!(
+            (error.step, error.kind.to_string().as_str()),
+            (0, "mismatch #1.text")
+        );
+    }
 }

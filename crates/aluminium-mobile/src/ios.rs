@@ -7,10 +7,16 @@
 //! * [`IosBackend`] implements [`Backend`]. `run` stores the [`UiCore`] in a
 //!   thread-local, installs a UIKit text measurer, and enters
 //!   `UIApplicationMain` (which never returns on iOS).
-//! * `AluminiumAppDelegate` (the `UIApplicationDelegate`) picks the core back
-//!   up in `application:didFinishLaunchingWithOptions:`, applies the initial
-//!   mutation batch, and shows the window(s).
-//! * Each `CreateWindow` becomes a full-screen `UIWindow` whose root
+//! * `AluminiumAppDelegate` (the `UIApplicationDelegate`) names
+//!   `AluminiumSceneDelegate` as the delegate of every scene. When the first
+//!   scene connects, that delegate picks the core back up, applies the
+//!   initial mutation batch, and shows the window(s). UIKit stops an app
+//!   built with the iOS 27 SDK that does not use scenes.
+//! * There is one scene. If the system disconnects it and connects a new one,
+//!   the windows move to the new one with their state. Any other scene (an
+//!   external display's, or a second one while the first is connected) is
+//!   left empty.
+//! * Each `CreateWindow` becomes a `UIWindow` filling the scene, whose root
 //!   `AluminiumRootViewController` hosts a single plain *content* `UIView`
 //!   pinned to the safe area. All `NativeParent::Window` widgets are
 //!   frame-positioned subviews of that content view. UIKit is y-down with a
@@ -32,14 +38,13 @@
 //!   layout pass (`viewDidLayoutSubviews`), which also fires on rotation and
 //!   split-view changes. Apps that use `use_breakpoint()` restructure
 //!   automatically (`Breakpoint::Compact` is the phone size class).
-//! * **`Mutation::Quit` is a no-op.** iOS applications must not terminate
-//!   themselves: there is no supported API for exiting, and apps that call
-//!   `exit()` are rejected by App Review. The user leaves via the Home
-//!   gesture and the OS suspends/terminates the process. `Quit` therefore
-//!   only marks the batch as final; the run loop keeps serving the (now
-//!   windowless) app until the OS reclaims it.
-//! * **`CloseWindow`** hides the `UIWindow` (`setHidden(true)`); the process
-//!   keeps running, matching the point above.
+//! * **On-screen keyboard**: a keyboard docked at the bottom of the window
+//!   shortens the content view, and the core gets the smaller height as a
+//!   `WindowResized`. The protocol has no separate keyboard inset.
+//! * **`Mutation::Quit`** stops timers and preference observations. The
+//!   OS owns process lifetime and UIKit continues to run.
+//! * **`CloseWindow`** removes the `UIWindow` and makes the newest window left
+//!   key; the process keeps running, matching the point above.
 //! * **Checkbox** — UIKit has no checkbox control. `WidgetKind::Checkbox` is
 //!   composed as a container `UIControl` holding a `UISwitch` plus an
 //!   adjacent `UILabel`. The shared layout engine sizes a checkbox as
@@ -64,7 +69,7 @@
 //!   action's handler block, so programmatic changes and clamps never emit
 //!   `SelectionChanged`.
 //! * **Switch** — a bare `UISwitch`. Its native 51×31 pt footprint cannot be
-//!   resized, so a plain container view owns the protocol frame (40×22 by
+//!   resized, so a plain container view owns the protocol frame (54×24 by
 //!   default) and the switch is scaled (affine transform) and centered
 //!   inside it — the same trick as the composed checkbox's mini-switch,
 //!   with the scale derived from the frame instead of fixed.
@@ -86,6 +91,9 @@
 //! * **Divider** — a plain `UIView` filled with the platform separator
 //!   color. The 1 pt frame the core sends *is* the line, so both
 //!   orientations render identically and a frame flip needs no restyle.
+//! * **WebView** — a `WKWebView`, in `web_view.rs`, over the code shared with
+//!   macOS (`aluminium-apple-web`). While the focus is in a page, the keyboard
+//!   does not shorten the window: WebKit moves the page itself.
 //! * **Programmatic prop sets never echo events**: UIKit does not fire
 //!   `UIControlEvents` for programmatic `setText:`/`setOn:animated:`/
 //!   `setValue:` — `UIStepper` included, for its value, range, and step
@@ -95,32 +103,52 @@
 //!   still protects `handle_event` against a hypothetical synchronous layout
 //!   pass occurring while a batch is being applied.
 
+mod composition;
+mod dialog;
+mod driver;
+mod events;
+mod input;
+mod web_view;
+
+pub use driver::{run_tests, IosTestDriver, PageDialogSnapshot};
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
+use crate::rules::{self, SceneUse, ScreenRect};
 use aluminium_core::{
-    AluError, App, Backend, ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba,
-    Size, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
+    AluError, App, Appearance, Backend, Capabilities, ColorValue, Event, ImageFit, Mutation,
+    NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId,
+    WidgetKind, WindowId,
 };
 use block2::RcBlock;
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
     define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSDictionary, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
+    NSString, NSValue,
+};
 use objc2_ui_kit::{
     NSFontAttributeName, NSLineBreakMode, NSObjectUIAccessibility, NSStringDrawingOptions,
-    NSStringNSExtendedStringDrawing, NSTextAlignment, UIAction, UIActivityIndicatorView,
-    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIButton, UIButtonType,
-    UIColor, UIControl, UIControlContentHorizontalAlignment, UIControlEvents, UIControlState,
-    UIEdgeInsets, UIFont, UIImage, UIImageView, UIKeyboardType, UILabel, UIMenu, UIMenuElement,
-    UIMenuElementState, UIProgressView, UIScreen, UIScrollView, UIScrollViewDelegate, UISlider,
-    UIStepper, UISwitch, UITextBorderStyle, UITextField, UITextInputTraits, UITextView,
-    UITextViewDelegate, UIView, UIViewContentMode, UIViewController, UIWindow,
+    NSStringNSExtendedStringDrawing, NSTextAlignment, NSValueUIGeometryExtensions,
+    UIAccessibilityIdentification, UIAction, UIActivityIndicatorView, UIApplication,
+    UIApplicationDelegate, UIButton, UIButtonType, UIColor, UIControl,
+    UIControlContentHorizontalAlignment, UIControlEvents, UIControlState, UICoordinateSpace,
+    UIEdgeInsets, UIFont, UIImage, UIImageView, UIKeyboardFrameEndUserInfoKey, UIKeyboardType,
+    UIKeyboardWillChangeFrameNotification, UILabel, UIMenu, UIMenuElement, UIMenuElementState,
+    UIProgressView, UIScene, UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate,
+    UISceneSession, UIScrollView, UIScrollViewDelegate, UISlider, UIStepper, UISwitch,
+    UITextBorderStyle, UITextField, UITextFieldTextDidBeginEditingNotification,
+    UITextFieldTextDidEndEditingNotification, UITextView, UITextViewDelegate,
+    UITextViewTextDidBeginEditingNotification, UITextViewTextDidEndEditingNotification,
+    UITraitEnvironment, UIView, UIViewContentMode, UIViewController, UIWindow, UIWindowScene,
+    UIWindowSceneDelegate, UIWindowSceneSessionRoleApplication,
 };
 
 /// Width of the leading "checkbox chrome" column, mirroring the core's
@@ -136,21 +164,42 @@ const CHECKBOX_SWITCH_SCALE: CGFloat = 20.0 / 51.0;
 
 /// `UISwitch`'s fixed native footprint (UIKit ignores frame sizes for it).
 /// A standalone `Switch` is scaled by `frame / native` (capped at 1×) and
-/// centered in its protocol frame, which defaults to 40×22 logical points.
+/// centered in its protocol frame, which defaults to 54×24 logical points.
 const SWITCH_NATIVE_W: CGFloat = 51.0;
 const SWITCH_NATIVE_H: CGFloat = 31.0;
 
 /// Gap between a `NumberInput`'s text field and its trailing `UIStepper`.
 const NUMBER_STEPPER_GAP: CGFloat = 8.0;
 
+const NO_INSETS: UIEdgeInsets = UIEdgeInsets {
+    top: 0.0,
+    left: 0.0,
+    bottom: 0.0,
+    right: 0.0,
+};
+
 /// Leading inset shifting a radio row's title clear of its glyph image
 /// (UIButton renders image and title with no spacing by default).
 const RADIO_TITLE_GAP: CGFloat = 4.0;
 
+/// What starts when the first scene connects.
+enum Pending {
+    /// The app [`Backend::run`] was given.
+    App(UiCore),
+    /// The tests [`run_tests`] was given, which start apps of their own.
+    Tests(Box<dyn FnOnce()>),
+}
+
 thread_local! {
-    /// Hands the [`UiCore`] from [`Backend::run`] to the application
-    /// delegate, which UIKit instantiates for us inside `UIApplicationMain`.
-    static PENDING_CORE: RefCell<Option<UiCore>> = const { RefCell::new(None) };
+    /// Hands what to start to the first scene's delegate, which UIKit
+    /// instantiates for us inside `UIApplicationMain`.
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
+
+    /// The running backend, from the first scene on. UIKit makes a new scene
+    /// delegate per scene, so none of them can own it. Leaked: `exit` runs
+    /// this thread's destructors, which must not release UIKit objects while
+    /// the process is being torn down.
+    static RUNNING: Cell<Option<&'static Rc<Shared>>> = const { Cell::new(None) };
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +351,8 @@ enum NativeWidget {
     /// Separator-colored hairline; the 1 pt frame is the line itself, in
     /// either orientation.
     Divider(Retained<UIView>),
+    /// A `WKWebView` and its state.
+    WebView(Box<web_view::WebView>),
     /// Stand-in for a widget kind this backend does not implement: an empty
     /// view, so frames, props and destroy for its id stay valid.
     Placeholder(Retained<UIView>),
@@ -325,6 +376,7 @@ impl NativeWidget {
             NativeWidget::RadioGroup { container, .. } => container,
             NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(v) => v,
+            NativeWidget::WebView(web) => &web.view,
             NativeWidget::Placeholder(v) => v,
         }
     }
@@ -333,6 +385,9 @@ impl NativeWidget {
 /// One native widget plus the font state needed to recompose `UIFont`s when
 /// `FontSize`/`Bold` arrive independently.
 struct WidgetEntry {
+    input: input::Input,
+    edit: composition::Edit,
+    kind: WidgetKind,
     native: NativeWidget,
     font_size: f32,
     bold: bool,
@@ -341,20 +396,37 @@ struct WidgetEntry {
 /// One `CreateWindow` result: the window, its root controller, and the
 /// safe-area-pinned content view that hosts `NativeParent::Window` widgets.
 struct WindowEntry {
+    appearance: Cell<aluminium_core::WindowAppearance>,
+    reported: Cell<Option<Appearance>>,
     window: Retained<UIWindow>,
     controller: Retained<RootViewController>,
     content: Retained<UIView>,
+    /// Whether it has been shown: a window is, after the batch that made it.
+    shown: Cell<bool>,
 }
 
 /// All backend state, shared (via `Rc`) between the app delegate, the view
 /// controllers, and the event proxy. Main-thread only, like the core.
 struct Shared {
+    repeat: RefCell<Option<input::Repeat>>,
+    focused: Cell<Option<WidgetId>>,
+    pending_focus: Cell<Option<WidgetId>>,
+    pending_window: Cell<Option<WindowId>>,
+    /// What pages ask the user, in order; the first of a window is shown.
+    page_dialogs: RefCell<Vec<Rc<dialog::PageDialog>>>,
+    /// A timer is to look at them.
+    page_dialogs_due: Cell<bool>,
+    timers: RefCell<HashMap<u64, Retained<objc2_foundation::NSTimer>>>,
+    system_appearance: Cell<Option<Appearance>>,
     core: UiCore,
     mtm: MainThreadMarker,
+    /// The connected scene, which new windows are created in. `None` between
+    /// the system disconnecting one and connecting the next.
+    scene: RefCell<Option<Retained<UIWindowScene>>>,
     widgets: RefCell<HashMap<u64, WidgetEntry>>,
     windows: RefCell<HashMap<u32, WindowEntry>>,
-    /// Reverse map from a control's object address to its widget id, for
-    /// target-action sender lookup. Contains only event-emitting views.
+    /// Each widget's outer view, plus target-action senders inside it.
+    /// Used for keyboard order and for mapping actions back to widgets.
     by_ptr: RefCell<HashMap<usize, WidgetId>>,
     /// The single target-action receiver all controls point at.
     proxy: RefCell<Option<Retained<EventProxy>>>,
@@ -363,6 +435,12 @@ struct Shared {
     /// is being applied. Events received meanwhile remain in `pending_events`
     /// for the outer pump to deliver after the current batch.
     dispatching: Cell<bool>,
+    /// Started by [`IosTestDriver`]: a window has the size the app asks for,
+    /// at the scene's origin, and all of it is content.
+    test_driver: bool,
+    /// How many events the core has been given, for the test driver to see
+    /// whether anything happened.
+    dispatches: Cell<u64>,
 }
 
 fn ptr_key(view: &UIView) -> usize {
@@ -400,6 +478,19 @@ fn ui_font(size: f32, bold: bool) -> Retained<UIFont> {
 /// does exactly that and never uses scientific notation.
 fn format_number(value: f64) -> String {
     value.to_string()
+}
+
+/// `field.setKeyboardType(kind)`. UITextField answers the text input traits
+/// by forwarding them, so its class has no such method, and in debug builds
+/// objc2's own `setKeyboardType` panics for that reason.
+fn set_keyboard_type(field: &UITextField, kind: UIKeyboardType) {
+    type Send = unsafe extern "C-unwind" fn(*const UITextField, objc2::runtime::Sel, isize);
+    // SAFETY: the declared signature of `setKeyboardType:` (a void method
+    // taking an NSInteger enum), which UITextField documents it answers.
+    unsafe {
+        let send: Send = std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+        send(field, sel!(setKeyboardType:), kind.0);
+    }
 }
 
 /// Show `value` in a `NumberInput`'s field. Programmatic `setText:` fires no
@@ -455,20 +546,61 @@ fn update_radio_glyphs(rows: &[Retained<UIButton>], selected: usize) {
 }
 
 impl Shared {
-    fn new(core: UiCore, mtm: MainThreadMarker) -> Rc<Self> {
+    fn new(
+        core: UiCore,
+        scene: Retained<UIWindowScene>,
+        test_driver: bool,
+        mtm: MainThreadMarker,
+    ) -> Rc<Self> {
         let shared = Rc::new(Shared {
+            repeat: RefCell::default(),
+            focused: Cell::new(None),
+            pending_focus: Cell::new(None),
+            pending_window: Cell::new(None),
+            page_dialogs: RefCell::default(),
+            page_dialogs_due: Cell::new(false),
+            timers: RefCell::default(),
+            system_appearance: Cell::new(test_driver.then_some(Appearance::Light)),
             core,
             mtm,
+            scene: RefCell::new(Some(scene)),
             widgets: RefCell::new(HashMap::new()),
             windows: RefCell::new(HashMap::new()),
             by_ptr: RefCell::new(HashMap::new()),
             proxy: RefCell::new(None),
             pending_events: RefCell::new(VecDeque::new()),
             dispatching: Cell::new(false),
+            test_driver,
+            dispatches: Cell::new(0),
         });
         let proxy = EventProxy::new(mtm, Rc::downgrade(&shared));
         *shared.proxy.borrow_mut() = Some(proxy);
         shared
+    }
+
+    /// Start `core` in `scene` and make it the running app.
+    fn start(
+        core: UiCore,
+        scene: Retained<UIWindowScene>,
+        test_driver: bool,
+        mtm: MainThreadMarker,
+    ) -> &'static Rc<Self> {
+        let state: &'static Rc<Shared> =
+            Box::leak(Box::new(Shared::new(core, scene, test_driver, mtm)));
+        RUNNING.set(Some(state));
+        state.install_sources();
+
+        // Contract order: the measurer is installed already; now build the
+        // UI, apply the initial batch, then show the window(s). The first
+        // layout pass delivers the real safe-area size via WindowResized.
+        let batch = state.core.init();
+        state.dispatching.set(true);
+        state.apply(batch);
+        state.show_new_windows();
+        state.report_environment();
+        state.dispatching.set(false);
+        state.pump();
+        state
     }
 
     fn proxy(&self) -> Retained<EventProxy> {
@@ -491,23 +623,54 @@ impl Shared {
         }
         loop {
             let event = self.pending_events.borrow_mut().pop_front();
-            let Some(event) = event else { break };
+            let Some(event) = event else {
+                // Apply focus after showing windows. Let the core handle
+                // any loss first, including a newer request from on_focus.
+                if self.scene.borrow().is_some() {
+                    if let Some(id) = self.pending_focus.take() {
+                        if self.can_focus(id) && self.focused.get().is_some_and(|old| old != id) {
+                            self.pending_focus.set(Some(id));
+                            self.lose_focus(self.focused.get().unwrap());
+                        } else {
+                            self.focus(id);
+                        }
+                        continue;
+                    }
+                }
+                break;
+            };
+            self.dispatches.set(self.dispatches.get() + 1);
             let batch = self.core.handle_event(event);
             self.apply(batch);
+            self.show_new_windows();
         }
         self.dispatching.set(false);
     }
 
     /// Apply one mutation batch, strictly in order.
     fn apply(self: &Rc<Self>, batch: Vec<Mutation>) {
+        let mut reveal = Vec::new();
         for mutation in batch {
             match mutation {
-                Mutation::CreateWindow { window, title, .. } => {
+                Mutation::CreateWindow {
+                    window,
+                    title,
+                    width,
+                    height,
+                    appearance,
+                    background,
+                    ..
+                } => {
                     // iOS dictates window geometry: requested/min sizes are
                     // ignored, the window covers the screen, and the real
                     // safe-area size reaches the core via WindowResized on
                     // the first layout pass.
                     self.create_window(window, &title);
+                    self.set_appearance(window, appearance);
+                    self.set_background(window, background);
+                    if self.test_driver {
+                        self.set_window_size(window, width, height);
+                    }
                 }
                 Mutation::SetWindowTitle { window, title } => {
                     let windows = self.windows.borrow();
@@ -525,9 +688,10 @@ impl Shared {
                     kind,
                     parent,
                     props,
+                    before,
                     ..
                 } => {
-                    self.create_widget(id, kind, parent);
+                    self.create_widget(id, kind, parent, before);
                     for prop in props {
                         self.apply_prop(id, prop);
                     }
@@ -543,57 +707,120 @@ impl Shared {
                         _ => debug_assert!(false, "SetScrollContentSize for non-scroll {id}"),
                     }
                 }
+                Mutation::FocusWindow { window } => self.pending_window.set(Some(window)),
+                Mutation::Focus { id } => self.pending_focus.set(Some(id)),
                 Mutation::Destroy { id } => self.destroy_widget(id),
+                Mutation::DecideNavigation {
+                    id,
+                    navigation,
+                    allow,
+                } => self.decide_navigation(id, navigation, allow),
+                Mutation::PostWebMessage { id, message } => self.post_web_message(id, message),
+                Mutation::ReloadWebView { id } => self.reload_web_view(id),
                 Mutation::CloseWindow { window } => {
-                    let windows = self.windows.borrow();
-                    if let Some(entry) = windows.get(&window.0) {
+                    self.cancel_page_dialogs_in(window);
+                    // Out of the map first: UIKit may call back.
+                    let closed = self.windows.borrow_mut().remove(&window.0);
+                    if let Some(entry) = closed {
                         entry.window.setHidden(true);
+                        // The event being handled may come from inside it.
+                        let _ = Retained::autorelease_ptr(entry.window);
+                        let _ = Retained::autorelease_ptr(entry.controller);
+                        if let Some((_, next)) = self.shown_windows().last() {
+                            next.makeKeyWindow();
+                        }
                     } else {
                         debug_assert!(false, "CloseWindow for unknown {window:?}");
                     }
                 }
-                Mutation::Quit => {
-                    // Deliberate no-op. iOS apps must not self-terminate
-                    // (there is no supported exit API and App Review rejects
-                    // programmatic exits); the OS owns process lifetime. The
-                    // core has already torn the UI down at this point.
-                }
+                // UIKit owns the process lifetime even after the core quits.
+                Mutation::Quit => self.stop_sources(),
                 Mutation::ShowFileDialog { id, .. } => {
                     // TODO: implement UIDocumentPickerViewController and
                     // dispatch FileDialogCompleted from its delegate.
                     self.dispatch(Event::FileDialogCompleted { id, path: None });
                 }
-                Mutation::SetWindowAppearance { .. }
-                | Mutation::StartTimer { .. }
-                | Mutation::StopTimer { .. } => {
-                    // Not implemented on the iOS scaffold, which is frozen
-                    // against new protocol work: appearance overrides are
-                    // ignored and timers never tick.
+                Mutation::SetWindowAppearance { window, appearance } => {
+                    self.set_appearance(window, appearance)
+                }
+                Mutation::SetWindowBackground { window, background } => {
+                    self.set_background(window, background)
+                }
+                Mutation::StartTimer { id, ms } => self.start_timer(id, ms),
+                Mutation::StopTimer { id } => self.stop_timer(id),
+                Mutation::ScrollToVisible { id } => reveal.push(id),
+                Mutation::Reorder { id, before } => {
+                    // Moving a responder can synchronously end editing.
+                    let (view, next) = {
+                        let widgets = self.widgets.borrow();
+                        let view = |id: WidgetId| {
+                            widgets
+                                .get(&id.0)
+                                .map(|w| Retained::<UIView>::from(w.native.view()))
+                        };
+                        (view(id), before.and_then(view))
+                    };
+                    if let Some(view) = view {
+                        if let Some(parent) = view.superview() {
+                            if let Some(next) = next {
+                                parent.insertSubview_belowSubview(&view, &next);
+                            } else {
+                                parent.bringSubviewToFront(&view);
+                            }
+                        }
+                    }
                 }
                 other => aluminium_core::unhandled!("uikit", "Mutation", &other),
             }
+        }
+        self.reconcile_focus();
+        self.leave_hidden_pages();
+        for id in reveal {
+            self.scroll_to_visible(id);
         }
     }
 
     fn create_window(self: &Rc<Self>, id: WindowId, title: &str) {
         let mtm = self.mtm;
-        // A classic (non-scene) UIWindow covering the screen. Requires the
-        // app's Info.plist to not declare a UIApplicationSceneManifest,
-        // which is the default for cargo-mobile2 / plain xcodegen projects.
-        // mainScreen/initWithFrame are deprecated in favor of UIScene
-        // equivalents, but they are the correct APIs for the classic
-        // app-delegate lifecycle this backend uses.
-        #[allow(deprecated)]
-        let screen_bounds = UIScreen::mainScreen(mtm).bounds();
-        #[allow(deprecated)]
-        let window = UIWindow::initWithFrame(UIWindow::alloc(mtm), screen_bounds);
+        let scene = self.scene.borrow().clone();
+        let window = input::AppWindow::make(mtm, scene.as_deref());
         let controller = RootViewController::new(
             mtm,
             RootControllerIvars {
                 state: Rc::downgrade(self),
                 window: id.0,
+                keyboard: Cell::new(CGRect::ZERO),
+                overlap: Cell::new(0.0),
+                scale: Cell::new(1.0),
+                size: Cell::new(None),
             },
         );
+        // SAFETY: the controller implements the selectors for these
+        // notifications; the centre does not retain it, and stops sending
+        // when it is deallocated.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &controller,
+                sel!(keyboardWillChangeFrame:),
+                Some(UIKeyboardWillChangeFrameNotification),
+                None,
+            );
+            // With the keyboard up, the focus can go between a native field
+            // and a page without the keyboard's frame changing.
+            for name in [
+                UITextFieldTextDidBeginEditingNotification,
+                UITextFieldTextDidEndEditingNotification,
+                UITextViewTextDidBeginEditingNotification,
+                UITextViewTextDidEndEditingNotification,
+            ] {
+                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                    &controller,
+                    sel!(focusMoved:),
+                    Some(name),
+                    None,
+                );
+            }
+        }
         controller.setTitle(Some(&NSString::from_str(title)));
         window.setRootViewController(Some(&controller));
 
@@ -615,11 +842,28 @@ impl Shared {
                 window,
                 controller,
                 content,
+                shown: Cell::new(false),
+                appearance: Cell::new(aluminium_core::WindowAppearance::System),
+                reported: Cell::new(None),
             },
         );
     }
 
-    fn create_widget(&self, id: WidgetId, kind: WidgetKind, parent: NativeParent) {
+    /// Give a window a size of its own (the test driver only).
+    fn set_window_size(&self, id: WindowId, width: f32, height: f32) {
+        let window = self.windows.borrow().get(&id.0).map(|w| w.window.clone());
+        if let Some(window) = window {
+            window.setFrame(cg_rect(Rect::new(0.0, 0.0, width, height)));
+        }
+    }
+
+    fn create_widget(
+        self: &Rc<Self>,
+        id: WidgetId,
+        kind: WidgetKind,
+        parent: NativeParent,
+        before: Option<WidgetId>,
+    ) {
         let mtm = self.mtm;
         let proxy = self.proxy();
         let target: &AnyObject = &proxy;
@@ -640,11 +884,10 @@ impl Shared {
                         UIControlEvents::TouchUpInside,
                     );
                 }
-                self.by_ptr.borrow_mut().insert(ptr_key(&button), id);
                 NativeWidget::Button(button)
             }
             WidgetKind::TextInput => {
-                let field = UITextField::new(mtm);
+                let field = composition::Field::make(mtm);
                 field.setBorderStyle(UITextBorderStyle::RoundedRect);
                 // SAFETY: as above; the proxy implements both selectors.
                 unsafe {
@@ -659,7 +902,6 @@ impl Shared {
                         UIControlEvents::EditingDidEndOnExit,
                     );
                 }
-                self.by_ptr.borrow_mut().insert(ptr_key(&field), id);
                 NativeWidget::TextInput(field)
             }
             WidgetKind::Checkbox => {
@@ -693,9 +935,7 @@ impl Shared {
                         UIControlEvents::TouchUpInside,
                     );
                 }
-                let mut by_ptr = self.by_ptr.borrow_mut();
-                by_ptr.insert(ptr_key(&switch_), id);
-                by_ptr.insert(ptr_key(&container), id);
+                self.by_ptr.borrow_mut().insert(ptr_key(&switch_), id);
                 NativeWidget::Checkbox {
                     container,
                     switch_,
@@ -714,7 +954,6 @@ impl Shared {
                         UIControlEvents::ValueChanged,
                     );
                 }
-                self.by_ptr.borrow_mut().insert(ptr_key(&slider), id);
                 NativeWidget::Slider(slider)
             }
             WidgetKind::Scroll => {
@@ -722,16 +961,15 @@ impl Shared {
                 NativeWidget::Scroll(scroll)
             }
             WidgetKind::TextArea => {
-                let view = UITextView::new(mtm);
+                let view = composition::Area::make(mtm);
                 // Edits arrive through the delegate rather than
                 // target-action: UITextView is not a UIControl. The proxy
                 // conforms to UITextViewDelegate; textViewDidChange: →
-                // TextChanged (user edits only — programmatic setText: does
+                // TextEdited (user edits only — programmatic setText: does
                 // not call the delegate).
                 // SAFETY: the delegate is stored as a weak reference; the
                 // proxy is retained by `Shared` for the app's lifetime.
                 unsafe { view.setDelegate(Some(ProtocolObject::from_ref(&*proxy))) };
-                self.by_ptr.borrow_mut().insert(ptr_key(&view), id);
                 NativeWidget::TextArea(view)
             }
             WidgetKind::Image => {
@@ -816,7 +1054,7 @@ impl Shared {
                 // NumbersAndPunctuation rather than DecimalPad: the decimal
                 // pad has no minus key, which would make negative ranges
                 // untypeable.
-                field.setKeyboardType(UIKeyboardType::NumbersAndPunctuation);
+                set_keyboard_type(&field, UIKeyboardType::NumbersAndPunctuation);
                 let stepper = UIStepper::initWithFrame(UIStepper::alloc(mtm), CGRect::ZERO);
                 // Adopt the native footprint (~94×32 pt); set_frame reads
                 // these bounds back to scale/center the stepper.
@@ -869,9 +1107,9 @@ impl Shared {
                 view.setUserInteractionEnabled(false);
                 NativeWidget::Divider(view)
             }
+            WidgetKind::WebView => web_view::create(self, id),
             WidgetKind::Surface | WidgetKind::SecureInput => {
-                // Not implemented on the frozen iOS scaffold. A plain view
-                // keeps the id valid and hosts a Surface's children.
+                // A plain view hosts a Surface's children.
                 NativeWidget::Placeholder(UIView::new(mtm))
             }
             other => {
@@ -879,6 +1117,22 @@ impl Shared {
                 NativeWidget::Placeholder(UIView::new(mtm))
             }
         };
+
+        if let NativeWidget::TextInput(field) | NativeWidget::NumberInput { field, .. } = &native {
+            // SAFETY: the shared event proxy implements both actions.
+            unsafe {
+                field.addTarget_action_forControlEvents(
+                    Some(target),
+                    sel!(editingBegan:),
+                    UIControlEvents::EditingDidBegin,
+                );
+                field.addTarget_action_forControlEvents(
+                    Some(target),
+                    sel!(editingEnded:),
+                    UIControlEvents::EditingDidEnd,
+                );
+            }
+        }
 
         // Attach to the native parent. Subviews of a UIScrollView live in
         // its content coordinate space (frames unaffected by scrolling),
@@ -915,15 +1169,23 @@ impl Shared {
                 }
             };
             if let Some(parent_view) = parent_view {
-                parent_view.addSubview(native.view());
+                if let Some(next) = before.and_then(|id| widgets.get(&id.0)) {
+                    parent_view.insertSubview_belowSubview(native.view(), next.native.view());
+                } else {
+                    parent_view.addSubview(native.view());
+                }
             }
         }
 
+        self.by_ptr.borrow_mut().insert(ptr_key(native.view()), id);
         let default_style = TextStyle::default();
         let mut widgets = self.widgets.borrow_mut();
         widgets.insert(
             id.0,
             WidgetEntry {
+                input: Default::default(),
+                edit: Default::default(),
+                kind,
                 native,
                 font_size: default_style.size,
                 bold: default_style.is_bold(),
@@ -933,13 +1195,15 @@ impl Shared {
         // default text style, which the measurer used for layout. Set the
         // font explicitly so rendering matches measurement; Create props may
         // immediately override it via FontSize/Bold.
-        if let Some(entry) = widgets.get(&id.0) {
-            Self::update_font(entry);
-        }
+        drop(widgets);
+        self.update_font(id);
     }
 
     fn destroy_widget(&self, id: WidgetId) {
-        let Some(entry) = self.widgets.borrow_mut().remove(&id.0) else {
+        if self.focused.get() == Some(id) {
+            self.focused.set(None);
+        }
+        let Some(mut entry) = self.widgets.borrow_mut().remove(&id.0) else {
             debug_assert!(false, "Destroy for unknown widget {id}");
             return;
         };
@@ -961,6 +1225,10 @@ impl Shared {
                 }
                 _ => {}
             }
+        }
+        if let NativeWidget::WebView(web) = &mut entry.native {
+            self.cancel_page_dialogs(id, None);
+            web.destroy();
         }
         // The by_ptr borrow is dropped before detaching: removing a
         // first-responder text field can synchronously end editing, and the
@@ -1003,7 +1271,7 @@ impl Shared {
             ));
         }
         if let NativeWidget::Switch { switch_, .. } = &entry.native {
-            // Scale the fixed-size native switch to fit the frame (40×22 by
+            // Scale the fixed-size native switch to fit the frame (54×24 by
             // default) and center it; the cap at 1× means a larger frame
             // just centers the control, per the contract. `center` is in the
             // container's coordinates and is transform-safe.
@@ -1080,6 +1348,40 @@ impl Shared {
     /// Apply one prop to one widget, ignoring props that don't apply to the
     /// widget's kind (per the backend contract).
     fn apply_prop(self: &Rc<Self>, id: WidgetId, prop: Prop) {
+        if let Prop::Hidden(hidden) = prop {
+            let view = self
+                .widgets
+                .borrow()
+                .get(&id.0)
+                .map(|w| Retained::<UIView>::from(w.native.view()));
+            if let Some(view) = view {
+                view.setHidden(hidden);
+            }
+            return;
+        }
+        if let Prop::Enabled(enabled) = prop {
+            if let Some(entry) = self.widgets.borrow_mut().get_mut(&id.0) {
+                entry.input.disabled = !enabled;
+            }
+            // Ending editing calls the field actions synchronously.
+            if !enabled && self.focused.get() == Some(id) {
+                self.lose_focus(id);
+            }
+            // Disabling a number field that is being edited ends the edit,
+            // which commits it (`numberCommitted:`) before `setEnabled`
+            // returns. That reads `widgets`, so nothing is borrowed here.
+            let number = match self.widgets.borrow().get(&id.0).map(|e| &e.native) {
+                Some(NativeWidget::NumberInput { field, stepper, .. }) => {
+                    Some((field.clone(), stepper.clone()))
+                }
+                _ => None,
+            };
+            if let Some((field, stepper)) = number {
+                field.setEnabled(enabled);
+                stepper.setEnabled(enabled);
+                return;
+            }
+        }
         let mut widgets = self.widgets.borrow_mut();
         let Some(entry) = widgets.get_mut(&id.0) else {
             debug_assert!(false, "SetProp for unknown widget {id}");
@@ -1087,15 +1389,53 @@ impl Shared {
         };
 
         match prop {
+            Prop::Focusable(value) => {
+                entry.input.focusable = value;
+                return;
+            }
+            Prop::Clickable(value) => {
+                entry.input.clickable = value;
+                return;
+            }
+            Prop::Modal(value) => {
+                entry.input.modal = value;
+                return;
+            }
+            Prop::ButtonRole(role) => {
+                entry.input.role = Some(role);
+                return;
+            }
+            Prop::KeyEquivalent(key) => {
+                entry.input.shortcut = Some(key);
+                return;
+            }
+            // Keep the write borrow through programmatic setText. A nested
+            // unmarkText then skips reporting it as input (see composition).
+            Prop::Text(ref value) if entry.hold_text(value) => return,
             // Font-affecting props recompose the UIFont from stored state.
             Prop::FontSize(size) => {
                 entry.font_size = size;
-                Self::update_font(entry);
+                drop(widgets);
+                self.update_font(id);
                 return;
             }
             Prop::Bold(bold) => {
                 entry.bold = bold;
-                Self::update_font(entry);
+                drop(widgets);
+                self.update_font(id);
+                return;
+            }
+            Prop::Url(_) | Prop::MaxRestarts(_) => {
+                if let NativeWidget::WebView(web) = &mut entry.native {
+                    web_view::apply_prop(web, prop);
+                }
+                return;
+            }
+            Prop::AccessibilityIdentifier(identifier) => {
+                entry
+                    .native
+                    .view()
+                    .setAccessibilityIdentifier(Some(&NSString::from_str(&identifier)));
                 return;
             }
             // Every other prop this backend knows goes to the per-widget
@@ -1126,7 +1466,6 @@ impl Shared {
             | Prop::CornerRadius(_)
             | Prop::Material(_)
             | Prop::FontFamily(_)
-            | Prop::Clickable(_)
             | Prop::Hoverable(_) => {}
             other => {
                 aluminium_core::unhandled!("uikit", "Prop", &other);
@@ -1426,13 +1765,10 @@ impl Shared {
                         debug_assert!(false, "NumberInput step must be positive, got {step}");
                     }
                 }
-                Prop::Enabled(enabled) => {
-                    field.setEnabled(enabled);
-                    stepper.setEnabled(enabled);
-                }
+                // Enabled is applied above, with nothing borrowed.
                 _ => {}
             },
-            NativeWidget::Divider(_) | NativeWidget::Placeholder(_) => {}
+            NativeWidget::Divider(_) | NativeWidget::WebView(_) | NativeWidget::Placeholder(_) => {}
         }
     }
 
@@ -1580,7 +1916,11 @@ impl Shared {
 
     /// Push the stored (size, bold) font state to whichever subview renders
     /// text for this widget.
-    fn update_font(entry: &WidgetEntry) {
+    fn update_font(&self, id: WidgetId) {
+        let widgets = self.widgets.borrow();
+        let Some(entry) = widgets.get(&id.0) else {
+            return;
+        };
         let font = ui_font(entry.font_size, entry.bold);
         match &entry.native {
             // SAFETY (all arms): passing Some(valid UIFont); nil is never
@@ -1591,9 +1931,17 @@ impl Shared {
                     unsafe { title_label.setFont(Some(&font)) };
                 }
             }
-            NativeWidget::TextInput(field) => field.setFont(Some(&font)),
+            NativeWidget::TextInput(field) | NativeWidget::NumberInput { field, .. } => {
+                let field = field.clone();
+                drop(widgets);
+                field.setFont(Some(&font));
+            }
             NativeWidget::Checkbox { label, .. } => unsafe { label.setFont(Some(&font)) },
-            NativeWidget::TextArea(view) => view.setFont(Some(&font)),
+            NativeWidget::TextArea(view) => {
+                let view = view.clone();
+                drop(widgets);
+                view.setFont(Some(&font));
+            }
             NativeWidget::RadioGroup { rows, .. } => {
                 // The measurer sizes the rows at this font; rows rebuilt
                 // later inherit it via rebuild_radio_rows.
@@ -1603,7 +1951,6 @@ impl Shared {
                     }
                 }
             }
-            NativeWidget::NumberInput { field, .. } => field.setFont(Some(&font)),
             // No text (or, for Select, none the core measures — its frame is
             // a fixed default size and the pop-up title uses the system
             // font), so nothing to keep in sync with the measurer.
@@ -1614,6 +1961,7 @@ impl Shared {
             | NativeWidget::Select { .. }
             | NativeWidget::Switch { .. }
             | NativeWidget::Divider(_)
+            | NativeWidget::WebView(_)
             | NativeWidget::Placeholder(_) => {}
         }
     }
@@ -1623,22 +1971,98 @@ impl Shared {
         self.by_ptr.borrow().get(&ptr_key(sender)).copied()
     }
 
-    /// Show every created window; called once after the initial batch so the
-    /// first paint is fully laid out. The first window becomes key.
-    fn show_windows(&self) {
+    /// Scroll the text control being edited back into view, once the
+    /// keyboard has made its scroll views shorter. (UIKit does this itself
+    /// only for the size a scroll view had when editing began.)
+    fn reveal_focused_text(&self) {
+        let widgets = self.widgets.borrow();
+        let focused = widgets.values().find_map(|entry| {
+            let view: &UIView = match &entry.native {
+                NativeWidget::TextInput(field) => field,
+                NativeWidget::NumberInput { field, .. } => field,
+                NativeWidget::TextArea(view) => view,
+                _ => return None,
+            };
+            view.isFirstResponder().then_some(view)
+        });
+        let Some(focused) = focused else { return };
+        let mut ancestor = focused.superview();
+        while let Some(view) = ancestor {
+            if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+                let rect = focused.convertRect_toView(focused.bounds(), Some(scroll));
+                scroll.scrollRectToVisible_animated(rect, false);
+            }
+            ancestor = view.superview();
+        }
+    }
+
+    /// The windows on screen, oldest first. Retained copies, so that no
+    /// borrow is held while UIKit, which may call back, works on them.
+    fn shown_windows(&self) -> Vec<(u32, Retained<UIWindow>)> {
         let windows = self.windows.borrow();
-        let mut ids: Vec<u32> = windows.keys().copied().collect();
-        ids.sort_unstable();
-        for (i, wid) in ids.iter().enumerate() {
-            let entry = &windows[wid];
-            if i == 0 {
-                entry.window.makeKeyAndVisible();
-            } else {
-                // iOS has no real multi-window story without scenes; extra
-                // windows simply stack above the first, full-screen.
-                entry.window.setHidden(false);
+        let mut shown: Vec<_> = windows
+            .iter()
+            .filter(|(_, entry)| entry.shown.get())
+            .map(|(id, entry)| (*id, entry.window.clone()))
+            .collect();
+        shown.sort_unstable_by_key(|(id, _)| *id);
+        shown
+    }
+
+    /// Show the windows created since the last call, once their batch is
+    /// applied, so that the first paint is fully laid out. Each fills the
+    /// one scene, above the older ones, and the newest is key.
+    fn show_new_windows(&self) {
+        if self.scene.borrow().is_none() {
+            return;
+        }
+        let mut new: Vec<_> = {
+            let windows = self.windows.borrow();
+            let new = windows
+                .iter()
+                .filter(|(_, entry)| !entry.shown.replace(true));
+            new.map(|(id, entry)| (*id, entry.window.clone())).collect()
+        };
+        new.sort_unstable_by_key(|(id, _)| *id);
+        for (_, window) in new {
+            window.makeKeyAndVisible();
+        }
+        if let Some(id) = self.pending_window.take() {
+            let window = self.windows.borrow().get(&id.0).map(|e| e.window.clone());
+            if let Some(window) = window {
+                window.makeKeyAndVisible();
             }
         }
+    }
+
+    /// The scene is gone: let go of it. The windows stay, off screen.
+    fn detach_scene(&self) {
+        self.cancel_all_page_dialogs();
+        self.scene.replace(None);
+        for (_, window) in self.shown_windows() {
+            window.setWindowScene(None);
+        }
+    }
+
+    /// A new scene replaces the one that is gone: its windows come back in
+    /// the same order, the newest key.
+    fn attach_scene(self: &Rc<Self>, scene: &UIWindowScene) {
+        self.scene.replace(Some(Retained::from(scene)));
+        let windows: Vec<_> = {
+            let windows = self.windows.borrow();
+            windows.values().map(|entry| entry.window.clone()).collect()
+        };
+        for window in windows {
+            window.setWindowScene(Some(scene));
+            // Windows created between scenes start with a zero frame.
+            #[allow(deprecated)]
+            window.setFrame(scene.coordinateSpace().bounds());
+        }
+        for (_, window) in self.shown_windows() {
+            window.makeKeyAndVisible();
+        }
+        self.show_new_windows();
+        self.pump();
     }
 }
 
@@ -1661,6 +2085,24 @@ define_class!(
     struct EventProxy;
 
     impl EventProxy {
+        #[unsafe(method(editingBegan:))]
+        fn editing_began(&self, sender: &UITextField) {
+            self.editing(sender, true);
+        }
+
+        #[unsafe(method(editingEnded:))]
+        fn editing_ended(&self, sender: &UITextField) {
+            self.editing(sender, false);
+        }
+
+
+        #[unsafe(method(preferencesChanged:))]
+        fn preferences_changed(&self, _note: &NSNotification) {
+            if let Some(state) = self.ivars().state.upgrade() {
+                state.report_environment();
+            }
+        }
+
         #[unsafe(method(buttonTapped:))]
         fn button_tapped(&self, sender: &UIButton) {
             if let Some(state) = self.ivars().state.upgrade() {
@@ -1674,8 +2116,7 @@ define_class!(
         fn text_edited(&self, sender: &UITextField) {
             if let Some(state) = self.ivars().state.upgrade() {
                 if let Some(id) = state.widget_for(sender) {
-                    let text = sender.text().map(|s| s.to_string()).unwrap_or_default();
-                    state.dispatch(Event::TextChanged { id, text });
+                    state.edited(id);
                 }
             }
         }
@@ -1852,12 +2293,22 @@ define_class!(
     // user-initiated edits, never for programmatic setText:, so this needs
     // no suppression flag either.
     unsafe impl UITextViewDelegate for EventProxy {
+        #[unsafe(method(textViewDidBeginEditing:))]
+        fn text_view_did_begin_editing(&self, sender: &UITextView) {
+            self.editing(sender, true);
+        }
+
+        #[unsafe(method(textViewDidEndEditing:))]
+        fn text_view_did_end_editing(&self, sender: &UITextView) {
+            self.editing(sender, false);
+        }
+
+
         #[unsafe(method(textViewDidChange:))]
         fn text_view_did_change(&self, sender: &UITextView) {
             if let Some(state) = self.ivars().state.upgrade() {
                 if let Some(id) = state.widget_for(sender) {
-                    let text = sender.text().to_string();
-                    state.dispatch(Event::TextChanged { id, text });
+                    state.edited(id);
                 }
             }
         }
@@ -1865,6 +2316,16 @@ define_class!(
 );
 
 impl EventProxy {
+    fn editing(&self, sender: &UIView, focused: bool) {
+        if let Some(state) = self.ivars().state.upgrade() {
+            if let Some(id) = state.widget_for(sender) {
+                if !focused {
+                    state.edited(id);
+                }
+                state.focus_changed(id, focused);
+            }
+        }
+    }
     fn new(mtm: MainThreadMarker, state: Weak<Shared>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ProxyIvars { state });
         // SAFETY: calling NSObject's designated initializer on a freshly
@@ -1878,6 +2339,14 @@ struct RootControllerIvars {
     state: Weak<Shared>,
     /// The protocol window this controller belongs to.
     window: u32,
+    /// Where the keyboard is or is going, in screen coordinates.
+    keyboard: Cell<CGRect>,
+    /// How far it covered the window at the last layout.
+    overlap: Cell<CGFloat>,
+    /// The scale last reported (1.0 until one is).
+    scale: Cell<CGFloat>,
+    /// The content size last reported.
+    size: Cell<Option<CGSize>>,
 }
 
 define_class!(
@@ -1891,6 +2360,15 @@ define_class!(
     struct RootViewController;
 
     impl RootViewController {
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn traits_changed(&self, previous: Option<&objc2_ui_kit::UITraitCollection>) {
+            // SAFETY: forward the UIKit callback to UIViewController.
+            unsafe { let _: () = msg_send![super(self), traitCollectionDidChange: previous]; }
+            if let Some(state) = self.ivars().state.upgrade() {
+                state.report_appearance(WindowId(self.ivars().window));
+            }
+        }
+
         // Fires on the first layout pass after the window is shown, on
         // rotation, and on iPad split-view/slide-over changes — every case
         // where the content geometry changes.
@@ -1910,30 +2388,112 @@ define_class!(
             // underlap the status bar, notch, or home indicator, and report
             // the safe-area size as the window's content size.
             let bounds = view.bounds();
-            let insets = view.safeAreaInsets();
+            let (insets, keyboard, page) = if state.test_driver {
+                (NO_INSETS, 0.0, None)
+            } else {
+                // A dialog moves for its own keyboard.
+                let dialog = state.page_dialog_up(WindowId(window_id));
+                let keyboard = match dialog {
+                    Some(_) => 0.0,
+                    None => self.keyboard_overlap(&view),
+                };
+                let page = (keyboard > 0.0).then(|| state.focus_in_a_page()).flatten();
+                let covered = if page.is_some() { 0.0 } else { keyboard };
+                (view.safeAreaInsets(), covered, page)
+            };
+            let before = self.ivars().overlap.replace(keyboard);
+            let keyboard_grew = keyboard > before;
+            let bottom = insets.bottom.max(keyboard);
             let content_frame = CGRect::new(
                 CGPoint::new(insets.left, insets.top),
                 CGSize::new(
                     (bounds.size.width - insets.left - insets.right).max(0.0),
-                    (bounds.size.height - insets.top - insets.bottom).max(0.0),
+                    (bounds.size.height - insets.top - bottom).max(0.0),
                 ),
             );
             {
                 let windows = state.windows.borrow();
-                if let Some(entry) = windows.get(&window_id) {
-                    entry.content.setFrame(content_frame);
-                }
+                // Closed, and on its way out.
+                let Some(entry) = windows.get(&window_id) else {
+                    return;
+                };
+                entry.content.setFrame(content_frame);
             }
-            state.dispatch(Event::WindowResized {
-                window: WindowId(window_id),
-                width: content_frame.size.width as f32,
-                height: content_frame.size.height as f32,
-            });
+            // SAFETY: a plain getter.
+            let scale = unsafe { view.traitCollection().displayScale() };
+            if scale > 0.0 && self.ivars().scale.replace(scale) != scale {
+                state.dispatch(Event::WindowScaleChanged {
+                    window: WindowId(window_id),
+                    scale: scale as f32,
+                });
+            }
+            if self.ivars().size.replace(Some(content_frame.size)) != Some(content_frame.size) {
+                state.dispatch(Event::WindowResized {
+                    window: WindowId(window_id),
+                    width: content_frame.size.width as f32,
+                    height: content_frame.size.height as f32,
+                });
+            }
+            if keyboard_grew {
+                state.reveal_focused_text();
+            }
+            if let Some(page) = page.filter(|_| before > 0.0) {
+                web_view::reveal_focus(page);
+            }
+        }
+
+        #[unsafe(method(keyboardWillChangeFrame:))]
+        fn keyboard_will_change_frame(&self, note: &NSNotification) {
+            // SAFETY: a valid constant exported by UIKit.
+            let key: &AnyObject = unsafe { UIKeyboardFrameEndUserInfoKey };
+            let frame = note
+                .userInfo()
+                .and_then(|info| info.objectForKey(key))
+                .and_then(|value| value.downcast::<NSValue>().ok());
+            let Some(frame) = frame else { return };
+            // SAFETY: UIKit documents this value as a CGRect.
+            self.ivars().keyboard.set(unsafe { frame.CGRectValue() });
+            if let Some(view) = self.view() {
+                view.setNeedsLayout();
+            }
+        }
+
+        // Laid out once the focus has arrived: a field's end of editing comes
+        // first.
+        #[unsafe(method(focusMoved:))]
+        fn focus_moved(&self, _note: &NSNotification) {
+            if let Some(view) = self.view() {
+                view.setNeedsLayout();
+            }
         }
     }
 );
 
 impl RootViewController {
+    /// How far a docked keyboard covers `view` from the bottom (see
+    /// [`rules::keyboard_overlap`]).
+    fn keyboard_overlap(&self, view: &UIView) -> CGFloat {
+        let Some(window) = view.window() else {
+            return 0.0;
+        };
+        let Some(scene) = window.windowScene() else {
+            return 0.0;
+        };
+        let rect = |r: CGRect| ScreenRect {
+            x: r.origin.x,
+            y: r.origin.y,
+            width: r.size.width,
+            height: r.size.height,
+        };
+        let in_window = view.convertRect_toView(view.bounds(), Some(&window));
+        rules::keyboard_overlap(
+            rect(self.ivars().keyboard.get()),
+            rect(scene.screen().bounds()),
+            // To no window: to screen coordinates.
+            rect(window.convertRect_toWindow(in_window, None)),
+        )
+    }
+
     fn new(mtm: MainThreadMarker, ivars: RootControllerIvars) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ivars);
         // SAFETY: UIViewController's plain `init` is a valid designated
@@ -1942,64 +2502,105 @@ impl RootViewController {
     }
 }
 
-/// Ivars of [`AppDelegate`]. The delegate owns the backend state for the
-/// process lifetime (UIApplication retains its delegate).
-struct DelegateIvars {
-    state: RefCell<Option<Rc<Shared>>>,
-}
-
 define_class!(
     // SAFETY: NSObject has no subclassing requirements; AppDelegate does not
     // implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AluminiumAppDelegate"]
-    #[ivars = DelegateIvars]
     struct AppDelegate;
-
-    impl AppDelegate {
-        // UIApplicationMain instantiates the delegate via alloc/init, so the
-        // ivars must be installed in `init` itself.
-        #[unsafe(method_id(init))]
-        fn init(this: Allocated<Self>) -> Retained<Self> {
-            let this = this.set_ivars(DelegateIvars {
-                state: RefCell::new(None),
-            });
-            // SAFETY: calling NSObject's designated initializer.
-            unsafe { msg_send![super(this), init] }
-        }
-    }
 
     unsafe impl NSObjectProtocol for AppDelegate {}
 
     unsafe impl UIApplicationDelegate for AppDelegate {
-        #[unsafe(method(application:didFinishLaunchingWithOptions:))]
-        fn did_finish_launching(
+        // Names the scene delegate here, so the app's Info.plist need not.
+        #[unsafe(method_id(application:configurationForConnectingSceneSession:options:))]
+        fn configuration_for_scene(
             &self,
             _application: &UIApplication,
-            _launch_options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
-        ) -> bool {
-            let mtm = self.mtm();
-            let core = PENDING_CORE
-                .with(|slot| slot.borrow_mut().take())
-                .expect("IosBackend::run stores the UiCore before UIApplicationMain");
-            let state = Shared::new(core, mtm);
-            *self.ivars().state.borrow_mut() = Some(state.clone());
-
-            // Contract order: measurer was installed in run(); now build the
-            // UI, apply the initial batch, then show the window(s). The
-            // first layout pass delivers the real safe-area size via
-            // WindowResized.
-            let batch = state.core.init();
-            state.dispatching.set(true);
-            state.apply(batch);
-            state.dispatching.set(false);
-            state.pump();
-            state.show_windows();
-            true
+            session: &UISceneSession,
+            _options: &UISceneConnectionOptions,
+        ) -> Retained<UISceneConfiguration> {
+            let configuration = UISceneConfiguration::initWithName_sessionRole(
+                UISceneConfiguration::alloc(self.mtm()),
+                None,
+                &session.role(),
+            );
+            // An external display's scene gets no delegate, so no content:
+            // the display then mirrors the iPad.
+            if is_application(session) {
+                // SAFETY: SceneDelegate conforms to UIWindowSceneDelegate.
+                unsafe { configuration.setDelegateClass(Some(SceneDelegate::class())) };
+            }
+            configuration
         }
     }
 );
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; SceneDelegate does
+    // not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumSceneDelegate"]
+    struct SceneDelegate;
+
+    unsafe impl NSObjectProtocol for SceneDelegate {}
+
+    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
+
+    unsafe impl UISceneDelegate for SceneDelegate {
+        #[unsafe(method(scene:willConnectToSession:options:))]
+        fn scene_will_connect(
+            &self,
+            scene: &UIScene,
+            session: &UISceneSession,
+            _options: &UISceneConnectionOptions,
+        ) {
+            let Some(scene) = scene.downcast_ref::<UIWindowScene>() else {
+                return;
+            };
+            let running = RUNNING.get();
+            let connected = running.map(|state| state.scene.borrow().is_some());
+            match (
+                rules::scene_use(is_application(session), connected),
+                running,
+            ) {
+                (SceneUse::Start, _) => {}
+                (SceneUse::Reattach, Some(state)) => return state.attach_scene(scene),
+                (SceneUse::Reattach, None) | (SceneUse::Ignore, _) => return,
+            }
+            let pending = PENDING
+                .take()
+                .expect("something to start is stored before UIApplicationMain");
+            match pending {
+                Pending::App(core) => {
+                    Shared::start(core, Retained::from(scene), false, self.mtm());
+                }
+                Pending::Tests(tests) => driver::schedule(tests, scene),
+            }
+        }
+
+        #[unsafe(method(sceneDidDisconnect:))]
+        fn scene_did_disconnect(&self, scene: &UIScene) {
+            let Some(state) = RUNNING.get() else { return };
+            let scene: *const UIScene = scene;
+            let ours = state.scene.borrow().as_ref().is_some_and(|ours| {
+                let ours: &UIScene = ours;
+                std::ptr::eq(ours, scene)
+            });
+            if ours {
+                state.detach_scene();
+            }
+        }
+    }
+);
+
+/// Whether `session` is an ordinary application one, which takes touches.
+fn is_application(session: &UISceneSession) -> bool {
+    // SAFETY: a valid constant exported by UIKit.
+    *session.role() == *unsafe { UIWindowSceneSessionRoleApplication }
+}
 
 // ---------------------------------------------------------------------------
 // Public entry points
@@ -2038,11 +2639,45 @@ impl Backend for IosBackend {
             AluError::Backend("IosBackend::run must be called on the main thread".into())
         })?;
         core.set_measurer(UiKitMeasurer::new());
-        PENDING_CORE.with(|slot| *slot.borrow_mut() = Some(core));
-        let delegate_class = NSString::from_class(AppDelegate::class());
-        // Never returns; the delegate picks the core up from PENDING_CORE.
-        UIApplication::main(None, Some(&delegate_class), mtm)
+        core.set_metrics(crate::ios_metrics::IosMetrics);
+        core.set_capabilities(capabilities());
+        run_application(Pending::App(core), mtm)
     }
+}
+
+/// Enter `UIApplicationMain`, which never returns, and start `pending` in the
+/// first scene.
+fn run_application(pending: Pending, mtm: MainThreadMarker) -> ! {
+    PENDING.set(Some(pending));
+    let delegate_class = NSString::from_class(AppDelegate::class());
+    UIApplication::main(None, Some(&delegate_class), mtm)
+}
+
+/// What this backend supports, and nothing else: the core then lowers or
+/// leaves out the rest.
+fn capabilities() -> Capabilities {
+    let mut caps = Capabilities::default();
+    caps.window_focus = true;
+    caps.focus = true;
+    caps.key_events = true;
+    caps.key_equivalents = true;
+    caps.button_roles = true;
+    caps.ime_composition = true;
+    caps.modal_surfaces = true;
+    caps.surface_button_roles = true;
+    caps.surface_key_equivalents = true;
+    caps.timers = true;
+    caps.environment = true;
+    caps.window_appearance_reports = true;
+    caps.window_appearance_override = true;
+    caps.window_background_updates = true;
+    caps.hidden = true;
+    caps.sibling_order = true;
+    caps.window_scale = true;
+    caps.symbol_images = true;
+    caps.web_view = true;
+    caps.web_view_failures = true;
+    caps
 }
 
 /// Run an Aluminium [`App`] as this process's iOS application. Never returns.
@@ -2075,8 +2710,10 @@ impl Backend for IosBackend {
 ///   int main(int argc, char *argv[]) { aluminium_main(); }
 ///   ```
 ///
-/// The app's `Info.plist` must not declare a `UIApplicationSceneManifest`;
-/// this backend uses the classic app-delegate lifecycle.
+/// Keep the `UIApplicationSceneManifest` key in the app's `Info.plist`, with
+/// `UIApplicationSupportsMultipleScenes` false and no scene configurations
+/// (the backend names its own scene delegate). iOS 27 starts an app without
+/// the key too; iOS 17 to 26 have not been tried.
 ///
 /// # Panics
 ///

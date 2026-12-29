@@ -1881,6 +1881,22 @@ pub trait ScenarioTarget {
         Err(crate::native::hooks::missing_readback_named("web_messages"))
     }
 
+    /// The same, waiting, on a real backend, until there are `at_least` or
+    /// none comes: the page is a process of its own, which may be busy.
+    fn wait_for_web_messages(
+        &mut self,
+        id: WidgetId,
+        at_least: usize,
+    ) -> Result<Vec<String>, String> {
+        let _ = at_least;
+        self.web_messages(id)
+    }
+
+    /// Called at the end of a step that did what it should, before its tree
+    /// is checked: wait for what a web page still has to report. By default
+    /// there is nothing to wait for.
+    fn wait_for_pages(&mut self) {}
+
     /// How many load failures web view `id` has reported, waiting, on a
     /// real backend, until there are `at_least` or its loads give up
     /// ([`Step::ExpectWebFailures`]). The default cannot read them back.
@@ -2082,7 +2098,8 @@ pub enum FailureKind {
     /// another widget is another failure. The field is a snapshot field
     /// (`frame`, `text`, `hidden`, ...), a [`Field`], `title` or `size` of
     /// a window, `widget` (missing natively), `retired` (destroyed by the
-    /// app, still present natively) or `open` (a window's open state).
+    /// app, still present natively), `extra` (present only natively) or
+    /// `open` (a window's open state).
     Mismatch(Vec<String>),
     /// An expectation step does not hold.
     Expectation,
@@ -2695,7 +2712,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 messages,
             } => (|| {
                 let id = locator.resolve(&target.tree())?;
-                let have = target.web_messages(id)?;
+                let have = target.wait_for_web_messages(id, messages.len())?;
                 if have == *messages {
                     Ok(())
                 } else {
@@ -3124,6 +3141,9 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 }
             }
         };
+        if outcome.is_ok() {
+            target.wait_for_pages();
+        }
         // The comparison is checked even when the step failed: a step
         // failure (a missing hook, say) must not hide that the platform also
         // disagrees with the reference, so the mismatch decides the kind.

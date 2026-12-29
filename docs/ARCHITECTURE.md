@@ -157,6 +157,7 @@ Android (JNI → `android.widget`) is scaffolded as a design doc. See
 | `aluminium-core`     | Reactivity, views, layout, protocol, headless backend |
 | `aluminium`          | Umbrella: re-exports core, picks the platform backend (`App::run()`) |
 | `aluminium-macos`    | AppKit backend |
+| `aluminium-apple-web` | Internal: the WebKit code the AppKit backend uses and the UIKit one will share |
 | `aluminium-gtk`      | GTK 4 backend |
 | `aluminium-windows`  | Win32 backend |
 | `aluminium-mobile`   | UIKit backend scaffold (iOS), Android design |

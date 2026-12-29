@@ -801,7 +801,12 @@ impl Shared {
     /// `key` with `modifiers`, as if clicked. Returns whether one was
     /// chosen and performed. Without an app bar, AppKit's own key
     /// equivalents handle the standard bar.
-    pub(super) fn perform_menu_shortcut(self: &Rc<Self>, key: Key, modifiers: Modifiers) -> bool {
+    pub(super) fn perform_menu_shortcut(
+        self: &Rc<Self>,
+        key: Key,
+        modifiers: Modifiers,
+        allow_responder: bool,
+    ) -> bool {
         let shortcut = Shortcut::new(key, modifiers);
         let item = {
             let st = self.state.borrow();
@@ -823,6 +828,22 @@ impl Shared {
         if item.action {
             self.menu_bar_item_chosen(item.id);
             return true;
+        }
+        if !allow_responder
+            && matches!(
+                item.role,
+                Some(
+                    MenuRole::Undo
+                        | MenuRole::Redo
+                        | MenuRole::Copy
+                        | MenuRole::Cut
+                        | MenuRole::Paste
+                        | MenuRole::Delete
+                        | MenuRole::SelectAll
+                )
+            )
+        {
+            return false;
         }
         self.perform_role(item.role)
     }

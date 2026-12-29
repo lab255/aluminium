@@ -45,6 +45,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aluminium-apple-web"
+version = "0.1.0"
+dependencies = [
+ "aluminium-core",
+ "aluminium-web-bridge",
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-ui-kit",
+ "objc2-web-kit",
+]
+
+[[package]]
 name = "aluminium-capi"
 version = "0.1.0"
 dependencies = [
@@ -78,6 +92,7 @@ name = "aluminium-gtk"
 version = "0.1.0"
 dependencies = [
  "aluminium-core",
+ "aluminium-web-bridge",
  "gtk4",
  "libadwaita",
  "libc",
@@ -101,6 +116,7 @@ name = "aluminium-macos"
 version = "0.1.0"
 dependencies = [
  "aluminium",
+ "aluminium-apple-web",
  "aluminium-core",
  "block2",
  "objc2",
@@ -117,12 +133,14 @@ dependencies = [
 name = "aluminium-mobile"
 version = "0.1.0"
 dependencies = [
+ "aluminium-apple-web",
  "aluminium-core",
  "block2",
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-ui-kit",
+ "objc2-web-kit",
 ]
 
 [[package]]
@@ -158,6 +176,7 @@ dependencies = [
  "aluminium-core",
  "aluminium-gtk",
  "aluminium-macos",
+ "aluminium-mobile",
  "aluminium-windows",
  "criterion",
  "gtk4",
@@ -166,8 +185,17 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-ui-kit",
  "proptest",
  "windows",
+]
+
+[[package]]
+name = "aluminium-web-bridge"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "url",
 ]
 
 [[package]]
@@ -176,6 +204,8 @@ version = "0.1.0"
 dependencies = [
  "aluminium",
  "aluminium-core",
+ "aluminium-web-bridge",
+ "serde_json",
  "url",
  "webview2-com",
  "windows",
@@ -1254,6 +1284,14 @@ checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
  "hashbrown",
+]
+
+[[package]]
+name = "ipad-rs"
+version = "0.1.0"
+dependencies = [
+ "aluminium",
+ "aluminium-mobile",
 ]
 
 [[package]]

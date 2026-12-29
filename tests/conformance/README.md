@@ -38,13 +38,24 @@ as the failure prints it; quote them in the reason) or `refused` (see `docs/TEST
 * A line naming no scenario or scene, or one without a reason or an owner,
   fails CI, on every OS.
 
-The line ends with the owner (`(owner WS-5)`, or `(owner WS-1, WS-5)`): the
-workstream whose change will remove it. A run prints its expected failures
-by owner. Say in the reason what is missing: a driver hook (see
-`aluminium_testkit::native::hooks`), a backend feature or a limit of the
-run's environment.
+The line ends with the workstream responsible for the fix (`(owner WS-5)`
+or `(owner WS-1, WS-5)`). The header of [`ios.txt`](expected-fail/ios.txt)
+defines the iOS owner tags (`HOST-<n>`). Use `(owner unplanned)` for work
+that has no assigned owner. A run prints its expected failures by owner.
+Explain whether the failure comes from a missing driver hook (see
+`aluminium_testkit::native::hooks`), a missing backend feature or a limit
+of the run's environment.
 
 Each backend's PR edits only its own platform's file.
+
+## `ios/`
+
+The iPad simulator's run: `ios/run-simulator.sh` builds the conformance test as
+an app, launches it once per scenario and checks the outcomes against
+`expected-fail/ios.txt` ([`docs/TESTING.md`](../../docs/TESTING.md#native-conformance)).
+
+A pass there does not always mean that iOS has the feature: the head of
+`expected-fail/ios.txt` names those that pass without it.
 
 ## `uncovered.txt`
 

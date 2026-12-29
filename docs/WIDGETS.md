@@ -743,12 +743,11 @@ Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
   .gap(8).align('center')
 ```
 
-Nothing measures a native switch; its intrinsic size is a fixed 54×24 on
-every platform (the natural `NSSwitch` footprint). A themed one is as wide
-as the track its design kit draws, at least 24 tall. When the native control's own
-size differs from the frame, the backend may center it at its natural size
-rather than stretch it — AppKit does exactly that, since a stretched
-`NSSwitch` draws distorted.
+AppKit measures the switch after applying its control size. The headless
+reference uses the same footprints of 44×20 for Small, 54×24 for Regular
+and 64×28 for Large. If the app gives it a different frame, AppKit centers
+the switch at its natural size because stretching it distorts the drawing.
+A themed switch is as wide as the track its design kit draws, at least 24 tall.
 
 Backends: AppKit `NSSwitch`; GTK `GtkSwitch`; Win32 `BUTTON`
 (`BS_AUTOCHECKBOX` with empty text) — a documented fallback, since Win32
@@ -1456,11 +1455,14 @@ them).
 
 ## iOS-specific notes
 
-The UIKit backend is a code-complete scaffold (compile-checked, never run
-on a device). Beyond the per-widget notes above:
+The UIKit backend runs in the iPad simulator (`examples/ipad-rs`) but has not
+been tried on a device; `crates/aluminium-mobile/README.md` lists what it
+lacks. Beyond the per-widget notes above:
 
-* Requested window size and min-size are ignored — windows are full-screen
+* Requested window size and min-size are ignored — windows fill their scene
   with safe-area-pinned content; the real size arrives via resize events.
+* The on-screen keyboard shortens the window's content, which also arrives as
+  a resize event.
 * Setting a window title only sets the `UIViewController` title; closing a
   window hides it; app quit is a deliberate no-op (iOS apps must not
   self-terminate).
@@ -1745,7 +1747,10 @@ WebView::new("https://example.com")
   new window are denied unless `on_navigation` allows them, and then the
   page loads in the same view.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
-  page; the page calls `window.aluminium.postMessage(text)` to send back.
+  page. The page calls `window.aluminium.postMessage(text)` to send back.
+  Only the main frame of a [trusted document](MIGRATING.md#web-view-messages)
+  can exchange messages. A separate sign-in page gets no messages. The
+  app's page receives the waiting messages when it returns.
 * `.on_load_failed(|failure| …)` hears of a page that could not be loaded,
   with a typed `failure.reason` (`HostNotFound`, `Unreachable`, `TimedOut`,
   `Certificate`, `ProcessEnded`, `EngineUnavailable`, `Other`), its `url`

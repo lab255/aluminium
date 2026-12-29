@@ -42,7 +42,7 @@ use aluminium::components::shell::{
 };
 use aluminium::prelude::*;
 use aluminium::reactive::{create_scope, dispose_scope, run_in_scope, Scope};
-use aluminium::theme::Platform;
+use aluminium::theme::{row_inset, Platform};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -1263,7 +1263,9 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
         .polish_tag("group.title")
     };
     // Without a status bar (GNOME) the count goes under the title.
-    let mut head = VStack::new().spacing(Space::Xs).child(header);
+    // Columns, not `VStack`s, which move a label out by the room its
+    // platform has round the text: a row's labels stay at its inset.
+    let mut head = Column::new().gap(Space::Xs).child(header);
     if !shows_status_bar() {
         let v = visible;
         head = head.child(
@@ -1344,20 +1346,12 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
     if menu {
         list = list.context_menu(|_| note_menu());
     }
-    // On Windows the header starts where the rows' text does (R5-W16):
-    // past the list's border, its inset and a row's. Elsewhere the row
-    // inset already puts it there.
-    let text_edge = use_theme().with(|t| {
-        if t.idiom.platform != Platform::Windows {
-            return t.space(Space::RowInsetHorizontal);
-        }
-        let border = t.components.list.rest.border_width;
-        border.map_or(0.0, |w| w.resolve(t)) + t.space(Space::Xxs) + t.space(Space::Sm)
-    });
+    let (text_edge, height) = (row_text_edge(), list_head_height(false));
     Column::new()
         .grow()
         .child(
             Column::new()
+                .min_height(height)
                 // A small top inset: at compact width the split's Show
                 // Sidebar row above brings its own.
                 .padding(Insets {
@@ -1366,8 +1360,8 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
                     ..Insets::from((Space::RowInsetHorizontal, Space::Control))
                 })
                 .child(
-                    VStack::new()
-                        .spacing(Space::Control)
+                    Column::new()
+                        .gap(Space::Control)
                         .child(head)
                         .child(search_bar),
                 ),
@@ -1376,16 +1370,70 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
         .into()
 }
 
+/// Where the text of the note list's rows starts, from the pane's edge: past
+/// the list's inset and a row's own. The heading over the list starts there
+/// too, on every platform (POL-G21).
+fn row_text_edge() -> f32 {
+    use_theme().with(|t| t.space(Space::Xxs) + row_inset(t, false))
+}
+
+/// How tall the heading over the note list is, on one line; `searching`:
+/// with the search bar under it. What is centred beside the list, not under
+/// the heading, starts as far down (see [`in_pane`]).
+fn list_head_height(searching: bool) -> f32 {
+    let theme = use_theme();
+    let line = |role| theme.type_style(role).line_height;
+    let mut height = line(TextRole::Headline);
+    if !shows_status_bar() {
+        height += theme.with(|t| t.space(Space::Xs)) + line(TextRole::Footnote);
+    }
+    theme.with(|t| {
+        if searching {
+            height += t.metrics.control_height(ControlSize::Regular);
+        }
+        // The inset at the top, the gap before the search bar's slot, which
+        // is there without it too, and the inset at the bottom.
+        t.space(Space::Xs) + height + 2.0 * t.space(Space::Control)
+    })
+}
+
+/// `empty` in the middle of a pane, below its first `top` points. The room
+/// is an empty state's with a message of up to three lines and a button,
+/// whatever this one has: the icons and titles of two panes beside each other then
+/// start at one height, though a message wraps in the narrow one (POL-G22).
+fn in_pane(empty: EmptyState, top: f32) -> View {
+    let theme = use_theme();
+    let style = |role| theme.type_style(role);
+    let text = 2.0 * style(TextRole::LargeTitle).size // the icon, as `EmptyState` draws it
+        + style(TextRole::Title2).line_height
+        + 3.0 * style(TextRole::Body).line_height;
+    let room = theme.with(|t| {
+        let around = 3.0 * t.space(Space::Related) + 2.0 * t.space(Space::Group);
+        text + t.metrics.control_height(ControlSize::Regular) + around
+    });
+    Column::new()
+        .grow()
+        .padding(Insets {
+            top: aluminium::theme::Length::Points(top),
+            // The empty state has a margin of its own at the other sides.
+            ..Insets::from(0.0)
+        })
+        .justify(Justify::Center)
+        .child(Row::new().align(Align::Start).min_height(room).child(empty))
+        .into()
+}
+
 /// What the note list shows while it has no rows: no search results, or
 /// an empty folder.
 fn empty_state(s: &Notes) -> View {
     let query = s.search.get();
     let query = query.trim();
-    if !query.is_empty() {
+    // Under the heading already.
+    let top = 0.0;
+    let empty = if !query.is_empty() {
         EmptyState::new(format!("No Results for “{query}”"))
             .icon("magnifyingglass")
             .message("Check the spelling or try another search.")
-            .into_view()
     } else {
         EmptyState::new("No Notes")
             .icon("folder")
@@ -1393,8 +1441,41 @@ fn empty_state(s: &Notes) -> View {
             .action("New Note", move || {
                 invoke_command(NEW_NOTE);
             })
-            .into_view()
+    };
+    in_pane(empty, top)
+}
+
+/// How far in from its frame each platform's own controls draw their text
+/// without a frame: a text field's, and a text area's. Measured in captures.
+/// Windows' two are the same, to a pixel: there is nothing to make up for.
+fn plain_text_insets(platform: Platform) -> (f32, f32) {
+    match platform {
+        // The field's cell; the text view's line fragment padding.
+        Platform::MacOS => (2.0, 5.0),
+        // The padding of Adwaita's flat entry; a text view has none.
+        Platform::Linux => (2.0, 0.0),
+        _ => (0.0, 0.0),
     }
+}
+
+/// The room the editor adds at both sides of a note's title and of its
+/// body, so their text has one edge (POL-G20): what each lacks of the
+/// wider inset of the two.
+pub fn editor_text_margins(platform: Platform) -> (f32, f32) {
+    let (title, body) = plain_text_insets(platform);
+    let edge = title.max(body);
+    (edge - title, edge - body)
+}
+
+/// `editor` with `side` more room at its left and right.
+fn with_margins(side: f32, editor: impl Into<View>) -> Column {
+    Column::new()
+        .padding(Insets {
+            left: side.into(),
+            right: side.into(),
+            ..Insets::from(0.0)
+        })
+        .child(editor)
 }
 
 /// The editor of the selected note; `leading` (Back at compact width) leads
@@ -1411,7 +1492,9 @@ fn editor(state: &Notes, leading: Option<impl Fn() -> View + 'static>) -> View {
         let text_size = s.text_size.get() as f32;
         let (title, body, date) = (s.clone(), s.clone(), s.clone());
         let (et, eb) = (s.clone(), s.clone());
-        let title_size = use_theme().type_style(TextRole::Title2).size;
+        let theme = use_theme();
+        let title_size = theme.type_style(TextRole::Title2).size;
+        let (title_margin, body_margin) = theme.with(|t| editor_text_margins(t.idiom.platform));
         // The editor is a full-width page: a readable column would leave
         // the pane's sides empty. It does not scroll; its text area does.
         let mut page = Page::new()
@@ -1442,33 +1525,39 @@ fn editor(state: &Notes, leading: Option<impl Fn() -> View + 'static>) -> View {
             .align_text(TextAlign::Center)
             .test_id("editor.date"),
         )
-        .child(
+        .child(with_margins(
+            title_margin,
             TextInput::new()
                 .text(move || title.note(id).map(|n| n.title).unwrap_or_default())
                 .on_input(move |t| et.edit(id, |n| n.title = t))
                 .placeholder("Title")
                 .a11y_label("Title")
                 .test_id("editor.title")
-                // TODO(WS-2): a borderless text style, for a title on
-                // the content background rather than in a field box.
+                // On the page, as the body is: one document, not two
+                // fields (POL-G20).
+                .borderless()
                 // Fill the pane: a text control has a default width.
                 .width_percent(100.0)
                 // The title takes the Title 2 role's size; text inputs
                 // have no text-role setter.
                 .font_size(title_size),
-        )
+        ))
         .child(
-            TextArea::new()
-                .text(move || body.note(id).map(|n| n.body).unwrap_or_default())
-                .on_input(move |t| eb.edit(id, |n| n.body = t))
-                .a11y_label("Note")
-                .test_id("editor.body")
-                // TODO(WS-2): borderless, as the title.
-                // Fill the pane, as the title does.
-                .width_percent(100.0)
-                // The user's text size setting, not a theme value.
-                .font_size(text_size)
-                .grow(),
+            with_margins(
+                body_margin,
+                TextArea::new()
+                    .text(move || body.note(id).map(|n| n.body).unwrap_or_default())
+                    .on_input(move |t| eb.edit(id, |n| n.body = t))
+                    .a11y_label("Note")
+                    .test_id("editor.body")
+                    .borderless()
+                    // Fill the pane, as the title does.
+                    .width_percent(100.0)
+                    // The user's text size setting, not a theme value.
+                    .font_size(text_size)
+                    .grow(),
+            )
+            .grow(),
         )
         .into()
     })
@@ -1476,14 +1565,15 @@ fn editor(state: &Notes, leading: Option<impl Fn() -> View + 'static>) -> View {
     .into()
 }
 
-fn no_selection(_state: &Notes) -> View {
-    EmptyState::new("No Note Selected")
+fn no_selection(state: &Notes) -> View {
+    let empty = EmptyState::new("No Note Selected")
         .icon("square.and.pencil")
         .message("Select a note, or create a new one.")
         .action("New Note", || {
             invoke_command(NEW_NOTE);
-        })
-        .into()
+        });
+    // As far down as the list's own, which is under its heading.
+    in_pane(empty, list_head_height(state.search_bar.get()))
 }
 
 // ---------------------------------------------------------------------------

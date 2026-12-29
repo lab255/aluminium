@@ -35,22 +35,22 @@ window 1 "Lists" 960x640
           Surface #32 [2,38 228x36]
             Image #33 [6,10 16x16]
             Label #34 "Design kit" [28,10 194x16]
-    Scroll #35 [0,0 719x640]
-      Label #36 "Tables" [58,24 604x29]
-      Surface #204 [60,77 600x50]
-      Surface #205 [60,77 0x0] hidden
-      Label #206 "Design" [60,77 0x0] hidden
-      Label #207 "Design" [74,77 0x0] hidden
-      Label #208 "Design" [72,94 47x16]
-      Select #209 [539,85 107x34] selected=0
-      Label #210 "Processes" [58,151 604x16]
-      Table #211 [60,179 600x320]
-      Button #212 "Go to Row 5,000" [60,523 127x34]
-      Label #213 "Nothing opened yet" [191,532 126x16]
-      Label #214 "Empty" [58,581 604x16]
-      Table #215 [60,609 0x0] hidden
-      Image #216 [331,666 57x56]
-      Label #217 "No Downloads" [294,728 131x22]
-      Label #218 "Files you download appear here." [257,756 205x16]
-      Label #219 "A click on a column's header sorts by it; a second click reverses the order. Rows are built only while they are in view." [58,853 604x13]
-      Label #220 "Native tables are coming to macOS, Windows and Linux; until then the platform builds every row, so these 10,000 take a while to appear." [58,890 604x26]
+    Scroll #204 [0,0 719x640]
+      Label #205 "Tables" [58,24 604x29]
+      Surface #206 [60,77 600x50]
+      Surface #207 [60,77 0x0] hidden
+      Label #208 "Design" [60,77 0x0] hidden
+      Label #209 "Design" [74,77 0x0] hidden
+      Label #210 "Design" [72,94 47x16]
+      Select #211 [539,85 107x34] selected=0
+      Label #212 "Processes" [58,151 604x16]
+      Table #213 [60,179 600x320]
+      Button #214 "Go to Row 5,000" [60,523 127x34]
+      Label #215 "Nothing opened yet" [191,532 126x16]
+      Label #216 "Empty" [58,581 604x16]
+      Table #217 [60,609 0x0] hidden
+      Image #218 [331,666 57x56]
+      Label #219 "No Downloads" [294,728 131x22]
+      Label #220 "Files you download appear here." [257,756 205x16]
+      Label #221 "A click on a column's header sorts by it; a second click reverses the order. Rows are built only while they are in view." [58,853 604x13]
+      Label #222 "Native tables are coming to macOS, Windows and Linux; until then the platform builds every row, so these 10,000 take a while to appear." [58,890 604x26]

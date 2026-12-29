@@ -2,6 +2,38 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Web view messages
+
+Web view messages use the origin of the URL the app declares. The main
+frame can leave that origin and return. If the app's own load redirects,
+the landing origin is trusted too only when both URLs use their default
+ports, the hosts match with or without a leading `www.`, and the scheme
+stays the same or changes from HTTP to HTTPS.
+
+**If your URL lands permanently on any other site, declare that site's
+address.** If your app uses sign-in, declare its final HTTPS address,
+including the final host name. For example, use `https://www.example.com`
+if that is where the user returns after signing in. The return trip
+cannot add a trusted origin.
+
+A separate sign-in site can neither send nor receive messages. Messages
+already waiting for the app stay queued for a trusted document. Once the
+app declares a different site, the previous site cannot receive messages
+even if the new load fails or stops.
+
+Each view can queue up to 1,024 messages or 16 MiB of UTF-8 text, whichever
+comes first. This covers sign-in and ordinary loading, even when the page
+never finishes loading. If the newest message would exceed either limit,
+the backend drops it and logs once. `post_message` still returns `true`.
+A smaller message may fit later, so gaps are possible. Before sending
+large data, wait for a "ready" message from the page after it loads.
+
+For local files, `data:`, `about:blank` and custom schemes, access belongs
+to the document the app loaded. A page-initiated reload ends that access
+once it loads.
+Calling the app's `reload()` afterward does not restore it. Set a new
+`Url` to load a document with access again.
+
 ## Non-exhaustive types and `ColorValue`
 
 Several public types are now `#[non_exhaustive]`, so new fields and variants

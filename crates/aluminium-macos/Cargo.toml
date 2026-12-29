@@ -7,10 +7,14 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+web-inspector = ["aluminium-apple-web/web-inspector"]
+
 [dependencies]
 aluminium-core = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+aluminium-apple-web = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
@@ -76,7 +80,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationAction",
     "WKNavigationDelegate",
     "WKUIDelegate",
+    "WKOpenPanelParameters",
     "WKFrameInfo",
+    "WKSecurityOrigin",
     "WKWindowFeatures",
     "WKScriptMessage",
     "WKScriptMessageHandler",

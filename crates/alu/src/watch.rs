@@ -19,7 +19,8 @@ pub struct Timing {
     /// How long nothing may have changed, so that saving many files is one
     /// change and no file is read half-written.
     pub quiet: Duration,
-    /// How long a file has to be gone to count as removed.
+    /// How long a file has to be gone to count as removed, or empty to count
+    /// as emptied: a save may do either first, and write only then.
     pub missing: Duration,
 }
 
@@ -116,8 +117,9 @@ impl Watcher {
                 self.last = now;
             }
         }
-        let gone = self.changed.iter().any(|path| self.seen[path].is_none());
-        let wait = if gone {
+        // Gone or empty: most likely in the middle of a save.
+        let begun = |path| self.seen[path].is_none_or(|(size, ..)| size == 0);
+        let wait = if self.changed.iter().any(begun) {
             self.timing.missing
         } else {
             self.timing.quiet
@@ -221,6 +223,24 @@ mod tests {
         assert_eq!(watcher.look(&paths, now + ms(3130)), None);
         let changed = watcher.look(&paths, now + ms(3160)).expect("that save");
         assert!(watcher.unchanged(&changed));
+    }
+
+    #[test]
+    fn a_file_that_is_empty_for_a_moment_is_being_saved() {
+        let files = Files::new("empty");
+        files.write("a", "1");
+        let (paths, now) = (set(&["a"]), Instant::now());
+        let mut watcher = watching(&files, &paths, now);
+        files.write("a", "");
+        assert_eq!(watcher.look(&paths, now + ms(3000)), None);
+        assert_eq!(watcher.look(&paths, now + ms(3400)), None);
+        files.write("a", "22");
+        assert_eq!(watcher.look(&paths, now + ms(3420)), None);
+        assert_eq!(watcher.look(&paths, now + ms(3450)), Some(paths.clone()));
+        // One that stays empty was emptied.
+        files.write("a", "");
+        assert_eq!(watcher.look(&paths, now + ms(5000)), None);
+        assert_eq!(watcher.look(&paths, now + ms(5500)), Some(paths));
     }
 
     #[test]

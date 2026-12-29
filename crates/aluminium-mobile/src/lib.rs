@@ -1,7 +1,7 @@
 //! # aluminium-mobile
 //!
 //! Mobile backends for [Aluminium](https://github.com/eliotlim/aluminium):
-//! a **code-complete UIKit (iOS) backend** plus a concrete Android design
+//! a **UIKit (iOS) backend** plus a concrete Android design
 //! (see this crate's `README.md`).
 //!
 //! ## The same core, on a phone
@@ -39,17 +39,20 @@
 //! What *does* differ is process shape, and it is contained entirely inside
 //! this crate: iOS owns window geometry (`CreateWindow` sizes are ignored;
 //! real sizes arrive via `WindowResized`), the app never exits
-//! (`Mutation::Quit` is a no-op), and startup runs through
+//! (`Mutation::Quit` stops native event sources), and startup runs through
 //! `UIApplicationMain` rather than a `main` loop the backend writes itself.
 //!
 //! ## What is implemented vs. scaffold
 //!
 //! | Piece | Status |
 //! |-------|--------|
-//! | iOS backend ([`IosBackend`], [`launch`]) | Code-complete against `objc2-ui-kit` 0.3; type-checked, **not yet run on a device/simulator** |
+//! | iOS backend ([`IosBackend`], [`launch`]) | Draws and reacts in the iPad simulator (`examples/ipad-rs`); **not tried on a device**. Gaps are listed in `README.md` |
 //! | Text measurement (`NSString` bounding rects, system font) | Implemented |
 //! | Rotation / split-view resizes → `WindowResized` | Implemented (`viewDidLayoutSubviews`) |
+//! | On-screen keyboard → `WindowResized` | Implemented; not while the focus is in a web page, which WebKit moves itself |
+//! | Web views (`WKWebView`) | Implemented, over `aluminium-apple-web`; a page's `alert`, `confirm` and `prompt` are `UIAlertController`s |
 //! | Safe-area handling (content view inset from notch/home indicator) | Implemented |
+//! | Test driver ([`run_tests`], [`IosTestDriver`]) | Runs the conformance scenarios in the simulator (`tests/conformance/ios/run-simulator.sh`) |
 //! | Android backend | **Design only** — JNI → `android.widget` mapping in `README.md`, no code |
 //!
 //! On non-iOS targets this crate compiles to documentation only; the
@@ -67,6 +70,10 @@
 
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod ios_metrics;
+#[cfg(any(target_os = "ios", test))]
+mod rules;
 
 #[cfg(target_os = "ios")]
-pub use ios::{launch, IosBackend};
+pub use ios::{launch, run_tests, IosBackend, IosTestDriver, PageDialogSnapshot};

@@ -1,0 +1,12 @@
+[package]
+name = "aluminium-web-bridge"
+description = "Internal origin checks for Aluminium's native web views"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+getrandom = "0.4"
+url = "2"

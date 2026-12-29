@@ -19,7 +19,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
+use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics, ScrollMetrics};
 use aluminium_core::protocol::{
     Appearance, ControlSize, DateParts, DateStyle, Rgba, Size, SystemColor, TextMeasurer,
     TextStyle, WidgetKind,
@@ -68,9 +68,11 @@ impl MetricsCache {
 }
 
 /// AppKit's [`PlatformMetrics`] (see the module docs).
+#[derive(Clone)]
 pub(super) struct MacMetrics {
     mtm: MainThreadMarker,
-    cache: MetricsCache,
+    pub(super) cache: MetricsCache,
+    pub(super) scroll: ScrollMetrics,
     measurer: MacTextMeasurer,
 }
 
@@ -86,6 +88,7 @@ impl MacMetrics {
             mtm,
             cache,
             measurer,
+            scroll: scroll_metrics(mtm, objc2_app_kit::NSScroller::preferredScrollerStyle(mtm)),
         }
     }
 
@@ -208,7 +211,7 @@ impl MacMetrics {
             }
             WidgetKind::Switch => {
                 let switch = NSSwitch::new(mtm);
-                switch.setControlSize(control_size);
+                super::button::set_switch_size(&switch, control_size);
                 let fit = switch.fittingSize();
                 if fit.width > 0.0 && fit.height > 0.0 {
                     default.with_default_size(
@@ -244,7 +247,38 @@ fn ns_control_size(size: ControlSize) -> NSControlSize {
     }
 }
 
+/// Conformance uses the reference's control sizes and clock, but AppKit
+/// still takes a real gutter out of a scroll view. The reference shares
+/// these metrics with the native core.
+pub(super) struct ConformanceMetrics(pub(super) ScrollMetrics);
+
+impl PlatformMetrics for ConformanceMetrics {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        DefaultMetrics.control_metrics(kind, size)
+    }
+
+    fn body_font(&self) -> TextStyle {
+        DefaultMetrics.body_font()
+    }
+
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+
+    fn local_now(&self) -> aluminium_core::protocol::DateTime {
+        DefaultMetrics.local_now()
+    }
+
+    fn scroll_metrics(&self) -> ScrollMetrics {
+        self.0
+    }
+}
+
 impl PlatformMetrics for MacMetrics {
+    fn scroll_metrics(&self) -> ScrollMetrics {
+        self.scroll
+    }
+
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         let cached = self
             .cache
@@ -387,21 +421,25 @@ pub(crate) fn sidebar_row_height(mtm: MainThreadMarker) -> f32 {
     (outline.rowHeight() + outline.intercellSpacing().height) as f32
 }
 
-/// The scroll bar's claim on a viewport: `(gutter, overlay)`. Overlay
+/// The scroll bar's claim on a viewport. Overlay
 /// scrollers (the default with a trackpad) take nothing; legacy ones
-/// ("Show scroll bars: Always", or a mouse) take their width. Reported as
-/// `ScrollMetrics` once the core has it (WS-9D).
-pub(crate) fn scroll_gutter(mtm: MainThreadMarker) -> (f32, bool) {
+/// ("Show scroll bars: Always", or a mouse) take their width. Without
+/// that reservation, revealing a child near the right edge also scrolls
+/// the document sideways.
+pub(super) fn scroll_metrics(
+    mtm: MainThreadMarker,
+    style: objc2_app_kit::NSScrollerStyle,
+) -> ScrollMetrics {
     use objc2_app_kit::{NSScroller, NSScrollerStyle};
-    if NSScroller::preferredScrollerStyle(mtm) == NSScrollerStyle::Overlay {
-        return (0.0, true);
+    if style == NSScrollerStyle::Overlay {
+        return ScrollMetrics::OVERLAY;
     }
     let width = NSScroller::scrollerWidthForControlSize_scrollerStyle(
         NSControlSize::Regular,
         NSScrollerStyle::Legacy,
         mtm,
     );
-    (width as f32, false)
+    ScrollMetrics::new(width as f32, false)
 }
 
 /// The text kinds whose first baseline the driver reads back.

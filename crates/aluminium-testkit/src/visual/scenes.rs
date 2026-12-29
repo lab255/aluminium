@@ -117,7 +117,7 @@ pub enum SceneStep {
     /// Capture the window opened last ([`Scenario::capture_newest_window`]).
     CaptureNewestWindow,
     /// Captured headless only on these platforms
-    /// ([`crate::conformance::PLATFORMS`]), for this reason
+    /// ([`crate::conformance::CAPTURED_PLATFORMS`]), for this reason
     /// ([`Scene::headless_only`]).
     HeadlessOnly(String, Vec<String>),
     /// Without `Capabilities::shape_gradients`, headless.
@@ -733,12 +733,12 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             {
                 let mut named = Vec::new();
                 for p in platforms {
-                    let known = crate::conformance::PLATFORMS.contains(&p.text.as_str());
+                    let known = crate::conformance::CAPTURED_PLATFORMS.contains(&p.text.as_str());
                     if p.quoted || !known || named.contains(&p.text) {
                         return Err(format!(
                             "`headless-only`: {:?} is not a platform once ({})",
                             p.text,
-                            crate::conformance::PLATFORMS.join(", ")
+                            crate::conformance::CAPTURED_PLATFORMS.join(", ")
                         ));
                     }
                     named.push(p.text.clone());
