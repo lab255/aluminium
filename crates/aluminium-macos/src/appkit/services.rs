@@ -1,5 +1,5 @@
-//! App-level services (WS-1 Phase D): the clipboard, opening URLs, the
-//! activation policy, and the dispatch of the app-level mutations that the
+//! App-level services (WS-1 Phase D): the clipboard, opening URLs,
+//! announcements, the activation policy, and the dispatch of the app-level mutations that the
 //! web view, log view and status item modules handle.
 //!
 //! **Boundaries the test driver replaces.** Tests must not touch the
@@ -18,13 +18,17 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{ActivationPolicy, Mutation};
+use aluminium_core::protocol::{ActivationPolicy, AnnouncementPriority, Mutation};
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSPasteboardTypeString, NSWorkspace,
+    NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
+    NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityKey,
+    NSAccessibilityPriorityLevel, NSApplication, NSApplicationActivationPolicy, NSPasteboard,
+    NSPasteboardTypeString, NSWorkspace,
 };
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
 use super::app::Shared;
 use super::status_item::StatusItems;
@@ -109,12 +113,47 @@ pub(crate) fn ns_url(url: &str) -> Option<Retained<NSURL>> {
     NSURL::URLWithString(&NSString::from_str(url))
 }
 
+/// `Mutation::Announce`: ask VoiceOver to read `message` out. AppKit wants
+/// the notification posted for the application element
+/// (`NSAccessibilityConstants.h`), so the window it concerns does not
+/// matter: it may be hidden or gone, and nothing is activated or focused.
+/// Without an assistive app nobody hears it.
+fn announce(mtm: MainThreadMarker, message: &str, priority: AnnouncementPriority) {
+    let level = match priority {
+        AnnouncementPriority::Assertive => NSAccessibilityPriorityLevel::High,
+        _ => NSAccessibilityPriorityLevel::Medium,
+    };
+    let text = NSString::from_str(message);
+    let level = NSNumber::new_isize(level.0);
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: the keys and the name are immutable AppKit constants, their
+    // values the string and number AppKit documents for them, and the
+    // element is the application, on the main thread.
+    unsafe {
+        let info = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey],
+            &[&*text as &AnyObject, &*level as &AnyObject],
+        );
+        NSAccessibilityPostNotificationWithUserInfo(
+            &app,
+            NSAccessibilityAnnouncementRequestedNotification,
+            Some(&info),
+        );
+    }
+}
+
 impl Shared {
     /// Apply one of the app-level mutations this phase adds.
     pub(super) fn apply_service_mutation(self: &Rc<Self>, mutation: Mutation) {
         match mutation {
             Mutation::SetClipboardText { text } => self.set_clipboard_text(&text),
             Mutation::OpenUrl { url } => self.open_url(url),
+            Mutation::Announce {
+                message, priority, ..
+            } => {
+                let mtm = self.state.borrow().mtm;
+                announce(mtm, &message, priority);
+            }
             Mutation::SetActivationPolicy { policy } => self.set_activation_policy(policy),
             Mutation::AppendText { id, text } => self.append_log_text(id, &text),
             Mutation::DownloadNavigation { id, navigation } => {

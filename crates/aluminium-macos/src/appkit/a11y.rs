@@ -49,6 +49,13 @@ pub(crate) const LIST_ITEM_SUBROLE: &str = "AXListItem";
 /// The subrole of a log view's text area: WebKit's for ARIA `log`.
 pub(crate) const LOG_SUBROLE: &str = "AXApplicationLog";
 
+/// The subrole of a `Status`: WebKit's for ARIA `status`, a group
+/// (`kAXApplicationStatusSubrole` in HIServices' `AXWebConstants.h`; AppKit
+/// has no constant of its own). The backend posts no
+/// `AXLiveRegionChanged` for it: the app's `announce` reads the message
+/// (`services.rs`), and both would read it twice.
+pub(crate) const STATUS_SUBROLE: &str = "AXApplicationStatus";
+
 /// The NSAccessibility role and subrole for a protocol role.
 pub(super) fn ns_role(
     role: AccessibilityRole,
@@ -98,6 +105,12 @@ pub(super) fn ns_role(
                 return Some((
                     NSAccessibilityGroupRole.retain(),
                     Some(NSString::from_str(LIST_ITEM_SUBROLE)),
+                ))
+            }
+            AccessibilityRole::Status => {
+                return Some((
+                    NSAccessibilityGroupRole.retain(),
+                    Some(NSString::from_str(STATUS_SUBROLE)),
                 ))
             }
             other => {

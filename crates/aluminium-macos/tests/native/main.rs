@@ -20,6 +20,7 @@ mod macos {
     mod alert_behavior;
     mod alert_suppression;
     mod animation;
+    mod announce;
     mod app_menu;
     mod appearance;
     mod cell_grid;
@@ -136,6 +137,7 @@ mod macos {
         tests.extend_from_slice(hooks::TESTS);
         tests.extend_from_slice(legacy::TESTS);
         tests.extend_from_slice(log_view::TESTS);
+        tests.extend_from_slice(announce::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(metrics::TESTS);

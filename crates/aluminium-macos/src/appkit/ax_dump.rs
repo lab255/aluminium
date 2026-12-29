@@ -30,6 +30,7 @@ use super::widget::NativeWidget;
 fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
     Some(match (role, subrole) {
         ("AXGroup", Some(super::a11y::LIST_ITEM_SUBROLE)) => "list-item",
+        ("AXGroup", Some(super::a11y::STATUS_SUBROLE)) => "status",
         ("AXGroup", _) => "group",
         ("AXStaticText", _) => "text",
         ("AXHeading", _) => "heading",
