@@ -328,7 +328,7 @@ After the desktop tests, `native (macos-26)` runs
 runtime with an available iPad (iOS 17 or later). CI sets
 `ALUMINIUM_IOS_HARNESS=conformance-bin/conformance` to reuse the executable
 Mac harness from `check`. Without that variable the script builds both
-the Mac harness and the simulator app. The step has 20 minutes.
+the Mac harness and the simulator app. The step has 30 minutes.
 A missing compatible simulator, a timeout or a test failure fails the
 native job and `ci-ok`. Download the `ios-simulator` artifact for the
 failure log.

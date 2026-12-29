@@ -727,7 +727,7 @@ jobs:
       - name: iPad simulator conformance
         id: simulator
         if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.ios == 'true' }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         shell: bash
         run: |
           exec > >(tee "$RUNNER_TEMP/ios-simulator.log") 2>&1

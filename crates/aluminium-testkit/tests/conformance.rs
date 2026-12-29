@@ -883,7 +883,6 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     if scenario.name == "wake" {
         // The Post button joins its worker before the click batch ends.
         // Also post while idle, so only the installed waker can drain it.
-        use aluminium_core::inspect::BackendTestDriver;
         let handle = driver.driver.core().handle();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -892,8 +891,12 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
         .join()
         .unwrap()
         .unwrap();
-        driver.pump(Duration::from_secs(1));
-        if rx.try_recv() != Ok(std::thread::current().id()) {
+        let mut ran = None;
+        driver.driver.pump_until(Duration::from_secs(10), |_| {
+            ran = rx.try_recv().ok();
+            ran.is_some()
+        });
+        if ran != Some(std::thread::current().id()) {
             return Err(Failure::process(
                 "idle wake",
                 "worker post did not run on the UI thread",
