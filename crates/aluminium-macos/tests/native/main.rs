@@ -38,6 +38,7 @@ mod macos {
     mod lifecycle;
     mod log_view;
     mod measure;
+    mod memory;
     mod menu;
     mod menu_choice;
     mod metrics;
@@ -149,6 +150,7 @@ mod macos {
         tests.extend_from_slice(log_view::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
+        tests.extend_from_slice(memory::TESTS);
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
         tests.extend_from_slice(pickers::TESTS);
