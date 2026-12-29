@@ -876,7 +876,9 @@ impl HeadlessUi {
             .unwrap_or_else(|| panic!("the core did not decide navigation {navigation}"));
         // An allowed request for a new window loads in the same view: a web
         // view never opens windows itself.
-        if allow && never_resolves(url) {
+        if self.downloads.navigation.remove(&navigation) {
+            self.start_download(id, super::DownloadStart::new(url));
+        } else if allow && never_resolves(url) {
             self.fail_load(id, url, WebViewFailureReason::HostNotFound);
         } else if allow {
             let w = self.widgets.get_mut(&id).expect("live");

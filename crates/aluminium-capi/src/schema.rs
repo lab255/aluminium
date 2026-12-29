@@ -30,8 +30,9 @@ use std::fmt::Write as _;
 /// The root types a client sends and receives.
 const ROOTS: [&str; 2] = ["Op", "AppEvent"];
 
-/// Every [`EventMask`] bit, by the name of its constant.
-pub const EVENT_MASK_BITS: [(&str, EventMask); 16] = [
+/// Every [`EventMask`] bit, by the name of its constant. ALL covers
+/// reporting only. DOWNLOADS takes over a decision and requires opting in.
+pub const EVENT_MASK_BITS: [(&str, EventMask); 17] = [
     ("CLICKED", EventMask::CLICKED),
     ("TEXT", EventMask::TEXT),
     ("SUBMITTED", EventMask::SUBMITTED),
@@ -48,6 +49,7 @@ pub const EVENT_MASK_BITS: [(&str, EventMask); 16] = [
     ("POINTER", EventMask::POINTER),
     ("ROWS", EventMask::ROWS),
     ("CELLS", EventMask::CELLS),
+    ("DOWNLOADS", EventMask::DOWNLOADS),
 ];
 
 /// Trace the vocabulary into a registry of every named type.
@@ -126,6 +128,9 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         MenuPresentation,
         ScrollBars,
         WebViewFailureReason,
+        aluminium_core::DownloadAnswer,
+        aluminium_core::WebDownloadState,
+        aluminium_core::WebDownloadFailure,
         SurfaceRole,
         Icon,
         PaneRole,

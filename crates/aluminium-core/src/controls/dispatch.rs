@@ -432,7 +432,7 @@ fn clone_control(el: &Element) -> Element {
         select_writeback: h.select_writeback.clone(),
         split_writeback: h.split_writeback.clone(),
         on_split: h.on_split.clone(),
-        on_navigation: h.on_navigation.clone(),
+        web: h.web.clone(),
         on_navigated: h.on_navigated.clone(),
         on_title_changed: h.on_title_changed.clone(),
         on_adjust: h.on_adjust.clone(),

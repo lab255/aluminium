@@ -420,6 +420,7 @@ without a frame (test/dev/owners).
 | `DialogHandle.close()` | the dialog | the handle, the code | left out |
 | `Handle.focus()`, `Handle.write()`, `CellGridHandle.update()`, `CellGridHandle.requestFrame()` | the component: `Handle.write()` is every method that `ui.<Kind>.handle()` has beside `focus`, such as `scrollTo` | the handle, the code | left out |
 | `invokeCommand()`, `shell.invokeCommand` | the running version's command | the code | left out |
+| `shell.path` | nothing | no owner needed, it only converts a path to text or an array of the host's path units | |
 | `registerFont()` | the core's fonts | the code | left out |
 | `keep()` | the session's slots. One that a starting version makes is its own until the commit; if the running version makes the same key meanwhile, that one stays, and the starting version is loaded again, once; the second time, or in the third load, it fails | the code | gives what there is; makes nothing |
 | `onReload()` | the session's clean-ups | the code | left out |

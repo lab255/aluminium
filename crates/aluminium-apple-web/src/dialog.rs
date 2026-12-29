@@ -7,7 +7,7 @@
 //! answer: one that is dropped unanswered was cancelled.
 
 use std::cell::Cell;
-use std::net::Ipv4Addr;
+
 use std::ptr;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -302,62 +302,7 @@ impl PageOrigin {
     /// many lines, and so does an IP address.
     pub fn lines(&self, most: usize, fits: impl Fn(&str) -> bool) -> String {
         let Self { scheme, host, port } = self;
-        let on_lines = |cut: &str, host: &str| {
-            // From the end, so that the last line, which is the last to go
-            // out of sight, has as much of the owner's name as it can.
-            let mut lines = vec![port.clone()];
-            let mut rest = host;
-            while !rest.is_empty() {
-                // A separator begins its line, which shows that something is
-                // before it.
-                let start = rest.rfind(['.', ':']).unwrap_or(0);
-                prepend(&mut lines, &rest[start..], &fits);
-                rest = &rest[..start];
-            }
-            prepend(&mut lines, &format!("{scheme}{cut}"), &fits);
-            lines.reverse();
-            lines
-        };
-        let mut lines = on_lines("", host);
-        if !host.contains(':') && host.parse::<Ipv4Addr>().is_err() {
-            // A host can end in a dot, which ends no label of its own.
-            let dots: Vec<_> = host.trim_end_matches('.').match_indices('.').collect();
-            for (dot, _) in dots.iter().take((dots.len() + 1).saturating_sub(KEPT)) {
-                if lines.len() <= most {
-                    break;
-                }
-                lines = on_lines("…", &host[*dot..]);
-            }
-        }
-        lines.join("\n")
-    }
-}
-
-/// How many labels of a host always stay: one more than a public suffix such
-/// as `co.uk` has.
-const KEPT: usize = 3;
-
-/// Put `part` before the last of `lines`, which go upwards, or on a line of its
-/// own, or, if it is longer than one, on as many as it takes.
-fn prepend(lines: &mut Vec<String>, part: &str, fits: &impl Fn(&str) -> bool) {
-    let line = lines.last_mut().expect("a line");
-    let longer = format!("{part}{line}");
-    if fits(&longer) {
-        *line = longer;
-        return;
-    }
-    if fits(part) {
-        lines.push(part.to_owned());
-        return;
-    }
-    for c in part.chars().rev() {
-        let line = lines.last_mut().expect("a line");
-        let longer = format!("{c}{line}");
-        if line.is_empty() || fits(&longer) {
-            *line = longer;
-        } else {
-            lines.push(c.into());
-        }
+        aluminium_core::origin_lines(scheme, port, host, most, fits)
     }
 }
 

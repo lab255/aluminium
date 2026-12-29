@@ -104,9 +104,8 @@ pub(crate) struct Handlers {
     /// the split's own state is written back first, then the user handler.
     pub split_writeback: Option<Rc<dyn Fn(SplitChange)>>,
     pub on_split: Option<Rc<dyn Fn(SplitChange)>>,
-    /// A web view's navigation policy: allow or deny. Without one, the
-    /// default policy allows navigation in place and denies new windows.
-    pub on_navigation: Option<NavigationPolicy>,
+    /// Web policies share one allocation, absent for other controls.
+    pub web: Option<Rc<crate::runtime::downloads::Settings>>,
     pub on_load_failed: Option<Rc<dyn Fn(crate::protocol::WebViewFailure)>>,
     pub on_navigated: Option<Rc<dyn Fn(String)>>,
     pub on_title_changed: Option<Rc<dyn Fn(String)>>,
@@ -292,8 +291,7 @@ impl Handlers {
     }
 }
 
-/// A web view's navigation policy: `true` allows.
-pub(crate) type NavigationPolicy = Rc<dyn Fn(&NavigationRequest) -> bool>;
+pub(crate) type NavigationPolicy = Rc<dyn Fn(&NavigationRequest) -> crate::NavigationAnswer>;
 
 /// See [`Interaction::restyle`].
 pub(crate) type Restyle = Rc<dyn Fn(&mut Style)>;

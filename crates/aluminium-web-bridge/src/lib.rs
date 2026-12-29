@@ -277,6 +277,11 @@ impl Bridge {
         self.logged.set(false);
     }
 
+    /// Whether the current document is entitled to receive app messages.
+    pub fn trusted_document(&self) -> bool {
+        self.recipient().is_some()
+    }
+
     /// Match an engine URL (WebView2 message source or WebKitGTK view URI).
     pub fn matches_url(&self, address: &str) -> bool {
         self.document.as_ref().is_some_and(|doc| {

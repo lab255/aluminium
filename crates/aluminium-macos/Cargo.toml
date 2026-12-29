@@ -14,6 +14,7 @@ web-inspector = ["aluminium-apple-web/web-inspector"]
 aluminium-core = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 aluminium-apple-web = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }

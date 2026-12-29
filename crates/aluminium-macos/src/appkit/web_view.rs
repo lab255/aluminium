@@ -194,6 +194,42 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
 }
 
 impl Host for Shared {
+    fn downloads_enabled(&self) -> bool {
+        self.core.capabilities().web_downloads
+    }
+
+    fn can_begin_download(&self, id: WidgetId, trusted: bool) -> bool {
+        let st = self.state.borrow();
+        let Some(NativeWidget::WebView(view)) = st.widgets.get(&id).map(|e| &e.widget) else {
+            return false;
+        };
+        let total = st
+            .widgets
+            .values()
+            .map(|entry| match &entry.widget {
+                NativeWidget::WebView(web) => web.download_slots_used(),
+                _ => 0,
+            })
+            .sum();
+        self.core
+            .can_begin_download(id, trusted, view.download_slots_used(), total)
+    }
+
+    fn prepare_download(
+        &self,
+        path: &std::path::Path,
+        overwrite: bool,
+        size: Option<u64>,
+    ) -> Result<Box<dyn aluminium_apple_web::DownloadTarget>, aluminium_apple_web::FileError> {
+        let file = super::downloads::prepare(path, overwrite, size)?;
+        if self.state.borrow().test_driver {
+            self.state.borrow_mut().last_download_stage = file
+                .url()
+                .to_file_path()
+                .and_then(|p| p.parent().map(std::path::Path::to_owned));
+        }
+        Ok(file)
+    }
     fn with_web_view(&self, id: WidgetId, f: &mut dyn FnMut(&mut aluminium_apple_web::WebView)) {
         let mut st = self.state.borrow_mut();
         if let Some(NativeWidget::WebView(web)) = st.widgets.get_mut(&id).map(|e| &mut e.widget) {

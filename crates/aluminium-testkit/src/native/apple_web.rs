@@ -25,6 +25,9 @@ pub(super) trait WebDriver: BackendTestDriver + Sized {
     fn loading(&self, id: WidgetId) -> Option<bool>;
     fn failures_reported(&self, id: WidgetId) -> Option<u32>;
     fn navigations_refused(&self, id: WidgetId) -> Option<u32>;
+    fn downloads_ended(&self, _id: WidgetId) -> Option<u64> {
+        None
+    }
 }
 
 /// Implements [`WebDriver`] with the driver's own methods.
@@ -50,6 +53,10 @@ macro_rules! web_driver {
             }
             fn failures_reported(&self, id: WidgetId) -> Option<u32> {
                 self.web_view_failures_reported(id)
+            }
+            #[cfg(target_os = "macos")]
+            fn downloads_ended(&self, id: WidgetId) -> Option<u64> {
+                self.web_view_downloads_ended(id)
             }
             fn navigations_refused(&self, id: WidgetId) -> Option<u32> {
                 self.web_view_navigations_refused(id)
@@ -79,6 +86,7 @@ fn navigate(driver: &mut impl WebDriver, id: WidgetId, url: &str) -> Result<(), 
     // Counted before the script, whose answer is pumped for.
     let failed = driver.failures_reported(id);
     let refused = driver.navigations_refused(id);
+    let downloads = driver.downloads_ended(id);
     run_in_page(driver, id, &format!("location.href = {}", js_string(url)))?;
     // Until the page has loaded, or its load has failed: WebKit shows the new
     // URL as soon as the load starts, and a host that never resolves can take
@@ -88,12 +96,13 @@ fn navigate(driver: &mut impl WebDriver, id: WidgetId, url: &str) -> Result<(), 
         (d.url(id).as_deref() == Some(url) && d.loading(id) == Some(false))
             || d.failures_reported(id) != failed
             || d.navigations_refused(id) != refused
+            || d.downloads_ended(id) != downloads
     });
     if ended {
         return Ok(());
     }
     Err(format!(
-        "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
+        "the page in {id} did not load {url:?}, fail, finish a download or refuse the navigation in {} s",
         WEB_LOAD_WAIT.as_secs()
     ))
 }

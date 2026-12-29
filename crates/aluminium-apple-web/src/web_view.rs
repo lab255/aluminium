@@ -74,6 +74,12 @@ use crate::dialog::{frame_origin, ScriptDialogs};
 use crate::navigation::{load as start, same_url, url_string, NavigationAsk, Navigations};
 use crate::{load_failure, new_web_view, page_text, WKWebView};
 
+pub(crate) mod downloads;
+use objc2_foundation::{NSData, NSURLResponse};
+use objc2_web_kit::{
+    WKDownload, WKDownloadDelegate, WKNavigationResponse, WKNavigationResponsePolicy,
+};
+
 /// The script message handler's name: `window.webkit.messageHandlers.<it>`.
 const HANDLER: &str = "aluminium";
 
@@ -100,6 +106,26 @@ pub enum CommitOrigin {
 
 /// The backend a web view belongs to. A view keeps it weakly.
 pub trait Host {
+    /// A backend that can stage a file and install it at the chosen destination.
+    fn downloads_enabled(&self) -> bool {
+        false
+    }
+    /// Apply the app and view limits, including outstanding policy decisions.
+    fn can_begin_download(&self, _id: WidgetId, _trusted: bool) -> bool {
+        false
+    }
+    fn prepare_download(
+        &self,
+        _path: &std::path::Path,
+        _overwrite: bool,
+        _size: Option<u64>,
+    ) -> Result<Box<dyn downloads::DownloadTarget>, downloads::FileError> {
+        Err((
+            aluminium_core::WebDownloadFailure::Other,
+            "Downloads unavailable".into(),
+        ))
+    }
+
     /// Run `f` on the state of web view `id`, unless the view is gone. The
     /// backend may hold a borrow of its own state while `f` runs: `f` calls
     /// neither the host nor anything that can call the delegate at once.
@@ -252,6 +278,7 @@ pub fn set_calm(calm: Option<Duration>) {
 }
 
 struct DelegateIvars {
+    downloads: std::cell::RefCell<downloads::Transfers>,
     host: Weak<dyn Host>,
     id: WidgetId,
 }
@@ -271,6 +298,28 @@ define_class!(
     unsafe impl NSObjectProtocol for WebDelegate {}
 
     // SAFETY: the methods below match the protocol's signatures.
+    unsafe impl WKDownloadDelegate for WebDelegate {
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn destination(
+            &self,
+            download: &WKDownload,
+            response: &NSURLResponse,
+            name: &NSString,
+            handler: &DynBlock<dyn Fn(*mut NSURL)>,
+        ) {
+            self.destination_requested(download, response, name, handler);
+        }
+        #[unsafe(method(downloadDidFinish:))]
+        fn finished(&self, download: &WKDownload) {
+            self.download_ended(download, None);
+        }
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn failed(&self, download: &WKDownload, error: &NSError, _resume: Option<&NSData>) {
+            self.download_ended(download, Some(error));
+        }
+    }
+
+    // SAFETY: the methods below match the protocol's signatures.
     unsafe impl WKNavigationDelegate for WebDelegate {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_policy(
@@ -279,8 +328,62 @@ define_class!(
             action: &WKNavigationAction,
             handler: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
+            // Choose in this turn, even in a subframe. A blob URL can be
+            // revoked before a deferred navigation decision runs.
+            // SAFETY: plain property read, guarded on older WebKit.
+            if self.downloads_enabled() && unsafe { action.shouldPerformDownload() } {
+                // Decline before WebKit starts another transfer. Cancelling
+                // it afterwards can interrupt unrelated downloads.
+                let policy = if self.reserve_action(action) {
+                    WKNavigationActionPolicy::Download
+                } else {
+                    WKNavigationActionPolicy::Cancel
+                };
+                handler.call((policy,));
+                return;
+            }
             let ask = NavigationAsk::new(action, Some(handler.copy()));
             navigation_action(&self.ivars().host, self.ivars().id, ask);
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn response_policy(
+            &self,
+            _view: &WKWebView,
+            response: &WKNavigationResponse,
+            handler: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            // SAFETY: reading this response in its delegate callback.
+            let can_show = unsafe { response.canShowMIMEType() };
+            let policy = if self.downloads_enabled() && (!can_show || downloads::attachment(response)) {
+                if self.reserve_response(response) {
+                    WKNavigationResponsePolicy::Download
+                } else {
+                    WKNavigationResponsePolicy::Cancel
+                }
+            } else if can_show {
+                WKNavigationResponsePolicy::Allow
+            } else {
+                WKNavigationResponsePolicy::Cancel
+            };
+            handler.call((policy,));
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn from_action(&self, _view: &WKWebView, action: &WKNavigationAction, download: &WKDownload) {
+            let (source, main) = downloads::action_frames(action);
+            self.begin_download(download, action, source, main);
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn from_response(
+            &self,
+            _view: &WKWebView,
+            response: &WKNavigationResponse,
+            download: &WKDownload,
+        ) {
+            // SAFETY: plain property read in the delegate callback.
+            self.begin_download(download, response, None, unsafe { response.isForMainFrame() });
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
@@ -587,7 +690,11 @@ impl WebDelegate {
     }
 
     fn new(mtm: MainThreadMarker, host: Weak<dyn Host>, id: WidgetId) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(DelegateIvars { host, id });
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars {
+            host,
+            id,
+            downloads: Default::default(),
+        });
         // SAFETY: `NSObject`'s `init` on an allocated instance with ivars.
         unsafe { msg_send![super(this), init] }
     }
@@ -712,6 +819,22 @@ impl WebView {
         self.looks
     }
 
+    /// Live transfers plus policies awaiting conversion to a download.
+    /// Use this for both the view and app limits.
+    pub fn download_slots_used(&self) -> usize {
+        self.delegate.ivars().downloads.borrow_mut().slots_used()
+    }
+
+    /// Includes downloads still waiting for response headers.
+    pub fn downloads_live(&self) -> usize {
+        self.delegate.ivars().downloads.borrow().live.len()
+    }
+
+    /// Completed, cancelled or failed transfers, for the test driver.
+    pub fn downloads_ended(&self) -> u64 {
+        self.delegate.ivars().downloads.borrow().ended
+    }
+
     /// How many of the page's navigations the core refused, for a test
     /// driver.
     pub fn navigations_refused(&self) -> u32 {
@@ -781,6 +904,7 @@ impl WebView {
 
     /// Load the app's `Url`.
     pub fn load(&mut self, url: &str) {
+        self.delegate.cancel_pending_headers();
         self.report_replaced();
         self.url = url.to_string();
         self.restarts = 0;
@@ -882,11 +1006,24 @@ impl WebView {
         // A load of the app's that was on its way is what it wants now.
         let url = match &self.target {
             Some(_) => self.url.clone(),
-            // SAFETY: a plain property read on the main thread.
-            None => unsafe { self.view.URL() }
-                .map(|url| url_string(&url))
-                .filter(|url| !url.is_empty())
-                .unwrap_or_else(|| self.url.clone()),
+            // A navigation converted to a download can still be the
+            // provisional URL when the renderer exits. Retrying it would
+            // start a second download. The history entry belongs to the
+            // page that actually committed, including same-page moves.
+            // SAFETY: plain property reads on the main thread.
+            None => unsafe {
+                if self.downloads_live() > 0 {
+                    self.view
+                        .backForwardList()
+                        .currentItem()
+                        .map(|item| item.URL())
+                } else {
+                    self.view.URL()
+                }
+            }
+            .map(|url| url_string(&url))
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| self.url.clone()),
         };
         let load = self.retry_kind();
         let origin = match self.target {
@@ -923,6 +1060,7 @@ impl WebView {
 
     /// `ReloadWebView`: the page shown, or the one wanted in its place.
     fn reload(&mut self) {
+        self.delegate.cancel_pending_headers();
         self.report_replaced();
         self.restarts = 0;
         let shown = self.target.is_none() && self.failed.is_none();
@@ -962,6 +1100,7 @@ impl WebView {
     /// navigations still held (WebKit requires every decision handler to
     /// be called once).
     pub fn destroy(&mut self) {
+        self.delegate.cancel_downloads();
         self.navigations.cancel_all();
         // SAFETY: detaching delegates, the handler and the observer this
         // module attached, on the main thread.
@@ -1096,6 +1235,20 @@ fn navigation_action(host: &Weak<dyn Host>, id: WidgetId, ask: NavigationAsk) {
 /// in this one.
 pub fn new_window(host: &Weak<dyn Host>, id: WidgetId, action: &WKNavigationAction) {
     navigation_action(host, id, NavigationAsk::new(action, None));
+}
+
+/// Complete a held navigation with WebKit's download policy.
+pub fn download_navigation(host: &dyn Host, id: WidgetId, navigation: u64) {
+    let pending = with_web(host, id, |web| {
+        Some((web.navigations.take(navigation)?, web.delegate.clone()))
+    });
+    if let Some((ask, delegate)) = pending.flatten() {
+        if delegate.reserve_action(&ask.action) {
+            ask.download();
+        } else {
+            ask.cancel();
+        }
+    }
 }
 
 /// `DecideNavigation`. False if no such navigation is held.

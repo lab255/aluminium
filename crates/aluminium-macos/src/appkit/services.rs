@@ -117,6 +117,17 @@ impl Shared {
             Mutation::OpenUrl { url } => self.open_url(url),
             Mutation::SetActivationPolicy { policy } => self.set_activation_policy(policy),
             Mutation::AppendText { id, text } => self.append_log_text(id, &text),
+            Mutation::DownloadNavigation { id, navigation } => {
+                aluminium_apple_web::download_navigation(&**self, id, navigation)
+            }
+            Mutation::AnswerWebDownload {
+                id,
+                download,
+                answer,
+            } => aluminium_apple_web::answer_download(&**self, id, download, answer),
+            Mutation::CancelWebDownload { id, download } => {
+                aluminium_apple_web::cancel_download(&**self, id, download)
+            }
             Mutation::DecideNavigation {
                 id,
                 navigation,
