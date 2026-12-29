@@ -339,6 +339,7 @@ define_class!(
                 } else {
                     WKNavigationActionPolicy::Cancel
                 };
+                eprintln!("[policy] action {action:p} download={}",policy==WKNavigationActionPolicy::Download);
                 handler.call((policy,));
                 return;
             }
@@ -366,6 +367,7 @@ define_class!(
             } else {
                 WKNavigationResponsePolicy::Cancel
             };
+            eprintln!("[policy] response {response:p} {policy:?}");
             handler.call((policy,));
         }
 

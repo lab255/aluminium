@@ -959,6 +959,7 @@ pub(super) fn survives_one_turn() {
         })()"#);
         b.driver.run_for(Duration::from_millis(500));
         let live = b.driver.web_view_downloads_live(b.id).unwrap();
+        eprintln!("[one turn] live before trying to fill all slots: {live}");
         assert!((1..=8).contains(&live), "{live} transfers after one turn");
         assert!(b.log.ends.borrow().is_empty());
         // WebKit may discard earlier clicks. Their unused slots must

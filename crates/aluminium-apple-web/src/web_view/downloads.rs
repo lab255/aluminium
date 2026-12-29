@@ -64,6 +64,7 @@ impl Transfer {
         unsafe {
             self.engine.setDelegate(None);
             if self.pending.is_none() {
+                eprintln!("[cancel] {:p}", &*self.engine);
                 self.engine.cancel(None);
             }
         }
@@ -80,7 +81,11 @@ impl Transfers {
     }
 
     pub(super) fn slots_used(&mut self) -> usize {
+        let before = self.reservations.len();
         self.reservations.retain(|r| r.load().is_some());
+        if before != self.reservations.len() {
+            eprintln!("[released] {} discarded", before - self.reservations.len());
+        }
         self.live.len() + self.reservations.len()
     }
 
@@ -236,7 +241,16 @@ impl WebDelegate {
             // start and immediately cancel excess WKDownloads: WebKit can
             // tear down the networking process and lose unrelated files.
             let mut table = self.ivars().downloads.borrow_mut();
+            let matched = table
+                .reservations
+                .iter()
+                .any(|r| r.load().is_some_and(|p| std::ptr::eq(&*p, policy)));
             table.converted(policy);
+            eprintln!(
+                "[converted] {policy:p} -> {engine:p} match={matched}, live={} reserved={}",
+                table.live.len() + 1,
+                table.reservations.len()
+            );
             table.next += 1;
             let n = table.next;
             table.live.insert(
@@ -307,6 +321,7 @@ impl WebDelegate {
     }
     pub(super) fn download_ended(&self, engine: &WKDownload, error: Option<&NSError>) {
         let mut table = self.ivars().downloads.borrow_mut();
+        eprintln!("[end] {engine:p} {error:?}");
         let Some(n) = table.number(engine) else {
             return;
         };
