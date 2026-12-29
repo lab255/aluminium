@@ -775,6 +775,11 @@ pub(super) fn page_changes() {
 // The server is still holding every live transfer, so any difference
 // between slots and transfers must disappear without a completion.
 fn wait_for_conversions(driver: &mut MacosTestDriver, id: WidgetId) {
+    eprintln!(
+        "[waiting] slots={:?} live={:?}",
+        driver.web_view_download_slots_used(id),
+        driver.web_view_downloads_live(id)
+    );
     assert!(
         driver.pump_until(Duration::from_secs(5), |d| {
             d.web_view_download_slots_used(id).unwrap() == d.web_view_downloads_live(id).unwrap()
@@ -994,6 +999,7 @@ pub(super) fn survives_one_turn() {
         })()"#);
         b.driver.run_for(Duration::from_millis(500));
         let live = b.driver.web_view_downloads_live(b.id).unwrap();
+        eprintln!("[one turn] live before trying to fill all slots: {live}");
         assert!((1..=8).contains(&live), "{live} transfers after one turn");
         assert!(b.log.ends.borrow().is_empty());
         // WebKit may discard earlier clicks. Their unused slots must

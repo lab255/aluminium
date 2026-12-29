@@ -69,6 +69,7 @@ impl Transfer {
         unsafe {
             self.engine.setDelegate(None);
             if self.pending.is_none() {
+                eprintln!("[cancel] {:p}", &*self.engine);
                 self.engine.cancel(None);
             }
         }
@@ -86,6 +87,9 @@ impl Transfers {
     }
 
     fn expire(&mut self, slot: &Rc<Reservation>) {
+        if let Some(p) = slot.policy.load() {
+            eprintln!("[expired] {:p}", &*p);
+        }
         self.reservations.retain(|r| !Rc::ptr_eq(r, slot));
     }
 
@@ -123,7 +127,10 @@ fn claim_slot(
         table.next += 1;
         (table.next, table.converted(policy))
     };
-    (running && (reserved == Some(trusted) || has_room())).then_some(number)
+    let allowed = running && (reserved == Some(trusted) || has_room());
+    let table = downloads.borrow();
+    eprintln!("[converted] {policy:p} match={} reserved={reserved:?}, trusted={trusted}, allowed={allowed}, live={} used={}",reserved.is_some(), table.live.len(), table.live.len()+table.reservations.len());
+    allowed.then_some(number)
 }
 
 pub(super) fn attachment(response: &WKNavigationResponse) -> bool {
@@ -198,7 +205,9 @@ impl WebDelegate {
     }
 
     fn reserve(&self, policy: &AnyObject, trusted: bool) -> bool {
-        if !self.has_room(trusted) {
+        let room = self.has_room(trusted);
+        eprintln!("[policy] {policy:p} trusted={trusted} download={room}");
+        if !room {
             return false;
         }
         let ticket = self.ivars().downloads.borrow_mut().reserve(policy, trusted);
@@ -399,6 +408,7 @@ impl WebDelegate {
     }
     pub(super) fn download_ended(&self, engine: &WKDownload, error: Option<&NSError>) {
         let mut table = self.ivars().downloads.borrow_mut();
+        eprintln!("[end] {engine:p} {error:?}");
         let Some(n) = table.number(engine) else {
             return;
         };
