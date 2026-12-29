@@ -3524,7 +3524,7 @@ In-process additions a backend may override, with their defaults:
 | Addition | Default |
 |---|---|
 | `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
-| `PlatformMetrics::table_inset(TableStyle, Option<&TableLook>) -> f32` | the scroll bar's reserved width. AppKit adds its style's padding, GTK its look's border. When it changes, set the metrics again |
+| `PlatformMetrics::table_inset(TableStyle, Option<&TableLook>) -> f32` | the scroll bar's reserved width. AppKit adds its style's padding, GTK its look's border, Windows the room of the scroll indicator over the rows. When it changes, set the metrics again |
 | `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour. AppKit (`NSLocale`, `NSDateFormatter`), Win32 (`GetLocaleInfoEx`) and GTK (`LC_TIME`) give the user's |
 | `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00. The three desktop backends give the user's local time |
 | `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, presented, frame_times}` | a missing readback |
