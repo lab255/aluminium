@@ -71,7 +71,21 @@ pub fn adapter(name: &str) -> Option<&'static Adapter> {
 /// How each composite event reaches an app: the event, the handler prop's
 /// name, the [`EventMask`](aluminium_core::tree::EventMask) bit that asks
 /// for it, the handler's parameters in TypeScript, and when it runs.
-pub const HANDLERS: [(&str, &str, &str, &str, &str); 21] = [
+pub const HANDLERS: [(&str, &str, &str, &str, &str); 23] = [
+    (
+        "DownloadRequested",
+        "onDownload",
+        "DOWNLOADS",
+        "request: DownloadRequest",
+        "Choose a download destination.",
+    ),
+    (
+        "DownloadChanged",
+        "onDownload",
+        "DOWNLOADS",
+        "request: DownloadRequest",
+        "The listener registered with request.onChange receives progress and the result.",
+    ),
     (
         "TextChanged",
         "onInput",
@@ -141,7 +155,9 @@ pub const HANDLERS: [(&str, &str, &str, &str, &str); 21] = [
         "onNavigate",
         "CONTENT",
         "url: string",
-        "The page went to another address.",
+        "The page went to another address. Keep the displayed address separate from `url`. \
+         Writing a changed address back to `url` resets download panel counts and refusals. \
+         Each new WebView starts fresh. Reuse the current view for new-window requests to keep its counts and decisions.",
     ),
     (
         "TitleChanged",
@@ -452,6 +468,9 @@ fn component(out: &mut String, spec: &CompositeSpec) {
         out,
         "/** Props of {{@link {name}}}. */\nexport interface {name}Props extends CommonProps{layout} {{"
     );
+    if name == "WebView" {
+        out.push_str("  downloadLimits?: import('./index.js').DownloadLimits;\n  downloadStrings?: import('./index.js').DownloadStrings;\n  onDownload?: import('./index.js').DownloadHandler;\n");
+    }
     for p in spec.props.iter().filter(|p| !p.stream) {
         prop(out, spec, p);
     }
@@ -479,6 +498,9 @@ fn component(out: &mut String, spec: &CompositeSpec) {
         }
     }
     for event in spec.events.iter().filter(|e| !clears(spec, e)) {
+        if matches!(*event, "DownloadRequested" | "DownloadChanged") {
+            continue;
+        }
         let (_, handler, _, params, doc) = handler(event);
         let _ = writeln!(
             out,

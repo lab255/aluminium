@@ -613,6 +613,21 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             let mut inner = rc.borrow_mut();
             inner.tree.apply_client_op(Op::Listen { id, events })?;
             redim(&mut inner, id);
+            if events.contains(EventMask::DOWNLOADS)
+                && inner
+                    .composite
+                    .composites
+                    .get(&id)
+                    .is_some_and(|s| s.spec.name == "WebView")
+            {
+                let supported = inner.capabilities.web_downloads;
+                crate::view::chrome::require(
+                    &mut *inner,
+                    supported,
+                    "web_downloads",
+                    "web downloads",
+                );
+            }
             let batch = inner.presentation.chrome.batches;
             let Some(state) = inner.composite.composites.get(&id) else {
                 return Ok(());
@@ -2017,6 +2032,9 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         | NodeEventKind::CellsCleared => EventMask::CELLS,
         NodeEventKind::AccessibilityAdjusted(_) => EventMask::VALUE,
         // The client asked for it by giving the node a menu.
+        NodeEventKind::DownloadRequested { .. } | NodeEventKind::DownloadChanged { .. } => {
+            EventMask::DOWNLOADS
+        }
         NodeEventKind::RowMenuShown(_) => EventMask::NONE,
     }
 }

@@ -668,8 +668,18 @@ impl MacosTestDriver {
         let mut st = self.shared.state.borrow_mut();
         st.file_dialog_responses
             .get_or_insert_with(VecDeque::new)
-            .push_back(response);
+            .push_back(super::dialog::FileAnswer::Respond(response));
         Ok(())
+    }
+
+    /// Keep the next file sheet open until its owner withdraws it.
+    pub fn hold_next_file_dialog(&mut self) {
+        self.shared
+            .state
+            .borrow_mut()
+            .file_dialog_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::dialog::FileAnswer::Hold);
     }
 }
 

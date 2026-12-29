@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+url = "2"
 taffy = { workspace = true }
 slotmap = { workspace = true }
 thiserror = { workspace = true }

@@ -43,7 +43,10 @@ impl Tree {
             } => return Err(OpError::NeedsRuntime(id)),
             // The app shell needs the runtime (alerts, menus, toolbars and
             // toasts live there): `runtime::shell_ops` carries these out.
-            op @ (Op::ShowAlert { .. }
+            op @ (Op::AnswerDownload { .. }
+            | Op::CancelDownload { .. }
+            | Op::EndDownloads
+            | Op::ShowAlert { .. }
             | Op::ShowFileDialog { .. }
             | Op::ShowDialog { .. }
             | Op::CloseDialog { .. }

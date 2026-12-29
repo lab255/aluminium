@@ -378,6 +378,24 @@ fn a_cancelled_chooser_reports_no_paths() {
 }
 
 #[test]
+fn open_and_save_reach_the_host_in_one_turn() {
+    let mut ui = app(|| {
+        Button::new("Choose")
+            .on_click(|| {
+                open_file_dialog(FileDialogOptions::new("Open"), |_| {});
+                save_file_dialog(FileDialogOptions::new("Save"), |_| {});
+            })
+            .into()
+    });
+    ui.click("Choose");
+    let mut requests: Vec<_> = ui.file_dialogs.iter().collect();
+    requests.sort_by_key(|(&id, _)| id);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].1.kind, FileDialogKind::Open);
+    assert_eq!(requests[1].1.kind, FileDialogKind::Save);
+}
+
+#[test]
 fn the_single_path_api_still_works_and_takes_the_first_path() {
     let got = Rc::new(RefCell::new(None));
     let g = got.clone();
