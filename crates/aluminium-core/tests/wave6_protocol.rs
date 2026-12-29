@@ -259,6 +259,11 @@ fn new_ops() -> Vec<Op> {
         Op::FocusWindow {
             window: WindowId(1),
         },
+        Op::Announce {
+            window: Some(WindowId(1)),
+            message: "Saved".into(),
+            priority: AnnouncementPriority::Polite,
+        },
         Op::UpdateCells {
             id: NodeId(1),
             frame: CellFrame::new(vec![CellEdit::ClearAll]),
@@ -282,6 +287,7 @@ fn a_standalone_tree_refuses_the_shell_ops_by_name() {
             Op::SetWindowTitle { window, .. }
             | Op::SetWindowAppearance { window, .. }
             | Op::FocusWindow { window } => OpError::UnknownWindow(*window),
+            Op::Announce { .. } => OpError::UnknownWindow(WindowId(1)),
             Op::UpdateCells { id, .. } => OpError::UnknownNode(*id),
             Op::AttachCell { content, .. } => OpError::UnknownNode(*content),
             _ => OpError::Unsupported(name.into()),

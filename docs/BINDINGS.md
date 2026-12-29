@@ -76,6 +76,7 @@ ops of the cell grid and of hosted table cells. See
 | `SetToolbar { window, items }` | A window's toolbar. |
 | `SetContextMenu { id, entries }` | A node's context menu (`Separator` is for context menus only). On the composites `List`, `Table` and `Sidebar` it is the menu of their rows, and `RowMenuShown` names the rows it opens for; on `CellGrid` it replaces the standard menu. Another composite refuses it with `UnknownProp`. |
 | `SetWindowTitle`, `SetWindowAppearance`, `FocusWindow` | The same as the Rust `WindowHandle` methods. |
+| `Announce { window, message, priority }` | Have a screen reader read `message` out, without moving the focus. `window` is the window it concerns, or `None`; one that is not open fails with `UnknownWindow`. `priority` is `Polite` or `Assertive`. Nothing answers it. An empty message does nothing, and so does any on a backend without the `announcements` capability, which a debug build of the core says once. Version 24. |
 | `UpdateCells { id, frame }` | Ordered edits to a `CellGrid` node's screen (`CellFrame` of `CellEdit`s). A node of another kind fails with `WrongKind`. |
 | `AttachCell { cell, content }` | Mount the detached node `content` in the hosted table cell a `CellsWanted` asked for. |
 
@@ -689,6 +690,7 @@ Version 22 (W6-Q2) made that a number, and added `Node`'s `subject` and
 `Command`'s `row_menu`.
 Version 23 adds [web downloads](#web-downloads), event mask bit 16 and
 the optional file dialog message.
+Version 24 (W6-AN) adds `Announce`, with an `AnnouncementPriority`.
 
 ## Dev mode
 

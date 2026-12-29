@@ -311,6 +311,21 @@ pub enum WindowPlacement {
     StatusItem { id: StatusItemId },
 }
 
+/// How urgent an announcement is ([`announce_with`](crate::view::announce_with),
+/// `Mutation::Announce`). Added in version 24.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum AnnouncementPriority {
+    /// Read after what the screen reader is reading: a saved file, a
+    /// finished task.
+    #[default]
+    Polite,
+    /// Read as soon as the screen reader can, before what waits. Only for
+    /// what the user has to hear now, such as a lost connection.
+    Assertive,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -712,11 +727,12 @@ pub enum AccessibilityRole {
     /// option carries this role on its own surface.
     RadioButton,
     /// A status message: a toast, a banner's text, a status bar item.
-    /// Assistive technology treats it as a polite live region (AppKit
-    /// `NSAccessibilityRole` group with the status subrole, UIA
-    /// `LiveSetting::Polite`, ATK `ROLE_STATUSBAR`/`GTK_ACCESSIBLE_ROLE_STATUS`).
-    /// To have a message read out when it appears, also call
-    /// [`announce`](crate::view::announce).
+    /// Assistive technology finds it as a status (AppKit: a group with
+    /// the `AXApplicationStatus` subrole, as WebKit has it; UIA: a group
+    /// with the localized control type "status" and `LiveSetting::Polite`;
+    /// GTK: `GTK_ACCESSIBLE_ROLE_STATUS`). A change of its text is not
+    /// read out by itself on any backend: to have a message read, call
+    /// [`announce`](crate::view::announce), which reads it once.
     Status,
     /// A table: rows of cells under column headers (version 16).
     Table,
@@ -2204,14 +2220,15 @@ pub enum Mutation {
     ScrollToVisible {
         id: WidgetId,
     },
-    /// Have assistive technology read `message` out politely (after what
-    /// it is reading), without moving focus: a toast appearing, a task
-    /// finishing. `window` is the window it concerns, if any (some
-    /// platforms post it on that window's element). Nothing is reported
-    /// back; with no screen reader running it does nothing.
+    /// Have assistive technology read `message` out without moving focus:
+    /// a toast appearing, a task finishing. `priority` says whether it
+    /// waits for what is being read. `window` is the window it concerns,
+    /// if any (some platforms post it on that window's element). Nothing
+    /// is reported back; with no screen reader running it does nothing.
     Announce {
         window: Option<WindowId>,
         message: String,
+        priority: AnnouncementPriority,
     },
     /// Replace a window's background, as `CreateWindow`'s `background` sets
     /// it (WS-9 Phase D). `Solid` paints the window, title bar included

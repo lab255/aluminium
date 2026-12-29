@@ -301,6 +301,7 @@ fn an_announcement_is_read_out_and_status_is_gtks_status_role() {
             .gap(6.0)
             .child(Button::new("Save").on_click(|| {
                 assert!(announce("Saved 3 files"), "announcements are supported");
+                assert!(announce_with("Offline", AnnouncementPriority::Assertive));
             }))
             .child(
                 Surface::new()
@@ -328,12 +329,15 @@ fn an_announcement_is_read_out_and_status_is_gtks_status_role() {
     driver.perform(find_text(&driver, "Save"), NativeAction::Click);
     driver.pump(SETTLE);
     let changes = driver.a11y_tree_changes();
-    assert!(
-        changes
-            .iter()
-            .any(|(detail, message)| detail == "announcement" && message == "Saved 3 files"),
-        "{changes:?}"
-    );
+    for (what, text) in [
+        ("announcement", "Saved 3 files"),
+        ("assertive announcement", "Offline"),
+    ] {
+        assert!(
+            changes.iter().any(|(d, m)| d == what && m == text),
+            "{what}: {changes:?}"
+        );
+    }
 }
 
 /// Reading the tree runs the main loop (GTK answers AT-SPI from it), so a

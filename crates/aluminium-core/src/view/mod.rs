@@ -554,8 +554,8 @@ pub use crate::runtime::FocusHandle;
 pub use cells::CellGrid;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
 pub use chrome::{
-    announce, open_url, set_clipboard_text, use_window_insets, SafeArea, StatusItem, Toolbar,
-    ToolbarItem,
+    announce, announce_with, open_url, set_clipboard_text, use_window_insets, SafeArea, StatusItem,
+    Toolbar, ToolbarItem,
 };
 pub use containers::{Column, Row, Scroll, ScrollClearance, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};

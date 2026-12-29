@@ -483,8 +483,12 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
             m @ (Mutation::UpdateCells { .. } | Mutation::PasteCells { .. }) => {
                 super::cell_grid::mutation(shared, &m);
             }
-            Mutation::Announce { window, message } => {
-                super::cell_grid::uia::announce(shared, window, &message);
+            Mutation::Announce {
+                window,
+                message,
+                priority,
+            } => {
+                super::cell_grid::uia::announce(shared, window, &message, priority);
             }
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }

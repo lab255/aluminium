@@ -104,6 +104,7 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         Material,
         WindowBackground,
         WindowAppearance,
+        aluminium_core::AnnouncementPriority,
         Appearance,
         FontFamily,
         Figures,

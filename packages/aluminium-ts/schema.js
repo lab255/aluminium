@@ -7107,7 +7107,7 @@ export const schema = {
     "OptionAsMeta",
     "Figures"
   ],
-  "protocolVersion": 23,
+  "protocolVersion": 24,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -7327,6 +7327,16 @@ export const schema = {
           "checked": "BOOL"
         }
       ]
+    },
+    "AnnouncementPriority": {
+      "ENUM": {
+        "0": {
+          "Polite": "UNIT"
+        },
+        "1": {
+          "Assertive": "UNIT"
+        }
+      }
     },
     "Ansi": {
       "ENUM": {
@@ -10070,6 +10080,27 @@ export const schema = {
         },
         "32": {
           "EndDownloads": "UNIT"
+        },
+        "33": {
+          "Announce": {
+            "STRUCT": [
+              {
+                "window": {
+                  "OPTION": {
+                    "TYPENAME": "WindowId"
+                  }
+                }
+              },
+              {
+                "message": "STR"
+              },
+              {
+                "priority": {
+                  "TYPENAME": "AnnouncementPriority"
+                }
+              }
+            ]
+          }
         },
         "4": {
           "RemoveNode": {

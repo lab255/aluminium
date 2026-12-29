@@ -595,6 +595,7 @@ pub(crate) fn handles(op: &Op) -> bool {
             | Op::SetToolbar { .. }
             | Op::SetContextMenu { .. }
             | Op::FocusWindow { .. }
+            | Op::Announce { .. }
             | Op::UpdateCells { .. }
             | Op::AttachCell { .. }
     )
@@ -688,6 +689,36 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> 
                 ) {
                     // Closed before `init`: nothing to focus.
                     let _ = inner.tree.apply_client_op(Op::FocusWindow { window });
+                }
+            });
+            Ok(())
+        }
+        Op::Announce {
+            window,
+            message,
+            priority,
+        } => {
+            if let Some(window) = window {
+                rc.borrow().tree.client_window(window)?;
+            }
+            if message.is_empty() {
+                return Ok(());
+            }
+            once_initialized(rc, move |rc| {
+                let mut inner = rc.borrow_mut();
+                let supported = inner.capabilities.announcements;
+                if crate::view::chrome::require(
+                    &mut *inner,
+                    supported,
+                    "announcements",
+                    "an announcement",
+                ) {
+                    // Its window closed before `init`: nothing to read.
+                    let _ = inner.tree.apply_client_op(Op::Announce {
+                        window,
+                        message,
+                        priority,
+                    });
                 }
             });
             Ok(())

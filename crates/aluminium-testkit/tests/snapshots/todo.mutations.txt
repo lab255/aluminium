@@ -74,7 +74,7 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 18.0, y: 477.0, width: 87.0, height
 Create { id: WidgetId(17), kind: Surface, parent: Window(WindowId(1)), props: [AccessibilityRole(Status), AccessibilityLabel("Cleared 1 completed todo"), Background(System(ControlBackground)), Shadow(Some(Shadow { color: Rgba(Rgba { r: 0, g: 0, b: 0, a: 51 }), offset_x: 0.0, offset_y: 6.0, blur: 16.0 })), BorderColor(System(Separator)), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(18), kind: Label, parent: SurfaceContent(WidgetId(17)), props: [Text("Cleared 1 completed todo"), Wrap(true), TextColor(Some(System(Label)))], before: None }
 Create { id: WidgetId(19), kind: Button, parent: SurfaceContent(WidgetId(17)), props: [Text("Undo"), ButtonStyle(Plain)], before: None }
-Announce { window: Some(WindowId(1)), message: "Cleared 1 completed todo" }
+Announce { window: Some(WindowId(1)), message: "Cleared 1 completed todo", priority: Polite }
 StartTimer { id: 1, ms: 5000 }
 Destroy { id: WidgetId(12) }
 Destroy { id: WidgetId(13) }
