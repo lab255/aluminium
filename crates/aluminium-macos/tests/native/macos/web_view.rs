@@ -60,6 +60,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("web_view::download_pending_limit", downloads::pending_limit),
     ("web_view::download_pending_trust", downloads::pending_trust),
     ("web_view::download_pending_frame", downloads::pending_frame),
+    (
+        "web_view::download_survives_excess",
+        downloads::survives_excess,
+    ),
     ("web_view::download_burst", downloads::burst),
     (
         "web_view::download_cleanup_on_panic",

@@ -332,7 +332,16 @@ define_class!(
             // revoked before a deferred navigation decision runs.
             // SAFETY: plain property read, guarded on older WebKit.
             if self.downloads_enabled() && unsafe { action.shouldPerformDownload() } {
-                handler.call((WKNavigationActionPolicy::Download,));
+                // Decline before WebKit starts another transfer. Cancelling
+                // it afterwards can interrupt unrelated downloads.
+                let late = std::env::var("ALU_POLICY").as_deref() == Ok("late");
+                let policy = if late || self.can_download_action(action) {
+                    WKNavigationActionPolicy::Download
+                } else {
+                    WKNavigationActionPolicy::Cancel
+                };
+                eprintln!("[policy] {:?} download={}", unsafe { action.request() }.URL().map(|u|url_string(&u)),policy==WKNavigationActionPolicy::Download);
+                handler.call((policy,));
                 return;
             }
             let ask = NavigationAsk::new(action, Some(handler.copy()));

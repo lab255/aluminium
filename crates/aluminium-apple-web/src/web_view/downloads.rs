@@ -120,6 +120,28 @@ impl WebDelegate {
         })
         .unwrap_or(false)
     }
+    fn can_begin_download(&self, trusted: bool) -> bool {
+        self.ivars()
+            .host
+            .upgrade()
+            .is_some_and(|host| host.can_begin_download(self.ivars().id, trusted))
+    }
+
+    pub(super) fn can_download_action(&self, action: &WKNavigationAction) -> bool {
+        // SAFETY: reading the frames during the main-thread policy callback.
+        let trusted = unsafe {
+            action.targetFrame().is_none_or(|frame| frame.isMainFrame())
+                && action.sourceFrame().is_some_and(|frame| {
+                    if !frame.isMainFrame() {
+                        return false;
+                    }
+                    let (scheme, host, port) = frame_origin(&frame);
+                    self.trusts_frame(&scheme, &host, port)
+                })
+        };
+        self.can_begin_download(trusted)
+    }
+
     pub(super) fn begin_download(
         &self,
         engine: &WKDownload,
@@ -159,14 +181,12 @@ impl WebDelegate {
                 }
             }
         }
-        if !self
-            .ivars()
-            .host
-            .upgrade()
-            .is_some_and(|host| host.can_begin_download(self.ivars().id, trusted_frame.is_some()))
-        {
+        // Response downloads and other actions admitted while this one
+        // was becoming a WKDownload still have to fit.
+        if !self.can_begin_download(trusted_frame.is_some()) {
             // SAFETY: the delegate has not been installed. No destination
             // callback is outstanding.
+            eprintln!("[WK] refusing {engine:p} live={}", self.ivars().downloads.borrow().live.len());
             unsafe { engine.cancel(None) };
             return;
         }
@@ -174,6 +194,7 @@ impl WebDelegate {
             let mut table = self.ivars().downloads.borrow_mut();
             table.next += 1;
             let n = table.next;
+            eprintln!("[WK] accepted {engine:p} as {n}, trusted={} live={}",trusted_frame.is_some(),table.live.len()+1);
             table.live.insert(
                 n,
                 Transfer {
@@ -242,6 +263,7 @@ impl WebDelegate {
     }
     pub(super) fn download_ended(&self, engine: &WKDownload, error: Option<&NSError>) {
         let mut table = self.ivars().downloads.borrow_mut();
+        eprintln!("[WK] end {engine:p} {error:?} live before={}", table.live.len());
         let Some(n) = table.number(engine) else {
             return;
         };

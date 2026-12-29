@@ -19,11 +19,14 @@ struct Server {
     base: String,
     stop: Arc<AtomicBool>,
     release: Arc<AtomicBool>,
+    pending: Arc<AtomicBool>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
+        eprintln!("[HTTP] teardown {}",self.base);
         self.stop.store(true, Ordering::Release);
         self.release.store(true, Ordering::Release);
+        self.pending.store(true, Ordering::Release);
     }
 }
 fn server() -> Server {
@@ -32,6 +35,8 @@ fn server() -> Server {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));
+    let pending = Arc::new(AtomicBool::new(false));
+    let headers = pending.clone();
     let (done, gate) = (stop.clone(), release.clone());
     std::thread::spawn(move || {
         while !done.load(Ordering::Acquire) {
@@ -40,6 +45,7 @@ fn server() -> Server {
                 continue;
             };
             let release = gate.clone();
+            let pending = headers.clone();
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                 let mut request = [0; 4096];
@@ -66,7 +72,8 @@ fn server() -> Server {
                     return;
                 }
                 if path.starts_with("/pending/") {
-                    while !release.load(Ordering::Acquire) {
+                    eprintln!("[HTTP] holding {path}");
+                    while !pending.load(Ordering::Acquire) {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                 }
@@ -93,10 +100,7 @@ fn server() -> Server {
                 let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{extra}Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",len);
                 if path == "/slow" {
                     let _ = stream.write_all(&[1; 32768]);
-                    for _ in 0..2000 {
-                        if release.load(Ordering::Acquire) {
-                            break;
-                        }
+                    while !release.load(Ordering::Acquire) {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     let _ = stream.write_all(&[2; 32768]);
@@ -110,6 +114,7 @@ fn server() -> Server {
         base,
         stop,
         release,
+        pending,
     }
 }
 
@@ -710,7 +715,13 @@ pub(super) fn page_changes() {
 // On macOS 26 WebKit can ask about every click in a single script
 // but turn only the last one into a WKDownload. Give each its own turn
 // while the server holds all the responses before their headers.
-fn start_pending(driver: &mut MacosTestDriver, id: WidgetId, in_frame: bool, limit: usize) {
+fn start_pending(
+    driver: &mut MacosTestDriver,
+    id: WidgetId,
+    in_frame: bool,
+    limit: usize,
+    clicks: usize,
+) {
     let send = r#"window.sendFile = i => {
         const a = document.createElement('a');
         a.download = 'file';
@@ -745,17 +756,28 @@ fn start_pending(driver: &mut MacosTestDriver, id: WidgetId, in_frame: bool, lim
             .unwrap();
         "window"
     };
-    for i in 0..20 {
+    let mut previous = driver.web_view_downloads_live(id).unwrap();
+    for i in 0..clicks {
         driver.pump(Duration::from_millis(150));
         driver
             .evaluate_js(id, &format!("{target}.sendFile({i})"), WAIT)
             .unwrap();
         let live = driver.web_view_downloads_live(id).unwrap();
+        eprintln!("[JS] {i} live {live}");
+        if live < previous {
+            eprintln!("[probe] waiting for process diagnostics after loss");
+            driver.run_for(Duration::from_secs(2));
+        }
+        assert!(
+            live >= previous,
+            "live transfers fell from {previous} to {live} at click {i}"
+        );
+        previous = live;
         assert!(live <= limit, "{live} live after click {i}, limit {limit}");
     }
     assert!(
         driver.pump_until(WAIT, |d| d.web_view_downloads_live(id) == Some(limit)),
-        "expected {limit} live after 20 clicks, got {:?}, ended {:?}, WebKit URL {:?}, loading {:?}, load failures {:?}",
+        "expected {limit} live after {clicks} clicks, got {:?}, ended {:?}, WebKit URL {:?}, loading {:?}, load failures {:?}",
         driver.web_view_downloads_live(id),
         driver.web_view_downloads_ended(id),
         driver.web_view_url(id),
@@ -780,7 +802,7 @@ pub(super) fn pending_limit() {
         .web_view_url(id)
         .is_some_and(|s| s.ends_with("/page"))
         && d.web_view_loading(id) == Some(false)));
-    start_pending(&mut driver, id, false, 2);
+    start_pending(&mut driver, id, false, 2, 20);
     driver.pump(Duration::from_millis(500));
     assert_eq!(driver.web_view_downloads_live(id), Some(2));
     close(&mut driver, true);
@@ -804,7 +826,7 @@ pub(super) fn pending_trust() {
         .pump_until(WAIT, |d| d.web_view_url(b.id).as_deref()
             == Some(url.as_str())
             && d.web_view_loading(b.id) == Some(false)));
-    b.server.release.store(true, Ordering::Release);
+    b.server.pending.store(true, Ordering::Release);
     b.finish();
     assert_eq!(b.log.questions.take(), [("held.txt".into(), false)]);
     assert_eq!(b.log.origins.take(), [Some(b.server.base.clone())]);
@@ -829,7 +851,7 @@ pub(super) fn pending_frame() {
         .web_view_url(id)
         .is_some_and(|s| s.ends_with("/page"))
         && d.web_view_loading(id) == Some(false)));
-    start_pending(&mut driver, id, true, 6);
+    start_pending(&mut driver, id, true, 6, 20);
     driver.pump(Duration::from_millis(300));
     assert_eq!(driver.web_view_downloads_live(id), Some(6));
     driver.evaluate_js(id, BLOB, WAIT).unwrap();
@@ -839,6 +861,35 @@ pub(super) fn pending_frame() {
     url.set("about:blank".into());
     driver.apply(driver.core().flush());
     assert_eq!(driver.web_view_downloads_live(id), Some(0));
+}
+
+pub(super) fn survives_excess() {
+    let mut b = browser(false);
+    b.slow();
+    assert!(b.driver.pump_until(WAIT, |_| b.log.running.get()));
+    let stage = b.stage();
+    // One file is half written. Keep the other responses behind their
+    // headers while a subframe requests more than the remaining slots.
+    start_pending(&mut b.driver, b.id, true, 6, 50);
+    b.driver.run_for(Duration::from_millis(300));
+    assert_eq!(b.driver.web_view_downloads_live(b.id), Some(6));
+    assert!(b.log.ends.borrow().is_empty());
+    b.server.release.store(true, Ordering::Release);
+    b.wait();
+    assert!(
+        matches!(b.log.ends.borrow().as_slice(), [State::Finished { .. }]),
+        "{:?}",
+        b.log.ends
+    );
+    assert_eq!(b.log.questions.borrow().len(), 1);
+    let bytes = fs::read(&b.target).unwrap();
+    assert_eq!(bytes.len(), 65536);
+    assert!(bytes[..32768].iter().all(|v| *v == 1));
+    assert!(bytes[32768..].iter().all(|v| *v == 2));
+    assert!(!stage.exists());
+    assert_eq!(b.driver.web_view_downloads_live(b.id), Some(5));
+    close(&mut b.driver, true);
+    assert_eq!(b.driver.web_view_downloads_live(b.id), Some(0));
 }
 
 pub(super) fn burst() {
