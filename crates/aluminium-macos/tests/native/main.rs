@@ -39,6 +39,7 @@ mod macos {
     mod lifecycle;
     mod log_view;
     mod measure;
+    mod memory;
     mod menu;
     mod menu_choice;
     mod metrics;
@@ -92,7 +93,10 @@ mod macos {
             std::thread::spawn(move || loop {
                 // Often: a runaway can take gigabytes in a second.
                 std::thread::sleep(Duration::from_millis(100));
-                let test = *watched.lock().unwrap();
+                // Kept until the run has ended: the main thread waits for it
+                // between tests, so a test that finishes while the stacks
+                // are read does not let the run end well.
+                let test = watched.lock().unwrap();
                 let name = test.map_or("(none)", |(name, _)| name);
                 let memory = common::footprint() >> 20;
                 let time = test.map_or(Duration::ZERO, |(_, since)| since.elapsed());
@@ -151,6 +155,9 @@ mod macos {
         tests.extend_from_slice(announce::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
+        if memory::wanted() {
+            tests.extend_from_slice(memory::TESTS);
+        }
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
         tests.extend_from_slice(pickers::TESTS);
@@ -178,6 +185,7 @@ mod macos {
     }
 
     pub fn run() -> i32 {
+        let watchdog = Watchdog::new();
         // A scenario that must own the whole process (it runs
         // `-[NSApplication run]`); a test spawns this binary to run it.
         if let Ok(name) = std::env::var(lifecycle::SCENARIO_VAR) {
@@ -208,7 +216,6 @@ mod macos {
         println!("\nrunning {} native tests", selected.len());
         let mut failed = Vec::new();
         let mut leftovers = common::Leftovers::default();
-        let watchdog = Watchdog::new();
         for (name, test) in &selected {
             watchdog.watch(Some(name));
             let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
@@ -226,6 +233,7 @@ mod macos {
                 failed.push(*name);
             }
         }
+        watchdog.watch(None);
         let passed = selected.len() - failed.len();
         if failed.is_empty() {
             println!("\ntest result: ok. {passed} passed; 0 failed\n");
