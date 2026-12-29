@@ -2,6 +2,7 @@
 # Decides what a CI run builds, and prints, for $GITHUB_OUTPUT:
 #
 #   oses=<JSON list>     the runner images `check` (and `native`) run on
+#   ios=true             run iPad conformance in native (macos-26)
 #   native=true|false    whether the native jobs run
 #   bench=true|false     whether the benchmarks run
 #   selftest=true|false  whether the benchmark check's 2x self-test runs
@@ -22,6 +23,8 @@
 #   draft with `full-ci`   the same as ready
 #   other drafts           check on Linux only: no macOS, no Windows, no
 #                          native jobs, no benchmarks
+#   plus `ios-simulator`   run the iPad suite if macOS native is already
+#                          planned (pull requests only)
 #
 # The inputs are the pull request's current state (the workflow reads it
 # from the API, so a re-run after labelling sees the label):
@@ -36,6 +39,7 @@ set -uo pipefail
 
 ALL='["macos-26","ubuntu-26.04","windows-2025"]'
 LINUX='["ubuntu-26.04"]'
+MACOS='["macos-26"]'
 
 changes() { grep -qE "$1" <<<"${CHANGED:-}"; }
 # Code a benchmark measures, or the benchmark machinery.
@@ -56,7 +60,7 @@ case ${EVENT:-} in
   workflow_dispatch)
     case ${PLATFORMS:-all} in
       ""|all)  emit "$ALL" true false false "dispatched, all platforms" ;;
-      macos)   emit '["macos-26"]' true false false "dispatched, macOS only" ;;
+      macos)   emit "$MACOS" true false false "dispatched, macOS only" ;;
       windows) emit '["windows-2025"]' true false false "dispatched, Windows only" ;;
       linux)   emit "$LINUX" true false false "dispatched, Linux only" ;;
       *) echo "::error::unknown platforms input: ${PLATFORMS}" >&2; exit 1 ;;
@@ -71,7 +75,11 @@ case ${EVENT:-} in
     emit "$ALL" true true true "${EVENT:-unknown event}: everything"; exit 0 ;;
 esac
 
+ios_requested() { grep -qxF ios-simulator <<<"${LABELS:-}"; }
 if docs_only; then
+  if ios_requested; then
+    echo "::notice::iPad suite requested but not run. Docs-only changes have no macOS job. Apply ios-simulator to the pull request that changes the code." >&2
+  fi
   emit '[]' false false false "a pull request that changes only docs"; exit 0
 fi
 full=
@@ -81,9 +89,16 @@ elif grep -qxF full-ci <<<"${LABELS:-}"; then
   full="a draft with the full-ci label"
 fi
 if [[ -z $full ]]; then
+  if ios_requested; then
+    echo "::notice::iPad suite requested but not run. Mark the draft ready for review or add full-ci and re-run all jobs." >&2
+  fi
   emit "$LINUX" false false false \
     "a draft without the full-ci label: Linux only (add full-ci for the evidence run)"
   exit 0
+fi
+if ios_requested; then
+  echo "plan: ios-simulator requested" >&2
+  echo "ios=true"
 fi
 bench=false selftest=false
 if code_changed; then bench=true; fi
