@@ -346,13 +346,22 @@ impl Shared {
         event: &NSEvent,
         native: &dyn Fn() -> bool,
     ) -> bool {
-        // A focused cell grid does step 1 of its own key table, then lets
-        // the core decide (`cell_grid.rs`).
-        if let Some(handled) = self.cell_grid_key(window, event, native) {
-            return handled;
-        }
-        if composing(window) {
-            return native();
+        // A resend belongs to the original window. A field editor or
+        // grid focused in the meantime must never process it as input.
+        let resend = take_web_resend(event);
+        if resend.is_some() {
+            if !window.isKeyWindow() || event.windowNumber() != window.windowNumber() {
+                return true;
+            }
+        } else {
+            // A focused cell grid does step 1 of its own key table, then lets
+            // the core decide (`cell_grid.rs`).
+            if let Some(handled) = self.cell_grid_key(window, event, native) {
+                return handled;
+            }
+            if composing(window) {
+                return native();
+            }
         }
         let Some((key, modifiers)) = key_of(event) else {
             return native();
@@ -367,18 +376,43 @@ impl Shared {
         // textarea is a newline). WebKit answers asynchronously, and sends
         // a key the page left unhandled back through `NSApp sendEvent:`;
         // that second pass runs the window's steps, then AppKit's.
-        if !is_command_key(event) && self.web_view_responder(window).is_some_and(inside) {
-            if take_web_resend(event) {
-                return self.window_key(window, key, modifiers, modal.as_deref()) || native();
-            }
-            WEB_KEYS.with(|keys| {
-                let mut keys = keys.borrow_mut();
-                if keys.len() == WEB_KEYS_KEPT {
-                    keys.remove(0);
+        // Standard editing shortcuts belong to the page too. Running the
+        // shell's Edit role here would send e.g. undo: before keydown,
+        // bypassing an editor that keeps its own history. Other Command
+        // shortcuts declared by the app keep their normal priority.
+        let edit = editing_action(key, modifiers);
+        if !is_command_key(event) || edit.is_some() {
+            let web = self.web_view_responder(window).filter(|&id| inside(id));
+            if let Some(original) = resend {
+                // A key may itself open or close a dialog through a page
+                // message. It cannot also answer the newly exposed UI.
+                if !original.same_modal(&modal) {
+                    return true;
                 }
-                keys.push(event.retain());
-            });
-            return native();
+                // A button or an app command still belongs to this window.
+                // Only the original responder may receive an editing role
+                // or the native fallback.
+                let same = web == Some(original.id);
+                if self.window_action(window, key, modifiers, modal.as_deref(), same) || !same {
+                    return true;
+                }
+                if let Some(action) = edit {
+                    // An implicit Edit menu has no item in the app's
+                    // model. Send the action with no menu sender, so an
+                    // unclaimed undo cannot generate another keydown.
+                    let mtm = self.state.borrow().mtm;
+                    // SAFETY: standard one-argument responder action.
+                    unsafe {
+                        NSApplication::sharedApplication(mtm).sendAction_to_from(action, None, None)
+                    };
+                    return true;
+                }
+                return native();
+            }
+            if let Some(id) = web.filter(|_| window.isKeyWindow()) {
+                remember_web_key(event, id, modal.as_ref());
+                return native();
+            }
         }
         let focused = self.focused_in(window).filter(|&id| inside(id));
         let mut handled = false;
@@ -429,7 +463,7 @@ impl Shared {
     }
 
     /// The web view holding the first responder of `window`, if any.
-    fn web_view_responder(&self, window: &NSWindow) -> Option<WidgetId> {
+    pub(super) fn web_view_responder(&self, window: &NSWindow) -> Option<WidgetId> {
         let id = self.widget_for_responder(&*window.firstResponder()?)?;
         let st = self.state.borrow();
         (st.widgets.get(&id)?.kind == WidgetKind::WebView).then_some(id)
@@ -446,6 +480,17 @@ impl Shared {
         modifiers: Modifiers,
         modal: Option<&NSView>,
     ) -> bool {
+        self.window_action(window, key, modifiers, modal, true)
+    }
+
+    fn window_action(
+        self: &Rc<Self>,
+        window: &NSWindow,
+        key: Key,
+        modifiers: Modifiers,
+        modal: Option<&NSView>,
+        allow_responder: bool,
+    ) -> bool {
         let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers, modal);
         match by_equivalent {
             Some(Equivalent::Button(button)) => {
@@ -460,7 +505,7 @@ impl Shared {
             }
             None => {}
         }
-        if self.perform_menu_shortcut(key, modifiers) {
+        if self.perform_menu_shortcut(key, modifiers, allow_responder) {
             return true;
         }
         match by_role {
@@ -761,32 +806,57 @@ pub(super) fn same_modal(a: &Option<Retained<NSView>>, b: &Option<Retained<NSVie
 /// WebKit answers within a few events; older ones were handled.
 const WEB_KEYS_KEPT: usize = 16;
 
+struct WebKey {
+    event: Retained<NSEvent>,
+    id: WidgetId,
+    // A handled key may stay in the bounded list indefinitely. Keep no
+    // closed dialog alive; a vanished surface still counts as a change.
+    modal: Option<objc2::rc::Weak<NSView>>,
+}
+
+impl WebKey {
+    fn same_modal(&self, now: &Option<Retained<NSView>>) -> bool {
+        match &self.modal {
+            None => now.is_none(),
+            Some(then) => now.is_some() && same_modal(&then.load(), now),
+        }
+    }
+}
+
 thread_local! {
     /// Keys passed to a web view first, which WebKit may send back
     /// unhandled (the same `NSEvent`).
-    static WEB_KEYS: std::cell::RefCell<Vec<Retained<NSEvent>>> =
+    static WEB_KEYS: std::cell::RefCell<Vec<WebKey>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Whether `event` is WebKit sending back a key passed to a web view
-/// first, which the page left unhandled. Forgets it.
-pub(super) fn take_web_resend(event: &NSEvent) -> bool {
+pub(super) fn remember_web_key(event: &NSEvent, id: WidgetId, modal: Option<&Retained<NSView>>) {
     WEB_KEYS.with(|keys| {
         let mut keys = keys.borrow_mut();
-        match keys.iter().position(|k| std::ptr::eq(&**k, event)) {
-            Some(index) => {
-                keys.remove(index);
-                true
-            }
-            None => false,
+        if keys.len() == WEB_KEYS_KEPT {
+            keys.remove(0);
         }
+        keys.push(WebKey {
+            event: event.retain(),
+            id,
+            modal: modal.map(objc2::rc::Weak::from_retained),
+        });
+    });
+}
+
+/// The web view that declined this event, if WebKit sent it back.
+fn take_web_resend(event: &NSEvent) -> Option<WebKey> {
+    WEB_KEYS.with(|keys| {
+        let mut keys = keys.borrow_mut();
+        let index = keys.iter().position(|k| std::ptr::eq(&*k.event, event))?;
+        Some(keys.remove(index))
     })
 }
 
 /// Whether `event` is a key passed to a web view first (see
 /// [`take_web_resend`]), without forgetting it.
 pub(super) fn is_web_resend(event: &NSEvent) -> bool {
-    WEB_KEYS.with(|keys| keys.borrow().iter().any(|k| std::ptr::eq(&**k, event)))
+    WEB_KEYS.with(|keys| keys.borrow().iter().any(|k| std::ptr::eq(&*k.event, event)))
 }
 
 /// Whether AppKit would deliver this key-down to `performKeyEquivalent:`
