@@ -343,6 +343,15 @@ fields) only a key tells which one left. Three things to know:
 adds `append` and `clear`, and `ui.WebView.handle()` adds `postMessage`
 and `reload`.
 
+**Web downloads.** A `ui.WebView` on macOS asks where to save by default.
+An `onDownload(request)` handler returns `'ask'`, `'refuse'` or
+`{ path, overwrite?: boolean }`, directly or as a promise. Check
+`request.trusted` before saving automatically. Any frame can ask.
+`request.onChange(f)` reports progress and the end, and `request.cancel()`
+stops the transfer. Configure panel frequency, limits and wording with
+`downloadLimits` and `downloadStrings`. Check `webDownloads` for support.
+See [web downloads](BACKEND_CONTRACT.md#web-downloads).
+
 **A surface that can be pressed** is a `ui.Surface` with `onInvoke`. It is
 a button if it has that handler when it is first shown, and stays what it
 was then; `enabled` turns pressing off and on. Assistive technology names
@@ -1393,8 +1402,8 @@ The core has these, and its ops do not, so TypeScript cannot reach them:
 * `quit_on_last_window_closed`: an app quits with its last window;
 * `standard_menu_bar(false)` and `App::menu_presentation`: a script gets
   the standard menu bar, presented as the platform does;
-* a web view's navigation decisions: it opens links in place and denies new
-  windows;
+* a web view's navigation decisions: it opens links in place, denies new
+  windows and cannot turn a navigation into a download;
 * panic hooks and the panic policy;
 * the clipboard: there is no writing to it, nor a Share menu;
 * what a theme or a split works out: the theme's own values as numbers, and

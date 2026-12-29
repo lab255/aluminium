@@ -895,7 +895,7 @@ function checked(what, f) {
   }
 }
 
-const FILE_DIALOG = ['title', 'allowedExtensions', 'defaultFilename', 'multiple', 'directories', 'presentation', 'window'];
+const FILE_DIALOG = ['title', 'message', 'allowedExtensions', 'defaultFilename', 'multiple', 'directories', 'presentation', 'window'];
 
 function fileDialog(kind, options, what) {
   return new Promise((resolve) => {
@@ -903,6 +903,7 @@ function fileDialog(kind, options, what) {
       only(options, FILE_DIALOG, 'its options');
       const w = { ...schema.defaults.fileDialog };
       if (options.title !== undefined) w.title = String(options.title);
+      if (options.message !== undefined) w.message = String(options.message);
       if (options.allowedExtensions !== undefined) w.allowed_extensions = options.allowedExtensions.map(String);
       if (options.defaultFilename !== undefined) w.default_filename = String(options.defaultFilename);
       if (options.multiple !== undefined) w.multiple = !!options.multiple;
@@ -927,7 +928,7 @@ function fileDialog(kind, options, what) {
 
 /** A path as the host's file APIs take it: text, or its own units where it
  *  is not Unicode. */
-function path(p) {
+export function path(p) {
   if (p.Utf8 !== undefined) return p.Utf8;
   return p.Unix ? Uint8Array.from(p.Unix) : Uint16Array.from(p.Windows);
 }

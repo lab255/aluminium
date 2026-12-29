@@ -1356,6 +1356,58 @@ test('two commands are compared without a look at the declaration of a document 
   await sent(() => own.set(() => []));
 });
 
+test('downloads take an explicit answer and follow their number across a change of page', async () => {
+  const changes = [];
+  let request;
+  const url = signal('https://example.org/');
+  let decide = async () => ({ path: Uint8Array.of(0xff), overwrite: true });
+  await sent(() => shown.set(() => Text('before')));
+  const created = await sent(() => shown.set(() => ui.WebView({
+    url, downloadLimits: { panels: null, liveInApp: 6 }, downloadStrings: { allow: 'Yes' },
+    onDownload(q) {
+      request = q;
+      q.onChange((state) => changes.push(state));
+      return decide(q);
+    },
+  })));
+  const [id] = made(created);
+  assert.ok(created.some((op) => op.Listen?.id === id && op.Listen.events === 65536));
+  assert.ok(created.some((op) => op.SetCompositeProp?.name === 'downloadPanels' && op.SetCompositeProp.value.Int === -1));
+  const send = (kind, subject = 0) => runtime.dispatch([{ Node: { id, seq: 0, subject, kind } }]);
+  const ask = async (download, subject = 0) => {
+    ops = [];
+    send({ DownloadRequested: { download, name: 'notes', user_initiated: true } }, subject);
+    await Promise.resolve();
+    runtime.dispatch([]);
+    return ops.filter((op) => op.AnswerDownload).map((op) => op.AnswerDownload);
+  };
+  assert.deepEqual(await ask(1), [{ id, download: 1, answer: { Save: { path: { Unix: [255] }, overwrite: true } } }]);
+  assert.equal(request.userInitiated, true);
+  await sent(() => url.set('https://example.org/b'));
+  assert.deepEqual(await ask(2), [{ id, download: 2, answer: 'Refuse' }]);
+  send({ DownloadChanged: { download: 1, state: { Finished: { path: { Unix: [255] } } } } });
+  send({ DownloadChanged: { download: 1, state: 'Cancelled' } });
+  assert.deepEqual(changes, [{ state: 'finished', path: Uint8Array.of(255) }]);
+  for (decide of [() => {}, () => { throw Error('handler'); }, async () => { throw Error('async'); }]) {
+    assert.equal((await ask(3, 1))[0].answer, 'Refuse');
+    assert.match(reported.shift(), /onDownload/);
+  }
+  decide = () => 'ask';
+  assert.deepEqual((await ask(4, 1))[0].answer, { Ask: { name: null } });
+  const cancelling = await sent(() => { request.cancel(); request.cancel(); });
+  assert.deepEqual(cancelling.filter((op) => op.CancelDownload), [{ CancelDownload: { id, download: 4 } }]);
+  let resolve;
+  decide = () => new Promise((yes) => { resolve = yes; });
+  assert.deepEqual(await ask(5, 1), []);
+  assert.ok((await sent(() => internals.endDownloads())).includes('EndDownloads'));
+  ops = [];
+  resolve('ask');
+  await Promise.resolve();
+  runtime.dispatch([]);
+  assert.ok(!ops.some((op) => op.AnswerDownload));
+  await sent(() => shown.set(() => Text('after')));
+});
+
 test('nothing else was reported', () => assert.deepEqual(reported, []));
 
 await run();
