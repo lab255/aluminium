@@ -804,6 +804,14 @@ by the backend; the core decides what the input shows once composition ends.
    `discarded_text`. The committed (or restored) text stands as in steps 4
    and 5.
 
+**When the app ends the composition**, by disabling or hiding the input or by
+moving the focus, the platform decides what becomes of the marked text (AppKit
+commits it), and the backend reports that end like any other, once the batch
+is applied: the core has no other way to know that the composition is over,
+and holds the app's writes until then. The input shows the text it reports. A
+`Text` later in the same batch is held like one during the composition. An
+input that is destroyed reports nothing.
+
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
 `Capabilities::ime_composition` false. `HeadlessUi::compose_text`,
@@ -1784,9 +1792,15 @@ pointer that takes pointer input. Native controls take it. A `Surface` or
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
 what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
-takes its press like any other, and nothing comes of it. (Known exception:
+takes its press like any other, and nothing comes of it. The core gives the
+panel of a popover, a dialog and a compact sidebar a mask with `PRESS`, so
+that a press on a label in it ends there, and not in the scrim beneath.
+(Known exception:
 on Windows a press that a surface lets through reaches the surfaces and
-shapes beneath, but not a native control or a table there: it does nothing.)
+shapes beneath, but not a native control or a table there: it does nothing.
+On GTK the same goes for a press let through by a label or an image, or by a
+surface that wants the pointer for something else: a hover handler, a
+tooltip, a cursor, a context menu, the focus or an accessible name.)
 
 **Capture.** A `Down` on a widget with `PRESS` captures the pointer for
 that widget until the `Up` of the same button:

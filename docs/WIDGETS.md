@@ -1704,6 +1704,10 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
   is placed where it is on screen, inside any scroll view. An anchor
   scrolled out of view gets no popover: `show()` returns a closed handle,
   nothing covers the window and `on_dismiss` does not run.
+* A popover closes when its anchor is removed, hidden (itself or with what it
+  is in) or disabled while it is open, as if dismissed: `on_dismiss` runs. An
+  anchor that is built again, or only scrolls out of view, keeps it open.
+  `.anchor_lost(AnchorLost::Keep)` leaves it open where it is.
 * `.dismissal(…)`, on a `Popover` and a `Dialog`, chooses which of these the
   user has. `Dismissal::OutsideOrEscape`, the default, is both;
   `EscapeOnly` keeps it open under a click outside, for one with work in it;

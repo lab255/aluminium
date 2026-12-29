@@ -2095,3 +2095,56 @@ fn a_key_handler_that_opens_a_modal_owns_the_key_that_did_it() {
         assert_eq!(*hits.borrow(), ["key"], "{platform:?} {key:?}");
     }
 }
+
+/// "A disabled widget takes its press like any other, and nothing comes of
+/// it" (BACKEND_CONTRACT.md, "Hit testing"): neither for it nor for what it
+/// is in.
+#[test]
+fn a_press_on_a_disabled_widget_does_nothing() {
+    use aluminium_core::protocol::{PointerButton, PointerMask};
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let l = log.clone();
+    let mut ui = app(move || {
+        let note = |what: &'static str| {
+            let l = l.clone();
+            move || l.borrow_mut().push(what)
+        };
+        let (pointer, click, around) = (note("pointer"), note("click"), note("around"));
+        let pad = Surface::new()
+            .width(100.0)
+            .height(40.0)
+            .on_pointer_events(PointerMask::PRESS, move |_| pointer())
+            .on_click(click)
+            .test_id("pad");
+        Surface::new()
+            .on_pointer_events(PointerMask::PRESS, move |_| around())
+            .child(pad)
+            .into()
+    });
+    let pad = ui.find_by_test_id("pad").unwrap();
+    let window = ui.window_of(pad);
+    // As the themed controls do it: a surface has no such setting for apps.
+    let enable = |ui: &mut HeadlessUi, on: bool| {
+        let prop = Prop::Enabled(on);
+        ui.apply_mutations(vec![Mutation::SetProp { id: pad, prop }]);
+    };
+    let press = |ui: &mut HeadlessUi| {
+        let hit = ui.pointer_down(window, 10.0, 10.0, PointerButton::Primary);
+        assert_eq!(hit, Some(pad));
+    };
+    let release = |ui: &mut HeadlessUi| {
+        ui.pointer_up(window, 10.0, 10.0, PointerButton::Primary);
+        log.take()
+    };
+    press(&mut ui);
+    assert_eq!(release(&mut ui), ["pointer", "pointer", "click"]);
+    enable(&mut ui, false);
+    press(&mut ui);
+    assert_eq!(ui.pointer_capture(), None);
+    assert_eq!(release(&mut ui), [""; 0]);
+    // Disabled while it is held: no click.
+    enable(&mut ui, true);
+    press(&mut ui);
+    enable(&mut ui, false);
+    assert!(!release(&mut ui).contains(&"click"));
+}

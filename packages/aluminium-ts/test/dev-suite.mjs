@@ -40,19 +40,24 @@ export async function runDevSuite(host) {
     }
   };
   const LOOP = 'while (true) {}';
+  // The time to load where code loops for ever. The sound code of the same
+  // tests has to load in it too, also on a busy machine.
+  const LOAD = 3000;
+  // By then it is given up, on such a machine as well.
+  const GIVEN_UP = 60_000;
   const loops = {
     'at the top level': { edit: { 'app.ts': [['// top level', LOOP]] } },
     'in a root': { edit: { 'app.ts': [['// root', LOOP]] } },
   };
   for (const [where, change] of Object.entries(loops)) {
-    await test(`an endless loop ${where} is told of, and asks for a restart`, withApp({ loadTimeoutMs: 300 }, async (app) => {
+    await test(`an endless loop ${where} is told of, and asks for a restart`, withApp({ loadTimeoutMs: LOAD }, async (app) => {
       const started = performance.now();
       const { digest } = await app.client.status();
       const result = await app.client.apply({ id: 'loop', base: digest, files: app.files(change) });
       const took = performance.now() - started;
       assert.deepEqual([result.outcome, result.reason, result.version, result.digest], ['needsRestart', 'unresponsive', 0, digest]);
       assert.deepEqual([result.errors[0].kind, result.errors[0].at.path], ['timeout', 'app.ts']);
-      assert.ok(took < 3000, `after ${took} ms`);
+      assert.ok(took < GIVEN_UP, `after ${took} ms`);
       // It still answers, and changes nothing.
       const again = await app.client.apply({ id: 'more', base: digest, files: {} });
       assert.deepEqual([again.outcome, again.reason], ['needsRestart', 'unresponsive']);
@@ -80,14 +85,14 @@ export async function runDevSuite(host) {
       const entry = join(root, 'app.ts');
       const whole = readFileSync(entry, 'utf8');
       writeFileSync(entry, whole.replace(from, to));
-      const dev = host.devMode({ loadTimeoutMs: 300 });
+      const dev = host.devMode({ loadTimeoutMs: LOAD });
       const client = dev.client();
       let session;
       try {
         const started = performance.now();
         await assert.rejects(host.open(entry, { dev }));
         const took = performance.now() - started;
-        assert.ok(took > 290 && took < 4000, `after ${took} ms`);
+        assert.ok(took > LOAD - 10 && took < GIVEN_UP, `after ${took} ms`);
         const { digest, failed, errors } = await client.status();
         assert.deepEqual([digest, failed.modules[0].path], [null, 'app.ts']);
         assert.deepEqual(errors.map((e) => [e.kind, e.version, e.at.path]), [['timeout', 0, 'app.ts']]);

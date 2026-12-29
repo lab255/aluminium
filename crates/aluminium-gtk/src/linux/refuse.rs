@@ -24,7 +24,10 @@
 //! insensitive widget, but its AT-SPI text, value and actions write to the
 //! widget whatever its state. Disabled is insensitive itself or through a
 //! container inside its window (a disabled surface), or, for a text area
-//! (kept sensitive to scroll), not editable.
+//! (kept sensitive to scroll), not editable. A disabled cell of a calendar
+//! stays sensitive as well, for the arrow keys: it has its own flag, and
+//! refuses every click, wherever that comes from (a tap, a key, assistive
+//! technology).
 //!
 //! What is inside a web page is WebKit's, in another process, and is not
 //! refused.
@@ -79,6 +82,14 @@ fn widget_refused(shared: &Shared, id: WidgetId) -> bool {
     root.is_some_and(|root| blocked(shared, &root) || disabled(&root))
 }
 
+/// Whether widget `id` is a surface that is disabled and stays sensitive.
+fn disabled_cell(shared: &Shared, id: WidgetId) -> bool {
+    let state = shared.state.borrow();
+    state.widgets.get(&id).is_some_and(
+        |entry| matches!(&entry.native, Native::Surface { canvas, .. } if canvas.is_disabled()),
+    )
+}
+
 /// Whether something blocks `window`.
 pub(super) fn window_blocked(shared: &Shared, window: WindowId) -> bool {
     let native = {
@@ -91,8 +102,8 @@ pub(super) fn window_blocked(shared: &Shared, window: WindowId) -> bool {
 /// Whether `event` is input in a blocked window, which is then undone.
 pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
     match *event {
-        Event::Clicked { id }
-        | Event::Submitted { id }
+        Event::Clicked { id } => widget_refused(shared, id) || disabled_cell(shared, id),
+        Event::Submitted { id }
         | Event::AccessibilityAdjusted { id, .. }
         | Event::ContextMenuRequested { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }

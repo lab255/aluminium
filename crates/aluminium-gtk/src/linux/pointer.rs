@@ -33,10 +33,21 @@
 //! this controller reports its `Clicked` instead, under the same capture
 //! rules.
 //!
+//! **Presses let through.** GTK sends a press to the topmost widget under the
+//! pointer and then to what that is in, never to a sibling beneath. A surface
+//! with no use for the pointer is therefore no target of its
+//! (`Canvas::set_pass_through`). One that has another use for it (a hover
+//! handler, a tooltip, the focus), and a label or an image, stays one: the
+//! window finds the surface or shape beneath that a press is for
+//! ([`watch_window`]) and handles the press for it, up to the release. A native
+//! control there cannot be handed a press: nothing comes of it.
+//!
 //! `Cursor` names a CSS cursor on the widget's native root, which GTK shows
 //! while the pointer is over it and, through the implicit grab, while it
 //! holds a capture.
 
+use super::canvas::Canvas;
+use super::native::Native;
 use super::{dispatch, Shared};
 use aluminium_core::protocol::{
     CursorKind, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
@@ -44,7 +55,7 @@ use aluminium_core::protocol::{
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 /// The capture a press started.
@@ -97,18 +108,13 @@ impl Pointer {
         mask: PointerMask,
         clickable: bool,
     ) -> Pointer {
-        let state = Rc::new(PointerState {
-            id,
-            shared: Rc::downgrade(shared),
-            mask: Cell::new(mask),
-            clickable: Cell::new(clickable),
-            capture: Cell::new(None),
-            last_press: Cell::new(None),
-            gone: Cell::new(false),
-        });
+        let state = PointerState::new(shared, id, mask, clickable);
         let controller = gtk4::EventControllerLegacy::new();
         let handler = state.clone();
-        controller.connect_event(move |controller, event| handler.on_event(controller, event));
+        controller.connect_event(move |controller, event| match controller.widget() {
+            Some(widget) => handler.on_event(&widget, event),
+            None => glib::Propagation::Proceed,
+        });
         widget.add_controller(controller.clone());
         // Hidden, itself or through an ancestor: the capture is cancelled.
         let weak = Rc::downgrade(&state);
@@ -193,19 +199,15 @@ fn button_held(state: gdk::ModifierType, button: u32) -> bool {
     state.contains(mask)
 }
 
-/// Whether the widget under `(x, y)` (in the controller widget's
-/// coordinates) is inside a focusable native control below the controller
-/// widget, or a clickable surface: that owns the press. Labels are not
+/// Whether the widget under `(x, y)` (in `widget`'s coordinates) is inside a
+/// focusable native control below `widget`, or a clickable surface: that owns the press. Labels are not
 /// focusable, so a press on a surface's text stays the surface's; so does
 /// one on a surface inside it that takes the focus and no press (one with
 /// a pointer mask has stopped the event before it comes here).
-fn owned_by_native_child(controller: &gtk4::EventControllerLegacy, x: f64, y: f64) -> bool {
-    let Some(widget) = controller.widget() else {
-        return false;
-    };
+fn owned_by_native_child(widget: &gtk4::Widget, x: f64, y: f64) -> bool {
     let mut current = widget.pick(x, y, gtk4::PickFlags::DEFAULT);
     while let Some(w) = current {
-        if w == widget {
+        if w == *widget {
             return false;
         }
         let takes_press = w
@@ -220,6 +222,18 @@ fn owned_by_native_child(controller: &gtk4::EventControllerLegacy, x: f64, y: f6
 }
 
 impl PointerState {
+    fn new(shared: &Rc<Shared>, id: WidgetId, mask: PointerMask, clickable: bool) -> Rc<Self> {
+        Rc::new(PointerState {
+            id,
+            shared: Rc::downgrade(shared),
+            mask: Cell::new(mask),
+            clickable: Cell::new(clickable),
+            capture: Cell::new(None),
+            last_press: Cell::new(None),
+            gone: Cell::new(false),
+        })
+    }
+
     /// The event's position in the widget's coordinates (its frame's).
     ///
     /// The event gives a position on its surface. The widget's origin on
@@ -227,11 +241,7 @@ impl PointerState {
     /// subtracted in `f64`, so a whole-point position stays whole: going
     /// through `gtk_widget_compute_point`'s single-precision graphene
     /// transform would report 49.999996 for 50.
-    fn position(
-        controller: &gtk4::EventControllerLegacy,
-        event: &gdk::Event,
-    ) -> Option<(f64, f64)> {
-        let widget = controller.widget()?;
+    fn position(widget: &gtk4::Widget, event: &gdk::Event) -> Option<(f64, f64)> {
         let native = widget.native()?;
         let (x, y) = event.position()?;
         let (dx, dy) = native.surface_transform();
@@ -260,11 +270,8 @@ impl PointerState {
         dispatch(&shared, Event::Pointer(event));
     }
 
-    fn on_event(
-        &self,
-        controller: &gtk4::EventControllerLegacy,
-        event: &gdk::Event,
-    ) -> glib::Propagation {
+    /// An event of `widget`, the native root.
+    fn on_event(&self, widget: &gtk4::Widget, event: &gdk::Event) -> glib::Propagation {
         if self.gone.get() {
             return glib::Propagation::Proceed;
         }
@@ -286,10 +293,10 @@ impl PointerState {
                 if !mask.contains(PointerMask::PRESS) && !self.clickable.get() {
                     return glib::Propagation::Proceed;
                 }
-                let Some((x, y)) = Self::position(controller, event) else {
+                let Some((x, y)) = Self::position(widget, event) else {
                     return glib::Propagation::Proceed;
                 };
-                if owned_by_native_child(controller, x, y) {
+                if owned_by_native_child(widget, x, y) {
                     // A control inside the surface (a button, a field)
                     // owns the press; the surface does not capture it.
                     return glib::Propagation::Proceed;
@@ -316,7 +323,7 @@ impl PointerState {
                     }
                     Some(mut capture) => {
                         if mask.contains(PointerMask::DRAG) {
-                            if let Some((x, y)) = Self::position(controller, event) {
+                            if let Some((x, y)) = Self::position(widget, event) {
                                 let at = (x as f32, y as f32);
                                 // A motion where the pointer already was is
                                 // no move. X delivers one at the press
@@ -345,7 +352,7 @@ impl PointerState {
                         if mask.contains(PointerMask::HOVER)
                             && !event.modifier_state().intersects(BUTTONS_DOWN)
                         {
-                            if let Some((x, y)) = Self::position(controller, event) {
+                            if let Some((x, y)) = Self::position(widget, event) {
                                 self.report(
                                     PointerPhase::Move,
                                     (x as f32, y as f32),
@@ -371,15 +378,13 @@ impl PointerState {
                     return glib::Propagation::Stop;
                 }
                 self.capture.set(None);
-                let at = Self::position(controller, event)
+                let at = Self::position(widget, event)
                     .map(|(x, y)| (x as f32, y as f32))
                     .unwrap_or(capture.last);
                 if mask.contains(PointerMask::PRESS) {
                     self.report(PointerPhase::Up, at, Some(button), mods, capture.clicks);
                 }
-                let inside = controller
-                    .widget()
-                    .is_some_and(|w| w.contains(f64::from(at.0), f64::from(at.1)));
+                let inside = widget.contains(f64::from(at.0), f64::from(at.1));
                 if self.clickable.get()
                     && button == gdk::BUTTON_PRIMARY
                     && inside
@@ -484,6 +489,206 @@ pub(crate) fn watch_grab(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) 
         glib::Propagation::Proceed
     });
     window.add_controller(controller);
+}
+
+/// What a press is for ("Hit testing" in the contract).
+enum Taker {
+    /// A surface or shape that takes presses.
+    Ours(WidgetId, gtk4::Widget),
+    /// A native control: it has the press, and no other widget gets it.
+    Control(gtk4::Widget),
+    /// A surface or shape that takes presses, disabled: nothing comes of it.
+    Disabled(gtk4::Widget),
+}
+
+impl Taker {
+    fn root(&self) -> &gtk4::Widget {
+        match self {
+            Taker::Ours(_, root) | Taker::Control(root) | Taker::Disabled(root) => root,
+        }
+    }
+}
+
+/// The topmost visible widget among `widgets` (in sibling order) and in them
+/// that takes a press at `(x, y)` of `window`, as `HeadlessUi::hit_test`
+/// finds it. GTK's own search leaves insensitive widgets out; here they have
+/// their presses, and what lets a press through does so disabled too.
+fn taker(
+    state: &super::State,
+    window: &gtk4::Widget,
+    widgets: &[gtk4::Widget],
+    (x, y): (f64, f64),
+) -> Option<Taker> {
+    let at = gtk4::graphene::Point::new(x as f32, y as f32);
+    widgets.iter().rev().find_map(|widget| {
+        if !widget.is_mapped() {
+            return None;
+        }
+        let local = window.compute_point(widget, &at)?;
+        let (lx, ly) = (f64::from(local.x()), f64::from(local.y()));
+        let canvas = widget.downcast_ref::<Canvas>();
+        if !canvas.map_or_else(|| widget.contains(lx, ly), |c| c.covers(lx, ly)) {
+            return None;
+        }
+        let inside = |canvas: &Canvas| taker(state, window, &canvas.children(), (x, y));
+        let Some(id) = state.roots.get(widget) else {
+            // A pane of a split view.
+            return canvas.and_then(inside);
+        };
+        let entry = state.widgets.get(id)?;
+        let takes = entry.state.clickable || !entry.state.pointer_mask.is_empty();
+        // (One the arrows reach stays sensitive.)
+        let enabled = widget.is_sensitive() && !canvas.is_some_and(Canvas::is_disabled);
+        let ours = || {
+            takes.then(|| match enabled {
+                true => Taker::Ours(*id, widget.clone()),
+                false => Taker::Disabled(widget.clone()),
+            })
+        };
+        match &entry.native {
+            Native::Surface { canvas, .. } => inside(canvas).or_else(ours),
+            Native::Shape { .. } => ours(),
+            Native::Split(split) => inside(&split.canvas),
+            Native::Scroll { content, .. } => inside(content),
+            Native::Label(label) if !label.is_selectable() => None,
+            Native::Picture(_) | Native::Separator(_) | Native::Progress { .. } => None,
+            _ => Some(Taker::Control(widget.clone())),
+        }
+    })
+}
+
+/// A press the window handles for a surface or shape GTK did not send it to.
+struct HandedOn {
+    root: gtk4::Widget,
+    state: Rc<PointerState>,
+}
+
+/// What the press `event` in `window` is for, if that is neither under the
+/// pointer for GTK nor around what is: GTK would send it past it. Or if it is
+/// disabled, wherever GTK would send it.
+fn let_through(
+    shared: &Rc<Shared>,
+    window: &gtk4::Widget,
+    event: &gdk::ButtonEvent,
+) -> Option<Taker> {
+    let (x, y) = PointerState::position(window, event.upcast_ref())?;
+    let state = shared.state.borrow();
+    let entry = state
+        .windows
+        .values()
+        .find(|entry| entry.window.upcast_ref::<gtk4::Widget>() == window)?;
+    let root = entry.root.upcast_ref::<gtk4::Widget>();
+    let picked = window.pick(x, y, gtk4::PickFlags::DEFAULT)?;
+    let chain = || std::iter::successors(Some(picked.clone()), |w| w.parent());
+    // Outside the content (a header bar, an alert), or on a widget the
+    // backend put into a control: GTK's own.
+    if !chain().any(|w| w == *root) {
+        return None;
+    }
+    // A scroll bar and a split view's divider take their presses, which are
+    // no widgets of the app's.
+    let divider = |w: &gtk4::Widget| {
+        let of = w.parent().and_then(|p| state.roots.get(&p).copied());
+        let native = of.and_then(|id| state.widgets.get(&id)).map(|e| &e.native);
+        matches!(native, Some(Native::Split(split)) if split.is_divider(w))
+    };
+    if chain().any(|w| w.is::<gtk4::Scrollbar>() || divider(&w)) {
+        return None;
+    }
+    // The menu under the pointer opens, whatever is beneath.
+    if event.button() == gdk::BUTTON_SECONDARY
+        && chain().any(|w| super::props::has_context_menu(&w))
+    {
+        return None;
+    }
+    let taker = taker(&state, window, std::slice::from_ref(root), (x, y))?;
+    // One that is disabled and still sensitive (a cell the arrows reach) GTK
+    // would send its press.
+    let disabled = matches!(taker, Taker::Disabled(_));
+    (disabled || !chain().any(|w| w == *taker.root())).then_some(taker)
+}
+
+/// Handle the presses of `window` that GTK sends to a widget which lets them
+/// through, past the sibling beneath they are for (see the module docs).
+pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
+    let controller = gtk4::EventControllerLegacy::new();
+    controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let weak = Rc::downgrade(shared);
+    let handed: RefCell<Option<HandedOn>> = RefCell::new(None);
+    controller.connect_event(move |controller, event| {
+        let (Some(shared), Some(window)) = (weak.upgrade(), controller.widget()) else {
+            return glib::Propagation::Proceed;
+        };
+        let current = handed.take();
+        // (Hidden or gone, its capture is over: `PointerState::cancel_later`.)
+        if let Some(on) = current.filter(|on| on.state.capture.get().is_some()) {
+            if !on.root.is_mapped() {
+                on.state.capture.set(None);
+                return glib::Propagation::Proceed;
+            }
+            let propagation = on.state.on_event(&on.root, event);
+            if on.state.capture.get().is_some() {
+                handed.replace(Some(on));
+            }
+            return propagation;
+        }
+        let Some(press) = event
+            .downcast_ref::<gdk::ButtonEvent>()
+            .filter(|e| e.event_type() == gdk::EventType::ButtonPress)
+        else {
+            return glib::Propagation::Proceed;
+        };
+        let (id, root) = match let_through(&shared, &window, press) {
+            None => return glib::Propagation::Proceed,
+            Some(Taker::Control(_) | Taker::Disabled(_)) => return glib::Propagation::Stop,
+            Some(Taker::Ours(id, root)) => (id, root),
+        };
+        // With no pointer events, it has a gesture for its clicks, which
+        // this stands in for.
+        let state = {
+            let state = shared.state.borrow();
+            let own = state.widgets.get(&id).and_then(|e| e.pointer.as_ref());
+            own.map(|pointer| pointer.state.clone())
+        };
+        let clicks = || press.button() == gdk::BUTTON_PRIMARY;
+        let Some(state) = state
+            .or_else(|| clicks().then(|| PointerState::new(&shared, id, PointerMask::NONE, true)))
+        else {
+            return glib::Propagation::Proceed;
+        };
+        let on = HandedOn { root, state };
+        let propagation = on.state.on_event(&on.root, event);
+        if on.state.capture.get().is_some() {
+            handed.replace(Some(on));
+        }
+        propagation
+    });
+    window.add_controller(controller);
+}
+
+/// `gtk_widget_set_sensitive`, and once the widget is sensitive again the
+/// pointer resting on it is on it for GTK too.
+///
+/// GTK moves the pointer off a widget that becomes insensitive, and looks
+/// again only when the pointer moves: a press before that would go past the
+/// widget. After a layout it looks again by itself, with a motion event of its
+/// own at the start of the next frame. So this asks for the one, and then for
+/// the other (which only a window under a compositor gets unasked).
+pub(crate) fn set_sensitive(widget: &impl IsA<gtk4::Widget>, sensitive: bool) {
+    let again = sensitive && !widget.get_sensitive();
+    widget.set_sensitive(sensitive);
+    let Some(window) = widget.root().filter(|_| again) else {
+        return;
+    };
+    let laid_out = Cell::new(false);
+    window.add_tick_callback(move |window, clock| {
+        if !laid_out.replace(true) {
+            window.queue_allocate();
+            return glib::ControlFlow::Continue;
+        }
+        clock.request_phase(gdk::FrameClockPhase::FLUSH_EVENTS);
+        glib::ControlFlow::Break
+    });
 }
 
 /// End every capture held by a widget inside `window` with `Cancel`: what

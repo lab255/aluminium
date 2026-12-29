@@ -939,6 +939,9 @@ fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
             stepper.setEnabled(enabled);
             container.setAccessibilityEnabled(enabled);
         }
+        // Disabling a field ends a composition in it.
+        NativeWidget::TextInput(field) if !enabled => super::text::disable_field(field),
+        NativeWidget::SecureInput(field) if !enabled => super::text::disable_field(field),
         _ => {
             if let Some(control) = entry.control() {
                 control.setEnabled(enabled);

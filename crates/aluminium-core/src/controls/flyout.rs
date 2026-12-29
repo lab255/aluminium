@@ -4,7 +4,8 @@ use crate::style::{Dim, Style};
 use crate::theme::ThemeHandle;
 use crate::view::overlay::{popover_room, PopoverFit};
 use crate::view::{
-    ElementBuilder, FocusHandle, OverlayHandle, Popover, ScopedView, Scroll, View, ViewNode,
+    AnchorLost, ElementBuilder, FocusHandle, OverlayHandle, Popover, ScopedView, Scroll, View,
+    ViewNode,
 };
 use std::rc::Rc;
 
@@ -49,6 +50,8 @@ pub(super) fn popover(
     })
     .anchor(anchor)
     .edge(edge)
+    // The control closes it, or leaves it to the one that takes its place.
+    .anchor_lost(AnchorLost::Keep)
     .content_size(content)
 }
 

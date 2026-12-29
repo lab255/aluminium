@@ -1333,6 +1333,7 @@ fn create_window(
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
     pointer::watch_grab(shared, &window);
+    pointer::watch_window(shared, &window);
     focus::watch(shared, &window);
     connect_scale(shared, &window);
     connect_row_step(shared, &window);

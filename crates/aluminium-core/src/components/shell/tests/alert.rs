@@ -631,6 +631,42 @@ fn a_dialog_is_a_modal_surface_where_the_backend_has_them() {
     }
 }
 
+/// A press on its text is not one outside, which chooses Cancel.
+#[test]
+fn a_press_in_a_dialog_beside_its_controls_leaves_it_open() {
+    use crate::protocol::{PointerButton, WindowId};
+    for caps in [Caps::Full, Caps::NoModalSurfaces] {
+        let app = App::new().window(
+            Window::new("t", move || {
+                Column::new()
+                    .child(Button::new("Open").on_click(move || {
+                        Dialog::new("Delete the note?", || {
+                            crate::view::Text::new("Gone for good.")
+                        })
+                        .action(AlertAction::cancel())
+                        .dismissal(crate::view::Dismissal::OutsideOrEscape)
+                        .show();
+                    }))
+                    .into()
+            })
+            .size(600.0, 500.0),
+        );
+        let mut ui = mount(app, Platform::MacOS, caps);
+        ui.click("Open");
+        let text = |ui: &crate::headless::HeadlessUi| {
+            let mut all = ui.widgets.iter();
+            all.find(|(_, w)| w.text == "Gone for good.")
+                .map(|(id, _)| *id)
+        };
+        let f = ui.absolute_frame(text(&ui).expect("shown"));
+        for (x, y, open) in [(f.x + 3.0, f.y + 3.0, true), (5.0, 5.0, false)] {
+            ui.pointer_down(WindowId(1), x, y, PointerButton::Primary);
+            ui.pointer_up(WindowId(1), x, y, PointerButton::Primary);
+            assert_eq!(text(&ui).is_some(), open, "{caps:?}, at {x},{y}");
+        }
+    }
+}
+
 /// A dialog whose only action is a cancel-role "Close" (GNOME's settings
 /// dialog): Escape closes it from a field inside it, with or without a
 /// modal surface, and Return chooses it too where the backend routes
