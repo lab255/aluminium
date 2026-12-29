@@ -2453,16 +2453,34 @@ Without it, the core shows the URL as a label.
   page for the keyboard itself, and doing both would move it twice. A page
   with the focus gets every hardware key but the window's Command
   shortcuts; keys it leaves unhandled do not come back to the window.
-  Script dialogs are alerts over the view's window, under macOS's rules
-  above, except that the offer to silence them is a button, which also
-  cancels the dialog, and the origin has up to four lines. A `prompt` also
-  names the origin above its field, where it stays in sight however long the
-  message is. In a window less than 450 points high there is space for one
-  line of it there, so a host that takes more loses labels as above; of three
-  very long labels or an IP address the last line stays in sight. In a window
-  less than 600 points high the text is of the default size at most. Dialogs are
-  cancelled as well when the scene disconnects, and when UIKit takes one
-  down with whatever it was presented over. File inputs are left to
+  Script dialogs come over the view's window, under macOS's rules above,
+  except that the offer to silence them is a button, which also cancels the
+  dialog, and the origin has up to four lines. At most 40 of the page's lines
+  are shown, and a last one says how many characters are not. An `alert` and a
+  `confirm` are UIKit's; in a window less than 600 points high their text is of
+  the default size at most. A `prompt` is a view of the backend's own that looks
+  the same. It lies over all of its window, which gets no touch, key or
+  accessibility focus until the user has answered; then the focus goes back to
+  where it was, or to the control the app has given it to meanwhile, once
+  nothing covers the window. As with an `alert`, the app hears nothing of the
+  focus the `prompt` takes and gives back. In a window behind, it takes the
+  focus, and gives it back, only when that window becomes the key one, so the
+  keyboard stays with what the user types in, and so does the focus for the app.
+  Nothing typed or pressed counts, and nothing gets into
+  the field, until the `prompt` has been on screen for half a second and the
+  keys have been quiet for as long. That begins again when its window becomes
+  the key one, when the app comes back to the front, and when something
+  presented over the `prompt`, which has the keyboard meanwhile, goes. Someone
+  who pauses for longer than that and types on without looking still types into
+  the `prompt`. The field changes, checks and suggests nothing. The dialog uses
+  what the keyboard leaves of the window, also a floating one. Where that is too
+  little, the text gets smaller, down to the default size, and the message is
+  cut, which then scrolls, but has a line at least. Next the origin loses labels
+  as above, and then lines from its beginning, so its end is always in sight,
+  though three very long labels or an address may not all be. Last, the field
+  and the buttons scroll with the message. Dialogs are cancelled as well when
+  the scene disconnects, and an `alert` or a `confirm` when UIKit takes it down
+  with whatever it was presented over. File inputs are left to
   WebKit's own menu and pickers. The menu can offer the camera, so any app
   whose pages can have a file input needs `NSCameraUsageDescription` in its
   `Info.plist`; iOS ends an app that opens the camera without it. Hiding a

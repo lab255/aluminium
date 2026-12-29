@@ -80,6 +80,10 @@ use std::time::{Duration, Instant};
 /// and the scenario fails. `ALUMINIUM_CONFORMANCE_TIMEOUT_MS` overrides it
 /// (the self-test's hang case uses a short one).
 const SCENARIO_TIMEOUT: Duration = Duration::from_secs(90);
+/// The same in the simulator. `web-view-failure` goes on to more than thirty of
+/// a page's dialogs, one after another, each with UIKit's animations: over a
+/// minute on a fast Mac. A simulator that has only just started is slow too.
+const SIMULATOR_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The wall-clock budget for the native loop to go idle after each action.
 #[cfg(any(
@@ -531,12 +535,16 @@ fn run_all() -> i32 {
     }
 }
 
-fn timeout() -> Duration {
+fn timeout(simulator: bool) -> Duration {
     std::env::var("ALUMINIUM_CONFORMANCE_TIMEOUT_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map(Duration::from_millis)
-        .unwrap_or(SCENARIO_TIMEOUT)
+        .unwrap_or(if simulator {
+            SIMULATOR_TIMEOUT
+        } else {
+            SCENARIO_TIMEOUT
+        })
 }
 
 /// Run one scenario in a child process, so a panic (which can leave the
@@ -608,7 +616,7 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
             command.env(var(FAULT_VAR), fault);
             limit
         }
-        None => timeout(),
+        None => timeout(simulator),
     };
     let mut child: Child = match command.spawn() {
         Ok(child) => child,
@@ -950,6 +958,10 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     #[cfg(target_os = "ios")]
     if scenario.name == "web-view-failure" && result.is_ok() {
         ios_page_dialogs::run_who_asks();
+    }
+    #[cfg(target_os = "ios")]
+    if scenario.name == "web-view-new-url" && result.is_ok() {
+        ios_page_dialogs::run_focus();
     }
     result.map(drop).map_err(|e| Failure::of_error(&e))
 }

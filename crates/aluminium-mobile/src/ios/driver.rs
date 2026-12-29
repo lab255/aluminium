@@ -22,8 +22,9 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::dialog::height_of;
+use super::dialog::{height_of, Shown};
 use super::input::is_hidden;
+use super::prompt::PromptView;
 use super::{ptr_key, run_application, NativeWidget, Pending, Shared, WidgetEntry, RUNNING};
 use aluminium_core::inspect::{
     missing_hook, BackendTestDriver, DriverResult, NativeAction, WidgetSnapshot, WindowSnapshot,
@@ -33,13 +34,13 @@ use aluminium_core::{
 };
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{msg_send, AnyThread, DefinedClass, MainThreadMarker};
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString};
 use objc2_ui_kit::{
-    NSObjectUIAccessibility, UIControl, UIControlEvents, UIGraphicsImageRenderer,
-    UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
+    NSObjectUIAccessibility, NSObjectUIAccessibilityAction, UIControl, UIControlEvents,
+    UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
     UIGraphicsImageRendererFormatRange, UILabel, UIResponder, UISceneActivationState, UIScrollView,
     UITextField, UIView, UIWindowScene,
 };
@@ -85,8 +86,7 @@ pub(super) fn schedule(tests: Box<dyn FnOnce()>, scene: &UIWindowScene) {
     unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }
 
-/// A page's `alert`, `confirm` or `prompt`, read from the `UIAlertController`
-/// on screen.
+/// A page's `alert`, `confirm` or `prompt`, read from what is on screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageDialogSnapshot {
     /// Who asks.
@@ -97,6 +97,72 @@ pub struct PageDialogSnapshot {
     pub field: Option<(String, bool)>,
     /// The titles of the buttons, in the order they were added.
     pub buttons: Vec<String>,
+}
+
+/// What reaches a `prompt`, for [`IosTestDriver::send_to_prompt`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptInput<'a> {
+    /// Text typed over what the field has.
+    Text(&'a str),
+    /// Return in the field, from the on-screen keyboard.
+    Return,
+    /// Return on a hardware keyboard.
+    ReturnKey,
+    /// Escape on a hardware keyboard.
+    EscapeKey,
+    /// A touch on the button with this title.
+    Button(&'a str),
+    /// VoiceOver's gesture to leave.
+    Leave,
+}
+
+/// Where the parts of a page's dialog are, in points on the screen: what a
+/// failed check of a `prompt` that scrolls and makes room for the keyboard has
+/// to say. Where they are going, not where an animation has them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageDialogPlaces {
+    /// It is still arriving.
+    pub arriving: bool,
+    /// Where it says who asks.
+    pub origin: Option<Rect>,
+    /// [`IosTestDriver::page_dialog_origin_in_sight`].
+    pub origin_in_sight: Option<bool>,
+    /// The field, and whether it has the focus.
+    pub field: Option<(Rect, bool)>,
+    /// The keyboard; empty before there was one.
+    pub keyboard: Rect,
+    /// The window below the dialog.
+    pub window: Rect,
+    /// The offset, the height and the height of the content of every scroll
+    /// view in the dialog with more than it shows.
+    pub scrolled: Vec<(f32, f32, f32)>,
+}
+
+impl std::fmt::Display for PageDialogPlaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let span = |place: &Rect| format!("{:.1}..{:.1}", place.y, place.y + place.height);
+        let place = |place: Option<&Rect>| place.map_or("none".into(), span);
+        f.write_str(if self.arriving { "arriving" } else { "arrived" })?;
+        write!(f, ", who asks {}", place(self.origin.as_ref()))?;
+        f.write_str(match self.origin_in_sight {
+            Some(true) => " in sight",
+            _ => " not in sight",
+        })?;
+        write!(
+            f,
+            ", field {}",
+            place(self.field.as_ref().map(|(at, _)| at))
+        )?;
+        if self.field.is_some_and(|field| field.1) {
+            f.write_str(" with the focus")?;
+        }
+        write!(f, ", keyboard {}", span(&self.keyboard))?;
+        write!(f, ", window {}", span(&self.window))?;
+        for (offset, height, content) in &self.scrolled {
+            write!(f, ", scrolled {offset:.1}+{height:.1} of {content:.1}")?;
+        }
+        Ok(())
+    }
 }
 
 /// Drives an app on the UIKit backend, inside [`run_tests`].
@@ -464,39 +530,162 @@ impl IosTestDriver {
 
     /// The page's dialog on screen in `window`.
     pub fn page_dialog(&self, window: WindowId) -> Option<PageDialogSnapshot> {
-        let alert = self.shared.page_dialog_up(window)?.alert()?;
+        let dialog = self.shared.page_dialog_up(window)?;
+        let shown = dialog.shown()?;
         let text = |s: Option<Retained<NSString>>| s.map(|s| s.to_string()).unwrap_or_default();
-        let field = alert.textFields().and_then(|fields| fields.firstObject());
+        if let Some(prompt) = shown.prompt() {
+            // Who asks is on as many lines as there is space for.
+            prompt.layoutIfNeeded();
+            let field = prompt.field();
+            let choices = dialog.choices().into_iter();
+            return Some(PageDialogSnapshot {
+                title: text(prompt.title_label().text()),
+                message: prompt.text().to_owned(),
+                field: Some((text(field.text()), field.isEnabled())),
+                buttons: choices.map(|(_, title)| title.to_owned()).collect(),
+            });
+        }
+        let Shown::Alert(alert) = shown else {
+            return None;
+        };
         Some(PageDialogSnapshot {
             title: text(alert.title()),
             message: text(alert.message()),
-            field: field.map(|field| (text(field.text()), field.isEnabled())),
+            field: None,
             buttons: alert.actions().iter().map(|a| text(a.title())).collect(),
         })
     }
 
-    /// Whether the user sees who asks, in the lines above the field of the
-    /// `prompt` in `window`: all of it, whatever the alert has scrolled to and
-    /// the keyboard covers, and with nothing of it or of the title cut off to
-    /// fit the label.
+    /// Whether the user sees who asks in the dialog in `window`: all of it,
+    /// whatever has scrolled and the keyboard covers, and with nothing cut off
+    /// to fit the label.
     pub fn page_dialog_origin_in_sight(&self, window: WindowId) -> Option<bool> {
-        let (title, _) = self.origin_label(window, true)?;
-        let (label, last) = self.origin_label(window, false)?;
-        if !is_drawn_whole(&title) || !is_drawn_whole(&label) {
-            return Some(false);
-        }
-        self.in_reach(window, &label, last, false)
+        let label = self.origin_label(window)?;
+        Some(is_drawn_whole(&label) && self.in_reach(window, &label, label.bounds(), false)?)
     }
 
-    /// Whether the user sees at least the last line of that, which has the end
-    /// of the host.
-    pub fn page_dialog_origin_end_in_sight(&self, window: WindowId) -> Option<bool> {
-        let (label, mut last) = self.origin_label(window, false)?;
+    /// Whether the user sees all of the field of the `prompt` in `window`.
+    pub fn page_dialog_field_in_sight(&self, window: WindowId) -> Option<bool> {
+        let prompt = self.shared.prompt_in(window)?;
+        let field = prompt.field();
+        self.in_reach(window, field, field.bounds(), false)
+    }
+
+    /// Whether the dialog in `window` has arrived: UIKit has ended its
+    /// presentation, and can take it down again.
+    pub fn page_dialog_arrived(&self, window: WindowId) -> bool {
+        let shown = self.shared.page_dialog_up(window).and_then(|d| d.shown());
+        shown.is_some_and(|shown| {
+            !shown.is_arriving() && shown.view().is_some_and(|view| view.window().is_some())
+        })
+    }
+
+    /// Whether the dialog in `window` has arrived and, for a `prompt`, takes an
+    /// answer.
+    pub fn page_dialog_ready(&self, window: WindowId) -> bool {
+        let prompt = self.shared.prompt_in(window);
+        self.page_dialog_arrived(window) && prompt.is_none_or(|prompt| prompt.is_ready())
+    }
+
+    /// Whether the user sees at least the first line of the message of the
+    /// `prompt` in `window`; `None` if it has none.
+    pub fn page_dialog_message_in_sight(&self, window: WindowId) -> Option<bool> {
+        let prompt = self.shared.prompt_in(window)?;
+        let label = prompt.message_label();
+        label.text().filter(|text| text.length() > 0)?;
+        let mut line = label.bounds();
         // SAFETY: a plain getter.
-        let line = unsafe { label.font()?.lineHeight() };
-        last.origin.y += last.size.height - line;
-        last.size.height = line;
-        self.in_reach(window, &label, last, false)
+        line.size.height = unsafe { label.font()?.lineHeight() }.min(line.size.height);
+        self.in_reach(window, label, line, false)
+    }
+
+    /// Whether the system changes, checks or suggests nothing in the field of
+    /// the `prompt` in `window`, and takes it for no password or code.
+    pub fn page_dialog_field_is_plain(&self, window: WindowId) -> Option<bool> {
+        let prompt = self.shared.prompt_in(window)?;
+        let field = prompt.field();
+        // As in `set_text_trait`, for the getters.
+        type Get = unsafe extern "C-unwind" fn(*const UITextField, Sel) -> isize;
+        // SAFETY: getters of UITextInputTraits, which return an NSInteger enum,
+        // an object or nil, and a BOOL, of which only the low byte counts.
+        let get = |getter: Sel| unsafe {
+            let send: Get = std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+            send(field, getter)
+        };
+        // "No" is the same number in each.
+        let off = [
+            sel!(autocorrectionType),
+            sel!(spellCheckingType),
+            sel!(smartQuotesType),
+            sel!(smartDashesType),
+            sel!(smartInsertDeleteType),
+            sel!(inlinePredictionType),
+        ];
+        Some(
+            off.into_iter().all(|getter| get(getter) == 1)
+                && get(sel!(textContentType)) == 0
+                && get(sel!(isSecureTextEntry)) & 0xff == 0,
+        )
+    }
+
+    /// Where the parts of the dialog in `window` are now.
+    pub fn page_dialog_places(&self, window: WindowId) -> Option<PageDialogPlaces> {
+        let shown = self.shared.page_dialog_up(window)?.shown()?;
+        // To no window: to screen coordinates.
+        let on_screen = |view: &UIView, place: CGRect| {
+            let native = view.window()?;
+            let place = view.convertRect_toView(place, Some(&native));
+            Some(rect(native.convertRect_toWindow(place, None)))
+        };
+        let field = shown.prompt().map(PromptView::field);
+        let (native, keyboard) = {
+            let windows = self.shared.windows.borrow();
+            let entry = windows.get(&window.0)?;
+            let keyboard = entry.controller.ivars().keyboard.get();
+            (entry.window.clone(), keyboard)
+        };
+        let mut scrolled = Vec::new();
+        let mut views: Vec<Retained<UIView>> = shown.view().into_iter().collect();
+        while let Some(view) = views.pop() {
+            if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+                let (height, content) = (scroll.bounds().size.height, scroll.contentSize().height);
+                if content > height {
+                    let offset = scroll.contentOffset().y;
+                    scrolled.push((offset as f32, height as f32, content as f32));
+                }
+            }
+            views.extend(view.subviews());
+        }
+        Some(PageDialogPlaces {
+            arriving: !self.page_dialog_arrived(window),
+            origin: self
+                .origin_label(window)
+                .and_then(|label| on_screen(&label, label.bounds())),
+            origin_in_sight: self.page_dialog_origin_in_sight(window),
+            field: field.and_then(|f| Some((on_screen(f, f.bounds())?, f.isFirstResponder()))),
+            keyboard: rect(keyboard),
+            window: rect(native.frame()),
+            scrolled,
+        })
+    }
+
+    /// The titles of the buttons of the dialog in `window`, and where they are
+    /// on the screen; of UIKit's own, where the titles are.
+    pub fn page_dialog_buttons(&self, window: WindowId) -> Option<Vec<(String, Rect)>> {
+        let dialog = self.shared.page_dialog_up(window)?;
+        let shown = dialog.shown()?;
+        let place = |(choice, title): (_, &str)| {
+            let view: Retained<UIView> = match shown.prompt() {
+                Some(prompt) => Retained::from(&***prompt.button(choice)?),
+                None => Retained::into_super(label_with(&*shown.view()?, title)?),
+            };
+            let place = view.convertRect_toView(view.bounds(), Some(&*view.window()?));
+            Some((
+                title.to_owned(),
+                rect(view.window()?.convertRect_toWindow(place, None)),
+            ))
+        };
+        dialog.choices().into_iter().map(place).collect()
     }
 
     /// Whether the user can press every button of the dialog in `window`:
@@ -504,10 +693,13 @@ impl IosTestDriver {
     /// sight.
     pub fn page_dialog_buttons_in_reach(&self, window: WindowId) -> Option<bool> {
         let dialog = self.shared.page_dialog_up(window)?;
-        let root = dialog.alert()?.viewIfLoaded()?;
-        for (_, title) in dialog.choices() {
-            let label = label_with(&root, title)?;
-            if !self.in_reach(window, &label, label.bounds(), true)? {
+        let shown = dialog.shown()?;
+        for (choice, title) in dialog.choices() {
+            let button: Retained<UIView> = match shown.prompt() {
+                Some(prompt) => Retained::from(&***prompt.button(choice)?),
+                None => Retained::into_super(label_with(&*shown.view()?, title)?),
+            };
+            if !self.in_reach(window, &button, button.bounds(), true)? {
                 return Some(false);
             }
         }
@@ -567,11 +759,11 @@ impl IosTestDriver {
     }
 
     /// What the screen shows, as a PNG, where the dialog in `window` says who
-    /// asks: the title, or the lines above a `prompt`'s field.
-    pub fn page_dialog_origin_picture(&self, window: WindowId, title: bool) -> Option<Vec<u8>> {
-        let (label, place) = self.origin_label(window, title)?;
+    /// asks.
+    pub fn page_dialog_origin_picture(&self, window: WindowId) -> Option<Vec<u8>> {
+        let label = self.origin_label(window)?;
         let native = label.window()?;
-        let place = label.convertRect_toView(place, Some(&native));
+        let place = label.convertRect_toView(label.bounds(), Some(&native));
         let (mut all, corner) = (native.bounds(), place.origin);
         all.origin = CGPoint::new(-corner.x, -corner.y);
         let format = UIGraphicsImageRendererFormat::preferredFormat();
@@ -588,24 +780,12 @@ impl IosTestDriver {
         Some(unsafe { renderer.PNGDataWithActions(RcBlock::as_ptr(&draw)) }.to_vec())
     }
 
-    /// The label with the origin of the dialog in `window`, and where in it the
-    /// origin is, with without "Asked by": the last lines.
-    fn origin_label(&self, window: WindowId, title: bool) -> Option<(Retained<UILabel>, CGRect)> {
-        let alert = self.shared.page_dialog_up(window)?.alert()?;
-        let text = if title {
-            alert.title()?
-        } else {
-            alert.message()?
+    /// The title of the dialog in `window`, which is who asks.
+    fn origin_label(&self, window: WindowId) -> Option<Retained<UILabel>> {
+        match self.shared.page_dialog_up(window)?.shown()? {
+            Shown::Prompt(prompt) => Some(Retained::from(prompt.title_label())),
+            Shown::Alert(alert) => label_with(&*alert.viewIfLoaded()?, &alert.title()?.to_string()),
         }
-        .to_string();
-        let label = label_with(&*alert.viewIfLoaded()?, &text)?;
-        // What is below "Asked by", in a message.
-        let text = text.rsplit("\nAsked by\n").next()?;
-        let mut place = label.bounds();
-        let lines = height_of(text, &*label.font()?, place.size.width).min(place.size.height);
-        place.origin.y += place.size.height - lines;
-        place.size.height = lines;
-        Some((label, place))
     }
 
     /// The top of the on-screen keyboard in screen coordinates, while it is
@@ -640,8 +820,8 @@ impl IosTestDriver {
 
     /// Press the button titled `button` of the page's dialog in `window`,
     /// after typing `text` in its field, if given. UIKit has no public way to
-    /// press one: the driver takes the dialog down and calls what the button
-    /// does.
+    /// press one of its own dialogs': the driver takes such a dialog down and
+    /// calls what the button does.
     ///
     /// # Errors
     ///
@@ -653,22 +833,84 @@ impl IosTestDriver {
         text: Option<&str>,
     ) -> DriverResult {
         let dialog = self.shared.page_dialog_up(window).ok_or("no dialog")?;
-        let alert = dialog.alert().ok_or("no dialog")?;
-        // No touch or key reaches it before it has arrived.
-        self.pump_until(Duration::from_secs(5), |_| !alert.isBeingPresented());
+        let shown = dialog.shown().ok_or("no dialog")?;
+        // Nothing counts before.
+        self.pump_until(Duration::from_secs(5), |d| d.page_dialog_ready(window));
         let choice = dialog
             .choices()
             .into_iter()
             .find_map(|(choice, title)| (title == button).then_some(choice))
             .ok_or_else(|| format!("no button {button:?}"))?;
+        let prompt = shown.prompt();
         if let Some(text) = text {
-            let fields = alert.textFields();
-            let field = fields.and_then(|f| f.firstObject()).ok_or("no field")?;
-            type_into(&field, text)?;
+            type_into(prompt.ok_or("no field")?.field(), text)?;
         }
+        if let Some(prompt) = prompt {
+            let button = prompt.button(choice).ok_or("no button")?;
+            button.sendActionsForControlEvents(UIControlEvents::TouchUpInside);
+            return Ok(());
+        }
+        let Shown::Alert(alert) = &shown else {
+            return Err("no alert".into());
+        };
         let presenter = alert.presentingViewController().ok_or("not presented")?;
         presenter.dismissViewControllerAnimated_completion(false, None);
         self.shared.choose(&dialog, choice);
+        Ok(())
+    }
+
+    /// Give the `prompt` in `window` some input at once, whether it takes any
+    /// yet or not ([`IosTestDriver::page_dialog_ready`]). A key does what UIKit
+    /// does with the dialog's key commands, which it finds from what has the
+    /// focus.
+    ///
+    /// # Errors
+    ///
+    /// When there is no `prompt`, no such button, or the focus is not where a
+    /// key would find the dialog.
+    pub fn send_to_prompt(&mut self, window: WindowId, input: PromptInput<'_>) -> DriverResult {
+        let dialog = self.shared.page_dialog_up(window).ok_or("no dialog")?;
+        let prompt = self.shared.prompt_in(window).ok_or("not a prompt")?;
+        let field = prompt.field();
+        let key = match input {
+            PromptInput::Text(text) => return type_into(field, text),
+            PromptInput::Return => {
+                let delegate = field.delegate().ok_or("no delegate")?;
+                // SAFETY: the delegate is the dialog, which has the method.
+                let _: bool = unsafe { msg_send![&*delegate, textFieldShouldReturn: field] };
+                return Ok(());
+            }
+            PromptInput::Button(title) => {
+                let mut choices = dialog.choices().into_iter();
+                let choice = choices.find_map(|(choice, t)| (t == title).then_some(choice));
+                let button = choice.and_then(|choice| prompt.button(choice));
+                let button = button.ok_or_else(|| format!("no button {title:?}"))?;
+                button.sendActionsForControlEvents(UIControlEvents::TouchUpInside);
+                return Ok(());
+            }
+            PromptInput::Leave => {
+                prompt.accessibilityPerformEscape(prompt.mtm());
+                return Ok(());
+            }
+            PromptInput::ReturnKey => NSString::from_str("\r"),
+            // SAFETY: a constant of UIKit's.
+            PromptInput::EscapeKey => Retained::from(unsafe { objc2_ui_kit::UIKeyInputEscape }),
+        };
+        if !prompt.isFirstResponder() && !field.isFirstResponder() {
+            return Err("the focus is not in the dialog".into());
+        }
+        let commands = prompt.keyCommands().ok_or("no commands")?;
+        let command = commands
+            .iter()
+            .find(|command| command.input().as_deref() == Some(&*key))
+            .ok_or("no such command")?;
+        // SAFETY: a plain getter.
+        let action = unsafe { command.action() }.ok_or("no action")?;
+        // SAFETY: a method of the controller's that takes the sender.
+        let _: () = unsafe {
+            msg_send![&*prompt, performSelectorOnMainThread: action,
+                withObject: &*command, waitUntilDone: true]
+        };
         Ok(())
     }
 
