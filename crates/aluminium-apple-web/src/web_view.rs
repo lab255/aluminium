@@ -331,6 +331,7 @@ define_class!(
             // Choose in this turn, even in a subframe. A blob URL can be
             // revoked before a deferred navigation decision runs.
             // SAFETY: plain property read, guarded on older WebKit.
+            eprintln!("[WK] action {:?} download={} source_main={:?} target_main={:?}", unsafe { action.request() }.URL().map(|u|url_string(&u)), unsafe {action.shouldPerformDownload()}, unsafe {action.sourceFrame().map(|f|f.isMainFrame())}, unsafe {action.targetFrame().map(|f|f.isMainFrame())});
             if self.downloads_enabled() && unsafe { action.shouldPerformDownload() } {
                 handler.call((WKNavigationActionPolicy::Download,));
                 return;
@@ -364,6 +365,7 @@ define_class!(
             let (source, main) = unsafe {
                 (action.sourceFrame(), action.targetFrame().is_none_or(|frame| frame.isMainFrame()))
             };
+            eprintln!("[WK] became download {download:p} {:?}", unsafe { action.request() }.URL().map(|u|url_string(&u)));
             self.begin_download(download, source, main);
         }
 
@@ -375,6 +377,7 @@ define_class!(
             download: &WKDownload,
         ) {
             // SAFETY: plain property read in the delegate callback.
+            eprintln!("[WK] response became download {download:p}");
             self.begin_download(download, None, unsafe { response.isForMainFrame() });
         }
 

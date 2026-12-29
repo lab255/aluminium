@@ -66,6 +66,7 @@ fn server() -> Server {
                     return;
                 }
                 if path.starts_with("/pending/") {
+                    eprintln!("[HTTP] holding {path}");
                     while !release.load(Ordering::Acquire) {
                         std::thread::sleep(Duration::from_millis(10));
                     }
@@ -707,6 +708,55 @@ pub(super) fn page_changes() {
     }
 }
 
+fn alternative(driver: &mut MacosTestDriver, id: WidgetId, frame: bool) -> bool {
+    let mode = std::env::var("DOWNLOAD_PROBE").unwrap_or_default();
+    eprintln!("[probe] mode={mode} subframe={frame}");
+    if mode == "original" || mode.is_empty() {
+        return false;
+    }
+    let mut script = String::from("window.sent = []; window.sendFile = i => {const a=document.createElement('a'); a.download='file';a.href='/pending/'+i; a.click(); sent.push(i);};");
+    if mode == "timers" {
+        script.push_str("for(let i=0;i<20;i++)setTimeout(()=>sendFile(i),100*i);");
+    }
+    let target = if frame { "frames[0]" } else { "window" };
+    let setup = if frame {
+        format!("(()=>{{const f=document.createElement('iframe'); f.srcdoc=`<script>{script}</script>`;document.body.append(f);}})()")
+    } else {
+        format!("(()=>{{{script}}})()")
+    };
+    driver.evaluate_js(id, &setup, WAIT).unwrap();
+    if mode == "separate" {
+        for i in 0..20 {
+            driver.pump(Duration::from_millis(150));
+            let result = driver.evaluate_js(id, &format!("{target}.sendFile({i})"), WAIT);
+            eprintln!(
+                "[probe] click {i} result={result:?} live={:?}",
+                driver.web_view_downloads_live(id)
+            );
+        }
+    } else {
+        driver.pump(Duration::from_secs(3));
+    }
+    eprintln!(
+        "[probe] clicks {:?}",
+        driver.evaluate_js(id, &format!("JSON.stringify({target}.sent)"), WAIT)
+    );
+    true
+}
+
+fn wait_pending(driver: &mut MacosTestDriver, id: WidgetId, expected: usize) {
+    let mut counts = Vec::new();
+    let ok = driver.pump_until(WAIT, |d| {
+        let count = d.web_view_downloads_live(id);
+        if counts.last() != Some(&count) {
+            counts.push(count);
+        }
+        count == Some(expected)
+    });
+    eprintln!("[probe] expected={expected} counts={counts:?} ended={:?} failures={:?} url={:?} loading={:?}", driver.web_view_downloads_ended(id),driver.web_view_failures_reported(id),driver.web_view_url(id),driver.web_view_loading(id));
+    assert!(ok, "expected {expected} live, got {counts:?}, WebKit URL {:?}, loading {:?}, load failures {:?}, ended {:?}",driver.web_view_url(id),driver.web_view_loading(id),driver.web_view_failures_reported(id),driver.web_view_downloads_ended(id));
+}
+
 pub(super) fn pending_limit() {
     let server = server();
     let url = format!("{}/page", server.base);
@@ -723,8 +773,10 @@ pub(super) fn pending_limit() {
         .web_view_url(id)
         .is_some_and(|s| s.ends_with("/page"))
         && d.web_view_loading(id) == Some(false)));
-    driver.evaluate_js(id, "(()=>{for(let i=0;i<20;i++){let a=document.createElement('a');a.download='file';a.href='/pending/'+i;a.click();}})()", WAIT).unwrap();
-    assert!(driver.pump_until(WAIT, |d| d.web_view_downloads_live(id) == Some(2)));
+    if !alternative(&mut driver, id, false) {
+        driver.evaluate_js(id, "(()=>{for(let i=0;i<20;i++){let a=document.createElement('a');a.download='file';a.href='/pending/'+i;a.click();}})()", WAIT).unwrap();
+    }
+    wait_pending(&mut driver, id, 2);
     driver.pump(Duration::from_millis(500));
     assert_eq!(driver.web_view_downloads_live(id), Some(2));
     close(&mut driver, true);
@@ -773,20 +825,22 @@ pub(super) fn pending_frame() {
         .web_view_url(id)
         .is_some_and(|s| s.ends_with("/page"))
         && d.web_view_loading(id) == Some(false)));
-    driver
-        .evaluate_js(
-            id,
-            r#"(()=>{
+    if !alternative(&mut driver, id, true) {
+        driver
+            .evaluate_js(
+                id,
+                r#"(()=>{
         const frame=document.createElement('iframe');
         frame.srcdoc=`<script>for(let i=0;i<20;i++){
             let a=document.createElement('a');a.download='file';a.href='/pending/'+i;a.click();
         }</script>`;
         document.body.append(frame);
     })()"#,
-            WAIT,
-        )
-        .unwrap();
-    assert!(driver.pump_until(WAIT, |d| d.web_view_downloads_live(id) == Some(6)));
+                WAIT,
+            )
+            .unwrap();
+    }
+    wait_pending(&mut driver, id, 6);
     driver.pump(Duration::from_millis(300));
     assert_eq!(driver.web_view_downloads_live(id), Some(6));
     driver.evaluate_js(id, BLOB, WAIT).unwrap();
