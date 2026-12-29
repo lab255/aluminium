@@ -1019,6 +1019,7 @@ fn every_variant_encodes_as_its_declaration_index() {
         AppEvent::Node {
             id: NodeId(1),
             seq: 0,
+            subject: 0,
             kind: NodeEventKind::Clicked,
         },
         AppEvent::Window {
@@ -1046,6 +1047,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             id: String::new(),
             callback: CallbackId(0),
             window: None,
+            row_menu: None,
         },
         AppEvent::CallbacksRetired {
             callbacks: Vec::new(),

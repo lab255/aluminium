@@ -242,7 +242,7 @@ and they are reported with the result (§4).
 
 **A root of another kind.** If the old root is a component and the new one is
 a different component (a `ui.Page` became a `ui.NavigationSplit`), there is no
-op to swap it. Until wire 21 (`SetWindowRoot`, D7) the window is opened anew
+op to swap it. Until D7 (`SetWindowRoot`, a later wire version) the window is opened anew
 and the old one closed, and the result names it under `remounted`.
 
 **Window options.** Title, appearance, theme, commands and toolbar follow the
@@ -432,7 +432,7 @@ without a frame (test/dev/owners).
 | `useWindow`, `useWindowSize`, `useBreakpoint`, `useAppearance` | nothing | only while a window's UI is built; `useWindow` gives a handle of the version that builds | |
 | `ui`, `component`, `Column`, `Row`, `Surface`, `Text`, `Button`, `TextInput`, `SecureInput`, `TextArea`, `Checkbox`, `Slider`, `Image`, `ProgressBar`, `Select`, `Shape`, `Switch`, `RadioGroup`, `NumberInput`, `Divider`, `Scroll`, `Spacer`, `FixedSpacer`, `Dyn`, `Show`, `List`, `ThemeScope` | nothing | views, which show something once a window has them | |
 | `reactive.signal`, `reactive.computed`, `reactive.effect`, `reactive.createScope`, `reactive.batch`, `reactive.untrack`, `reactive.onCleanup`, `reactive.probe`, `reactive.__countOperations`, `reactive.__watchRuns`, `reactive.__recover`, `reactive.__owned`, `reactive.__detached`, `reactive.__liveScopes` | nothing | the runtime itself: values | |
-| `shell.register`, `shell.callbackOf`, `shell.retire`, `shell.clear`, `shell.replaceCallbacks`, `shell.held`, `shell.shortcut`, `shell.lowerCommands`, `shell.declareCommands`, `shell.settle`, `shell.configureMenu`, `shell.dropMenu`, `shell.lowerToolbar`, `shell.declareToolbar`, `shell.ask`, `shell.endRequests`, `shell.dropRequests`, `shell.settleRequests`, `shell.targetWindow`, `shell.shellEvent` | nothing | the package's own: called while it mounts a version's windows, or by the functions above | |
+| `shell.register`, `shell.callbackOf`, `shell.retire`, `shell.clear`, `shell.replaceCallbacks`, `shell.held`, `shell.shortcut`, `shell.lowerCommands`, `shell.declareCommands`, `shell.settle`, `shell.configureMenu`, `shell.dropMenu`, `shell.ofAnother`, `shell.menuFor`, `shell.gave`, `shell.outdated`, `shell.lowerToolbar`, `shell.declareToolbar`, `shell.ask`, `shell.endRequests`, `shell.dropRequests`, `shell.settleRequests`, `shell.targetWindow`, `shell.shellEvent` | nothing | the package's own: called while it mounts a version's windows, or by the functions above | |
 | `__internals`, `__coverage` | nothing | the package's own, and its tests' | |
 
 ## 4. Failure
@@ -1069,7 +1069,7 @@ and in its tree: assume it shows everything the user sees. Input can do what
 the user can do in the app, including a "Delete" button. So:
 
 - **Private nodes.** A `SecureInput` is always private. Any view can be
-  marked (`private: true`; wire 21, D7). A private node has no `text` in the
+  marked (`private: true`; D7). A private node has no `text` in the
   tree, and `capture` paints its frame over, in the picture, before it
   returns. No right shows it: there are three rights, and none of them is
   "see what is private".

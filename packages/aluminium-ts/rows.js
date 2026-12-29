@@ -229,13 +229,15 @@ function dropUnsent(entry, views, keep) {
 }
 
 /** The factory `build` of the view `slot` of `entry`: the id the core asks
- *  for it with. The same function keeps its id. */
+ *  for it with. The same function keeps its id while the rows are of the same
+ *  record: what it built for another one may read and write that. */
 function factory(entry, slot, build, what) {
   if (typeof build !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
   const known = entry.views?.get(slot);
-  const id = known?.build === build ? known.id : register(new Factory(build));
+  const { era } = entry;
+  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build));
   entry.next ??= new Map();
-  entry.next.set(slot, { build, id });
+  entry.next.set(slot, { build, id, era });
   return `{"Int":${id}}`;
 }
 
@@ -336,6 +338,9 @@ class Rows {
     this.byKey = new Map();
     this.sent = false;
     this.reader = null;
+    /** Whether the items are of another source than the rows shown, and how
+     *  sure that is (see `rowsFrom`). */
+    this.other = null;
     /** Rows whose record changed by itself: its signals did. */
     this.dirty = new Set();
     this.warned = false;
@@ -380,6 +385,7 @@ class Rows {
       } catch (e) {
         this.reader?.missed(touched);
         I.report(`error in the items of ui.${view.spec.name}`, e);
+        untrack(() => this.leave());
         return;
       }
       untrack(() => {
@@ -389,13 +395,40 @@ class Rows {
           this.sortedBy = compare.id;
           if (edits) this.replay(edits);
           else this.show(items, touched, { fresh, sort });
+          this.other = null;
         } catch (e) {
           I.report(`error in the rows of ui.${view.spec.name}`, e);
+          // Part of what changed may be made here, and none of it is sent.
+          this.reader?.missed(touched);
+          this.m.unsure = true;
+          this.strays();
+          this.leave();
         }
         fresh = false;
         this.warn();
       });
     });
+  }
+
+  /** The items could not be shown. The rows stay as they are, unless those are
+   *  another source's: what is done in them would be done to this one's. */
+  leave() {
+    if (!this.other) return;
+    this.reader?.missed(new Set());
+    this.dirty.clear();
+    if (this.shown.length > 0) this.show([], new Set(), { fresh: false, sort: false });
+    this.other = null;
+  }
+
+  /** Whether a row that is shown has a view. */
+  hostsViews() {
+    return this.shown.some((entry) => entry.views?.size > 0);
+  }
+
+  /** Rows that were made for edits which failed before they were shown. */
+  strays() {
+    const shown = new Set(this.shown);
+    for (const entry of this.byKey.values()) if (!shown.has(entry)) this.drop(entry);
   }
 
   /** Whether `how` makes each row's record as the last view did. */
@@ -409,8 +442,20 @@ class Rows {
   /** The items now, followed: a store's, a signal's, a closure's or an array.
    *  A store that is the same as before keeps its reader, however it is given. */
   read(source) {
-    const items = source instanceof RowStore ? source : I.withWindow(this.m.win, () => I.read(source));
-    I.rowsFrom(this.m, 'items', { given: source, value: items, store: items instanceof RowStore });
+    const from = (items) => {
+      const other = I.rowsFrom(this.m, 'items', { given: source, value: items, store: items instanceof RowStore });
+      if (other && this.other !== 'surely') this.other = other;
+    };
+    let items = source;
+    if (!(source instanceof RowStore)) {
+      try {
+        items = I.withWindow(this.m.win, () => I.read(source));
+      } catch (e) {
+        from(undefined); // which store it would have been, nobody knows
+        throw e;
+      }
+    }
+    from(items);
     if (items instanceof RowStore) {
       if (this.reader?.store !== items) {
         this.reader?.close();
@@ -464,11 +509,26 @@ class Rows {
 
   entry(item, { raw, key }) {
     // `views`: its factories; `core`: those the core has.
-    return { item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false };
+    // `failed`: its record is not of `item`, which could not be shown.
+    // `era`: how often it became the row of another record.
+    return { era: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
   }
 
-  /** Make the record of `entry`. Whether it is another than the core has. */
-  make(entry) {
+  /** Whether `raw` is another key than the one of `entry` which the core has by
+   *  the same text, as 42 and '42': then it is another row, and a choice on its
+   *  way was for the one before. */
+  renamed(entry, raw) {
+    if (Object.is(entry.raw, raw)) return false;
+    entry.raw = raw;
+    I.renumber(this.m);
+    return true;
+  }
+
+  /** Make the record of `entry`. Whether it is another than the core has.
+   *  `other`: the one it has is of another source's row. */
+  make(entry, other) {
+    const had = entry.json;
+    if (other) entry.json = '';
     entry.followed?.dispose();
     entry.followed = null;
     entry.stale = false;
@@ -491,17 +551,21 @@ class Rows {
         }),
       );
     }
-    return this.took(entry, json);
+    this.took(entry, json);
+    return entry.json !== had;
   }
 
   try(entry) {
     entry.next = null;
+    entry.failed = false;
     try {
       return this.record(entry, this.how);
     } catch (e) {
+      entry.failed = true;
       I.report(`error in a row of ui.${this.view.spec.name}`, e);
       dropUnsent(entry, entry.next, entry.views);
-      entry.next = entry.views;
+      // The last one that was made of this row, if there is one.
+      entry.next = entry.json ? entry.views : null;
       return entry.json || this.blank(entry);
     }
   }
@@ -527,7 +591,17 @@ class Rows {
   }
 
   edits(list) {
-    if (list.length > 0) this.write('rows', list.join(','));
+    if (list.length === 0) return;
+    if (this.m.unsure) I.sendAgain(this.m);
+    else {
+      this.write('rows', list.join(','));
+      I.edited(this.m);
+    }
+  }
+
+  /** Every row, whatever the core has. */
+  sendAll() {
+    if (this.sent) this.write('items', records(this.shown, 0, this.shown.length));
   }
 
   /** The rows whose own signals changed. */
@@ -589,10 +663,12 @@ class Rows {
         out.push(splice(edit.at, edit.remove, added));
       } else if (own(edit, 'set')) {
         const entry = this.shown[edit.at];
-        const { key } = this.keyOf(edit.set, edit.at, (k) => k !== entry.key && this.byKey.has(k));
+        const { raw, key } = this.keyOf(edit.set, edit.at, (k) => k !== entry.key && this.byKey.has(k));
         if (key === entry.key) {
           entry.item = edit.set;
-          if (this.make(entry)) out.push(...this.sets(new Set([entry])));
+          const renamed = this.renamed(entry, raw);
+          if (renamed) entry.era++;
+          if (this.make(entry, renamed)) out.push(...this.sets(new Set([entry])));
         } else {
           this.drop(entry);
           this.shown[edit.at] = this.add(edit.set, edit.at);
@@ -608,23 +684,38 @@ class Rows {
 
   /** Show `items`, whatever they were before. */
   show(items, touched, { fresh, sort }) {
-    const old = this.shown;
+    const { shown: old, other } = this;
     const next = [];
     const byKey = new Map();
     const changed = new Set();
     const known = this.byKey.size > 0 ? this.byKey : null;
     const taken = (key) => byKey.has(key);
+    const keyOf = (item, i) => {
+      try {
+        return this.keyOf(item, i, taken);
+      } catch (e) {
+        // The rows made for these items are none: the core never has them.
+        for (const entry of next) if (known?.get(entry.key) !== entry) this.release(entry);
+        throw e;
+      }
+    };
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      const name = this.keyOf(item, i, taken);
+      const name = keyOf(item, i);
       let entry = known?.get(name.key);
+      const renamed = entry !== undefined && this.renamed(entry, name.raw);
       if (!entry) {
         entry = this.entry(item, name);
         this.make(entry);
-      } else if (fresh || entry.stale || entry.item !== item || touched.has(item)) {
-        entry.item = item;
-        entry.raw = name.raw;
-        if (this.make(entry)) changed.add(entry);
+      } else {
+        // The same function shows another record then. Two plain arrays may be
+        // of the same one, copied: there its views stay, and what is typed.
+        const renewed = renamed || other === 'surely';
+        if (renewed) entry.era++;
+        if (fresh || entry.stale || entry.item !== item || touched.has(item) || renewed || (other && entry.failed)) {
+          entry.item = item;
+          if (this.make(entry, other || renamed)) changed.add(entry);
+        }
       }
       byKey.set(name.key, entry);
       next.push(entry);

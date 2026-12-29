@@ -62,9 +62,9 @@ async function step(session, s) {
   }
 }
 
-/** Play test/sessions/<name>.json against <name>.ts, opened with `open`. */
-export async function playSession(open, name) {
-  const session = await open(join(sessions, `${name}.ts`));
+/** Play test/sessions/<name>.json against <app>.ts, opened with `open`: it reports `errors`. */
+export async function playSession(open, name, app = name, errors = 0) {
+  const session = await open(join(sessions, `${app}.ts`));
   try {
     for (const part of JSON.parse(readFileSync(join(sessions, `${name}.json`), 'utf8'))) {
       try {
@@ -73,13 +73,23 @@ export async function playSession(open, name) {
         throw new Error(`${name}, ${part.name}: ${e.message}`);
       }
     }
-    assert.equal(session.errors, 0, 'the app reported errors (see above)');
+    assert.equal(session.errors, errors, 'the errors that the app reported (see above)');
   } finally {
     await session.close();
   }
 }
 
-export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable', 'keyed', 'mixed'];
+export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable', 'late', 'keyed', 'mixed', 'placed', 'drafts', 'inplace'];
+
+/** Sessions of an app that fails, or whose ops do: `[name, app, errors reported]`. */
+export const FAILING = [
+  ['broken', 'broken', 22],
+  ['rejected', 'rejected', 3],
+  ['unheard', 'rejected', 1],
+  ['turned', 'rejected', 9],
+  ['owned', 'owned', 7],
+  ['mixups', 'mixups', 4],
+];
 
 /** The scripted sessions of a host, and the alert an app quits under. */
 export async function runScriptedSessions(open, host) {
@@ -88,6 +98,10 @@ export async function runScriptedSessions(open, host) {
     console.log(`ok   ${host} ${name}`);
   }
 
+  for (const [name, app, errors] of FAILING) {
+    await playSession(open, name, app, errors);
+    console.log(`ok   ${host} ${name}`);
+  }
   await playAlertQuit(open);
   console.log(`ok   ${host} alert-quit`);
 }

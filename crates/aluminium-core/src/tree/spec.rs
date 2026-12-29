@@ -352,6 +352,31 @@ impl CellRequest {
     }
 }
 
+/// Whose menu a command was chosen in ([`AppEvent::Command`](super::AppEvent::Command)),
+/// as it was when the menu opened: the user may answer a confirmation, and the
+/// client may change the rows, before the command runs.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct RowMenuChoice {
+    /// The list, table or sidebar.
+    pub node: super::NodeId,
+    /// Its `subject`, as in [`AppEvent::Node`](super::AppEvent::Node).
+    pub subject: u64,
+    /// The keys of the rows, as [`NodeEventKind::RowMenuShown`](super::NodeEventKind::RowMenuShown) named them.
+    pub keys: Vec<String>,
+}
+
+impl RowMenuChoice {
+    pub const fn new(node: super::NodeId, subject: u64, keys: Vec<String>) -> Self {
+        Self {
+            node,
+            subject,
+            keys,
+        }
+    }
+}
+
 /// A column's id and width, in display order
 /// ([`NodeEventKind::ColumnsChanged`](super::NodeEventKind::ColumnsChanged)).
 #[derive(Clone, PartialEq, Debug)]
