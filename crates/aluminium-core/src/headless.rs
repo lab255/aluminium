@@ -36,7 +36,7 @@ mod chrome;
 pub(crate) mod detached;
 mod table;
 pub use cells::{HeadlessGrid, Wave6Props};
-pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+pub use chrome::{never_resolves, AppChrome, WebMessages, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
 #[doc(hidden)]
 pub use detached::rust_views_ignore_an_ops_client;
 pub use table::{HeadlessTable, RowStepReport, ROW_STEP_ROUNDS};
@@ -826,6 +826,12 @@ impl HeadlessUi {
     fn apply(&mut self, batch: Vec<Mutation>) {
         self.apply_depth += 1;
         self.apply_batch(batch);
+        for w in self.widgets.values_mut() {
+            if w.kind == WidgetKind::WebView {
+                let messages = w.chrome.messages.loaded();
+                w.chrome.posted_messages.extend(messages);
+            }
+        }
         for call in std::mem::take(&mut self.batch_calls) {
             call(self);
         }
