@@ -283,7 +283,8 @@ impl GtkTestDriver {
 
     /// The tree changes recorded so far, as `("add" | "remove", object
     /// path)`, and the announcements (`Mutation::Announce`) as
-    /// `("announcement", message)`. Pump first to receive them.
+    /// `("announcement", message)`, or `"assertive announcement"`. Pump
+    /// first to receive them.
     pub fn a11y_tree_changes(&self) -> Vec<(String, String)> {
         self.a11y_recorder
             .as_ref()

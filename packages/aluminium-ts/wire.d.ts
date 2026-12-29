@@ -83,6 +83,10 @@ export interface AlertSuppression {
   checked: boolean;
 }
 
+export type AnnouncementPriority =
+  | 'Polite'
+  | 'Assertive';
+
 export type Ansi =
   | 'Black'
   | 'Red'
@@ -929,7 +933,12 @@ export type Op =
     id: NodeId;
     download: number;
   } }
-  | 'EndDownloads';
+  | 'EndDownloads'
+  | { Announce: {
+    window: WindowId | null;
+    message: string;
+    priority: AnnouncementPriority;
+  } };
 
 export type OpError =
   | { UnknownNode: NodeId }

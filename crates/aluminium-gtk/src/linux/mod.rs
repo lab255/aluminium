@@ -115,10 +115,10 @@ pub use table::driver::TextColumn as TableTextColumn;
 pub use xtest::WmRequest;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
-    FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size, TextMeasurer, TextStyle,
-    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowControls, WindowId,
-    WindowStyle,
+    AccessibilityRole, AnnouncementPriority, Appearance, ButtonRole, ButtonStyle, Capabilities,
+    ControlSize, Event, FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size,
+    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
+    WindowControls, WindowId, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -508,7 +508,7 @@ pub(crate) fn capabilities() -> Capabilities {
 
 /// `Mutation::Announce`: GTK's `gtk_accessible_announce` (4.14) on the
 /// window it concerns, else the active window, else any: AT-SPI's
-/// `Announcement` event, read out politely. Nothing happens without a
+/// `Announcement` event, polite or assertive. Nothing happens without a
 /// window or a screen reader.
 ///
 /// Not on GTK's test AT context: GTK falls back to it when AT-SPI cannot
@@ -516,7 +516,12 @@ pub(crate) fn capabilities() -> Capabilities {
 /// has no `announce` method, which `gtk_accessible_announce` calls without
 /// checking (a crash on GTK 4.14 to 4.22). There is no screen reader to
 /// hear it there anyway.
-fn announce(shared: &Shared, window: Option<WindowId>, message: &str) {
+fn announce(
+    shared: &Shared,
+    window: Option<WindowId>,
+    message: &str,
+    priority: AnnouncementPriority,
+) {
     let state = shared.state.borrow();
     let target = window
         .and_then(|id| state.windows.get(&id))
@@ -528,7 +533,11 @@ fn announce(shared: &Shared, window: Option<WindowId>, message: &str) {
         if !can_announce(&target) {
             return;
         }
-        target.announce(message, gtk4::AccessibleAnnouncementPriority::Medium);
+        let priority = match priority {
+            AnnouncementPriority::Assertive => gtk4::AccessibleAnnouncementPriority::High,
+            _ => gtk4::AccessibleAnnouncementPriority::Medium,
+        };
+        target.announce(message, priority);
     }
 }
 
@@ -991,7 +1000,11 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         Mutation::Reorder { id, before } => native::reorder(shared, id, before),
         Mutation::Focus { id } => after.focus.push(id),
         Mutation::ScrollToVisible { id } => after.scroll.push(id),
-        Mutation::Announce { window, message } => announce(shared, window, &message),
+        Mutation::Announce {
+            window,
+            message,
+            priority,
+        } => announce(shared, window, &message, priority),
         Mutation::SetProp { id, prop } => {
             // Taken out of the map while it is changed: a prop may need
             // `shared.state` (a radio rebuild wires fresh rows).

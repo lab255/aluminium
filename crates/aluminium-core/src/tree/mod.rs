@@ -58,10 +58,10 @@ pub mod wire;
 mod tests;
 
 use crate::protocol::{
-    AlertOptions, Appearance, CellFrame, CellInput, CellKey, DateTime, Event, FileDialogKind,
-    FileDialogOptions, Key, Modifiers, Mutation, PointerEvent, Prop, Rgba, SortDirection,
-    TextMeasurer, WidgetId, WindowActivation, WindowAppearance, WindowBackground, WindowControls,
-    WindowId, WindowPlacement, WindowStyle,
+    AlertOptions, AnnouncementPriority, Appearance, CellFrame, CellInput, CellKey, DateTime, Event,
+    FileDialogKind, FileDialogOptions, Key, Modifiers, Mutation, PointerEvent, Prop, Rgba,
+    SortDirection, TextMeasurer, WidgetId, WindowActivation, WindowAppearance, WindowBackground,
+    WindowControls, WindowId, WindowPlacement, WindowStyle,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -199,7 +199,10 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// takes `maybeSubject` as well ([`Op::SetCompositeProp`]).
 ///
 /// Version 23 adds web downloads and a file dialog message.
-pub const PROTOCOL_VERSION: u32 = 23;
+///
+/// Version 24 (wave 6, W6-AN): [`Op::Announce`] is new, and
+/// `Mutation::Announce` ends with an `AnnouncementPriority`.
+pub const PROTOCOL_VERSION: u32 = 24;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -717,6 +720,16 @@ pub enum Op {
         download: u64,
     },
     EndDownloads,
+    /// Have assistive technology read `message` out without moving focus,
+    /// as Rust's `announce_with` does. `window` is the window it concerns,
+    /// if any. An empty message does nothing, and neither does any without
+    /// [`Capabilities::announcements`](crate::Capabilities::announcements).
+    /// Added in version 24.
+    Announce {
+        window: Option<WindowId>,
+        message: String,
+        priority: AnnouncementPriority,
+    },
 }
 
 impl Op {
@@ -726,6 +739,7 @@ impl Op {
             Op::AnswerDownload { .. } => "Op::AnswerDownload",
             Op::CancelDownload { .. } => "Op::CancelDownload",
             Op::EndDownloads => "Op::EndDownloads",
+            Op::Announce { .. } => "Op::Announce",
             Op::CreateNode { .. } => "Op::CreateNode",
             Op::SetProp { .. } => "Op::SetProp",
             Op::SetStyle { .. } => "Op::SetStyle",

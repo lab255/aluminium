@@ -23,7 +23,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, TextPoint, WidgetId, WindowId};
+use aluminium_core::protocol::{AnnouncementPriority, Event, TextPoint, WidgetId, WindowId};
 
 use super::super::state::Shared;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
@@ -917,11 +917,16 @@ impl IRawElementProviderSimple_Impl for Announcer_Impl {
     }
 }
 
-/// `Mutation::Announce`: read `message` out politely (after what the
-/// screen reader is reading), on window `window`'s element (the focused
+/// `Mutation::Announce`: read `message` out (after what the screen reader is
+/// reading, or, `Assertive`, before what waits), on window `window`'s element (the focused
 /// grid's when a grid of that window has the focus, so a terminal's output
 /// is spoken from the terminal), or the first open window's.
-pub(in super::super) fn announce(shared: &Rc<Shared>, window: Option<WindowId>, message: &str) {
+pub(in super::super) fn announce(
+    shared: &Rc<Shared>,
+    window: Option<WindowId>,
+    message: &str,
+    priority: AnnouncementPriority,
+) {
     let target = {
         let Ok(st) = shared.state.try_borrow() else {
             return;
@@ -947,6 +952,10 @@ pub(in super::super) fn announce(shared: &Rc<Shared>, window: Option<WindowId>, 
         .into(),
         (None, None) => return,
     };
+    let processing = match priority {
+        AnnouncementPriority::Assertive => NotificationProcessing_ImportantAll,
+        _ => NotificationProcessing_All,
+    };
     let display = BSTR::from(message);
     let activity = BSTR::from("aluminium.announce");
     // SAFETY: a provider of ours and two live strings.
@@ -954,7 +963,7 @@ pub(in super::super) fn announce(shared: &Rc<Shared>, window: Option<WindowId>, 
         let _ = UiaRaiseNotificationEvent(
             &provider,
             NotificationKind_Other,
-            NotificationProcessing_All,
+            processing,
             &display,
             &activity,
         );

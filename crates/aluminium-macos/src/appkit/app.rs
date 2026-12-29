@@ -223,6 +223,8 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.reopen = true;
     capabilities.clipboard_write = true;
     capabilities.open_url = true;
+    // W6-AN: `announce` (`services.rs`).
+    capabilities.announcements = true;
     capabilities.quit_requests = true;
     // Phase D: native chrome (see `window.rs`, `toolbar.rs`, `split.rs`).
     capabilities.window_styles = true;
@@ -1156,6 +1158,7 @@ impl Shared {
             Mutation::CloseContextMenu { id, opening, .. } => self.close_context_menu(id, opening),
             mutation @ (Mutation::SetClipboardText { .. }
             | Mutation::OpenUrl { .. }
+            | Mutation::Announce { .. }
             | Mutation::SetActivationPolicy { .. }
             | Mutation::AppendText { .. }
             | Mutation::DecideNavigation { .. }

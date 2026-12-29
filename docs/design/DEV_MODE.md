@@ -416,7 +416,7 @@ without a frame (test/dev/owners).
 | Function | Reaches | Owner by | When it is nobody's |
 |---|---|---|---|
 | `WindowHandle.setTitle()`, `WindowHandle.setAppearance()`, `WindowHandle.focus()` | the window | the handle, the code | left out |
-| `showAlert()`, `shell.openFileDialog`, `shell.saveFileDialog`, `shell.showDialog`, `shell.showToast`, `openFileDialog()`, `saveFileDialog()`, `showDialog()`, `showToast()` | the window; the first four wait for an answer, which is none for what is left out | the option `window`, the code | left out |
+| `showAlert()`, `shell.openFileDialog`, `shell.saveFileDialog`, `shell.showDialog`, `shell.showToast`, `shell.announce`, `openFileDialog()`, `saveFileDialog()`, `showDialog()`, `showToast()`, `announce()` | the window; the first four wait for an answer, which is none for what is left out | the option `window`, the code | left out |
 | `DialogHandle.close()` | the dialog | the handle, the code | left out |
 | `Handle.focus()`, `Handle.write()`, `CellGridHandle.update()`, `CellGridHandle.requestFrame()` | the component: `Handle.write()` is every method that `ui.<Kind>.handle()` has beside `focus`, such as `scrollTo` | the handle, the code | left out |
 | `invokeCommand()`, `shell.invokeCommand` | the running version's command | the code | left out |

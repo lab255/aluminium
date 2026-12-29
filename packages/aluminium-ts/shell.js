@@ -1,5 +1,5 @@
 // aluminium/shell — what an app has beside its views: commands, context
-// menus, toolbars, file dialogs, dialogs and toasts (docs/TYPESCRIPT.md,
+// menus, toolbars, file dialogs, dialogs, toasts and announcements (docs/TYPESCRIPT.md,
 // "Commands, menus and dialogs").
 //
 // A command, a toast's action and a hosted cell's factory each have a
@@ -7,7 +7,7 @@
 // was shown, even when the app has replaced it since. The package keeps a
 // callback until the core retires its id, and never uses an id again.
 
-import { effect as createEffect, createScope } from './reactive.js';
+import { effect as createEffect, createScope, untrack } from './reactive.js';
 import { schema } from './schema.js';
 import { __internals as I } from './index.js';
 
@@ -1041,6 +1041,32 @@ export function showToast(options) {
     if (action) toast.action = { title: action.title, callback: register(() => action.onInvoke()) };
     return { ShowToast: { window: win.id, toast } };
   });
+}
+
+/** Have a screen reader read `message` out, without moving the focus. */
+export function announce(message, options = {}) {
+  if (typeof message !== 'string') throw new TypeError('announce(): message must be a string');
+  const priority = checked('announce', () => {
+    only(options, ['priority', 'window'], 'its options');
+    return I.wireEnum('AnnouncementPriority', options.priority ?? 'polite', 'priority');
+  });
+  const win = options.window ? I.windowOf(options.window, 'announce') : I.busyWindow();
+  const heard = () => I.live() && (!win || win.open);
+  // First: what the backend can do is not known before the app runs.
+  if (message === '' || !heard()) return false;
+  // Not followed: an effect that announces does not run again for this.
+  let said = untrack(() => I.capabilities.announcements);
+  const show = () => {
+    I.flushOps(true);
+    // What was queued can close the window, or end the app.
+    if (!heard()) said = false;
+    // Sent without the capability too: the core says once, in debug builds,
+    // what is missing.
+    else I.host().send(JSON.stringify([{ Announce: { window: win ? win.id : null, message, priority } }]));
+  };
+  const later = () => (win?.afterOpen ? win.afterOpen.push(show) : show());
+  I.act('announce()', options.window?._by, later, () => (said = false));
+  return said;
 }
 
 // ---------------------------------------------------------------------------

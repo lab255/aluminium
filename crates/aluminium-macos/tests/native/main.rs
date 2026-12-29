@@ -12,7 +12,8 @@
 //!
 //! A test that is still running after five minutes is stuck: the run prints
 //! the process's stacks and ends (`ALUMINIUM_TEST_STUCK_SECS` changes the
-//! limit).
+//! limit). A run that takes 4 GB of memory ends the same way, before the
+//! machine runs out (`ALUMINIUM_TEST_MEMORY_MB`).
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -20,6 +21,7 @@ mod macos {
     mod alert_behavior;
     mod alert_suppression;
     mod animation;
+    mod announce;
     mod app_menu;
     mod appearance;
     mod cell_grid;
@@ -37,6 +39,7 @@ mod macos {
     mod lifecycle;
     mod log_view;
     mod measure;
+    mod memory;
     mod menu;
     mod menu_choice;
     mod metrics;
@@ -70,13 +73,17 @@ mod macos {
     type Test = (&'static str, fn());
 
     /// Far longer than any test takes, also on a busy machine: a test that
-    /// is still running then is stuck.
-    const STUCK: Duration = Duration::from_secs(300);
+    /// is still running after so many seconds is stuck.
+    const STUCK: u64 = 300;
 
-    /// Ends a run whose test is stuck, and says where. A test's own time
-    /// limits need the main thread back from AppKit, so a call that never
-    /// returns would otherwise hold the run until something else stops it,
-    /// with nothing in the log.
+    /// Far more than the whole suite takes (under 1 GB): a run that has this
+    /// much, in MB, is running away, and would soon take all there is.
+    const RUNAWAY_MB: u64 = 4096;
+
+    /// Ends a run whose test is stuck, or takes far too much memory, and
+    /// says where. A test's own time limits need the main thread back from
+    /// AppKit, so a call that never returns would otherwise hold the run
+    /// until something else stops it, with nothing in the log.
     struct Watchdog(Arc<Mutex<Option<(&'static str, Instant)>>>);
 
     impl Watchdog {
@@ -84,17 +91,26 @@ mod macos {
             let current = Arc::new(Mutex::new(None::<(&'static str, Instant)>));
             let watched = current.clone();
             std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(1));
-                let Some((name, since)) = *watched.lock().unwrap() else {
-                    continue;
+                // Often: a runaway can take gigabytes in a second.
+                std::thread::sleep(Duration::from_millis(100));
+                // Kept until the run has ended: the main thread waits for it
+                // between tests, so a test that finishes while the stacks
+                // are read does not let the run end well.
+                let test = watched.lock().unwrap();
+                let name = test.map_or("(none)", |(name, _)| name);
+                let memory = common::footprint() >> 20;
+                let time = test.map_or(Duration::ZERO, |(_, since)| since.elapsed());
+                let wrong = if memory >= setting("ALUMINIUM_TEST_MEMORY_MB", RUNAWAY_MB) {
+                    Some(format!("takes {memory} MB of memory"))
+                } else if time >= Duration::from_secs(setting("ALUMINIUM_TEST_STUCK_SECS", STUCK)) {
+                    Some(format!("STUCK for {time:?}"))
+                } else {
+                    None
                 };
-                if since.elapsed() >= limit() {
-                    println!(
-                        "test {name} ... STUCK for {:?}, the process:",
-                        since.elapsed()
-                    );
+                if let Some(wrong) = wrong {
+                    println!("test {name} ... {wrong}, the process:");
                     let _ = std::process::Command::new("/usr/bin/sample")
-                        .args([&std::process::id().to_string(), "2", "-file", "/dev/stdout"])
+                        .args([&std::process::id().to_string(), "1", "-file", "/dev/stdout"])
                         .status();
                     std::process::exit(101);
                 }
@@ -107,13 +123,13 @@ mod macos {
         }
     }
 
-    /// [`STUCK`], or `ALUMINIUM_TEST_STUCK_SECS` (for a debugger, or to try
-    /// the watchdog).
-    fn limit() -> Duration {
-        std::env::var("ALUMINIUM_TEST_STUCK_SECS")
+    /// The number in an environment variable (for a debugger, or to try the
+    /// watchdog), or `default`.
+    fn setting(name: &str, default: u64) -> u64 {
+        std::env::var(name)
             .ok()
-            .and_then(|secs| secs.parse().ok())
-            .map_or(STUCK, Duration::from_secs)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
     }
 
     fn tests() -> Vec<Test> {
@@ -136,8 +152,12 @@ mod macos {
         tests.extend_from_slice(hooks::TESTS);
         tests.extend_from_slice(legacy::TESTS);
         tests.extend_from_slice(log_view::TESTS);
+        tests.extend_from_slice(announce::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
+        if memory::wanted() {
+            tests.extend_from_slice(memory::TESTS);
+        }
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
         tests.extend_from_slice(pickers::TESTS);
@@ -165,6 +185,7 @@ mod macos {
     }
 
     pub fn run() -> i32 {
+        let watchdog = Watchdog::new();
         // A scenario that must own the whole process (it runs
         // `-[NSApplication run]`); a test spawns this binary to run it.
         if let Ok(name) = std::env::var(lifecycle::SCENARIO_VAR) {
@@ -195,7 +216,6 @@ mod macos {
         println!("\nrunning {} native tests", selected.len());
         let mut failed = Vec::new();
         let mut leftovers = common::Leftovers::default();
-        let watchdog = Watchdog::new();
         for (name, test) in &selected {
             watchdog.watch(Some(name));
             let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
@@ -213,6 +233,7 @@ mod macos {
                 failed.push(*name);
             }
         }
+        watchdog.watch(None);
         let passed = selected.len() - failed.len();
         if failed.is_empty() {
             println!("\ntest result: ok. {passed} passed; 0 failed\n");

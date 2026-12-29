@@ -27,6 +27,10 @@
 //! * A `Switch` (a text-less checkbox here) is annotated with the
 //!   localized control type "toggle switch", as Windows' own toggle
 //!   switches report (English only: there is no system string to borrow).
+//! * A `Status` is a group with the localized control type "status" and UIA
+//!   `LiveSetting` polite, as browsers expose ARIA's `status`. The backend
+//!   raises no `LiveRegionChanged` for it: the app's `announce` reads the
+//!   message, and both would read it twice.
 //!
 //! * States: `AccessibilitySelected` → `STATE_SYSTEM_SELECTED` (UIA
 //!   SelectionItem), `AccessibilityRequired` → UIA `IsRequiredForForm`.
@@ -56,8 +60,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServices,
     IsContentElement_Property_GUID, IsControlElement_Property_GUID,
-    IsRequiredForForm_Property_GUID, LocalizedControlType_Property_GUID, PROPID_ACC_HELP,
-    PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE, PROPID_ACC_VALUE,
+    IsRequiredForForm_Property_GUID, LiveSetting_Property_GUID, LocalizedControlType_Property_GUID,
+    Polite, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE, PROPID_ACC_VALUE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 
@@ -70,6 +74,7 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
         // A drawn calendar and its days: a day outside a table is pressed
         // as a button is.
         AccessibilityRole::Calendar => 20, // ROLE_SYSTEM_GROUPING
+        AccessibilityRole::Status => 20,   // ROLE_SYSTEM_GROUPING (`refresh` adds the rest)
         // No role is a colour well's: Windows' own colour buttons are buttons.
         AccessibilityRole::Button | AccessibilityRole::Cell | AccessibilityRole::ColorWell => 43, // ROLE_SYSTEM_PUSHBUTTON
         AccessibilityRole::Link => 30, // ROLE_SYSTEM_LINK
@@ -488,6 +493,8 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     } else if role == Some(AccessibilityRole::Log) {
         // UIA has no log control type: an edit that says it is a log.
         Some(LOG_CONTROL_TYPE)
+    } else if role == Some(AccessibilityRole::Status) {
+        Some(STATUS_CONTROL_TYPE)
     } else {
         None
     };
@@ -497,6 +504,16 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         LocalizedControlType_Property_GUID,
         localized,
     );
+    if role == Some(AccessibilityRole::Status) {
+        set(
+            &services,
+            hwnd,
+            LiveSetting_Property_GUID,
+            VARIANT::from(Polite.0),
+        );
+    } else {
+        clear(&services, hwnd, LiveSetting_Property_GUID);
+    }
 }
 
 /// Hide (or stop hiding) the child windows of `hwnd` that are not widgets
@@ -537,6 +554,8 @@ fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
 pub(super) const HEADING_CONTROL_TYPE: &str = "heading";
 /// The localized control type of a log view's edit.
 pub(super) const LOG_CONTROL_TYPE: &str = "log";
+/// The localized control type of a `Status` (see the module docs).
+pub(super) const STATUS_CONTROL_TYPE: &str = "status";
 
 /// The localized control type a `Switch` reports (see the module docs).
 pub(super) const SWITCH_CONTROL_TYPE: &str = "toggle switch";
@@ -657,6 +676,7 @@ pub(super) fn forget(shared: &Rc<Shared>, hwnd: HWND) {
                 PROPID_ACC_STATE,
                 PROPID_ACC_VALUE,
                 IsRequiredForForm_Property_GUID,
+                LiveSetting_Property_GUID,
             ],
         );
     }

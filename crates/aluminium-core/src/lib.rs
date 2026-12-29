@@ -36,7 +36,7 @@ pub mod reactive;
 pub mod responsive;
 pub mod rows;
 pub use download_name::{clean_file_name, origin_lines};
-pub use protocol::{DownloadAnswer, WebDownloadFailure, WebDownloadState};
+pub use protocol::{AnnouncementPriority, DownloadAnswer, WebDownloadFailure, WebDownloadState};
 pub use runtime::downloads::{
     Download, DownloadLimits, DownloadRequest, DownloadStrings, NavigationAnswer,
 };
@@ -288,8 +288,8 @@ pub mod prelude {
     pub use crate::app::{App, StartContext, Window};
     pub use crate::components::{HStack, Inset, Page, VStack};
     pub use crate::{
-        Download, DownloadLimits, DownloadRequest, DownloadStrings, NavigationAnswer,
-        WebDownloadFailure, WebDownloadState,
+        AnnouncementPriority, Download, DownloadLimits, DownloadRequest, DownloadStrings,
+        NavigationAnswer, WebDownloadFailure, WebDownloadState,
     };
     // Content components (WS-10A).
     pub use crate::components::content::{
@@ -367,10 +367,10 @@ mod chrome_exports {
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;
     pub use crate::view::{
-        announce, icon, open_url, set_clipboard_text, show_modal_overlay, show_overlay,
-        use_window_insets, AnchorLost, Dismissal, Edge, FocusOnClose, IconView, LogHandle,
-        LogSender, LogView, OverlayHandle, OverlayPlacement, Pane, Popover, SafeArea, SplitView,
-        StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
+        announce, announce_with, icon, open_url, set_clipboard_text, show_modal_overlay,
+        show_overlay, use_window_insets, AnchorLost, Dismissal, Edge, FocusOnClose, IconView,
+        LogHandle, LogSender, LogView, OverlayHandle, OverlayPlacement, Pane, Popover, SafeArea,
+        SplitView, StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;

@@ -2931,21 +2931,37 @@ sends it.
 
 ## Announcements
 
-`Capabilities::announcements`. `Mutation::Announce { window, message }`
-asks assistive technology to read `message` out politely, after what it
-is reading and without moving focus (AppKit: post
-`NSAccessibilityAnnouncementRequestedNotification` with a medium priority
-on the window or the app; Win32: `UiaRaiseNotificationEvent` with
-`NotificationProcessing_All` on the window's provider; GTK 4.14:
-`gtk_accessible_announce` with a medium priority). `window`, when set, is
-open. Nothing is reported back, and with no screen reader running it does
-nothing. The core sends it for `announce(..)`: a toast or a finished task
-a screen reader would not otherwise notice. A view that shows such a
-message has `AccessibilityRole::Status`, a polite live region (AppKit's
-status subrole, UIA `LiveSetting::Polite`, GTK
-`GTK_ACCESSIBLE_ROLE_STATUS`). Without the capability the core sends
-nothing; the headless reference records each message in
-`AppChrome::announcements`.
+`Capabilities::announcements`. `Mutation::Announce { window, message,
+priority }` asks assistive technology to read `message` out without moving
+focus or activating anything. `window`, when set, is open when the core
+sends it; a backend for which it is gone or hidden by then must not fail.
+Nothing is reported back, and with no screen reader running it does
+nothing. The core sends it for `announce(..)` (`Polite`),
+`announce_with(.., priority)` and `Op::Announce`: a toast or a finished
+task a screen reader would not otherwise notice. Without the capability the
+core sends nothing; the headless reference records each message in
+`AppChrome::announcements`, and the assertive ones in
+`AppChrome::assertive_announcements` too.
+
+| | `Polite`, the default: after what is being read | `Assertive`: before what waits | Posted for |
+|---|---|---|---|
+| AppKit: `NSAccessibilityAnnouncementRequestedNotification` | `NSAccessibilityPriorityMedium` | `NSAccessibilityPriorityHigh` | the application element, as `NSAccessibilityConstants.h` asks, whatever the window |
+| Win32: `UiaRaiseNotificationEvent` | `NotificationProcessing_All` | `NotificationProcessing_ImportantAll` | the window's provider, or its focused cell grid's |
+| GTK 4.14: `gtk_accessible_announce` | medium | high | the window |
+
+UIKit (`aluminium-mobile`) does not have it yet and does not declare it.
+
+**One message is announced once.** A view that shows such a message has
+`AccessibilityRole::Status`, and the app also calls `announce`. The role
+only says what the view is: a backend sends one announcement for each
+`Announce`, and no live region event when a status changes. That is what
+Aluminium sends; what is spoken, and when, is up to the screen reader.
+
+| | `Status` is | Never sent for its changes |
+|---|---|---|
+| AppKit | a group with the subrole `AXApplicationStatus`, WebKit's for ARIA `status` | `AXLiveRegionChanged` |
+| Win32 | a group with the localized control type "status" and UIA `LiveSetting` polite, as browsers expose ARIA `status` | `LiveRegionChanged` |
+| GTK | `GTK_ACCESSIBLE_ROLE_STATUS` | GTK has no live region events; the backend adds none |
 
 ## Phase D capabilities
 
@@ -2971,7 +2987,7 @@ nothing; the headless reference records each message in
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
 | `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
 | `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
-| `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
+| `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). AppKit, Win32 and GTK have it. |
 | `window_controls` | `CreateWindow`'s `controls`. Without it every window has everything on. |
 | `window_placement` | `CreateWindow`'s `placement`. |
 | `in_window_alerts` | `AlertPresentation::InWindow`. |
@@ -2992,7 +3008,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 23: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 24: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3038,7 +3054,8 @@ does version 22 (W6-Q2): that `subject` is a number, that there is
 were produced for. Version 23 adds [web downloads](#web-downloads) and
 appends `message` to `FileDialogOptions`. In bindings, `EventMask::ALL`
 covers reports only. Listening for downloads requires a separate bit
-because the listener owes an answer.
+because the listener owes an answer. Version 24 (W6-AN) adds `Op::Announce`
+and ends `Mutation::Announce` with an `AnnouncementPriority`.
 A message with any other version is refused
 with a version error.
 

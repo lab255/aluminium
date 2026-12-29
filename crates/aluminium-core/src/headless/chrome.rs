@@ -133,6 +133,9 @@ pub struct AppChrome {
     /// Messages the core asked assistive technology to read out, in
     /// order, with their window.
     pub announcements: Vec<(Option<WindowId>, String)>,
+    /// Those of `announcements` that were
+    /// [`Assertive`](crate::protocol::AnnouncementPriority::Assertive).
+    pub assertive_announcements: Vec<(Option<WindowId>, String)>,
     /// Decisions the core sent, by navigation id.
     pub navigation_decisions: BTreeMap<u64, bool>,
     next_navigation: u64,
@@ -476,13 +479,21 @@ impl HeadlessUi {
             Mutation::SetClipboardText { text } => {
                 self.chrome.clipboard = Some(text);
             }
-            Mutation::Announce { window, message } => {
+            Mutation::Announce {
+                window,
+                message,
+                priority,
+            } => {
                 assert!(!message.is_empty(), "Announce without a message");
                 if let Some(window) = window {
                     assert!(
                         self.windows.get(&window).is_some_and(|w| w.open),
                         "Announce for a window that is not open: {window:?}"
                     );
+                }
+                if priority == AnnouncementPriority::Assertive {
+                    let assertive = &mut self.chrome.assertive_announcements;
+                    assertive.push((window, message.clone()));
                 }
                 self.chrome.announcements.push((window, message));
             }

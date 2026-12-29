@@ -1603,6 +1603,65 @@ fn headings_report_a_heading_level_to_ui_automation() {
     assert_eq!(clicks, 1);
 }
 
+/// A `Status` is a group that says it is a status, a polite live region, as
+/// browsers expose ARIA's `status`; another surface is neither.
+#[test]
+fn a_status_is_a_polite_live_region_to_ui_automation() {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement2, Off, Polite, UIA_GroupControlTypeId,
+    };
+    let _serial = serial();
+    let view = || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Status)
+                    .a11y_label("3 results")
+                    .child(Text::new("3 results")),
+            )
+            .child(Surface::new().a11y_label("Plain").child(Text::new("Plain")))
+            .into()
+    };
+    let driver = start(window(view));
+    let read = |id: WidgetId| {
+        let _com = super::util::ComGuard::init();
+        // SAFETY: COM on this thread; standard in-process activation and
+        // calls on live objects.
+        unsafe {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+            let element = automation
+                .ElementFromHandle(driver.hwnd(id).unwrap())
+                .expect("element");
+            let live: IUIAutomationElement2 = element.cast().expect("Windows 8");
+            (
+                element.CurrentControlType().expect("control type"),
+                element.CurrentName().expect("name").to_string(),
+                element
+                    .CurrentLocalizedControlType()
+                    .expect("localized control type")
+                    .to_string(),
+                live.CurrentLiveSetting().expect("LiveSetting"),
+            )
+        }
+    };
+    let (kind, name, localized, live) = read(nth(&driver, WidgetKind::Surface, 0));
+    assert_eq!(kind, UIA_GroupControlTypeId);
+    assert_eq!((name.as_str(), localized.as_str()), ("3 results", "status"));
+    assert_eq!(live, Polite);
+    let (_, _, localized, live) = read(nth(&driver, WidgetKind::Surface, 1));
+    assert_ne!(localized, "status");
+    assert_eq!(live, Off);
+    let native_tree = driver.a11y_tree().expect("UI Automation dump");
+    let headless = HeadlessUi::new(native(window(view)));
+    assert_eq!(
+        native_tree.replace(" focused", ""),
+        headless.a11y_tree().replace(" focused", "")
+    );
+}
+
 /// Invoke a widget's control through UI Automation's Invoke pattern, as a
 /// screen reader does. `Err` when the element offers no Invoke pattern.
 fn uia_invoke(hwnd: HWND) -> windows::core::Result<()> {

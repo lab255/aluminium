@@ -19,7 +19,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use aluminium_core::cells::CellWidth;
@@ -31,7 +31,7 @@ use super::super::driver::Win32TestDriver;
 use super::super::tests::{nth, serial, start, SETTLE};
 use super::driver::VkPress;
 
-use windows::core::{BSTR, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
@@ -1164,130 +1164,27 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     drop(c);
 }
 
-#[windows::core::implement(
-    windows::Win32::UI::Accessibility::IUIAutomationNotificationEventHandler
-)]
-struct Heard5(Arc<Mutex<Vec<(String, String)>>>);
-
-impl windows::Win32::UI::Accessibility::IUIAutomationNotificationEventHandler_Impl for Heard5_Impl {
-    fn HandleNotificationEvent(
-        &self,
-        _sender: windows::core::Ref<IUIAutomationElement>,
-        _kind: windows::Win32::UI::Accessibility::NotificationKind,
-        _processing: windows::Win32::UI::Accessibility::NotificationProcessing,
-        display: &BSTR,
-        activity: &BSTR,
-    ) -> windows::core::Result<()> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((display.to_string(), activity.to_string()));
-        Ok(())
-    }
-}
-
 /// End to end (§6.8): a grid with `Announce::Output` announces new output,
-/// and the announcement reaches UI Automation clients as a notification
-/// event (`UiaRaiseNotificationEvent`), which Narrator speaks. The listener
-/// is another thread, as a screen reader is another process, subscribed
-/// before the output.
-///
-/// It runs in a child copy of the test program: a UI Automation client
-/// subscribed to events leaves UIA's own state in the process (a USER
-/// object), which the leak tests of other suites would count.
+/// and the announcement reaches a UI Automation client in another process,
+/// politely and once.
 #[test]
 fn announcements_of_output_reach_ui_automation() {
-    const CHILD: &str = "ALU_CELLS_ANNOUNCE_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        announcements_of_output_reach_ui_automation_here();
-        return;
-    }
-    let _serial = serial();
+    use super::super::tests_announcements::{in_a_child, Heard, Listener};
+    use windows::Win32::UI::Accessibility::NotificationProcessing_All;
     let name = "win32::cell_grid::tests::announcements_of_output_reach_ui_automation";
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([name, "--exact", "--nocapture", "--test-threads=1"])
-        .env(CHILD, "1")
-        .output()
-        .expect("the child test runs");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    println!("{stdout}");
-    assert!(
-        out.status.success() && stdout.contains("1 passed"),
-        "the child test failed: {stdout}\n{stderr}"
-    );
-}
-
-fn announcements_of_output_reach_ui_automation_here() {
-    use windows::core::Interface;
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
-    use windows::Win32::UI::Accessibility::{
-        CUIAutomation8, IUIAutomation5, IUIAutomationNotificationEventHandler, TreeScope_Subtree,
-    };
-    let _serial = serial();
-    let mut w = writer_with(6, 40, |g| g.announce(Announce::Output));
-    let heard = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
-    let (ready_tx, ready) = mpsc::channel();
-    let (stop, stop_rx) = mpsc::channel::<()>();
-    let listener = {
-        let heard = heard.clone();
-        std::thread::spawn(move || {
-            // SAFETY: COM on this thread, which has no windows; in-process
-            // activation and calls on live objects, released before the end.
-            unsafe {
-                CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
-                {
-                    // IUIAutomation5 (notifications) comes from the
-                    // Windows 8 class.
-                    let automation: IUIAutomation =
-                        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
-                    let automation: IUIAutomation5 = automation.cast().unwrap();
-                    let root = automation.GetRootElement().unwrap();
-                    let handler: IUIAutomationNotificationEventHandler = Heard5(heard).into();
-                    automation
-                        .AddNotificationEventHandler(&root, TreeScope_Subtree, None, &handler)
-                        .unwrap();
-                    ready_tx.send(()).unwrap();
-                    let _ = stop_rx.recv();
-                    let _ = automation.RemoveAllEventHandlers();
-                }
-                CoUninitialize();
-            }
-        })
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while ready.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "the listener subscribed");
-        w.driver.pump(Duration::from_millis(20));
-    }
-    w.handle.update(|f| {
-        f.put(0, 0, "build finished", CellStyle::new());
+    in_a_child(name, || {
+        let mut w = writer_with(6, 40, |g| g.announce(Announce::Output));
+        let mut listener = Listener::start(&mut w.driver);
+        w.handle.update(|f| {
+            f.put(0, 0, "build finished", CellStyle::new());
+        });
+        let heard = listener.heard(&mut w.driver, |heard| !heard.is_empty());
+        let [Heard::Notification(how, text)] = &heard[..] else {
+            panic!("one announcement, not {heard:?}");
+        };
+        assert_eq!(*how, NotificationProcessing_All.0);
+        assert!(text.contains("build finished"), "{text:?}");
     });
-    let said = |heard: &Mutex<Vec<(String, String)>>| {
-        heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(text, _)| text.contains("build finished"))
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !said(&heard) && Instant::now() < deadline {
-        w.driver.pump(Duration::from_millis(20));
-    }
-    let _ = stop.send(());
-    while !listener.is_finished() {
-        w.driver.pump(Duration::from_millis(20));
-    }
-    listener.join().unwrap();
-    let heard = heard.lock().unwrap().clone();
-    println!("UI Automation notifications heard: {heard:?}");
-    assert!(
-        heard
-            .iter()
-            .any(|(text, activity)| text.contains("build finished")
-                && activity == "aluminium.announce"),
-        "the announcement reached UI Automation; heard {heard:?}"
-    );
 }
 
 // ---------------------------------------------------------------------------

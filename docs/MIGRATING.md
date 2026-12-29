@@ -14,6 +14,14 @@ download policy. To refuse all files, use
 
 See [WebView](WIDGETS.md#webview) for automatic saves, trust and cancellation.
 
+## Announcements have a priority
+
+With wire 24, `Mutation::Announce` ends with `priority`, an
+`AnnouncementPriority`. A backend or test outside this repository that
+matches or builds the mutation needs the new field; `Polite` is what every
+announcement was before. Apps change nothing: `announce(..)` stays polite,
+and `announce_with(.., AnnouncementPriority::Assertive)` is new.
+
 ## Web view messages
 
 Web view messages use the origin of the URL the app declares. The main

@@ -14,8 +14,9 @@ use super::presentation::{HostHandle, PresentationHost};
 use super::value::{IntoReactive, Reactive};
 use super::{Button, Column, Divider, Dyn, ElementBuilder, Row, Spacer, TextInput, View};
 use crate::protocol::{
-    Icon, MenuItemId, Mutation, NativeStatusItem, NativeToolbar, NativeToolbarItem, PointerButton,
-    StatusItemId, ToolbarItemId, ToolbarPlacement, WindowId, WindowInsets,
+    AnnouncementPriority, Icon, MenuItemId, Mutation, NativeStatusItem, NativeToolbar,
+    NativeToolbarItem, PointerButton, StatusItemId, ToolbarItemId, ToolbarPlacement, WindowId,
+    WindowInsets,
 };
 use crate::reactive::{batch, create_scope, dispose_scope, effect, on_cleanup, Scope, Signal};
 use std::cell::{Cell, RefCell};
@@ -1519,8 +1520,16 @@ pub fn set_clipboard_text(text: impl Into<String>) -> bool {
 /// [`Capabilities::announcements`](crate::Capabilities::announcements),
 /// the message is empty, or no core is building or handling an event on
 /// this thread. Give the message's own view the
-/// [`AccessibilityRole::Status`](crate::AccessibilityRole::Status) role too.
+/// [`AccessibilityRole::Status`](crate::AccessibilityRole::Status) role too:
+/// the message is still announced once. [`announce_with`] sets the priority.
 pub fn announce(message: impl Into<String>) -> bool {
+    announce_with(message, AnnouncementPriority::Polite)
+}
+
+/// [`announce`] with a priority:
+/// [`Assertive`](AnnouncementPriority::Assertive) goes before what waits to
+/// be read. It moves no focus either.
+pub fn announce_with(message: impl Into<String>, priority: AnnouncementPriority) -> bool {
     let message = message.into();
     if message.is_empty() {
         return false;
@@ -1531,6 +1540,7 @@ pub fn announce(message: impl Into<String>) -> bool {
             host.emit(Mutation::Announce {
                 window,
                 message: message.clone(),
+                priority,
             });
             true
         } else {

@@ -69,6 +69,22 @@ impl Tree {
                 self.client_window(window)?;
                 self.mutations.push(Mutation::FocusWindow { window });
             }
+            Op::Announce {
+                window,
+                message,
+                priority,
+            } => {
+                if let Some(window) = window {
+                    self.client_window(window)?;
+                }
+                if !message.is_empty() {
+                    self.mutations.push(Mutation::Announce {
+                        window,
+                        message,
+                        priority,
+                    });
+                }
+            }
             // No cell grid exists outside the runtime: every node is the
             // wrong kind.
             Op::UpdateCells { id, .. } => {

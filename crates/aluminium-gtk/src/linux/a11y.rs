@@ -1245,15 +1245,18 @@ pub(crate) mod atspi {
                             path_of(&child).map(|path| (detail, path))
                         }
                         // `(detail, politeness, 0, <message>, properties)`:
-                        // recorded as `("announcement", message)`.
+                        // recorded as `("announcement", message)`, or
+                        // `"assertive announcement"` (`ATSPI_LIVE_ASSERTIVE`).
                         ("org.a11y.atspi.Event.Object", "Announcement")
                             if args.n_children() >= 4 =>
                         {
                             let message = args.child_value(3);
                             let message = message.as_variant().unwrap_or(message);
-                            message
-                                .str()
-                                .map(|m| ("announcement".to_owned(), m.to_owned()))
+                            let what = match args.child_value(1).get::<i32>() {
+                                Some(2) => "assertive announcement",
+                                _ => "announcement",
+                            };
+                            message.str().map(|m| (what.to_owned(), m.to_owned()))
                         }
                         _ => None,
                     };

@@ -1570,6 +1570,62 @@ fn window_options_and_handles_reach_the_window() {
     no_errors(&errors);
 }
 
+/// `announce()` reaches the platform for the window it is called in, says
+/// whether it will be read, and an effect that calls it is not run again by
+/// it. On a backend without the capability it sends nothing on.
+#[test]
+fn an_app_announces_and_learns_whether_it_can() {
+    let source = "import { announce, effect, run, signal, ui, useWindow } from 'aluminium';\n\
+         const count = signal(0);\n\
+         const said = signal('');\n\
+         let first: any;\n\
+         run({ title: 'One' }, () => {\n\
+           first = useWindow();\n\
+           effect(() => { if (count.get() > 0) announce(`${count.get()} results`); });\n\
+           return ui.Page({},\n\
+             ui.Button({ label: 'count', onInvoke: () => count.update((n) => n + 1) }),\n\
+             ui.Button({ label: 'save', onInvoke: () => said.set([announce('Saved'), announce(''), announce('Offline', { priority: 'assertive' })].join()) }),\n\
+             ui.Text({ text: said }));\n\
+         });\n\
+         run({ title: 'Two' }, () => ui.Page({},\n\
+           ui.Button({ label: 'other', onInvoke: () => { announce('There', { window: first }); } }),\n\
+           ui.Button({ label: 'gone', onInvoke: () => said.set(String(announce('Gone', { window: first }))) }),\n\
+           ui.Text({ text: () => `two ${said.get()}` })));";
+    let load = || load_app(&script(source)).unwrap_or_else(|e| panic!("{e}"));
+    let (one, two) = (Some(WindowId(1)), Some(WindowId(2)));
+
+    let ScriptApp { app, errors, .. } = load();
+    let mut ui = app.headless();
+    press(&mut ui, "count");
+    press(&mut ui, "save");
+    press(&mut ui, "other");
+    assert!(ui.has_text("true,false,true"), "{:?}", ui.texts());
+    let said = |window, text: &str| (window, text.to_string());
+    let expected = [
+        said(one, "1 results"),
+        said(one, "Saved"),
+        said(one, "Offline"),
+        said(one, "There"),
+    ];
+    assert_eq!(ui.chrome.announcements, expected);
+    assert_eq!(ui.chrome.assertive_announcements, [said(one, "Offline")]);
+    ui.request_close(WindowId(1));
+    press(&mut ui, "gone");
+    assert!(ui.has_text("two false"), "{:?}", ui.texts());
+    assert_eq!(ui.chrome.announcements, expected);
+    assert!(two.is_some_and(|w| ui.windows[&w].open));
+    no_errors(&errors);
+
+    let mut less = aluminium_core::headless::headless_capabilities();
+    less.announcements = false;
+    let ScriptApp { app, errors, .. } = load();
+    let mut ui = app.headless_with(less);
+    press(&mut ui, "save");
+    assert!(ui.has_text("false,false,false"), "{:?}", ui.texts());
+    assert!(ui.chrome.announcements.is_empty());
+    no_errors(&errors);
+}
+
 /// What the types refuse is refused at run time too, in the app's words.
 #[test]
 fn misuse_says_what_is_wrong() {
@@ -1586,6 +1642,18 @@ fn misuse_says_what_is_wrong() {
         (
             "ui.Button({ label: 'x' }, 'y')",
             "ui.Button() takes no children",
+        ),
+        (
+            "alu.announce(3 as any)",
+            "announce(): message must be a string",
+        ),
+        (
+            "alu.announce('x', { priority: 'rude' as any })",
+            "announce(): invalid priority \"rude\"",
+        ),
+        (
+            "alu.announce('x', { urgent: true } as any)",
+            "announce(): its options has no",
         ),
         (
             "ui.Button({ label: 'x', colour: 'red' })",

@@ -3146,6 +3146,27 @@ fn announce_sends_a_polite_message_for_the_current_window() {
     assert!(!AccessibilityRole::Status.is_interactive());
 }
 
+/// The default waits its turn; an app that asks for it goes first.
+#[test]
+fn announce_with_says_how_urgent_a_message_is() {
+    use aluminium_core::{announce, announce_with, AnnouncementPriority};
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Main", || {
+        Button::new("Go")
+            .on_click(|| {
+                assert!(announce("Saved"));
+                assert!(announce_with("Offline", AnnouncementPriority::Assertive));
+                assert!(!announce_with("", AnnouncementPriority::Assertive));
+            })
+            .into()
+    })));
+    ui.click("Go");
+    let said = |list: &[(Option<WindowId>, String)]| -> Vec<String> {
+        list.iter().map(|(_, text)| text.clone()).collect()
+    };
+    assert_eq!(said(&ui.chrome.announcements), ["Saved", "Offline"]);
+    assert_eq!(said(&ui.chrome.assertive_announcements), ["Offline"]);
+}
+
 #[test]
 fn announce_without_the_capability_sends_nothing() {
     use aluminium_core::announce;

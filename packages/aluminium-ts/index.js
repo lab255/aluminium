@@ -59,7 +59,7 @@ export { ui };
 export { batch, untrack, onCleanup };
 export { RowStore } from './rows.js';
 export { cellStyle, cellWidth } from './cells.js';
-export { invokeCommand, openFileDialog, saveFileDialog, showDialog, showToast } from './shell.js';
+export { announce, invokeCommand, openFileDialog, saveFileDialog, showDialog, showToast } from './shell.js';
 
 const HOST = Symbol.for('aluminium.host');
 const TIMERS = Symbol.for('aluminium.timers');
@@ -870,6 +870,7 @@ function closeWindow(win) {
     shell.settleRequests(() => true); // the app's own: it ends here
     flushOps();
     shell.clear();
+    live = false;
     host().teardown();
   }
 }
@@ -915,6 +916,7 @@ function dispose(scope, what) {
  * as for an explicit close. No ops are sent: the core is going away.
  */
 function stop() {
+  live = false;
   downloads.clear();
   // An app dropped before it ran still holds its root builders, and with
   // them whatever they captured.
@@ -3526,6 +3528,8 @@ function dispatch(events) {
 
 const declared = [];
 let started = false;
+/** Whether the app runs: from `start` until its last window or the host ends it. */
+let live = false;
 
 function loaded() {
   started = true;
@@ -3534,6 +3538,7 @@ function loaded() {
 
 function start() {
   started = true;
+  live = true;
   // Roots build when the app runs, as Rust's window builders do.
   const opening = declared.splice(0).map((w) => ({ ...w, win: createWindow(w.options) }));
   for (const { win, options, root } of opening) openWindow(win, options, root);
@@ -3584,6 +3589,7 @@ export const __internals = {
   buildRoot,
   claims,
   busyWindow,
+  capabilities,
   closeWindow,
   component,
   componentEvent,
@@ -3597,6 +3603,7 @@ export const __internals = {
   emitApart,
   emitRaw,
   emitSelection,
+  live: () => live,
   selectAgain,
   batchNow,
   sendAgain,

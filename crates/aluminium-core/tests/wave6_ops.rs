@@ -350,6 +350,130 @@ fn a_client_window_opens_with_autosave_and_activation() {
     );
 }
 
+// ---- announcements (W6-AN) -----------------------------------------------
+
+fn say(window: Option<WindowId>, message: &str, priority: AnnouncementPriority) -> Op {
+    Op::Announce {
+        window,
+        message: message.into(),
+        priority,
+    }
+}
+
+/// A client's message is read out as Rust's `announce_with` has it read,
+/// and nothing answers it. An empty one does nothing.
+#[test]
+fn a_client_announces_in_a_window_or_for_the_app() {
+    use AnnouncementPriority::{Assertive, Polite};
+    let mut ui = client();
+    ops(
+        &mut ui,
+        vec![
+            say(Some(W), "Saved", Polite),
+            say(Some(W), "", Assertive),
+            say(None, "Offline", Assertive),
+        ],
+    );
+    assert_eq!(
+        ui.chrome.announcements,
+        [
+            (Some(W), "Saved".to_string()),
+            (None, "Offline".to_string())
+        ]
+    );
+    assert_eq!(
+        ui.chrome.assertive_announcements,
+        [(None, "Offline".to_string())]
+    );
+    assert_eq!(events(&mut ui), []);
+}
+
+/// A window that is not open is refused, an empty message or not; what the
+/// batch has after it is not applied.
+#[test]
+fn an_announcement_for_a_window_that_is_not_open_is_refused() {
+    let mut ui = client();
+    let polite = AnnouncementPriority::Polite;
+    let gone = WindowId(9);
+    for message in ["Saved", ""] {
+        let batch = [say(Some(gone), message, polite), say(Some(W), "x", polite)];
+        assert_eq!(
+            ui.core().apply_ops(&batch),
+            Err(OpError::UnknownWindow(gone)),
+            "{message:?}"
+        );
+    }
+    // Another window keeps the app from quitting.
+    let root = NodeId(2);
+    ops(
+        &mut ui,
+        vec![
+            Op::CreateNode {
+                id: root,
+                kind: NodeKind::Column,
+            },
+            Op::OpenWindow {
+                window: WindowId(2),
+                options: WindowOptions::new("Other"),
+                root,
+            },
+            Op::CloseWindow { window: W },
+        ],
+    );
+    assert_eq!(
+        ui.core().apply_ops(&[say(Some(W), "Closed", polite)]),
+        Err(OpError::UnknownWindow(W))
+    );
+    ui.flush();
+    assert!(ui.chrome.announcements.is_empty());
+}
+
+/// Before the app has started a message waits for it, and goes with its
+/// window; a backend that cannot announce gets none.
+#[test]
+fn an_early_announcement_waits_and_one_without_the_capability_is_left_out() {
+    let polite = AnnouncementPriority::Polite;
+    let second = WindowId(2);
+    for able in [true, false] {
+        let mut caps = headless_capabilities();
+        caps.announcements = able;
+        let core = UiCore::new(App::new().name("Ops"));
+        let open = |window, root| {
+            [
+                Op::CreateNode {
+                    id: root,
+                    kind: NodeKind::Column,
+                },
+                Op::OpenWindow {
+                    window,
+                    options: WindowOptions::new("Ops"),
+                    root,
+                },
+            ]
+        };
+        core.apply_ops(&open(W, ROOT)).unwrap();
+        core.apply_ops(&open(second, NodeId(2))).unwrap();
+        core.apply_ops(&[
+            say(Some(W), "Early", polite),
+            say(Some(second), "Of a closed window", polite),
+            Op::CloseWindow { window: second },
+        ])
+        .unwrap();
+        let mut ui = HeadlessUi::from_core(core, caps);
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        ops(&mut ui, vec![say(None, "Late", polite)]);
+        let said: Vec<&str> = ui
+            .chrome
+            .announcements
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect();
+        let expected: &[&str] = if able { &["Early", "Late"] } else { &[] };
+        assert_eq!(said, expected);
+    }
+}
+
 // ---- commands, menus and toolbars ----------------------------------------
 
 fn commands(callback: u64) -> Op {
