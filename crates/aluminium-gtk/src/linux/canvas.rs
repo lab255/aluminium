@@ -257,6 +257,9 @@ mod imp {
         /// paints: an outline round the whole-pixel allocation would have
         /// its far edges cut off by the frame.
         pub(super) exact_size: Cell<Option<(f32, f32)>>,
+        /// Nothing in the canvas itself wants the pointer, only its children
+        /// may ([`Canvas::set_pass_through`](super::Canvas::set_pass_through)).
+        pub(super) pass_through: Cell<bool>,
         /// What the `surface.press` action does (a clickable surface).
         pub(super) on_press: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
         /// Disabled while it stays sensitive, to keep the keyboard (a
@@ -517,13 +520,9 @@ mod imp {
             }
         }
 
+        // Asked once GTK has found no child at the point.
         fn contains(&self, x: f64, y: f64) -> bool {
-            let obj = self.obj();
-            let (w, h) = self
-                .exact_size
-                .get()
-                .unwrap_or((obj.width() as f32, obj.height() as f32));
-            x >= 0.0 && y >= 0.0 && x < f64::from(w) && y < f64::from(h)
+            !self.pass_through.get() && self.obj().covers(x, y)
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
@@ -872,6 +871,19 @@ impl Canvas {
     /// The style on screen now (mid-animation, the interpolated one).
     pub(crate) fn surface_style(&self) -> Option<SurfaceStyle> {
         self.imp().surface.get()
+    }
+
+    /// Whether `(x, y)` is inside the canvas's frame.
+    pub(crate) fn covers(&self, x: f64, y: f64) -> bool {
+        let allocated = (self.width() as f32, self.height() as f32);
+        let (w, h) = self.imp().exact_size.get().unwrap_or(allocated);
+        x >= 0.0 && y >= 0.0 && x < f64::from(w) && y < f64::from(h)
+    }
+
+    /// Whether GTK looks beneath the canvas for what the pointer is over,
+    /// where no child of it is: for a surface with no use for the pointer.
+    pub(crate) fn set_pass_through(&self, pass: bool) {
+        self.imp().pass_through.set(pass);
     }
 
     /// The handler the accessible press action runs, while one is set.

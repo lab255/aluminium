@@ -78,6 +78,26 @@ pub const AVAILABLE: bool = cfg!(any(
     target_os = "ios"
 ));
 
+/// Whether a test target runs on the native backend, by the `value` of
+/// `ALUMINIUM_CONFORMANCE`: only if asked, as such a run opens windows and
+/// takes the pointer and the keyboard. An error for a value that is neither
+/// `native` nor `headless`.
+pub fn asked_for(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        Some("native") => Ok(true),
+        None | Some("headless") => Ok(false),
+        Some(other) => Err(format!(
+            "ALUMINIUM_CONFORMANCE={other:?}: expected `native` or `headless`"
+        )),
+    }
+}
+
+/// [`asked_for`], of `ALUMINIUM_CONFORMANCE` in the environment.
+pub fn conformance_asked_for() -> Result<bool, String> {
+    let value = std::env::var_os("ALUMINIUM_CONFORMANCE");
+    asked_for(value.map(|v| v.to_string_lossy().into_owned()).as_deref())
+}
+
 /// How long a driver gets to settle after it starts, before the first step.
 #[cfg(any(
     target_os = "macos",

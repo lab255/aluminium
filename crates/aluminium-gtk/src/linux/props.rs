@@ -62,6 +62,7 @@ pub(super) fn gdk_rgba(color: Rgba) -> gdk::RGBA {
 /// as the contract requires.
 pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: Prop) {
     if super::a11y::apply(entry, &prop) {
+        sync_pass_through(entry);
         return;
     }
     track_system_color(entry, &prop);
@@ -219,6 +220,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         Prop::Tooltip(text) => {
             let root = entry.native.root();
             root.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+            sync_pass_through(entry);
         }
         Prop::Focusable(on) => {
             if let Native::Surface { canvas, .. } = &entry.native {
@@ -231,6 +233,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                     super::focus::clear_inside(canvas.upcast_ref());
                 }
             }
+            sync_pass_through(entry);
         }
         Prop::KeyEquivalent(shortcut) => {
             // On a surface: `Capabilities::surface_key_equivalents`.
@@ -569,8 +572,12 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 .root()
                 .set_cursor_from_name(pointer::cursor_name(cursor));
             entry.state.cursor = Some(cursor);
+            sync_pass_through(entry);
         }
-        Prop::ContextMenu(on) => set_context_menu(shared, id, entry, on),
+        Prop::ContextMenu(on) => {
+            set_context_menu(shared, id, entry, on);
+            sync_pass_through(entry);
+        }
         Prop::Material(_) => {
             // GTK has no blur material; the surface keeps its solid
             // background. `Capabilities::materials` stays false.
@@ -579,7 +586,10 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             entry.state.clickable = on;
             refresh_pointer(shared, id, entry);
         }
-        Prop::Hoverable(on) => set_hoverable(shared, id, entry, on),
+        Prop::Hoverable(on) => {
+            set_hoverable(shared, id, entry, on);
+            sync_pass_through(entry);
+        }
         // Sibling order already draws a backdrop below the later siblings
         // over it (GTK draws children in order).
         Prop::Backdrop(_) => {}
@@ -700,7 +710,7 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         | Native::Select { .. }
         | Native::Switch { .. }
         | Native::Radio { .. }
-        | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
+        | Native::Spin(_) => super::pointer::set_sensitive(&entry.native.root(), enabled),
         // A themed composite (a segmented control drawn as surfaces) is
         // disabled on its surfaces: insensitive, so it takes no input and
         // assistive technology reports it disabled. Its look is the
@@ -747,7 +757,7 @@ pub(super) fn resync_surface_enabled(entry: &super::WidgetEntry) {
 /// `reachable`; disabled to assistive technology either way.
 fn sync_surface_enabled(canvas: &super::canvas::Canvas, enabled: bool, reachable: bool) {
     canvas.set_disabled(!enabled);
-    canvas.set_sensitive(enabled || reachable);
+    super::pointer::set_sensitive(canvas, enabled || reachable);
 }
 
 /// The CSS classes `ControlSize` selects (`css::BASE_RULES` styles them).
@@ -913,7 +923,32 @@ fn refresh_pointer(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry) {
     }
     if entry.kind == WidgetKind::Surface {
         set_clickable(shared, id, entry, clickable, mask.is_empty());
+        sync_pass_through(entry);
     }
+}
+
+/// A surface with no use for the pointer is none of its targets: what is
+/// beneath gets it, as the contract has it for a press ("Hit testing"). One
+/// that has another use for it (a hover handler, a tooltip) stays one, and
+/// its presses are handed on (`pointer::watch_window`). So does one with a
+/// name of its own: a screen reader finds what the pointer is over by the
+/// same search.
+fn sync_pass_through(entry: &WidgetEntry) {
+    let Native::Surface { canvas, motion, .. } = &entry.native else {
+        return;
+    };
+    let state = &entry.state;
+    let wants = state.clickable
+        || !state.pointer_mask.is_empty()
+        || state.focusable
+        || state.context_menu
+        || state.a11y_label.is_some()
+        || state
+            .cursor
+            .is_some_and(|c| pointer::cursor_name(c).is_some())
+        || motion.is_some()
+        || canvas.has_tooltip();
+    canvas.set_pass_through(!wants);
 }
 
 /// Object data marking a widget's native root as having a context menu.
@@ -927,14 +962,18 @@ fn inner_context_menu(root: &gtk4::Widget, x: f64, y: f64) -> bool {
         if &widget == root {
             return false;
         }
-        // SAFETY: the key only ever holds a `bool`.
-        if unsafe { widget.data::<bool>(CONTEXT_MENU_KEY) }.is_some_and(|p| unsafe { *p.as_ref() })
-        {
+        if has_context_menu(&widget) {
             return true;
         }
         current = widget.parent();
     }
     false
+}
+
+/// Whether `widget` is the native root of a widget with a context menu.
+pub(super) fn has_context_menu(widget: &gtk4::Widget) -> bool {
+    // SAFETY: the key only ever holds a `bool`.
+    unsafe { widget.data::<bool>(CONTEXT_MENU_KEY) }.is_some_and(|p| unsafe { *p.as_ref() })
 }
 
 /// `Prop::ContextMenu`: a secondary click (or a touch long press) asks the

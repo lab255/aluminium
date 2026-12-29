@@ -767,16 +767,16 @@ pub(crate) fn set_item_state(
 
 fn show_state(chrome: &Chrome, widget: &ItemWidget, enabled: bool, checked: Option<bool>) {
     match widget {
-        ItemWidget::Button(b) => b.set_sensitive(enabled),
+        ItemWidget::Button(b) => super::pointer::set_sensitive(b, enabled),
         ItemWidget::Toggle(t) => {
-            t.set_sensitive(enabled);
+            super::pointer::set_sensitive(t, enabled);
             if let Some(checked) = checked {
                 chrome.quiet.set(true);
                 t.set_active(checked);
                 chrome.quiet.set(false);
             }
         }
-        ItemWidget::Search(s) => s.set_sensitive(enabled),
+        ItemWidget::Search(s) => super::pointer::set_sensitive(s, enabled),
         ItemWidget::MenuEntry(a) => {
             a.set_enabled(enabled);
             if let (Some(checked), Some(_)) = (checked, a.state()) {

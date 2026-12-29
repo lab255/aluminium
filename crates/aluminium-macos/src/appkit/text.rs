@@ -455,28 +455,77 @@ struct InputCall {
 /// A toolbar's search field: its delegate and item.
 type SearchField = (Retained<ToolbarDelegate>, ToolbarItemId);
 
-thread_local! {
-    static CALL: RefCell<Option<InputCall>> = const { RefCell::new(None) };
-    /// The search field being disabled ([`while_disabling`]), and the editor
-    /// that composes in it.
-    static DISABLING: RefCell<Option<(*const (), SearchField)>> = const { RefCell::new(None) };
+/// A field being disabled ([`while_disabling`]).
+#[derive(Clone)]
+pub(super) enum Disabling {
+    /// A toolbar's search field.
+    Search(SearchField),
+    /// A text widget's field, by its address (`State::widget_by_ptr`).
+    Widget(usize),
 }
 
-/// Run `f`, which disables the toolbar search field `field` while `editor`
-/// composes in it. AppKit commits the composition then, but only once it has
-/// taken the editor from the field, and posts no edit notification of the
-/// field's: the editor alone cannot tell whose text the commit is.
-pub(super) fn while_disabling(editor: &NSTextView, field: SearchField, f: impl FnOnce()) {
+thread_local! {
+    static CALL: RefCell<Option<InputCall>> = const { RefCell::new(None) };
+    /// The field being disabled ([`while_disabling`]).
+    static DISABLING: RefCell<Option<DisablingCall>> = const { RefCell::new(None) };
+}
+
+struct DisablingCall {
+    /// The editor that composes in the field.
+    editor: *const (),
+    field: Disabling,
+    /// The editor's text as the composition ended.
+    left: Option<String>,
+}
+
+/// Disable `field`, whose control is `control`, while `editor` composes in
+/// it. AppKit commits the composition then, but only once it has taken the
+/// editor from the field, and posts no edit notification of the field's:
+/// the editor alone cannot tell whose text the commit is. The field does not
+/// take the text either, and would show the one it last read from the
+/// editor, from before the composition: it is given what the input method
+/// left.
+pub(super) fn while_disabling(editor: &NSTextView, field: Disabling, control: &NSTextField) {
     /// Puts back what an outer call had noted.
-    struct Reset(Option<(*const (), SearchField)>);
+    struct Reset(Option<DisablingCall>);
     impl Drop for Reset {
         fn drop(&mut self) {
             DISABLING.with(|d| *d.borrow_mut() = self.0.take());
         }
     }
     let editor: *const NSTextView = editor;
-    let _reset = Reset(DISABLING.with(|d| d.borrow_mut().replace((editor.cast(), field))));
-    f();
+    let call = DisablingCall {
+        editor: editor.cast(),
+        field,
+        left: None,
+    };
+    let _reset = Reset(DISABLING.with(|d| d.borrow_mut().replace(call)));
+    control.setEnabled(false);
+    let left = DISABLING.with(|d| d.borrow_mut().as_mut().and_then(|call| call.left.take()));
+    if let Some(left) = left.filter(|left| control.stringValue().to_string() != *left) {
+        control.setStringValue(&NSString::from_str(&left));
+    }
+}
+
+/// Disable the text widget's field `field`, as [`while_disabling`] when an
+/// input method composes in it.
+pub(super) fn disable_field(field: &NSTextField) {
+    match field_editor(field).filter(|editor| editor.hasMarkedText()) {
+        Some(editor) => {
+            let address = field as *const NSTextField as usize;
+            while_disabling(&editor, Disabling::Widget(address), field);
+        }
+        None => field.setEnabled(false),
+    }
+}
+
+/// A composition in a text widget that ended while a batch was applied (the
+/// batch disabled or hid the field, or moved the focus). The core hears
+/// nothing during a batch, so it is settled after it
+/// ([`Shared::settle_ended_compositions`]).
+pub(super) struct EndedComposition {
+    id: WidgetId,
+    how: CompositionEnd,
 }
 
 /// For the delegate's edit notification for widget `id`: inside an
@@ -682,6 +731,13 @@ impl AluTextView {
             return;
         };
         let ended = call.was_composing && !self.hasMarkedText();
+        if ended {
+            DISABLING.with(|d| {
+                if let Some(d) = d.borrow_mut().as_mut().filter(|d| d.editor == me.cast()) {
+                    d.left = Some(self.string().to_string());
+                }
+            });
+        }
         if let Some((toolbar, item)) = call.search {
             toolbar.input_call_ended(item, ended && call.kind == InputKind::SetMarked);
             return;
@@ -696,19 +752,29 @@ impl AluTextView {
             InputKind::SetMarked if ended => CompositionEnd::Cancelled,
             _ => CompositionEnd::Committed,
         };
+        if ended && shared.note_ended_composition(id, how) {
+            return;
+        }
         shared.input_call_ended(id, call.kind, how, ended, call.edited);
+    }
+
+    /// The field being disabled, if this view, as the field editor, composes
+    /// in it.
+    fn disabling(&self) -> Option<Disabling> {
+        let me: *const Self = self;
+        DISABLING.with(|d| {
+            let disabling = d.borrow();
+            let call = disabling.as_ref().filter(|call| call.editor == me.cast())?;
+            Some(call.field.clone())
+        })
     }
 
     /// The toolbar search field this view, as the field editor, edits.
     fn search_field(&self) -> Option<SearchField> {
-        let me: *const Self = self;
-        let disabling = DISABLING.with(|d| {
-            let disabling = d.borrow();
-            let (_, field) = disabling.as_ref().filter(|(of, _)| *of == me.cast())?;
-            Some(field.clone())
-        });
-        if disabling.is_some() {
-            return disabling;
+        match self.disabling() {
+            Some(Disabling::Search(field)) => return Some(field),
+            Some(Disabling::Widget(_)) => return None,
+            None => {}
         }
         // SAFETY: `delegate` returns the text view's delegate or nil.
         let field: Option<Retained<AnyObject>> = unsafe { msg_send![self, delegate] };
@@ -720,7 +786,8 @@ impl AluTextView {
     }
 
     /// The widget this view edits: itself (a text area) or, for the field
-    /// editor, the field it is editing, which is its delegate.
+    /// editor, the field it is editing, which is its delegate, or the one
+    /// being disabled.
     fn widget(&self) -> Option<WidgetId> {
         let shared = self.ivars().shared.upgrade()?;
         let mut pointers = vec![self as *const Self as usize];
@@ -728,6 +795,9 @@ impl AluTextView {
         let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![self, delegate] };
         if let Some(delegate) = delegate {
             pointers.push(Retained::as_ptr(&delegate) as usize);
+        }
+        if let Some(Disabling::Widget(field)) = self.disabling() {
+            pointers.push(field);
         }
         let st = shared.state.try_borrow().ok()?;
         pointers
@@ -737,6 +807,53 @@ impl AluTextView {
 }
 
 impl Shared {
+    /// The composition in text widget `id` ended. While a batch is applied,
+    /// note it for [`Self::settle_ended_compositions`] and return true.
+    fn note_ended_composition(&self, id: WidgetId, how: CompositionEnd) -> bool {
+        if !self.state.try_borrow().is_ok_and(|st| st.applying) {
+            return false;
+        }
+        let mut ended = self.ended_compositions.borrow_mut();
+        ended.retain(|other| other.id != id);
+        ended.push(EndedComposition { id, how });
+        true
+    }
+
+    /// Whether a composition in text widget `id` ended in the batch being
+    /// applied. The app has not heard of the text yet, so a write in the
+    /// rest of the batch is held, as one during the composition is.
+    pub(super) fn composition_ended_in_batch(&self, id: WidgetId) -> bool {
+        self.ended_compositions
+            .borrow()
+            .iter()
+            .any(|ended| ended.id == id)
+    }
+
+    /// The batch is applied: report the compositions that ended in it, as
+    /// [`Self::input_call_ended`] would have. What the user composed was
+    /// taken before the batch, so it is reported also when the batch
+    /// disabled the field, or shows an alert that blocks the window.
+    pub(super) fn settle_ended_compositions(self: &Rc<Self>) {
+        for EndedComposition { id, how } in self.ended_compositions.take() {
+            let event = {
+                let mut st = self.state.borrow_mut();
+                // (Gone in the same batch, perhaps.)
+                let Some(entry) = st.widgets.get_mut(&id) else {
+                    continue;
+                };
+                if is_composing(&entry.widget) {
+                    continue; // composing again: that one's end settles it
+                }
+                let settled = settle_composition(entry);
+                let Some(text) = native_text(&entry.widget) else {
+                    continue;
+                };
+                edit_event(id, text, settled, how == CompositionEnd::Cancelled)
+            };
+            self.dispatch(event);
+        }
+    }
+
     /// An input-method call on text widget `id` returned. While marked
     /// text remains, report the provisional text with `composing: true`
     /// (every call that set marked text, or edited the text). Otherwise

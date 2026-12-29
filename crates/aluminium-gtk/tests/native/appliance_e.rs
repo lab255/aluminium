@@ -350,6 +350,10 @@ pub const CASES: &[Case] = &[
         popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it,
     ),
     (
+        "popover_a_press_in_it_beside_its_controls_leaves_it_open",
+        popover_a_press_in_it_beside_its_controls_leaves_it_open,
+    ),
+    (
         "popover_has_its_shadow_on_every_side",
         popover_has_its_shadow_on_every_side,
     ),
@@ -2982,6 +2986,24 @@ fn popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     key(&mut driver, Key::Escape);
     assert!(details(&driver).is_none());
     assert_eq!(dismissed.get(), 2, "Escape dismissed it once");
+}
+
+/// The label lets the press through, and the panel takes it: it is not one
+/// on the scrim beneath.
+fn popover_a_press_in_it_beside_its_controls_leaves_it_open() {
+    let dismissed = Rc::new(Cell::new(0));
+    let mut driver = boot(popover_app(Edge::Bottom, dismissed.clone(), false));
+    let info = find_text(&driver, "Info").expect("Info");
+    click(&mut driver, info);
+    let d = window_frame(&driver, details(&driver).expect("popover shown"));
+    // On the label, and on the panel's padding.
+    for (x, y) in [(d.x + 5.0, d.y + 5.0), (d.x - 4.0, d.y - 4.0)] {
+        click_at(&mut driver, x, y);
+        assert!(details(&driver).is_some(), "pressed at {x},{y}");
+    }
+    assert_eq!(dismissed.get(), 0);
+    click_at(&mut driver, 300.0, 240.0);
+    assert_eq!(dismissed.get(), 1);
 }
 
 /// The shadow shows on every side of a shown popover, the anchor's side

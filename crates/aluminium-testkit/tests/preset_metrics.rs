@@ -10,13 +10,18 @@
 //! one that has gone. macOS's preset is the core's `DefaultMetrics`, which
 //! are AppKit's (checked by the AppKit tests).
 //!
-//! Its own harness: GTK must run on the main thread.
+//! It runs with `ALUMINIUM_CONFORMANCE=native`, as the conformance scenarios
+//! do. Its own harness: GTK must run on the main thread.
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
+        if !aluminium_testkit::native::conformance_asked_for().expect("ALUMINIUM_CONFORMANCE") {
+            println!("preset metrics: skipped (ALUMINIUM_CONFORMANCE=native runs it)");
+            return ExitCode::SUCCESS;
+        }
         native::run()
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -52,10 +57,6 @@ mod native {
 
     #[cfg(target_os = "linux")]
     fn measured() -> (Preset, std::rc::Rc<dyn PlatformMetrics>) {
-        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            eprintln!("preset metrics: no display; skipped");
-            std::process::exit(0);
-        }
         let driver = aluminium_gtk::GtkTestDriver::new(app()).expect("GTK starts");
         let metrics = driver.core().metrics();
         (Preset::Gnome, metrics)

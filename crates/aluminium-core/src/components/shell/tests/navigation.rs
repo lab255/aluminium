@@ -693,6 +693,29 @@ fn a_compact_sidebars_test_ids_find_the_rows_on_screen() {
     assert!(ui.has_text("Showing Some(\"sent\")"), "the row chose it");
 }
 
+/// A press on what is no row there stays in the sidebar, which one beside it
+/// closes.
+#[test]
+fn a_press_in_a_compact_sidebar_beside_its_rows_leaves_it_open() {
+    let mut ui = mount(
+        mail(signal(Some("inbox")), false),
+        Platform::MacOS,
+        Caps::Full,
+    );
+    ui.resize(W, 500.0, 500.0);
+    ui.click_id(tagged(&ui, tags::SIDEBAR_SHOW)[0]);
+    let row = ui.find_by_test_id("nav.sent").unwrap();
+    let f = ui.absolute_frame(row);
+    let button = crate::protocol::PointerButton::Primary;
+    for (x, open) in [(1.0, true), (495.0, false)] {
+        // Below the rows, above the footer.
+        ui.pointer_down(W, x, f.y + f.height + 60.0, button);
+        ui.pointer_up(W, x, f.y + f.height + 60.0, button);
+        let row = ui.find_by_test_id("nav.sent").unwrap();
+        assert_eq!(!ui.is_hidden(row), open, "pressed at {x}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // A detail pane (WS-11C2 notes: folders, notes, the note)
 

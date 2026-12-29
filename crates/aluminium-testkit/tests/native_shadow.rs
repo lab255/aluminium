@@ -11,23 +11,15 @@
 //!
 //! AppKit and GTK need the main thread, so this file has its own harness. It
 //! runs where the conformance scenarios do: with
-//! `ALUMINIUM_CONFORMANCE=native` (CI's native jobs), or with the variable
-//! unset and a display (on macOS that needs an unsandboxed shell).
+//! `ALUMINIUM_CONFORMANCE=native` (CI's native jobs; on macOS that needs an
+//! unsandboxed shell).
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn main() {
-    let display = !cfg!(target_os = "linux")
-        || ["DISPLAY", "WAYLAND_DISPLAY"]
-            .iter()
-            .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()));
-    match std::env::var("ALUMINIUM_CONFORMANCE").as_deref() {
-        // Asked for natively: a missing display must fail, not skip.
-        Ok("native") => {}
-        Err(_) if display => {}
-        _ => {
-            println!("native shadow: skipped (headless run or no display)");
-            return;
-        }
+    // Asked for natively: a missing display must fail, not skip.
+    if !aluminium_testkit::native::conformance_asked_for().expect("ALUMINIUM_CONFORMANCE") {
+        println!("native shadow: skipped (ALUMINIUM_CONFORMANCE=native runs it)");
+        return;
     }
     let mut failed = 0;
     for (name, case) in native::CASES {

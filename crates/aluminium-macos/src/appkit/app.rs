@@ -437,6 +437,8 @@ pub(super) struct Shared {
     /// Whether a surface holds a `Material` until a child's composition
     /// ends (see `Shared::apply_pending_materials`).
     pub(super) materials_held: Cell<bool>,
+    /// Compositions that ended in the batch being applied (`text.rs`).
+    pub(super) ended_compositions: RefCell<Vec<super::text::EndedComposition>>,
     /// Set while a context click hit-tests: surfaces and shapes that do
     /// not take the pointer are not transparent then, so a press on one
     /// still finds the nearest widget with a menu (`context_menu.rs`).
@@ -576,6 +578,7 @@ impl Shared {
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
+            ended_compositions: RefCell::default(),
             hit_all: Cell::new(false),
             animating: Cell::new(None),
             metrics,
@@ -662,6 +665,8 @@ impl Shared {
                 st.mtm,
             )
         };
+        // First of all: until the core hears it, it holds the app's writes.
+        self.settle_ended_compositions();
         // The row step (WAVE6.md §2.1): after the batch's layout, before
         // new windows show.
         self.core.run_row_step();
@@ -929,9 +934,11 @@ impl Shared {
                     Some(mut entry) => {
                         match prop {
                             // Hold it while the user's edit is mid-call
-                            // (see `text::in_input_call`).
+                            // (see `text::in_input_call`), or ended in this
+                            // batch and is not reported yet.
                             aluminium_core::protocol::Prop::Text(text)
-                                if super::text::in_input_call(id) =>
+                                if super::text::in_input_call(id)
+                                    || self.composition_ended_in_batch(id) =>
                             {
                                 entry.deferred_text = Some(text);
                             }

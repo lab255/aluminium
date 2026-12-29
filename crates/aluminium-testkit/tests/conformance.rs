@@ -20,9 +20,8 @@
 //!   (`tests/conformance/ios/run-simulator.sh` builds and installs it, and
 //!   sets the variables this mode needs). Judged as `native` is, against
 //!   `expected-fail/ios.txt`.
-//! * unset: `native` where a display is available (always on macOS and
-//!   Windows; on Linux when `DISPLAY` or `WAYLAND_DISPLAY` is set),
-//!   otherwise `headless`, saying so.
+//! * unset: `headless`, saying so. A native run opens windows and moves the
+//!   pointer of whoever is at the machine: it has to be asked for.
 //!
 //! Each scenario runs in a child process of this binary, so a panic (which
 //! can leave the core's reactive runtime unusable for whatever runs next
@@ -323,41 +322,34 @@ fn display_available() -> bool {
 }
 
 fn mode() -> Result<Mode, String> {
-    match std::env::var("ALUMINIUM_CONFORMANCE").as_deref() {
-        Ok("native") => {
-            if !aluminium_testkit::native::AVAILABLE {
-                Err("ALUMINIUM_CONFORMANCE=native, but this platform has no backend".into())
-            } else if !display_available() {
-                Err("ALUMINIUM_CONFORMANCE=native, but no display is available \
-                     (set DISPLAY, e.g. under xvfb-run)"
-                    .into())
-            } else {
-                Ok(Mode::Native)
+    if std::env::var("ALUMINIUM_CONFORMANCE").as_deref() == Ok("ios-simulator") {
+        for var in [DEVICE_VAR, BUNDLE_VAR, NO_MANIFEST_BUNDLE_VAR] {
+            if std::env::var_os(var).is_none() {
+                return Err(format!(
+                    "ALUMINIUM_CONFORMANCE=ios-simulator needs {var}; run \
+                     tests/conformance/ios/run-simulator.sh"
+                ));
             }
         }
-        Ok("headless") => Ok(Mode::Headless),
-        Ok("ios-simulator") => {
-            for var in [DEVICE_VAR, BUNDLE_VAR, NO_MANIFEST_BUNDLE_VAR] {
-                if std::env::var_os(var).is_none() {
-                    return Err(format!(
-                        "ALUMINIUM_CONFORMANCE=ios-simulator needs {var}; run \
-                         tests/conformance/ios/run-simulator.sh"
-                    ));
-                }
-            }
-            Ok(Mode::Simulator)
-        }
-        Ok(other) => Err(format!(
-            "ALUMINIUM_CONFORMANCE={other:?}: expected `native`, `headless` or `ios-simulator`"
-        )),
-        Err(_) if aluminium_testkit::native::AVAILABLE && display_available() => Ok(Mode::Native),
-        Err(_) => {
+        return Ok(Mode::Simulator);
+    }
+    if !aluminium_testkit::native::conformance_asked_for()? {
+        if std::env::var_os("ALUMINIUM_CONFORMANCE").is_none() {
             println!(
-                "note: no display, so conformance runs against the headless loopback driver; \
-                 set ALUMINIUM_CONFORMANCE=native to require the platform backend"
+                "note: conformance runs against the headless loopback driver; \
+                 set ALUMINIUM_CONFORMANCE=native for the platform backend"
             );
-            Ok(Mode::Headless)
         }
+        return Ok(Mode::Headless);
+    }
+    if !aluminium_testkit::native::AVAILABLE {
+        Err("ALUMINIUM_CONFORMANCE=native, but this platform has no backend".into())
+    } else if !display_available() {
+        Err("ALUMINIUM_CONFORMANCE=native, but no display is available \
+             (set DISPLAY, e.g. under xvfb-run)"
+            .into())
+    } else {
+        Ok(Mode::Native)
     }
 }
 

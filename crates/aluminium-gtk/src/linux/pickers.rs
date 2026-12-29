@@ -523,7 +523,7 @@ pub(super) fn set_enabled(native: &Native, enabled: bool) -> bool {
         Native::ColorWell(_) => {}
         _ => return false,
     }
-    native.root().set_sensitive(enabled);
+    super::pointer::set_sensitive(&native.root(), enabled);
     // GTK marks only the widget it is set on: not the button in a well, and
     // a calendar has no role that `a11y::sync_disabled` looks for.
     let disabled = || gtk4::accessible::State::Disabled(!enabled);
