@@ -132,6 +132,8 @@ const EXEMPT_EVENTS: &[(&str, &str)] = &[
     ("TitleChanged", "onTitleChange"),
     ("Message", "onMessage"),
     ("LoadFailed", "onLoadFailed"),
+    ("DownloadRequested", "ui.WebView onDownload"),
+    ("DownloadChanged", "DownloadRequest.onChange"),
     ("DateChanged", "onChange of ui.DatePicker"),
     ("ColorChanged", "onChange of ui.ColorPicker"),
     ("SortRequested", "onSort of ui.Table"),

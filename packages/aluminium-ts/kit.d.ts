@@ -219,6 +219,9 @@ export interface Capabilities {
   readonly toolbars: boolean;
   readonly tooltips: boolean;
   readonly transactions: boolean;
+  readonly webDownloadExport: boolean;
+  readonly webDownloads: boolean;
+  readonly webNavigationDownloads: boolean;
   readonly webView: boolean;
   readonly webViewFailures: boolean;
   readonly windowActivation: boolean;

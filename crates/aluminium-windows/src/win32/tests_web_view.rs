@@ -1477,6 +1477,67 @@ fn a_strict_content_policy_keeps_the_bridge_and_queue_order() {
     assert_eq!(p.messages(), ["ready"]);
 }
 
+/// Without navigation downloads, the core refuses the page's request.
+/// WebView2 must never start a file or leave the next navigation pending.
+#[test]
+fn a_download_answer_refuses_the_navigation_before_webview2_starts_a_file() {
+    use webview2_com::DownloadStartingEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
+    use windows::core::Interface;
+
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    const REPORT: &str = "about:blank?report";
+    const NEXT: &str = "about:blank?next";
+    let mut driver = start(App::new().window(Window::new("Files", || {
+        WebView::new("about:blank")
+            .on_navigation(|request| {
+                if request.url == REPORT {
+                    NavigationAnswer::Download
+                } else {
+                    NavigationAnswer::Allow
+                }
+            })
+            .into()
+    })));
+    let id = nth(&driver, WidgetKind::WebView, 0);
+    driver.wait_for_web_page(id, WAIT).unwrap();
+    let web: ICoreWebView2_4 = super::web_view::webview(&driver.session().shared, id)
+        .unwrap()
+        .cast()
+        .unwrap();
+    let started = Rc::new(std::cell::Cell::new(false));
+    let flag = started.clone();
+    let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        flag.set(true);
+        if let Some(args) = args {
+            // SAFETY: live arguments on the WebView2 thread. Even a failing
+            // test must not write to the user's Downloads folder.
+            unsafe { args.SetCancel(true)? };
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: the controller and handler belong to this thread.
+    unsafe { web.add_DownloadStarting(&handler, &mut token).unwrap() };
+    driver.web_navigate(id, REPORT).unwrap();
+    assert!(
+        driver.pump_until(WAIT, |d| d.web_view_navigations_refused(id) == 1
+            && d.web_view_idle(id))
+    );
+    assert_eq!(driver.web_view_url(id).as_deref(), Some("about:blank"));
+    driver.web_navigate(id, NEXT).unwrap();
+    assert!(
+        driver.pump_until(WAIT, |d| d.web_view_url(id).as_deref() == Some(NEXT)
+            && d.web_view_idle(id))
+    );
+    assert!(!started.get());
+    // SAFETY: remove the registration made above on this thread.
+    unsafe { web.remove_DownloadStarting(token).unwrap() };
+}
+
 const DATA: &str = "data:text/html,hello";
 
 /// Start each negative case with a working two-way exchange.

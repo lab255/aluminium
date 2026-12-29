@@ -915,6 +915,7 @@ function dispose(scope, what) {
  * as for an explicit close. No ops are sent: the core is going away.
  */
 function stop() {
+  downloads.clear();
   // An app dropped before it ran still holds its root builders, and with
   // them whatever they captured.
   declared.length = 0;
@@ -1670,7 +1671,9 @@ function specOf(name) {
   const clears = kind.events.includes('DateChanged') && kind.events.includes('TextChanged');
   const handlers = new Map(
     kind.events
-      .filter((e) => schema.handlers[e] && !(clears && e === 'TextChanged'))
+      // onDownload subscribes to both events. Changes go to the listener
+      // on that request, leaving the component handler for new requests.
+      .filter((e) => schema.handlers[e] && e !== 'DownloadChanged' && !(clears && e === 'TextChanged'))
       .map((e) => [schema.handlers[e].handler, e]),
   );
   const reported = kind.props.filter((p) => p.reportedBy);
@@ -1818,6 +1821,17 @@ class Component {
     this.menu = undefined;
     /** What a component written by hand does beside this (rows.js, cells.js). */
     this.adapter = null;
+    if (spec.name === 'WebView') {
+      const { downloadLimits, downloadStrings, ...rest } = props;
+      for (const group of [downloadLimits, downloadStrings]) {
+        for (const [key, value] of Object.entries(group ?? {})) {
+          const name = 'download' + key[0]?.toUpperCase() + key.slice(1);
+          if (!spec.props.has(name)) throw new ViewError('Unknown download setting ' + key);
+          rest[name] = key === 'panels' && value === null ? -1 : value;
+        }
+      }
+      props = rest;
+    }
     for (const [name, value] of Object.entries(props)) {
       if (value !== undefined) this._prop(name, value);
     }
@@ -2198,7 +2212,7 @@ function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
   const old = fresh ? null : m.view;
   m.view = view;
-  if (spec.name === 'Sidebar' || EDITED.has(spec.name)) m.told ??= new Map();
+  if (spec.name === 'Sidebar' || spec.name === 'WebView' || EDITED.has(spec.name)) m.told ??= new Map();
   if (old && editsAnother(old, view)) ofAnother(m);
 
   // Layout: one style, sent when it is not the one the node has.
@@ -2249,6 +2263,7 @@ function configureComponent(m, view, win, fresh, content) {
           // made before the user's latest keystroke is dropped.
           emit({ SetText: { id: m.id, text: wire === 'Null' ? '' : wire.Text, seq: m.seq } });
         } else {
+          if (spec.name === 'WebView' && name === 'url' && !first && m.told.get(name)?.Text !== wire.Text) renumber(m);
           setProp(m, name, wire);
         }
         first = false;
@@ -2269,6 +2284,7 @@ function configureComponent(m, view, win, fresh, content) {
   if (spec.clears && (view.user.has('DateChanged') || view.writeback.has('DateChanged'))) mask |= MASK.TEXT;
   if (view.adapter) mask |= view.adapter.mask(view);
   if (mask !== m.mask) {
+    if ((m.mask & MASK.DOWNLOADS) && !(mask & MASK.DOWNLOADS)) forgetDownloads(m.id);
     emit({ Listen: { id: m.id, events: mask } });
     m.mask = mask;
   }
@@ -2864,6 +2880,7 @@ function remove(m) {
 
 /** Drop the bookkeeping of a subtree. */
 function forget(m) {
+  forgetDownloads(m.id);
   nodes.delete(m.id);
   for (const child of m.children) forget(child);
   if (m.slots) for (const slot of m.slots.values()) for (const child of slot.children) forget(child);
@@ -3320,8 +3337,91 @@ function call(m, slot, value) {
   }
 }
 
+// Changes follow the request number, even after the page changes. A late
+// question, on the other hand, must release the engine's pending decision.
+const downloads = new Map();
+
+function forgetDownloads(id) {
+  for (const [number, item] of downloads) if (item.id === id) downloads.delete(number);
+}
+
+function endDownloads() {
+  downloads.clear();
+  emit('EndDownloads');
+}
+
+function downloadAnswer(value) {
+  if (value === 'refuse') return 'Refuse';
+  if (value === 'ask') return { Ask: { name: null } };
+  const path = value?.path;
+  const p = typeof path === 'string' ? { Utf8: path }
+    : path instanceof Uint8Array ? { Unix: Array.from(path) }
+    : path instanceof Uint16Array ? { Windows: Array.from(path) } : null;
+  if (!p || (value.overwrite !== undefined && typeof value.overwrite !== 'boolean')) {
+    throw new ViewError('onDownload must return ask, refuse or a path with optional overwrite');
+  }
+  return { Save: { path: p, overwrite: value.overwrite ?? false } };
+}
+
+function downloadRequested(m, id, subject, { download, user_initiated, ...fields }) {
+  const send = (answer) => emit({ AnswerDownload: { id, download, answer } });
+  const handler = m?.view.user?.get('DownloadRequested');
+  if (!handler || (subject !== undefined && subject !== m.subject)) return send('Refuse');
+  const item = { id, cancelled: false };
+  downloads.set(download, item);
+  const live = () => downloads.get(download) === item && !item.cancelled;
+  const fail = (error) => {
+    if (!live()) return;
+    send('Refuse');
+    report('error in onDownload handler', error);
+  };
+  const answer = (value) => {
+    if (!live()) return;
+    try {
+      send(downloadAnswer(value));
+    } catch (error) {
+      fail(error);
+    }
+  };
+  try {
+    const value = handler({
+      ...fields, download, userInitiated: user_initiated,
+      onChange(f) { if (live()) item.listener = f; },
+      cancel() {
+        if (!live()) return;
+        item.cancelled = true;
+        emit({ CancelDownload: { id, download } });
+      },
+    });
+    if (typeof value?.then === 'function') Promise.resolve(value).then(answer, fail);
+    else answer(value);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+function downloadChanged(id, { download, state }) {
+  const item = downloads.get(download);
+  if (!item || item.id !== id) return;
+  if (!state.Running) downloads.delete(download);
+  if (!item.listener) return;
+  const change = state.Running ? { state: 'running', ...state.Running }
+    : state.Finished ? { state: 'finished', path: shell.path(state.Finished.path) }
+    : state.Failed ? { state: 'failed', ...state.Failed } : { state: 'cancelled' };
+  try {
+    item.listener(change);
+  } catch (error) {
+    report('error in download onChange handler', error);
+  }
+}
+
 function nodeEvent({ id, seq, subject, kind }) {
   const m = nodes.get(id);
+  if (kind.DownloadRequested || kind.DownloadChanged) {
+    if (m) handlerWindow = m.win;
+    if (kind.DownloadRequested) return downloadRequested(m, id, subject, kind.DownloadRequested);
+    return downloadChanged(id, kind.DownloadChanged);
+  }
   if (!m) return;
   if (subject === m.subject) heard(m);
   handlerWindow = m.win;
@@ -3471,6 +3571,7 @@ function handling(id) {
  * @internal
  */
 export const __internals = {
+  endDownloads,
   Component,
   V,
   ViewError,

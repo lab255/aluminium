@@ -216,7 +216,9 @@ impl UiCore {
             | Event::ContextMenuRequested { id, .. }
             | Event::ContextMenuClosed { id, .. }
             | Event::Pointer(PointerEvent { id, .. }) => self.window_of_widget(*id),
+            Event::WebDownloadRequested(request) => self.window_of_widget(request.id),
             Event::SplitChanged(SplitChange { id, .. })
+            | Event::WebDownloadChanged(crate::protocol::WebDownloadChange { id, .. })
             | Event::NavigationRequested(NavigationRequest { id, .. })
             | Event::WebViewNavigated { id, .. }
             | Event::WebViewTitleChanged { id, .. }
@@ -426,6 +428,14 @@ impl UiCore {
                 |h| (h.split_writeback.clone(), h.on_split.clone()),
                 change,
             ),
+            Event::WebDownloadRequested(req) => {
+                super::downloads::request(&self.inner, *req);
+                Flow::Finish
+            }
+            Event::WebDownloadChanged(change) => {
+                super::downloads::change(&self.inner, change);
+                Flow::Finish
+            }
             Event::NavigationRequested(request) => self.navigation_requested(request),
             Event::WebViewNavigated { id, url } => {
                 self.call(id, |h| h.on_navigated.clone(), |f| f(url))
@@ -771,25 +781,35 @@ impl UiCore {
             .borrow()
             .handlers
             .get(&request.id)
-            .and_then(|h| h.on_navigation.clone());
+            .and_then(|h| h.web.as_ref()?.navigation.clone());
         let allow = match policy {
             Some(policy) => batch(|| policy(&request)),
-            None => !request.new_window,
+            None => (!request.new_window).into(),
         };
+        let download = allow == crate::NavigationAnswer::Download
+            && crate::view::chrome::supports(
+                |c| c.web_navigation_downloads,
+                "web_navigation_downloads",
+                "downloading a navigation",
+            );
+        let allow = allow == crate::NavigationAnswer::Allow;
         // The policy may have removed the web view; a destroyed widget gets
         // no answer (its backend dropped the navigation with it).
         if self.window_of_widget(request.id).is_none() {
             return Flow::Finish;
         }
-        self.inner
-            .borrow_mut()
-            .tree
-            .mutations
-            .push(Mutation::DecideNavigation {
+        self.inner.borrow_mut().tree.mutations.push(if download {
+            Mutation::DownloadNavigation {
+                id: request.id,
+                navigation: request.navigation,
+            }
+        } else {
+            Mutation::DecideNavigation {
                 id: request.id,
                 navigation: request.navigation,
                 allow,
-            });
+            }
+        });
         Flow::Finish
     }
 

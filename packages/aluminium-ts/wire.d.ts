@@ -436,6 +436,27 @@ export type DismissalSpec =
   | 'EscapeOnly'
   | 'Explicit';
 
+export type DownloadAnswer =
+  | { Save: {
+    path: NativePath;
+    overwrite: boolean;
+  } }
+  | { Ask: {
+    name: string | null;
+  } }
+  | 'Refuse';
+
+export interface DownloadInfo {
+  download: number;
+  url: string;
+  name: string;
+  mime: string;
+  size: number | null;
+  origin: string | null;
+  trusted: boolean;
+  user_initiated: boolean | null;
+}
+
 export type Easing =
   | 'linear'
   | 'ease_in'
@@ -467,6 +488,7 @@ export interface FileDialogOptions {
   multiple: boolean;
   directories: boolean;
   presentation: DialogPresentation;
+  message: string | null;
 }
 
 export type FillRule =
@@ -735,7 +757,12 @@ export type NodeEventKind =
   } }
   | 'CellsCleared'
   | { AccessibilityAdjusted: number }
-  | { RowMenuShown: string[] };
+  | { RowMenuShown: string[] }
+  | { DownloadRequested: DownloadInfo }
+  | { DownloadChanged: {
+    download: number;
+    state: WebDownloadState;
+  } };
 
 export type NodeId = number;
 
@@ -892,7 +919,17 @@ export type Op =
     family: string;
     source: FontSource;
     figures: Figures | null;
-  } };
+  } }
+  | { AnswerDownload: {
+    id: NodeId;
+    download: number;
+    answer: DownloadAnswer;
+  } }
+  | { CancelDownload: {
+    id: NodeId;
+    download: number;
+  } }
+  | 'EndDownloads';
 
 export type OpError =
   | { UnknownNode: NodeId }
@@ -1380,6 +1417,28 @@ export type Value =
   | { Length: LengthSpec }
   | { List: Value[] }
   | { Record: [string, Value][] };
+
+export type WebDownloadFailure =
+  | 'Exists'
+  | 'NotWritable'
+  | 'NoSpace'
+  | 'Network'
+  | 'Interrupted'
+  | 'Other';
+
+export type WebDownloadState =
+  | { Running: {
+    received: number;
+    total: number | null;
+  } }
+  | { Finished: {
+    path: NativePath;
+  } }
+  | { Failed: {
+    reason: WebDownloadFailure;
+    detail: string;
+  } }
+  | 'Cancelled';
 
 export type WebViewFailureReason =
   | 'HostNotFound'

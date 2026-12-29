@@ -294,6 +294,21 @@ const components: View[] = [
   ui.Surface({ role: 'none', background: '#336699', borderColor: { light: '#000000', dark: '#ffffff' }, cornerRadius: 'radiusLarge', width: '50%', margin: [4, 2] }),
   ui.Text({ text: 't', role: 'largeTitle', color: 'accent', testId: 'id', a11yLabel: 'l', tooltip: 'tip' }),
   ui.LogView({ handle: log, wrap: false }),
+  ui.WebView({
+    url: 'https://example.com', downloadLive: 2, downloadLiveInApp: 8,
+    downloadPanels: 3, downloadWithinMs: 60000,
+    downloadTitle: 'Save', downloadMessage: 'From {host}', downloadMore: 'Allow more?',
+    downloadPageTitle: 'Save', downloadPageMessage: 'From a page', downloadPageMore: 'More?',
+    downloadFileTitle: 'Save', downloadFileMessage: 'From a file', downloadFileMore: 'More?',
+    downloadAllow: 'Allow', downloadRefuse: 'Refuse',
+  }),
+  ui.WebView({
+    url: 'https://example.com', downloadLimits: { panels: null }, downloadStrings: { more: 'More from {host}?' },
+    async onDownload(q) {
+      q.onChange((change) => { if (change.state === 'running' && change.received > 100) q.cancel(); });
+      return q.trusted ? { path: 'report' } : 'ask';
+    },
+  }),
   ui.WebView({ url: 'https://example.com', handle: page, onLoadFailed: (f) => f.reason === 'timedOut' }),
   ui.SplitView({ onSplitChange: ({ sizes }) => sizes.length }, ui.Pane({ size: 100 }, 'left'), 'right'),
   ThemeScope({ theme: 'fluent' }, ui.Button({ label: 'b', onInvoke: () => {} })),

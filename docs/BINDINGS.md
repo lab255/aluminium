@@ -172,6 +172,35 @@ A close request does **not** close the window: the binding decides, and sends
 windows are open, the app quits, unless the app turned that off with
 `quit_on_last_window_closed(false)`.
 
+### Web downloads
+
+Without a handler, the core asks where to save. To take over that decision
+on a `WebView`, add `EventMask::DOWNLOADS` (bit 16) to `Listen`.
+`ALL` remains 65535 and includes only events that report something.
+
+**Answer every `DownloadRequested`**, even if the subject changed or
+the handler went away before delivery (answer `Refuse` in those cases).
+The event gives `download`, `url`, `name`, `mime`, `size`, `origin`, `trusted`
+and `user_initiated`. Only save automatically if trusted. C uses the
+existing op interface. For node 7 and download 3, this asks the user
+with the cleaned suggested name.
+
+```json
+{"AnswerDownload":{"id":7,"download":3,"answer":{"Ask":{"name":null}}}}
+```
+
+The other answers are `"Refuse"` and `{"Save":{"path":{"Utf8":"…"},"overwrite":false}}`.
+Use `CancelDownload { id, download }` to stop a request or transfer. Track
+`DownloadChanged { download, state }` by download number across subject
+changes. Counts fit in 53 bits. Larger sizes and totals become unknown,
+and received bytes saturate. Late answers are ignored.
+
+Removing the bit refuses unanswered requests. A panel or transfer already
+started continues without reports. Send `EndDownloads` at a client reload
+commit or worker exit to refuse its questions and cancel its transfers.
+Rust's navigation policy including `NavigationAnswer::Download` has no C
+or TypeScript equivalent. See [web downloads](BACKEND_CONTRACT.md#web-downloads).
+
 ## Text inputs: the `seq` rule
 
 A controlled input (one whose text the binding rewrites, upper-casing it say)
@@ -658,6 +687,8 @@ AccessibilityAdjusted, RowMenuShown}`.
 Version 21 (W6-Q) let every composite kind take `subject`.
 Version 22 (W6-Q2) made that a number, and added `Node`'s `subject` and
 `Command`'s `row_menu`.
+Version 23 adds [web downloads](#web-downloads), event mask bit 16 and
+the optional file dialog message.
 
 ## Dev mode
 

@@ -26,6 +26,7 @@ pub struct NavigationAsk {
     /// `None` for `window.open`, which WebKit asks about synchronously and
     /// which is always refused to WebKit.
     handler: Option<DecisionHandler>,
+    pub(crate) action: Retained<WKNavigationAction>,
     new_window: bool,
     subframe: bool,
     navigation_type: WKNavigationType,
@@ -49,6 +50,7 @@ impl NavigationAsk {
             new_window: handler.is_none() || target_main.is_none(),
             subframe: target_main == Some(false) && handler.is_some(),
             handler,
+            action: action.retain(),
             navigation_type,
             request,
         }
@@ -57,6 +59,10 @@ impl NavigationAsk {
     /// The navigation of an iframe, which loads without asking.
     pub fn is_subframe(&self) -> bool {
         self.subframe
+    }
+
+    pub fn download(self) {
+        self.answer(WKNavigationActionPolicy::Download);
     }
 
     pub fn allow(self) {

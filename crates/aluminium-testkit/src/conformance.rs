@@ -616,6 +616,7 @@ pub fn scenarios() -> Vec<Scenario> {
         surface_roles(),
         split_view(),
         web_view(),
+        web_download(),
         web_view_failure(),
         web_view_new_url(),
         log_view(),
@@ -2826,6 +2827,39 @@ fn web_view() -> Scenario {
     .expect_shown(&format!("{first}, navigated {PAGE}, title Page"))
 }
 
+/// Turning a page navigation into a download leaves the page in place.
+/// Refuse the file so every runner can exercise the end without disk access.
+fn web_download() -> Scenario {
+    Scenario::new("web-download", || {
+        window("Files", || {
+            let result = signal("waiting");
+            Column::new()
+                .child(Text::dynamic(move || result.get().to_string()).test_id("result"))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigation(|_| NavigationAnswer::Download)
+                        .on_download(move |request| {
+                            request.refuse().on_change(move |state| {
+                                if state == WebDownloadState::Cancelled {
+                                    result.set("cancelled");
+                                }
+                            });
+                        })
+                        .on_message(move |_| result.set("page still here"))
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    // WebView2 can block a top-level data: URL before asking the
+    // navigation policy. Use a local page that reaches every backend.
+    .web_navigate(Locator::nth(WidgetKind::WebView, 0), "about:blank?report")
+    .expect_text(Locator::test_id("result"), "cancelled")
+    .expect_shown("cancelled")
+    .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
+    .expect_shown("page still here")
+}
+
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose
 /// host does not exist is reported, the page before it stays usable, a
 /// reload after the failure tries that address again, and a reload of a
@@ -4493,6 +4527,19 @@ fn cells_focus_escape() -> Scenario {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_navigation_downloads_fail_on_the_result_label() {
+        let scenario = web_download();
+        let mut caps = aluminium_core::headless::headless_capabilities();
+        caps.web_downloads = false;
+        caps.web_navigation_downloads = false;
+        let mut target = crate::HeadlessTarget::with_capabilities(scenario.app(), caps);
+        let failure = crate::scenario::run(&scenario, &mut target).unwrap_err();
+        assert_eq!(failure.step, 1);
+        assert_eq!(failure.kind, FailureKind::Expectation);
+        assert!(failure.message.contains("waiting"), "{failure}");
+    }
 
     #[test]
     fn names_are_unique_words() {

@@ -147,7 +147,11 @@ process.on('uncaughtException', (error) => uncaught('uncaught error', error));
 process.on('exit', () => {
   if (native && (phase === 'start' || phase === 'run')) {
     try {
-      native.quit(handle);
+      try {
+        native.post(handle, '["EndDownloads"]');
+      } finally {
+        native.quit(handle);
+      }
     } catch {
       // The app is over either way.
     }

@@ -24,6 +24,7 @@ pub mod cells;
 mod clearance;
 pub mod components;
 pub mod controls;
+mod download_name;
 pub mod error;
 pub mod fonts;
 pub mod headless;
@@ -34,6 +35,11 @@ pub mod protocol;
 pub mod reactive;
 pub mod responsive;
 pub mod rows;
+pub use download_name::{clean_file_name, origin_lines};
+pub use protocol::{DownloadAnswer, WebDownloadFailure, WebDownloadState};
+pub use runtime::downloads::{
+    Download, DownloadLimits, DownloadRequest, DownloadStrings, NavigationAnswer,
+};
 pub mod runtime;
 mod steps;
 pub mod style;
@@ -281,6 +287,10 @@ pub fn use_environment() -> impl Fn() -> Environment {
 pub mod prelude {
     pub use crate::app::{App, StartContext, Window};
     pub use crate::components::{HStack, Inset, Page, VStack};
+    pub use crate::{
+        Download, DownloadLimits, DownloadRequest, DownloadStrings, NavigationAnswer,
+        WebDownloadFailure, WebDownloadState,
+    };
     // Content components (WS-10A).
     pub use crate::components::content::{
         Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView,

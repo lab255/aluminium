@@ -46,6 +46,9 @@ pub(super) fn index_op(value: &Op) -> u8 {
         Op::UpdateCells { .. } => 27,
         Op::AttachCell { .. } => 28,
         Op::RegisterFont { .. } => 29,
+        Op::AnswerDownload { .. } => 30,
+        Op::CancelDownload { .. } => 31,
+        Op::EndDownloads => 32,
     }
 }
 
@@ -99,6 +102,8 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
         NodeEventKind::CellsCleared => 27,
         NodeEventKind::AccessibilityAdjusted(..) => 28,
         NodeEventKind::RowMenuShown(..) => 29,
+        NodeEventKind::DownloadRequested(..) => 30,
+        NodeEventKind::DownloadChanged { .. } => 31,
     }
 }
 
@@ -218,6 +223,9 @@ pub(super) fn index_mutation(value: &Mutation) -> u8 {
         Mutation::RowLocated { .. } => 46,
         Mutation::UpdateCells { .. } => 47,
         Mutation::PasteCells { .. } => 48,
+        Mutation::AnswerWebDownload { .. } => 49,
+        Mutation::CancelWebDownload { .. } => 50,
+        Mutation::DownloadNavigation { .. } => 51,
     }
 }
 
@@ -284,6 +292,8 @@ pub(super) fn index_event(value: &Event) -> u8 {
         Event::CellScrolled { .. } => 58,
         Event::CellSnapshotRequested { .. } => 59,
         Event::CellSelectRequested { .. } => 60,
+        Event::WebDownloadRequested(..) => 61,
+        Event::WebDownloadChanged(..) => 62,
     }
 }
 
@@ -1005,8 +1015,18 @@ fn every_variant_encodes_as_its_declaration_index() {
             source: crate::fonts::FontSource::path(""),
             figures: None,
         },
+        Op::AnswerDownload {
+            id: NodeId(1),
+            download: 1,
+            answer: crate::protocol::DownloadAnswer::Refuse,
+        },
+        Op::CancelDownload {
+            id: NodeId(1),
+            download: 1,
+        },
+        Op::EndDownloads,
     ];
-    assert_eq!(samples.len(), 30, "one sample per variant of Op");
+    assert_eq!(samples.len(), 33, "one sample per variant of Op");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -1135,8 +1155,22 @@ fn every_variant_encodes_as_its_declaration_index() {
         NodeEventKind::CellsCleared,
         NodeEventKind::AccessibilityAdjusted(0.0),
         NodeEventKind::RowMenuShown(Vec::new()),
+        NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
+            download: 1,
+            url: "u".into(),
+            name: "a".into(),
+            mime: "".into(),
+            size: None,
+            origin: None,
+            trusted: false,
+            user_initiated: None,
+        })),
+        NodeEventKind::DownloadChanged {
+            download: 1,
+            state: WebDownloadState::Cancelled,
+        },
     ];
-    assert_eq!(samples.len(), 30, "one sample per variant of NodeEventKind");
+    assert_eq!(samples.len(), 32, "one sample per variant of NodeEventKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_event_kind(value) as usize,
@@ -1484,8 +1518,21 @@ fn every_variant_encodes_as_its_declaration_index() {
             patch: Box::new(CellPatch::new(0, None, (0, 0), 0)),
         },
         Mutation::PasteCells { id: WidgetId(1) },
+        Mutation::AnswerWebDownload {
+            id: WidgetId(1),
+            download: 1,
+            answer: WebDownloadAnswer::Refuse,
+        },
+        Mutation::CancelWebDownload {
+            id: WidgetId(1),
+            download: 1,
+        },
+        Mutation::DownloadNavigation {
+            id: WidgetId(1),
+            navigation: 1,
+        },
     ];
-    assert_eq!(samples.len(), 49, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 52, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -1722,8 +1769,24 @@ fn every_variant_encodes_as_its_declaration_index() {
             start: TextPoint::new(0, 0),
             end: TextPoint::new(0, 0),
         },
+        Event::WebDownloadRequested(Box::new(WebDownloadRequest {
+            id: WidgetId(1),
+            download: 1,
+            url: "u".into(),
+            name: "a".into(),
+            mime: "".into(),
+            size: None,
+            origin: None,
+            trusted: false,
+            user_initiated: None,
+        })),
+        Event::WebDownloadChanged(WebDownloadChange {
+            id: WidgetId(1),
+            download: 1,
+            state: WebDownloadState::Cancelled,
+        }),
     ];
-    assert_eq!(samples.len(), 61, "one sample per variant of Event");
+    assert_eq!(samples.len(), 63, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -3671,5 +3734,129 @@ fn every_wave6_variant_encodes_as_its_declaration_index() {
             DismissalSpec::Explicit,
         ],
         index_dismissal_spec,
+    );
+}
+
+#[test]
+fn download_payloads() {
+    fn check<T>(value: T, bytes: &[u8])
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let encoded = encode(&value).unwrap();
+        assert_eq!(encoded, bytes);
+        assert_eq!(encode(&super::decode::<T>(bytes).unwrap()).unwrap(), bytes);
+    }
+    let path = NativePath::Utf8("x".into());
+    let id = WidgetId(2);
+    check(
+        Event::WebDownloadRequested(Box::new(WebDownloadRequest {
+            id,
+            download: 3,
+            url: "u".into(),
+            name: "n".into(),
+            mime: "m".into(),
+            size: Some(4),
+            origin: Some("o".into()),
+            trusted: true,
+            user_initiated: Some(false),
+        })),
+        &[
+            23, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+        ],
+    );
+    check(
+        Event::WebDownloadChanged(WebDownloadChange {
+            id,
+            download: 3,
+            state: WebDownloadState::Running {
+                received: 4,
+                total: Some(5),
+            },
+        }),
+        &[23, 62, 2, 3, 0, 4, 1, 5],
+    );
+    check(
+        Mutation::AnswerWebDownload {
+            id,
+            download: 3,
+            answer: WebDownloadAnswer::Save {
+                path: path.clone(),
+                overwrite: true,
+            },
+        },
+        &[23, 49, 2, 3, 0, 0, 1, b'x', 1],
+    );
+    check(
+        Mutation::CancelWebDownload { id, download: 3 },
+        &[23, 50, 2, 3],
+    );
+    check(
+        Mutation::DownloadNavigation { id, navigation: 4 },
+        &[23, 51, 2, 4],
+    );
+    check(WebDownloadAnswer::Export, &[23, 1]);
+    check(WebDownloadAnswer::Refuse, &[23, 2]);
+    check(
+        WebDownloadState::Finished { path: path.clone() },
+        &[23, 1, 0, 1, b'x'],
+    );
+    check(
+        WebDownloadState::Failed {
+            reason: WebDownloadFailure::Interrupted,
+            detail: "!".into(),
+        },
+        &[23, 2, 4, 1, b'!'],
+    );
+    check(WebDownloadState::Cancelled, &[23, 3]);
+    use WebDownloadFailure::*;
+    for (index, reason) in [Exists, NotWritable, NoSpace, Network, Interrupted, Other]
+        .into_iter()
+        .enumerate()
+    {
+        check(reason, &[23, index as u8]);
+    }
+    let id = NodeId(2);
+    check(
+        Op::AnswerDownload {
+            id,
+            download: 3,
+            answer: DownloadAnswer::Ask {
+                name: Some("n".into()),
+            },
+        },
+        &[23, 30, 2, 3, 1, 1, 1, b'n'],
+    );
+    check(
+        DownloadAnswer::Save {
+            path,
+            overwrite: false,
+        },
+        &[23, 0, 0, 1, b'x', 0],
+    );
+    check(DownloadAnswer::Refuse, &[23, 2]);
+    check(Op::CancelDownload { id, download: 3 }, &[23, 31, 2, 3]);
+    check(Op::EndDownloads, &[23, 32]);
+    check(
+        NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
+            download: 3,
+            url: "u".into(),
+            name: "n".into(),
+            mime: "m".into(),
+            size: Some(4),
+            origin: Some("o".into()),
+            trusted: false,
+            user_initiated: Some(true),
+        })),
+        &[
+            23, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
+        ],
+    );
+    check(
+        NodeEventKind::DownloadChanged {
+            download: 3,
+            state: WebDownloadState::Cancelled,
+        },
+        &[23, 31, 3, 3],
     );
 }

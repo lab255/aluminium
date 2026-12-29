@@ -422,6 +422,9 @@ pub struct FileDialogOptions {
     pub directories: bool,
     /// App-modal (the default) or a sheet on the requesting window.
     pub presentation: DialogPresentation,
+    /// Additional explanation where the platform supports it.
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub message: Option<String>,
 }
 
 impl FileDialogOptions {
@@ -1384,6 +1387,9 @@ pub struct Capabilities {
     /// events. Without it the core shows read-only text, one label per
     /// line.
     pub cell_grid: bool,
+    pub web_downloads: bool,
+    pub web_navigation_downloads: bool,
+    pub web_download_export: bool,
 }
 
 impl Capabilities {
@@ -2349,6 +2355,19 @@ pub enum Mutation {
     PasteCells {
         id: WidgetId,
     },
+    AnswerWebDownload {
+        id: WidgetId,
+        download: u64,
+        answer: WebDownloadAnswer,
+    },
+    CancelWebDownload {
+        id: WidgetId,
+        download: u64,
+    },
+    DownloadNavigation {
+        id: WidgetId,
+        navigation: u64,
+    },
 }
 
 /// A notification from the backend to the core.
@@ -2743,6 +2762,9 @@ pub enum Event {
         start: TextPoint,
         end: TextPoint,
     },
+    // Keep the strings for this rare event out of every input event.
+    WebDownloadRequested(Box<WebDownloadRequest>),
+    WebDownloadChanged(WebDownloadChange),
 }
 
 /// Font parameters that affect text measurement.
@@ -5154,4 +5176,78 @@ pub enum StandardMenuBar {
     /// system's own ways to quit or close (the Dock, the taskbar, the
     /// title bar, Alt+F4) stay: give the user one in the app too.
     None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct WebDownloadRequest {
+    pub id: WidgetId,
+    pub download: u64,
+    pub url: String,
+    pub name: String,
+    pub mime: String,
+    pub size: Option<u64>,
+    pub origin: Option<String>,
+    pub trusted: bool,
+    pub user_initiated: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct WebDownloadChange {
+    pub id: WidgetId,
+    pub download: u64,
+    pub state: WebDownloadState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum WebDownloadState {
+    Running {
+        received: u64,
+        total: Option<u64>,
+    },
+    Finished {
+        path: crate::tree::NativePath,
+    },
+    Failed {
+        reason: WebDownloadFailure,
+        detail: String,
+    },
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum WebDownloadFailure {
+    Exists,
+    NotWritable,
+    NoSpace,
+    Network,
+    Interrupted,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum WebDownloadAnswer {
+    Save {
+        path: crate::tree::NativePath,
+        overwrite: bool,
+    },
+    Export,
+    Refuse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum DownloadAnswer {
+    Save {
+        path: crate::tree::NativePath,
+        overwrite: bool,
+    },
+    Ask {
+        name: Option<String>,
+    },
+    Refuse,
 }

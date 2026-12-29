@@ -1115,6 +1115,13 @@ struct Model {
 /// A window with a text widget bound to a model, focused, that shows "ab",
 /// typed, and then "ni", composed. The model has forgotten what it heard.
 fn composing_input(kind: WidgetKind) -> (MacosTestDriver, WidgetId, Retained<NSTextView>, Model) {
+    composing_input_with(kind, |input| input)
+}
+
+fn composing_input_with(
+    kind: WidgetKind,
+    content: impl Fn(View) -> View + 'static,
+) -> (MacosTestDriver, WidgetId, Retained<NSTextView>, Model) {
     thread_local!(static MODEL: Cell<Option<Model>> = const { Cell::new(None) });
     let mut driver = driver(
         App::new().window(
@@ -1148,7 +1155,7 @@ fn composing_input(kind: WidgetKind) -> (MacosTestDriver, WidgetId, Retained<NST
                     .child(
                         Surface::new()
                             .hidden(move || model.parent_hidden.get())
-                            .child(input),
+                            .child(content(input)),
                     )
                     .into()
             })
@@ -1257,25 +1264,35 @@ fn a_write_in_the_batch_that_ends_a_composition_gives_way_to_it() {
 /// blocks new input, but the field had taken this text: it is delivered.
 fn a_composition_ended_behind_the_sheet_of_the_same_batch_is_reported() {
     for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
-        let (mut driver, input, _, model) = composing_input(kind);
+        let (mut driver, input, _, model) = composing_input_with(kind, |input| {
+            Column::new()
+                .child(input)
+                .child(Button::new("Show").on_click(|| {
+                    show_alert(
+                        AlertOptions::new("Sheet")
+                            .style(AlertStyle::Informational)
+                            .button(AlertButton::new("OK"))
+                            .behavior(AlertBehavior::Block)
+                            .presentation(AlertPresentation::Native),
+                        |_| {},
+                    );
+                }))
+                .into()
+        });
         driver.hold_next_alert();
-        driver.apply(vec![
+        // Register a real sheet without moving focus out of the editor
+        // before the batch that disables it.
+        let mut batch = driver.core().handle_event(aluminium_core::Event::Clicked {
+            id: only(&driver, WidgetKind::Button),
+        });
+        batch.insert(
+            0,
             Mutation::SetProp {
                 id: input,
                 prop: Prop::Enabled(false),
             },
-            Mutation::ShowAlert {
-                id: 7001,
-                window: WindowId(1),
-                style: AlertStyle::Informational,
-                title: "Sheet".into(),
-                message: String::new(),
-                buttons: vec![AlertButton::new("OK")],
-                behavior: AlertBehavior::Block,
-                presentation: AlertPresentation::Native,
-                suppression: None,
-            },
-        ]);
+        );
+        driver.apply(batch);
         driver.run_for(SETTLE);
         let shown = driver.window(WindowId(1)).expect("window").attachedSheet();
         assert!(shown.is_some(), "{kind:?}: the sheet is up");

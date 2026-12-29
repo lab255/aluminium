@@ -2332,12 +2332,19 @@ Without it, the core shows the URL as a label.
   the backend holds the navigation and sends
   `NavigationRequested(NavigationRequest { id, navigation, url, kind, new_window })`.
   The core answers in the batch for that event with exactly one
-  `DecideNavigation { id, navigation, allow }`. A request for a new window
+  `DecideNavigation { id, navigation, allow }` or, with
+  `web_navigation_downloads`, `DownloadNavigation { id, navigation }`. A request for a new window
   (`target="_blank"`, `window.open`) is denied unless the app allows it.
   If allowed, the page loads in the same web view: a web view never opens
   windows itself.
 * A committed navigation reports `WebViewNavigated { id, url }`. A title
   change reports `WebViewTitleChanged { id, title }`.
+  In `on_navigated` (TypeScript `onNavigate`), keep the displayed address
+  separate from the app's `Url`. Writing a changed address back to `Url`
+  starts an app load and resets the [download](#web-downloads) panel
+  counts, grants and refusals. Each new `WebView` starts with its own
+  counts and decisions. To preserve them, let approved new-window
+  requests load in the current view.
 * **Messages.** The backend injects `window.aluminium` into every page,
   before the page's scripts run. `window.aluminium.postMessage(string)`
   reports `WebViewMessage { id, message }`. `PostWebMessage { id, message }`
@@ -2492,6 +2499,137 @@ Without it, the core shows the URL as a label.
   `false`.
 * The accessibility role is `WebArea`. The page's own accessibility tree
   belongs to the engine.
+
+### Web downloads
+
+With `web_downloads` the backend handles links marked for download (including
+blob and data URLs), attachments and responses the engine cannot display.
+Check the download flag before bypassing policy for subframes. Respect the
+engine's sandbox restrictions. Decide in the same turn on WebKit, since a
+page may revoke its blob URL immediately. A plain blob or data URL still
+navigates normally. An app can also return `NavigationAnswer::Download`
+from `on_navigation`. Without `web_navigation_downloads` this denies the
+navigation. A download leaves the page in place and causes no load failure.
+On macOS 26, if a page starts several downloads in one turn of the event
+loop, WebKit may begin only the last one.
+
+Any frame may ask. No path or result goes back to the page. Set `trusted`
+only for a main frame entitled to exchange messages with the app, and
+only if the final response after redirects comes from that same origin.
+Check the initiating frame against the current declaration both at the
+start and when requesting the destination. A blob or data URL created
+by that trusted main frame keeps its trust. A `file:` response is never
+trusted.
+Use the final network response origin when naming the source of a file.
+Never substitute the embedding page for an unknown child frame.
+
+A trusted page can link to another site's files. Check `trusted` before
+saving automatically and restrict automatic writes to the expected exports.
+For example, to save the app's own PDF reports to a dedicated directory,
+
+```rust
+WebView::new(url).on_download(move |request| {
+    if request.trusted() && request.mime() == "application/pdf"
+        && request.name().ends_with(".pdf")
+    {
+        let path = folder.join(request.name());
+        request.save_to(path);
+    } else {
+        request.ask();
+    }
+})
+```
+
+* Once the response is known, send `WebDownloadRequested` with the widget
+  id, a download number unique within the view, URL, suggested name, MIME
+  type, optional size and origin, trust and optional user gesture. Unknown
+  trust is false. The core gives the app a separate number, cleans the
+  name to one component of at most 200 UTF-8 bytes and limits the URL to
+  2048 characters (only the header for data URLs) and the MIME type to
+  255 characters.
+* Keep the destination decision until `AnswerWebDownload` arrives, possibly
+  in a later batch. Without a handler the core asks the user. A Rust handler
+  can hold its request, call `ask`, `ask_as`, `save_to`, `save_over` or
+  `refuse`. Dropping an unanswered request refuses. Each answer returns a
+  `Download` with `cancel` and `on_change`. An end already received while
+  waiting is delivered synchronously when the listener is set.
+* If a transfer fails while the destination question is open, hold the
+  failure until the question is answered. A backend that withdraws the
+  question instead must count that withdrawal as a refusal of the
+  request for more files.
+* The core queues save sheets with the window's other file dialogs, with
+  the extension visible and a source message for untrusted requests.
+  `FileDialogOptions.message` is optional. Withdraw a queued or visible
+  sheet when `file_dialog_pending` or `window_alert_pending` becomes false.
+  Without file dialogs the core can request `Export` if supported, otherwise
+  it refuses. Ask before the fourth panel per origin or seventh across
+  origins in 60 seconds by default. The total threshold is twice the
+  origin threshold. Trusted main-frame exports have their own counts
+  and decisions. Allow lasts one interval for that origin. Refusing
+  an untrusted source silences all untrusted sources in the view.
+  An app load or reload resets the counts, grants and refusals.
+* Limit live transfers to eight per view and 32 app-wide by default,
+  reserving a quarter of each limit (rounded down) for the trusted
+  main frame. Count transfers waiting for response headers too. On WebKit,
+  reserve a slot before answering either an action or response policy
+  with `Download`. Refuse excess downloads with `Cancel` at that point.
+  Only an action from the trusted main frame for a local export or a
+  same-origin URL can use the reserved capacity. A navigation response
+  identifies the target frame only, so it uses ordinary capacity even
+  when the initiator later proves trusted. For example, setting
+  `location.href` to a URL that returns an attachment uses an ordinary
+  slot. To use reserved capacity for an export, link to a same-origin
+  URL or a blob URL with the `download` attribute, or return
+  `NavigationAnswer::Download` from `on_navigation` for a same-origin URL.
+  WebKit may already have sent the request before identifying a download
+  by its response.
+  On macOS 26 a new download click from the main frame targeting itself
+  replaces the previous unconverted click's reservation. Check the new
+  click against its own limits. Keep separate reservations for subframes,
+  new windows and responses.
+  Exchange each reservation for its transfer when it starts. Release
+  abandoned reservations after a short grace period and on page changes,
+  process exit or shutdown. Check capacity again for a late conversion
+  and refuse it after quit. An app load or reload also cancels transfers
+  still waiting for headers. If the backend allowed a click before the
+  app load but WebKit has yet to convert it to a download, the transfer
+  can still start afterward if a slot is available. Configure limits and
+  prompts with `DownloadLimits` and `DownloadStrings`.
+* For `Save`, stage in a private replacement directory on the destination
+  volume. On macOS verify quarantine before installing, adding it if
+  necessary and failing if that fails. Move only the completed file.
+  Without overwrite, an existing name, even a dangling link or a racing
+  file, means `Exists`. With overwrite, replace a link itself. Remove the
+  temporary directory on every end. On panel acceptance, use
+  `symlink_metadata` and call `confirm_download_replacement` only if the
+  chosen path exists at that instant. A later file must survive. On volumes
+  without exclusive rename, a crash between reserving the new name and
+  installing the file can leave an empty file at that name.
+* On macOS check available space on the staging volume before writing.
+  Include space macOS can reclaim for important usage. If that figure
+  is unknown or zero, fall back to the 64-bit block counts from `statfs`.
+  Leave a 4 MiB margin. On local volumes check again every 100 ms
+  during the transfer, even without a length. Once the engine reports
+  success, install the finished file regardless of the margin.
+  These checks are best effort.
+  Concurrent or fast writes can fill the disk between checks. On network
+  volumes or when capacity is unavailable, an unknown-length transfer
+  can run until a write fails.
+* Report `WebDownloadChanged` for the same widget and number. The core
+  forwards `Running { received, total }` at most every 100 ms. Send one
+  `Finished { path }`, `Failed { reason, detail }` or `Cancelled`, even if
+  refusal or `CancelWebDownload` produces no engine callback. After the
+  request a page change or renderer exit leaves the transfer alive.
+  On macOS, if the renderer exits mid-transfer during a page-initiated
+  navigation, the view restores the last page shown.
+  A lost network process interrupts it. Destroying the view, closing
+  its window or quitting cancels all outstanding work silently, without
+  waiting.
+
+macOS implements this on WebKit from 11.3. Until the other hosts implement
+it, GTK refuses downloads and logs, Windows keeps WebView2's UI and iOS
+has no export flow. An installed handler on an unsupported backend warns
+once.
 
 ## Log views
 
@@ -2838,6 +2976,9 @@ nothing; the headless reference records each message in
 | `window_placement` | `CreateWindow`'s `placement`. |
 | `in_window_alerts` | `AlertPresentation::InWindow`. |
 | `alert_suppression` | `ShowAlert`'s and `ShowAppAlert`'s `suppression`, `AlertCompleted`'s `suppressed`. |
+| `web_downloads` | Download requests, answers, changes and cancellation. |
+| `web_navigation_downloads` | Convert a navigation to a download. |
+| `web_download_export` | Present a platform export flow for a download. |
 | `web_view_failures` | `WebViewLoadFailed`, `Prop::MaxRestarts`, `ReloadWebView`. |
 | `standard_menu_bar` | `SetStandardMenuBar`. |
 | `slider_step` | `Prop::Step` on a `Slider`. |
@@ -2851,7 +2992,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 22: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 23: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2894,7 +3035,10 @@ changed by hand**. Version 21 (W6-Q) changes nothing for a backend: every
 composite kind takes `subject` in the ops ([BINDINGS.md](BINDINGS.md)). Nor
 does version 22 (W6-Q2): that `subject` is a number, that there is
 `maybeSubject`, and that the app events `Node` and `Command` say what they
-were produced for.
+were produced for. Version 23 adds [web downloads](#web-downloads) and
+appends `message` to `FileDialogOptions`. In bindings, `EventMask::ALL`
+covers reports only. Listening for downloads requires a separate bit
+because the listener owes an answer.
 A message with any other version is refused
 with a version error.
 
