@@ -2,7 +2,8 @@
 //! `components/content/**` or `components/shell/**` without a comment saying why no token fits.
 
 /// The component sources (tests are exempt).
-const SOURCES: [(&str, &str); 7] = [
+const SOURCES: [(&str, &str); 8] = [
+    ("columns.rs", include_str!("../columns.rs")),
     ("feedback.rs", include_str!("../feedback.rs")),
     ("form.rs", include_str!("../form.rs")),
     ("group.rs", include_str!("../group.rs")),

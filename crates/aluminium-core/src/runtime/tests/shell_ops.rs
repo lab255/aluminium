@@ -73,6 +73,56 @@ fn replacing_a_command_set_leaves_no_reactive_state_behind() {
     assert_eq!(live_counts(), warm, "(signals, effects, scopes)");
 }
 
+/// The platform's signals belong to their own core, also where another one
+/// runs what makes them, and go with it, whether it started or not.
+#[test]
+fn a_cores_platform_signals_are_its_own_and_go_with_it() {
+    use crate::protocol::Environment;
+    use crate::reactive::signal;
+    use crate::view::Text;
+    use crate::{use_environment, Window};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let before = live_counts();
+    for prepared in [false, true] {
+        let second: Rc<RefCell<Option<UiCore>>> = Rc::default();
+        let app = App::new().window(Window::new("first", || Text::new("first").into()));
+        let made = second.clone();
+        let first = HeadlessUi::new(app.on_start(move |_| {
+            let window = Window::new("second", || {
+                // Scoped to the window: proves that the core is whole.
+                let own = signal(1);
+                let environment = use_environment();
+                Text::dynamic(move || format!("{} {}", own.get(), environment().reduce_motion))
+                    .into()
+            });
+            let core = UiCore::new(App::new().window(window));
+            core.set_capabilities(headless_capabilities());
+            *made.borrow_mut() = Some(core);
+        }));
+        drop(first);
+        let core = second.borrow_mut().take().expect("made at the start");
+        if prepared {
+            // Never started.
+            drop(core);
+        } else {
+            let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+            let batch = ui.core().init();
+            ui.apply_mutations(batch);
+            ui.flush();
+            assert!(ui.has_text("1 false"));
+            ui.set_environment(Environment {
+                reduce_motion: true,
+                ..Default::default()
+            });
+            ui.flush();
+            assert!(ui.has_text("1 true"), "it hears of the change");
+        }
+        drop(second);
+        assert_eq!(live_counts(), before, "(signals, effects, scopes)");
+    }
+}
+
 /// Whole lives of an ops client, commands, toolbar, toast and all, leave
 /// nothing in the reactive runtime (Astra round 2).
 #[test]

@@ -546,6 +546,7 @@ impl UiCore {
         // event, and release the core before running.
         let _current_core = context::CurrentCoreGuard::enter(&self.inner);
         crate::view::presentation::refresh_calendar_locale();
+        crate::view::presentation::metrics_changed();
         if themes.is_empty() {
             return;
         }
@@ -611,6 +612,18 @@ impl UiCore {
     /// any. Core-only metadata, for polish assertions on any backend.
     pub fn polish_tag(&self, id: WidgetId) -> Option<&'static str> {
         self.inner.borrow().handlers.get(&id)?.polish_tag
+    }
+
+    /// Which of its row's own texts the hosted label `id` is drawn as, for a
+    /// backend whose platform draws a selection in a state the core does not
+    /// hear of (AppKit's grey one while the window is not the key one). It
+    /// gives such a label that text's colour from the [`TableLook`] for as
+    /// long, and then the one the core sent last. `None` for a label that is
+    /// the app's: its colour stays, whatever it is.
+    ///
+    /// [`TableLook`]: crate::protocol::TableLook
+    pub fn row_text(&self, id: WidgetId) -> Option<crate::rows::RowText> {
+        self.inner.borrow().handlers.get(&id)?.row_text()
     }
 
     /// Every live widget tagged `tag`, in document order.

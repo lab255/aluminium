@@ -266,6 +266,8 @@ pub(in super::super) struct TableIvars {
     /// "Hosted cells"), in `layer`.
     pub(super) hosts: RefCell<HashMap<CellKey, Retained<FlippedView>>>,
     pub(super) layer: RefCell<Option<Retained<HostLayer>>>,
+    /// Hosted labels drawn in another colour than the core's.
+    pub(super) recolored: RefCell<Vec<super::hosted_text::Recolored>>,
     /// The look rows are drawn with, when the core sent one.
     pub(super) look: RefCell<Option<Rc<TableLook>>>,
     /// The row under the pointer.
@@ -524,6 +526,7 @@ impl AluTableView {
             misses: Cell::new(0),
             hosts: RefCell::new(HashMap::new()),
             layer: RefCell::new(None),
+            recolored: RefCell::new(Vec::new()),
             look: RefCell::new(None),
             hovered: Cell::new(None),
             tracking: RefCell::new(None),
@@ -801,6 +804,7 @@ impl AluRowView {
 
     /// Give every cell of this row its colours for the row's state.
     fn recolor(&self) {
+        super::hosted_text::follow_row(self);
         for view in self.subviews().iter() {
             if let Some(cell) = view.downcast_ref::<AluCellView>() {
                 cell.recolor(self);

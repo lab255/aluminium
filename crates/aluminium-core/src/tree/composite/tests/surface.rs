@@ -440,3 +440,23 @@ fn a_cell_grid_takes_keys_or_not_from_when_it_is_first_shown() {
         }
     }
 }
+
+/// What views read of the platform is there before an ops client's first
+/// batch is built, and is the same once the core starts: a widget built in
+/// between hears of the changes.
+#[test]
+fn the_platforms_signals_are_there_before_the_first_batch() {
+    use crate::view::chrome::insets_signal;
+    use crate::view::presentation::environment_signal;
+    let core = crate::UiCore::new(crate::App::new());
+    let signals = |core: &crate::UiCore| {
+        let mut inner = core.inner.borrow_mut();
+        (environment_signal(&mut *inner), insets_signal(&mut *inner))
+    };
+    core.set_capabilities(crate::headless::headless_capabilities());
+    core.apply_ops(&[create(1, "DatePicker")]).unwrap();
+    let before = signals(&core);
+    assert!(before.0.is_some() && before.1.is_some());
+    core.init();
+    assert!(before == signals(&core), "the same ones");
+}

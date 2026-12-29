@@ -73,6 +73,7 @@ pub(crate) struct HostState {
     retire: Vec<Scope>,
     /// An op theme was added or removed while the core was borrowed.
     epoch_dirty: bool,
+    selections: HeldSelections,
     /// The backend has declared its capabilities (or the core started):
     /// until then composites wait, unexpanded, so their controls pick the
     /// backend's tiers rather than the defaults'.
@@ -410,6 +411,208 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
 fn is_unset(prop: &Prop) -> bool {
     matches!(prop,
         Prop::AccessibilityLabel(text) | Prop::AccessibilityHelp(text) if text.is_empty())
+}
+
+/// The `selected` writes of one op batch that come before the rows they are
+/// of. Each op runs its effects at once, so a selection written before the
+/// rows would be refused for rows that are not there yet. It waits for the
+/// batch's last write of the same node's rows: the client's selection is
+/// the last word, whichever of the two it wrote first.
+#[derive(Default)]
+pub(crate) struct Selections {
+    /// The last write of each node's rows, where the batch has both.
+    last_rows: HashMap<NodeId, usize>,
+    /// The writes that wait, by the op they wait for.
+    waiting: Vec<(usize, Op)>,
+}
+
+/// The props that say which rows a list, a table or a sidebar has.
+const ROWS: [&str; 3] = ["items", "rows", "footer"];
+
+impl Selections {
+    pub(crate) fn of(ops: &[Op]) -> Self {
+        let writes = |op: &Op, names: &[&str]| match op {
+            Op::SetCompositeProp { id, name, .. } if names.contains(&name.as_str()) => Some(*id),
+            _ => None,
+        };
+        // Most batches write no selection.
+        if !ops.iter().any(|op| writes(op, &["selected"]).is_some()) {
+            return Self::default();
+        }
+        let rows = |(at, op)| Some((writes(op, &ROWS)?, at));
+        Self {
+            last_rows: ops.iter().enumerate().filter_map(rows).collect(),
+            waiting: Vec::new(),
+        }
+    }
+
+    /// Whether op `at` is a selection that waits. One the core refuses does
+    /// not: it fails in its place.
+    pub(crate) fn waits(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize, op: &Op) -> bool {
+        let Op::SetCompositeProp { id, name, value } = op else {
+            return false;
+        };
+        let Some(rows) = self.last_rows.get(id).filter(|rows| **rows > at) else {
+            return false;
+        };
+        let waits = name == "selected"
+            && composite_of(&rc.borrow(), *id).is_ok_and(|state| {
+                let prop = state.spec.prop(name);
+                state.spec.rows.is_some() && prop.is_some_and(|p| p.ty.accepts(value))
+            });
+        if waits {
+            self.waiting.push((*rows, op.clone()));
+        }
+        waits
+    }
+
+    /// Op `at` was applied, or `failed` and ends the batch: write what
+    /// waited for it.
+    pub(crate) fn after(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize, failed: bool) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let ready = |(rows, _): &(usize, Op)| failed || *rows == at;
+        let (now, later) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(ready);
+        self.waiting = later;
+        let now: Vec<(usize, Op)> = now;
+        for (_, op) in now {
+            // Accepted in its place: only a node gone since refuses it.
+            let _ = apply_op(rc, op);
+        }
+    }
+}
+
+/// The lists whose selection a batch may have changed. What a list says of
+/// its selection within the batch is of a state the client never sees, so
+/// nothing is reported until the batch is through ([`hold_selections`]).
+#[derive(Default)]
+pub(crate) struct HeldSelections {
+    held: bool,
+    /// Each list, and whether its selection may name rows it does not have.
+    touched: Vec<(NodeId, bool)>,
+}
+
+/// Run `batch`, then tell the client of each list whose selection is not
+/// the one it asked for, once, with what the list has.
+pub(crate) fn hold_selections<R>(rc: &Rc<RefCell<CoreInner>>, batch: impl FnOnce() -> R) -> R {
+    // The batch that runs already ends with it.
+    if std::mem::replace(&mut rc.borrow_mut().composite.selections.held, true) {
+        return batch();
+    }
+    /// Reports go on also after a panic in the app's code.
+    struct Release<'a>(&'a Rc<RefCell<CoreInner>>);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut inner) = self.0.try_borrow_mut() {
+                inner.composite.selections = HeldSelections::default();
+            }
+        }
+    }
+    let release = Release(rc);
+    let out = batch();
+    let touched = std::mem::take(&mut rc.borrow_mut().composite.selections.touched);
+    for (id, unsure) in touched {
+        let state = rc.borrow().composite.composites.get(&id).cloned();
+        if let Some(state) = state {
+            settle_selection(rc, &state, unsure);
+        }
+    }
+    drop(release);
+    out
+}
+
+/// The selection of the list `id` may be another now. `unsure`: it may name
+/// rows the list does not have.
+pub(crate) fn selection_touched(core: &Weak<RefCell<CoreInner>>, id: NodeId, unsure: bool) {
+    let Some(rc) = core.upgrade() else {
+        return;
+    };
+    let state = {
+        let mut inner = rc.borrow_mut();
+        let selections = &mut inner.composite.selections;
+        if selections.held {
+            match selections.touched.iter_mut().find(|(of, _)| *of == id) {
+                Some((_, was)) => *was |= unsure,
+                None => selections.touched.push((id, unsure)),
+            }
+            return;
+        }
+        inner.composite.composites.get(&id).cloned()
+    };
+    if let Some(state) = state {
+        settle_selection(&rc, &state, unsure);
+    }
+}
+
+/// The list `id` is built, perhaps for the first time since its selection was
+/// written. Outside a batch it is only built again, for a theme say.
+pub(crate) fn selection_built(core: &Weak<RefCell<CoreInner>>, id: NodeId) {
+    let held = |rc: Rc<RefCell<CoreInner>>| rc.borrow().composite.selections.held;
+    if core.upgrade().is_some_and(held) {
+        selection_touched(core, id, false);
+    }
+}
+
+/// Compare what the list has selected with what the client last asked for or
+/// was told, as sets: a list keeps its keys in the order of its rows. A key it
+/// asked for is looked up once (`unchecked`), unless the list had it already,
+/// or where the rows are others (`unsure`).
+fn settle_selection(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, unsure: bool) {
+    // Not built, or one that does not select: there is nothing to compare.
+    let Some(rows) = state.selects.borrow().clone() else {
+        return;
+    };
+    let source = state.bound["selected"];
+    let mut has = untrack(|| source.with(selected_keys));
+    let mut had = state.had.take();
+    if state.spec.rows.is_none() && !had.is_empty() && rows(&had).is_empty() {
+        // The user went to a destination that the client was taking away. It
+        // has not left the one it chose, which a filter may hide as well.
+        had.extend(state.granted.borrow().iter().cloned());
+    }
+    let asked = state.unchecked.take();
+    let asked_anew = asked && !has.iter().all(|key| had.contains(key));
+    if (unsure || asked_anew) && !has.is_empty() {
+        let kept = rows(&has);
+        if kept != has {
+            // A key without a row must not select the row that comes later.
+            let value = match untrack(|| source.with(|v| matches!(v, Value::List(_)))) {
+                true => Value::List(kept.iter().cloned().map(Value::Text).collect()),
+                false => kept.first().cloned().map_or(Value::Null, Value::Text),
+            };
+            batch(|| source.set(value));
+            has = kept;
+        }
+    }
+    let same = {
+        let asked = state.asked.borrow();
+        *asked == has || {
+            let set = |keys: &[String]| keys.iter().cloned().collect::<HashSet<_>>();
+            set(&asked) == set(&has)
+        }
+    };
+    if asked {
+        *state.granted.borrow_mut() = has.clone();
+    }
+    if !same {
+        *state.asked.borrow_mut() = has.clone();
+        emit(&Rc::downgrade(rc), state.id, NodeEventKind::Selected(has));
+    }
+}
+
+/// The keys in the value of a `selected` prop: a list of them, or one.
+fn selected_keys(value: &Value) -> Vec<String> {
+    let text = |value: &Value| match value {
+        Value::Text(key) => Some(key.clone()),
+        _ => None,
+    };
+    match value {
+        Value::List(keys) => keys.iter().filter_map(text).collect(),
+        one => text(one).into_iter().collect(),
+    }
 }
 
 /// Apply one client op in the runtime: composite and theme ops here, the
@@ -820,6 +1023,11 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         streamed,
         kept: RefCell::new(HashMap::new()),
         on_another: RefCell::new(None),
+        asked: RefCell::default(),
+        unchecked: Cell::new(false),
+        had: RefCell::default(),
+        granted: RefCell::default(),
+        selects: RefCell::new(None),
         subjects: Rc::default(),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
@@ -924,6 +1132,24 @@ fn set_prop(
             id,
             name: name.to_string(),
         });
+    }
+    let selected = name == "selected";
+    if selected || ROWS.contains(&name) {
+        if selected {
+            if !state.unchecked.replace(true) {
+                let source = state.bound["selected"];
+                *state.had.borrow_mut() = untrack(|| source.with(selected_keys));
+            }
+            *state.asked.borrow_mut() = selected_keys(&value);
+        }
+        // A list that builds the visible rows drops a selected row that goes
+        // by itself: an edit of a long one need not look at every row. A
+        // sidebar whose items are filtered stays at its destination, and
+        // shows it when it is among them again.
+        let unsure = !selected
+            && state.spec.rows.is_some()
+            && state.value("buildRows") != Value::Text("Visible".into());
+        selection_touched(&Rc::downgrade(rc), id, unsure);
     }
     // Rows are made as they are written, not when the node is shown: what
     // they name is the core's to retire from now on.
@@ -2142,6 +2368,7 @@ pub(crate) fn ready(rc: &Rc<RefCell<CoreInner>>, capabilities_changed: bool) {
     let expanded: Vec<NodeId> = {
         let mut inner = rc.borrow_mut();
         inner.composite.ready = true;
+        crate::view::presentation::init_signals(&mut *inner);
         if capabilities_changed {
             let inner = &*inner;
             inner
@@ -2155,10 +2382,12 @@ pub(crate) fn ready(rc: &Rc<RefCell<CoreInner>>, capabilities_changed: bool) {
             Vec::new()
         }
     };
-    batch(|| {
-        for id in expanded {
-            bump(rc, id);
-        }
+    hold_selections(rc, || {
+        batch(|| {
+            for id in expanded {
+                bump(rc, id);
+            }
+        });
+        expand_attached(rc);
     });
-    expand_attached(rc);
 }

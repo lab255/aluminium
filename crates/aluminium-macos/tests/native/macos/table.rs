@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, SortOrder, Table, TableColumn, TableColumnWidth,
+    BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn, TableColumnWidth,
+    TableLayout,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -14,9 +15,9 @@ use aluminium_core::protocol::{Key, Modifiers, RowRange, WidgetId, WidgetKind, W
 use aluminium_core::theme::{Length, TextRole, ThemePlace};
 use aluminium_core::WindowAppearance;
 use aluminium_macos::MacosTestDriver;
-use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{msg_send, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSEvent, NSEventModifierFlags, NSEventType, NSScrollView, NSScrollerStyle, NSTableView, NSView,
 };
@@ -86,6 +87,26 @@ pub const TESTS: &[(&str, fn())] = &[
         the_header_is_as_tall_as_the_theme_says,
     ),
     (
+        "table::the_first_row_starts_under_the_header_as_in_a_plain_table",
+        the_first_row_starts_under_the_header_as_in_a_plain_table,
+    ),
+    (
+        "table::flexible_columns_end_at_the_tables_edge",
+        flexible_columns_end_at_the_tables_edge,
+    ),
+    (
+        "table::a_long_title_is_no_bound_for_its_column",
+        a_long_title_is_no_bound_for_its_column,
+    ),
+    (
+        "table::a_resize_forgets_heights_and_keeps_the_topmost_row",
+        a_resize_forgets_heights_and_keeps_the_topmost_row,
+    ),
+    (
+        "table::a_hosted_detail_reads_on_the_selection_drawn",
+        a_hosted_detail_reads_on_the_selection_drawn,
+    ),
+    (
         "table::a_context_click_asks_for_the_rows_menu",
         a_context_click_asks_for_the_rows_menu,
     ),
@@ -121,6 +142,30 @@ fn machines_in(count: u32, multiple: bool, appearance: WindowAppearance) -> App 
                 table.selection(signal(None::<u32>))
             };
             table.into()
+        })
+        .appearance(appearance)
+        .size(420.0, 400.0),
+    )
+}
+
+/// 200 rows in columns that leave room free after the last one.
+fn fixed_machines(appearance: WindowAppearance) -> App {
+    let fixed = |points| TableColumnWidth::Fixed(Length::Points(points));
+    App::new().window(
+        Window::new("Machines", move || {
+            Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                .label("Machines")
+                .column(
+                    TableColumn::new("name", "Name", |i: &u32| Cell::text(format!("Machine {i}")))
+                        .width(fixed(110.0)),
+                )
+                .column(
+                    TableColumn::new("cpu", "CPU", |i: &u32| {
+                        Cell::number(format!("{}%", i % 100))
+                    })
+                    .width(fixed(90.0)),
+                )
+                .into()
         })
         .appearance(appearance)
         .size(420.0, 400.0),
@@ -1019,7 +1064,7 @@ fn rows_scrolled_under_the_header_do_not_show_through() {
 
 fn rows_do_not_show_through(appearance: WindowAppearance) {
     std::env::set_var("ALUMINIUM_TEST_OPAQUE_MATERIALS", "1");
-    let mut d = driver(machines_in(200, false, appearance));
+    let mut d = driver(fixed_machines(appearance));
     let id = table_of(&d);
     d.scroll_table(id, 100).unwrap();
     d.pump(SETTLE);
@@ -1107,6 +1152,385 @@ fn the_header_is_as_tall_as_the_theme_says() {
     let expected = aluminium_core::theme::table_header_height(theme.theme(), &body);
     let header = table.headerView().expect("a header").frame().size.height;
     assert_eq!(header, f64::from(expected));
+}
+
+/// A table under every theme and of every style.
+fn styled(kit: bool, style: ListStyle) -> App {
+    App::new().window(
+        Window::new("Machines", move || {
+            let table = move || {
+                Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                    .label("Machines")
+                    .style(style)
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .column(TableColumn::new("cpu", "CPU", |i: &u32| {
+                        Cell::number(format!("{}%", i % 100))
+                    }))
+                    .into()
+            };
+            match kit {
+                true => aluminium_core::theme::ThemeScope::new_with(
+                    aluminium_core::theme::DesignKit::aluminium().build(),
+                    table,
+                )
+                .into(),
+                false => table(),
+            }
+        })
+        .size(420.0, 400.0),
+    )
+}
+
+const STYLES: [ListStyle; 3] = [ListStyle::Plain, ListStyle::Pane, ListStyle::Sidebar];
+
+/// The header is AppKit's own height and the rows are where a plain
+/// `NSTableView` of the same style has them: at the start, and scrolled
+/// back to the top (W6-BF: the header was 4 points taller than AppKit
+/// draws it, so its line stood above its edge, where the scroll view drew
+/// a second one, and the first row was 4 points hidden beneath it).
+fn the_first_row_starts_under_the_header_as_in_a_plain_table() {
+    // (the header's height, the clip view's origin, the first row's top
+    // below the header), in the scroll view.
+    let measure = |table: &NSTableView| {
+        let scroll = table.enclosingScrollView().unwrap();
+        let header = table.headerView().expect("a header").frame().size.height;
+        let row = scroll.convertRect_fromView(table.rectOfRow(0), Some(table));
+        (
+            header,
+            scroll.contentView().bounds().origin.y,
+            row.origin.y - header,
+        )
+    };
+    for (kit, style) in STYLES.into_iter().flat_map(|s| [(false, s), (true, s)]) {
+        let mut d = driver(styled(kit, style));
+        let id = table_of(&d);
+        let table = table_view(&d, id);
+        let plain = {
+            let mtm = table.mtm();
+            let plain = NSTableView::new(mtm);
+            plain.setStyle(table.style());
+            plain.setIntercellSpacing(table.intercellSpacing());
+            // As many columns: AppKit starts an inset table's rows 5
+            // points down with several, 10 with one.
+            for _ in 0..table.numberOfColumns() {
+                plain.addTableColumn(&objc2_app_kit::NSTableColumn::new(mtm));
+            }
+            // SAFETY: the source is the live table's own, which answers
+            // from its rows; it is taken off below.
+            unsafe { plain.setDataSource(table.dataSource().as_deref()) };
+            let scroll = NSScrollView::new(mtm);
+            scroll.setDocumentView(Some(&plain));
+            scroll.setHasVerticalScroller(true);
+            scroll.setFrame(table.enclosingScrollView().unwrap().frame());
+            let root = d.root_view(W).unwrap();
+            root.addSubview(&scroll);
+            plain.reloadData();
+            scroll.tile();
+            d.pump(SETTLE);
+            let found = measure(&plain);
+            scroll.removeFromSuperview();
+            // SAFETY: as above.
+            unsafe { plain.setDataSource(None) };
+            found
+        };
+        println!(
+            "kit {kit}, {style:?}: plain {plain:?}, ours {:?}",
+            measure(&table)
+        );
+        assert_eq!(measure(&table), plain, "kit {kit}, {style:?}: at the start");
+        d.scroll_table(id, 100).unwrap();
+        d.pump(SETTLE);
+        assert_ne!(measure(&table).1, plain.1, "did not scroll");
+        d.scroll_table(id, 0).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(
+            measure(&table),
+            plain,
+            "kit {kit}, {style:?}: scrolled back"
+        );
+    }
+}
+
+/// The flexible columns share the table's width in every style AppKit
+/// draws, so the last one ends at its edge and nothing scrolls sideways,
+/// in a wider window too.
+fn flexible_columns_end_at_the_tables_edge() {
+    for (kit, style) in STYLES.into_iter().flat_map(|s| [(false, s), (true, s)]) {
+        let mut d = driver(styled(kit, style));
+        let id = table_of(&d);
+        let table = table_view(&d, id);
+        for width in [420.0, 640.0, 333.0] {
+            d.window(W)
+                .unwrap()
+                .setContentSize(objc2_foundation::NSSize::new(width, 400.0));
+            d.pump(SETTLE);
+            let clip = table.enclosingScrollView().unwrap().contentView().bounds();
+            assert_eq!(clip.size.width, width, "the window");
+            // The document is the columns and the style's padding.
+            assert_eq!(
+                table.frame().size.width,
+                width,
+                "kit {kit}, {style:?} at {width}"
+            );
+            // AppKit's padding is as wide after the last column as before
+            // the first.
+            let before = table.rectOfColumn(0).origin.x;
+            let last = table.rectOfColumn(table.numberOfColumns() - 1);
+            assert_eq!(
+                last.origin.x + last.size.width + before,
+                width,
+                "kit {kit}, {style:?} at {width}: the last column's end"
+            );
+        }
+    }
+}
+
+/// What a title needs is a default: the app's `max`, and a width restored
+/// from before, win over it, also as the least that AppKit lets the user drag
+/// to (W6-BF, round 2).
+fn a_long_title_is_no_bound_for_its_column() {
+    let points = |v: Option<f32>| v.map(Length::Points);
+    for (min, max, kept, shown) in [
+        (None, None, Some(60.0), 60.0),
+        (None, Some(80.0), None, 80.0),
+        (None, Some(80.0), Some(300.0), 80.0),
+        (Some(90.0), None, Some(60.0), 90.0),
+    ] {
+        let at = format!("min {min:?}, max {max:?}, kept {kept:?}");
+        let mut layout = TableLayout::default();
+        layout.widths.extend(kept.map(|w| ("a".to_string(), w)));
+        let width = TableColumnWidth::Flexible {
+            min: points(min),
+            ideal: None,
+            max: points(max),
+        };
+        let mut d = driver(
+            App::new().window(
+                Window::new("Machines", move || {
+                    let column = |id: &str, title: &str| {
+                        TableColumn::new(id, title, |i: &u32| Cell::text(format!("Machine {i}")))
+                    };
+                    Table::new(|| (0..20u32).collect(), |i: &u32| *i)
+                        .label("Machines")
+                        .column(column("a", &"A long title ".repeat(4)).width(width))
+                        .column(column("b", "B"))
+                        .layout(signal(layout.clone()))
+                        .into()
+                })
+                .size(600.0, 400.0),
+            ),
+        );
+        d.pump(SETTLE);
+        let column = &table_view(&d, table_of(&d)).tableColumns().to_vec()[0];
+        assert_eq!(column.width(), shown, "{at}");
+        assert_eq!(column.minWidth(), shown, "{at}: the least");
+        assert_eq!(column.maxWidth() == 80.0, max.is_some(), "{at}: the most");
+    }
+}
+
+/// `count` rows with a view in them whose text wraps in a narrow window.
+fn wrapping(count: u32) -> App {
+    App::new().window(
+        Window::new("Notes", move || {
+            Table::new(move || (0..count).collect(), |i: &u32| *i)
+                .label("Notes")
+                .column(TableColumn::new("note", "Note", |i: &u32| {
+                    let text = format!("Machine {i} has a note of a good many words, so that it wraps onto several lines");
+                    Cell::view(move || Text::new(text.clone()).wrap())
+                }))
+                .into()
+        })
+        .size(200.0, 400.0),
+    )
+}
+
+/// Rows measured while a column was narrow, and gone since, do not keep
+/// their heights when it is wide; the topmost row stays where it is on
+/// screen (W6-BF).
+fn a_resize_forgets_heights_and_keeps_the_topmost_row() {
+    let mut d = driver(wrapping(300));
+    let id = table_of(&d);
+    let table = table_view(&d, id);
+    d.scroll_table(id, 150).unwrap();
+    d.pump(SETTLE);
+    // Partly scrolled past.
+    let mut at = table.visibleRect().origin;
+    at.y += 7.0;
+    table.scrollPoint(at);
+    d.pump(SETTLE);
+    let first = |d: &mut MacosTestDriver| {
+        let frames = d.presented(id).unwrap();
+        let row = &frames.last().expect("a frame").rows[0];
+        (row.index, row.y, row.height)
+    };
+    let (index, y, tall) = first(&mut d);
+    let before = table.frame().size.height;
+    d.resize_window(W, 700.0, 400.0).unwrap();
+    d.pump(SETTLE);
+    let (index_after, y_after, low) = first(&mut d);
+    let after = table.frame().size.height;
+    println!("row {index} at {y}, {tall} tall; then {index_after} at {y_after}, {low} tall");
+    println!("extent {before}, then {after}");
+    assert!(y < 0.0, "the topmost row is cut");
+    assert_eq!(index_after, index);
+    assert!((y_after - y).abs() <= 1.0, "moved from {y} to {y_after}");
+    assert!(low < tall, "the text wrapped before only");
+    assert!(
+        after <= 300.0 * f64::from(low) + 60.0,
+        "{after} for 300 rows of {low}: heights of the old width"
+    );
+}
+
+/// Give native view `id` the keyboard, as a click on it does.
+fn focus(d: &MacosTestDriver, id: WidgetId) {
+    let window = d.window(W).unwrap();
+    let view: Retained<NSView> = match d.view(id).unwrap().downcast::<NSScrollView>() {
+        Ok(scroll) => scroll.documentView().unwrap(),
+        Err(view) => view,
+    };
+    assert!(window.makeFirstResponder(Some(&view)));
+}
+
+/// A row's detail, drawn by a label over the row, has the colour the row's
+/// own second line would have: on the accent, on the grey selection of a
+/// table without the focus, and on the grey one AppKit draws while the
+/// window is not the key one. The app's own texts beside it keep theirs, also
+/// where that is the very colour the kit gives a row's text in some state, and
+/// in a row that is built again.
+fn a_hosted_detail_reads_on_the_selection_drawn() {
+    const OWN: [(&str, Color); 3] = [
+        ("white", Color::Rgba(Rgba::rgb(255, 255, 255))),
+        ("secondary", Color::System(SystemColor::SecondaryLabel)),
+        ("label", Color::System(SystemColor::Label)),
+    ];
+    let selected = signal(Some(1u32));
+    let mut d = driver(
+        App::new().window(
+            Window::new("Machines", move || {
+                Column::new()
+                    .child(TextInput::new())
+                    .child(
+                        List::new(
+                            || (0..200u32).collect(),
+                            |i: &u32| *i,
+                            |i: &u32| {
+                                let i = *i;
+                                let own = |(name, color)| {
+                                    View::from(Text::new(format!("{name} {i}")).color(color))
+                                };
+                                ListRow::new(format!("Machine {i}"))
+                                    .detail(format!("detail {i}"))
+                                    .accessory(Row::new().children(OWN.map(own)))
+                            },
+                        )
+                        .label("Machines")
+                        .selection(selected)
+                        .build_rows(BuildRows::Visible),
+                    )
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    fn label(view: &NSView, text: &str) -> Option<Retained<objc2_app_kit::NSTextField>> {
+        if let Some(field) = view.downcast_ref::<objc2_app_kit::NSTextField>() {
+            return (field.stringValue().to_string() == text).then(|| field.retain());
+        }
+        view.subviews().iter().find_map(|v| label(&v, text))
+    }
+    let id = table_of(&d);
+    let table = table_view(&d, id);
+    let text = |i: u32| {
+        label(&table, &format!("detail {i}"))
+            .expect("a detail")
+            .textColor()
+    };
+    let row = |i: isize| table.rowViewAtRow_makeIfNecessary(i, false).expect("a row");
+    // The look's text on the accent (`alternateSelectedControlTextColor`),
+    // which the core sends by value.
+    let white = Some(objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(
+        1.0, 1.0, 1.0, 1.0,
+    ));
+    let dark = Some(objc2_app_kit::NSColor::labelColor());
+    let rest = Some(objc2_app_kit::NSColor::secondaryLabelColor());
+    let own = |at: &str| {
+        for i in [1u32, 2] {
+            let is = |name: &str| {
+                label(&table, &format!("{name} {i}"))
+                    .expect("a text")
+                    .textColor()
+            };
+            assert_eq!(is("white"), white, "{at}: the app's white in row {i}");
+            assert_eq!(
+                is("secondary"),
+                rest,
+                "{at}: the app's secondary in row {i}"
+            );
+            assert_eq!(is("label"), dark, "{at}: the app's label colour in row {i}");
+        }
+    };
+    make_key(&mut d, W);
+    let field = nth(&d, WidgetKind::TextInput, 0);
+    focus(&d, field);
+    d.pump(SETTLE);
+    assert!(!row(1).isEmphasized());
+    assert_eq!((text(1), text(2)), (dark.clone(), rest.clone()), "no focus");
+    own("no focus");
+    focus(&d, id);
+    d.pump(SETTLE);
+    assert!(row(1).isEmphasized(), "the table has the focus");
+    assert_eq!((text(1), text(2)), (white.clone(), rest.clone()), "focus");
+    own("focus");
+    // As AppKit tells the rows when the window stops being the key one.
+    for i in 0..5 {
+        row(i).setEmphasized(false);
+    }
+    assert_eq!((text(1), text(2)), (dark.clone(), rest.clone()), "inactive");
+    own("inactive");
+    // The app selects another row meanwhile.
+    selected.set(Some(2));
+    let batch = d.core().flush();
+    d.apply(batch);
+    d.pump(SETTLE);
+    if !row(2).isEmphasized() {
+        assert_eq!(
+            (text(1), text(2)),
+            (rest.clone(), dark.clone()),
+            "moved, inactive"
+        );
+    }
+    own("moved");
+    for i in 0..5 {
+        row(i).setEmphasized(true);
+    }
+    assert_eq!(
+        (text(1), text(2)),
+        (rest.clone(), white.clone()),
+        "active again"
+    );
+    own("active again");
+    // The rows go out of sight in the grey state, and are built again, in
+    // views that showed others meanwhile.
+    for i in 0..5 {
+        row(i).setEmphasized(false);
+    }
+    for (to, seen) in [(150, false), (0, true)] {
+        table.scrollRowToVisible(to);
+        d.pump(SETTLE);
+        assert_eq!(
+            label(&table, "detail 2").is_some(),
+            seen,
+            "scrolled to {to}"
+        );
+    }
+    for emphasized in [false, true] {
+        row(2).setEmphasized(emphasized);
+        let fill = if emphasized { &white } else { &dark };
+        assert_eq!((text(1), &text(2)), (rest.clone(), fill), "built again");
+        own("built again");
+    }
 }
 
 /// A right click on a row asks for the row's menu (`RowMenuRequested`):

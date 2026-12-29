@@ -13,7 +13,7 @@ use crate::protocol::{
 };
 use crate::reactive::{
     batch, create_scope, dispose_scope, effect, on_cleanup, run_in_scope, scope_is_alive, signal,
-    Scope, Signal,
+    without_scope, Scope, Signal,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -280,14 +280,19 @@ type Deferred = (Option<WindowId>, Box<dyn FnOnce()>);
 
 #[derive(Default)]
 pub(crate) struct PresentationState {
-    /// Owns app-lifetime reactive state: the environment signal and the
-    /// menu bar's rebuild effect. Disposed at shutdown.
+    /// Owns app-lifetime reactive state: the menu bar's rebuild effect.
+    /// Disposed at shutdown.
     app_scope: Option<Scope>,
+    /// Owns the signals of the platform ([`init_signals`]), for as long.
+    signals_scope: Option<Scope>,
     environment: Option<Signal<Environment>>,
     /// The user's calendar locale, while a mounted date picker follows it,
     /// and how many do.
     calendar_locale: Option<Signal<Option<Rc<CalendarLocale>>>>,
     calendar_locale_users: Rc<Cell<usize>>,
+    /// Counts how often the backend's metrics were set
+    /// ([`use_metrics_changes`]).
+    metrics_changes: Option<Signal<u64>>,
     /// The next menu item id; shared with menu lowering, which runs app
     /// code and so cannot hold the core borrowed.
     next_menu_item: Rc<Cell<u64>>,
@@ -404,9 +409,11 @@ impl PresentationState {
     pub(crate) fn take_for_shutdown(&mut self) -> PresentationState {
         PresentationState {
             app_scope: self.app_scope.take(),
+            signals_scope: self.signals_scope.take(),
             environment: self.environment.take(),
             calendar_locale: self.calendar_locale.take(),
             calendar_locale_users: self.calendar_locale_users.clone(),
+            metrics_changes: self.metrics_changes.take(),
             next_menu_item: self.next_menu_item.clone(),
             menu_items: std::mem::take(&mut self.menu_items),
             shown_bar: self.shown_bar.take(),
@@ -494,22 +501,38 @@ impl PresentationState {
     }
 }
 
-/// Create the app-lifetime scope and the environment signal. Called by
-/// `UiCore::init` before any window is built, so `use_environment` works
-/// while building.
-pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
-    let (scope, (env, locale, insets)) = create_scope(|| {
+/// Create the signals that views read of the platform, unless they are there:
+/// before anything is built, which for an ops client is before
+/// [`init_app`]. What is built without them never hears of a change. Their
+/// scope is a root: the core that runs what asks for them may be another one.
+pub(crate) fn init_signals(host: &mut dyn PresentationHost) {
+    if host.presentation().signals_scope.is_some() {
+        return;
+    }
+    let make = || {
         (
             signal(Environment::default()),
             signal(None),
+            signal(0),
             signal(HashMap::<WindowId, crate::protocol::WindowInsets>::new()),
         )
-    });
+    };
+    let (scope, (env, locale, metrics, insets)) = without_scope(|| create_scope(make));
     let state = host.presentation();
-    state.app_scope = Some(scope);
+    state.signals_scope = Some(scope);
     state.environment = Some(env);
     state.calendar_locale = Some(locale);
+    state.metrics_changes = Some(metrics);
     state.chrome.insets = Some(insets);
+}
+
+/// Create the app-lifetime scope. Called by `UiCore::init` before any window
+/// is built, so `use_environment` works while building.
+pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
+    init_signals(host);
+    let (scope, ()) = create_scope(|| ());
+    let state = host.presentation();
+    state.app_scope = Some(scope);
     state.chrome.set_reopen(reopen);
 }
 
@@ -539,9 +562,11 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
     }
     state.environment = None;
     state.calendar_locale = None;
+    state.metrics_changes = None;
     state.batch_animation = None;
     drop(std::mem::take(&mut state.chrome));
-    if let Some(scope) = state.app_scope.take() {
+    let scopes = [state.app_scope.take(), state.signals_scope.take()];
+    for scope in scopes.into_iter().flatten() {
         dispose_scope(scope);
     }
     drop(state.take_parked());
@@ -1192,7 +1217,7 @@ pub(crate) fn take_alert(
     Some((alert.callback, answer))
 }
 
-/// The environment signal (created by [`init_app`]; gone after shutdown).
+/// The environment signal (created by [`init_signals`]; gone after shutdown).
 pub(crate) fn environment_signal(host: &mut dyn PresentationHost) -> Option<Signal<Environment>> {
     host.presentation().environment
 }
@@ -1241,6 +1266,29 @@ pub(crate) fn refresh_calendar_locale() {
     };
     let now = metrics.calendar_locale();
     batch(|| locale.set(Some(Rc::new(now))));
+}
+
+/// Tracks the backend setting its metrics again, for what reads one that no
+/// theme holds (a table's inset).
+pub(crate) fn use_metrics_changes() -> impl Fn() + Clone + 'static {
+    let changes =
+        crate::runtime::with_current_host(|host, _, _| host.presentation().metrics_changes);
+    let changes = changes.flatten();
+    move || {
+        if let Some(changes) = changes {
+            changes.get();
+        }
+    }
+}
+
+/// The backend set its metrics. Call it with the core current and not
+/// borrowed.
+pub(crate) fn metrics_changed() {
+    let changes =
+        crate::runtime::with_current_host(|host, _, _| host.presentation().metrics_changes);
+    if let Some(changes) = changes.flatten() {
+        batch(|| changes.update(|n| *n += 1));
+    }
 }
 
 /// An animation for [`with_animation`](crate::with_animation): a duration and a timing curve.

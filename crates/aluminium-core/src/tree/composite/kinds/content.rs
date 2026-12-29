@@ -469,12 +469,12 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         if let Some(gap) = length(c, "gap") {
             list = list.gap(gap);
         }
-        // Reports the user's selections, not the client's.
-        let selected =
-            c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
+        let selected = |one| {
+            c.row_selection::<RecordItem>(one, |r| &r.item.key, |r| r.item.row.disabled)
+        };
         match c.choice("selection").as_str() {
-            "Multiple" => list = list.multi_selection(selected),
-            "Single" => list = list.selection(single_of(selected)),
+            "Multiple" => list = list.multi_selection(selected(false)),
+            "Single" => list = list.selection(single_of(selected(true))),
             _ => {}
         }
         if let Some(empty) = c.first("empty").map(Rc::new) {

@@ -383,7 +383,16 @@ from it.
   `ACTIVATED`, `DISMISSED`, and `CONTENT` (split, navigation, title and
   page messages), plus the controls' own (`TOGGLED`, `TEXT`, ...). A bound
   prop's change made by the binding is not reported back, nor is a value
-  settling at mount. A text composite (`TextInput`, `SecureInput`,
+  settling at mount. `Selected` follows one rule for `List`, `Table` and
+  `Sidebar`: after each batch the keys the list has selected are compared, as
+  sets, with those the binding asked for. If they differ there is one
+  `Selected` with what the list has, so a key without a row (or with a
+  disabled one) is refused once and is not selected when its row comes later.
+  A list or table reports a selected row that goes as well; a `Sidebar` keeps
+  its destination while only its `items` change, so one that a filter hides
+  is still the page shown. Writing the keys that a list or sidebar has already
+  is no fresh request: it is accepted and nothing is said, also of a
+  destination that a filter hides. A text composite (`TextInput`, `SecureInput`,
   `SearchField`) reports its editor's `seq` and `composing`, and takes
   `SetText` on its own id with the same stale-write rule as a primitive.
   `Focus` on a composite's id focuses its control, wherever its owner

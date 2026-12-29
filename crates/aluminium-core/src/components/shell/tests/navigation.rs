@@ -1018,7 +1018,8 @@ fn a_plain_count_on_the_selected_row_reads_in_the_label_colour() {
 /// On a selected macOS sidebar row, a kit's count takes the colour solved on
 /// the fill the row draws: the selected label on the accent while the list
 /// has focus, the label on the pressed wash while it has not. A preset's
-/// count keeps the label in both.
+/// does the same: its label on its own accent fill was 3.6:1 in light and
+/// the reverse of the title beside it (W6-BF).
 #[test]
 fn a_selected_rows_count_reads_on_its_fill_in_a_kit() {
     use crate::components::content::tags::{LIST, LIST_ROW};
@@ -1084,7 +1085,9 @@ fn a_selected_rows_count_reads_on_its_fill_in_a_kit() {
     let preset = Theme::macos().with_color(ColorToken::Label, Rgba::rgb(1, 2, 3));
     let (unfocused, focused) = looks(preset, Appearance::Light);
     assert_eq!(unfocused.0, Rgba::rgb(1, 2, 3));
-    assert_eq!(focused.0, Rgba::rgb(1, 2, 3));
+    let on_accent = Theme::macos().resolve(ColorToken::SelectedLabel, Appearance::Light);
+    assert_eq!(focused.0, on_accent.placeholder_rgba());
+    assert!(contrast_ratio(focused.0, focused.1) >= 4.5, "{focused:?}");
 }
 
 /// Each pane's content can read the width it is shown at, which is the

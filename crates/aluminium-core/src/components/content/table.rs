@@ -186,7 +186,8 @@ impl SortOrder {
 #[derive(Clone, PartialEq, Debug, Default)]
 #[non_exhaustive]
 pub struct TableLayout {
-    /// Each resized column's width, by column id.
+    /// Each resized column's width, by column id. A `min` and `max` the app
+    /// gives a flexible column hold for it.
     pub widths: Vec<(String, f32)>,
     /// The columns' order, by id; empty for the declared order.
     pub order: Vec<String>,
@@ -230,8 +231,19 @@ pub enum TableColumnWidth {
     /// This width.
     Fixed(Length),
     /// Between `min` and `max`, sharing the width left with the other
-    /// flexible columns. `None` for each takes it from the content: `min`
-    /// fits the title and the sort mark.
+    /// flexible columns: each has its `ideal` width and an equal part of
+    /// what the table has beyond that, or gives up a part of what it lacks,
+    /// so the columns end at the table's edge. A table too narrow for every
+    /// `min` scrolls sideways. `None` for each takes it from the content:
+    /// `min` fits the title and the sort mark, and `ideal` is twice that.
+    /// That `min` is a default and no bound: an `ideal` or `max` given here,
+    /// and a width in the [`TableLayout`], win over it. A `min` given here
+    /// wins over all of them.
+    ///
+    /// A width the user gives a column stays until the layout forgets it
+    /// ([`Table::layout`]); the flexible columns after it make up the
+    /// difference, then those before it if the last column would end up
+    /// outside the table.
     Flexible {
         min: Option<Length>,
         ideal: Option<Length>,
@@ -695,6 +707,8 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     /// are inset in its box as the composed list's are, while its empty
     /// state takes the whole box as the composed one's does (`lists-pair`).
     pub inset: Option<crate::theme::Space>,
+    /// Told the table's width whenever layout changes it.
+    pub shown_width: Option<Signal<f32>>,
 }
 
 /// A row's hosted views, by column.
@@ -715,6 +729,11 @@ thread_local! {
     /// How many popovers the table that was last told of one holds rows for.
     pub(crate) static HELD: StdCell<usize> = const { StdCell::new(0) };
 }
+
+/// The state the backend draws a hosted cell's row in, for the colours of
+/// what is in it: context of the cell's scope. Tracked when read.
+#[derive(Clone)]
+pub(crate) struct HostedRowState(pub(crate) Rc<dyn Fn() -> crate::theme::ControlState>);
 
 struct Native<T: 'static, K: 'static> {
     core: RefCell<RowsCore<K>>,
@@ -785,6 +804,11 @@ struct Native<T: 'static, K: 'static> {
     cell_scopes: RefCell<HashMap<crate::protocol::CellKey, crate::reactive::Scope>>,
     /// The fallback that settles rows unpinned by focus leaving the table.
     settle_timer: RefCell<Option<crate::timer::IntervalHandle>>,
+    /// The keyboard focus, as the backends draw a selection by it: whether
+    /// the table has it, or (`focus_within`) a control in one of its cells.
+    focused: Signal<bool>,
+    /// Counts the writes of the selection, which hosted cells follow.
+    selections: Signal<usize>,
     /// Popovers anchored in hosted cells, by row, and whether each is
     /// still open: their rows are pinned (`Pin::Popover`) until they close.
     popovers: RefCell<Vec<(crate::protocol::RowId, IsOpen)>>,
@@ -949,10 +973,60 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         if let Some(old) = self.cell_scopes.borrow_mut().insert(cell, scope) {
             crate::reactive::dispose_scope(old);
         }
+        let state = self.row_state(cell.row);
+        let build: Rc<dyn Fn() -> View> = Rc::new(move || {
+            crate::reactive::provide_context(state.clone());
+            build()
+        });
         let Some(root) = self.handle.mount_cell(cell, self.scope, build) else {
             return;
         };
         self.cells.borrow_mut().insert(cell, root);
+    }
+
+    /// The state `row` is drawn in, as [`HostedRowState`] says.
+    fn row_state(self: &Rc<Self>, row: crate::protocol::RowId) -> HostedRowState {
+        use crate::theme::ControlState;
+        let native = Rc::downgrade(self);
+        let last = StdCell::new(ControlState::Rest);
+        HostedRowState(Rc::new(move || {
+            let Some(native) = native.upgrade() else {
+                return last.get();
+            };
+            native.selections.get();
+            native.changes.get();
+            // The core is busy while it mounts: this runs again after.
+            let state = untrack(|| {
+                let mut core = native.core.try_borrow_mut().ok()?;
+                let index = core.index_of_id(row)?;
+                Some(match core.selection().contains(index) {
+                    _ if !core.is_enabled(index, &*native) => ControlState::Disabled,
+                    true => ControlState::Selected,
+                    false => ControlState::Rest,
+                })
+            });
+            let state = match state.unwrap_or(last.get()) {
+                // A selection without the focus is the style's `pressed`.
+                ControlState::Selected if !native.focused.get() => ControlState::Pressed,
+                state => state,
+            };
+            last.set(state);
+            state
+        }))
+    }
+
+    /// Follow the keyboard focus into and out of the table and its cells.
+    fn follow_focus(&self, event: &Event) {
+        let Event::FocusChanged { id, focused } = event else {
+            return;
+        };
+        // Windows draws the focused selection for the table's own focus
+        // only; AppKit and GTK for one inside it too.
+        let own = Some(*id) == self.table();
+        let follows = own || mounting_platform() != crate::theme::Platform::Windows;
+        if follows && self.focused.get_untracked() != *focused {
+            self.focused.set(*focused);
+        }
     }
 
     /// The content of `changed` is not what was measured: size their rows
@@ -1237,9 +1311,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             self.count.set(count);
         }
         self.changes.update(|n| *n += 1);
-        if changed {
-            self.write_selection();
-        }
+        self.selection_after(changed);
         self.publish_visible();
     }
 
@@ -1304,6 +1376,39 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         core.store_edits(edits, rule, reorder, &**self, out)
     }
 
+    /// The keys the app's signal holds now. Untracked.
+    fn app_keys(&self) -> Vec<K> {
+        untrack(|| match self.selection {
+            Selection::None => Vec::new(),
+            Selection::Single(sig) => sig.get().into_iter().collect(),
+            Selection::Multiple(sig) => sig.get(),
+        })
+    }
+
+    /// The rows changed, and with them the core's selection (`changed`). A
+    /// selection the app set in the same update is the last word, though
+    /// its effect has not run yet: it is taken on the new rows, not
+    /// overwritten with what is left of the one before.
+    fn selection_after(self: &Rc<Self>, changed: bool) {
+        let seen = {
+            let written = self.written_keys.borrow();
+            let written = written.as_deref().unwrap_or_default();
+            untrack(|| match self.selection {
+                Selection::None => true,
+                Selection::Single(sig) => sig.with(|key| key.as_slice() == written),
+                Selection::Multiple(sig) => sig.with(|keys| *keys == written),
+            })
+        };
+        if !seen {
+            // The rows' indexes are not those of the last write.
+            *self.written.borrow_mut() = Some(self.core.borrow().selected());
+            self.app_selected(self.app_keys());
+        }
+        if changed || !seen {
+            self.write_selection();
+        }
+    }
+
     /// The app's selection signal changed: select its keys.
     fn app_selected(self: &Rc<Self>, keys: Vec<K>) {
         if self.table().is_none() {
@@ -1315,7 +1420,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
         let mut rows: Vec<u32> = keys.iter().filter_map(|k| self.index_of(k)).collect();
         rows.sort_unstable();
-        if self.written.borrow().as_ref() == Some(&rows) {
+        let all = keys.iter().all(|k| self.index_of(k).is_some());
+        if all && self.written.borrow().as_ref() == Some(&rows) {
+            // The same rows, said otherwise (another order): seen.
+            *self.written_keys.borrow_mut() = Some(keys);
             return;
         }
         let lead = match self.selection {
@@ -1340,6 +1448,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     fn write_selection(&self) {
         let rows = self.core.borrow().selected();
         *self.written.borrow_mut() = Some(rows.clone());
+        self.selections.update(|n| *n += 1);
         match self.selection {
             Selection::None => {}
             Selection::Single(sig) => {
@@ -1411,9 +1520,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             .rows_changed(&ids, info, &**self, &mut out);
         self.apply(out);
         self.changes.update(|n| *n += 1);
-        if changed {
-            self.write_selection();
-        }
+        self.selection_after(changed);
     }
 
     fn mounted(self: &Rc<Self>, taken_over: Option<crate::rows::core::Carried>) {
@@ -1422,6 +1529,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         };
         let me: Rc<dyn WidgetOwner> = Rc::new(Owner(Rc::downgrade(self)));
         self.handle.own(me);
+        // A widget taken over from an earlier build may have the focus.
+        if self.handle.is_focused() != self.focused.get_untracked() {
+            self.focused.update(|f| *f = !*f);
+        }
         let keys = self.pending.borrow_mut().take().unwrap_or_default();
         let mut out = Vec::new();
         {
@@ -1434,11 +1545,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.apply(out);
         self.handle.set_carried(self.revision.clone());
         // The app's selection, now that rows have ids.
-        let selected: Vec<K> = untrack(|| match self.selection {
-            Selection::None => Vec::new(),
-            Selection::Single(sig) => sig.get().into_iter().collect(),
-            Selection::Multiple(sig) => sig.get(),
-        });
+        let selected = self.app_keys();
         if !selected.is_empty() {
             self.app_selected(selected);
         }
@@ -1561,6 +1668,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 self.core.borrow_mut().hosted_widget(widget, cell.row, true);
             }
         }
+        self.follow_focus(&event);
         let mut out = Vec::new();
         let fx = self.core.borrow_mut().event(&event, &**self, &mut out);
         self.apply(out);
@@ -1767,6 +1875,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         menu_selects,
         after_rows,
         inset,
+        shown_width,
     } = parts;
     let mode = match selection.mode() {
         SelectionMode::None => crate::protocol::TableSelection::None,
@@ -1823,6 +1932,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         row_scopes: RefCell::default(),
         cell_scopes: RefCell::default(),
         settle_timer: RefCell::new(None),
+        focused: signal(false),
+        selections: signal(0),
         popovers: RefCell::default(),
         menu_target: RefCell::new(None),
         dirty: dirty.clone(),
@@ -1935,7 +2046,15 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                 if *last.borrow() != now {
                     *last.borrow_mut() = now.clone();
                     let columns = column_ids(&now);
-                    *native.widths.borrow_mut() = column_widths(&now);
+                    let widths: Vec<(ColumnId, f32)> = column_widths(&now);
+                    let narrower_or_wider = widths.iter().any(|w| {
+                        native
+                            .widths
+                            .borrow()
+                            .iter()
+                            .any(|o| o.0 == w.0 && o.1 != w.1)
+                    });
+                    *native.widths.borrow_mut() = widths;
                     native.rows_geometry.set((now.row_height, now.row_gap));
                     native.handle.emit_all(vec![Mutation::SetProp {
                         id,
@@ -1947,6 +2066,10 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                         .core
                         .borrow_mut()
                         .set_columns(columns, &*native, &mut out);
+                    // Text in a view wraps at the new widths.
+                    if narrower_or_wider {
+                        native.core.borrow_mut().widths_changed(&mut out);
+                    }
                     // Hosted cells take their columns' new widths.
                     native.size_rows(None, &mut out);
                     native.apply(out);
@@ -2001,6 +2124,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         el.props.push(Prop::AccessibilityIdentifier(id));
     }
     el.interaction.focus_handle = Some(handle);
+    el.interaction.shown_width = shown_width;
     if let Some(menu) = context_menu {
         let native = native.clone();
         el.handlers.context_menu = Some(crate::view::presentation::ContextMenuSource {
@@ -2740,11 +2864,20 @@ fn column_widths<T>(
                 }
                 TableColumnWidth::Fit => (least, least, None),
                 TableColumnWidth::Flexible { min, ideal, max } => {
-                    let min = min.map_or(least, |l| l.resolve(t));
+                    let set = min.map(|l| l.resolve(t));
+                    let ideal = ideal.map(|l| l.resolve(t));
+                    let max = max.map(|l| l.resolve(t));
+                    // What the title needs is a default: the app's own
+                    // numbers win over it.
+                    let own = max.into_iter().chain(ideal).fold(least, f32::min);
+                    let min = set.unwrap_or(own);
+                    // The least wins over the most.
+                    let max = max.map(|max| max.max(min));
                     // No token names a column's ideal width: twice what
                     // the title needs, so a flexible column has room.
-                    let ideal = ideal.map_or(min * 2.0, |l| l.resolve(t)).max(min);
-                    (min, ideal, max.map(|l| l.resolve(t)))
+                    let ideal = ideal.unwrap_or(set.unwrap_or(least) * 2.0);
+                    let ideal = super::columns::Column::bounded(min, ideal, max);
+                    (min, ideal, max)
                 }
             })
         })
@@ -2787,13 +2920,28 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
     let sort = sort.unwrap_or_else(|| signal(None));
     // The columns' widths and order live in a layout: the app's, or one
     // of the table's own, so hosted cells follow a resize either way.
-    let layout = Some(layout.unwrap_or_else(|| signal(TableLayout::default())));
+    let layout = layout.unwrap_or_else(|| signal(TableLayout::default()));
     let sortable: Vec<bool> = columns
         .iter()
         .map(|c| c.sortable && (c.sort_by.is_some() || sort_mode == SortMode::App))
         .collect();
     let sidebar = style == super::list::ListStyle::Sidebar;
     let widths = column_widths(&columns, &sortable, sidebar);
+    // The table's width as laid out, which the flexible columns share.
+    let shown_width = signal(0.0f32);
+    let flexible: Vec<bool> = columns
+        .iter()
+        .map(|c| matches!(c.width, TableColumnWidth::Flexible { .. }))
+        .collect();
+    // The columns whose least width is the app's, not the title's.
+    let least_set: Vec<bool> = columns
+        .iter()
+        .map(|c| matches!(c.width, TableColumnWidth::Flexible { min: Some(_), .. }))
+        .collect();
+    let leasts = Rc::new(RefCell::new(
+        widths.iter().map(|w| w.0).collect::<Vec<f32>>(),
+    ));
+    let shares: Rc<RefCell<super::columns::Widths>> = Rc::default();
     // `Fit` columns grow to the widest cell built so far: what the rows'
     // building measured (`grown`), then the model's widths (`fit`).
     let fits: Vec<usize> = columns
@@ -2877,10 +3025,73 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             spec
         })
         .collect();
+    let look: Rc<dyn Fn() -> Option<crate::protocol::TableLook>> = {
+        let (theme, platform) = (theme.clone(), mounting_platform());
+        Rc::new(move || super::list::table_look(&theme, super::list::ListStyle::Plain, platform))
+    };
+    let table_style = match style {
+        super::list::ListStyle::Sidebar => crate::protocol::TableStyle::Sidebar,
+        super::list::ListStyle::Pane => crate::protocol::TableStyle::Pane,
+        _ => crate::protocol::TableStyle::Plain,
+    };
+    // What the backend keeps of the width: a native style's padding round
+    // the rows, and a scroll bar that takes room.
+    let kept = {
+        let look = look.clone();
+        let last = StdCell::new(0.0);
+        let changes = crate::view::presentation::use_metrics_changes();
+        move || {
+            changes();
+            let look = look();
+            // The core may be busy with the change this follows.
+            let now = crate::runtime::with_current_host(|host, _, _| host.metrics());
+            last.set(now.map_or(last.get(), |m| m.table_inset(table_style, look.as_ref())));
+            last.get()
+        }
+    };
+    // The columns as the sharing takes them, now: a width in the layout is
+    // the column's own.
+    let sharing = {
+        let (ids, specs) = (ids.clone(), specs.clone());
+        move |layout: &TableLayout| -> Vec<super::columns::Column> {
+            let own = |id: &String| layout.widths.iter().find(|(c, _)| c == id).map(|w| w.1);
+            let column = |i: usize, spec: &TableColumnSpec| {
+                let set = own(&ids[i].0);
+                // A width kept from before is within the bounds the app gives
+                // the column now. The title's own width is no such bound: the
+                // layout says what the user chose. The user may go back to the
+                // least the column has had since.
+                let least = match set {
+                    Some(width) if flexible[i] && !least_set[i] => leasts.borrow()[i].min(width),
+                    _ => spec.min,
+                };
+                leasts.borrow_mut()[i] = least;
+                let bounded = |w: f32| match flexible[i] {
+                    true => super::columns::Column::bounded(least, w, spec.max),
+                    false => w,
+                };
+                super::columns::Column {
+                    min: least,
+                    width: match set {
+                        Some(width) => bounded(width),
+                        None => spec.width.max(fit.with(|f| f[i])),
+                    },
+                    max: spec.max,
+                    flexible: flexible[i] && set.is_none(),
+                }
+            };
+            specs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| column(i, s))
+                .collect()
+        }
+    };
     let model = {
         let ids = ids.clone();
         let metrics = metrics.clone();
         let mode = selection.mode();
+        let (shares, sharing) = (shares.clone(), sharing.clone());
         Rc::new(move || {
             let order = sort.get();
             let m = metrics();
@@ -2892,21 +3103,16 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                     }
                 }
             });
-            fit.with(|f| {
-                for (spec, w) in specs.iter_mut().zip(f) {
-                    spec.width = spec.width.max(*w);
+            let room = (shown_width.get() - kept()).max(0.0);
+            layout.with(|l| {
+                let columns = sharing(l);
+                let widths = shares.borrow_mut().in_room(&columns, &l.widths, room);
+                for ((spec, width), column) in specs.iter_mut().zip(widths).zip(columns) {
+                    spec.width = width;
+                    spec.min = column.min;
                 }
+                specs = in_layout_order(std::mem::take(&mut specs), &ids, &l.order);
             });
-            if let Some(layout) = layout {
-                layout.with(|l| {
-                    for (id, w) in &l.widths {
-                        if let Some(i) = ids.iter().position(|(c, _)| c == id) {
-                            specs[i].width = *w;
-                        }
-                    }
-                    specs = in_layout_order(specs.clone(), &ids, &l.order);
-                });
-            }
             let mut model = TableModel::new(specs, m.height);
             model.semantics = TableSemantics::Table;
             model.header = header;
@@ -2920,11 +3126,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                 Activation::SingleClick => crate::protocol::RowActivation::SingleClick,
                 _ => crate::protocol::RowActivation::DoubleClick,
             };
-            model.style = match style {
-                super::list::ListStyle::Sidebar => crate::protocol::TableStyle::Sidebar,
-                super::list::ListStyle::Pane => crate::protocol::TableStyle::Pane,
-                _ => crate::protocol::TableStyle::Plain,
-            };
+            model.style = table_style;
             model.separators = resolve_separators(separators, true, platform);
             model.sort = table_sort(order.as_ref(), &ids);
             model
@@ -2982,10 +3184,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             // In the columns' order on screen (the layout's).
             let mut table_cells: Vec<Option<TableCell>> =
                 cells.iter().map(|c| Some(c.table_cell())).collect();
-            let order = match layout {
-                Some(layout) => untrack(|| layout.with(|l| layout_positions(&ids, &l.order))),
-                None => (0..table_cells.len()).collect(),
-            };
+            let order = untrack(|| layout.with(|l| layout_positions(&ids, &l.order)));
             RowContent {
                 cells: order
                     .into_iter()
@@ -3070,7 +3269,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         }))
     };
     // Resizes and moves are kept in the layout.
-    let on_columns: Option<ColumnsFn> = layout.map(|layout| {
+    let on_columns: Option<ColumnsFn> = Some({
         let ids = ids.clone();
         Rc::new(move |event: &Event| {
             let name = |column: ColumnId| {
@@ -3080,11 +3279,21 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             };
             match *event {
                 Event::ColumnResized { column, width, .. } => {
-                    let Some(id) = name(column) else { return };
-                    layout.update(|l| match l.widths.iter_mut().find(|(c, _)| *c == id) {
+                    let Some(at) = ids.iter().position(|(_, c)| *c == column) else {
+                        return;
+                    };
+                    let mut now = untrack(|| layout.get());
+                    let id = &ids[at].0;
+                    match now.widths.iter_mut().find(|(c, _)| c == id) {
                         Some(entry) => entry.1 = width,
-                        None => l.widths.push((id, width)),
-                    });
+                        None => now.widths.push((id.clone(), width)),
+                    }
+                    let order = layout_positions(&ids, &now.order);
+                    let columns = untrack(|| sharing(&now));
+                    let mut shares = shares.borrow_mut();
+                    shares.resized(&columns, &order, at, columns[at].width, &now.widths);
+                    drop(shares);
+                    layout.set(now);
                 }
                 Event::ColumnMoved { column, to, .. } => {
                     let Some(id) = name(column) else { return };
@@ -3133,13 +3342,8 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         after_rows: Some(after_rows),
         menu_selects: style != super::list::ListStyle::Sidebar,
         inset: None,
-        look: {
-            let theme = use_theme();
-            let platform = mounting_platform();
-            Rc::new(move || {
-                super::list::table_look(&theme, super::list::ListStyle::Plain, platform)
-            })
-        },
+        look,
+        shown_width: Some(shown_width),
     };
     mount_native(parts)
 }
@@ -4158,11 +4362,10 @@ fn record_table(c: &Composite) -> View {
     if let Some(label) = c.opt_text("label") {
         table = table.label(label);
     }
-    let selected =
-        c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
+    let selected = |one| c.row_selection::<RecordRow>(one, |r| &r.key, |r| r.disabled);
     match c.choice("selection").as_str() {
-        "Multiple" => table = table.multi_selection(selected),
-        "Single" => table = table.selection(single_of(selected)),
+        "Multiple" => table = table.multi_selection(selected(false)),
+        "Single" => table = table.selection(single_of(selected(true))),
         _ => {}
     }
     if let Some(empty) = c.first("empty").map(Rc::new) {

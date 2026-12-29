@@ -26,16 +26,28 @@ pub(super) fn table_header() -> ComponentStyle {
 /// The least height of a table's column header, in points.
 pub const TABLE_HEADER_MIN: f32 = 32.0;
 
+/// The height of a table's column header under a macOS theme: AppKit's
+/// own `NSTableHeaderView`, whose titles keep AppKit's font. AppKit draws
+/// the header's line for this height and lets the rows start under it; in
+/// a taller header the line stood above the edge, a second one was drawn
+/// at it, and the first row was partly hidden beneath it (W6-BF).
+const TABLE_HEADER_MACOS: f32 = 28.0;
+
 /// The height of a table's column header, in points: one line of `body`
 /// (the theme's `TextRole::Body`, which the header's titles use) with
-/// `Space::Sm` above and below, at least [`TABLE_HEADER_MIN`].
+/// `Space::Sm` above and below, at least [`TABLE_HEADER_MIN`]. A macOS
+/// theme's is AppKit's own height, 28 points.
 ///
 /// The contract for every backend: a table with `TableModel::header`
 /// draws its header this tall inside its frame, and its rows' viewport is
 /// the frame less this height. The headless reference counts it the same
-/// way, so rows in view agree (W6-F; AppKit's `NSTableHeaderView` and
-/// GTK's column view header are sized to it in W6-G and W6-I).
+/// way, so rows in view agree (W6-F; GTK's column view header is sized to
+/// it in W6-I). On macOS the header keeps AppKit's height under every
+/// theme.
 pub fn table_header_height(theme: &Theme, body: &TypeStyle) -> f32 {
+    if theme.idiom.platform == Platform::MacOS {
+        return TABLE_HEADER_MACOS;
+    }
     (body.line_height + 2.0 * theme.space(Space::Sm)).max(TABLE_HEADER_MIN)
 }
 

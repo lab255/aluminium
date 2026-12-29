@@ -15,6 +15,7 @@ import { createScope, effect as createEffect, probe, signal as createSignal, unt
 import { schema } from './schema.js';
 import { __internals as I } from './index.js';
 import { callbackOf, register, retire } from './shell.js';
+import { NODE_TIMERS } from './cells.js';
 
 const own = (o, name) => Object.prototype.hasOwnProperty.call(o, name);
 
@@ -346,6 +347,19 @@ class Rows {
     this.warned = false;
     this.sortedBy = null;
     this.selected = undefined;
+    /** The keys that the last batch to take rows away took, and whether it
+     *  selects as well. */
+    this.gone = { batch: -1, keys: new Set(), selects: false };
+    /** The batch that last selected rows. */
+    this.selectedIn = -1;
+    /** What the core is about to say that it has left selected (see `late`):
+     *  forgotten with the next write or event of the user, or when the core has
+     *  said all that it had to (see `answered`). */
+    this.left = null;
+    /** Whether the timer that ends this runs. */
+    this.waiting = false;
+    /** Whether the app's selection was sent again since the user's last. */
+    this.again = false;
     this.sort = undefined;
     this.layout = undefined;
     this.own = {};
@@ -587,6 +601,7 @@ class Rows {
   // What is sent: every row once, then edits.
 
   write(name, json) {
+    this.left = null;
     I.emitRaw(`{"SetCompositeProp":{"id":${this.m.id},"name":"${name}","value":{"List":[${json}]}}}`, this.m.id);
   }
 
@@ -638,11 +653,59 @@ class Rows {
     entry.followed?.dispose();
     dropUnsent(entry, entry.views, null);
     this.dirty.delete(entry);
+    if (!isBound(this.how)) return;
+    const batch = I.batchNow();
+    if (this.gone.batch !== batch) this.gone = { batch, keys: new Set(), selects: this.selectedIn === batch };
+    this.gone.keys.add(entry.key);
   }
 
   drop(entry) {
     this.release(entry);
     if (this.byKey.get(entry.key) === entry) this.byKey.delete(entry.key);
+  }
+
+  /**
+   * Whether the core's selection `keys` is not the user's word, or came too
+   * late. It names a row that the app took away before it heard of it: the core
+   * drops that key with its row, and says what is left. That is not the user's
+   * doing either, so what the app has selected is sent again. The core says
+   * nothing where the batch that took the row away selects as well. Of rows that
+   * an older batch took nothing is known: a report too many does less harm than
+   * a choice of the user's that is lost.
+   */
+  late(keys) {
+    const left = this.left;
+    this.left = null;
+    const gone = keys.filter((key) => !this.byKey.has(key));
+    if (gone.length > 0) {
+      if (!this.gone.selects && gone.every((key) => this.gone.keys.has(key))) {
+        this.left = named(keys.filter((key) => this.byKey.has(key)));
+        if (!this.waiting) I.emitApart({ StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } });
+        this.waiting = true;
+      }
+      return true;
+    }
+    if (left === null || left !== named(keys)) return false;
+    const value = JSON.parse(this.selected ?? UNBOUND.selected);
+    const own = value.List.map(({ Text }) => Text);
+    if (named(own) === left) return true;
+    // Of an app's selection that went as well, the core's is what is left.
+    if (!own.some((key) => this.byKey.has(key))) return false;
+    I.selectAgain(this.m, value);
+    this.again = true;
+    return true;
+  }
+
+  /** The core has had the timer that `late` asked for, and so all before it. */
+  answered() {
+    this.waiting = false;
+    this.left = null;
+  }
+
+  /** The user did `event` in the list. A double click on a row that is gone is
+   *  as late as its first click. */
+  acted(event, payload) {
+    if (event === 'Activated' ? payload.some((key) => this.byKey.has(key)) : ACTS.has(event)) this.left = null;
   }
 
   add(item, index) {
@@ -1002,11 +1065,21 @@ function followBound(rows, name, json) {
     if (text === (rows[name] ?? UNBOUND[name])) return;
     rows[name] = text;
     const op = { SetCompositeProp: { id: rows.m.id, name, value: value ?? 'Null' } };
-    if (name === 'selected') I.emitSelection(rows.m.id, op);
-    else I.emit(op);
+    if (name === 'selected') {
+      rows.left = null;
+      rows.selectedIn = I.batchNow();
+      if (rows.gone.batch === rows.selectedIn) rows.gone.selects = true;
+      I.emitSelection(rows.m.id, op);
+    } else I.emit(op);
   });
 }
 
+/** What the user does in a list, but for selecting and activating rows. */
+const ACTS = new Set(['SortRequested', 'ColumnsChanged', 'RowMenuShown']);
+/** Whether the app has the selection in a signal. */
+const isBound = (props) => !!(props?.selection || props?.multiSelection);
+/** The keys as one text, whatever their order. */
+const named = (keys) => JSON.stringify([...keys].sort());
 const keysValue = (keys) => ({ List: keys.map((k) => ({ Text: String(k) })) });
 const direction = (d) => {
   if (d !== 'ascending' && d !== 'descending') throw new I.ViewError(`invalid sort direction ${q(d)}: expected 'ascending' or 'descending'`);
@@ -1054,7 +1127,11 @@ const adapter = {
     const tell = (name, value) => I.guard(`error in ${name} handler`, () => props[name]?.(value));
     switch (event) {
       case 'Selected': {
-        if (props.selection || props.multiSelection) rows.selected = JSON.stringify(keysValue(payload));
+        const bound = isBound(props);
+        if (bound ? rows.late(payload) : payload.some((key) => !rows.byKey.has(key))) return true;
+        // Sent back if it may have crossed what was sent again.
+        if (bound && !rows.again) rows.selected = JSON.stringify(keysValue(payload));
+        rows.again = false;
         const keys = rows.raws(payload);
         const one = keys.length ? keys[0] : null;
         props.multiSelection?.set(keys);

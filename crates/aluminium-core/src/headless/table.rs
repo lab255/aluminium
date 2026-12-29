@@ -32,6 +32,8 @@ pub struct HeadlessTable {
     /// The heights it was given, by index, also for released rows: the
     /// exceptions to the estimate.
     heights: BTreeMap<u32, f32>,
+    /// How often it was told to forget them.
+    forgotten: usize,
     /// The selection as the backend holds it, at `revision`.
     pub selection: Vec<RowRange>,
     pub lead: Option<u32>,
@@ -652,8 +654,15 @@ impl HeadlessTable {
     fn forget_heights(&mut self) {
         self.ensure_anchor();
         self.heights.clear();
+        self.forgotten += 1;
         self.restore_anchor();
         self.dirty = true;
+    }
+
+    /// How often it was told to forget the heights (`ForgetRowHeights`).
+    #[cfg(test)]
+    pub(crate) fn forgotten(&self) -> usize {
+        self.forgotten
     }
 
     fn select(&mut self, id: WidgetId, ranges: Vec<RowRange>, lead: Option<u32>) {
