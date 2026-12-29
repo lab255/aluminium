@@ -248,7 +248,7 @@ impl Shared {
 
 /// Whether `view` or a view in it is the first responder. In a web view it is
 /// one of WebKit's own.
-fn holds_focus(view: &UIView) -> bool {
+pub(super) fn holds_focus(view: &UIView) -> bool {
     view.isFirstResponder() || view.subviews().iter().any(|v| holds_focus(&v))
 }
 

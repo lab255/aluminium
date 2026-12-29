@@ -154,7 +154,13 @@ impl ScriptDialog {
     /// The page's message, with a last line that says how much of a very long
     /// one is left out, and whether any is.
     pub fn message(&self) -> (String, bool) {
+        self.message_on(usize::MAX)
+    }
+
+    /// [`ScriptDialog::message`] with at most `most` of the page's own lines.
+    pub fn message_on(&self, most: usize) -> (String, bool) {
         let (mut message, omitted) = shown_text(&self.message, false);
+        let omitted = omitted + cut_lines(&mut message, most);
         if omitted > 0 {
             message.push_str(&format!("\n… {omitted} more characters not shown"));
         }
@@ -417,6 +423,17 @@ fn shown_text(text: &str, single_line: bool) -> (String, usize) {
     (result, omitted)
 }
 
+/// Leave the first `most` lines of `text`; how many characters go, with the
+/// line breaks.
+fn cut_lines(text: &mut String, most: usize) -> usize {
+    let Some((end, _)) = text.match_indices('\n').nth(most.saturating_sub(1)) else {
+        return 0;
+    };
+    let omitted = text[end..].chars().count();
+    text.truncate(end);
+    omitted
+}
+
 /// The marks that are part of `c`.
 fn own_marks(c: char, marks: &NSCharacterSet) -> usize {
     if c.is_ascii() {
@@ -492,6 +509,19 @@ mod tests {
             let narrow = shown(whole, 50000, 0, 12);
             assert_eq!(narrow.replace('\n', ""), format!("https://{whole}:50000"));
         }
+    }
+
+    #[test]
+    fn a_message_of_many_lines_is_cut() {
+        let cut = |text: &str, most| {
+            let mut text = text.to_owned();
+            let omitted = cut_lines(&mut text, most);
+            (text, omitted)
+        };
+        assert_eq!(cut("a\nb\nc", 3), ("a\nb\nc".into(), 0));
+        assert_eq!(cut("a\nb\nc", 2), ("a\nb".into(), 2));
+        assert_eq!(cut("a\nb\nc", usize::MAX), ("a\nb\nc".into(), 0));
+        assert_eq!(cut(&"\n".repeat(9), 4), ("\n".repeat(3), 6));
     }
 
     #[test]

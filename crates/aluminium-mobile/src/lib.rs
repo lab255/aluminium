@@ -50,7 +50,7 @@
 //! | Text measurement (`NSString` bounding rects, system font) | Implemented |
 //! | Rotation / split-view resizes → `WindowResized` | Implemented (`viewDidLayoutSubviews`) |
 //! | On-screen keyboard → `WindowResized` | Implemented; not while the focus is in a web page, which WebKit moves itself |
-//! | Web views (`WKWebView`) | Implemented, over `aluminium-apple-web`; a page's `alert`, `confirm` and `prompt` are `UIAlertController`s |
+//! | Web views (`WKWebView`) | Implemented, over `aluminium-apple-web`; a page's `alert` and `confirm` are `UIAlertController`s, its `prompt` a view like one |
 //! | Safe-area handling (content view inset from notch/home indicator) | Implemented |
 //! | Test driver ([`run_tests`], [`IosTestDriver`]) | Runs the conformance scenarios in the simulator (`tests/conformance/ios/run-simulator.sh`) |
 //! | Android backend | **Design only** — JNI → `android.widget` mapping in `README.md`, no code |
@@ -76,4 +76,6 @@ mod ios_metrics;
 mod rules;
 
 #[cfg(target_os = "ios")]
-pub use ios::{launch, run_tests, IosBackend, IosTestDriver, PageDialogSnapshot};
+pub use ios::{
+    launch, run_tests, IosBackend, IosTestDriver, PageDialogPlaces, PageDialogSnapshot, PromptInput,
+};

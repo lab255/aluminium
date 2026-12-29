@@ -60,13 +60,13 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   web view stay covered meanwhile. Safari's Web Inspector can open the page
   only with this crate's `web-inspector` feature, off by default, in a build
   with debug assertions (iOS 16.4).
-* A page's `alert`, `confirm` and `prompt` are `UIAlertController`s over the
-  web view's window, one at a time (`src/ios/dialog.rs`). Limits, the offer to
-  stop them and the answers are macOS's; `docs/BACKEND_CONTRACT.md` has them.
-  An alert has no checkbox, so the offer is a button, which also cancels.
-  A `prompt` names the page's origin twice: in the title, and in the line above
-  the field, which stays in sight when a long message has scrolled the title
-  away. A dialog that UIKit takes down with a controller below it is cancelled.
+* A page's `alert` and `confirm` are `UIAlertController`s over the web view's
+  window, one at a time (`src/ios/dialog.rs`). A `prompt` is a view of this
+  crate's that looks the same (`src/ios/prompt.rs`): it decides what stays in
+  sight and when an answer counts. Limits, the offer to stop them and the
+  answers are macOS's; `docs/BACKEND_CONTRACT.md` has them. An alert has no
+  checkbox, so the offer is a button, which also cancels. An alert that UIKit
+  takes down with a controller below it is cancelled.
 * A file input is WebKit's own: its menu, and the photo and document pickers.
   The menu can offer the camera on a device, so any app whose pages can have a
   file input needs `NSCameraUsageDescription` in its `Info.plist`, also if it
