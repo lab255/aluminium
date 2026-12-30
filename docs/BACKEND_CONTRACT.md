@@ -3341,7 +3341,11 @@ A click ends with the release, and only there does it activate a row: on the
 row that was pressed, if that one is still there under the same id. A release
 on another row, or on none, activates nothing; back on the row that was
 pressed it is a click, as with a button. The selection may come before the
-release: AppKit selects at the press, the others at the release.
+release: AppKit selects at the press, the others at the release. A list the
+core composes of surfaces keeps the same rule by itself, from the row's
+`Down` and `Up` ([Pointer events](#pointer-events)): it selects at the press,
+and activates at the `Up` whose place is on the row, in view and not on a
+control in it. After a `Cancel` there is no `Up`, and so no click.
 
 **Return.** A focused table claims plain Return only while `TableActivates`
 is true; otherwise the key goes on to the default button. The core updates
