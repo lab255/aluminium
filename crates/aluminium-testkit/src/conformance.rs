@@ -678,7 +678,10 @@ pub fn scenarios() -> Vec<Scenario> {
     .into_iter()
     // W6-C: the table scenarios.
     .chain(tables::scenarios())
-    .chain([toolbar_behind_dialog()])
+    .chain([
+        toolbar_behind_dialog(ModalToolbar::Blocked),
+        toolbar_behind_dialog(ModalToolbar::Active),
+    ])
     .chain(
         crate::examples::ALL
             .iter()
@@ -687,10 +690,15 @@ pub fn scenarios() -> Vec<Scenario> {
     .collect()
 }
 
-/// The toolbar is behind a dialog, and runs nothing until it closes.
-fn toolbar_behind_dialog() -> Scenario {
-    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
-    Scenario::new("toolbar-behind-dialog", || {
+/// The toolbar is behind a dialog, and runs nothing until it closes, unless
+/// the dialog says that it does.
+fn toolbar_behind_dialog(toolbar_is: ModalToolbar) -> Scenario {
+    use aluminium_core::view::{ModalOverlay, OverlayHandle, OverlayPlacement};
+    let (name, meanwhile) = match toolbar_is {
+        ModalToolbar::Active => ("toolbar-active-behind-dialog", "Delete, Pin, "),
+        _ => ("toolbar-behind-dialog", ""),
+    };
+    Scenario::new(name, move || {
         let ran = signal(String::new());
         let run = move |name: &'static str| move || ran.update(|all| *all += &format!("{name}, "));
         let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
@@ -698,7 +706,7 @@ fn toolbar_behind_dialog() -> Scenario {
             let shown = shown.clone();
             let open = Button::new("Open").on_click(move || {
                 let close = shown.clone();
-                let notice = show_modal_overlay(OverlayPlacement::Center, move || {
+                let notice = ModalOverlay::new(OverlayPlacement::Center, move || {
                     let close = close.clone();
                     let done = move || {
                         let notice = close.borrow_mut().take();
@@ -706,6 +714,7 @@ fn toolbar_behind_dialog() -> Scenario {
                     };
                     Button::new("Done").on_click(done).into()
                 });
+                let notice = notice.toolbar(toolbar_is).show();
                 *shown.borrow_mut() = Some(notice);
             });
             let said = Text::dynamic(move || format!("ran {}", ran.get()));
@@ -726,11 +735,11 @@ fn toolbar_behind_dialog() -> Scenario {
     .click_toolbar_item("Delete")
     .click_toolbar_item("Pin")
     .wait(300)
-    .expect_shown("ran Delete, ")
+    .expect_shown(&format!("ran Delete, {meanwhile}"))
     .click("Done")
     .click_toolbar_item("Pin")
     .click_toolbar_item("Delete")
-    .expect_shown("ran Delete, Pin, Delete, ")
+    .expect_shown(&format!("ran Delete, {meanwhile}Pin, Delete, "))
 }
 
 /// `FocusWindow` (wave 5 B2): a window's button opens a second window and

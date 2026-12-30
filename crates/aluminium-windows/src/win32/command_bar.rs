@@ -69,9 +69,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    CornerRadii, Event, Icon, Key, MenuItemId, MenuPresentation, Modifiers, NativeMenu,
-    NativeMenuEntry, NativeMenuItem, NativeToolbar, NativeToolbarItem, Rgba, ToolbarItemId,
-    ToolbarItemKind, WindowId,
+    CornerRadii, Event, Icon, Key, MenuItemId, MenuPresentation, ModalToolbar, Modifiers,
+    NativeMenu, NativeMenuEntry, NativeMenuItem, NativeToolbar, NativeToolbarItem, Rgba,
+    ToolbarItemId, ToolbarItemKind, WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 
@@ -192,10 +192,12 @@ pub(super) struct CommandBar {
     edit_brushes: Vec<(Rgba, HBRUSH)>,
     /// The bar's size in pixels as last placed.
     pub(super) size_px: (i32, i32),
-    /// A modal surface covers the window (`keyboard::topmost_modal`, a
-    /// core dialog): the bar is dimmed by the smoke the drawn alert dims
-    /// the window with (R5-W17), its search fields too.
+    /// A modal surface covers the bar (`keyboard::over_toolbar`, a core
+    /// dialog): it is dimmed by the smoke the drawn alert dims the window
+    /// with (R5-W17).
     pub(super) dimmed: bool,
+    /// Its search fields are, which any modal surface covers.
+    pub(super) fields_dimmed: bool,
 }
 
 /// One search item's field: a borderless `EDIT`, a sibling of the bar.
@@ -615,6 +617,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             font_dpi: 0,
             edit_brushes: Vec::new(),
             dimmed: false,
+            fields_dimmed: false,
             size_px: (0, 0),
         });
     }
@@ -1500,24 +1503,24 @@ fn sync_scrims(shared: &Shared) {
         let Ok(mut st) = shared.state.try_borrow_mut() else {
             return;
         };
-        let modal: Vec<(u32, bool)> = st
+        let over: Vec<_> = st
             .windows
             .keys()
-            .map(|id| {
-                (
-                    *id,
-                    super::keyboard::topmost_modal(&st, WindowId(*id)).is_some(),
-                )
-            })
+            .map(|id| (*id, super::keyboard::over_toolbar(&st, WindowId(*id))))
             .collect();
         let mut changed = Vec::new();
-        for (id, covered) in modal {
+        for (id, over) in over {
+            let covered = !ModalToolbar::lets_through(over, false);
+            let fields = !ModalToolbar::lets_through(over, true);
             let Some(bar) = st.windows.get_mut(&id).and_then(|w| w.bar.as_mut()) else {
                 continue;
             };
             if bar.dimmed != covered {
                 bar.dimmed = covered;
                 changed.push(bar.hwnd);
+            }
+            if bar.fields_dimmed != fields {
+                bar.fields_dimmed = fields;
                 changed.extend(bar.searches.iter().map(|f| f.edit));
             }
         }
@@ -2284,7 +2287,8 @@ fn bar_message(
         WM_GETOBJECT => super::command_bar_uia::get_object(shared, hwnd, wparam, lparam),
         WM_MOUSEMOVE => {
             // Behind a modal surface nothing in the bar lights up.
-            let slot = slot_at(shared, window, lparam).filter(|_| !blocked(shared, window));
+            let slot =
+                slot_at(shared, window, lparam).filter(|s| !slot_blocked(shared, window, *s));
             let changed = set_pointer(shared, window, |bar| {
                 let before = bar.hover;
                 bar.hover = slot;
@@ -2315,7 +2319,8 @@ fn bar_message(
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // Behind a modal surface the bar takes no clicks, as the
             // content behind it does not.
-            let slot = slot_at(shared, window, lparam).filter(|_| !blocked(shared, window));
+            let slot =
+                slot_at(shared, window, lparam).filter(|s| !slot_blocked(shared, window, *s));
             if let Some(slot) = slot.filter(|s| slot_enabled(shared, window, *s)) {
                 set_pointer(shared, window, |bar| {
                     bar.hover = Some(slot);
@@ -2454,6 +2459,26 @@ pub(super) fn blocked(shared: &Shared, window: WindowId) -> bool {
         });
         disabled || super::keyboard::topmost_modal(&st, window).is_some()
     })
+}
+
+/// Whether a press of `slot` in window `window`'s bar, by a click or by UI
+/// Automation, does nothing: the bar is [`blocked`], and not only by modal
+/// surfaces that leave its commands alive (`Prop::ModalToolbar`). The
+/// keyboard, and with it the search fields, asks `blocked` itself.
+pub(super) fn slot_blocked(shared: &Shared, window: WindowId, slot: Slot) -> bool {
+    if !blocked(shared, window) {
+        return false;
+    }
+    let search = matches!(slot, Slot::Search { .. });
+    let alive = shared.state.try_borrow().is_ok_and(|st| {
+        let enabled = st.windows.get(&window.0).is_some_and(|w| {
+            // SAFETY: a plain query on the window's handle.
+            unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
+        });
+        let over = super::keyboard::over_toolbar(&st, window);
+        enabled && ModalToolbar::lets_through(over, search)
+    });
+    !alive
 }
 
 fn slot_enabled(shared: &Shared, window: WindowId, slot: Slot) -> bool {
@@ -2685,7 +2710,7 @@ pub(super) fn field_colors(
 fn placeholder_color(shared: &Shared, window: WindowId, edit: HWND) -> Option<Rgba> {
     let st = shared.state.try_borrow().ok()?;
     let w = st.windows.get(&window.0)?;
-    let dimmed = w.bar.as_ref()?.dimmed;
+    let dimmed = w.bar.as_ref()?.fields_dimmed;
     // SAFETY: plain queries on a live EDIT.
     let (focused, enabled) = unsafe { (GetFocus() == edit, IsWindowEnabled(edit).as_bool()) };
     Some(field_colors(w.palette, dimmed, focused, enabled)[2])
@@ -2704,7 +2729,7 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESU
     };
     // SAFETY: plain queries on a live EDIT.
     let (focused, enabled) = unsafe { (GetFocus() == edit, IsWindowEnabled(edit).as_bool()) };
-    let [fill, text, _] = field_colors(palette, bar.dimmed, focused, enabled);
+    let [fill, text, _] = field_colors(palette, bar.fields_dimmed, focused, enabled);
     let brush = match bar.edit_brushes.iter().find(|(color, _)| *color == fill) {
         Some((_, brush)) => *brush,
         None => {
@@ -2730,8 +2755,8 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESU
 /// selected, as a menu opened from the keyboard does).
 pub(super) fn activate(shared: &Rc<Shared>, window: WindowId, slot: Slot, keyboard: bool) {
     // One test for every way in (pointer, keyboard, UI Automation): not
-    // behind a modal surface.
-    if blocked(shared, window) {
+    // behind a modal surface that covers it.
+    if slot_blocked(shared, window, slot) {
         return;
     }
     let item = {
@@ -2831,7 +2856,7 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId, keyboard: bool) {
         return;
     }
     // Opened from the loop: a modal surface may have come since.
-    if blocked(shared, window) {
+    if slot_blocked(shared, window, Slot::Overflow) {
         return;
     }
     let found = {

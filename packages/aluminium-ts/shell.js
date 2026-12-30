@@ -987,10 +987,11 @@ export function showDialog(options) {
   if (!options || typeof options.title !== 'string') throw new TypeError('showDialog(): title is required and must be a string');
   if (typeof options.content !== 'function') throw new TypeError('showDialog(): content must be a function returning a view');
   const wire = checked('showDialog', () => {
-    only(options, ['title', 'content', 'actions', 'dismissal', 'window'], 'its options');
+    only(options, ['title', 'content', 'actions', 'dismissal', 'toolbar', 'window'], 'its options');
     const w = { ...schema.defaults.dialog, title: options.title };
     if (options.actions !== undefined) w.actions = I.wireButtons(options.actions);
     if (options.dismissal !== undefined) w.dismissal = I.wireEnum('DismissalSpec', options.dismissal, 'dismissal');
+    if (options.toolbar !== undefined) w.toolbar = I.wireEnum('ModalToolbar', options.toolbar, 'toolbar');
     return w;
   });
   const win = targetWindow(options, 'showDialog');

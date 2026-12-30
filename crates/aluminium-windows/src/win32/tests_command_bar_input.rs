@@ -254,6 +254,101 @@ fn behind_a_modal_the_bar_takes_no_keys_clicks_or_automation() {
     assert!(driver.take_error().is_none());
 }
 
+/// A dialog may leave the bar's commands alive (`ModalToolbar::Active`): a
+/// click and UI Automation run them. The keyboard stays in the dialog, so
+/// the search field takes no click, and a second dialog that says nothing
+/// covers the bar as any does.
+#[test]
+fn a_dialog_may_leave_the_commands_alive() {
+    use aluminium_core::view::{ModalOverlay, ModalToolbar};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, UIA_InvokePatternId,
+    };
+    let _serial = serial();
+    let log = Log::default();
+    let l = log.clone();
+    let another: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let slot = another.clone();
+    let app = App::new().window(
+        Window::new("Alive", move || {
+            let slot = slot.clone();
+            let open = Button::new("Open dialog").on_click(move || {
+                let slot = slot.clone();
+                ModalOverlay::new(OverlayPlacement::Center, move || {
+                    let slot = slot.clone();
+                    let more = Button::new("Another").on_click(move || {
+                        let text = || Text::new("Notice").into();
+                        let shown = show_modal_overlay(OverlayPlacement::Center, text);
+                        *slot.borrow_mut() = Some(shown);
+                    });
+                    Column::new().padding(16.0).child(more).into()
+                })
+                .toolbar(ModalToolbar::Active)
+                .show();
+            });
+            Column::new().padding(12.0).child(open).into()
+        })
+        .size(560.0, 320.0)
+        .toolbar(move || {
+            let l = l.clone();
+            let add = ToolbarItem::button("Add").icon(Icon::Add);
+            Toolbar::new()
+                .item(add.on_action(move || l.borrow_mut().push("add".into())))
+                .item(ToolbarItem::search("Search"))
+        }),
+    );
+    let mut driver = start(app);
+    let (add, search) = (item(&driver, "Add").id, search_id(&driver));
+    let shared = driver.session().shared.clone();
+    let dimmed = || {
+        let st = shared.state.borrow();
+        let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
+        (bar.dimmed, bar.fields_dimmed)
+    };
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(dimmed(), (false, true));
+    driver.click_toolbar_item(W, add).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["add"], "a click");
+    driver
+        .click_slot(W, slot_of(&driver, search))
+        .expect("the click is delivered");
+    driver.key_press(W, Key::F(6), Modifiers::NONE).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_focus(W), None, "the keyboard stays");
+    // SAFETY: an in-process UI Automation client, as an assistive app is one.
+    let invoked = unsafe {
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let bar = shared.state.borrow().windows[&W.0]
+            .bar
+            .as_ref()
+            .unwrap()
+            .hwnd;
+        let bar = uia.ElementFromHandle(bar).unwrap();
+        let first = uia.ControlViewWalker().unwrap();
+        let first = first.GetFirstChildElement(&bar).unwrap();
+        let invoke: IUIAutomationInvokePattern =
+            first.GetCurrentPatternAs(UIA_InvokePatternId).unwrap();
+        invoke.Invoke()
+    };
+    driver.pump(SETTLE);
+    assert!(invoked.is_ok(), "{invoked:?}");
+    assert_eq!(*log.borrow(), ["add"; 2], "automation");
+    driver.perform(nth(&driver, WidgetKind::Button, 1), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(dimmed(), (true, true));
+    driver.click_toolbar_item(W, add).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(log.borrow().len(), 2, "under a second dialog");
+    another.take().expect("the second dialog").close();
+    driver.pump(SETTLE);
+    assert_eq!(dimmed(), (false, true));
+    assert!(driver.take_error().is_none());
+}
+
 /// Review round 1, major 5: a press dragged off its command (below the
 /// bar) and released there does nothing; dragged back on, it runs.
 #[test]

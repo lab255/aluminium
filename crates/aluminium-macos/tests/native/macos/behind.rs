@@ -7,7 +7,9 @@ use std::rc::Rc;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind};
-use aluminium_core::view::{show_modal_overlay, Dyn, OverlayHandle, OverlayPlacement};
+use aluminium_core::view::{
+    show_modal_overlay, Dyn, ModalOverlay, ModalToolbar, OverlayHandle, OverlayPlacement,
+};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
@@ -100,6 +102,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "behind::the_toolbar_does_nothing_behind_a_dialog",
         the_toolbar_does_nothing_behind_a_dialog,
+    ),
+    (
+        "behind::a_dialog_may_leave_the_toolbar_alive",
+        a_dialog_may_leave_the_toolbar_alive,
     ),
     (
         "behind::what_was_typed_before_the_dialog_is_taken",
@@ -1316,6 +1322,87 @@ fn the_toolbar_does_nothing_behind_a_dialog() {
         assert!(item(&driver, title).1.isEnabled(), "{title}, built again");
     }
     assert_eq!(act(&mut driver), ran);
+}
+
+/// Behind a dialog that says so, the toolbar's buttons take a click and an
+/// assistive press. The search field stays as behind any other, and a second
+/// dialog that says nothing covers it all.
+fn a_dialog_may_leave_the_toolbar_alive() {
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let logs = log.clone();
+    let content = || {
+        let open = Button::new("Open").on_click(|| {
+            let inside = || {
+                let over = Button::new("Another").on_click(|| {
+                    let text = || Text::new("Notice").into();
+                    NOTICE.set(Some(show_modal_overlay(OverlayPlacement::Center, text)));
+                });
+                over.into()
+            };
+            ModalOverlay::new(OverlayPlacement::Center, inside)
+                .toolbar(ModalToolbar::Active)
+                .show();
+        });
+        Column::new().child(open).into()
+    };
+    let window = Window::new("Toolbar", content).size(700.0, 300.0);
+    let mut driver = driver(App::new().window(window.toolbar(move || {
+        let (delete, pin, find) = (logs.clone(), logs.clone(), logs.clone());
+        let pinned = move || pin.borrow_mut().push("pin".into());
+        let deleted = move || delete.borrow_mut().push("delete".into());
+        let search = ToolbarItem::search("Find");
+        Toolbar::new()
+            .item(ToolbarItem::button("Delete").on_action(deleted))
+            .item(
+                ToolbarItem::button("Pin")
+                    .checked(|| false)
+                    .on_action(pinned),
+            )
+            .item(ToolbarItem::button("Off").enabled(|| false))
+            .item(search.on_change(move |t| find.borrow_mut().push(format!("find {t}"))))
+    })));
+    let window = make_key(&mut driver, WindowId(1));
+    let model = driver.toolbar_model(WindowId(1));
+    let native = |driver: &MacosTestDriver, i: usize| {
+        let item = driver.toolbar_item(WindowId(1), model[i].id);
+        item.expect("its native item")
+    };
+    let enabled = |driver: &MacosTestDriver| [0, 1, 2, 3].map(|i| native(driver, i).isEnabled());
+    let find = native(&driver, 3).downcast::<NSSearchToolbarItem>();
+    let find = find.expect("a search item").searchField();
+    let act = |driver: &mut MacosTestDriver| {
+        for item in &model[..2] {
+            let clicked = driver.click_toolbar_item(WindowId(1), item.id);
+            clicked.expect("a click");
+            driver.pump(SETTLE);
+        }
+        let toggle = native(driver, 1).view().expect("the toggle");
+        toggle.accessibilityPerformPress();
+        find.setStringValue(&NSString::from_str("set"));
+        // SAFETY: the notification AppKit posts for an edit of the field.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSControlTextDidChangeNotification, Some(&find))
+        };
+        driver.pump(SETTLE);
+        log.take()
+    };
+    click(&mut driver, "Open");
+    assert_eq!(enabled(&driver), [true, true, false, false]);
+    assert_eq!(act(&mut driver), ["delete", "pin", "pin"]);
+    assert_eq!(find.stringValue().to_string(), "");
+    window.makeFirstResponder(Some(&find));
+    driver.pump(SETTLE);
+    assert!(find.currentEditor().is_none(), "the keyboard stays");
+    click(&mut driver, "Another");
+    assert_eq!(enabled(&driver), [false; 4]);
+    assert_eq!(act(&mut driver), [""; 0]);
+    let handle = driver.core().handle();
+    let close = || NOTICE.take().expect("the notice").close();
+    handle.run_on_ui(close).expect("it closes");
+    driver.pump(SETTLE);
+    assert_eq!(enabled(&driver), [true, true, false, false]);
+    assert_eq!(act(&mut driver), ["delete", "pin", "pin"]);
 }
 
 /// A number typed, and what an input method composed in the search field,
