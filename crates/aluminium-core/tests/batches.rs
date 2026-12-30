@@ -5,8 +5,8 @@
 
 use aluminium_core::headless::{headless_capabilities, DownloadStart, HeadlessUi};
 use aluminium_core::protocol::{
-    AlertButton, AlertOptions, AnnouncementPriority, DownloadAnswer, FileDialogKind,
-    FileDialogOptions, Mutation, WidgetKind,
+    AlertButton, AlertOptions, AnnouncementPriority, CellKey, ColumnId, DownloadAnswer,
+    FileDialogKind, FileDialogOptions, Mutation, RowId, WidgetId, WidgetKind,
 };
 use aluminium_core::tree::composite::{CompositeKind, Value};
 use aluminium_core::tree::*;
@@ -561,4 +561,202 @@ fn an_id_made_twice_leaves_the_first_node_and_its_updates() {
     let twice = OpError::DuplicateNode(NodeId(2));
     assert_eq!(told, [(2, 1, twice, 0)]);
     assert!(ui.has_text("updated") && !ui.has_text("original"));
+}
+
+/// The clean-up after a dialog of the old build takes only what is nowhere
+/// else: a view that stands in a window is refused as a dialog's content, and
+/// stays.
+#[test]
+fn a_dialog_of_the_old_build_takes_no_view_out_of_a_window() {
+    for takes_over in [false, true] {
+        let mut ui = client();
+        let ops = [
+            label(10, "one"),
+            label(11, "two"),
+            label(12, "in the window"),
+        ]
+        .concat();
+        post(&ui, named(1, ops));
+        assert_eq!(refusals(&mut ui), []);
+        let dialog = Op::ShowDialog {
+            id: 5,
+            window: W,
+            dialog: DialogSpec::new("Of the old build", vec![AlertButton::new("OK")]),
+            content: NodeId(12),
+        };
+        queued(&mut ui, dialog, takes_over);
+        assert!(
+            ui.texts().contains(&"in the window".to_string()),
+            "{:?}",
+            ui.texts()
+        );
+        let why = OpError::RootNotDetached(NodeId(12));
+        let want = if takes_over {
+            vec![]
+        } else {
+            vec![(50, 1, why, 0)]
+        };
+        assert_eq!(refusals(&mut ui), want);
+    }
+}
+
+/// Nor one that waits in a cell for its row, where it is no child of anything yet.
+#[test]
+fn a_dialog_of_the_old_build_takes_no_view_out_of_a_cell() {
+    let mut ui = client();
+    let ops = [label(10, "one"), label(11, "two")].concat();
+    post(&ui, named(1, ops));
+    assert_eq!(refusals(&mut ui), []);
+    let cell = CellKey::new(WidgetId(50), RowId(1), ColumnId(1), 1);
+    let core = ui.core().clone();
+    core.want_cells(ROOT, vec![CellRequest::new(cell, CallbackId(7))]);
+    let content = NodeId(12);
+    let ops = vec![
+        create(12, NodeKind::Label),
+        Op::AttachCell { cell, content },
+    ];
+    post(&ui, named(2, ops));
+    let batch = core.flush();
+    ui.apply_mutations(batch);
+    core.take_app_events();
+    let dialog = Op::ShowDialog {
+        id: 5,
+        window: W,
+        dialog: DialogSpec::new("Of the old build", vec![AlertButton::new("OK")]),
+        content,
+    };
+    queued(&mut ui, dialog, true);
+    assert_eq!(core.apply_ops(&[text(12, "still there")]), Ok(()));
+}
+
+/// A client that cannot tell what arrived empties a node with one op, whatever
+/// is in it; what was made for it and never put in goes too, and one that is
+/// not there is no error.
+#[test]
+fn one_op_empties_a_node() {
+    let composite = |name| NodeKind::Composite(CompositeKind::named(name));
+    let slot = |parent: u64, slot: &str, child: u64| Op::InsertSlotChild {
+        parent: NodeId(parent),
+        slot: slot.into(),
+        child: NodeId(child),
+        before: None,
+    };
+    let clear = |id: u64, also: &[u64]| Op::RemoveChildren {
+        id: NodeId(id),
+        also: also.iter().copied().map(NodeId).collect(),
+    };
+    let mut ui = client();
+    let bar = composite("StatusBar");
+    let mut ops = label(10, "stays").to_vec();
+    ops.extend([create(20, bar), insert(20)]);
+    for (node, side) in [(21, "leading"), (22, "leading"), (23, "trailing")] {
+        ops.extend([
+            create(node, NodeKind::Label),
+            text(node, "in a slot"),
+            slot(20, side, node),
+        ]);
+    }
+    ops.extend([create(24, NodeKind::Label), create(30, NodeKind::Label)]);
+    post(&ui, named(1, ops));
+    // 24 was never put in, and 25 never made.
+    post(&ui, named(2, vec![clear(20, &[21, 24, 25])]));
+    assert_eq!(refusals(&mut ui), []);
+    assert_eq!(ui.texts(), ["stays"]);
+    let gone = |id: u64| Op::RemoveNode { id: NodeId(id) };
+    post(&ui, named(3, (21..26).map(gone).collect()));
+    let told: Vec<_> = refusals(&mut ui).into_iter().map(|told| told.2).collect();
+    assert_eq!(
+        told,
+        (21..26)
+            .map(|id| OpError::UnknownNode(NodeId(id)))
+            .collect::<Vec<_>>()
+    );
+    // It takes content again; and a window's root is emptied the same way, with
+    // the layer for its dialogs left in place.
+    let mut again = vec![
+        create(26, NodeKind::Label),
+        text(26, "new"),
+        slot(20, "leading", 26),
+    ];
+    post(&ui, named(4, again.clone()));
+    assert_eq!(refusals(&mut ui), []);
+    assert_eq!(ui.texts(), ["stays", "new"]);
+    post(&ui, named(5, vec![clear(1, &[1, 30])]));
+    assert_eq!(refusals(&mut ui), []);
+    assert_eq!(ui.texts(), [""; 0]);
+    again = vec![gone(30)];
+    again.extend(label(40, "in the root"));
+    again.push(Op::ShowToast {
+        window: W,
+        toast: ToastSpec::new("t", "a toast"),
+    });
+    post(&ui, named(6, again));
+    assert_eq!(
+        refusals(&mut ui),
+        [(6, 1, OpError::UnknownNode(NodeId(30)), 0)]
+    );
+    assert_eq!(ui.texts(), ["in the root", "a toast"]);
+    // Of `also`, what `id` is in stays, and so does another window's root.
+    let second = Op::OpenWindow {
+        window: WindowId(2),
+        options: WindowOptions::new("Another"),
+        root: NodeId(50),
+    };
+    post(&ui, vec![create(50, NodeKind::Column), second]);
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch);
+    ui.core().take_app_events();
+    let ops = vec![
+        create(51, NodeKind::Column),
+        create(52, NodeKind::Column),
+        insert(51),
+        Op::InsertChild {
+            parent: NodeId(51),
+            child: NodeId(52),
+            before: None,
+        },
+        clear(52, &[50, 51]),
+        create(53, NodeKind::Label),
+        Op::InsertChild {
+            parent: NodeId(52),
+            child: NodeId(53),
+            before: None,
+        },
+        text(53, "in both"),
+    ];
+    post(&ui, named(7, ops));
+    assert_eq!(refusals(&mut ui), []);
+    assert!(ui.texts().contains(&"in both".to_string()));
+    post(&ui, named(8, vec![clear(9999, &[40])]));
+    assert_eq!(
+        refusals(&mut ui),
+        [(8, 1, OpError::UnknownNode(NodeId(9999)), 0)]
+    );
+    assert!(ui.texts().contains(&"in the root".to_string()));
+}
+
+/// A client can tell from the name what is to be made good: a node that was not
+/// made, one that did not go, or a prop.
+#[test]
+fn a_refusal_names_the_op() {
+    let mut ui = client();
+    let text = Op::SetText {
+        id: NodeId(9998),
+        seq: 0,
+        text: String::new(),
+    };
+    let ops = vec![
+        text,
+        refused(),
+        unreadable("SetStyle", None),
+        unreadable("New", None),
+    ];
+    post(&ui, named(1, ops));
+    post(&ui, named(1, vec![]));
+    let names = events(&mut ui).into_iter().map(|event| match event {
+        AppEvent::Rejected { name, .. } => name,
+        other => panic!("not a refusal: {other:?}"),
+    });
+    let names: Vec<_> = names.collect();
+    assert_eq!(names, ["SetText", "RemoveNode", "SetStyle", "New", "Batch"]);
 }

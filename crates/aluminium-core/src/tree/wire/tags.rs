@@ -53,6 +53,7 @@ pub(super) fn index_op(value: &Op) -> u8 {
         Op::Batch { .. } => 34,
         Op::SetRecord { .. } => 35,
         Op::Unreadable { .. } => 36,
+        Op::RemoveChildren { .. } => 37,
     }
 }
 
@@ -1068,8 +1069,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             request: None,
             error: String::new(),
         },
+        Op::RemoveChildren {
+            id: NodeId(1),
+            also: Vec::new(),
+        },
     ];
-    assert_eq!(samples.len(), 37, "one sample per variant of Op");
+    assert_eq!(samples.len(), 38, "one sample per variant of Op");
     let names = crate::tree::OP_NAMES;
     for value in &samples {
         // The variant's name is the one in JSON, as no variant is renamed.
@@ -1108,6 +1113,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             request: None,
             lost: 0,
             stale: Vec::new(),
+            name: String::new(),
         },
         AppEvent::Alert {
             id: 0,
@@ -3955,6 +3961,13 @@ fn download_payloads() {
         &[26, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
     );
     check(
+        Op::RemoveChildren {
+            id,
+            also: vec![NodeId(3), NodeId(300)],
+        },
+        &[26, 37, 2, 2, 3, 0xac, 2],
+    );
+    check(
         AppEvent::Rejected {
             error: OpError::BadBatch("w".into()),
             batch: Some(batch),
@@ -3963,8 +3976,11 @@ fn download_payloads() {
             request: Some(6),
             lost: 7,
             stale: vec![id, NodeId(3)],
+            name: "n".into(),
         },
-        &[26, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3],
+        &[
+            26, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
+        ],
     );
     for (error, bytes) in [
         (OpError::BadRecord("w".into()), [25, 1, b'w'].as_slice()),

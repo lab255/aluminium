@@ -1704,7 +1704,7 @@ impl HostedCells {
     }
 
     /// Whether `content` is attached to a live cell.
-    fn holds(&self, content: NodeId) -> bool {
+    pub(super) fn holds(&self, content: NodeId) -> bool {
         self.live.values().any(|c| c.content == Some(content))
     }
 

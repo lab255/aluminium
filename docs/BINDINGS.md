@@ -49,6 +49,7 @@ any failing op (below).
 | `SetStyle { id, style }` | Replace the node's layout `Style`. |
 | `InsertChild { parent, child, before }` | Insert `child` before `before` (last when `None`). A child already under `parent` moves (its widgets get a `Reorder`). |
 | `RemoveNode { id }` | Remove the node and its subtree; their widgets are destroyed, leaves first. |
+| `RemoveChildren { id, also }` | Remove all that the binding has in the node, which stays, and the nodes `also` that are there then. For content that is made anew where the binding cannot be sure what arrived (see [When an op is refused](#when-an-op-is-refused)). |
 | `Listen { id, events }` | Which events the node reports (`EventMask::CLICKED \| EventMask::TEXT`, ...). Replaces the previous mask. On a `Surface`, also turns on its clickability, hover and focus. |
 | `OpenWindow { window, options, root }` | A window whose content is the detached node `root`. |
 | `CloseWindow { window }` | Close it and destroy its widgets. |
@@ -127,9 +128,10 @@ takes the place of another on the same core (a reload) takes a greater
 
 **Only the refused op is skipped.** The rest of the batch and the later batches
 are applied, and nothing is sent again. The core says which op it was:
-`Rejected { error, batch, op, node, request, lost, stale }`. `op` is its place
+`Rejected { error, batch, op, node, request, lost, stale, name }`. `op` is its place
 in the batch, where the `Batch` op is 0 and stands for the whole batch. `node`
-and `request` are what it was about, if it was about one.
+and `request` are what it was about, if it was about one, and `name` is what the
+op is called (`"SetProp"`; of one that cannot be decoded, what is there).
 
 * Ops that fail only because a node or a window was refused before are counted
   in `lost` and not told one by one. A request among them (an alert, a dialog, a
@@ -140,9 +142,14 @@ and `request` are what it was about, if it was about one.
   one that has it. A client that makes an id twice is broken: its later ops on
   that id go to the node that is there.
 * After a refused `ShowDialog` the client removes the content it made for it.
+* An id that two requests have at once is the client's fault: a refusal for one
+  of them may be taken for the answer to the other.
 * In JSON an op that cannot be decoded is one refused op as well (`Unreadable`),
   with the node, if one can be read from it. A binary batch, or JSON whose outer
   form is broken, is refused whole before any change, and the host says so.
+* Of a batch that is refused whole, by the host or with `op` 0, nothing arrived.
+  Every request in it is over without an answer, and each widget whose record it
+  wrote to needs the whole one (below).
 
 **A widget with a record.** What `List`, `Table`, `Sidebar`, `Select`, the date,
 time and colour pickers and `WebView` show and act on is their record; the
@@ -153,19 +160,52 @@ whole or not at all, so the rows of A never stand under the number of B. Changes
 within a record can go as before, prop by prop. (A `CellGrid` has no record. It
 takes a plain `subject`, and a lost frame is an error and no more.)
 
+In a `SetRecord`, `Null` is a part that is empty: no rows, nothing selected. It
+never means "as before". A part that is left out is refused (`BadRecord`), but
+for `selected` or a picker's `value`, which the user may hold. With another
+record for sure (`maybe: false`) nothing is selected then. With `maybe` the
+selection stays on the rows that are still there, also if `subject` is new:
+leave it out if your app does not hold it, and never send `Null` for "I do not
+know".
+
+A whole record is all that counts from then on: a selection that was sent before
+it, and waits for the end of its batch, is not applied to it.
+A `SetRecord` with all rows (`items`) builds the views in them anew, but with
+`maybe` for the one that has the focus; send edits where nothing was refused.
+
 Where a part of a record is refused, however it was sent, the widget is
 **stale**, and `stale` names it. It stays on the screen as it was, but its open
 menu closes, nothing that the user does in it or in its rows is reported, and
-writes to its record are passed over. The next whole record heals it. So at the
-first report send the record as it is now, all rows as `items` and with what is
-`selected`, as the core may not know which part was lost. If that is
-refused as well, the widget is shown as disabled: tell the app, and send again
-when its data changes, not before.
+writes to its record are passed over. An op that acts on it (`postMessage`,
+`scrollTo`, `reload`) is refused, as it is meant for the record that did not
+arrive; only a `Focus` still moves the keyboard, as nothing that is typed there
+is reported. The next whole record heals it. If a control in its rows stays then,
+and the user changed it meanwhile, its value is reported once.
+
+**What to send at a report.**
+
+1. For each widget in `stale` send the record as your app has it now: all rows as
+   `items`, and what is `selected` if your app holds it.
+2. `Unreadable` without a `node`, but with the `name` of an op that writes to
+   records or one you do not know, may have been a part of any record. Send that of
+   every widget that had an op in this batch or a later one. It is enough to keep
+   the number of the last batch for each widget. If the record of that batch was
+   another one for sure, say so again (`maybe: false`): the core has not heard
+   it.
+3. If such a repair is refused as well, the widget is shown as disabled. Tell the
+   app, and send again when something changes that the record says or names,
+   not before. Compare with what you have when the report *arrives*: a command
+   that the menu names may have come back between the repair and its report. Then
+   the repair goes once more at once.
+4. A report about a batch older than the last whole record of that widget needs
+   nothing. A widget that is gone needs nothing either, so do not keep it.
 
 **A reload** has nothing to make good. When the first batch of a newer
 generation is posted, the core still builds what the older ones hold, and drops
 what they would show or start: alerts, panels, dialogs with their content,
-toasts, announcements, focus, timers, and messages to a page.
+toasts, announcements, focus, timers, and messages to a page. A dialog's content
+is removed only if it is in no window. An op that is being carried out at that
+moment, and a page that is being loaded, are not taken back.
 
 **A batch without a name** has the old rule: the first refusal ends it, and
 the next batch is applied to what is there. The two can be mixed. The hosts send
@@ -180,7 +220,7 @@ batch, and of one that is refused whole.
 | `Node { id, seq, subject, kind }` | A node reported an event it listens for: `Clicked`, `TextChanged { text, composing }`, `Submitted`, `Toggled`, `ValueChanged`, `SelectionChanged`, `HoverChanged`, `FocusChanged`, `KeyDown`; and a composite's semantic events: `Invoked`, `Selected(keys)`, `Activated(keys)`, `Dismissed`, `SplitChanged`, `Navigated(url)`, `TitleChanged(title)`, `Message(text)`. |
 | `Window { window, kind }` | A window the binding opened: `CloseRequested`, `Resized`, `AppearanceChanged`, `ScaleChanged`. |
 | `Timer { id }` | A binding timer fired. A one-shot timer is gone afterwards. |
-| `Rejected { error, batch, op, node, request, lost, stale }` | An op was refused (see [When an op is refused](#when-an-op-is-refused)). |
+| `Rejected { error, batch, op, node, request, lost, stale, name }` | An op was refused (see [When an op is refused](#when-an-op-is-refused)). |
 
 The shell's: `Alert { id, button, suppressed }`, `FileDialog { id,
 paths }`, `Dialog { id, action }`, `Command { id, callback, window,
@@ -342,8 +382,8 @@ from it.
   an op of its own, `SetRecord { id, subject, maybe, props, menu }`, with every
   part of the record: a list's rows, a table's columns too, a select's options,
   the menu. `subject` is a number that the binding chooses, a new one each time.
-  `selected` may be left out: then nothing is selected, or with the same subject
-  what was. A menu, a calendar or a colour panel the user has open on the node
+  `selected` may be left out: then nothing is selected, or with `maybe` or the
+  same subject what was, of the rows that are still there. A menu, a calendar or a colour panel the user has open on the node
   was for what it stood for, and closes with nothing chosen; a date or a colour
   typed in a picker and not written yet is dropped. In a table's row a view with
   the focus stays while its record changes, but not under another `subject`:
@@ -732,7 +772,7 @@ Version 23 adds [web downloads](#web-downloads), event mask bit 16 and
 the optional file dialog message.
 Version 24 (W6-AN) adds `Announce`, with an `AnnouncementPriority`.
 Version 25 (W7-0) adds the prop `TextTabKey` of a `TextArea`.
-Version 26 (RX-1) adds the ops `Batch`, `SetRecord` and `Unreadable`, four
+Version 26 (RX-1) adds the ops `Batch`, `SetRecord`, `RemoveChildren` and `Unreadable`, four
 errors (`BadBatch`, `BadRecord`, `Unreadable`, `WindowKept`), and what `Rejected`
 says beside the error. A kind with a record takes no plain `subject` any more.
 

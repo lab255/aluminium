@@ -179,6 +179,27 @@ for (const where of ['', '&named']) {
   });
 }
 
+for (const where of ['', '&named']) for (const place of ['', '&first']) {
+  test(`a slot for one view that has a portal${place && ' given before it'}${where && ', a slot that is a prop'}: hidden, waiting and shown again in one flush, from each to each`, async () => {
+    const s = await open(`lab.mjs?scene=flush${where}${place}`);
+    const states = [0, 1, 2, 3].map((n) => ({ hidden: !!(n & 1), waits: !!(n & 2) }));
+    const seen = () => texts(s).filter((t) => !t.startsWith('pulse'));
+    const wants = ({ hidden, waits }) => (hidden ? ['portal'] : waits ? ['waiting'] : ['there']);
+    for (const from of states) {
+      for (const to of states) {
+        for (const state of [from, to]) {
+          await s.app('show', state);
+          await until(s, () => String(seen()) === String(wants(state)), `${JSON.stringify([from, to])}: ${JSON.stringify(seen())}`);
+        }
+      }
+    }
+    assert.deepEqual(await s.app('reported'), []);
+    await s.app('unmount');
+    assert.deepEqual(texts(s), []);
+    await sound(s);
+  });
+}
+
 test('what waits in a VStack in such a slot keeps its native controls too', async () => {
   const s = await open('lab.mjs?scene=slot&what=suspense&stacked');
   await s.act(type('Draft', 'typed'));
@@ -221,6 +242,7 @@ test('one that fails in a slot for one view: what comes beside it in that commit
 
 test('a root that is closed keeps nothing of what it showed', async () => {
   const s = await open('retained.mjs');
+  assert.equal(s.command({ cmd: 'editing' })?.label, 'Field');
   await s.act({ cmd: 'close', window: 2 });
   assert.deepEqual(await s.app('alive'), { reachable: false, kept: [] });
   await assert.rejects(s.app('lateRender'), /the window of this root is closed/);

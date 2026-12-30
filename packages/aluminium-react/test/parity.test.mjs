@@ -55,7 +55,7 @@ test('each prop of each kind: the same ops as its twin, one op for a change, one
         });
         if (!required) {
           const gone = await ops(() => s.app('change', kind, i, 'none'));
-          check(`${what}, gone`, () => assert.ok(gone.length >= 1 && gone.length <= (twoWay ? 2 : 1), gone.join('\n')));
+          check(`${what}, gone`, () => twoWay ? assert.deepEqual(gone.filter((op) => !op.startsWith('{"Listen"')), [], 'it is the user\'s now') : assert.equal(gone.length, 1, gone.join('\n')));
         }
       }
       await s.app('hide');

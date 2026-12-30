@@ -2,7 +2,7 @@
 //! adoption of slotted client nodes, op themes, and composite events.
 
 use super::build::{Composite, CompositeState, Listened};
-use super::record::{is_gated, passes_over, set_record, Stale};
+use super::record::{hear, passes_over, set_record, Stale};
 use super::{CompositeKind, ThemeTarget, Value};
 use crate::protocol::{Appearance, Size, WidgetId, WindowId};
 use crate::protocol::{ColorValue, Prop};
@@ -397,6 +397,7 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         | Op::InsertSlotChild { .. }
         | Op::SetTheme { .. }
         | Op::RemoveNode { .. }
+        | Op::RemoveChildren { .. }
         | Op::CloseWindow { .. }
         | Op::OpenWindow { .. } => true,
         Op::InsertChild { .. } => true,
@@ -481,6 +482,20 @@ impl Selections {
             self.waiting.push((*rows, op.clone()));
         }
         waits
+    }
+
+    /// `op` is next. A whole record settles the widget's selection: one that the
+    /// client wrote before it is written before it.
+    pub(crate) fn before(&mut self, rc: &Rc<RefCell<CoreInner>>, op: &Op) {
+        let Op::SetRecord { id: widget, .. } = op else {
+            return;
+        };
+        for (rows, op) in &mut self.waiting {
+            if matches!(op, Op::SetCompositeProp { id, .. } if id == widget) {
+                *rows = usize::MAX;
+            }
+        }
+        self.write(rc, |rows| rows == usize::MAX);
     }
 
     /// Op `at` is through, carried out or not: write what waited for it.
@@ -788,6 +803,35 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             };
             rc.borrow_mut().forget(removed);
             crate::runtime::context::release_parked(rc);
+            Ok(())
+        }
+        Op::RemoveChildren { id, also } => {
+            let within = {
+                let inner = rc.borrow();
+                let key = owned(&inner, id)?;
+                match inner.composite.composites.get(&id) {
+                    Some(state) => state.slot_children(),
+                    None => {
+                        let children = inner.tree.nodes[key].children.iter();
+                        children.map(|key| inner.tree.nodes[*key].id).collect()
+                    }
+                }
+            };
+            for node in within.into_iter().chain(also) {
+                let goes = {
+                    let inner = rc.borrow();
+                    // The core's own (a window's layer for dialogs) stay, and
+                    // so does what `id` is in.
+                    owned(&inner, node).is_ok_and(|key| {
+                        let itself = inner.tree.key(id);
+                        !inner.tree.nodes[key].is_root
+                            && !itself.is_ok_and(|id| inner.tree.is_within(id, key))
+                    })
+                };
+                if goes {
+                    apply_op(rc, Op::RemoveNode { id: node })?;
+                }
+            }
             Ok(())
         }
         Op::CloseWindow { window } => {
@@ -2352,7 +2396,7 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     // every edit of an editor about to be replaced.
     let state = inner.composite.composites.get(&id).cloned();
     let seq = state.as_ref().and_then(|state| public_seq(&inner, state));
-    if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) || is_gated(&inner, id) {
+    if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) {
         return;
     }
     let editor = state.as_ref().and_then(|state| editor(&inner, state));
@@ -2367,12 +2411,13 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     };
     let seq = seq.unwrap_or(inner.tree.nodes[key].text_seq);
     let subject = inner.shell_ops.subject_of(id);
-    inner.app_events.push(AppEvent::Node {
+    let event = AppEvent::Node {
         id,
         seq,
         subject,
         kind,
-    });
+    };
+    hear(&mut inner, event);
 }
 
 /// Keep a client window's size and appearance for its composites. Call

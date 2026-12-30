@@ -210,6 +210,18 @@ const scenes = {
     if (params.has('named')) return h(ui.NavigationSplit, { sidebar: h(Pulse), detail: inside });
     return h(ui.VStack, null, h(ui.Inset, null, params.has('stacked') ? h(ui.VStack, null, inside) : inside), h(Pulse));
   },
+  // The same slot, and a portal into it, all changed in one flush.
+  flush() {
+    const [{ hidden, waits }, set] = useState({ hidden: false, waits: false });
+    const [never] = useState(() => later().promise);
+    const [there, setThere] = useState(null);
+    api.show = set;
+    const inside = h(React.Activity, { mode: hidden ? 'hidden' : 'visible' }, h(Suspense, { fallback: h(ui.Text, null, 'waiting') }, h(ui.Text, null, 'there'), waits && h(Words, { of: never })));
+    const named = params.has('named');
+    const owner = named ? h(ui.NavigationSplit, { key: 'owner', ref: setThere, sidebar: h(Pulse), detail: inside }) : h(ui.Inset, { key: 'owner', ref: setThere }, inside);
+    const portal = hidden && there !== null && h(React.Fragment, { key: 'portal' }, ui.createPortal(h(ui.Text, null, 'portal'), named ? { in: there, slot: 'detail' } : there));
+    return h(React.Fragment, null, params.has('first') ? [portal, owner] : [owner, portal]);
+  },
   // What one op says, beside another component, inside a boundary.
   label() {
     const [n, setN] = useState(0);

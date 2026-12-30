@@ -570,7 +570,7 @@ test('after a refusal the core has the rows of another store, also if they read 
     at.set(2);
     runtime.dispatch([refusal(id)]);
   });
-  assert.deepEqual(now.flatMap(writes).map((p) => p.name), ['items', 'selected', 'accessoryKeys', 'subject']);
+  assert.deepEqual(now.flatMap(writes).map((p) => p.name), ['items', 'accessoryKeys', 'subject']);
   assert.match(JSON.stringify(now), /two/);
   assert.equal(reported.splice(0).length, 2);
 });

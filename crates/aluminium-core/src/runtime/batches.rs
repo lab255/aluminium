@@ -21,12 +21,18 @@ pub(super) struct Refusal {
     pub(super) lost: u32,
     /// The widgets it made stale.
     pub(super) stale: Vec<NodeId>,
+    /// What the op is called.
+    pub(super) name: String,
 }
 
 impl Refusal {
     /// `op`, at the place `at`, was refused.
     pub(super) fn of(op: &Op, at: usize, error: OpError) -> Self {
         let (node, request) = about(op);
+        let name = match op {
+            Op::Unreadable { op, .. } => op,
+            op => op.name().trim_start_matches("Op::"),
+        };
         Refusal {
             error,
             batch: None,
@@ -35,6 +41,7 @@ impl Refusal {
             request,
             lost: 0,
             stale: Vec::new(),
+            name: name.into(),
         }
     }
 
@@ -48,6 +55,7 @@ impl Refusal {
             request: None,
             lost: 0,
             stale: Vec::new(),
+            name: "Batch".into(),
         }
     }
 
@@ -60,6 +68,7 @@ impl Refusal {
             request: self.request,
             lost: self.lost,
             stale: self.stale,
+            name: self.name,
         }
     }
 }
@@ -75,6 +84,7 @@ fn about(op: &Op) -> (Option<NodeId>, Option<u64>) {
         | Op::SetProp { id, .. }
         | Op::SetStyle { id, .. }
         | Op::RemoveNode { id }
+        | Op::RemoveChildren { id, .. }
         | Op::Listen { id, .. }
         | Op::SetText { id, .. }
         | Op::Focus { id }
@@ -260,7 +270,7 @@ pub(crate) fn name(ops: &[Op]) -> Option<BatchId> {
 /// client took over. The new one goes on with the tree and all it has been
 /// given, so that part is carried out. What the op would show, say or start by
 /// itself is for nobody now. Every op says here which of the two it is.
-pub(super) fn outdated(op: &Op) -> Option<Op> {
+pub(super) fn outdated(inner: &CoreInner, op: &Op) -> Option<Op> {
     match op {
         Op::ShowAlert { .. }
         | Op::ShowFileDialog { .. }
@@ -271,8 +281,12 @@ pub(super) fn outdated(op: &Op) -> Option<Op> {
         // Its code is gone, and the new one ends every download it finds.
         | Op::AnswerDownload { .. }
         | Op::StartTimer { .. } => None,
-        // Its content was made for it.
-        Op::ShowDialog { content, .. } => Some(Op::RemoveNode { id: *content }),
+        // Its content was made for it, if it is nowhere else.
+        Op::ShowDialog { content, .. } => {
+            let attached = inner.shell_ops.cells.holds(*content);
+            let detached = !attached && inner.tree.attachable(*content).is_ok();
+            detached.then_some(Op::RemoveNode { id: *content })
+        }
         // To the page of a web view, which acts on it.
         Op::SetCompositeProp { name, .. } if name == "postMessage" || name == "reload" => None,
         Op::CreateNode { .. }
@@ -280,6 +294,7 @@ pub(super) fn outdated(op: &Op) -> Option<Op> {
         | Op::SetStyle { .. }
         | Op::InsertChild { .. }
         | Op::RemoveNode { .. }
+        | Op::RemoveChildren { .. }
         | Op::Listen { .. }
         | Op::OpenWindow { .. }
         | Op::CloseWindow { .. }

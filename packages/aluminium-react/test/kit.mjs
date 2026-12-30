@@ -93,7 +93,7 @@ export function shown(session) {
   const { widgets } = session.command({ cmd: 'dump' });
   const kinds = new Map(widgets.map((w) => [w.id, w.kind]));
   return widgets
-    .map(({ id, parent, ...w }) => JSON.stringify({ ...w, in: Object.entries(parent).map(([k, v]) => (k === 'window' ? k : `${k} ${kinds.get(v)}`))[0] }))
+    .map(({ id, parent, ...w }) => JSON.stringify({ ...w, in: Object.entries(parent).map(([k, v]) => (kinds.has(v) && k !== 'pane' && k !== 'window' ? `${k} ${kinds.get(v)}` : k === 'window' ? k : `${k} ${v}`)).join(', ') }))
     .sort();
 }
 export const widgets = (session) => session.command({ cmd: 'dump' }).widgets;

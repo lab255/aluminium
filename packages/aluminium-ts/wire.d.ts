@@ -127,6 +127,7 @@ export type AppEvent =
     request: number | null;
     lost: number;
     stale: NodeId[];
+    name: string;
   } }
   | { Alert: {
     id: number;
@@ -967,6 +968,10 @@ export type Op =
     window: WindowId | null;
     request: number | null;
     error: string;
+  } }
+  | { RemoveChildren: {
+    id: NodeId;
+    also: NodeId[];
   } };
 
 export type OpError =

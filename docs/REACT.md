@@ -175,8 +175,11 @@ export function Profile() {
 * With the value given (`text`, `checked`, `on`, `selected`, `value`, …) the
   control shows that value after every event. If the handler does not take what
   the user did, or there is none, the control goes back.
-* With `default…` instead, it keeps what the user did. That is a first value: to
-  change it or take it away later does nothing.
+* With `default…` instead, it keeps what the user did. That is a first value: it
+  counts when the component is made. To give one later, change it or take it
+  away does nothing.
+* When the value given is taken away, the control keeps what it shows, and from
+  then on that is the user's.
 * With a signal given, it writes into that signal.
 
 The app runs beside the window, not in it, so the user can type while a handler
@@ -316,16 +319,23 @@ drops, changes nothing on screen.
 
 If the core refuses an op of a batch, only that op is missing. That is a fault
 of ours or of the host, not of a component, so no error boundary sees it. The
-renderer repairs it once, at once, from what React shows by then: a component
-that is there gets all its values again and keeps its caret and scroll position;
-one that did not arrive is made again with all that is in it; one that should be
-gone is removed again. If the repair is refused as well, the error that is
-reported names the component and the op, once, and the renderer tries again when
-that component next changes. Until then it may show something old.
+package reports the error, and the renderer makes it good, once:
 
-If the op was a part of the record
-that a widget shows (the items of a `Select`, say), the widget does nothing for
-the user until its whole record has arrived; the package sends that again
+* Mostly the core can say which component the op was for. That one gets all its
+  values and its place again, and keeps what the user typed, its caret and its
+  scroll position. If it is not there it is made again, with all that is in it.
+* If nobody can say it, or a component that is gone is still there, all that is in
+  that window or dialog is made anew from what React has. State, effects and refs
+  stay. Carets, scroll positions and what the user did in controls that are left
+  alone go. This is reported as an error of its own.
+
+If that is refused as well, the error that is reported says so, for a component
+with its name and the op's. The renderer tries again when that component, or
+something in that window, next changes. Until then it may show something old.
+
+If the op was a part of the record that a widget shows (the items of a `Select`,
+say), the widget does nothing for the user until its whole record has arrived;
+the package sends that again
 ([When an op is refused](BINDINGS.md#when-an-op-is-refused)).
 
 In `packages/aluminium-react`, `ui.js` and `ui.d.ts` are generated from the

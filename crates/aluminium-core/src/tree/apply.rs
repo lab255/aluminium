@@ -48,6 +48,7 @@ impl Tree {
             | Op::EndDownloads
             | Op::Batch { .. }
             | Op::SetRecord { .. }
+            | Op::RemoveChildren { .. }
             | Op::Unreadable { .. }
             | Op::ShowAlert { .. }
             | Op::ShowFileDialog { .. }

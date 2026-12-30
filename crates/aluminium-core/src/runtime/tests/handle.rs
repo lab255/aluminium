@@ -250,6 +250,7 @@ fn a_failing_batch_is_reported_and_the_rest_of_it_skipped() {
             request: None,
             lost: 0,
             stale: Vec::new(),
+            name: "RemoveNode".into(),
         }]
     );
     assert_eq!(

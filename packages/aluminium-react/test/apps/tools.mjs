@@ -5,7 +5,6 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { parentPort, workerData } from 'node:worker_threads';
 import { __coverage } from 'aluminium';
-import { keptOfLeaving } from '../../renderer.js';
 
 /** What the test asked for in the entry's query. */
 export const params = new URL(workerData.entry).searchParams;
@@ -36,21 +35,30 @@ let probing = null; // refusals that `audit` asks for
 const NOBODY = 987654321;
 const REFUSED = { RemoveNode: { id: NOBODY } };
 
-/** An op in place of `op`, which the host cannot read: 'named', it can still read which node that is about. */
+/** An op in place of `op`, which the host cannot read: 'named', it can still read
+ *  what the op is called and which node it is about, if it says more than that.
+ *  'strange': the node, but not what to do with it. */
 function unread(op, how) {
-  const [[name, fields]] = Object.entries(op);
-  const id = name.startsWith('Insert') ? fields.child : name.includes('Timer') ? undefined : fields.id;
-  return { NoSuchOp: how === 'named' && id !== undefined ? { id } : {} };
+  const [[name, { id, child, name: prop, ...more }]] = Object.entries(op);
+  if (how !== 'named') return { NoSuchOp: how === 'strange' ? { id } : {} };
+  if (name.startsWith('Insert')) return { [name]: { child } };
+  const said = prop !== undefined || Object.keys(more).length > 0;
+  return { [name]: said && !name.includes('Timer') ? { id, name: prop } : {} };
 }
+let garbled = false;
 let lost = null; // { text, how, times, seen }
 
 __coverage.watchSent((json) => {
   sent.push(json);
+  if (garbled) {
+    garbled = false;
+    return `${json.slice(0, -1)},{"SetProp":]`;
+  }
   if (lost !== null && lost.times > 0 && json.includes(lost.text)) {
     const { text, how } = lost;
     let found = false;
     const ops = JSON.parse(json).map((op) => (JSON.stringify(op).includes(text) ? ((found = true), unread(op, how)) : op));
-    if (found) lost.times--;
+    if (found && --lost.times === 0 && lost.then) lost = { text: lost.then, how, times: 1 };
     return JSON.stringify(ops);
   }
   if (spoilt !== null) {
@@ -143,9 +151,11 @@ const api = {
     spoilt = prop && { prop, how, times };
   },
   /** In the next `times` batches with such ops, no op that has `text` in its JSON arrives. */
-  lose(text, how, times = Infinity) {
-    lost = text && { text, how, times };
+  lose(text, how, times = Infinity, then = null) {
+    lost = text && { text, how, times, then };
   },
+  /** No host can read the next batch. */
+  garble: () => void (garbled = true),
   /** The batch that was refused, without the op put in it; or null. */
   injected: () => injected,
   mark: () => sent.length,
@@ -153,7 +163,6 @@ const api = {
   refusals: () => refusals,
   audit,
   held: __coverage.held,
-  leaving: keptOfLeaving,
   told: () => told,
   reported: () => reported,
   log: () => log,

@@ -118,6 +118,19 @@ offer({
     const { need, pair, name: prop } = cases[i];
     flushSync(() => show(element(name, { ...need, [prop]: to === 'none' ? undefined : pair[1] })));
   },
+  /** Show the two-way prop of case `i` in one of these ways, or none, beside the
+   *  first or the second value of another prop. What the op for that says. */
+  way(name, i, way, second) {
+    const { need, pair, name: prop } = cases[i];
+    const byDefault = `default${prop[0].toUpperCase()}${prop.slice(1)}`;
+    const given = { 'first A': { [byDefault]: pair[0] }, 'first B': { [byDefault]: pair[1] }, A: { [prop]: pair[0] }, B: { [prop]: pair[1] }, none: {} }[way];
+    const kind = kinds.find((k) => k.name === name);
+    const own = kind.props.some((p) => p.name === 'a11yLabel');
+    const hasLabel = own || kind.clientProps.includes('AccessibilityLabel');
+    const beside = hasLabel ? { name: 'a11yLabel', pair: ['one', 'two'] } : cases.find((c) => c.pair.length === 2 && !c.twoWay && !c.layout && !(c.name in need));
+    flushSync(() => show(element(name, { ...need, ...given, [beside.name]: beside.pair[second ? 1 : 0] })));
+    return hasLabel && !own ? '"AccessibilityLabel"' : `"name":"${beside.name}"`;
+  },
   info: (i) => {
     const { name, pair, twoWay = false, required = false, layout = false, handler = false } = cases[i];
     return { name, twoWay, required, layout, handler, pairs: pair.length, same: JSON.stringify(pair[0]) === JSON.stringify(pair[1]) };

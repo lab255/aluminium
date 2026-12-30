@@ -7601,6 +7601,9 @@ export const schema = {
                     "TYPENAME": "NodeId"
                   }
                 }
+              },
+              {
+                "name": "STR"
               }
             ]
           }
@@ -10298,6 +10301,24 @@ export const schema = {
               },
               {
                 "error": "STR"
+              }
+            ]
+          }
+        },
+        "37": {
+          "RemoveChildren": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "also": {
+                  "SEQ": {
+                    "TYPENAME": "NodeId"
+                  }
+                }
               }
             ]
           }

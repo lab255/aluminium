@@ -731,9 +731,10 @@ mod tests {
                     request: None,
                     lost: 0,
                     stale: Vec::new(),
+                    name: String::new(),
                 })
                 .unwrap(),
-                "1a030004000000000000",
+                "1a03000400000000000000",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
@@ -791,9 +792,10 @@ mod tests {
                     request: None,
                     lost: 0,
                     stale: Vec::new(),
+                    name: String::new(),
                 })
                 .unwrap(),
-                "1a031701460178000000000000",
+                "1a03170146017800000000000000",
             ),
         ];
         for (bytes, want) in cases {
@@ -1600,7 +1602,11 @@ mod tests {
             }
         }
         fn op(&mut self) -> Op {
-            match self.below(16) {
+            match self.below(17) {
+                16 => Op::RemoveChildren {
+                    id: self.node(),
+                    also: (0..self.below(3)).map(|_| self.node()).collect(),
+                },
                 0 => Op::CreateNode {
                     id: self.node(),
                     kind: NodeKind::ALL[self.below(NodeKind::ALL.len() as u64) as usize],
@@ -1753,6 +1759,7 @@ mod tests {
                     request: (self.below(2) == 0).then(|| self.next()),
                     lost: self.next() as u32,
                     stale: (0..self.below(3)).map(|_| self.node()).collect(),
+                    name: self.string(),
                 },
             }
         }

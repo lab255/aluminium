@@ -49,7 +49,7 @@ globalThis[Symbol.for('aluminium.host')] = {
   teardown() {},
   platform: 'macos',
 };
-const { run, signal, showAlert, showDialog, showToast, useWindow, Text, ui, RowStore, __coverage, __internals } = await import('../index.js');
+const { run, signal, showAlert, showDialog, showToast, useWindow, Dyn, Text, ui, RowStore, __coverage, __internals } = await import('../index.js');
 
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** The core's answers arrive, and what the package does about them goes out. */
@@ -65,10 +65,17 @@ async function answer() {
 
 const labels = Array.from({ length: 4 }, (_, i) => signal(`label ${i}`));
 const store = new RowStore(['ada', 'bea']);
+const menu = signal('Open');
+const shown = signal(true);
 let window;
 run({ title: 'Batches' }, () => {
   window = useWindow();
-  return ui.VStack({}, ...labels.map((label) => Text(() => label.get())), ui.List({ items: store, key: (key) => key, row: (title) => ({ title }) }));
+  return ui.VStack(
+    {},
+    ...labels.map((label) => Text(() => label.get())),
+    ui.List({ items: store, key: (key) => key, row: (title) => ({ title }) }),
+    Dyn(() => shown.get() && ui.List({ items: ['one'], key: (key) => key, row: (title) => ({ title }), onSelect() {}, contextMenu: () => [{ title: menu.get(), onInvoke() {} }] })),
+  );
 });
 runtime.start();
 await answer();
@@ -232,6 +239,167 @@ test('an app that quits settles what it asked for', async () => {
   await answer();
   runtime.dispatch([{ Rejected: { error: 'Quitting', batch: { generation: 1, number: sent.at(-1).number }, op: 0, node: null, request: null, lost: 0, stale: [] } }]);
   assert.equal(await asked, null);
+});
+
+/** The records that went whole, of the widget `id`. */
+const whole = (id) => done.flatMap((op) => (op.SetRecord?.id === id ? [op.SetRecord] : []));
+/** The list with a menu, which holds no selection. */
+let free = [...__internals.nodes.values()].findLast((m) => m.view.spec?.name === 'List').id;
+/** Another one in its place, of which nothing was refused. */
+async function another() {
+  shown.set(false);
+  await answer();
+  shown.set(true);
+  await answer();
+  free = [...__internals.nodes.values()].findLast((m) => m.view.spec?.name === 'List').id;
+  begin();
+}
+const refuse = (fields) => events.push({ Rejected: { batch: { generation: 1, number: sent.at(-1).number }, op: 1, node: null, request: null, lost: 0, stale: [], ...fields } });
+
+test('a batch that no host can read has no answer to what it asked', async () => {
+  for (const later of [false, true]) {
+    const from = begin();
+    const answers = [];
+    if (!later) garbled = (ops) => ops.some((op) => ASKS.some((name) => op[name]));
+    void showAlert({ title: 'Unread', window }).then((button) => answers.push(button));
+    void showDialog({ title: 'Unread', window, content: () => Text('text 80') }).closed.then((action) => answers.push(action));
+    await turn();
+    // The core says the same of one that it takes none of.
+    if (later) for (const { number } of sent.slice(from)) refuse({ error: { BadBatch: 'why' }, op: 0, batch: { generation: 1, number } });
+    await answer();
+    assert.deepEqual(answers, [null, null]);
+    assert.equal(__coverage.held().alerts, 0);
+  }
+});
+
+test('an answer is that of its own batch', async () => {
+  begin();
+  const answers = [];
+  void showAlert({ title: 'Read', window }).then((button) => answers.push(button));
+  await turn();
+  garbled = () => true;
+  labels[0].set('text 81');
+  await answer();
+  refuse({ error: { BadBatch: 'why' }, op: 0 });
+  await answer();
+  assert.deepEqual(answers, []);
+  const { id } = done.find((op) => op.ShowAlert).ShowAlert;
+  runtime.dispatch([{ Alert: { id, button: 0, suppressed: false } }]);
+  await answer();
+  assert.deepEqual(answers, [0]);
+});
+
+test('an op that names no node may have been for any record in its batch', async () => {
+  begin();
+  store.push('fay');
+  await turn();
+  refuse({ error: { Unreadable: 'no id' } });
+  labels[0].set('text 82');
+  await answer();
+  assert.equal(done.filter((op) => op.SetRecord).length, 1);
+  assert.match(JSON.stringify(done.find((op) => op.SetRecord)), /fay/);
+  assert.deepEqual(whole(free), [], 'it had nothing in it');
+  // Of a batch with no record in it, nothing goes again; nor for an op with a
+  // node, or one that writes to no record.
+  begin();
+  labels[0].set('text 83');
+  await turn();
+  refuse({ error: { Unreadable: 'no id' } });
+  await answer();
+  store.push('gus');
+  await turn();
+  refuse({ error: { Unreadable: 'text' }, node: free });
+  await answer();
+  refuse({ error: { Unreadable: 'text' }, name: 'ShowToast' });
+  await answer();
+  assert.deepEqual(done.filter((op) => op.SetRecord), []);
+});
+
+test('a record that no one can read stays that of another', async () => {
+  await another();
+  const m = __internals.nodes.get(free);
+  __internals.ofAnother(m);
+  await turn();
+  assert.deepEqual(whole(free).map(({ maybe }) => maybe), [false]);
+  refuse({ error: { Unreadable: 'no id' } });
+  await answer();
+  const [first, again] = whole(free);
+  assert.deepEqual([again.maybe, again.subject], [false, first.subject]);
+  assert.match(JSON.stringify(again.props), /^\[\["items".*one/);
+  // The core drops the selection of another record. If it has this one, what the
+  // user chose in it since stays.
+  assert.ok(!again.props.some(([name]) => name === 'selected'));
+});
+
+test('a repair says nothing of a selection that the app does not hold', async () => {
+  await another();
+  refuse({ error: 'NoRoot', node: free, stale: [free] });
+  await answer();
+  const [record, ...more] = whole(free);
+  assert.deepEqual(more, []);
+  assert.equal(record.maybe, true);
+  assert.ok(!record.props.some(([name]) => name === 'selected'), JSON.stringify(record));
+});
+
+test('what a menu names came back before the core said that the repair failed', async () => {
+  for (const late of [false, true]) {
+    await another();
+    refuse({ error: 'NoRoot', node: free, stale: [free] });
+    await answer();
+    assert.equal(whole(free).length, 1);
+    if (!late) refuse({ error: 'NoRoot', node: free, stale: [free] });
+    if (!late) await answer();
+    assert.equal(whole(free).length, 1, 'it waits');
+    const failed = sent.at(-1).number;
+    __internals.emit({ SetCommands: { commands: [], groups: [] } });
+    await answer();
+    if (late) refuse({ error: 'NoRoot', node: free, stale: [free], batch: { generation: 1, number: failed } });
+    await answer();
+    assert.equal(whole(free).length, 2, `late: ${late}`);
+    // Once, and no more.
+    refuse({ error: 'NoRoot', node: free, stale: [free] });
+    await answer();
+    assert.equal(whole(free).length, 2);
+    menu.set(late ? 'Open' : 'Show');
+    await answer();
+    assert.equal(whole(free).length, 3);
+  }
+});
+
+test('commands in the batch of a repair may come after it', async () => {
+  await another();
+  __internals.emit({ SetContextMenu: { id: free, entries: [] } });
+  __internals.emit({ SetCommands: { commands: [], groups: [] } });
+  runtime.dispatch([{ Rejected: { error: 'NoRoot', batch: { generation: 1, number: sent.at(-1).number }, op: 1, node: free, request: null, lost: 0, stale: [free] } }]);
+  await turn();
+  const from = whole(free).length;
+  assert.equal(from, 1);
+  refuse({ error: 'NoRoot', node: free, stale: [free] });
+  await answer();
+  assert.equal(whole(free).length, from + 1);
+});
+
+test('a widget that is gone is held by nothing', async () => {
+  await another();
+  refuse({ error: 'NoRoot', node: free, stale: [free] });
+  await answer();
+  const gone = new WeakRef(__internals.nodes.get(free));
+  shown.set(false);
+  await answer();
+  assert.equal(__internals.nodes.has(free), false);
+  // The core keeps what a command runs until it has let go of it.
+  const callbacks = sent.flatMap(({ ops }) => JSON.stringify(ops).match(/(?<="callback":)\d+/g) ?? []).map(Number);
+  runtime.dispatch([{ CallbacksRetired: { callbacks } }]);
+  if (!globalThis.gc && !globalThis.Bun) {
+    const { setFlagsFromString } = await import('node:v8');
+    setFlagsFromString('--expose-gc');
+    globalThis.gc = (await import('node:vm')).runInNewContext('gc');
+  }
+  for (let i = 0; i < 10 && gone.deref(); i++) {
+    await turn();
+    globalThis.Bun ? Bun.gc(true) : globalThis.gc();
+  }
+  assert.equal(gone.deref(), undefined);
 });
 
 await runTests('batches');
