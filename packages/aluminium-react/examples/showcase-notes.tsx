@@ -1,11 +1,8 @@
-// Notes, in React: the twin of examples/showcase-notes.ts, without what this
-// package has not got yet: a text area. A note's text is shown, and a field
-// under it adds a line.
-//
-// The rest is as there: one set of commands for the menu bar, the toolbar, the
-// rows' menus and the buttons; lists whose selection the state holds; an alert
-// that can be told not to ask again; a toast with Undo; two dialogs; a search;
-// and a narrow window that shows either the notes or the note.
+// Notes, in React: the twin of examples/showcase-notes.ts. One set of commands
+// for the menu bar, the toolbar, the rows' menus and the buttons; lists whose
+// selection the state holds; an editor; an alert that can be told not to ask
+// again; a toast with Undo; two dialogs; a search; and a narrow window that
+// shows either the notes or the note.
 //
 // The state is one value in a signal, and a function for each thing that can
 // be done to it, because the commands are not in a component and need it too.
@@ -16,10 +13,10 @@
 //           node ../aluminium-node/bin/alu-node.js run dist/showcase-notes.js
 // Without a window: the same, with --headless.
 
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState, type RefObject } from 'react';
 import {
   Button, computed, Dialog, EmptyState, Field, invokeCommand, List, NavigationSplit, Page, Pane, run, Select, showAlert,
-  showToast, Sidebar, signal, SplitView, StatusBar, Surface, Text, TextInput, useSignal, useWindow, useWindowSize, VStack,
+  showToast, Sidebar, signal, SplitView, StatusBar, Surface, Text, TextArea, TextInput, useSignal, useWindow, useWindowSize, VStack,
 } from '@aluminium/react';
 
 // --- Dates -------------------------------------------------------------------
@@ -275,16 +272,14 @@ function NoteList({ compact }: { compact: boolean }) {
   );
 }
 
-/** One note. It is shown with the note's id as its key, so the line that is being written is that note's. */
-function Editor({ note, back }: { note: Note; back: boolean }) {
-  const [line, setLine] = useState('');
-  const add = () => {
-    if (line.trim() === '') return;
-    edit(note.id, { body: note.body ? `${note.body}\n${line}` : line });
-    setLine('');
-  };
+/**
+ * One note. It is shown with the note's id as its key, so what was typed for
+ * the one before is never in it. Who writes goes on writing in the note that
+ * is there next: `writing` outlives the editor.
+ */
+function Editor({ note, back, writing }: { note: Note; back: boolean; writing: RefObject<boolean> }) {
   return (
-    <Page contentWidth="full" gap="related">
+    <Page contentWidth="full" scroll="never" gap="related">
       {back && <Button label="Back" buttonStyle="plain" testId="nav.back" onInvoke={() => set({ detailShown: false })} />}
       <Text role="footnote" color="secondaryLabel" align="center" testId="editor.date">{longDay(note.edited)}</Text>
       <TextInput
@@ -295,8 +290,18 @@ function Editor({ note, back }: { note: Note; back: boolean }) {
         text={note.title}
         onInput={(title) => edit(note.id, { title })}
       />
-      {note.body !== '' && <Text wrap selectable testId="editor.body">{note.body}</Text>}
-      <TextInput width="100%" a11yLabel="New line" placeholder="Add a line" text={line} onInput={setLine} onSubmit={add} />
+      <TextArea
+        grow
+        width="100%"
+        borderless
+        fontSize={14}
+        a11yLabel="Note"
+        testId="editor.body"
+        autoFocus={writing.current}
+        text={note.body}
+        onInput={(body) => edit(note.id, { body })}
+        onFocus={(focused) => (writing.current = focused)}
+      />
     </Page>
   );
 }
@@ -304,7 +309,8 @@ function Editor({ note, back }: { note: Note; back: boolean }) {
 function Detail({ back }: { back: boolean }) {
   const now = useSignal(state);
   const note = noteOf(now, now.selected);
-  if (note) return <Editor key={note.id} note={note} back={back} />;
+  const writing = useRef(false);
+  if (note) return <Editor key={note.id} note={note} back={back} writing={writing} />;
   return (
     <EmptyState
       icon="square.and.pencil"

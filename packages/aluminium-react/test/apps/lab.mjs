@@ -6,6 +6,8 @@ import { collected, log, offer, params } from './tools.mjs';
 const { createElement: h, Component, StrictMode, Suspense, startTransition, use, useEffect, useRef, useState } = React;
 const { flushSync, run, showAlert } = ui;
 const keyed = params.has('keyed');
+/** What the user writes in: `editor=TextArea` for the other one. */
+const Editor = ui[params.get('editor') ?? 'TextInput'];
 const api = {};
 const later = () => {
   const made = Promise.withResolvers();
@@ -74,7 +76,7 @@ const scenes = {
   stale() {
     const [text, setText] = useState('');
     api.finish = (t) => setText(t);
-    return h(ui.TextInput, { a11yLabel: 'Field', text, onInput: setText });
+    return h(Editor, { a11yLabel: 'Field', text, onInput: setText });
   },
   // R5: two records in one window, all kinds of change in one turn.
   mixed() {
@@ -93,7 +95,7 @@ const scenes = {
       h(ui.Text, { role: s.a % 2 ? 'title2' : undefined }, 'a is ', s.a),
       h(ui.Select, { a11yLabel: 'Size', items: ['S', 'M', 'L'], selected: s.size, onSelect: (size) => set((s) => ({ ...s, size })) }),
       s.extra ? h(ui.VStack, { key: 'extra' }, h(ui.Text, null, 'extra'), h(ui.Checkbox, { label: 'free', defaultChecked: true })) : h(ui.Text, { key: 'none' }, 'none'),
-      h(ui.VStack, null, s.order.map((id) => h(ui.TextInput, { key: id, a11yLabel: id, defaultText: `of ${id}` }))),
+      h(ui.VStack, null, s.order.map((id) => h(Editor, { key: id, a11yLabel: id, defaultText: `of ${id}` }))),
       h(ui.Button, { label: '+a', onInvoke: () => set((s) => ({ ...s, a: s.a + 1 })) }),
       h(ui.Button, { label: '+b', onInvoke: () => set((s) => ({ ...s, b: s.b + 1 })), buttonStyle: s.a % 2 ? 'prominent' : undefined }),
       h(ui.Text, null, 'b is ', s.b));
@@ -164,7 +166,7 @@ const scenes = {
     api.answer = (q, found) => answers.get(q).resolve(found);
     api.asked = () => [...answers.keys()];
     return h(ui.Page, null,
-      h(ui.TextInput, { a11yLabel: 'Search', text, onInput: (t) => (setText(t), startTransition(() => setQuery(t))) }),
+      h(Editor, { a11yLabel: 'Search', text, onInput: (t) => (setText(t), startTransition(() => setQuery(t))) }),
       h(ui.Button, { label: 'Other', onInvoke: () => setText('from the app') }),
       h(Suspense, { fallback: 'first' }, h(Results, { query })));
   },
@@ -182,19 +184,19 @@ const scenes = {
     api.block = (ms) => (blocks = ms);
     const change = { takes: (t) => t, refuses: () => text, upper: (t) => t.toUpperCase(), limits: (t) => t.slice(0, 6) }[way];
     return h(ui.Page, null, order.map((name) => name === 'Field'
-      ? h(ui.TextInput, { key: name, ref, a11yLabel: name, text, onInput(t) {
+      ? h(Editor, { key: name, ref, a11yLabel: name, text, onInput(t) {
         log.push(t);
         if (blocks) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, blocks);
         if (way === 'transition') startTransition(() => setText(t));
         else setText(change(t));
       } })
-      : h(ui.TextInput, { key: name, a11yLabel: name, defaultText: name })), h(ui.Text, null, 'state: ', text));
+      : h(Editor, { key: name, a11yLabel: name, defaultText: name })), h(ui.Text, null, 'state: ', text));
   },
   // First values that change, that are taken away, and that the app takes over.
   first() {
     const [props, set] = useState({ text: { defaultText: 'seed' }, check: { defaultChecked: true } });
     api.show = set;
-    return h(ui.VStack, null, h(ui.TextInput, { a11yLabel: 'Entry', ...props.text }), h(ui.Checkbox, { label: 'Check', ...props.check }));
+    return h(ui.VStack, null, h(Editor, { a11yLabel: 'Entry', ...props.text }), h(ui.Checkbox, { label: 'Check', ...props.check }));
   },
   // A slot for one view, and in it something that waits, or that is put away.
   slot() {
@@ -204,7 +206,7 @@ const scenes = {
     api.suspend = () => ((waiting.current = later()), setWait(waiting.current.promise));
     api.resolve = (text) => waiting.current.resolve(text);
     api.show = setOn;
-    const draft = h(ui.VStack, null, h(ui.TextInput, { a11yLabel: 'Draft', defaultText: 'draft' }), h(ui.Checkbox, { label: 'Tick', defaultChecked: false }), h(Words, { of: wait }));
+    const draft = h(ui.VStack, null, h(Editor, { a11yLabel: 'Draft', defaultText: 'draft' }), h(ui.Checkbox, { label: 'Tick', defaultChecked: false }), h(Words, { of: wait }));
     const inside = {
       suspense: () => h(Suspense, { fallback: h(ui.Text, null, 'waiting') }, draft),
       first: () => h(Suspense, { fallback: h(ui.Text, null, 'waiting') }, h(Words, { of: wait ?? (api.suspend(), waiting.current.promise) })),
@@ -284,7 +286,7 @@ function Record({ id, text, save }) {
   const [draft, setDraft] = useState(text);
   const shown = params.has('draft') ? draft : text;
   return h(ui.Page, null, h(ui.Text, null, `record ${id}`),
-    h(ui.TextInput, { a11yLabel: 'Field', text: shown, onInput: params.has('draft') ? setDraft : save }),
+    h(Editor, { a11yLabel: 'Field', text: shown, onInput: params.has('draft') ? setDraft : save }),
     h(ui.Button, { label: 'Save', onInvoke: () => save(shown) }));
 }
 function Asks({ id }) {

@@ -5,6 +5,8 @@ import type { AlertButton, DialogOptions, Handle, ReadonlySignal, RunOptions, Th
 export * from './ui.js';
 export { List } from './rows.js';
 export type { ListProps } from './rows.js';
+export { Image, Shape, TextArea } from './views.js';
+export type { ImageProps, ShapeProps, TextAreaProps } from './views.js';
 export type { Leaf, Parent, ReactProps, TextOf } from './types.js';
 export {
   announce,
