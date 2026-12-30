@@ -462,6 +462,26 @@ mod tests {
         assert_eq!(names(&root), ["a", "b", LIST]);
     }
 
+    /// A move that fails after another was made. (Windows sees this one
+    /// before the first.)
+    #[test]
+    fn an_error_between_two_moves_is_mended_by_the_next_stage() {
+        let root = Scratch::new();
+        deliver(&root, &[one("b", "1")], None).unwrap();
+        fs::remove_file(root.join("b")).unwrap();
+        fs::create_dir_all(root.join("b/in the way")).unwrap();
+        deliver(&root, &[one("a", "2"), one("b", "2")], None).unwrap_err();
+        assert_eq!(root.join("a").exists(), cfg!(not(windows)));
+        assert_eq!(
+            fs::read_to_string(root.join(LIST)).unwrap(),
+            "b\nwinui-files.txt\n"
+        );
+        fs::remove_dir_all(root.join("b")).unwrap();
+        // `a` is ours, though the list does not say so.
+        deliver(&root, &[one("a", "3"), one("b", "3")], None).unwrap();
+        assert_eq!(names(&root), ["a", "b", LIST]);
+    }
+
     #[test]
     fn an_error_before_the_moves_leaves_the_folder_as_it_was() {
         let root = Scratch::new();

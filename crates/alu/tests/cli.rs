@@ -380,7 +380,8 @@ fn winui_check_names_what_is_missing() {
     let error = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{error}");
     let expected = if cfg!(windows) {
-        "Microsoft.Windows.ApplicationModel.Resources.dll is missing"
+        // The stage's list, which is looked for first.
+        "winui-files.txt is missing"
     } else {
         "WinUI runs on Windows only"
     };
