@@ -138,8 +138,12 @@ class ViewError {
   }
 }
 
+/** Hears of each error that is reported (tests; `__coverage.watchReports`). */
+let watchReports = null;
+
 /** Report an uncaught error to the host; the app keeps running. */
 function report(context, error) {
+  watchReports?.(context, error);
   if (dev !== null) dev.reported(context, error);
   try {
     host().report(context, error instanceof ViewError ? error.message : error);
@@ -710,6 +714,8 @@ function missed(m, number) {
 
 /** Sees the ops of each batch before it is sent, and may give others (tests; `__coverage.watchSent`). */
 let watchSent = null;
+/** Sees each batch of events before it is handled, and gives those to handle (tests; `__coverage.watchEvents`). */
+let watchEvents = null;
 
 const bodyOf = (ops) => ops.map((op) => (op instanceof RawOp ? op.json : JSON.stringify(op))).join(',');
 
@@ -835,6 +841,7 @@ function openWindow(win, options, root) {
 /** Whether `view` is a component, a scope round one too: one round a plain view
  *  is laid out as that is. */
 function isRoot(view) {
+  if (view instanceof V && view.outside) return true;
   if (!(view instanceof Component)) return false;
   const plain = (child) => child instanceof V || (child instanceof Component && !isRoot(child));
   return !passes(view) || ![...view.slots.values()].flat().some(plain);
@@ -2289,7 +2296,9 @@ function configureComponent(m, view, win, fresh, content) {
   const old = fresh ? null : m.view;
   m.view = view;
   if (RECORDS.has(spec.name)) m.told ??= new Map();
-  if (old && editsAnother(old, view)) ofAnother(m);
+  if (old && (content?.another ?? editsAnother)(old, view)) ofAnother(m);
+  /** Whether a part is as it was, and is not looked at again (`__renderer` only). */
+  const kept = (part, name) => content?.kept !== undefined && content.kept(part, name);
 
   // Layout: one style, sent when it is not the one the node has.
   const style = { ...view.style };
@@ -2299,14 +2308,16 @@ function configureComponent(m, view, win, fresh, content) {
     m.style = json;
     emit({ SetStyle: { id: m.id, style: JSON.parse(json) } });
   };
-  for (const [name, value] of view.layout) {
-    const [field, convert] = LAYOUT_PROPS[name];
-    track(value, convert, (wire) => {
-      style[field] = wire;
-      sendStyle();
-    });
+  if (!kept('layout')) {
+    for (const [name, value] of view.layout) {
+      const [field, convert] = LAYOUT_PROPS[name];
+      track(value, convert, (wire) => {
+        style[field] = wire;
+        sendStyle();
+      });
+    }
+    sendStyle();
   }
-  sendStyle();
 
   if (old) {
     for (const name of old.values.keys()) {
@@ -2322,6 +2333,7 @@ function configureComponent(m, view, win, fresh, content) {
   }
   const text = spec.editor ? spec.reported.get('TextChanged') : null;
   for (const [name, value] of view.values) {
+    if (kept('values', name)) continue;
     const p = spec.props.get(name);
     const convert = (v) => wireValue(p, v, `ui.${spec.name} ${name}`);
     // Those of a list or table are followed by its adapter.
@@ -2349,6 +2361,7 @@ function configureComponent(m, view, win, fresh, content) {
     );
   }
   for (const [wire, value] of view.client) {
+    if (kept('client', wire)) continue;
     const convert = typeof unsetClientProp(wire) === 'boolean' ? (v) => !!v : (v) => (v === null ? '' : String(v));
     track(value, convert, (v) => emit({ SetProp: { id: m.id, prop: { [wire]: v } } }));
   }
@@ -2381,7 +2394,7 @@ function configureComponent(m, view, win, fresh, content) {
   }
 
   if (view.adapter) view.adapter.configure(m, view, win, fresh);
-  shell.configureMenu(m, view.menu, ROW_MENUS.has(spec.name));
+  if (!kept('menu')) shell.configureMenu(m, view.menu, ROW_MENUS.has(spec.name));
 
   if (m.handle && m.handle !== view.handle) m.handle._detach(m);
   m.handle = view.handle;
@@ -2743,6 +2756,7 @@ function mountDetached(view, win, content) {
   if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : { Composite: view.spec.tag };
   emit({ CreateNode: { id, kind } });
   configure(m, view, win, true, content);
+  if (view.outside) view.outside.open(id, win);
   return m;
 }
 
@@ -2818,7 +2832,7 @@ function sendProp(m, name, value) {
  * actually changed. `content`: what a scope shows, if it was built already.
  */
 function configure(m, view, win, fresh, content) {
-  configureTheme(m, view);
+  if (!content?.kept?.('theme')) configureTheme(m, view);
   if (view instanceof Component) {
     configureComponent(m, view, win, fresh, content);
     return;
@@ -2905,7 +2919,7 @@ function patchable(m, view) {
   if (old instanceof Component || view instanceof Component) {
     return old.spec === view.spec && settledAs(old) === settledAs(view);
   }
-  if (old.kind !== view.kind) return false;
+  if (old.kind !== view.kind || old.outside !== view.outside) return false;
   if (!!old.controlled !== !!view.controlled) return false;
   for (const name of old.props.keys()) {
     if (view.props.has(name)) continue;
@@ -2953,6 +2967,7 @@ function remove(m) {
 function forget(m) {
   forgetDownloads(m.id);
   nodes.delete(m.id);
+  if (m.view.outside) guard('error while closing a view', () => m.view.outside.close());
   for (const child of m.children) forget(child);
   if (m.slots) for (const slot of m.slots.values()) for (const child of slot.children) forget(child);
   if (m.view.adapter) m.view.adapter.forget(m);
@@ -3560,6 +3575,7 @@ function windowEvent(id, kind) {
 
 function dispatch(events) {
   if (typeof events === 'string') events = JSON.parse(events);
+  if (watchEvents !== null) events = watchEvents(events);
   if (dev !== null) events = dev.events(events);
   for (const event of events) {
     // Each event is its own batch, as in the core: effects run once per
@@ -3671,6 +3687,144 @@ function guard(context, f) {
 function handling(id) {
   handlerWindow = windows.get(id) ?? null;
 }
+
+// ---------------------------------------------------------------------------
+// The seam for a renderer that matches views itself (packages/aluminium-react).
+// It gives components, as the app's code does, and says which node shows which;
+// what a kind takes, what its props are on the wire and what its events give
+// stays here. Nothing else of the package is for it.
+
+/** Whether two props say the same: values by what is in them, functions and signals by which they are. */
+function saysTheSame(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || isReactive(a) || isReactive(b)) return false;
+  const kind = Object.getPrototypeOf(a);
+  if (kind !== Object.getPrototypeOf(b) || (kind !== Object.prototype && kind !== Array.prototype && kind !== null)) return false;
+  const names = Object.keys(a);
+  return names.length === Object.keys(b).length && names.every((name) => name in b && saysTheSame(a[name], b[name]));
+}
+
+const sameMaps = (a, b) => a.size === b.size && [...a].every(([name, value]) => b.has(name) && saysTheSame(value, b.get(name)));
+
+/** Whether something of `view` is followed, and needs a scope that ends with it. */
+const isFollowed = (view) =>
+  view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
+
+/** Whether the select or picker `now`, which was `before`, is of something else (see `patch`). */
+function isOther(before, now) {
+  const name = EDITED.get(now.spec.name);
+  if (name === undefined) return false;
+  if (name === 'selected' && !saysTheSame(before.values.get('items'), now.values.get('items'))) return true;
+  const [a, b] = [before.values.get(name), now.values.get(name)];
+  return a !== b && (isSignal(a) || isSignal(b));
+}
+
+const NOT_OURS = { show() {} };
+
+/** @internal */
+export const __renderer = Object.freeze({
+  /**
+   * A view whose children somebody else keeps: a column. `content.open(id, win)`
+   * runs when the node `id` is made, before it is shown, and `content.close()`
+   * when it goes, with all that is in it: nothing in it is to be removed then.
+   */
+  outside: (content) => Object.assign(new V('column'), { outside: content }),
+  /** The component `kind` with `props`, checked. Its children are not given. */
+  component(kind, props) {
+    try {
+      return new Component(specOf(kind), props, []);
+    } catch (e) {
+      throw e instanceof ViewError ? new TypeError(e.message) : e;
+    }
+  },
+  /** Make the node of `view`, detached. If that fails, there is none. */
+  mount(view, win) {
+    const id = nextNode;
+    const scope = isFollowed(view) ? win.scope.run(() => createReactiveScope()) : null;
+    try {
+      const m = buildApart(scope ?? win.scope, win, () => mountDetached(view, win, NOT_OURS));
+      m.outsideScope = scope;
+      return m;
+    } catch (e) {
+      const m = nodes.get(id);
+      if (m) remove(m);
+      if (scope) dispose(scope, 'a view');
+      throw e instanceof ViewError ? new TypeError(e.message) : e;
+    }
+  },
+  /** Whether the node `m` can go on as `view`, which is of its kind. */
+  fits: patchable,
+  /**
+   * The node `m` shows `view` from now on: only what differs is written, and
+   * the props named in `again`. It is of the same thing as before, unless a
+   * signal that it edits is another one, or a select has other items: a
+   * choice on its way was made among those before.
+   */
+  patch(m, view, again) {
+    const old = m.view;
+    const sameLayout = sameMaps(old.layout, view.layout) && saysTheSame(old.style, view.style);
+    const sameMenu = saysTheSame(old.menu, view.menu);
+    const differs = (map) => {
+      for (const name of new Set([...old[map].keys(), ...view[map].keys()])) {
+        const [before, now] = [old[map].get(name), view[map].get(name)];
+        if ((isReactive(before) || isReactive(now)) && !saysTheSame(before, now)) return true;
+      }
+      return false;
+    };
+    // Something followed came or went: all that is followed is followed anew.
+    const anew =
+      !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
+      || (old.theme !== view.theme && (isReactive(old.theme) || isReactive(view.theme)));
+    if (anew) {
+      if (m.outsideScope) dispose(m.outsideScope, 'a view');
+      m.outsideScope = isFollowed(view) ? m.win.scope.run(() => createReactiveScope()) : null;
+    }
+    const other = isOther(old, view);
+    const kept = (part, name) => {
+      if (part === 'layout') return sameLayout && !(anew && view.layout.size > 0);
+      if (part === 'menu') return sameMenu && !(anew && view.menu !== undefined);
+      if (part === 'theme') return !anew && isReactive(view.theme);
+      const value = view[part].get(name);
+      if (isReactive(value)) return !anew;
+      // A choice that is dropped may be in the core already.
+      if (other && part === 'values' && name === EDITED.get(view.spec.name) && view.writeback.size > 0) return false;
+      return !again?.has(name) && old[part].has(name) && saysTheSame(old[part].get(name), value);
+    };
+    buildApart(m.outsideScope ?? m.win.scope, m.win, () => configure(m, view, m.win, false, { ...NOT_OURS, kept, another: () => other }));
+  },
+  /** Put `child`, or move it, before the node `before` (null: last) in the
+   *  node `id`, or in its slot `slot`. */
+  place: (id, slot, child, before) => insert({ id, slot }, child, before === null ? null : before.id),
+  /** Take the node `m` out, with all that is in it. */
+  remove: (m) => emit({ RemoveNode: { id: m.id } }),
+  /** `m` is gone, here and in the core. Of what is in it nothing is known here. */
+  forget(m) {
+    forget(m);
+    if (m.outsideScope) dispose(m.outsideScope, 'a view');
+    m.outsideScope = null;
+  },
+  /** Give `handle` to the node `m`, which had none. */
+  handle(m, handle) {
+    m.view.handle = m.handle = handle;
+    handle._attach(m);
+  },
+  /** A handle for a component of the `kind`, with what that adds. */
+  makeHandle: (kind) => component(kind).handle(),
+  /** A view that fills its window, as the only one in it does. */
+  fill: fillWindow,
+  /** The slots of a `kind`: `{ name, single }`, and `main`: the name of the one that takes its children, or null. */
+  slots: (kind) => ({ all: specOf(kind).slots, main: specOf(kind).main?.name ?? null }),
+  /** What the kind's events are to its props: `handlers`, event by prop; `reported`, two-way prop by event. */
+  events: (kind) => {
+    const { handlers, reported } = specOf(kind);
+    return { handlers, reported };
+  },
+  /** Run `f` before the next batch goes, once for each `who`. */
+  beforeFlush,
+  /** The name of the breakpoint of a window that is `width` wide. */
+  breakpoint: breakpointOf,
+  report,
+});
 
 /**
  * What the package's other modules use of this one. They are evaluated
@@ -3894,6 +4048,16 @@ export const __coverage = {
   watchSent(watch) {
     watchSent = watch;
   },
+  /** Have `watch` see each batch of events: what it returns is handled. */
+  watchEvents(watch) {
+    watchEvents = watch;
+  },
+  dispatch,
+  watchReports(watch) {
+    watchReports = watch;
+  },
+  /** The nodes there are, by id, and the events each is listened to for. */
+  nodes: () => new Map([...nodes].map(([id, m]) => [id, m.mask])),
   held,
   /**
    * The op batch that mounting `view` would send, captured instead of
