@@ -57,7 +57,7 @@ class View {
 }
 
 /** A session's driver, with a fresh view after every action. */
-function wrap(session) {
+export function wrap(session) {
   return {
     view: () => new View(session.command({ cmd: 'dump' })),
     act: (c) => session.act(c),

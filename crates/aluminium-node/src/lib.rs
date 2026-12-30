@@ -49,6 +49,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 #[cfg(feature = "dev")]
 pub mod dev;
+#[cfg(all(
+    feature = "native-driver",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+mod native_driver;
 mod probe;
 
 /// The callback a worker registers with [`listen`]: one JSON event batch

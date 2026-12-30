@@ -203,11 +203,20 @@ pub(crate) fn refused(rc: &Core, op: &Op, ops: &[Op]) -> Vec<NodeId> {
             let shown = inner.shell_ops.subject_of(id);
             let host = &mut inner.composite;
             let before = host.stale.contains_key(&id);
+            // In a stale widget the user may have selected something already.
+            let touched = host.touched.get_mut(&id).filter(|_| !before);
+            let first = touched.and_then(|touched| {
+                let at = touched
+                    .values
+                    .iter()
+                    .position(|(of, _)| *of == "selected")?;
+                Some(touched.values.remove(at).1)
+            });
             let stale = host.stale.entry(id).or_insert_with(|| Stale {
-                selected: state
-                    .bound
-                    .get("selected")
-                    .map(|signal| untrack(|| signal.get())),
+                selected: first.or_else(|| {
+                    let signal = state.bound.get("selected")?;
+                    Some(untrack(|| signal.get()))
+                }),
                 ..Stale::default()
             });
             stale.owes(&state, shown, op, part);

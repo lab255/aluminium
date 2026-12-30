@@ -355,6 +355,66 @@ pub fn ui_types() -> String {
     out
 }
 
+/// The kinds that `@aluminium/react` has no component for yet: those of rows.
+const NOT_IN_REACT: [&str; 4] = ["List", "Table", "Sidebar", "CellGrid"];
+
+fn in_react() -> impl Iterator<Item = &'static CompositeSpec> {
+    registry()
+        .iter()
+        .copied()
+        .filter(|s| !NOT_IN_REACT.contains(&s.name))
+}
+
+/// `ui.js` of `@aluminium/react`.
+pub fn react_module() -> String {
+    let mut out = format!(
+        "{HEADER}//\n\
+         // The design-system components for React, one per composite kind.\n\n\
+         import {{ host }} from './host.js';\n\n"
+    );
+    for spec in in_react() {
+        let _ = writeln!(out, "export const {0} = host('{0}');", spec.name);
+    }
+    out
+}
+
+/// `ui.d.ts` of `@aluminium/react`: the props are those of `ui.d.ts` in the
+/// `aluminium` package, made React's by one type (`types.d.ts`).
+pub fn react_types() -> String {
+    let mut out = format!(
+        "{HEADER}//\n\
+         // The design-system components for React. Their props are those of the\n\
+         // `aluminium` package, which documents them (`ui.d.ts` there).\n\n\
+         import type {{ ui }} from 'aluminium';\n\
+         import type {{ Leaf, Parent, TextOf }} from './types.js';\n"
+    );
+    for spec in in_react() {
+        let name = spec.name;
+        let two_way: Vec<String> = spec
+            .props
+            .iter()
+            .filter(|p| reported_by(spec, p).is_some())
+            .map(|p| format!("'{}'", p.name))
+            .collect();
+        let children = matches!(spec.slots, [slot] if !slot.aside);
+        let host = match name {
+            "Text" => "TextOf",
+            _ if children => "Parent",
+            _ => "Leaf",
+        };
+        let more = match two_way.is_empty() {
+            true => String::new(),
+            false => format!(", {}", two_way.join(" | ")),
+        };
+        let _ = writeln!(
+            out,
+            "\n/** {} */\nexport const {name}: {host}<ui.{name}Props{more}>;",
+            doc(spec.doc)
+        );
+    }
+    out
+}
+
 /// The generated part of the props of a component written by hand.
 fn base_props(out: &mut String, spec: &CompositeSpec, adapter: &Adapter) {
     let name = spec.name;

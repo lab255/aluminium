@@ -2,13 +2,14 @@
 // a host finds the right native library. Runs under Node and Bun:
 //   node packages/scripts/test/stage.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test, run } from '../../aluminium-ts/test/harness.mjs';
 import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary } from '../../aluminium-ts/host/platform.js';
-import { HOSTS, expectedManifests, platformManifest, sameText } from '../stage.mjs';
+import { HOSTS, expectedManifests, hasTestDriver, platformManifest, sameText } from '../stage.mjs';
 
 test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
   for (const { path, text } of expectedManifests()) {
@@ -74,6 +75,24 @@ function fakeCheckout() {
     targetDir: join(root, 'target'),
   };
 }
+
+test('a library with the native test driver in it is not staged', () => {
+  const target = join(fakeCheckout().targetDir);
+  const library = join(target, 'debug', cdylibName(HOSTS[0].stem));
+  const staged = HOSTS.map((host) => fileURLToPath(new URL(`../../${host.dir}/npm/${currentPlatform().key}/${host.file(currentPlatform().os)}`, import.meta.url)));
+  const before = staged.map((file) => existsSync(file) && readFileSync(file));
+  // What is there now, if anything was staged, has none.
+  for (const bytes of before) assert.ok(!bytes || !hasTestDriver(bytes));
+  writeFileSync(library, 'a library \0__driveNative\0 of our tests');
+  const node = process.versions.bun ? 'node' : process.execPath;
+  const { status, stderr } = spawnSync(node, [fileURLToPath(new URL('../stage.mjs', import.meta.url)), 'binaries'], {
+    env: { ...process.env, CARGO_TARGET_DIR: target },
+    encoding: 'utf8',
+  });
+  assert.notEqual(status, 0);
+  assert.match(stderr, /has the native test driver in it/);
+  staged.forEach((file, i) => assert.ok(before[i] ? before[i].equals(readFileSync(file)) : !existsSync(file), file));
+});
 
 function find(c) {
   const saved = process.env.CARGO_TARGET_DIR;
