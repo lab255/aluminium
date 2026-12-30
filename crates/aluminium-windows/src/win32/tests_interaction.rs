@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use aluminium_core::components::content::{Cell, Table, TableColumn};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -13,6 +14,7 @@ use aluminium_core::protocol::{
     Event, NativeParent, TextEdit, TextTabKey, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::runtime::UiCore;
+use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
 use super::order::native_children;
@@ -460,6 +462,137 @@ fn an_editor_types_tabs_and_ctrl_tab_leaves_it() {
             assert_eq!(driver.focused(), Some(area), "{held:?}");
         }
         assert!(driver.take_error().is_none());
+    }
+}
+
+/// A dialog with two fields and a text area of `tab`, over a field.
+fn editor_in_a_modal(tab: Option<TextTabKey>) -> App {
+    App::new().window(
+        Window::new("Modal", move || {
+            show_modal_overlay(OverlayPlacement::Center, move || {
+                Column::new()
+                    .child(TextInput::new().a11y_label("first"))
+                    .child(TextInput::new().a11y_label("second"))
+                    .child(editor("editor".to_string(), tab))
+                    .into()
+            });
+            TextInput::new().a11y_label("behind").into()
+        })
+        .size(400.0, 300.0),
+    )
+}
+
+/// A table of three rows, each a field, a text area of `tab` and a field,
+/// between two fields.
+fn editors_in_a_table(tab: Option<TextTabKey>) -> App {
+    let input = |name: &'static str| {
+        move |i: &u32| {
+            let label = format!("{name} {i}");
+            Cell::view(move || TextInput::new().a11y_label(label.clone()))
+        }
+    };
+    let area = move |i: &u32| {
+        let label = format!("editor {i}");
+        Cell::view(move || editor(label.clone(), tab))
+    };
+    App::new().window(
+        Window::new("Cells", move || {
+            Column::new()
+                .child(TextInput::new().a11y_label("before"))
+                .child(
+                    Table::new(|| vec![0u32, 1, 2], |i: &u32| *i)
+                        .label("table")
+                        .column(TableColumn::new("a", "A", input("first")))
+                        .column(TableColumn::new("b", "B", area))
+                        .column(TableColumn::new("c", "C", input("last"))),
+                )
+                .child(TextInput::new().a11y_label("after"))
+                .into()
+        })
+        .size(600.0, 400.0),
+    )
+}
+
+fn editor(label: String, tab: Option<TextTabKey>) -> TextArea {
+    let area = TextArea::new().a11y_label(label);
+    match tab {
+        Some(tab) => area.tab_key(tab),
+        None => area,
+    }
+}
+
+/// Each of the keys that leave the text area `area` goes to `after`, or
+/// back to `before`.
+fn check_ways_out(
+    driver: &mut Win32TestDriver,
+    tab: Option<TextTabKey>,
+    area: &str,
+    [before, after]: [&str; 2],
+) {
+    let both = Modifiers::CONTROL | Modifiers::SHIFT;
+    let mut ways = vec![(Modifiers::CONTROL, after), (both, before)];
+    if tab.is_none() {
+        ways.extend([(Modifiers::NONE, after), (Modifiers::SHIFT, before)]);
+    }
+    for (held, to) in ways {
+        let now = tab_from(driver, area, held);
+        assert_eq!(now.as_deref(), Some(to), "{tab:?} {area} {held:?}");
+        let area = labelled(driver, area);
+        assert_eq!(driver.snapshot(area).unwrap().text.as_deref(), Some(""));
+    }
+}
+
+/// The widget labelled `label`.
+fn labelled(driver: &Win32TestDriver, label: &str) -> WidgetId {
+    let ids = driver.widgets().into_iter();
+    let named = |id: &WidgetId| name_of(driver, *id).as_deref() == Some(label);
+    ids.into_iter()
+        .find(named)
+        .unwrap_or_else(|| panic!("no {label}"))
+}
+
+fn name_of(driver: &Win32TestDriver, id: WidgetId) -> Option<String> {
+    let st = driver.session().shared.state.borrow();
+    Some(st.widgets.get(&id.0)?.a11y.label.clone())
+}
+
+/// Press Tab with `held` in the widget labelled `from`: the label of the
+/// widget that has the focus then.
+fn tab_from(driver: &mut Win32TestDriver, from: &str, held: Modifiers) -> Option<String> {
+    let from = labelled(driver, from);
+    driver.perform(from, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(from));
+    driver.key_press(WindowId(1), Key::Tab, held).unwrap();
+    driver.pump(SETTLE);
+    name_of(driver, driver.focused()?)
+}
+
+/// From the last control of a dialog, an editor, Tab goes round to the first
+/// one: never to what is behind the dialog.
+#[test]
+fn tab_from_an_editor_stays_in_the_modal_surface() {
+    let _serial = serial();
+    for tab in [None, Some(TextTabKey::InsertsTab)] {
+        let mut driver = start(editor_in_a_modal(tab));
+        check_ways_out(&mut driver, tab, "editor", ["second", "first"]);
+    }
+}
+
+/// Tab leaves an editor in a table's cell for where it goes from any other
+/// control there: the next one of the row, and from the last one what is
+/// after the table.
+#[test]
+fn tab_leaves_an_editor_in_a_cell_of_a_table() {
+    let _serial = serial();
+    for tab in [None, Some(TextTabKey::InsertsTab)] {
+        let mut driver = start(editors_in_a_table(tab));
+        for row in 0..3 {
+            let [first, area, last] = ["first", "editor", "last"].map(|n| format!("{n} {row}"));
+            check_ways_out(&mut driver, tab, &area, [&first, &last]);
+        }
+        let out = tab_from(&mut driver, "last 2", Modifiers::NONE);
+        assert_eq!(out.as_deref(), Some("after"));
     }
 }
 
