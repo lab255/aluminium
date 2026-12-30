@@ -2995,7 +2995,7 @@ function forget(m) {
   for (const child of m.children) forget(child);
   if (m.slots) for (const slot of m.slots.values()) for (const child of slot.children) forget(child);
   if (m.view.adapter) m.view.adapter.forget(m);
-  shell.dropMenu(m);
+  shell.dropMenu(m, true);
   if (m.handle) m.handle._detach(m);
 }
 

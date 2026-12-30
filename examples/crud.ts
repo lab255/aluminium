@@ -6,7 +6,7 @@
 // Validate without a GUI:  cargo run -p alu -- run examples/crud.ts --headless
 
 import {
-  batch, computed, Dyn, effect, run, showAlert, signal, Spacer, ui, untrack, useBreakpoint,
+  batch, computed, createHandle, Dyn, effect, run, showAlert, signal, Spacer, ui, untrack, useBreakpoint,
 } from 'aluminium';
 
 interface Contact {
@@ -34,6 +34,8 @@ const selected = signal<number | null>(null);
 const editing = signal<number | 'new' | null>(null);
 const draftName = signal('');
 const draftSurname = signal('');
+/** A new contact's form comes next, and the user starts in it. */
+let starts = false;
 /** Delete… waits for the answer it asked for, so there is never a second alert. */
 const confirming = signal(false);
 
@@ -55,6 +57,7 @@ function edit(what: number | 'new' | null, name = '', surname = '') {
 }
 
 function startNew() {
+  starts = editing.peek() !== 'new';
   batch(() => {
     edit('new');
     selected.set(null);
@@ -133,11 +136,16 @@ function contactList(grow?: boolean) {
   );
 }
 
-function form() {
-  return ui.VStack({ grow: true, gap: 'group' },
+/** `key`: the contact it is for. Another one has fields of its own, so what was typed
+ *  for the one before is never in its draft. */
+function form(key: number | 'new') {
+  const firstName = createHandle();
+  if (starts) firstName.focus();
+  starts = false;
+  return ui.VStack({ key, grow: true, gap: 'group' },
     ui.Form({},
       ui.Section({ title: 'Name' },
-        ui.Field({ label: 'First name' }, ui.TextInput({ placeholder: 'Name', text: draftName })),
+        ui.Field({ label: 'First name' }, ui.TextInput({ placeholder: 'Name', text: draftName, handle: firstName })),
         ui.Field({ label: 'Surname', help: 'Used to sort and filter the list.' },
           ui.TextInput({ placeholder: 'Surname', text: draftSurname })),
       ),
@@ -173,17 +181,19 @@ function form() {
   );
 }
 
-/** The form, or a word on what it is for. Built again only between the two. */
+/** The form, or a word on what it is for. */
 function editor() {
-  const nothing = computed(() => editing.get() === null);
-  return Dyn(() => (nothing.get()
-    ? ui.EmptyState({
-        title: 'No Contact Selected',
-        message: 'Select a contact to edit it.',
-        action: 'New Contact',
-        onInvoke: startNew,
-      })
-    : form()));
+  return Dyn(() => {
+    const what = editing.get();
+    return what === null
+      ? ui.EmptyState({
+          title: 'No Contact Selected',
+          message: 'Select a contact to edit it.',
+          action: 'New Contact',
+          onInvoke: startNew,
+        })
+      : form(what);
+  });
 }
 
 run({

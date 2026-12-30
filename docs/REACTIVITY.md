@@ -395,13 +395,19 @@ views of its own, and a click, an edit or a drag of the one before finds nothing
 rows of a list go by their keys already, and selects, pickers and the menus of rows
 tell for themselves when they go on to something else.
 
+The menu of such a view goes with it: an entry of its own that is chosen after that, or
+whose `confirm` is answered then, does nothing. A command of the menu bar's in that menu
+still runs, and acts on what is open now.
+
 Without a key such an event changes the wrong record: a title that is typed for one
 note is saved for the next. With one, this is still left to the app:
 
-* The menu of a view that is no row, opened before the change, still runs what it
-  showed. Its handler should name the record it was made with, not read which one is
-  selected by then. The same goes for what follows an `await`.
-* The new views are other widgets, so the focus does not go along.
+* What follows an `await` should name the record it began with, not read which one is
+  selected by then.
+* The new views are other widgets, so the focus does not go along. Where the user is to
+  type on, give the new field a `createHandle()` made in the same builder and call its
+  `focus()` there. A request made with the old field's handle goes with that field. The
+  `showcase-notes.ts` example does this.
 
 #### The order of a rebuild
 
