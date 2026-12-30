@@ -711,3 +711,63 @@ fn dropping_a_clone_of_the_core_leaves_the_session_running() {
     });
     assert_eq!(answer.get(), Some(0));
 }
+
+/// Three lists in a status bar, whose rows are built when visible: the
+/// effect that builds the bar reads one signal before and after those of the
+/// lists, so it holds several subscriptions to it when the bar goes.
+#[test]
+fn a_status_bar_with_several_lists_can_be_removed() {
+    use aluminium_core::protocol::*;
+    use aluminium_core::tree::composite::{CompositeKind, Value};
+    use aluminium_core::tree::*;
+    let composite = |id, kind| Op::CreateNode {
+        id: NodeId(id),
+        kind: NodeKind::Composite(CompositeKind::named(kind)),
+    };
+    for lists in 1..8 {
+        let core = UiCore::new(App::new());
+        let mut caps = aluminium_core::headless::headless_capabilities();
+        caps.tables = true;
+        let mut ui = HeadlessUi::from_core(core, caps);
+        ui.flush();
+        let mut ops = vec![
+            Op::CreateNode {
+                id: NodeId(1),
+                kind: NodeKind::Column,
+            },
+            Op::OpenWindow {
+                window: WindowId(1),
+                options: WindowOptions::new("Test"),
+                root: NodeId(1),
+            },
+            composite(2, "StatusBar"),
+            Op::InsertChild {
+                parent: NodeId(1),
+                child: NodeId(2),
+                before: None,
+            },
+        ];
+        for id in 10..10 + lists {
+            ops.extend([
+                composite(id, "List"),
+                Op::SetCompositeProp {
+                    id: NodeId(id),
+                    name: "buildRows".into(),
+                    value: Value::Text("Visible".into()),
+                },
+                Op::InsertSlotChild {
+                    parent: NodeId(2),
+                    slot: "trailing".into(),
+                    child: NodeId(id),
+                    before: None,
+                },
+            ]);
+        }
+        ui.core().apply_ops(&ops).unwrap();
+        ui.flush();
+        ui.core()
+            .apply_ops(&[Op::RemoveNode { id: NodeId(2) }])
+            .unwrap();
+        ui.flush();
+    }
+}
