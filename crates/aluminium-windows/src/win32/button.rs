@@ -43,7 +43,7 @@ use super::draw::{paint_button, ButtonPaint};
 use super::palette::{composite, sys_color, system_rgba, Palette};
 use super::procs::{focus_cues_shown, guarded};
 use super::state::Shared;
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 const BST_PUSHED: usize = 0x4;
 const BST_FOCUS: usize = 0x8;
@@ -307,7 +307,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
     }
     // The border is left to rounding: a label that fits is never cut.
     let inset = (PADDING_X * scale).floor() as i32;
-    super::drawn_alert::draw_label(
+    super::text::draw_label(
         hdc,
         font,
         &get_window_text(hwnd).replace("&&", "&"),

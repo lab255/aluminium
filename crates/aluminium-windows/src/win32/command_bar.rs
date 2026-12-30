@@ -2589,7 +2589,7 @@ fn search_report(shared: &Shared, window: WindowId, edit: HWND, taken: bool) -> 
         }
         field.item
     };
-    let text = super::widgets::get_window_text(edit);
+    let text = super::text::get_window_text(edit);
     Some(Event::ToolbarSearchChanged { window, item, text })
 }
 
@@ -2606,7 +2606,7 @@ fn search_left(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
             .is_some_and(|f| bar.expanded == Some(f.item));
         (bar.hwnd, opened)
     };
-    if opened && super::widgets::get_window_text(edit).is_empty() {
+    if opened && super::text::get_window_text(edit).is_empty() {
         close_search(shared, window, false);
     }
     // SAFETY: plain invalidation of a live window.

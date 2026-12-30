@@ -17,7 +17,7 @@ use super::tests_command_bar::{search_id, W};
 use super::tests_composition::with_input_method;
 use super::tests_drawn_menus::until;
 use super::tests_text_service::may_compose;
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Controls::EM_SETSEL;

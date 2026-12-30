@@ -29,8 +29,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use super::state::{Shared, WidgetData};
+use super::text::get_window_text;
 use super::util::key;
-use super::widgets::get_window_text;
 
 use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
 

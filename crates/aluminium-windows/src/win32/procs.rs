@@ -23,11 +23,12 @@ use super::palette::{dark_control_colorref, default_text, Palette, DARK_TEXT};
 use super::pointer;
 use super::state::{Shared, State};
 use super::surface_acc;
+use super::text::get_window_text;
 use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
 };
 use super::widgets::{
-    apply_font, check_radio_rows, commit_number_edit, get_window_text, note_selection, spin_number,
+    apply_font, check_radio_rows, commit_number_edit, note_selection, spin_number,
     update_trackbar_pos,
 };
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};

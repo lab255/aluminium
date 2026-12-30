@@ -400,7 +400,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     // and drops it from the name, though the label (SS_NOPREFIX) shows it:
     // such a label is named with its text explicitly.
     let label_text = (kind == WidgetKind::Label && a.label.is_empty())
-        .then(|| super::widgets::get_window_text(hwnd))
+        .then(|| super::text::get_window_text(hwnd))
         .filter(|t| t.contains('&'));
     if a == defaults && !hidden && role.is_none() && names_itself(kind) && label_text.is_none() {
         // Nothing to override: drop every annotation an earlier state set

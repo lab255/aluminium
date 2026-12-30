@@ -23,7 +23,7 @@ use super::state::{
     A11yData, ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData,
 };
 use super::subclass::{edit_proc, number_edit_proc, text_area_proc};
-use super::text::{create_font, text_metrics};
+use super::text::{create_font, get_window_text, text_metrics};
 use super::tooltip::{remove_tooltip, set_tooltip};
 use super::util::{colorref, key, static_style_bits, wide};
 use super::{
@@ -54,9 +54,9 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING,
-    CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, BM_SETCHECK,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT,
+    CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
     ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWL_STYLE, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
     WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP,
@@ -1455,21 +1455,6 @@ pub(super) fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<
             _ => return None,
         }
     }
-}
-
-/// Read a control's current text.
-pub(super) fn get_window_text(hwnd: HWND) -> String {
-    // SAFETY: hwnd is a live control owned by this backend.
-    let len = unsafe { GetWindowTextLengthW(hwnd) };
-    if len <= 0 {
-        return String::new();
-    }
-    let mut buf = vec![0u16; len as usize + 1];
-    // SAFETY: the wrapper passes the slice length (which includes the NUL
-    // slot) as the buffer capacity.
-    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    let copied = copied.clamp(0, len) as usize;
-    String::from_utf16_lossy(&buf[..copied])
 }
 
 /// (Re-)send WM_SETFONT with the widget's effective font at its window DPI.

@@ -53,8 +53,8 @@ use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::notices;
 use super::state::Shared;
+use super::text::get_window_text;
 use super::util::{key, wide};
-use super::widgets::get_window_text;
 
 use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, S_FALSE, S_OK, WPARAM};

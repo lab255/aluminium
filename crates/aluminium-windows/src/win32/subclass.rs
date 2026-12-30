@@ -29,7 +29,8 @@ use super::comctl::comctl32;
 use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::procs::{guarded, panicked, usable};
 use super::state::Shared;
-use super::widgets::{commit_number_edit, get_window_text};
+use super::text::get_window_text;
+use super::widgets::commit_number_edit;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{

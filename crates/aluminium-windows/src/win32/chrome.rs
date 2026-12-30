@@ -930,7 +930,7 @@ pub(super) fn paint_band(shared: &Shared, hwnd: HWND, hdc: HDC, active: bool) {
     };
     // The subtitle follows the title, as Windows titles put a document
     // and its app ("Report - Editor").
-    let title = match (super::widgets::get_window_text(hwnd), subtitle) {
+    let title = match (super::text::get_window_text(hwnd), subtitle) {
         (title, subtitle) if subtitle.is_empty() => title,
         (title, subtitle) if title.is_empty() => subtitle,
         (title, subtitle) => format!("{title} - {subtitle}"),

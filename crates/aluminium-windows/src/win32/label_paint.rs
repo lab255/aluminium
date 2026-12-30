@@ -32,7 +32,7 @@ use aluminium_core::protocol::{TextAlign, Truncation, WidgetId};
 use super::comctl::comctl32;
 use super::procs::{guarded, panicked};
 use super::state::{Shared, WidgetData};
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{

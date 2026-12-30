@@ -53,6 +53,7 @@ use super::alerts::{self, Answering, PendingAlert, FIRST_BUTTON};
 use super::draw::{paint_marks, Mark};
 use super::palette::{composite, sys_color, Palette};
 use super::state::Shared;
+use super::text::draw_label;
 use super::util::wide;
 use crate::alert_layout::{
     card_layout, Area, CardLayout, Text, CHECK_BOX, CHECK_LABEL_GAP, CORNER,
@@ -64,9 +65,9 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, InvalidateRect,
-    ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, DRAW_TEXT_FORMAT, DT_CALCRECT,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    ReleaseDC, SelectObject, SetBkColor, SetTextColor, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBITMAP, HBRUSH, HDC, HFONT,
+    HGDIOBJ, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
 use windows::Win32::UI::Controls::{
@@ -1497,27 +1498,6 @@ fn paint_control(shared: &Shared, popup: HWND, draw: &NMCUSTOMDRAW) {
     };
     let _ = paint_marks(shared, draw.hdc, &client, &marks);
     draw_label(draw.hdc, font, &label, text_rect, text_color, format);
-}
-
-/// `text` in `rect`, in `font` and an opaque `color` (a button's label,
-/// `button.rs`'s too).
-pub(super) fn draw_label(
-    hdc: HDC,
-    font: HFONT,
-    text: &str,
-    mut rect: RECT,
-    color: Rgba,
-    format: DRAW_TEXT_FORMAT,
-) {
-    let mut buffer: Vec<u16> = text.encode_utf16().collect();
-    // SAFETY: the control's paint DC; the font is selected back out.
-    unsafe {
-        let old = SelectObject(hdc, HGDIOBJ(font.0));
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, super::util::colorref(color));
-        DrawTextW(hdc, &mut buffer, &mut rect, format);
-        SelectObject(hdc, old);
-    }
 }
 
 /// The text colours and background of the title and the message.

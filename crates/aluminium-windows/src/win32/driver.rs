@@ -30,8 +30,8 @@ use super::comctl::comctl32;
 use super::driver_fiber::PumpFiber;
 use super::menus::ArmedMenu;
 use super::state::Shared;
+use super::text::get_window_text;
 use super::util::{key, wide};
-use super::widgets::get_window_text;
 use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::format_number;
 
