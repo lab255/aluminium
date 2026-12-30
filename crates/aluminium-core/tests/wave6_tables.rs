@@ -2813,6 +2813,21 @@ fn a_press_that_is_no_click_of_a_row_does_nothing() {
     assert_eq!(f.model.borrow().received, []);
 }
 
+/// Dragged to another row and back, a click is a click, as with a button.
+#[test]
+fn a_release_back_on_the_row_pressed_is_a_click() {
+    let mut f = clickable(RowActivation::SingleClick);
+    let (c, e) = (middle(&f, 2), middle(&f, 4));
+    for (end, expected) in [(e, vec![]), (c, vec!["C"])] {
+        f.clear_received();
+        f.ui.pointer_down(WINDOW, c.0, c.1, PointerButton::Primary);
+        f.ui.pointer_move(WINDOW, e.0, e.1);
+        f.ui.pointer_move(WINDOW, end.0, end.1);
+        f.ui.pointer_up(WINDOW, end.0, end.1, PointerButton::Primary);
+        assert_eq!(activated(&f), expected);
+    }
+}
+
 /// The handler of the click's selection edits the model or destroys the
 /// table before the activation: by coordinates, as by name above.
 #[test]

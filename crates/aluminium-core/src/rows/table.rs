@@ -1144,8 +1144,9 @@ impl TableState {
     }
 
     /// Whether a release on `row` (`None`: on none) ends a click of the row
-    /// pressed: it is on that row, which is still there. A drag to another
-    /// row is no click, and activates nothing.
+    /// pressed: it is on that row, which is still there. A release on
+    /// another row is no click; back on the row pressed it is one, as with
+    /// a button.
     pub fn released_on(&self, row: Option<u32>) -> bool {
         row.is_some() && row == self.clicked_now()
     }

@@ -3276,8 +3276,9 @@ estimate equals it: from then on it follows the estimate.
 counts by place and time: a first press on blank space, or on a row that its
 handlers moved or removed, does not count for the row that is there next.
 A click ends with the release, and only there does it activate a row: on the
-row that was pressed, if that one is still there under the same id. A drag
-never activates, whatever it selects. The selection may come before the
+row that was pressed, if that one is still there under the same id. A release
+on another row, or on none, activates nothing; back on the row that was
+pressed it is a click, as with a button. The selection may come before the
 release: AppKit selects at the press, the others at the release.
 
 **Return.** A focused table claims plain Return only while `TableActivates`
