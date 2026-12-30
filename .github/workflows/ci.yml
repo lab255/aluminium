@@ -432,6 +432,28 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The Node addon with the native test driver in it, for the native job's
+      # apps in JavaScript. Last of the hosts' steps: it replaces the library
+      # in target/debug, and stage.mjs refuses to stage it.
+      - name: Build the Node addon with the native test driver
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: |
+          cargo build -p aluminium-node --features native-driver --locked
+          mkdir -p native-driver
+          for library in libaluminium_node.dylib libaluminium_node.so aluminium_node.dll; do
+            if [[ -f "target/debug/$library" ]]; then cp "target/debug/$library" native-driver/driver.node; fi
+          done
+
+      - name: Upload the Node addon with the native test driver
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-driver-${{ runner.os }}
+          path: native-driver/
+          if-no-files-found: error
+          retention-days: 1
+
       # The iOS backend is cfg-gated to target_os = "ios", so host builds
       # compile an empty crate; it must be checked against the real target.
       # check/clippy/doc do not link, so no iOS SDK signing is needed.
@@ -547,17 +569,42 @@ jobs:
       # after startup failing the run at once, and (Node) a 200 ms busy loop
       # in app code that must not block a native window resize
       # (packages/aluminium-node/test/fixtures/busy-resize.ts).
-      - name: Fetch the prebuilt Node addon (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+      - name: Fetch the prebuilt Node addon
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: prebuilt-${{ runner.os }}
           path: packages
 
       - uses: actions/setup-node@v4
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         with:
           node-version: lts/*
+
+      # An app in JavaScript in a real window, typed in and pressed through the
+      # backend's test driver: the signals API's, then React's.
+      - name: Fetch the Node addon with the native test driver
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: native-driver-${{ runner.os }}
+          path: native-driver
+
+      - name: A signals and a React app natively under Node
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        env:
+          ALUMINIUM_NATIVE_DRIVER: native-driver/driver.node
+          GSK_RENDERER: cairo
+        run: |
+          npm ci --prefix packages/aluminium-react
+          npm run build:examples --prefix packages/aluminium-react
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              node packages/aluminium-react/test/native.mjs
+          else
+            node packages/aluminium-react/test/native.mjs
+          fi
 
       - name: TypeScript examples natively under Node (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
