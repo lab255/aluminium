@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
+use aluminium_core::protocol::{AccessibilityRole, NativeParent, Rgba, WidgetId, WidgetKind};
 use aluminium_core::theme::{focused_row, FocusRow};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -25,10 +25,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::draw::Ring;
-use super::palette::Palette;
+use super::palette::{resolve, Palette};
 use super::state::{Shared, State, WidgetData};
 use super::util::key;
-use crate::logic::to_px;
+use crate::logic::{ring_px, to_px};
 
 /// Left, top, width and height.
 pub(super) type Px = (i32, i32, i32, i32);
@@ -339,4 +339,39 @@ pub(super) fn client_in(hwnd: HWND, other: Option<HWND>) -> Option<RECT> {
         right: to.x,
         bottom: to.y,
     })
+}
+
+impl Ring {
+    /// The ring of the theme widget `id` is under, on a fill of `on`.
+    /// Fluent's own if the core has no theme for it.
+    ///
+    /// Not while the state is borrowed: a computed theme is the app's code.
+    pub(super) fn of(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32, on: Rgba) -> Self {
+        let place = aluminium_core::theme::ThemePlace::Widget(id);
+        let fluent = Ring::fluent(palette, dpi);
+        let Some(theme) = shared.core.theme_at(place) else {
+            // The core is busy: what the widget had, if it is the last one.
+            let last = shared.last_ring.get();
+            return last.filter(|(w, _)| *w == id).map_or(fluent, |(_, r)| r);
+        };
+        let bands = ring_px(&theme.theme().metrics, dpi as f32 / 96.0);
+        let own = resolve(
+            theme.resolve(aluminium_core::theme::ColorToken::FocusRing),
+            palette,
+        );
+        // A contrast theme's colours are the system's. A keyline keeps the
+        // ring readable on any fill; without one, its colour has to be.
+        let outer = match palette {
+            Palette::HighContrast => fluent.outer,
+            _ if bands.keyline.is_some() => own,
+            _ => crate::logic::readable_on(on, [own, fluent.outer, fluent.inner]),
+        };
+        let ring = Ring {
+            bands,
+            outer,
+            inner: fluent.inner,
+        };
+        shared.last_ring.set(Some((id, ring)));
+        ring
+    }
 }
