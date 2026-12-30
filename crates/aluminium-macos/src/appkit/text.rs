@@ -166,6 +166,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 // Same rule for the text area.
                 NativeWidget::TextArea { text: view, .. } if view.string().to_string() != text => {
                     view.setString(&NSString::from_str(&text));
+                    if let Some(view) = view.downcast_ref::<AluTextView>() {
+                        view.forget_history();
+                    }
                 }
                 _ => {}
             }
@@ -652,6 +655,9 @@ pub(super) struct AluTextViewIvars {
     history: OnceCell<Retained<NSUndoManager>>,
     /// Whether the delegate has heard of a change since this was cleared.
     told: Cell<bool>,
+    /// The history is of another text, and goes once the change it is
+    /// making is over.
+    stale: Cell<bool>,
 }
 
 define_class!(
@@ -799,10 +805,8 @@ impl TextHistory {
         let before = view.string().to_string();
         view.ivars().told.set(false);
         change();
-        if view.ivars().told.get() || view.string().to_string() == before {
-            return;
-        }
-        if let Some(delegate) = view.delegate() {
+        let missed = !view.ivars().told.get() && view.string().to_string() != before;
+        if let Some(delegate) = view.delegate().filter(|_| missed) {
             // SAFETY: the notification's name and object are those of the one
             // AppKit sends.
             let notification = unsafe {
@@ -812,6 +816,9 @@ impl TextHistory {
                 )
             };
             delegate.textDidChange(&notification);
+        }
+        if view.ivars().stale.get() {
+            view.forget_history();
         }
     }
 }
@@ -823,6 +830,7 @@ impl AluTextView {
             tab_key: Cell::default(),
             history: OnceCell::new(),
             told: Cell::new(false),
+            stale: Cell::new(false),
         });
         // SAFETY: `NSTextView`'s designated initializer, called on an
         // allocated instance with initialized ivars.
@@ -839,6 +847,21 @@ impl AluTextView {
         }
         let new = || TextHistory::new(self).into_super();
         Some(self.ivars().history.get_or_init(new).clone())
+    }
+
+    /// The app has set the text. AppKit's edits are positions in the text
+    /// before: undoing one would fail with an exception, or change some
+    /// other place.
+    fn forget_history(&self) {
+        let Some(history) = self.ivars().history.get() else {
+            return;
+        };
+        let busy = history.isUndoing() || history.isRedoing();
+        self.ivars().stale.set(busy);
+        if !busy {
+            self.breakUndoCoalescing();
+            history.removeAllActions();
+        }
     }
 
     /// The delegate has heard of a change (see [`TextHistory`]).

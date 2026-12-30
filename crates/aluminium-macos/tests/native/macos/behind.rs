@@ -70,6 +70,10 @@ pub const TESTS: &[(&str, fn())] = &[
         an_undo_the_app_did_not_ask_for_is_reported,
     ),
     (
+        "behind::a_text_the_app_sets_has_no_old_edits_to_undo",
+        a_text_the_app_sets_has_no_old_edits_to_undo,
+    ),
+    (
         "behind::undo_leaves_a_page_behind_a_dialog_alone",
         undo_leaves_a_page_behind_a_dialog_alone,
     ),
@@ -758,5 +762,60 @@ fn what_is_typed_goes_after_the_text_of_every_kind_of_field() {
         } else {
             assert_eq!(words.get_untracked(), "beforex", "{kind}");
         }
+    }
+}
+
+/// A dialog's button clears the text it covers: what was typed there before
+/// is no longer something to undo, and what is typed after is. So too where
+/// the app answers an edit, or an Undo, with a text of its own.
+fn a_text_the_app_sets_has_no_old_edits_to_undo() {
+    let value = signal("a long seed".to_string());
+    let behind = move || area("behind", value).into();
+    let content = move || {
+        let clear = Button::new("Clear").on_click(move || value.set(String::new()));
+        clear.into()
+    };
+    let (mut driver, window) = covered(behind, content);
+    let both = |driver: &MacosTestDriver| {
+        let native = text(driver, "behind");
+        assert_eq!(native, value.get_untracked());
+        native
+    };
+    enter(&mut driver, &window, "behind");
+    press(&mut driver, &window, "x", 7, PLAIN);
+    click(&mut driver, "Open");
+    click(&mut driver, "Clear");
+    click(&mut driver, "Done");
+    assert!(!edit_menu(false).0);
+    undo(&mut driver, &window, Sender::Key, false);
+    assert_eq!(both(&driver), "");
+    press(&mut driver, &window, "y", 16, PLAIN);
+    assert_eq!(both(&driver), "y");
+    undo(&mut driver, &window, Sender::Key, false);
+    assert_eq!(both(&driver), "");
+    drop(driver);
+
+    // An app that has every edit end in a dot.
+    let value = signal("one.".to_string());
+    let behind = move || {
+        let area = TextArea::new().a11y_label("behind");
+        let area = area.text(move || value.get());
+        area.on_input(move |to| value.set(format!("{}.", to.replace('.', ""))))
+            .into()
+    };
+    let (mut driver, window) = covered(behind, || Text::new("Notice").into());
+    let id = enter(&mut driver, &window, "behind");
+    press(&mut driver, &window, "x", 7, PLAIN);
+    press(&mut driver, &window, "y", 16, PLAIN);
+    let view = driver.input_view(id).unwrap();
+    let history = view.undoManager().expect("a history");
+    for _ in 0..3 {
+        undo(&mut driver, &window, Sender::Key, false);
+        history.undo();
+        undo(&mut driver, &window, Sender::Key, true);
+        driver.pump(SETTLE);
+        assert_eq!(text(&driver, "behind"), value.get_untracked());
+        press(&mut driver, &window, "z", 6, PLAIN);
+        assert!(value.get_untracked().contains('z'));
     }
 }

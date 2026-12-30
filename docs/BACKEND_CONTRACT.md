@@ -700,7 +700,7 @@ consumes it ends dispatch. "Plain" means no modifiers.
    still can be. (On macOS each text area and each web page has an undo
    history of its own, not the window's; a single-line field's ends when it
    loses the focus.) A change an Undo makes to a text is reported as an edit,
-   focused or not. Where nothing in the dialog has the focus, what the user
+   focused or not. A text the app sets has no earlier edits to undo. Where nothing in the dialog has the focus, what the user
    types goes on macOS to the dialog's first text field, after what is there,
    and Tab to its first control; without a field the key does nothing.
    One key has one owner: if a handler

@@ -17,7 +17,9 @@ use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSColorSpace, NSEvent, NSEventType, NSMenuItem, NSResponder,
     NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
-use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUndoManager,
+};
 
 use super::app::Shared;
 use super::color::ns_color;
@@ -810,19 +812,37 @@ define_class!(
         // SAFETY: standard one-argument responder actions.
         #[unsafe(method(undo:))]
         fn undo(&self, sender: Option<&AnyObject>) {
-            if !self.web_history(sender, false) {
-                // SAFETY: the superclass implementation, same argument.
-                let _: () = unsafe { msg_send![super(self), undo: sender] };
+            if self.web_history(sender, false) {
+                return;
             }
+            // The window's own has none of a page's edits (`history` in
+            // `aluminium-apple-web`).
+            if let Some(history) = self.page_history() {
+                if history.canUndo() {
+                    history.undo();
+                }
+                return;
+            }
+            // SAFETY: the superclass implementation, same argument.
+            let _: () = unsafe { msg_send![super(self), undo: sender] };
         }
 
         // SAFETY: as above.
         #[unsafe(method(redo:))]
         fn redo(&self, sender: Option<&AnyObject>) {
-            if !self.web_history(sender, true) {
-                // SAFETY: the superclass implementation, same argument.
-                let _: () = unsafe { msg_send![super(self), redo: sender] };
+            if self.web_history(sender, true) {
+                return;
             }
+            // The window's own has none of a page's edits (`history` in
+            // `aluminium-apple-web`).
+            if let Some(history) = self.page_history() {
+                if history.canRedo() {
+                    history.redo();
+                }
+                return;
+            }
+            // SAFETY: the superclass implementation, same argument.
+            let _: () = unsafe { msg_send![super(self), redo: sender] };
         }
 
         // SAFETY: as above.
@@ -941,6 +961,12 @@ impl AluWindow {
             return None;
         }
         self.ivars().shared.upgrade()?.web_view_responder(self)
+    }
+
+    /// The undo manager of the page that has the focus.
+    fn page_history(&self) -> Option<Retained<NSUndoManager>> {
+        self.web_focus()?;
+        self.firstResponder()?.undoManager()
     }
 
     fn web_history(&self, sender: Option<&AnyObject>, redo: bool) -> bool {
