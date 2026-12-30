@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
     NSWindow, NSWindowDelegate,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSUndoManager};
 
 use super::app::Shared;
 use super::text::{AluTextView, Settled};
@@ -463,6 +463,9 @@ define_class!(
             let Some(object) = notification.object() else {
                 return;
             };
+            if let Some(view) = object.downcast_ref::<AluTextView>() {
+                view.told();
+            }
             let event = {
                 let mut st = shared.state.borrow_mut();
                 if st.applying {
@@ -528,7 +531,15 @@ define_class!(
     }
 
     // SAFETY: `NSTextViewDelegate` has no safety requirements.
-    unsafe impl NSTextViewDelegate for AluDelegate {}
+    unsafe impl NSTextViewDelegate for AluDelegate {
+        // SAFETY: the signature matches the protocol method; the manager is
+        // returned autoreleased.
+        #[unsafe(method_id(undoManagerForTextView:))]
+        fn undo_manager_for(&self, view: &NSTextView) -> Option<Retained<NSUndoManager>> {
+            view.downcast_ref::<AluTextView>()
+                .and_then(AluTextView::history)
+        }
+    }
 
     // SAFETY: `NSWindowDelegate` has no safety requirements.
     unsafe impl NSWindowDelegate for AluDelegate {

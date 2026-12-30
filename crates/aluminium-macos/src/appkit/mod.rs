@@ -22,6 +22,8 @@
 //!   [`button`] (buttons, checkboxes, switches), [`choice`] (selects, radio
 //!   groups), [`range`] (sliders, progress bars, number inputs), [`image`],
 //!   [`surface`], and [`container`] (scroll views, dividers, placeholders).
+//! * [`focus`] and [`keyboard`] — the focus and the keys; [`behind`] — what
+//!   a modal surface keeps them from.
 //! * [`color`] — colour conversion.
 //! * [`wake`] — the cross-thread waker and the app's life without windows.
 //! * [`pointer`] — pointer events with capture, and cursors; [`shape`] —
@@ -43,6 +45,7 @@ mod app;
 mod app_alert;
 mod availability;
 mod ax_dump;
+mod behind;
 mod button;
 mod cell_grid;
 mod choice;

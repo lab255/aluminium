@@ -720,15 +720,17 @@ pub(super) fn choose(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<
 fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
     let edit = |msg: u32, wparam: usize, lparam: isize| {
         // SAFETY: plain query; the message goes to this thread's focused
-        // control, which belongs to one of the session's windows.
+        // control, which belongs to one of the session's windows. One behind
+        // a dialog is not edited by way of the menu either.
         unsafe {
             let focus = GetFocus();
             let ours = !focus.0.is_null() && {
                 let root = GetAncestor(focus, GA_ROOT);
-                shared
-                    .state
-                    .try_borrow()
-                    .is_ok_and(|st| st.window_ids.contains_key(&key(root)))
+                shared.state.try_borrow().is_ok_and(|st| {
+                    let owner = super::focus::focus_owner(&st, focus);
+                    st.window_ids.contains_key(&key(root))
+                        && !owner.is_some_and(|id| super::keyboard::behind_modal(&st, id))
+                })
             };
             if ours {
                 SendMessageW(focus, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam)));

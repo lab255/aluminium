@@ -468,6 +468,10 @@ pub(super) struct Shared {
     pub(super) services: RefCell<super::services::Services>,
     /// The native tables' row step and frame times (`table/`, W6-G).
     pub(super) tables: RefCell<super::table::Tables>,
+    /// The widgets that are or were modal surfaces, and what lost the focus to one
+    /// (`behind.rs`).
+    pub(super) modals: RefCell<Vec<WidgetId>>,
+    pub(super) set_aside: RefCell<Vec<super::behind::SetAside>>,
 }
 
 impl Drop for Shared {
@@ -594,6 +598,8 @@ impl Shared {
             row_step_observer: Default::default(),
             services: RefCell::new(super::services::Services::new(options.test_driver)),
             tables: RefCell::default(),
+            modals: RefCell::default(),
+            set_aside: RefCell::default(),
         });
         shared
             .core
@@ -972,6 +978,9 @@ impl Shared {
                                         NativeWidget::RadioGroup { .. }
                                     )
                                 );
+                                if matches!(prop, aluminium_core::protocol::Prop::Modal(true)) {
+                                    self.may_be_modal(id);
+                                }
                                 let animate = super::animation::animates(&prop);
                                 self.animated(animate, || apply_prop(&mut entry, prop));
                                 if rebuilds {
