@@ -639,6 +639,7 @@ const flushTurn = () => (inTurn ? turns : 0);
 /** Send what is queued. `within` a turn, the rest of it may still have rows to
  *  write, so a record that is another waits for the end, whole. */
 function flushOps(within = false) {
+  if (within && outsider?.busy()) return schedule();
   flushQueued = false;
   // What one of them queues for another waits for the next flush, and so
   // does the rest if one of them has what is queued sent at once (a toast).
@@ -685,6 +686,7 @@ function newGeneration() {
 /** Send `ops` as one batch with a name, by which the core says what it refused. */
 function sendBatch(ops) {
   if (ops.length === 0) return;
+  outsider?.sent(ops, batchesSent + 1);
   let body = bodyOf(ops);
   const instead = watchSent?.(`[${body}]`);
   if (typeof instead === 'string') body = instead.slice(1, -1);
@@ -692,10 +694,12 @@ function sendBatch(ops) {
   if (host().send(`[{"Batch":{"id":{"generation":${generation},"number":${number}}}},${body}]`) !== false) return;
   // The host has said why. None of it is there.
   for (const m of new Set(ops.map(recordOf))) if (m) missed(m, number);
+  outsider?.refused({ error: 'the whole batch', batch: number, at: 0, node: null });
 }
 
 /** Send `op` now, in a batch of its own, after what is queued. */
 function sendAlone(op) {
+  if (outsider?.busy()) return emitApart(op);
   flushOps(true);
   sendBatch([op]);
 }
@@ -711,6 +715,15 @@ function missed(m, number) {
   if (whole?.batch === number && whole.again && !whole.changed) whole.waits = true;
   else sendWhole(m);
 }
+
+/**
+ * Who else keeps nodes (`__renderer.watch`), if anybody does:
+ * - `sent(ops, number)`: this batch goes now;
+ * - `refused({ error, batch, at, node, stale })`: see `rejected`. Whether the app
+ *   need not hear of it;
+ * - `busy()`: what is queued is half of a change, and waits for the rest.
+ */
+let outsider = null;
 
 /** Sees the ops of each batch before it is sent, and may give others (tests; `__coverage.watchSent`). */
 let watchSent = null;
@@ -3583,6 +3596,7 @@ function dispatch(events) {
     batch(() => {
       if (event.Node) nodeEvent(event.Node);
       else if (event.Window) windowEvent(event.Window.window, event.Window.kind);
+      else if (event.Timer?.id === FENCE) passed();
       else if (event.Timer && isNodeTimer(event.Timer.id)) nodeTimer(event.Timer.id);
       else if (event.Timer) {
         const timers = globalThis[TIMERS];
@@ -3631,6 +3645,7 @@ function rejected({ error, batch, op: at, node, request, lost, stale = [] }) {
     else news = true;
     if (again) m.said = why;
   }
+  if (batch && error !== 'Quitting' && outsider?.refused({ error, batch: batch.number, at, node: node ?? null, stale })) return;
   if (heard && !news) return;
   const what = nodes.get(node)?.view.spec?.name;
   const place = batch ? ` (op ${at} of batch ${batch.number}${what ? `, ui.${what}` : ''}${lost ? `, and ${lost} for it` : ''})` : '';
@@ -3720,6 +3735,13 @@ function isOther(before, now) {
 }
 
 const NOT_OURS = { show() {} };
+const NONE_SKIPPED = new Set();
+
+/** The timer that comes back when the core has had all that was sent before it. */
+const FENCE = 2 ** 40 - 1;
+let passed = () => {};
+/** Their `id` is no node's. */
+const ABOUT_REQUESTS = new Set(['ShowAlert', 'ShowFileDialog', 'ShowDialog', 'CloseDialog', 'StartTimer', 'StopTimer', 'Batch']);
 
 /** @internal */
 export const __renderer = Object.freeze({
@@ -3759,9 +3781,28 @@ export const __renderer = Object.freeze({
    * the props named in `again`. It is of the same thing as before, unless a
    * signal that it edits is another one, or a select has other items: a
    * choice on its way was made among those before.
+   *
+   * With `users`, everything is written, as the core may not have it: but for
+   * the props named there, whose value is the user's. The record is, too, if a
+   * loss in the batch `lost` may have been of it: the core did not say so.
    */
-  patch(m, view, again) {
+  patch(m, view, again, users = null, lost = null) {
     const old = m.view;
+    const record = RECORDS.get(view.spec.name);
+    // One that is stale is repaired already.
+    const inDoubt = record && lost !== null && !others.has(m);
+    const whole = inDoubt && (m.whole?.batch >= lost || ![...record].some((name) => users.has(name)));
+    if (whole) sendWhole(m);
+    const skips = record && (whole || !inDoubt) ? record : NONE_SKIPPED;
+    // What was taken back, in case that does not arrive.
+    const goes = (name, part) => (m.gone ??= new Map()).set(name, part);
+    for (const part of ['values', 'client']) for (const name of old[part].keys()) if (!view[part].has(name)) goes(name, part);
+    if (old.menu !== undefined && view.menu === undefined) goes('', 'menu');
+    if (users !== null) {
+      m.style = '-'; // no style, and no theme
+      if (m.theme !== null) m.theme = '-';
+      if (m.menu && !record) m.menu.sent = '-';
+    }
     const sameLayout = sameMaps(old.layout, view.layout) && saysTheSame(old.style, view.style);
     const sameMenu = saysTheSame(old.menu, view.menu);
     const differs = (map) => {
@@ -3773,7 +3814,7 @@ export const __renderer = Object.freeze({
     };
     // Something followed came or went: all that is followed is followed anew.
     const anew =
-      !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
+      users !== null || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
       || (old.theme !== view.theme && (isReactive(old.theme) || isReactive(view.theme)));
     if (anew) {
       if (m.outsideScope) dispose(m.outsideScope, 'a view');
@@ -3781,6 +3822,7 @@ export const __renderer = Object.freeze({
     }
     const other = isOther(old, view);
     const kept = (part, name) => {
+      if (users !== null) return part === 'values' && !isReactive(view.values.get(name)) && (users.has(name) || skips.has(name)) && old.values.has(name) && saysTheSame(old.values.get(name), view.values.get(name));
       if (part === 'layout') return sameLayout && !(anew && view.layout.size > 0);
       if (part === 'menu') return sameMenu && !(anew && view.menu !== undefined);
       if (part === 'theme') return !anew && isReactive(view.theme);
@@ -3791,12 +3833,37 @@ export const __renderer = Object.freeze({
       return !again?.has(name) && old[part].has(name) && saysTheSame(old[part].get(name), value);
     };
     buildApart(m.outsideScope ?? m.win.scope, m.win, () => configure(m, view, m.win, false, { ...NOT_OURS, kept, another: () => other }));
+    if (users === null) return;
+    emit({ Listen: { id: m.id, events: m.mask } });
+    for (const [name, part] of m.gone ?? []) {
+      if (part === 'values' && !view.values.has(name) && !record?.has(name)) setProp(m, name, 'Null');
+      else if (part === 'client' && !view.client.has(name)) emit({ SetProp: { id: m.id, prop: { [name]: unsetClientProp(name) } } });
+      else if (part === 'menu' && view.menu === undefined && !record) emit({ SetContextMenu: { id: m.id, entries: [] } });
+    }
   },
   /** Put `child`, or move it, before the node `before` (null: last) in the
    *  node `id`, or in its slot `slot`. */
   place: (id, slot, child, before) => insert({ id, slot }, child, before === null ? null : before.id),
-  /** Take the node `m` out, with all that is in it. */
-  remove: (m) => emit({ RemoveNode: { id: m.id } }),
+  /** Take the node `id` out, with all that is in it. */
+  remove: (id) => emit({ RemoveNode: { id } }),
+  focus: (m) => emit({ Focus: { id: m.id } }),
+  /** Have `who` hear of what is sent and refused (see `outsider`). */
+  watch(who) {
+    outsider = who;
+  },
+  /** The node that `op` is about, as the core counts it, or undefined. */
+  nodeOf(op) {
+    if (op instanceof RawOp) return op.rowsOf;
+    const [name, fields] = Object.entries(op)[0];
+    if (ABOUT_REQUESTS.has(name)) return undefined;
+    return name.startsWith('Insert') ? fields.child : (fields.target?.Node ?? fields.id);
+  },
+  /** Run `f` when the core has had all that is queued now, and what it refused
+   *  of that was heard. One at a time. */
+  fence(f) {
+    passed = f;
+    emit({ StartTimer: { id: FENCE, ms: 1, repeat: false } });
+  },
   /** `m` is gone, here and in the core. Of what is in it nothing is known here. */
   forget(m) {
     forget(m);
