@@ -189,6 +189,10 @@ still runs. Nothing typed is lost by that: a text written in answer to an older
 edit does not replace a newer one, and the handler then hears of the newer
 one. While an input method composes, the answer waits for its end.
 
+What the app sets later is its newest state, and is shown: where work that began
+with an older edit ends after a newer one, compare or cancel it in the app
+before you set its result.
+
 ### Keys and records
 
 A key tells React which child is which, and so which native control stays, with
