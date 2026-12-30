@@ -123,19 +123,20 @@ struct DrawnControl {
 }
 
 impl DrawnControl {
-    /// The state the surface's own props give, read live.
-    fn own_state(&self) -> u32 {
+    /// The state the surface's own props give, and whether it takes the
+    /// focus while it is unavailable, read live.
+    fn own_state(&self) -> (u32, bool) {
         let hwnd = self.hwnd;
         super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
             let Ok(st) = shared.state.try_borrow() else {
-                return 0;
+                return (0, false);
             };
             st.widget_ids
                 .get(&key(HWND(hwnd as *mut _)))
                 .and_then(|id| st.widgets.get(&id.0))
-                .map_or(0, own_state)
+                .map_or((0, false), |w| (own_state(w), w.reachable_disabled()))
         })
-        .unwrap_or(0)
+        .unwrap_or_default()
     }
 
     /// Whether the surface can be pressed.
@@ -387,9 +388,11 @@ impl IAccessible_Impl for DrawnControl_Impl {
         // plus the surface's own state.
         const UNAVAILABLE: i32 = 0x1;
         const FOCUSABLE: i32 = 0x10_0000;
-        let own = self.own_state() as i32;
+        let (own, reachable) = self.own_state();
+        let own = own as i32;
         let mut state = i32::try_from(&inner).unwrap_or(0) | own;
-        if own & UNAVAILABLE != 0 {
+        // The arrows still go through a calendar's unavailable days.
+        if own & UNAVAILABLE != 0 && !reachable {
             state &= !FOCUSABLE;
         }
         Ok(VARIANT::from(state))

@@ -18,16 +18,20 @@ use super::tests::{nth, start, SETTLE};
 use super::tests_announcements::{copy, in_a_child, PART};
 use super::tests_interaction::button_named;
 
-use windows::Win32::Foundation::HWND;
+use windows::core::Interface;
+use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationTreeWalker, UIA_SelectionItemPatternId,
-    UIA_TogglePatternId,
+    AccessibleObjectFromWindow, CUIAutomation, IAccessible, IUIAutomation, IUIAutomationElement,
+    IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, UIA_LegacyIAccessiblePatternId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_SHOWDROPDOWN, OBJID_CLIENT};
 
 /// What the reader prints before each element, and at the end of a reading.
 const ELEMENT: &str = "@element";
@@ -48,6 +52,8 @@ struct Element {
     toggled: Option<bool>,
     /// Of the SelectionItem pattern.
     selected: Option<bool>,
+    /// Of the LegacyIAccessible pattern: the MSAA state.
+    state: i32,
 }
 
 impl Element {
@@ -55,6 +61,7 @@ impl Element {
     fn unfocused(&self) -> Self {
         Self {
             focused: false,
+            state: 0,
             ..self.clone()
         }
     }
@@ -114,6 +121,7 @@ impl Reader {
                     enabled: f[6] == "1",
                     toggled: maybe(f[7]),
                     selected: maybe(f[8]),
+                    state: f[9].parse().unwrap(),
                 });
             }
         }
@@ -178,10 +186,16 @@ fn print_tree(walker: &IUIAutomationTreeWalker, element: &IUIAutomationElement, 
             .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
             .and_then(|p| p.CurrentIsSelected())
             .map_or("-", |s| bit(s.as_bool()));
+        let state = element
+            .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                UIA_LegacyIAccessiblePatternId,
+            )
+            .and_then(|p| p.CurrentState())
+            .unwrap_or(0);
         let flag =
             |b: windows::core::Result<windows::core::BOOL>| bit(b.is_ok_and(|b| b.as_bool()));
         println!(
-            "\n{ELEMENT}\t{hwnd}\t{}\t{}\t{}\t{}\t{}\t{toggled}\t{selected}",
+            "\n{ELEMENT}\t{hwnd}\t{}\t{}\t{}\t{}\t{}\t{toggled}\t{selected}\t{state}",
             element.CurrentName().unwrap_or_default(),
             element.CurrentLocalizedControlType().unwrap_or_default(),
             flag(element.CurrentHasKeyboardFocus()),
@@ -287,6 +301,99 @@ fn app(on: Signal<bool>) -> App {
         )
 }
 
+/// The state MSAA gives of `hwnd`, as its clients ask for it.
+fn msaa_state(hwnd: HWND) -> i32 {
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: `raw` receives a reference that is taken over at once.
+    unsafe {
+        AccessibleObjectFromWindow(hwnd, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut raw)
+            .unwrap();
+        let state = IAccessible::from_raw(raw).get_accState(&VARIANT::from(0));
+        i32::try_from(&state.unwrap()).unwrap()
+    }
+}
+
+/// A native control the app calls selected has every other state live: a
+/// combo box says when its list is open, which no message to it need say.
+#[test]
+fn a_selected_combo_box_says_whether_its_list_is_open() {
+    let name = "win32::tests_focus_state::a_selected_combo_box_says_whether_its_list_is_open";
+    const SELECTED: i32 = 0x2;
+    const EXPANDED: i32 = 0x200;
+    const COLLAPSED: i32 = 0x400;
+    in_a_child(name, || {
+        let selected = signal(true);
+        let mut driver = start(super::tests::window(move || {
+            Select::new(["Small", "Medium"])
+                .a11y_label("Size")
+                .a11y_selected(move || selected.get())
+                .into()
+        }));
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::Select, 0)).unwrap();
+        let main = driver.window_hwnd(W).unwrap();
+        let mut reader = Reader::start();
+        let of = SELECTED | EXPANDED | COLLAPSED;
+        for (on, bit) in [(true, SELECTED), (false, 0), (true, SELECTED)] {
+            driver.core().handle().setter(&selected).set(on);
+            driver.pump(SETTLE);
+            for (open, state) in [(true, EXPANDED), (false, COLLAPSED)] {
+                // SAFETY: a plain message to a live window of this thread.
+                unsafe {
+                    SendMessageW(hwnd, CB_SHOWDROPDOWN, Some(WPARAM(open.into())), None);
+                }
+                driver.pump(SETTLE);
+                let now = msaa_state(hwnd);
+                assert_eq!(now & of, bit | state, "{now:#x}, open: {open}");
+                // And to another process.
+                let (elements, _) = reader.read(&mut driver, main);
+                let hwnd = hwnd.0 as isize;
+                let combo = elements.iter().find(|e| e.hwnd == hwnd).unwrap();
+                assert_eq!(combo.state & of, bit | state, "{combo:?}, open: {open}");
+            }
+        }
+    });
+}
+
+/// The arrows go through a calendar's unavailable days, so the one they are
+/// on has the focus and can have it; the other unavailable ones cannot.
+#[test]
+fn an_unavailable_day_with_the_focus_is_focusable() {
+    let name = "win32::tests_focus_state::an_unavailable_day_with_the_focus_is_focusable";
+    in_a_child(name, || {
+        let day = |d| Date::new(2026, 3, d).unwrap();
+        let mut driver = start(super::tests::window(move || {
+            Column::new()
+                .child(TextInput::new().a11y_label("Field"))
+                .child(
+                    DatePicker::new(signal(day(5)))
+                        .range(day(1)..=day(6))
+                        .style(DatePickerStyle::Calendar),
+                )
+                .into()
+        }));
+        let main = driver.window_hwnd(W).unwrap();
+        let mut reader = Reader::start();
+        driver.perform(nth(&driver, WidgetKind::TextInput, 0), NativeAction::Focus);
+        driver.pump(SETTLE);
+        // Back from the first stop, past the calendar's two buttons.
+        for _ in 0..3 {
+            driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
+            driver.pump(SETTLE);
+        }
+        for (date, enabled) in [("5", true), ("6", true), ("7", false), ("8", false)] {
+            let (now, session) = reader.read(&mut driver, main);
+            let named = format!("{date} March 2026");
+            let e = now.iter().find(|e| e.name == named).unwrap();
+            assert_eq!((e.focused, session), (true, e.hwnd), "{}", list(&now));
+            assert_eq!((e.enabled, e.focusable), (enabled, true), "{e:?}");
+            driver
+                .key_press(W, Key::ArrowRight, Modifiers::NONE)
+                .unwrap();
+            driver.pump(SETTLE);
+        }
+    });
+}
+
 /// The window that has the keyboard's focus.
 fn focus() -> isize {
     // SAFETY: a plain query.
@@ -371,9 +478,13 @@ fn another_process_is_told_which_drawn_control_has_the_focus() {
         let tabs = stops.len();
         println!("{tabs} stops of Tab");
         assert!((18..60).contains(&tabs), "{stops:?}");
-        // Back from the first is the last, the calendar's day.
-        driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
-        driver.pump(SETTLE);
+        // Back from the first, past the calendar's two buttons, is its day.
+        for _ in 0..3 {
+            driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
+            driver.pump(SETTLE);
+        }
+        let day = one(&at_first, "5 March 2026").hwnd;
+        assert_eq!(focus(), day);
         for key in [Key::ArrowRight, Key::ArrowDown] {
             driver.key_press(W, key, Modifiers::NONE).unwrap();
             driver.pump(SETTLE);

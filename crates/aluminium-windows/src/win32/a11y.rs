@@ -43,7 +43,8 @@
 //!   replaces the whole live one, the focus included, so a surface's is
 //!   never annotated: its accessible object adds these bits to the live
 //!   ones (`surface_acc.rs`). A native control's `AccessibilitySelected`
-//!   is, and follows the live state (`selected_state.rs`).
+//!   is, by a server that reads the live state when asked
+//!   (`selected_state.rs`).
 //!
 //! Annotation needs COM; the backend initializes it (apartment-threaded)
 //! on first use, as it does for WIC.
@@ -62,10 +63,11 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServices,
+    AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServer, IAccPropServices,
     IsContentElement_Property_GUID, IsControlElement_Property_GUID,
     IsRequiredForForm_Property_GUID, LiveSetting_Property_GUID, LocalizedControlType_Property_GUID,
-    Polite, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE, PROPID_ACC_VALUE,
+    Polite, ANNO_THIS, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE,
+    PROPID_ACC_VALUE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 
@@ -457,10 +459,10 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     // States. A surface's come from its own accessible object, which reads
     // them live (`surface_acc.rs`): an annotation would replace them all,
     // the focus included. `selected` on a native control has no other way,
-    // so its annotation is made again whenever the live state changes
+    // so what is annotated is a server that reads the live state when asked
     // (`selected_state.rs`). The value is the accessible value (the Value
     // and LegacyIAccessible patterns), `required` UIA's IsRequiredForForm.
-    super::selected_state::watch(shared, hwnd, a.selected && kind != WidgetKind::Surface);
+    super::selected_state::annotate(shared, hwnd, a.selected && kind != WidgetKind::Surface);
     set_str(
         &services,
         hwnd,
@@ -649,10 +651,16 @@ fn clear(services: &IAccPropServices, hwnd: HWND, prop: GUID) {
     }
 }
 
-/// Annotate `hwnd` with `prop`, if the service can be had.
-pub(super) fn set_property(shared: &Shared, hwnd: HWND, prop: GUID, value: VARIANT) {
+/// Have `server` asked for `prop` of `hwnd`, if the service can be had.
+pub(super) fn serve_property(shared: &Shared, hwnd: HWND, prop: GUID, server: &IAccPropServer) {
     if let Some(services) = services(shared) {
-        set(&services, hwnd, prop, value);
+        let object = OBJID_CLIENT.0 as u32;
+        // SAFETY: hwnd is a live window of this thread; the service holds a
+        // reference of its own to the server.
+        unsafe {
+            let _ =
+                services.SetHwndPropServer(hwnd, object, CHILDID_SELF, &[prop], server, ANNO_THIS);
+        }
     }
 }
 
@@ -665,7 +673,6 @@ pub(super) fn clear_property(shared: &Shared, hwnd: HWND, prop: GUID) {
 
 /// Drop every annotation of a widget's window before it is destroyed.
 pub(super) fn forget(shared: &Rc<Shared>, hwnd: HWND) {
-    super::selected_state::watch(shared, hwnd, false);
     let Some(services) = shared.acc_props.borrow().clone() else {
         return;
     };
