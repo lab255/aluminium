@@ -50,6 +50,7 @@ pub(super) fn index_op(value: &Op) -> u8 {
         Op::CancelDownload { .. } => 31,
         Op::EndDownloads => 32,
         Op::Announce { .. } => 33,
+        Op::Batch { .. } => 34,
     }
 }
 
@@ -68,6 +69,7 @@ pub(super) fn index_app_event(value: &AppEvent) -> u8 {
         AppEvent::ToolbarChoice { .. } => 10,
         AppEvent::ToastAction { .. } => 11,
         AppEvent::Undeliverable { .. } => 12,
+        AppEvent::Accepted { .. } => 13,
     }
 }
 
@@ -143,6 +145,7 @@ pub(super) fn index_op_error(value: &OpError) -> u8 {
         OpError::WrongKind { .. } => 21,
         OpError::Unsupported(..) => 22,
         OpError::Font { .. } => 23,
+        OpError::BadBatch(..) => 24,
     }
 }
 
@@ -1040,8 +1043,16 @@ fn every_variant_encodes_as_its_declaration_index() {
             message: String::new(),
             priority: AnnouncementPriority::Polite,
         },
+        Op::Batch {
+            id: BatchId {
+                generation: 1,
+                number: 1,
+            },
+            resumes: None,
+            confirm: false,
+        },
     ];
-    assert_eq!(samples.len(), 34, "one sample per variant of Op");
+    assert_eq!(samples.len(), 35, "one sample per variant of Op");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -1064,6 +1075,8 @@ fn every_variant_encodes_as_its_declaration_index() {
         AppEvent::Timer { id: 0 },
         AppEvent::Rejected {
             error: OpError::ZeroDuration,
+            batch: None,
+            op: 0,
         },
         AppEvent::Alert {
             id: 0,
@@ -1106,8 +1119,14 @@ fn every_variant_encodes_as_its_declaration_index() {
             event: String::new(),
             error: String::new(),
         },
+        AppEvent::Accepted {
+            batch: BatchId {
+                generation: 1,
+                number: 1,
+            },
+        },
     ];
-    assert_eq!(samples.len(), 13, "one sample per variant of AppEvent");
+    assert_eq!(samples.len(), 14, "one sample per variant of AppEvent");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_app_event(value) as usize,
@@ -1270,8 +1289,9 @@ fn every_variant_encodes_as_its_declaration_index() {
             family: String::new(),
             reason: String::new(),
         },
+        OpError::BadBatch(String::new()),
     ];
-    assert_eq!(samples.len(), 24, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 25, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,
@@ -3797,7 +3817,7 @@ fn download_payloads() {
             user_initiated: Some(false),
         })),
         &[
-            25, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+            26, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
         ],
     );
     check(
@@ -3809,7 +3829,7 @@ fn download_payloads() {
                 total: Some(5),
             },
         }),
-        &[25, 62, 2, 3, 0, 4, 1, 5],
+        &[26, 62, 2, 3, 0, 4, 1, 5],
     );
     check(
         Mutation::AnswerWebDownload {
@@ -3820,36 +3840,36 @@ fn download_payloads() {
                 overwrite: true,
             },
         },
-        &[25, 49, 2, 3, 0, 0, 1, b'x', 1],
+        &[26, 49, 2, 3, 0, 0, 1, b'x', 1],
     );
     check(
         Mutation::CancelWebDownload { id, download: 3 },
-        &[25, 50, 2, 3],
+        &[26, 50, 2, 3],
     );
     check(
         Mutation::DownloadNavigation { id, navigation: 4 },
-        &[25, 51, 2, 4],
+        &[26, 51, 2, 4],
     );
-    check(WebDownloadAnswer::Export, &[25, 1]);
-    check(WebDownloadAnswer::Refuse, &[25, 2]);
+    check(WebDownloadAnswer::Export, &[26, 1]);
+    check(WebDownloadAnswer::Refuse, &[26, 2]);
     check(
         WebDownloadState::Finished { path: path.clone() },
-        &[25, 1, 0, 1, b'x'],
+        &[26, 1, 0, 1, b'x'],
     );
     check(
         WebDownloadState::Failed {
             reason: WebDownloadFailure::Interrupted,
             detail: "!".into(),
         },
-        &[25, 2, 4, 1, b'!'],
+        &[26, 2, 4, 1, b'!'],
     );
-    check(WebDownloadState::Cancelled, &[25, 3]);
+    check(WebDownloadState::Cancelled, &[26, 3]);
     use WebDownloadFailure::*;
     for (index, reason) in [Exists, NotWritable, NoSpace, Network, Interrupted, Other]
         .into_iter()
         .enumerate()
     {
-        check(reason, &[25, index as u8]);
+        check(reason, &[26, index as u8]);
     }
     let id = NodeId(2);
     check(
@@ -3860,33 +3880,54 @@ fn download_payloads() {
                 name: Some("n".into()),
             },
         },
-        &[25, 30, 2, 3, 1, 1, 1, b'n'],
+        &[26, 30, 2, 3, 1, 1, 1, b'n'],
     );
     check(
         DownloadAnswer::Save {
             path,
             overwrite: false,
         },
-        &[25, 0, 0, 1, b'x', 0],
+        &[26, 0, 0, 1, b'x', 0],
     );
-    check(DownloadAnswer::Refuse, &[25, 2]);
-    check(Op::CancelDownload { id, download: 3 }, &[25, 31, 2, 3]);
-    check(Op::EndDownloads, &[25, 32]);
+    check(DownloadAnswer::Refuse, &[26, 2]);
+    check(Op::CancelDownload { id, download: 3 }, &[26, 31, 2, 3]);
+    check(Op::EndDownloads, &[26, 32]);
     check(
         Op::Announce {
             window: Some(WindowId(2)),
             message: "m".into(),
             priority: AnnouncementPriority::Assertive,
         },
-        &[25, 33, 1, 2, 1, b'm', 1],
+        &[26, 33, 1, 2, 1, b'm', 1],
     );
+    let batch = BatchId {
+        generation: 2,
+        number: 300,
+    };
+    check(
+        Op::Batch {
+            id: batch,
+            resumes: Some(7),
+            confirm: true,
+        },
+        &[26, 34, 2, 0xac, 2, 1, 7, 1],
+    );
+    check(
+        AppEvent::Rejected {
+            error: OpError::BadBatch("w".into()),
+            batch: Some(batch),
+            op: 5,
+        },
+        &[26, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5],
+    );
+    check(AppEvent::Accepted { batch }, &[26, 13, 2, 0xac, 2]);
     check(
         Mutation::Announce {
             window: None,
             message: "m".into(),
             priority: AnnouncementPriority::Polite,
         },
-        &[25, 32, 0, 1, b'm', 0],
+        &[26, 32, 0, 1, b'm', 0],
     );
     check(
         NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
@@ -3900,7 +3941,7 @@ fn download_payloads() {
             user_initiated: Some(true),
         })),
         &[
-            25, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
+            26, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
         ],
     );
     check(
@@ -3908,6 +3949,6 @@ fn download_payloads() {
             download: 3,
             state: WebDownloadState::Cancelled,
         },
-        &[25, 31, 3, 3],
+        &[26, 31, 3, 3],
     );
 }

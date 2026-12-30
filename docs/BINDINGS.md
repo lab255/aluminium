@@ -114,6 +114,58 @@ rest are not applied, and the error says why (`UnknownNode`,
 `UnknownCommand`, `DuplicateRequest`, `WrongKind`, `Unsupported`, ...). Ops
 never panic, whatever their input.
 
+### The outcome of a batch
+
+Since version 26 a client can name its batches and learn what became of each.
+The first op of a batch may be
+
+```json
+{"Batch":{"id":{"generation":1,"number":42},"resumes":null,"confirm":false}}
+```
+
+`number` counts up, and gaps are allowed. `generation` is the client's own: one
+that takes the place of another on the same core takes a greater one, and what
+the earlier client still has on its way is refused (`BadBatch`).
+
+**A refusal** arrives as `Rejected { error, batch, op }`. `op` is the place of
+the refused op in the batch as it was sent, from 0; the `Batch` op is op 0.
+What is before it was applied, a selection that waited for its rows too.
+It and all after it were not. At op 0 the batch was refused as a whole, as
+the app is quitting (`Quitting`) or the header is wrong (`BadBatch`): then there
+is nothing to resume, and to send it again is of no use.
+
+**The batches on their way** when an op is refused were made for a tree that is
+not there. The core skips each of them whole, and says nothing more of them,
+until one comes with `resumes` set to the number of the refused batch. So after
+a `Rejected` the client knows what the core has: everything up to the refused
+op, and nothing after it. It sends the rest in order, in a batch that resumes:
+the ops after the refused one, then those of each later batch, then what is
+new. Each is carried out once, a toast or a `Focus` as well as a prop. If that
+batch is refused as well, the same holds again, with its number.
+
+**The journal.** To do that, a client keeps what it sent until the core has
+answered for it. `confirm: true` asks for `Accepted { batch }`: every batch up
+to that one was applied, or its `Rejected` came before. Then those can be
+dropped. A batch of the `Batch` op alone can ask too. Asking costs one
+event, so ask when there is something worth dropping, not each time.
+
+**The refused op** itself is a bug in the client, and is not sent again. What
+counts on it has to be made good by hand: the npm package drops the ops on a
+node whose `CreateNode` was refused, sends all rows of a list again after an
+edit that was refused, keeps back the `subject` of rows that did not arrive, and
+settles the promise of an alert or a dialog that was refused.
+
+**A client that does not name its batches**, as those before version 26, has
+the old rule. `batch` is `null`, and the core goes on with the next batch, which
+may then meet a tree that lacks something. (Over the wire a client of another
+version is refused as a whole.) The two can be mixed: a refused batch without a
+name holds up nothing, and none is skipped. The hosts send their timers that
+way, and the npm package its fonts, whose refusal is the app's to hear of.
+
+`UiCore::apply_ops` and `alu_app_apply` return the error as before; for a
+named batch the event comes too. A batch that cannot be decoded never reaches the
+core and has no outcome: `alu_handle_post` says so at once.
+
 ## App events
 
 | Event | When |
@@ -121,7 +173,8 @@ never panic, whatever their input.
 | `Node { id, seq, subject, kind }` | A node reported an event it listens for: `Clicked`, `TextChanged { text, composing }`, `Submitted`, `Toggled`, `ValueChanged`, `SelectionChanged`, `HoverChanged`, `FocusChanged`, `KeyDown`; and a composite's semantic events: `Invoked`, `Selected(keys)`, `Activated(keys)`, `Dismissed`, `SplitChanged`, `Navigated(url)`, `TitleChanged(title)`, `Message(text)`. |
 | `Window { window, kind }` | A window the binding opened: `CloseRequested`, `Resized`, `AppearanceChanged`, `ScaleChanged`. |
 | `Timer { id }` | A binding timer fired. A one-shot timer is gone afterwards. |
-| `Rejected { error }` | A batch posted through a `UiHandle` failed (see above). |
+| `Rejected { error, batch, op }` | A batch failed: which one, and at which op (see [The outcome of a batch](#the-outcome-of-a-batch)). |
+| `Accepted { batch }` | The core has answered for every batch up to this one, which asked for it. |
 
 The shell's: `Alert { id, button, suppressed }`, `FileDialog { id,
 paths }`, `Dialog { id, action }`, `Command { id, callback, window,
@@ -338,9 +391,10 @@ from it.
     `enabled` for the new rows, the binding still has those for the rows
     before. They are not for these: the npm package takes the menu off the
     node (`SetContextMenu` without entries) until it can be built.
-  * If the core refuses a batch, the `subject` at its end does not arrive. The
-    binding's number is ahead, and those events of the node are dropped until
-    the next `subject` that arrives. A refused batch is a bug in the binding.
+  * If the core refuses a batch, the `subject` at its end does not arrive. One
+    with a name is [made good](#the-outcome-of-a-batch) at once. What follows is
+    for one without. The binding's number is ahead, and those events of the node
+    are dropped until the next `subject` that arrives. A refused batch is a bug in the binding.
     From then on the core may show what the node was before, or a part of
     both, so an edit of what the binding believes is there is not enough: the
     next thing it sends for the node has to be all of it (`items`, not
@@ -692,6 +746,8 @@ Version 23 adds [web downloads](#web-downloads), event mask bit 16 and
 the optional file dialog message.
 Version 24 (W6-AN) adds `Announce`, with an `AnnouncementPriority`.
 Version 25 (W7-0) adds the prop `TextTabKey` of a `TextArea`.
+Version 26 (RX-1) adds the op `Batch`, the event `Accepted`, the error `BadBatch`,
+and `batch` and `op` to `Rejected`.
 
 ## Dev mode
 
@@ -743,7 +799,8 @@ adding fields and methods.
 * Answer text edits with `SetText` carrying the edit's `seq`.
 * Treat `CloseRequested` as a question; answer with `CloseWindow` or nothing.
 * Touch only your own nodes and windows (`ReservedId`, `WindowNotOwned`).
-* Handle `Rejected` (log it: it is a bug in the binding).
+* Handle `Rejected`: log it, as it is a bug in the binding, and make good what was
+  lost ([The outcome of a batch](#the-outcome-of-a-batch)).
 * From another thread, use only `UiHandle`; install a waker in the backend.
 * Pin your encoder to `PROTOCOL_VERSION` if you speak the wire format.
 * Prefer composite kinds to hand-styled primitives: they are themed, and

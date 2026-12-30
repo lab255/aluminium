@@ -206,7 +206,24 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 25 (W7-0): `Prop::TextTabKey` (what Tab does in a text area:
 /// `MovesFocus`, the default, or `InsertsTab`) is new. Without it Tab now
 /// moves the focus on every platform, where macOS and GNOME typed a tab.
-pub const PROTOCOL_VERSION: u32 = 25;
+///
+/// Version 26 (wave 7, RX-1): the outcome of a batch. [`Op::Batch`] numbers
+/// the batch it opens, [`AppEvent::Rejected`] ends with the batch and the
+/// place of the refused op in it, and [`AppEvent::Accepted`] and
+/// [`OpError::BadBatch`] are new.
+pub const PROTOCOL_VERSION: u32 = 26;
+
+/// Names a batch of an ops client ([`Op::Batch`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct BatchId {
+    /// The client's: one that takes the place of another on the same core
+    /// takes a greater one, and what the earlier one still has on its way is
+    /// refused.
+    pub generation: u64,
+    /// Counts up within the generation. Gaps are allowed.
+    pub number: u64,
+}
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -734,6 +751,25 @@ pub enum Op {
         message: String,
         priority: AnnouncementPriority,
     },
+    /// Names the batch it is the first op of, so that the client can tell
+    /// which of its batches was refused, and what became of the later ones.
+    /// Anywhere else in a batch it fails with [`OpError::BadBatch`], as does
+    /// a number that is not greater than the last one of its generation.
+    ///
+    /// **After a refusal** ([`AppEvent::Rejected`] with this id) the core
+    /// skips every later batch of the generation, whole and without another
+    /// word, until one whose `resumes` is the refused number: so the client
+    /// knows what the core has, and sends what was lost, in order, once. A
+    /// batch without this op is not skipped, and its refusal holds up nothing.
+    ///
+    /// `confirm` asks for an [`AppEvent::Accepted`] once the batch is
+    /// applied. A batch of this op alone changes nothing, and can ask too.
+    /// Added in version 26.
+    Batch {
+        id: BatchId,
+        resumes: Option<u64>,
+        confirm: bool,
+    },
 }
 
 impl Op {
@@ -743,6 +779,7 @@ impl Op {
             Op::AnswerDownload { .. } => "Op::AnswerDownload",
             Op::CancelDownload { .. } => "Op::CancelDownload",
             Op::EndDownloads => "Op::EndDownloads",
+            Op::Batch { .. } => "Op::Batch",
             Op::Announce { .. } => "Op::Announce",
             Op::CreateNode { .. } => "Op::CreateNode",
             Op::SetProp { .. } => "Op::SetProp",
@@ -803,10 +840,19 @@ pub enum AppEvent {
     },
     /// A timer started with [`Op::StartTimer`] fired.
     Timer { id: u64 },
-    /// Ops posted through a [`UiHandle`](crate::runtime::UiHandle) failed:
-    /// `error` is the first failing op's; it and the rest of its batch were
-    /// not applied.
-    Rejected { error: OpError },
+    /// A batch failed, one posted through a
+    /// [`UiHandle`](crate::runtime::UiHandle) or one with an [`Op::Batch`]:
+    /// `error` is the first failing op's, and `op` its place in the batch as it
+    /// was sent, from 0 (an [`Op::Batch`] is op 0). The ops before it are
+    /// applied, a selection that waited for its rows too; it and those after
+    /// it are not. `batch` is the batch's own name, if it has one: then the
+    /// later ones are skipped until the client resumes ([`Op::Batch`]).
+    /// `batch` and `op` were added in version 26.
+    Rejected {
+        error: OpError,
+        batch: Option<BatchId>,
+        op: u32,
+    },
     /// The alert shown with [`Op::ShowAlert`] `id` was answered: the
     /// chosen button's index (`None`: closed without one), and whether its
     /// "Don't ask again" box was checked. Version 16, as are the events
@@ -863,6 +909,11 @@ pub enum AppEvent {
     /// (`"FileDialog"`, ...) and `error` says why. A binding should log it:
     /// it is a bug in the core.
     Undeliverable { event: String, error: String },
+    /// The core has applied `batch`, which asked for this
+    /// ([`Op::Batch`]'s `confirm`), and has answered for every earlier one of
+    /// its generation: each was applied, or its [`AppEvent::Rejected`] came
+    /// before this. Added in version 26.
+    Accepted { batch: BatchId },
 }
 
 impl AppEvent {
@@ -1094,6 +1145,10 @@ pub enum OpError {
     /// [`Op::RegisterFont`] failed: `reason` says why (see
     /// [`FontError`](crate::fonts::FontError)). Added in version 17.
     Font { family: String, reason: String },
+    /// An [`Op::Batch`] that is not the first of its batch, or whose number
+    /// was used or passed, or whose generation another one has followed.
+    /// Added in version 26.
+    BadBatch(String),
 }
 
 impl fmt::Display for OpError {
@@ -1137,6 +1192,7 @@ impl fmt::Display for OpError {
             OpError::Font { family, reason } => {
                 write!(f, "cannot register font family {family:?}: {reason}")
             }
+            OpError::BadBatch(why) => write!(f, "bad batch: {why}"),
         }
     }
 }

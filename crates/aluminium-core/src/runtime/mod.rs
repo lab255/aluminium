@@ -169,6 +169,8 @@ pub(crate) struct CoreInner {
     next_task: u64,
     /// Events for the ops client, held until the batch finishes.
     app_events: Vec<AppEvent>,
+    /// The ops client's named batches ([`Op::Batch`](tree::Op::Batch)).
+    batches: batches::Batches,
     /// Where finished batches' app events go; `None` keeps them for
     /// [`UiCore::take_app_events`].
     app_event_sink: Option<AppEventSink>,
@@ -363,6 +365,7 @@ struct PendingFileDialog {
     callback: Box<dyn FnOnce(Vec<PathBuf>)>,
 }
 
+mod batches;
 mod client;
 mod context;
 pub mod downloads;
@@ -473,6 +476,7 @@ impl UiCore {
             tasks: HashMap::new(),
             next_task: 1,
             app_events: Vec::new(),
+            batches: batches::Batches::default(),
             app_event_sink: None,
             presentation: Default::default(),
             key_consumed: false,

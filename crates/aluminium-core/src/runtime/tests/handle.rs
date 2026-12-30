@@ -243,7 +243,9 @@ fn a_failing_batch_is_reported_and_the_rest_of_it_skipped() {
     assert_eq!(
         core.take_app_events(),
         [AppEvent::Rejected {
-            error: OpError::UnknownNode(NodeId(9))
+            error: OpError::UnknownNode(NodeId(9)),
+            batch: None,
+            op: 1,
         }]
     );
     assert_eq!(

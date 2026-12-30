@@ -493,11 +493,28 @@ pub(crate) struct HeldSelections {
     held: bool,
     /// Each list, and whether its selection may name rows it does not have.
     touched: Vec<(NodeId, bool)>,
+    /// Those of a refused batch whose client has not gone on from there yet
+    /// ([`Op::Batch`]): what it sends next may be the rows, or the selection.
+    unfinished: Vec<(NodeId, bool)>,
+}
+
+impl HeldSelections {
+    fn touch(touched: &mut Vec<(NodeId, bool)>, id: NodeId, unsure: bool) {
+        match touched.iter_mut().find(|(of, _)| *of == id) {
+            Some((_, was)) => *was |= unsure,
+            None => touched.push((id, unsure)),
+        }
+    }
 }
 
 /// Run `batch`, then tell the client of each list whose selection is not
-/// the one it asked for, once, with what the list has.
-pub(crate) fn hold_selections<R>(rc: &Rc<RefCell<CoreInner>>, batch: impl FnOnce() -> R) -> R {
+/// the one it asked for, once, with what the list has. Where the client has
+/// more to say first (`unfinished`), they wait for the next batch.
+pub(crate) fn hold_selections<R>(
+    rc: &Rc<RefCell<CoreInner>>,
+    unfinished: impl FnOnce(&R) -> bool,
+    batch: impl FnOnce() -> R,
+) -> R {
     // The batch that runs already ends with it.
     if std::mem::replace(&mut rc.borrow_mut().composite.selections.held, true) {
         return batch();
@@ -507,13 +524,26 @@ pub(crate) fn hold_selections<R>(rc: &Rc<RefCell<CoreInner>>, batch: impl FnOnce
     impl Drop for Release<'_> {
         fn drop(&mut self) {
             if let Ok(mut inner) = self.0.try_borrow_mut() {
-                inner.composite.selections = HeldSelections::default();
+                let selections = &mut inner.composite.selections;
+                selections.held = false;
+                selections.touched.clear();
             }
         }
     }
     let release = Release(rc);
     let out = batch();
-    let touched = std::mem::take(&mut rc.borrow_mut().composite.selections.touched);
+    let unfinished = unfinished(&out);
+    let touched = {
+        let selections = &mut rc.borrow_mut().composite.selections;
+        let mut all = std::mem::take(&mut selections.unfinished);
+        for (id, unsure) in std::mem::take(&mut selections.touched) {
+            HeldSelections::touch(&mut all, id, unsure);
+        }
+        if unfinished {
+            selections.unfinished = std::mem::take(&mut all);
+        }
+        all
+    };
     for (id, unsure) in touched {
         let state = rc.borrow().composite.composites.get(&id).cloned();
         if let Some(state) = state {
@@ -534,10 +564,7 @@ pub(crate) fn selection_touched(core: &Weak<RefCell<CoreInner>>, id: NodeId, uns
         let mut inner = rc.borrow_mut();
         let selections = &mut inner.composite.selections;
         if selections.held {
-            match selections.touched.iter_mut().find(|(of, _)| *of == id) {
-                Some((_, was)) => *was |= unsure,
-                None => selections.touched.push((id, unsure)),
-            }
+            HeldSelections::touch(&mut selections.touched, id, unsure);
             return;
         }
         inner.composite.composites.get(&id).cloned()
@@ -2410,7 +2437,8 @@ pub(crate) fn ready(rc: &Rc<RefCell<CoreInner>>, capabilities_changed: bool) {
             Vec::new()
         }
     };
-    hold_selections(rc, || {
+    let unfinished = |_: &_| rc.borrow().batches.is_refused();
+    hold_selections(rc, unfinished, || {
         batch(|| {
             for id in expanded {
                 bump(rc, id);

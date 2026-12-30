@@ -1,6 +1,7 @@
 //! The core as a host for ops clients and for work from other threads:
 //! the [`UiHandle`] queue, app-event delivery, and local tasks.
 
+use super::batches::{header, Refusal, Turn};
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::handle::{Message, Shared, TaskSlot, UiHandle};
 use super::tree::{AppEvent, NodeId, Op, OpError};
@@ -83,27 +84,82 @@ impl UiCore {
 
     /// Apply ops from a client on the UI thread. Mutations come out of the
     /// next [`UiCore::flush`] (or event). On error, the failing op and
-    /// those after it are not applied.
+    /// those after it are not applied. For a batch that starts with an
+    /// [`Op::Batch`] the client hears an [`AppEvent::Rejected`] as well, and
+    /// the later ones are skipped (which is no error) until it resumes.
     ///
     /// # Errors
     ///
     /// The first op's error, or [`OpError::Quitting`] for the whole batch
     /// once the app is quitting or has quit.
     pub fn apply_ops(&self, ops: &[Op]) -> Result<(), OpError> {
+        self.apply_or_refuse(ops).map_err(|refusal| {
+            let error = refusal.error.clone();
+            if refusal.batch.is_some() {
+                self.tell_refusal(refusal);
+            }
+            error
+        })
+    }
+
+    fn tell_refusal(&self, Refusal { error, batch, op }: Refusal) {
+        let op = u32::try_from(op).unwrap_or(u32::MAX);
+        self.inner
+            .borrow_mut()
+            .app_events
+            .push(AppEvent::Rejected { error, batch, op });
+    }
+
+    fn apply_or_refuse(&self, ops: &[Op]) -> Result<(), Refusal> {
+        let header = header(ops);
+        let batch = header.map(|(id, ..)| id);
+        let refusal = |(op, error)| Refusal { error, batch, op };
         if !self.inner.borrow().running() {
-            return Err(OpError::Quitting);
+            return Err(refusal((0, OpError::Quitting)));
+        }
+        if let Some((id, resumes, _)) = header {
+            let turn = self.inner.borrow_mut().batches.begin(id, resumes);
+            if let Turn::Skip = turn.map_err(|error| refusal((0, error)))? {
+                return Ok(());
+            }
         }
         // Composites build views: the core is current while they do.
         let _current_core = CurrentCoreGuard::enter(&self.inner);
-        super::tree::composite::host::hold_selections(&self.inner, || self.apply_batch(ops))?;
+        let applied = super::tree::composite::host::hold_selections(
+            &self.inner,
+            |applied| match applied {
+                Err(_) if batch.is_some() => true,
+                _ => self.inner.borrow().batches.is_refused(),
+            },
+            || self.apply_batch(ops),
+        );
+        let mut inner = self.inner.borrow_mut();
+        if let Err(refused) = applied {
+            if let Some(id) = batch {
+                inner.batches.refuse(id);
+            }
+            return Err(refusal(refused));
+        }
+        if let Some((batch, _, true)) = header {
+            inner.app_events.push(AppEvent::Accepted { batch });
+        }
         // A close may be the answer to a pending quit.
-        self.inner.borrow_mut().settle_client_quit(false);
+        inner.settle_client_quit(false);
         Ok(())
     }
 
-    fn apply_batch(&self, ops: &[Op]) -> Result<(), OpError> {
+    /// Apply `ops` in order, up to the first that is refused: its place, and why.
+    fn apply_batch(&self, ops: &[Op]) -> Result<(), (usize, OpError)> {
         let mut selections = super::tree::composite::host::Selections::of(ops);
         for (at, op) in ops.iter().enumerate() {
+            if let Op::Batch { .. } = op {
+                if at == 0 {
+                    continue; // see `Batches::begin`
+                }
+                let error = OpError::BadBatch("it is not the first op".into());
+                selections.after(&self.inner, at, true);
+                return Err((at, error));
+            }
             // A status item's popover closing is not the app's last
             // window closing.
             let closes = match &op {
@@ -124,7 +180,7 @@ impl UiCore {
             }
             let applied = super::tree::composite::host::apply_op(&self.inner, op.clone());
             selections.after(&self.inner, at, applied.is_err());
-            applied?;
+            applied.map_err(|error| (at, error))?;
             if let Op::Listen { id, events } = op {
                 if !events.contains(super::tree::EventMask::DOWNLOADS) {
                     super::downloads::unlisten(&self.inner, *id);
@@ -213,11 +269,8 @@ impl UiCore {
             ran = true;
             match message {
                 Message::Ops(ops) => {
-                    if let Err(error) = self.apply_ops(&ops) {
-                        self.inner
-                            .borrow_mut()
-                            .app_events
-                            .push(AppEvent::Rejected { error });
+                    if let Err(refusal) = self.apply_or_refuse(&ops) {
+                        self.tell_refusal(refusal);
                     }
                 }
                 Message::Run(f) => batch(f),

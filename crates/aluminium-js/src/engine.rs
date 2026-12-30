@@ -894,6 +894,8 @@ impl Engine {
                     "registerFont()",
                     &format!("font family {family:?}: {reason}"),
                 ),
+                // The package hears of a batch it named, as an event.
+                Err(_) if matches!(ops.first(), Some(Op::Batch { .. })) => {}
                 Err(error) => self.report(
                     "the core rejected an op batch (a bug in aluminium)",
                     &error.to_string(),
@@ -1240,17 +1242,22 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
     let w = weak.clone();
     globals.set(
         "__alu_host_send",
-        Func::from(move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<()> {
-            let engine = engine_of(&w, &ctx)?;
-            match aluminium_capi::decode_ops(aluminium_capi::ALU_FORMAT_JSON, json.as_bytes()) {
-                Ok(ops) => engine.send(ops),
-                Err(error) => engine.report(
-                    "the aluminium module sent a malformed op batch (a bug in aluminium)",
-                    &error,
-                ),
-            }
-            Ok(())
-        }),
+        Func::from(
+            move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<bool> {
+                let engine = engine_of(&w, &ctx)?;
+                match aluminium_capi::decode_ops(aluminium_capi::ALU_FORMAT_JSON, json.as_bytes()) {
+                    Ok(ops) => engine.send(ops),
+                    Err(error) => {
+                        engine.report(
+                            "the aluminium module sent a malformed op batch (a bug in aluminium)",
+                            &error,
+                        );
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            },
+        ),
     )?;
 
     let w = weak.clone();

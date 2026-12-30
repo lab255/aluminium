@@ -159,6 +159,63 @@ fn a_wire_client_speaks_the_binary_encoding() {
     unsafe { alu_app_free(app) };
 }
 
+/// A client that names its batches hears which one was refused and at which
+/// op, that the one behind it was skipped, and that what it sent again arrived.
+#[test]
+fn a_client_makes_good_what_a_refused_batch_lost() {
+    static ANSWERS: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn record(_: *mut c_void, bytes: *const u8, len: usize) {
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let events: Vec<serde_json::Value> = serde_json::from_slice(bytes).unwrap();
+        ANSWERS.lock().unwrap().extend(events);
+    }
+    fn named(number: u64, resumes: Option<u64>, ops: &str) -> Vec<u8> {
+        let head = serde_json::json!({ "Batch": {
+            "id": { "generation": 1, "number": number }, "resumes": resumes, "confirm": resumes.is_some(),
+        } });
+        format!("[{head},{}", ops.trim_start().strip_prefix('[').unwrap()).into_bytes()
+    }
+    let app = new_app(ALU_FORMAT_JSON);
+    // SAFETY: a live app.
+    unsafe { alu_app_set_event_callback(app, Some(record), std::ptr::null_mut()) };
+    assert_eq!(apply(app, &named(1, None, COUNTER)), AluStatus::Ok);
+    let core = unsafe { &*app }.core().clone();
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+
+    let text = |n: u32| format!(r#"{{"SetProp":{{"id":2,"prop":{{"Text":"count {n}"}}}}}}"#);
+    let wrong = r#"{"RemoveNode":{"id":9}}"#;
+    let batch = format!("[{},{wrong},{}]", text(1), text(2));
+    assert_eq!(apply(app, &named(2, None, &batch)), AluStatus::Op);
+    let batch = format!("[{}]", text(3));
+    assert_eq!(
+        apply(app, &named(3, None, &batch)),
+        AluStatus::Ok,
+        "skipped"
+    );
+    ui.flush();
+    assert!(ui.has_text("count 1"), "texts: {:?}", ui.texts());
+    let batch = format!("[{},{}]", text(2), text(3));
+    assert_eq!(apply(app, &named(4, Some(2), &batch)), AluStatus::Ok);
+    ui.flush();
+    assert!(ui.has_text("count 3"), "texts: {:?}", ui.texts());
+    let answers = ANSWERS.lock().unwrap();
+    let outcomes: Vec<_> = answers
+        .iter()
+        .filter(|e| e.get("Rejected").or(e.get("Accepted")).is_some())
+        .collect();
+    let id = |number: u64| serde_json::json!({ "generation": 1, "number": number });
+    let expected = [
+        serde_json::json!({ "Rejected": { "error": { "UnknownNode": 9 }, "batch": id(2), "op": 2 } }),
+        serde_json::json!({ "Accepted": { "batch": id(4) } }),
+    ];
+    assert_eq!(outcomes, expected.iter().collect::<Vec<_>>());
+    drop(ui);
+    // SAFETY: a live app, freed once.
+    unsafe { alu_app_free(app) };
+}
+
 #[test]
 fn bad_batches_are_reported_not_applied() {
     let app = new_app(ALU_FORMAT_JSON);

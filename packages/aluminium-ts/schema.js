@@ -7111,7 +7111,7 @@ export const schema = {
     "Figures",
     "TextTabKey"
   ],
-  "protocolVersion": 25,
+  "protocolVersion": 26,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -7482,6 +7482,17 @@ export const schema = {
             ]
           }
         },
+        "13": {
+          "Accepted": {
+            "STRUCT": [
+              {
+                "batch": {
+                  "TYPENAME": "BatchId"
+                }
+              }
+            ]
+          }
+        },
         "2": {
           "Timer": {
             "STRUCT": [
@@ -7498,6 +7509,16 @@ export const schema = {
                 "error": {
                   "TYPENAME": "OpError"
                 }
+              },
+              {
+                "batch": {
+                  "OPTION": {
+                    "TYPENAME": "BatchId"
+                  }
+                }
+              },
+              {
+                "op": "U32"
               }
             ]
           }
@@ -7618,6 +7639,16 @@ export const schema = {
           "Dark": "UNIT"
         }
       }
+    },
+    "BatchId": {
+      "STRUCT": [
+        {
+          "generation": "U64"
+        },
+        {
+          "number": "U64"
+        }
+      ]
     },
     "ButtonRole": {
       "ENUM": {
@@ -10106,6 +10137,25 @@ export const schema = {
             ]
           }
         },
+        "34": {
+          "Batch": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "BatchId"
+                }
+              },
+              {
+                "resumes": {
+                  "OPTION": "U64"
+                }
+              },
+              {
+                "confirm": "BOOL"
+              }
+            ]
+          }
+        },
         "4": {
           "RemoveNode": {
             "STRUCT": [
@@ -10333,6 +10383,11 @@ export const schema = {
                 "reason": "STR"
               }
             ]
+          }
+        },
+        "24": {
+          "BadBatch": {
+            "NEWTYPE": "STR"
           }
         },
         "3": {

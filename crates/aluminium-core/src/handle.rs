@@ -169,7 +169,8 @@ pub struct UiHandle {
 impl UiHandle {
     /// Queue ops for the tree. They apply in order; if one fails, the rest
     /// of this batch is dropped and the client hears an
-    /// [`AppEvent::Rejected`](super::tree::AppEvent::Rejected).
+    /// [`AppEvent::Rejected`](super::tree::AppEvent::Rejected). Name the batch
+    /// with an [`Op::Batch`] to be told which one it was.
     pub fn post_ops(&self, ops: Vec<Op>) -> Result<(), UiClosed> {
         self.shared.post(Message::Ops(ops))
     }

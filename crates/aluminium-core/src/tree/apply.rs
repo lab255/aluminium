@@ -46,6 +46,7 @@ impl Tree {
             op @ (Op::AnswerDownload { .. }
             | Op::CancelDownload { .. }
             | Op::EndDownloads
+            | Op::Batch { .. }
             | Op::ShowAlert { .. }
             | Op::ShowFileDialog { .. }
             | Op::ShowDialog { .. }
