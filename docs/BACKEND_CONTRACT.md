@@ -522,9 +522,12 @@ so the two can be compared.
   composition has the key first. A disabled text area and a `LogView` always
   let Tab leave.
   Where it leaves to is where Tab goes from any other control in that place:
-  inside the modal surface while one is shown, and from a control in a
-  table's cell to the next one of the row, though the platform may have
-  neither in its own chain (AppKit's key-view loop).
+  round what is in reach while a modal surface is shown (it, and what is
+  above it: a popover opened from a dialog), and from a control in a table's
+  cell to the next one of the row, then on from the table. Everywhere else
+  the platform's own chain leads, which has more in it than widgets (a
+  toolbar's search field). A native date field's parts are its own stops;
+  past the last one Tab goes on by the same rule.
 * `Focus { id }` requests focus (see [Mutations](#mutations)).
   `FocusChanged { id, focused }` reports every change, whether the user or a
   `Focus` request caused it: `focused: false` for the widget that lost focus,

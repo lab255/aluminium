@@ -2,6 +2,8 @@
 //! AppKit's own event delivery: key events go to `-[NSApplication
 //! sendEvent:]`, focus moves with `makeFirstResponder:` as a click does.
 
+use std::rc::Rc;
+
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::TextTabKey;
@@ -105,6 +107,22 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "focus::tab_leaves_what_is_in_a_cell_of_a_table",
         tab_leaves_what_is_in_a_cell_of_a_table,
+    ),
+    (
+        "focus::tab_goes_by_the_toolbars_search_field",
+        tab_goes_by_the_toolbars_search_field,
+    ),
+    (
+        "focus::a_popover_over_a_dialog_has_the_keyboard",
+        a_popover_over_a_dialog_has_the_keyboard,
+    ),
+    (
+        "focus::tab_leaves_a_date_picker_in_a_cell",
+        tab_leaves_a_date_picker_in_a_cell,
+    ),
+    (
+        "focus::tab_from_a_field_stays_in_the_modal_surface",
+        tab_from_a_field_stays_in_the_modal_surface,
     ),
     (
         "focus::button_roles_are_drawn_natively",
@@ -1088,6 +1106,342 @@ fn tab_leaves_what_is_in_a_cell_of_a_table() {
             driver.pump(SETTLE);
             press(&mut driver, &window, characters, 48, flags);
             assert_eq!(focused(&driver), Some(labelled(&driver, to)));
+        }
+    }
+}
+
+/// A text area of `tab`, called `name`.
+fn area(name: &str, tab: Option<TextTabKey>) -> TextArea {
+    let area = TextArea::new().a11y_label(name.to_string());
+    match tab {
+        Some(tab) => area.tab_key(tab),
+        None => area,
+    }
+}
+
+/// Where the focus is: the name of the widget, or "search" for the toolbar's
+/// field.
+fn place(driver: &MacosTestDriver, window: &NSWindow) -> String {
+    if let Some(id) = focused(driver) {
+        let widget = driver.snapshot(id).unwrap();
+        return widget.a11y_label.unwrap_or(format!("a {:?}", widget.kind));
+    }
+    let editor = window.firstResponder().and_then(|r| {
+        let editor = r.downcast::<objc2_app_kit::NSTextView>().ok()?;
+        // SAFETY: `delegate` returns the text's delegate or nil.
+        let field: Option<Retained<objc2::runtime::AnyObject>> =
+            unsafe { msg_send![&*editor, delegate] };
+        field?.downcast::<objc2_app_kit::NSSearchField>().ok()
+    });
+    if editor.is_some() {
+        "search"
+    } else {
+        "nothing"
+    }
+    .to_string()
+}
+
+/// Press Tab in `from`, or Shift-Tab, with or without Control: where the
+/// focus is then.
+fn tab_from(
+    driver: &mut MacosTestDriver,
+    window: &NSWindow,
+    from: &str,
+    forward: bool,
+    control: bool,
+) -> String {
+    let id = labelled(driver, from);
+    driver.perform(id, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(place(driver, window), from);
+    let (characters, mut flags) = if forward {
+        (TAB, PLAIN)
+    } else {
+        (BACKTAB, SHIFT)
+    };
+    if control {
+        flags |= CONTROL;
+    }
+    press(driver, window, characters, 48, flags);
+    place(driver, window)
+}
+
+/// A window with a search field in its toolbar.
+fn with_search(content: impl Fn() -> View + 'static) -> App {
+    let window = Window::new("Search", content).size(600.0, 400.0);
+    App::new().window(window.toolbar(|| Toolbar::new().item(ToolbarItem::search("Search"))))
+}
+
+/// A table of one row: `cells`, each in a column.
+fn one_row(cells: Vec<Rc<dyn Fn() -> View>>) -> View {
+    use aluminium_core::components::content::{Cell, Table, TableColumn};
+    let mut table = Table::new(|| vec![0u32], |i: &u32| *i).label("table");
+    for (n, cell) in cells.into_iter().enumerate() {
+        let name = format!("column {n}");
+        table = table.column(TableColumn::new(name.clone(), name, move |_: &u32| {
+            let cell = cell.clone();
+            Cell::view(move || cell())
+        }));
+    }
+    table.into()
+}
+
+/// From the document's end, or its start, Tab goes to the toolbar's search
+/// field, as AppKit's own loop does: from a text area, from a log view and
+/// out of a table's cell, as from a field.
+fn tab_goes_by_the_toolbars_search_field() {
+    let both = [(true, false), (false, false), (true, true), (false, true)];
+    let mut driver = driver(with_search(|| area("only", None).into()));
+    let window = make_key(&mut driver, WindowId(1));
+    for (forward, control) in both {
+        let at = tab_from(&mut driver, &window, "only", forward, control);
+        assert_eq!(at, "search", "forward {forward}, control {control}");
+    }
+    drop(driver);
+
+    for tab in [None, Some(TextTabKey::InsertsTab)] {
+        let mut driver = super::common::driver(with_search(move || {
+            Column::new()
+                .child(area("first", tab))
+                .child(TextInput::new().a11y_label("field"))
+                .child(area("last", tab))
+                .into()
+        }));
+        let window = make_key(&mut driver, WindowId(1));
+        for (from, forward, to) in [
+            ("first", true, "field"),
+            ("first", false, "search"),
+            ("last", true, "search"),
+            ("last", false, "field"),
+        ] {
+            let at = tab_from(&mut driver, &window, from, forward, tab.is_some());
+            assert_eq!(at, to, "{tab:?} from {from}, forward {forward}");
+        }
+    }
+
+    // A table that is all there is, with an editor and a field in its row.
+    let mut driver = super::common::driver(with_search(|| {
+        one_row(vec![
+            Rc::new(|| area("editor", None).into()),
+            Rc::new(|| TextInput::new().a11y_label("cell").into()),
+        ])
+    }));
+    let window = make_key(&mut driver, WindowId(1));
+    for (from, forward, to) in [
+        ("editor", true, "cell"),
+        ("cell", true, "search"),
+        ("cell", false, "editor"),
+        ("editor", false, "table"),
+        ("table", false, "search"),
+    ] {
+        let at = tab_from(&mut driver, &window, from, forward, false);
+        assert_eq!(at, to, "from {from}, forward {forward}");
+    }
+    drop(driver);
+
+    // A log view, first and last.
+    for (log_first, forward, to) in [
+        (true, true, "field"),
+        (true, false, "search"),
+        (false, true, "search"),
+        (false, false, "field"),
+    ] {
+        let mut driver = super::common::driver(with_search(move || {
+            let output = LogHandle::new();
+            output.append("a line\n");
+            let field = TextInput::new().a11y_label("field");
+            let log = LogView::new(&output);
+            if log_first {
+                Column::new().child(log).child(field).into()
+            } else {
+                Column::new().child(field).child(log).into()
+            }
+        }));
+        let window = make_key(&mut driver, WindowId(1));
+        let log = only(&driver, WidgetKind::LogView);
+        let text = driver.input_view(log).expect("its text");
+        assert!(window.makeFirstResponder(Some(&text)));
+        driver.pump(SETTLE);
+        let (characters, flags) = if forward {
+            (TAB, PLAIN)
+        } else {
+            (BACKTAB, SHIFT)
+        };
+        press(&mut driver, &window, characters, 48, flags);
+        let at = place(&driver, &window);
+        assert_eq!(at, to, "log first: {log_first}, forward {forward}");
+    }
+}
+
+/// What a dialog opens above it, a popover, has the keyboard as the dialog
+/// has: its editor its Tab, its buttons their keys, and Escape is the
+/// popover's before the dialog's. What is behind the dialog has none.
+fn a_popover_over_a_dialog_has_the_keyboard() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement, Popover};
+    for in_cell in [false, true] {
+        let pressed = signal(Vec::<&'static str>::new());
+        let mut driver = driver(with_search(move || {
+            let button = move |name: &'static str, key: char| {
+                Button::new(name)
+                    .shortcut(Shortcut::new(Key::Character(key), Modifiers::META))
+                    .on_click(move || pressed.update(|p| p.push(name)))
+            };
+            show_modal_overlay(OverlayPlacement::Center, move || {
+                let anchor = FocusHandle::new();
+                let a = anchor.clone();
+                Column::new()
+                    .child(
+                        TextInput::new()
+                            .a11y_label("in the dialog")
+                            .focus_handle(&anchor),
+                    )
+                    .child(button("Close", 'k').role(ButtonRole::Cancel))
+                    .child(Button::new("More").on_click(move || {
+                        let content = move || {
+                            let editor = || area("editor", Some(TextTabKey::InsertsTab)).into();
+                            let field = || TextInput::new().a11y_label("beside").into();
+                            let rows: View = if in_cell {
+                                Column::new()
+                                    .width(300.0)
+                                    .height(120.0)
+                                    .child(one_row(vec![Rc::new(editor), Rc::new(field)]))
+                                    .into()
+                            } else {
+                                Column::new().child(editor()).child(field()).into()
+                            };
+                            Column::new().child(rows).child(button("Above", 'j')).into()
+                        };
+                        Popover::new(content).anchor(&a).show();
+                    }))
+                    .into()
+            });
+            Column::new()
+                .child(TextInput::new().a11y_label("behind"))
+                .child(button("Behind", 'b'))
+                .into()
+        }));
+        let window = make_key(&mut driver, WindowId(1));
+        let more = find_text(&driver, "More");
+        driver.perform(more, NativeAction::Click);
+        driver.pump(SETTLE);
+        let id = labelled(&driver, "editor");
+        let at = tab_from(&mut driver, &window, "editor", true, false);
+        assert_eq!(at, "editor", "in a cell: {in_cell}");
+        assert_eq!(driver.snapshot(id).unwrap().text.as_deref(), Some("\t"));
+        let at = tab_from(&mut driver, &window, "editor", true, true);
+        assert_eq!(at, "beside", "in a cell: {in_cell}");
+        // The popover itself is a stop too.
+        let before = if in_cell { "table" } else { "a Surface" };
+        let at = tab_from(&mut driver, &window, "editor", false, true);
+        assert_eq!(at, before, "in a cell: {in_cell}");
+
+        let command = NSEventModifierFlags::Command;
+        for (key, code) in [("j", 38), ("k", 40), ("b", 11)] {
+            press(&mut driver, &window, key, code, command);
+        }
+        assert_eq!(pressed.get_untracked(), ["Above", "Close"]);
+        let editor = labelled(&driver, "editor");
+        driver.perform(editor, NativeAction::Focus);
+        driver.pump(SETTLE);
+        press(&mut driver, &window, "\u{1b}", 53, PLAIN);
+        assert_eq!(pressed.get_untracked(), ["Above", "Close"], "the dialog's");
+        assert!(
+            !driver.widget_ids().contains(&editor),
+            "the popover is open"
+        );
+        press(&mut driver, &window, "\u{1b}", 53, PLAIN);
+        assert_eq!(pressed.get_untracked(), ["Above", "Close", "Close"]);
+    }
+}
+
+/// Tab goes through a date's parts, and past the last one out of the cell;
+/// Shift-Tab before the first.
+fn tab_leaves_a_date_picker_in_a_cell() {
+    let date = |name: &'static str| {
+        DatePicker::new(signal(Date::new(2026, 3, 5).unwrap())).a11y_label(name)
+    };
+    let mut driver = driver(with_search(move || {
+        Column::new()
+            .child(TextInput::new().a11y_label("before"))
+            .child(date("date"))
+            .child(one_row(vec![
+                Rc::new(|| TextInput::new().a11y_label("left").into()),
+                Rc::new(move || date("date in a cell").into()),
+                Rc::new(|| TextInput::new().a11y_label("right").into()),
+            ]))
+            .into()
+    }));
+    let window = make_key(&mut driver, WindowId(1));
+    for forward in [true, false] {
+        let mut stays = Vec::new();
+        for (name, out) in [
+            ("date", ["table", "before"]),
+            ("date in a cell", ["right", "left"]),
+        ] {
+            let mut at = tab_from(&mut driver, &window, name, forward, false);
+            let mut presses = 1;
+            let (characters, flags) = if forward {
+                (TAB, PLAIN)
+            } else {
+                (BACKTAB, SHIFT)
+            };
+            while at == name && presses < 8 {
+                press(&mut driver, &window, characters, 48, flags);
+                at = place(&driver, &window);
+                presses += 1;
+            }
+            assert_eq!(at, out[usize::from(!forward)], "{name}, forward {forward}");
+            stays.push(presses);
+        }
+        assert_eq!(stays[0], stays[1], "as many parts in a cell");
+    }
+}
+
+/// Tab from the plain fields of a dialog stays in it too, both ways round.
+fn tab_from_a_field_stays_in_the_modal_surface() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let date = |name: &'static str| {
+        DatePicker::new(signal(Date::new(2026, 3, 5).unwrap())).a11y_label(name)
+    };
+    for with_date in [false, true] {
+        let mut driver = driver(with_search(move || {
+            show_modal_overlay(OverlayPlacement::Center, move || {
+                let last: View = if with_date {
+                    date("last").into()
+                } else {
+                    TextInput::new().a11y_label("last").into()
+                };
+                Column::new()
+                    .child(TextInput::new().a11y_label("first"))
+                    .child(TextInput::new().a11y_label("second"))
+                    .child(last)
+                    .into()
+            });
+            Column::new()
+                .child(TextInput::new().a11y_label("behind"))
+                .child(TextInput::new().a11y_label("behind too"))
+                .into()
+        }));
+        let window = make_key(&mut driver, WindowId(1));
+        for (from, forward, to) in [
+            ("first", false, "last"),
+            ("first", true, "second"),
+            ("last", true, "first"),
+            ("last", false, "second"),
+        ] {
+            let mut at = tab_from(&mut driver, &window, from, forward, false);
+            let (characters, flags) = if forward {
+                (TAB, PLAIN)
+            } else {
+                (BACKTAB, SHIFT)
+            };
+            for _ in 0..4 {
+                if at == from {
+                    press(&mut driver, &window, characters, 48, flags);
+                    at = place(&driver, &window);
+                }
+            }
+            assert_eq!(at, to, "from {from}, forward {forward}, date {with_date}");
         }
     }
 }

@@ -747,6 +747,29 @@ define_class!(
             made
         }
 
+        // AppKit's Tab ends here. A date picker's does past the last of its
+        // parts, and Shift-Tab before the first; AppKit has no public word
+        // for which part has the focus, and needs none so.
+        // SAFETY: overrides NSWindow's method with the same signature.
+        #[unsafe(method(selectKeyViewFollowingView:))]
+        fn select_following(&self, view: &NSView) {
+            let shared = self.ivars().shared.upgrade();
+            if !shared.is_some_and(|shared| shared.leave_view(self, view, true)) {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), selectKeyViewFollowingView: view] };
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(selectKeyViewPrecedingView:))]
+        fn select_preceding(&self, view: &NSView) {
+            let shared = self.ivars().shared.upgrade();
+            if !shared.is_some_and(|shared| shared.leave_view(self, view, false)) {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), selectKeyViewPrecedingView: view] };
+            }
+        }
+
         // The zoom button, a double click on the title bar, the Zoom menu
         // item and assistive apps all end here.
         // SAFETY: as above.
