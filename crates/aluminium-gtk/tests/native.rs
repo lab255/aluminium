@@ -35,6 +35,7 @@ mod cell_grid;
 #[cfg(target_os = "linux")]
 #[path = "native/chrome_d.rs"]
 mod chrome_d;
+#[cfg(target_os = "linux")]
 #[path = "native/composition.rs"]
 mod composition;
 #[cfg(target_os = "linux")]
