@@ -57,7 +57,9 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{ButtonRole, Event, Key, Modifiers, Shortcut, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    ButtonRole, Event, Key, Modifiers, Shortcut, TextTabKey, TextTabPress, WidgetId, WidgetKind,
+};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -69,6 +71,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSString};
 
 use super::app::Shared;
+use super::text::AluTextView;
 use super::widget::NativeWidget;
 
 define_class!(
@@ -448,6 +451,9 @@ impl Shared {
         if self.window_key(window, key, modifiers, modal.as_deref()) || handled {
             return true;
         }
+        if self.leave_log(window, key, modifiers, modal.as_deref()) {
+            return true;
+        }
         // Give modified Escape to shortcuts first. If none took it, use
         // the same dismissal as plain Escape: AppKit's cancel can leave
         // the host window without the keyboard on macOS 26.
@@ -564,6 +570,9 @@ impl Shared {
                 None => Focused::Native,
             };
         }
+        if let Some(press) = self.text_area_tab(id, key, modifiers) {
+            return press;
+        }
         match kind {
             WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
                 Focused::Native
@@ -630,6 +639,75 @@ impl Shared {
             }
             _ => Focused::Continue,
         }
+    }
+
+    /// Tab in a focused text area, by its `TextTabKey`. `None`: another key
+    /// or another widget.
+    fn text_area_tab(&self, id: WidgetId, key: Key, modifiers: Modifiers) -> Option<Focused> {
+        let text = match &self.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::TextArea { text, .. } => text.clone(),
+            _ => return None,
+        };
+        let view = text.downcast_ref::<AluTextView>()?;
+        Some(
+            match view.tab_key()?.press(key, modifiers, text.isEditable())? {
+                // `insertTab:`, which types it.
+                TextTabPress::Types => Focused::Native,
+                TextTabPress::Nothing => Focused::Consumed,
+                TextTabPress::LeavesFirst { forward } => {
+                    view.leave(forward);
+                    Focused::Consumed
+                }
+                // `insertTab:` or `insertBacktab:`, which leave, and AppKit's
+                // own bindings for Ctrl-Tab.
+                TextTabPress::Leaves { .. } => Focused::Continue,
+            },
+        )
+    }
+
+    /// Tab in a log view that was clicked into: on to the next control in
+    /// document order, inside `modal` when one is shown. A log is in no
+    /// key-view loop, since Tab does not stop at it, so AppKit would stay.
+    /// Returns whether the press was a log's.
+    fn leave_log(
+        &self,
+        window: &NSWindow,
+        key: Key,
+        modifiers: Modifiers,
+        modal: Option<&NSView>,
+    ) -> bool {
+        let press = TextTabKey::MovesFocus.press(key, modifiers, false);
+        let Some(TextTabPress::Leaves { forward }) = press else {
+            return false;
+        };
+        let log = window
+            .firstResponder()
+            .and_then(|responder| self.widget_for_responder(&responder));
+        let Some(log) = log else { return false };
+        let mut order = self.widgets_in_order(window);
+        let stops: Vec<Retained<NSView>> = {
+            let st = self.state.borrow();
+            if st.widgets.get(&log).map(|e| e.kind) != Some(WidgetKind::LogView) {
+                return false;
+            }
+            let Some(at) = order.iter().position(|id| *id == log) else {
+                return false;
+            };
+            order.rotate_left(at);
+            let views = order.iter().skip(1).filter_map(|id| st.widgets.get(id));
+            let mut views: Vec<_> = views.flat_map(super::focus::key_views).collect();
+            if !forward {
+                views.reverse();
+            }
+            views
+        };
+        let next = stops.iter().find(|view| {
+            view.canBecomeKeyView() && modal.is_none_or(|modal| view.isDescendantOf(modal))
+        });
+        if let Some(next) = next {
+            window.makeFirstResponder(Some(next));
+        }
+        true
     }
 
     /// A native date picker's keys: those that change its value, and with

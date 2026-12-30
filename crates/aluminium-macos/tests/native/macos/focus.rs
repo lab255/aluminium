@@ -4,6 +4,7 @@
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::TextTabKey;
 use aluminium_core::protocol::{Mutation, Prop};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
@@ -11,8 +12,8 @@ use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::{msg_send, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSTextInputClient,
-    NSTextView, NSView, NSWindow,
+    NSApplication, NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSScrollView,
+    NSTextInputClient, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSPoint, NSRange, NSString};
 
@@ -91,6 +92,12 @@ pub const TESTS: &[(&str, fn())] = &[
         "focus::a_focusable_surface_reports_keys_and_space_clicks_it",
         a_focusable_surface_reports_keys_and_space_clicks_it,
     ),
+    ("focus::tab_leaves_a_text_area", tab_leaves_a_text_area),
+    (
+        "focus::an_editor_types_tabs_and_ctrl_tab_leaves_it",
+        an_editor_types_tabs_and_ctrl_tab_leaves_it,
+    ),
+    ("focus::tab_leaves_a_log_view", tab_leaves_a_log_view),
     (
         "focus::button_roles_are_drawn_natively",
         button_roles_are_drawn_natively,
@@ -823,4 +830,120 @@ fn keys_stay_inside_the_topmost_modal_surface() {
     click_into(&mut driver, &window, "document field");
     press(&mut driver, &window, "\r", 36, PLAIN);
     assert_eq!(log(&driver), "Log:dialog-submit ok dialog-cancel ok");
+}
+
+const TAB: &str = "\t";
+const BACKTAB: &str = "\u{19}";
+const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
+const CONTROL: NSEventModifierFlags = NSEventModifierFlags::Control;
+
+/// A field, a text area with `tab`, a log view and a field; a button counts
+/// the presses of Ctrl-Shift-Tab, the window's own shortcut, in the log.
+fn several_lines(tab: Option<TextTabKey>) -> App {
+    App::new().window(Window::new("Lines", move || {
+        let text = signal("kept".to_string());
+        let hits = signal(0);
+        let output = LogHandle::new();
+        output.append("a line\n");
+        let area = TextArea::new().bind(text);
+        Column::new()
+            .child(TextInput::new().text(|| "a".into()))
+            .child(match tab {
+                Some(tab) => area.tab_key(tab),
+                None => area,
+            })
+            .child(LogView::new(&output))
+            .child(TextInput::new().text(|| "b".into()))
+            .child(
+                Button::new("Next page")
+                    .shortcut(Shortcut::new(
+                        Key::Tab,
+                        Modifiers::CONTROL | Modifiers::SHIFT,
+                    ))
+                    .on_click(move || hits.update(|n| *n += 1)),
+            )
+            .child(Text::dynamic(move || {
+                format!("Log:{:?} {}", text.get(), hits.get())
+            }))
+            .into()
+    }))
+}
+
+/// Focus the text area as a click does, with the caret behind its text.
+fn click_into_area(driver: &mut MacosTestDriver, window: &NSWindow) -> Retained<NSTextView> {
+    let area = only(driver, WidgetKind::TextArea);
+    let view = driver.input_view(area).expect("view");
+    assert!(window.makeFirstResponder(Some(&view)));
+    let view = view.downcast::<NSTextView>().expect("a text view");
+    view.setSelectedRange(NSRange::new(view.string().length(), 0));
+    driver.pump(SETTLE);
+    view
+}
+
+/// Tab and Shift-Tab leave a text area, as every other field, and so does
+/// Ctrl-Tab; Ctrl-Shift-Tab is the window's shortcut's first. None types a
+/// tab, which `NSTextView` does by itself.
+fn tab_leaves_a_text_area() {
+    let mut driver = driver(several_lines(None));
+    let window = make_key(&mut driver, WindowId(1));
+    let (a, b) = (find_text(&driver, "a"), find_text(&driver, "b"));
+    let area = only(&driver, WidgetKind::TextArea);
+    click_into(&mut driver, &window, "a");
+    press(&mut driver, &window, TAB, 48, PLAIN);
+    assert_eq!(focused(&driver), Some(area));
+    press(&mut driver, &window, TAB, 48, PLAIN);
+    assert_eq!(focused(&driver), Some(b));
+    press(&mut driver, &window, BACKTAB, 48, SHIFT);
+    assert_eq!(focused(&driver), Some(area));
+    press(&mut driver, &window, BACKTAB, 48, SHIFT);
+    assert_eq!(focused(&driver), Some(a));
+    click_into_area(&mut driver, &window);
+    press(&mut driver, &window, TAB, 48, CONTROL);
+    assert_eq!(focused(&driver), Some(b));
+    click_into_area(&mut driver, &window);
+    press(&mut driver, &window, BACKTAB, 48, CONTROL | SHIFT);
+    assert_eq!(focused(&driver), Some(area));
+    assert_eq!(log(&driver), "Log:\"kept\" 1");
+}
+
+/// With `TextTabKey::InsertsTab`: Tab types a tab at the caret, Shift-Tab
+/// changes nothing, and Ctrl-Tab and Ctrl-Shift-Tab leave, before the
+/// window's shortcut.
+fn an_editor_types_tabs_and_ctrl_tab_leaves_it() {
+    let mut driver = driver(several_lines(Some(TextTabKey::InsertsTab)));
+    let window = make_key(&mut driver, WindowId(1));
+    let (a, b) = (find_text(&driver, "a"), find_text(&driver, "b"));
+    let area = only(&driver, WidgetKind::TextArea);
+    click_into_area(&mut driver, &window);
+    press(&mut driver, &window, TAB, 48, PLAIN);
+    assert_eq!(focused(&driver), Some(area));
+    assert_eq!(log(&driver), "Log:\"kept\\t\" 0");
+    press(&mut driver, &window, BACKTAB, 48, SHIFT);
+    assert_eq!(focused(&driver), Some(area));
+    assert_eq!(log(&driver), "Log:\"kept\\t\" 0");
+    press(&mut driver, &window, TAB, 48, CONTROL);
+    assert_eq!(focused(&driver), Some(b));
+    click_into_area(&mut driver, &window);
+    press(&mut driver, &window, BACKTAB, 48, CONTROL | SHIFT);
+    assert_eq!(focused(&driver), Some(a));
+    assert_eq!(log(&driver), "Log:\"kept\\t\" 0");
+}
+
+/// Tab leaves a log view that was clicked into, to the control after it in
+/// document order or before it.
+fn tab_leaves_a_log_view() {
+    let mut driver = driver(several_lines(Some(TextTabKey::InsertsTab)));
+    let window = make_key(&mut driver, WindowId(1));
+    let b = find_text(&driver, "b");
+    let area = only(&driver, WidgetKind::TextArea);
+    let id = only(&driver, WidgetKind::LogView);
+    let scroll = driver.view(id).expect("view");
+    let scroll = scroll.downcast::<NSScrollView>().expect("a scroll view");
+    let text = scroll.documentView().expect("the log's text");
+    for (characters, flags, next) in [(TAB, PLAIN, b), (BACKTAB, SHIFT, area), (TAB, CONTROL, b)] {
+        assert!(window.makeFirstResponder(Some(&text)));
+        driver.pump(SETTLE);
+        press(&mut driver, &window, characters, 48, flags);
+        assert_eq!(focused(&driver), Some(next), "{characters:?}");
+    }
 }

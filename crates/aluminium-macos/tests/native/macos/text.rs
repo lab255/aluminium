@@ -73,6 +73,10 @@ pub const TESTS: &[(&str, fn())] = &[
         tab_during_a_composition_commits_it,
     ),
     (
+        "text::tab_during_a_composition_in_a_text_area_commits_it",
+        tab_during_a_composition_in_a_text_area_commits_it,
+    ),
+    (
         "text::return_during_a_composition_commits_it",
         return_during_a_composition_commits_it,
     ),
@@ -783,6 +787,10 @@ fn only_input(driver: &MacosTestDriver, kind: WidgetKind) -> WidgetId {
 
 fn tab_during_a_composition_commits_it() {
     interrupt_a_composition(WidgetKind::TextInput, Interruption::Tab);
+}
+
+fn tab_during_a_composition_in_a_text_area_commits_it() {
+    interrupt_a_composition(WidgetKind::TextArea, Interruption::Tab);
 }
 
 fn return_during_a_composition_commits_it() {

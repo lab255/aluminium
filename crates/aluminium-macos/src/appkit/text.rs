@@ -4,7 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Prop, TextAlign, TextEdit, ToolbarItemId, Truncation, WidgetId,
+    Event, Key, Modifiers, Prop, TextAlign, TextEdit, TextTabKey, TextTabPress, ToolbarItemId,
+    Truncation, WidgetId,
 };
 
 use objc2::rc::Retained;
@@ -178,6 +179,13 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             _ => {}
         },
         Prop::Borderless(borderless) => set_borderless(entry, borderless),
+        Prop::TextTabKey(tab) => {
+            if let NativeWidget::TextArea { text, .. } = &entry.widget {
+                if let Some(text) = text.downcast_ref::<AluTextView>() {
+                    text.ivars().tab_key.set(tab.known());
+                }
+            }
+        }
         Prop::TextColor(color) => {
             if let NativeWidget::Label(field) = &entry.widget {
                 // `None` restores the default label colour. Both it and
@@ -636,6 +644,9 @@ fn enter_call(view: *const (), outer: impl FnOnce() -> InputCall) -> CallScope {
 
 pub(super) struct AluTextViewIvars {
     shared: Weak<Shared>,
+    /// `Prop::TextTabKey` of a text area. A field editor has no choice to
+    /// make: AppKit moves on from it.
+    tab_key: Cell<TextTabKey>,
 }
 
 define_class!(
@@ -649,6 +660,8 @@ define_class!(
     /// text and number inputs. It observes the input method's calls, so a
     /// held `Text` is settled the moment the composition ends, committed
     /// or cancelled, without waiting for the next edit or for focus loss.
+    /// A text area's Tab moves the focus unless `TextTabKey` says otherwise,
+    /// where AppKit's own text view types a tab.
     pub(super) struct AluTextView;
 
     // SAFETY: `NSObjectProtocol` has no safety requirements.
@@ -668,6 +681,30 @@ define_class!(
             // SAFETY: the superclass implementation, same arguments.
             !refused && unsafe {
                 msg_send![super(self), shouldChangeTextInRange: range, replacementString: replacement]
+            }
+        }
+
+        // Tab, once the input method, the shortcuts and the menus have left
+        // it. `sender` is not used, so an assistive app may send it too.
+        // SAFETY: overrides the NSResponder method with the same signature.
+        #[unsafe(method(insertTab:))]
+        fn insert_tab(&self, sender: Option<&AnyObject>) {
+            if self.leaves_by_tab() {
+                self.leave(true);
+            } else {
+                // SAFETY: the superclass implementation, same arguments.
+                let _: () = unsafe { msg_send![super(self), insertTab: sender] };
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(insertBacktab:))]
+        fn insert_backtab(&self, sender: Option<&AnyObject>) {
+            if self.leaves_by_tab() {
+                self.leave(false);
+            } else {
+                // SAFETY: the superclass implementation, same arguments.
+                let _: () = unsafe { msg_send![super(self), insertBacktab: sender] };
             }
         }
 
@@ -705,10 +742,36 @@ define_class!(
 
 impl AluTextView {
     pub(super) fn new(mtm: MainThreadMarker, shared: Weak<Shared>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(AluTextViewIvars { shared });
+        let this = Self::alloc(mtm).set_ivars(AluTextViewIvars {
+            shared,
+            tab_key: Cell::default(),
+        });
         // SAFETY: `NSTextView`'s designated initializer, called on an
         // allocated instance with initialized ivars.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// What Tab does here; `None` in a field editor, whose Tab is AppKit's.
+    pub(super) fn tab_key(&self) -> Option<TextTabKey> {
+        (!self.isFieldEditor()).then(|| self.ivars().tab_key.get())
+    }
+
+    /// Whether a Tab that reached the view moves the focus.
+    fn leaves_by_tab(&self) -> bool {
+        self.tab_key().is_some_and(|tab| {
+            let press = tab.press(Key::Tab, Modifiers::NONE, self.isEditable());
+            press != Some(TextTabPress::Types)
+        })
+    }
+
+    /// Move the focus to the control after this one, or before it.
+    pub(super) fn leave(&self, forward: bool) {
+        let Some(window) = self.window() else { return };
+        if forward {
+            window.selectKeyViewFollowingView(self);
+        } else {
+            window.selectKeyViewPrecedingView(self);
+        }
     }
 
     /// Run the input-method call `f`. The outermost call records the
