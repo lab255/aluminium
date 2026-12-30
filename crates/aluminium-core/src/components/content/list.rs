@@ -20,7 +20,7 @@ use super::style;
 use crate::controls::Model;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop, Truncation,
+    PointerMask, PointerPhase, Prop, Truncation,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
@@ -1005,8 +1005,9 @@ struct State<K: 'static> {
     anchor: Signal<Option<K>>,
     /// The row the keyboard moves from.
     cursor: Signal<Option<K>>,
-    /// The row last pressed: a double click is two presses of one row.
-    pressed: RefCell<Pressed<K>>,
+    /// The row of the last press, while it is in the list; `None` after
+    /// one on blank space. A double click is two presses of one row.
+    pressed: RefCell<Option<K>>,
     /// Whether the list has keyboard focus.
     focused: Signal<bool>,
     /// Whether `focused` has been read from the bound widget once: a list
@@ -1188,14 +1189,10 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         if self.primary != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
             return;
         }
-        // The platform counts presses by place and time. What the first
-        // one's handlers did may have brought another row there: that one
-        // is pressed once.
-        let same_row = match self.pressed.replace(Pressed::Row(key.clone())) {
-            Pressed::Nothing => true,
-            Pressed::Row(before) => before == *key,
-            Pressed::Gone => false,
-        };
+        // The platform counts presses by place and time. The first one may
+        // have been on blank space, or its handlers may have brought another
+        // row there: this one is pressed once.
+        let same_row = self.pressed.replace(Some(key.clone())).as_ref() == Some(key);
         // The list takes focus, as a native table does (W6-C), but a
         // disabled row takes no click.
         self.focus.focus();
@@ -1538,13 +1535,8 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         if present(&anchor) && untrack(|| self.anchor.get()).is_none() {
             self.anchor.set(anchor);
         }
-        let pressed = match pressed {
-            Pressed::Row(key) if self.index_of(&key).is_none() => Pressed::Gone,
-            other => other,
-        };
-        let mut now = self.pressed.borrow_mut();
-        if matches!(*now, Pressed::Nothing) {
-            *now = pressed;
+        if present(&pressed) && self.pressed.borrow().is_none() {
+            self.pressed.replace(pressed);
         }
     }
 
@@ -1584,11 +1576,10 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             }
             Selection::None => {}
         }
-        let mut pressed = self.pressed.borrow_mut();
-        if matches!(&*pressed, Pressed::Row(key) if gone.contains(key)) {
-            *pressed = Pressed::Gone;
+        let left = |k: &Option<K>| k.as_ref().is_some_and(|k| gone.contains(k));
+        if left(&self.pressed.borrow()) {
+            self.pressed.replace(None);
         }
-        drop(pressed);
         for slot in [self.anchor, self.cursor] {
             if untrack(|| slot.with(|k| k.as_ref().is_some_and(|k| gone.contains(k)))) {
                 slot.set(None);
@@ -1614,16 +1605,7 @@ impl<K: Eq + Hash + Clone + 'static> table::HandleTarget<K> for State<K> {
 /// new state, so the list leaves these on its focus handle, which hands
 /// them to the next handle bound to the same widget
 /// ([`FocusHandle::set_carried`]); they are dropped with the widget.
-type Memory<K> = RefCell<(Option<K>, Option<K>, Pressed<K>)>;
-
-/// What a list's last press was of.
-#[derive(Clone)]
-enum Pressed<K> {
-    Nothing,
-    Row(K),
-    /// A row that has left the list since, and whose key is released.
-    Gone,
-}
+type Memory<K> = RefCell<(Option<K>, Option<K>, Option<K>)>;
 
 // ---------------------------------------------------------------------------
 // Presentation
@@ -2117,7 +2099,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         selection,
         anchor: signal(None),
         cursor: signal(None),
-        pressed: RefCell::new(Pressed::Nothing),
+        pressed: RefCell::new(None),
         focused: signal(false),
         focus_synced: Cell::new(false),
         memory_expired: Cell::new(false),
@@ -2267,6 +2249,16 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
     {
         let state = state.clone();
         surface = surface.on_key_press(move |key, modifiers| state.key_down(key, modifiers));
+    }
+    if state.on_activate.is_some() {
+        // What no row takes: a press on blank space, which is no first
+        // click of a row that comes there.
+        let state = state.clone();
+        surface = surface.on_pointer_events(PointerMask::PRESS, move |e: PointerEvent| {
+            if e.phase == PointerPhase::Down {
+                state.pressed.replace(None);
+            }
+        });
     }
     if let Some((of, menu)) = context_menu {
         let (state, there) = (state.clone(), state.clone());
