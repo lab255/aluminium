@@ -235,8 +235,66 @@ fn a_revision_that_skips_is_a_core_bug_logged_once_and_ignored(p: TablePolicy) {
         );
     }
     assert_eq!((t.revision, t.count, t.bugs.len()), (1, 20, 1));
-    t.put(T, vec![row(25, 1, 24.0)]);
-    assert_eq!((t.held(), t.bugs.len()), (0, 2));
+    let mut t = table(p, 20, 24.0, 240.0);
+    for _ in 0..2 {
+        t.put(T, vec![row(25, 1, 24.0)]);
+    }
+    assert_eq!((t.held(), t.bugs.len()), (0, 1));
+}
+
+/// After a refused edit the core goes on, and the table misses all it says.
+/// It says so once, and a later `Reset` brings it back, with the rows the
+/// core has put since.
+fn a_reset_brings_a_table_back_that_refused_an_edit(p: TablePolicy) {
+    let insert = |at| RowEdit::Splice {
+        at,
+        removed: 0,
+        inserted: 1,
+    };
+    let reset = |held: &[(u64, u32)]| RowEdit::Reset {
+        count: 30,
+        held: held.iter().map(|(id, i)| (RowId(*id), *i)).collect(),
+    };
+    let mut t = table(p, 20, 24.0, 240.0);
+    put(&mut t, 0..3);
+    // The core inserts one row at the top; the table refuses this edit, and
+    // all that the core sends after it.
+    t.edit(T, 2, insert(21), AnchorRule::KeepTop);
+    for revision in 3..100 {
+        t.edit(T, revision, insert(0), AnchorRule::KeepTop);
+        t.edit(T, revision, reset(&[(77, 0)]), AnchorRule::KeepTop);
+    }
+    t.put(T, vec![row(0, 5, 40.0), row(29, 6, 24.0), row(28, 7, 24.0)]);
+    t.release(&[RowId(1002), RowId(7)]);
+    t.edit(T, 1, reset(&[]), AnchorRule::KeepTop);
+    assert_eq!(t.bugs.len(), 1, "{:?}", t.bugs);
+    assert_eq!((t.revision, t.count, t.held()), (1, 20, 2));
+    assert_eq!(t.row(0).map(|r| r.id), Some(RowId(1000)), "still the old");
+
+    let ended = t.edit(
+        T,
+        150,
+        reset(&[(5, 0), (1000, 1), (6, 29)]),
+        AnchorRule::KeepTop,
+    );
+    assert_eq!(ended, [RowId(1001)]);
+    let held: Vec<(u32, u64)> = t.rows().map(|r| (r.index, r.id.0)).collect();
+    assert_eq!(held, [(0, 5), (1, 1000), (29, 6)]);
+    assert_eq!((t.revision, t.count, t.height_of(0)), (150, 30, 40.0));
+    assert_eq!(t.index_of(RowId(6)), Some(29));
+    // In step again: edits and puts work, and the next bug is logged.
+    t.edit(T, 151, insert(0), AnchorRule::KeepTop);
+    t.put(T, vec![row(0, 8, 24.0)]);
+    assert_eq!((t.count, t.held(), t.bugs.len()), (31, 4, 1));
+    t.edit(T, 153, insert(0), AnchorRule::KeepTop);
+    assert_eq!((t.revision, t.bugs.len()), (151, 2));
+    // In step, a `Reset` that skips is a core bug as any edit; the next one
+    // is heard.
+    let mut t = table(p, 20, 24.0, 240.0);
+    t.edit(T, 3, reset(&[]), AnchorRule::KeepTop);
+    assert_eq!((t.revision, t.bugs.len()), (1, 1));
+    t.edit(T, 4, reset(&[]), AnchorRule::KeepTop);
+    assert_eq!((t.revision, t.count, t.bugs.len()), (4, 30, 1));
 }
 
 fn a_native_selection_is_kept_with_its_lead_and_its_anchor(p: TablePolicy) {
@@ -953,6 +1011,7 @@ fn an_edit_that_is_refused_changes_nothing(p: TablePolicy) {
         let ended = t.edit(T, 2, edit.clone(), AnchorRule::KeepRow(RowId(1006)));
         assert_eq!((ended, t.bugs.len()), (vec![], 1), "{edit:?}");
         t.bugs.clear();
+        assert!(std::mem::take(&mut t.out_of_step));
         assert_eq!(format!("{t:?}"), before, "{edit:?}");
     }
 }
@@ -1128,6 +1187,7 @@ on_every_platform! {
     a_move_carries_rows_heights_and_the_selection,
     removed_rows_leave_the_selection_and_the_ids,
     a_revision_that_skips_is_a_core_bug_logged_once_and_ignored,
+    a_reset_brings_a_table_back_that_refused_an_edit,
     a_native_selection_is_kept_with_its_lead_and_its_anchor,
     a_click_in_a_table_that_does_not_select_names_the_row,
     shift_click_extends_from_the_anchor_and_a_primary_click_toggles,

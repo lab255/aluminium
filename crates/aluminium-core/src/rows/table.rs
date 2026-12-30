@@ -255,17 +255,24 @@ pub struct TableState {
     pub released_rows: u64,
     /// Core bugs seen (logged once each, then ignored).
     pub bugs: Vec<String>,
+    /// An edit was refused: the core is ahead, and what it sends means
+    /// other rows than these. A `Reset` brings the table back.
+    out_of_step: bool,
+    /// Rows put while out of step, which the core takes for held: their
+    /// indexes are of the rows after the `Reset`.
+    waiting: BTreeMap<RowId, TableRow>,
 }
 
 /// A core bug: the reference panics; a native table logs it once and
-/// ignores the message (`BACKEND_CONTRACT.md`, "A core bug").
+/// ignores the message (`BACKEND_CONTRACT.md`, "A core bug"). What follows a
+/// refused edit is of that bug, and not logged again.
 #[track_caller]
 fn bug(state: &mut TableState, table: WidgetId, what: String) {
     let what = format!("core bug in table {table}: {what}");
     if state.policy.bugs_panic {
         panic!("{what}");
     }
-    if !state.bugs.contains(&what) {
+    if !state.out_of_step && !state.bugs.contains(&what) {
         eprintln!("{}: {what}", state.policy.backend);
         state.bugs.push(what);
     }
@@ -311,6 +318,8 @@ impl TableState {
             releases: 0,
             released_rows: 0,
             bugs: Vec::new(),
+            out_of_step: false,
+            waiting: BTreeMap::new(),
         }
     }
 
@@ -659,7 +668,10 @@ impl TableState {
     /// Why an `EditRows` cannot be applied, if it cannot. Costs by the edit
     /// and the rows it names, never by the rows of the table.
     fn refuses(&self, revision: u64, edit: &RowEdit) -> Option<String> {
-        if revision != self.revision + 1 {
+        // Out of step, a `Reset` may skip any number of revisions: it says
+        // everything itself.
+        let resets = self.out_of_step && matches!(edit, RowEdit::Reset { .. });
+        if revision != self.revision + 1 && !(resets && revision > self.revision) {
             return Some(format!(
                 "EditRows to revision {revision} at revision {}",
                 self.revision
@@ -680,8 +692,8 @@ impl TableState {
                 let mut ids = BTreeSet::new();
                 let mut places = BTreeSet::new();
                 for (row, index) in held {
-                    let known = *index < *count && self.index_of(*row).is_some();
-                    if !known || !ids.insert(*row) || !places.insert(*index) {
+                    let known = self.ids.contains_key(row) || self.waiting.contains_key(row);
+                    if !known || *index >= *count || !ids.insert(*row) || !places.insert(*index) {
                         return Some(format!("Reset keeps {row:?} at {index} of {count}"));
                     }
                 }
@@ -692,6 +704,10 @@ impl TableState {
     }
 
     /// One `EditRows`, whole or not at all. Returns the ids of the held rows it ended.
+    ///
+    /// A refused one leaves the table out of step: it shows the rows it has,
+    /// and refuses every edit but the one it missed or a later `Reset`,
+    /// which brings it back.
     pub fn edit(
         &mut self,
         id: WidgetId,
@@ -701,8 +717,11 @@ impl TableState {
     ) -> Vec<RowId> {
         if let Some(what) = self.refuses(revision, &edit) {
             bug(self, id, what);
+            self.out_of_step = true;
             return Vec::new();
         }
+        self.out_of_step = false;
+        let mut waiting = std::mem::take(&mut self.waiting);
         let at_start = self.offset <= 0.0;
         if self.anchor_for_one_edit {
             self.anchor_from_offset();
@@ -834,6 +853,14 @@ impl TableState {
                         None => ended.push(r.id),
                     }
                 }
+                // As the core put them last.
+                for (row, mut r) in std::mem::take(&mut waiting) {
+                    if let Some(n) = new_index(row) {
+                        r.index = n;
+                        self.heights.set(n, r.height);
+                        self.rows.insert(n, r);
+                    }
+                }
                 self.count = count;
                 self.selection.clear();
                 self.lead = None;
@@ -859,6 +886,10 @@ impl TableState {
             }
         }
         self.dirty = true;
+        // The edit it had missed, after all.
+        if !waiting.is_empty() {
+            self.put(id, waiting.into_values().collect());
+        }
         ended
     }
 
@@ -889,7 +920,7 @@ impl TableState {
         let (mut ids, mut places) = (BTreeSet::new(), BTreeSet::new());
         for row in rows {
             let (at, cells) = (row.index, row.cells.len());
-            if at >= self.count {
+            if at >= self.count && !self.out_of_step {
                 return Some(format!("PutRows row {at} of {}", self.count));
             }
             if cells != columns {
@@ -902,6 +933,9 @@ impl TableState {
                 return Some(format!("PutRows has two rows at {at}"));
             }
         }
+        if self.out_of_step {
+            return None;
+        }
         // A row held elsewhere, unless another takes that place now.
         rows.iter().find_map(|row| {
             let other = self.index_of(row.id).filter(|i| *i != row.index)?;
@@ -910,13 +944,18 @@ impl TableState {
         })
     }
 
-    /// One `PutRows`, whole or not at all.
+    /// One `PutRows`, whole or not at all. Out of step it waits for the
+    /// `Reset`.
     pub fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
         if let Some(what) = self.refuses_put(&rows) {
             return bug(self, id, what);
         }
         self.puts += 1;
         self.put_rows += rows.len() as u64;
+        if self.out_of_step {
+            self.waiting.extend(rows.into_iter().map(|r| (r.id, r)));
+            return;
+        }
         self.ensure_anchor();
         for row in rows {
             self.heights.set(row.index, row.height);
@@ -931,6 +970,7 @@ impl TableState {
         self.releases += 1;
         self.released_rows += rows.len() as u64;
         for id in rows {
+            self.waiting.remove(id);
             if let Some(index) = self.ids.remove(id) {
                 self.rows.remove(&index);
             }

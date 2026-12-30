@@ -14,7 +14,8 @@ use aluminium_core::components::content::{
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Key, Modifiers, PointerButton, RowRange, WidgetId, WidgetKind, WindowId,
+    AnchorRule, Key, Modifiers, Mutation, PointerButton, RowEdit, RowRange, WidgetId, WidgetKind,
+    WindowId,
 };
 use aluminium_core::theme::{Length, TextRole, ThemePlace};
 use aluminium_core::WindowAppearance;
@@ -45,6 +46,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "table::a_double_click_is_two_clicks_of_one_row",
         a_double_click_is_two_clicks_of_one_row,
+    ),
+    (
+        "table::a_reset_brings_the_native_rows_back_after_a_refused_edit",
+        a_reset_brings_the_native_rows_back_after_a_refused_edit,
     ),
     (
         "table::a_drag_over_rows_activates_none",
@@ -601,6 +606,28 @@ fn a_click_whose_row_its_handler_removed_activates_nothing() {
     click_nth(&mut d, id, 5, 1);
     assert_eq!(d.table_rows(id).unwrap()[5].title, "Machine 6");
     assert_eq!(*activated.borrow(), [3], "it activated the row that came");
+}
+
+/// A core bug: an edit that skips a revision. AppKit's rows stay as they
+/// are, and follow the next `Reset`.
+fn a_reset_brings_the_native_rows_back_after_a_refused_edit() {
+    let mut d = driver(machines(10, false));
+    let id = table_of(&d);
+    let table = table_view(&d, id);
+    let mut reset = |revision, count| {
+        d.apply(vec![Mutation::EditRows {
+            id,
+            revision,
+            edit: RowEdit::Reset {
+                count,
+                held: Vec::new(),
+            },
+            anchor: AnchorRule::KeepTop,
+        }]);
+        table.numberOfRows()
+    };
+    assert_eq!(reset(50, 20), 10, "it skips");
+    assert_eq!(reset(51, 30), 30, "it did not come back");
 }
 
 /// A press on row 3 dragged to row 7: AppKit selects the row it was dragged
