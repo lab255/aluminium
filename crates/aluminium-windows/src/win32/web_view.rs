@@ -594,7 +594,7 @@ pub(super) fn release_all(shared: &Shared) {
     }
 }
 
-fn user_data_folder() -> Vec<u16> {
+pub(super) fn user_data_folder() -> Vec<u16> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
