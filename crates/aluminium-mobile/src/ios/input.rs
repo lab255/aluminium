@@ -2,6 +2,7 @@
 //! remain first responders while editing. For controls without an editor
 //! the window takes first responder and routes keys in subview order.
 use super::*;
+use aluminium_core::protocol::{TextTabKey, TextTabPress};
 use aluminium_core::{ButtonRole, Key, Modifiers, Shortcut};
 use objc2::runtime::Bool;
 use objc2_foundation::{NSDate, NSRunLoop, NSRunLoopCommonModes, NSTimer};
@@ -18,6 +19,8 @@ pub(super) struct Input {
     pub modal: bool,
     pub shortcut: Option<Shortcut>,
     pub role: Option<ButtonRole>,
+    /// `Prop::TextTabKey` of a text area.
+    pub tab_key: TextTabKey,
 }
 
 define_class!(
@@ -581,6 +584,26 @@ impl Shared {
                     {
                         return false;
                     }
+                    if kind == WidgetKind::TextArea {
+                        let tab = self.widgets.borrow()[&id.0].input.tab_key;
+                        match tab.press(key, mods, true) {
+                            // UIKit types it.
+                            Some(TextTabPress::Types) => return false,
+                            Some(TextTabPress::Nothing) => return true,
+                            Some(TextTabPress::LeavesFirst { forward }) => {
+                                return self.move_focus(&order, current, forward);
+                            }
+                            // Ctrl-Tab: a shortcut's first.
+                            Some(TextTabPress::Leaves { forward })
+                                if mods.contains(Modifiers::CONTROL) =>
+                            {
+                                return self.press_shortcut(&order, key, mods)
+                                    || self.move_focus(&order, current, forward);
+                            }
+                            // Below, as from every other control.
+                            Some(TextTabPress::Leaves { .. }) | None => {}
+                        }
+                    }
                     if key == Key::Enter && mods.is_empty() && kind == WidgetKind::TextInput {
                         self.dispatch(Event::Submitted { id });
                         submitted = true;
@@ -654,25 +677,36 @@ impl Shared {
             }
         }
         if key == Key::Tab && (mods.is_empty() || mods == Modifiers::SHIFT) {
-            let mut stops: Vec<_> = order
-                .iter()
-                .copied()
-                .filter(|id| self.widgets.borrow()[&id.0].focusable())
-                .collect();
-            if mods == Modifiers::SHIFT {
-                stops.reverse();
-            }
-            if stops.is_empty() {
-                return false;
-            }
-            let next = stops
-                .iter()
-                .position(|id| Some(*id) == current)
-                .map_or(0, |i| (i + 1) % stops.len());
-            return self.focus(stops[next]);
+            return self.move_focus(&order, current, mods.is_empty());
         }
         // `submitted`: do not let UITextField send a second Submitted.
         self.press_shortcut(&order, key, mods) || submitted
+    }
+
+    /// Focus the tab stop of `order` after `current`, or the one before it.
+    /// False if there is none.
+    fn move_focus(
+        self: &Rc<Self>,
+        order: &[WidgetId],
+        current: Option<WidgetId>,
+        forward: bool,
+    ) -> bool {
+        let mut stops: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|id| self.widgets.borrow()[&id.0].focusable())
+            .collect();
+        if !forward {
+            stops.reverse();
+        }
+        if stops.is_empty() {
+            return false;
+        }
+        let next = stops
+            .iter()
+            .position(|id| Some(*id) == current)
+            .map_or(0, |i| (i + 1) % stops.len());
+        self.focus(stops[next])
     }
 
     /// Press the button of `order` with this shortcut or, for a plain Return
