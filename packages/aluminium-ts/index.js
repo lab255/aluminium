@@ -613,11 +613,27 @@ const MOST_BATCHES = 64;
 const MOST_UNANSWERED = 1 << 16;
 
 function sendBatch(ops) {
-  if (ops.length === 0 && resumes === null) return;
   if (lost.length > 0) {
     ops = lost.concat(ops);
     lost = [];
   }
+  while (ops.length > 0 || resumes !== null) {
+    if (sendNow(ops)) return;
+    // The host cannot read it, for one op in it that has no wire form. Those
+    // before that one are sent, each by itself. It is as if the core had
+    // refused that one: what counts on it is not sent either.
+    const at = ops.length === 1 ? 0 : ops.findIndex((op) => !sendNow([op]));
+    if (at < 0) return;
+    const [op, ...rest] = ops.slice(at).map((op) => (op instanceof RawOp ? JSON.parse(op.json) : op));
+    lost = rest;
+    refusedOp(op);
+    ops = lost;
+    lost = [];
+  }
+}
+
+/** Send `ops` as one batch. Whether the host could read it. */
+function sendNow(ops) {
   let body = bodyOf(ops);
   const instead = watchSent?.(`[${body}]`);
   if (typeof instead === 'string') body = instead.slice(1, -1);
@@ -626,16 +642,13 @@ function sendBatch(ops) {
   journalSize += body.length;
   const confirm = !asked && (journal.length > MOST_BATCHES || journalSize > MOST_UNANSWERED);
   const head = JSON.stringify({ Batch: { id: { generation: GENERATION, number }, resumes, confirm } });
-  if (host().send(body === '' ? `[${head}]` : `[${head},${body}]`) !== false) {
-    asked ||= confirm;
-    resumes = null;
-    return;
+  if (host().send(body === '' ? `[${head}]` : `[${head},${body}]`) === false) {
+    journalSize -= journal.pop().body.length;
+    return false;
   }
-  // It cannot be read, for one op in it that has no wire form. The host said
-  // so. The others are sent, each by itself; that one is dropped.
-  journalSize -= journal.pop().body.length;
-  if (ops.length > 1) for (const op of ops) sendBatch([op]);
-  else if (resumes !== null) schedule();
+  asked ||= confirm;
+  resumes = null;
+  return true;
 }
 
 /** Send `op` now, in a batch of its own, after what is queued. */
@@ -2257,26 +2270,54 @@ function sendAgain(m) {
 }
 
 /**
- * The core refused `op`; all that it lost beside that is on its way again.
- * What it does not have is that op, and what counts on it.
+ * The core refused `op`, or the host could not read it; all that was lost
+ * beside that is on its way again. What the core does not have is that op, and
+ * what counts on it: nothing goes out that says the node shows a record whose
+ * rows did not arrive.
  */
 function refusedOp(op) {
   const [name, fields] = Object.entries(op)[0];
   if (name === 'CreateNode') lost = lost.filter((later) => !isOfNode(later, fields.id));
   // The app waits for an answer that nobody can give.
   if (name === 'ShowAlert' || name === 'ShowFileDialog' || name === 'ShowDialog') shell.refusedRequest(fields.id);
+  // The menu it has was for the rows before.
+  if (name === 'SetContextMenu' && fields.entries.length > 0) lost.unshift(noMenu(fields.id));
   const m = name === 'SetCompositeProp' ? nodes.get(fields.id) : undefined;
+  if (!m) return;
+  // So was the selection.
+  if (m.rows && fields.name === 'selected') return deselect(m, fields.value);
   const edits = fields.name === 'rows';
-  if (!m || !(m.rows ? edits || fields.name === 'items' : m.told)) return;
+  if (!(m.rows ? edits || fields.name === 'items' : m.told)) return;
   // The node shows what it was before, or a part of both. With the number of
   // what it is now, a choice in that would reach the new record: so the number
-  // comes with the next thing that brings all the rest (see `sendAgain`).
-  const without = new Set(['subject', 'maybeSubject', ...(m.rows ? ['items', 'rows'] : [])]);
-  lost = lost.filter(({ SetCompositeProp: p }) => p?.id !== m.id || !without.has(p.name));
+  // comes with the next thing that brings all the rest (see `sendAgain`), and
+  // so do the menu, the selection and the other parts of the new record.
+  const number = ({ SetCompositeProp: p }) => p?.id === m.id && (p.name === 'subject' || p.name === 'maybeSubject');
+  const another = lost.some(number);
+  const isRest = ({ SetCompositeProp: p, SetContextMenu: menu }) =>
+    (another && menu?.id === m.id) || (p?.id === m.id && (m.rows ? ['items', 'rows', ...(another ? ['selected'] : [])].includes(p.name) : another && m.told.has(p.name)));
+  lost = lost.filter((later) => !number(later) && !isRest(later));
   m.unsure = true;
+  if (another) {
+    deselect(m);
+    // The menu it has names commands, and those are the new record's by now.
+    if (ROW_MENUS.has(m.view.spec.name)) lost.unshift(noMenu(m.id));
+  }
   // Edits of rows count on the ones before. All rows say the same, at once;
   // where those are what was refused, the next ones may do better.
   if (edits) renumber(m, m.unheard);
+}
+
+const noMenu = (id) => ({ SetContextMenu: { id, entries: [] } });
+
+/** The core has nothing selected in `m`: what it had was of other rows than it
+ *  shows. `refused`: the selection that it did not take. */
+function deselect(m, refused) {
+  const none = m.rows ? { List: [] } : 'Null';
+  if (JSON.stringify(refused) === JSON.stringify(none)) return;
+  if (m.rows ? m.rows.selected === undefined : m.view.spec.name !== 'Sidebar' || !m.told.has('selected')) return;
+  if (m.rows && refused === undefined) m.rows.reselects = true;
+  lost.unshift({ SetCompositeProp: { id: m.id, name: 'selected', value: none } });
 }
 
 /**
@@ -2467,6 +2508,11 @@ function componentEvent(m, seq, kind, subject = m.subject) {
   m.rows?.acted(event, payload);
   // Each command chosen in it names its rows (see `chosenRows` in shell.js).
   if (event === 'RowMenuShown' || isLate(m, event, subject)) return;
+  // The rows on the screen are not those the app has now: the keys name others.
+  if (m.unsure && subject !== m.subject && (event === 'Selected' || event === 'Activated')) {
+    if (m.rows) m.rows.reselects = true;
+    return;
+  }
   if (view.adapter && view.adapter.event(m, event, payload)) return;
   if (event === 'Selected' && view.spec.name === 'Sidebar' && !payload.every((key) => hasDestination(m, key))) {
     // The core keeps a destination that goes, and says no more of it.

@@ -360,6 +360,8 @@ class Rows {
     this.waiting = false;
     /** Whether the app's selection was sent again since the user's last. */
     this.again = false;
+    /** Whether the app's selection goes with the next of `sendAll`. */
+    this.reselects = false;
     this.sort = undefined;
     this.layout = undefined;
     this.own = {};
@@ -617,6 +619,8 @@ class Rows {
   /** Every row, whatever the core has. */
   sendAll() {
     if (this.sent) this.write('items', records(this.shown, 0, this.shown.length));
+    if (this.reselects && this.selected !== undefined) I.selectAgain(this.m, JSON.parse(this.selected));
+    this.reselects = false;
   }
 
   /** The rows whose own signals changed. */

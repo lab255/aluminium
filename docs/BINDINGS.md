@@ -152,8 +152,21 @@ event, so ask when there is something worth dropping, not each time.
 **The refused op** itself is a bug in the client, and is not sent again. What
 counts on it has to be made good by hand: the npm package drops the ops on a
 node whose `CreateNode` was refused, sends all rows of a list again after an
-edit that was refused, keeps back the `subject` of rows that did not arrive, and
-settles the promise of an alert or a dialog that was refused.
+edit that was refused, and settles the promise of an alert or a dialog that was
+refused.
+
+**What the core has for a widget names no other record than the one whose rows
+it shows.** So where the rows of a new record did not arrive, nothing goes out
+that vouches for them: not the `subject`, and not the new selection. The
+selection the core has is cleared and the menu taken off, as its commands are
+the new record's by then. A choice in the rows that stayed is dropped by its
+number, `Selected` and `Activated` as well as a command of the menu. All of it
+comes with the next thing that brings all rows. A menu or a selection that is
+refused itself leaves none.
+
+An op that the host cannot read (`send` says `false`) is the same: the ops
+before it are sent, each by itself, and it counts as refused, also where it was
+alone in its batch.
 
 **A client that does not name its batches**, as those before version 26, has
 the old rule. `batch` is `null`, and the core goes on with the next batch, which
