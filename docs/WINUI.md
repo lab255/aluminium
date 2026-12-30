@@ -121,7 +121,7 @@ Windows App SDK 2.7.2, as staged on CI's Windows runners:
 Your program is not counted, but a program that `alu winui stage` copies is a line on
 the list, as in the last row. 27 of the files are DLLs, and nearly all of the
 size is theirs, so leaving languages out saves little. `alu.exe` itself grew
-by 436 KB for `alu winui`.
+by 459 KB for `alu winui`.
 
 Microsoft's own build of the same components places a few files more; the
 list of [differences](../crates/aluminium-winui-setup/tests/reference/differences.txt)
