@@ -2283,6 +2283,63 @@ fn a_double_click_activates_the_row_clicked_whatever_its_selection_handler_does(
     assert!(f.model.borrow().activated.is_empty());
 }
 
+/// The fixture's table.
+const TABLE: WidgetId = WidgetId(1);
+
+/// What `keys` say, one after the other, on a focused table that selects
+/// several rows. A focused table's keys are those of every native one
+/// (§3.5).
+fn said_by(keys: &[(Key, Modifiers)]) -> Vec<Vec<Event>> {
+    let mut f = a5_fixture();
+    let mut model = table_model(1);
+    model.selection = TableSelection::Multiple;
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::TableModel(Box::new(model)),
+    }]);
+    assert_eq!(f.table, TABLE);
+    f.ui.click_row(TABLE, 1);
+    let mut press = |(key, modifiers): &(Key, Modifiers)| {
+        let before = f.model.borrow().received.len();
+        f.ui.press_key(WINDOW, *key, *modifiers);
+        f.model.borrow().received[before..].to_vec()
+    };
+    keys.iter().map(&mut press).collect()
+}
+
+fn typed(text: &str) -> Vec<Event> {
+    let text = text.to_string();
+    vec![Event::TableTypeSelect { id: TABLE, text }]
+}
+
+#[test]
+fn space_goes_on_with_a_typed_prefix_and_is_not_the_tables_alone() {
+    let plain = [
+        Key::Space,
+        Key::Character('m'),
+        Key::Space,
+        Key::Character('2'),
+    ];
+    let said = said_by(&plain.map(|key| (key, Modifiers::NONE)));
+    assert_eq!(said, [vec![], typed("m"), typed("m "), typed("m 2")]);
+}
+
+#[test]
+fn select_all_works_with_caps_lock_on() {
+    let all = Event::RowSelectIntent {
+        id: TABLE,
+        intent: SelectIntent::All,
+    };
+    let keys = ['a', 'A'].map(|c| (Key::Character(c), Modifiers::PRIMARY));
+    assert_eq!(said_by(&keys), [vec![all.clone()], vec![all]]);
+}
+
+#[test]
+fn a_control_character_is_no_typing() {
+    let keys = ['\u{7}', 'm'].map(|c| (Key::Character(c), Modifiers::NONE));
+    assert_eq!(said_by(&keys), [vec![], typed("m")]);
+}
+
 // ---------------------------------------------------------------------------
 // Scrolling and edits, one after the other
 
@@ -2756,6 +2813,21 @@ fn a_press_that_is_no_click_of_a_row_does_nothing() {
     assert_eq!(f.model.borrow().received, []);
 }
 
+/// Dragged to another row and back, a click is a click, as with a button.
+#[test]
+fn a_release_back_on_the_row_pressed_is_a_click() {
+    let mut f = clickable(RowActivation::SingleClick);
+    let (c, e) = (middle(&f, 2), middle(&f, 4));
+    for (end, expected) in [(e, vec![]), (c, vec!["C"])] {
+        f.clear_received();
+        f.ui.pointer_down(WINDOW, c.0, c.1, PointerButton::Primary);
+        f.ui.pointer_move(WINDOW, e.0, e.1);
+        f.ui.pointer_move(WINDOW, end.0, end.1);
+        f.ui.pointer_up(WINDOW, end.0, end.1, PointerButton::Primary);
+        assert_eq!(activated(&f), expected);
+    }
+}
+
 /// The handler of the click's selection edits the model or destroys the
 /// table before the activation: by coordinates, as by name above.
 #[test]
@@ -2913,6 +2985,52 @@ fn the_second_click_of_a_double_click_activates_only_the_row_of_the_first() {
     f.ui.pointer_up(WINDOW, c.0, c.1, PointerButton::Primary);
     click_at(&mut f, e, Modifiers::NONE, 2);
     assert_eq!(activated(&f), ["E"]);
+}
+
+/// Made outside the crate, as before the table stood on the shared model.
+#[test]
+fn a_headless_table_has_a_default() {
+    let table = aluminium_core::headless::HeadlessTable::default();
+    assert_eq!((table.count, table.revision, table.held()), (0, 0, 0));
+    assert!(table.sent.is_empty());
+}
+
+#[test]
+fn every_frame_drawn_waits_until_it_is_taken() {
+    let mut f = clickable(RowActivation::DoubleClick);
+    f.ui.take_presented(f.table);
+    for i in 0..5000 {
+        f.apply(vec![Mutation::SelectRows {
+            id: f.table,
+            ranges: vec![range(i % 10, 1)],
+            lead: None,
+        }]);
+    }
+    assert_eq!(f.ui.take_presented(f.table).len(), 5000);
+    assert!(f.ui.take_presented(f.table).is_empty());
+}
+
+/// The first press is on the blank space below the rows, and rows come
+/// under the pointer before the second: a row clicked once.
+#[test]
+fn a_press_on_blank_space_is_no_first_click_of_a_double_click() {
+    let mut f = clickable(RowActivation::DoubleClick);
+    let blank = (50.0, 270.0);
+    // A row clicked before is forgotten by it too.
+    for before in [None, Some(4)] {
+        if let Some(row) = before {
+            let at = middle(&f, row);
+            click_at(&mut f, at, Modifiers::NONE, 1);
+        }
+        click_at(&mut f, blank, Modifiers::NONE, 1);
+        let more = f.model.borrow_mut().insert_n(10, 1);
+        f.apply(vec![more]);
+        click_at(&mut f, blank, Modifiers::NONE, 2);
+        assert_eq!(f.model.borrow().selection.ranges(), [range(10, 1)]);
+        assert_eq!(activated(&f), [""; 0], "after {before:?}");
+        let less = f.model.borrow_mut().remove(10, 1);
+        f.apply(vec![less]);
+    }
 }
 
 /// Astra round 2: the editor is not the cell's direct child.

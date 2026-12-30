@@ -20,7 +20,7 @@
 // Validate without a GUI:  cargo run -p alu -- run examples/showcase-notes.ts --headless
 
 import {
-  batch, Column, computed, createHandle, Dyn, effect, invokeCommand, Row, run, Show, showAlert, showDialog, showToast,
+  batch, Column, computed, createHandle, Dyn, effect, invokeCommand, onCleanup, Row, run, Show, showAlert, showDialog, showToast,
   signal, TextArea, TextInput, ui, untrack, useWindow, useWindowSize,
 } from 'aluminium';
 import type { View } from 'aluminium';
@@ -420,11 +420,21 @@ function noteList(selection: typeof selected, menu: boolean): View {
   );
 }
 
+/** Which field of the editor the user types in. */
+type Field = 'title' | 'body';
+let typing: Field | null = null;
+const follows = (field: Field) => (focused: boolean) => {
+  if (focused) typing = field;
+  else if (typing === field) typing = null;
+};
+
 /** The selected note; `back` leads its page at the compact width. */
 function editor(back: boolean): View {
+  onCleanup(() => (typing = null));
   return Dyn(() => {
     const id = selected.get();
     if (untrack(() => noteById(id)) === undefined) {
+      typing = null;
       // As far down as the list's own, which is under its heading.
       return inPane(searchBar.get() ? HEAD + SEARCH_BAR : HEAD, ui.EmptyState({
         title: 'No Note Selected',
@@ -435,9 +445,13 @@ function editor(back: boolean): View {
       }));
     }
     const note = () => noteById(id);
+    // Each note has fields of its own (the key), so what was typed for the one before
+    // is never in it. The user types on in the same place all the same.
+    const fields = { title: createHandle(), body: createHandle() };
+    if (typing) fields[typing].focus();
     // A full-width page: a readable column would leave the pane's sides
     // empty. It does not scroll; its text area does.
-    const page = ui.Page({ contentWidth: 'full', scroll: 'never', gap: 'related', margin: back ? 0 : undefined },
+    const page = ui.Page({ key: id!, contentWidth: 'full', scroll: 'never', gap: 'related', margin: back ? 0 : undefined },
       back && ui.Button({
         label: 'Back',
         buttonStyle: 'plain',
@@ -453,7 +467,7 @@ function editor(back: boolean): View {
       }),
       // The builders, for a text size of the app's own. A text control has a
       // width of its own, so these ask for the page's.
-      withMargins(TITLE_MARGIN,
+      ui.VStack({ handle: fields.title }, withMargins(TITLE_MARGIN,
         TextInput()
           .value(() => note()?.title ?? '')
           .onInput((title) => edit(id!, { title }))
@@ -463,9 +477,10 @@ function editor(back: boolean): View {
           .borderless()
           .testId('editor.title')
           .width('100%')
+          .onFocus(follows('title'))
           .fontSize(17),
-      ),
-      withMargins(0,
+      )),
+      ui.VStack({ handle: fields.body, grow: true }, withMargins(0,
         TextArea()
           .text(() => note()?.body ?? '')
           .onInput((body) => edit(id!, { body }))
@@ -473,9 +488,10 @@ function editor(back: boolean): View {
           .borderless()
           .testId('editor.body')
           .width('100%')
+          .onFocus(follows('body'))
           .fontSize(14)
           .grow(),
-      ).grow(),
+      ).grow()),
     );
     // Back sits just under the split's Show Sidebar row, which brings its own
     // padding: the page's top margin would double it.

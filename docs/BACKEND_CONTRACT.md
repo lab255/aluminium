@@ -3291,7 +3291,18 @@ event for the destroyed widget.
 estimate. The backend owns the scroll anchor (a row and its distance from
 the viewport's top, in `f64`, never sent) and restores it after every edit
 or height change; `AnchorRule` overrides it for one edit. Offsets are
-computed in `f64`; the protocol sends indexes, never offsets.
+computed in `f64`; the protocol sends indexes, never offsets. A released row
+keeps the height it was given until `ForgetRowHeights`, or until a new
+estimate equals it: from then on it follows the estimate.
+
+**Clicks.** A double click is two clicks of one row, whatever the platform
+counts by place and time: a first press on blank space, or on a row that its
+handlers moved or removed, does not count for the row that is there next.
+A click ends with the release, and only there does it activate a row: on the
+row that was pressed, if that one is still there under the same id. A release
+on another row, or on none, activates nothing; back on the row that was
+pressed it is a click, as with a button. The selection may come before the
+release: AppKit selects at the press, the others at the release.
 
 **Return.** A focused table claims plain Return only while `TableActivates`
 is true; otherwise the key goes on to the default button. The core updates
@@ -3318,7 +3329,11 @@ its own.
 
 **A core bug** (an index out of range, an empty column list, a wrong cell
 count, a revision that skips) panics in the headless reference. Native
-backends log once and ignore the message.
+backends log once and ignore the message: an `EditRows` or a `PutRows` is
+checked whole first, and applied whole or not at all. After a refused
+`EditRows` the backend is out of step: it keeps the rows it shows and logs no
+more, keeps for later what the core holds of each `PutRows`, and any later `Reset` that is
+valid but for the revisions it skips brings it back.
 
 ## Date and colour pickers
 

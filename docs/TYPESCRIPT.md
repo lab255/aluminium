@@ -340,6 +340,9 @@ fields) only a key tells which one left. Three things to know:
   the labels to change.
 * On an only child, another `key` makes another view. Use it where one `Dyn`
   shows different pages or records: `ui.Page({ key: page.get() }, …)`.
+  Always give the view of one record that record's key. Without it, a title
+  typed just before the app goes on to the next note is saved in that one: see
+  [Late events](REACTIVITY.md#late-events-which-record-they-are-for).
 
 **Handles** act on a component from outside its props:
 `handle: createHandle()` for any, with `focus()`; `ui.LogView.handle()`
@@ -398,6 +401,11 @@ keys. A selection the user made just before the app took one of its rows away
 does nothing: neither the signal nor `onSelect` hears of it, and what the app
 has selected stays. If the app changes the rows or the selection of that list again
 before the UI has answered, it may hear instead what the UI has left selected.
+
+A pane that shows the selected row takes the row's key as its own:
+`Dyn(() => ui.Page({ key: selected.get() ?? 'none' }, …))`. What the user did in it
+[before the selection changed](REACTIVITY.md#late-events-which-record-they-are-for)
+is then never taken for the next row's.
 
 **Change a row by replacing its object.** `row` and `cell` are called again
 only for an object that is new, or when a signal they read changes. A

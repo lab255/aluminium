@@ -399,7 +399,7 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A tiny deterministic generator: xorshift64*.

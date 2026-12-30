@@ -8,6 +8,8 @@
 //! - [`selection`] (from W6-A2): the core's [`SelectionModel`] and the
 //!   [`EditLog`] that maps a late event's positions through the edits made
 //!   since.
+//! - [`table`]: [`TableState`], what a backend's native table holds: one
+//!   model for every backend, with a [`TablePolicy`] for each.
 //! - [`step`] (from W6-A2): the native backends' row-step dispatcher.
 
 pub mod core;
@@ -16,6 +18,7 @@ pub mod keys;
 pub mod selection;
 pub mod step;
 pub mod store;
+pub mod table;
 
 /// Which of its row's own texts a label in a table's hosted cell is drawn as
 /// ([`UiCore::row_text`](crate::UiCore::row_text)).
@@ -34,5 +37,6 @@ pub use selection::{
     map_index, map_ranges, normalize, ActivationOutcome, EditLog, IntentOutcome, Mapped,
     SelectionModel, SelectionOutcome, EDIT_LOG_LEN,
 };
-pub use step::RowStep;
+pub use step::{RowStep, ROW_STEP_ROUNDS};
 pub use store::RowStore;
+pub use table::{KeyOutcome, TablePolicy, TableState};

@@ -18,7 +18,7 @@
 //!
 //! W6-A2 lands it **empty**: no table is native yet, so a run does no
 //! round. The backend phases (W6-F, G, I) fill in the rounds, at most
-//! [`ROW_STEP_ROUNDS`](crate::headless::ROW_STEP_ROUNDS), as the headless
+//! [`ROW_STEP_ROUNDS`], as the headless
 //! reference runs them (`headless/table.rs`). What holds already:
 //!
 //! - It never runs inside itself. A request made while it runs (an
@@ -29,6 +29,9 @@
 //!   platform's state from inside the run, and makes a request there.
 
 use std::cell::{Cell, RefCell};
+
+/// The row step's budget: rounds per frame (`WAVE6.md` §2.1).
+pub const ROW_STEP_ROUNDS: u32 = 3;
 
 /// The dispatcher's state, one per core.
 #[derive(Debug, Default)]

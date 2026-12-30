@@ -1,110 +1,56 @@
 //! The headless reference for `WidgetKind::Table` (`WAVE6.md` §2.1, W6-A2):
-//! the rows a table holds and their heights, the shifts of `Splice`, `Move`
-//! and `Reset`, the scroll anchor, the selection as the backend holds it,
-//! hosts, and the row step's outer dispatcher. Native backends match what
-//! this file does; appendix A's traces run against it.
+//! what stands for the control round the shared model
+//! ([`TableState`]: rows, heights, edits, the anchor, the selection), that is
+//! hosts, clicks and keys, and the row step's outer dispatcher. Native
+//! backends match what this file does; appendix A's traces run against it.
 //!
 //! Headless runs the dispatcher after every batch and every input, so it
 //! never draws a placeholder the row step could have filled.
 
 use super::{FakeWidget, HeadlessUi};
-use crate::inspect::{PresentedFrame, PresentedRow, TableRowSnapshot, TableSelectionSnapshot};
+use crate::inspect::{PresentedFrame, TableSelectionSnapshot};
 use crate::protocol::*;
-use crate::rows::{map_index, map_ranges, normalize, Mapped};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use crate::rows::{KeyOutcome, TablePolicy, TableState};
+use std::collections::BTreeSet;
 
-/// The row step's budget: rounds per frame.
-pub const ROW_STEP_ROUNDS: u32 = 3;
+pub use crate::rows::ROW_STEP_ROUNDS;
 
-/// What a headless table holds: everything a native backend keeps.
-#[derive(Clone, Debug, Default)]
+/// A headless table: the model every native table uses (it derefs to its
+/// [`TableState`]), and what the reference has instead of a control.
+#[derive(Clone, Debug)]
 pub struct HeadlessTable {
-    /// `None` until the first `TableModel`.
-    pub model: Option<TableModel>,
-    pub look: Option<TableLook>,
-    pub activates: bool,
-    /// The revision reached; 0 with no rows.
-    pub revision: u64,
-    /// The row count.
-    pub count: u32,
-    /// The rows it was given and has not released, by index.
-    rows: BTreeMap<u32, TableRow>,
-    /// The heights it was given, by index, also for released rows: the
-    /// exceptions to the estimate.
-    heights: BTreeMap<u32, f32>,
-    /// How often it was told to forget them.
-    forgotten: usize,
-    /// The selection as the backend holds it, at `revision`.
-    pub selection: Vec<RowRange>,
-    pub lead: Option<u32>,
-    /// Where a Shift-click extends from: the row of the last plain or
-    /// toggling click, which a Shift-click leaves where it is (W6-C). Edits
-    /// shift it; a `SelectRows` that leaves it out of the selection moves
-    /// it to the lead.
-    pub selection_anchor: Option<u32>,
-    /// The viewport's top edge, from the top of the first row.
-    offset: f64,
-    /// The anchor: a row and the distance from the viewport's top edge to
-    /// that row's top. Never sent.
-    anchor: Option<(u32, f64)>,
-    /// The viewport's height: the widget's frame, less the header's
-    /// height when the model shows one ([`crate::theme::table_header_height`]).
-    viewport: f64,
+    state: TableState,
     /// The widget's frame height.
     frame_height: f64,
-    /// The header's height in the theme at the table, once known.
+    /// The header's height in the theme at the table, once known
+    /// ([`crate::theme::table_header_height`]).
     header_height: f64,
-    /// The last `RowsVisible` sent: its revision and range.
-    last_sent: Option<(u64, RowRange)>,
-    /// The anchor is the row an [`AnchorRule::KeepRow`] named: it holds for
-    /// that edit and the heights that come with it, until the next edit or
-    /// the frame.
-    anchor_for_one_edit: bool,
-    /// Rows an accessibility client or a scroll needs that are not held.
-    /// Edits shift them.
-    wanted: VecDeque<u32>,
-    /// The `RowWanted` being answered, and the revision it was sent at.
-    asking: Option<(u64, u32)>,
-    /// Rows to ask for again in the next round: the model was edited while
-    /// they were asked for, so the core discarded the request.
-    retry: Vec<u32>,
-    /// `LocateRow` requests waiting to be sent.
-    locates: VecDeque<(u64, RowQuery)>,
-    /// `RowLocated` answers by request.
-    located: BTreeMap<u64, (u64, Option<RowRef>)>,
-    /// A `ScrollToRow` to align again once the row step has the real
-    /// heights. Edits shift its row.
-    pending_scroll: Option<(u32, RowAlign)>,
-    /// The row the user clicked last. Edits shift it.
-    clicked: Option<ClickedRow>,
-    /// Placeholders drawn or read: rows a callback looked for and did not
-    /// hold.
-    pub misses: u64,
+    /// How often it was told to forget the heights.
+    forgotten: usize,
     /// Rows the platform holds (`RowHeld`), as reported.
     pub platform_held: BTreeSet<RowId>,
-    /// What has been typed to select a row, and the headless clock's time
-    /// of the last character: a pause of the platform's interval clears it.
-    typed: (String, u64),
-    frames: Vec<PresentedFrame>,
-    dirty: bool,
-    /// Requests the dispatcher sent, by kind, for tests.
+    /// Requests the dispatcher sent, for tests.
     pub sent: Vec<Event>,
-    /// `PutRows` and `ReleaseRows` received, and the rows they named:
-    /// the counts `WAVE6.md` §3.8 gates.
-    pub puts: u64,
-    pub put_rows: u64,
-    pub releases: u64,
-    pub released_rows: u64,
 }
 
-/// The row of a click, kept from before the click dispatches anything: any
-/// handler may edit the rows.
-#[derive(Clone, Copy, Debug)]
-struct ClickedRow {
-    /// Where the edits since took it; `None` once one removed it.
-    index: Option<u32>,
-    /// `None` if it was a placeholder.
-    id: Option<RowId>,
+/// An empty table, with the keyboard of the platform this runs on.
+impl Default for HeadlessTable {
+    fn default() -> Self {
+        Self::new(TablePolicy::headless(crate::runtime::host_platform()))
+    }
+}
+
+impl std::ops::Deref for HeadlessTable {
+    type Target = TableState;
+    fn deref(&self) -> &TableState {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for HeadlessTable {
+    fn deref_mut(&mut self) -> &mut TableState {
+        &mut self.state
+    }
 }
 
 /// A core bug: the reference panics (native backends log once and ignore
@@ -115,190 +61,20 @@ fn core_bug(table: WidgetId, what: impl std::fmt::Display) -> ! {
 }
 
 impl HeadlessTable {
-    fn estimate(&self) -> f32 {
-        self.model.as_ref().map_or(0.0, |m| m.row_height)
-    }
-
-    fn gap(&self) -> f32 {
-        self.model.as_ref().map_or(0.0, |m| m.row_gap)
-    }
-
-    /// The height of row `index`: the one it was given, else the estimate.
-    pub fn height_of(&self, index: u32) -> f32 {
-        self.heights
-            .get(&index)
-            .copied()
-            .unwrap_or_else(|| self.estimate())
-    }
-
-    /// The top of row `index` (or the end, for `count`), from the top of
-    /// the first row, in `f64`.
-    pub fn top_of(&self, index: u32) -> f64 {
-        let (estimate, gap) = (f64::from(self.estimate()), f64::from(self.gap()));
-        let known: f64 = self
-            .heights
-            .range(..index)
-            .map(|(_, h)| f64::from(*h) - estimate)
-            .sum();
-        f64::from(index) * (estimate + gap) + known
-    }
-
-    /// The height of every row and gap.
-    pub fn content_height(&self) -> f64 {
-        if self.count == 0 {
-            return 0.0;
+    fn new(policy: TablePolicy) -> Self {
+        Self {
+            state: TableState::new(policy),
+            frame_height: 0.0,
+            header_height: 0.0,
+            forgotten: 0,
+            platform_held: BTreeSet::new(),
+            sent: Vec::new(),
         }
-        self.top_of(self.count) - f64::from(self.gap())
     }
 
-    /// The row whose box (with the gap after it) holds `y`.
-    fn index_at(&self, y: f64) -> u32 {
-        if self.count == 0 {
-            return 0;
-        }
-        let (mut lo, mut hi) = (0u32, self.count - 1);
-        while lo < hi {
-            let mid = lo + (hi - lo).div_ceil(2);
-            if self.top_of(mid) <= y {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        lo
-    }
-
-    /// The scroll offset of the viewport's top edge.
     /// The rows' viewport height: the frame, less a shown header.
     pub fn viewport(&self) -> f64 {
-        self.viewport
-    }
-
-    pub fn offset(&self) -> f64 {
-        self.offset
-    }
-
-    /// The anchor: a row and its top's distance from the viewport's top.
-    pub fn anchor(&self) -> Option<(u32, f64)> {
-        self.anchor
-    }
-
-    fn max_offset(&self) -> f64 {
-        (self.content_height() - self.viewport).max(0.0)
-    }
-
-    /// The topmost row whose bottom is below the viewport's top edge: past
-    /// a row that ends above it when the edge is in the gap after one.
-    fn top_row(&self) -> Option<u32> {
-        if self.count == 0 || self.viewport <= 0.0 || self.model.is_none() {
-            return None;
-        }
-        let at = self.index_at(self.offset);
-        (at..self.count)
-            .find(|i| self.top_of(*i) + f64::from(self.height_of(*i)) > self.offset)
-            .or(Some(self.count - 1))
-    }
-
-    /// The rows in view now: each one any part of which is inside the
-    /// viewport. `None` with no rows, and while the whole viewport is in
-    /// the gap between two.
-    pub fn visible(&self) -> Option<RowRange> {
-        let first = self.top_row()?;
-        let bottom = self.offset + self.viewport;
-        let gap = f64::from(self.gap());
-        let mut y = self.top_of(first);
-        let mut i = first;
-        while i < self.count && y < bottom {
-            y += f64::from(self.height_of(i)) + gap;
-            i += 1;
-        }
-        RowRange::new(first, i - first).filter(|r| r.count > 0)
-    }
-
-    /// Take the topmost row in view as the anchor, at its place (in a gap,
-    /// the row below it).
-    fn anchor_from_offset(&mut self) {
-        self.anchor = self
-            .top_row()
-            .map(|first| (first, self.top_of(first) - self.offset));
-        self.anchor_for_one_edit = false;
-    }
-
-    /// Set the offset so the anchor has not moved, clamped to the content.
-    fn restore_anchor(&mut self) {
-        if let Some((row, distance)) = self.anchor {
-            if row < self.count {
-                self.offset = self.top_of(row) - distance;
-            }
-        }
-        self.offset = self.offset.clamp(0.0, self.max_offset());
-    }
-
-    /// Where row `index` went across `edit`, for the rows this table waits
-    /// for by position. A `Reset` moves only the rows it names.
-    fn follow(&self, edit: &RowEdit, index: u32) -> Option<u32> {
-        match edit {
-            RowEdit::Reset { held, .. } => {
-                let id = self.rows.get(&index)?.id;
-                held.iter().find(|(r, _)| *r == id).map(|(_, i)| *i)
-            }
-            _ => match map_index(edit, index) {
-                Mapped::Index(i) => Some(i),
-                _ => None,
-            },
-        }
-    }
-
-    fn ensure_anchor(&mut self) {
-        if self.anchor.is_none() {
-            self.anchor_from_offset();
-        }
-    }
-
-    /// The row held at `index`, if any.
-    pub fn row(&self, index: u32) -> Option<&TableRow> {
-        self.rows.get(&index)
-    }
-
-    /// The index of held row `id`.
-    pub fn index_of(&self, id: RowId) -> Option<u32> {
-        self.rows.values().find(|r| r.id == id).map(|r| r.index)
-    }
-
-    /// Where the row clicked last is now; `None` if it is gone. A row that
-    /// was held is known by its id; the edits tell where a placeholder or a
-    /// row released since went.
-    pub(crate) fn clicked_row(&self) -> Option<u32> {
-        let clicked = self.clicked?;
-        if let Some(index) = clicked.id.and_then(|id| self.index_of(id)) {
-            return Some(index);
-        }
-        let index = clicked.index?;
-        let another = clicked.id.is_some() && self.rows.contains_key(&index);
-        (!another).then_some(index)
-    }
-
-    fn selects(&self) -> TableSelection {
-        self.model.as_ref().map(|m| m.selection).unwrap_or_default()
-    }
-
-    /// The rows a page holds: those wholly in view, at least one.
-    fn page(&self) -> u32 {
-        let bottom = self.offset + self.viewport;
-        let whole = self.visible().map_or(0, |r| {
-            (r.first..r.first + r.count)
-                .filter(|i| {
-                    let top = self.top_of(*i);
-                    top >= self.offset && top + f64::from(self.height_of(*i)) <= bottom
-                })
-                .count()
-        });
-        whole.max(1) as u32
-    }
-
-    fn column_at(&self, column: ColumnId) -> Option<usize> {
-        let columns = &self.model.as_ref()?.columns;
-        columns.iter().position(|c| c.id == column)
+        self.state.viewport().1
     }
 
     /// The leading edge of `column`, from the first column's.
@@ -310,353 +86,9 @@ impl HeadlessTable {
             .sum()
     }
 
-    /// Every held row, in index order.
-    pub fn rows(&self) -> impl Iterator<Item = &TableRow> {
-        self.rows.values()
-    }
-
-    /// The answer to `LocateRow` `request`, once it came.
-    pub fn located(&self, request: u64) -> Option<(u64, Option<RowRef>)> {
-        self.located.get(&request).cloned()
-    }
-
-    /// Readback for [`crate::inspect::BackendTestDriver::table_rows`].
-    pub fn snapshot_rows(&self) -> Vec<TableRowSnapshot> {
-        self.rows
-            .values()
-            .map(|r| {
-                TableRowSnapshot::new(
-                    r.index,
-                    r.id,
-                    self.height_of(r.index),
-                    r.cells.first().map(|c| c.text.clone()).unwrap_or_default(),
-                )
-                .identifier(r.identifier.clone())
-                .enabled(r.enabled)
-            })
-            .collect()
-    }
-
     /// Readback for [`crate::inspect::BackendTestDriver::table_selection`].
     pub fn snapshot_selection(&self) -> TableSelectionSnapshot {
         TableSelectionSnapshot::new(self.revision, self.selection.clone(), self.lead)
-    }
-
-    /// Take the frames drawn since the last call.
-    pub fn take_frames(&mut self) -> Vec<PresentedFrame> {
-        std::mem::take(&mut self.frames)
-    }
-
-    /// Draw a frame: each visible row's content, or a placeholder.
-    fn present(&mut self) -> PresentedFrame {
-        let mut frame = PresentedFrame::default();
-        if let Some(range) = self.visible() {
-            for index in range.first..range.first + range.count {
-                let row = self.rows.get(&index);
-                if row.is_none() {
-                    self.misses += 1;
-                }
-                frame.rows.push(PresentedRow::new(
-                    index,
-                    row.map(|r| r.id),
-                    self.top_of(index) - self.offset,
-                    self.height_of(index),
-                    row.and_then(|r| r.cells.first())
-                        .map(|c| c.text.clone())
-                        .unwrap_or_default(),
-                ));
-            }
-        }
-        frame
-    }
-
-    // ---- mutations -----------------------------------------------------
-
-    fn set_model(&mut self, id: WidgetId, model: TableModel) {
-        if model.columns.is_empty() {
-            core_bug(id, "a TableModel with no columns");
-        }
-        let estimate_changed = self.model.as_ref().map(|m| (m.row_height, m.row_gap))
-            != Some((model.row_height, model.row_gap));
-        if estimate_changed {
-            self.ensure_anchor();
-            // Held rows given at the old estimate keep the height they
-            // were given (only exceptions to the estimate are stored).
-            if self.model.is_some() {
-                let old = self.estimate();
-                let held: Vec<u32> = self.rows.keys().copied().collect();
-                for i in held {
-                    self.heights.entry(i).or_insert(old);
-                }
-            }
-        }
-        self.model = Some(model);
-        if estimate_changed {
-            self.restore_anchor();
-        }
-        self.dirty = true;
-    }
-
-    fn edit(&mut self, id: WidgetId, revision: u64, edit: RowEdit, rule: AnchorRule) {
-        if revision != self.revision + 1 {
-            core_bug(
-                id,
-                format!(
-                    "EditRows to revision {revision} at revision {}",
-                    self.revision
-                ),
-            );
-        }
-        let at_start = self.offset <= 0.0;
-        // An override was for the edit before this one.
-        if self.anchor_for_one_edit {
-            self.anchor_from_offset();
-        }
-        self.ensure_anchor();
-        if let AnchorRule::KeepRow(row) = rule {
-            if let Some(index) = self.index_of(row) {
-                self.anchor = Some((index, self.top_of(index) - self.offset));
-                self.anchor_for_one_edit = true;
-            }
-        }
-        // What waits for a row by its position goes with the row.
-        self.pending_scroll = self
-            .pending_scroll
-            .and_then(|(i, align)| self.follow(&edit, i).map(|i| (i, align)));
-        self.clicked = self.clicked.map(|c| ClickedRow {
-            index: c.index.and_then(|i| self.follow(&edit, i)),
-            ..c
-        });
-        if !matches!(edit, RowEdit::Reset { .. }) {
-            let wanted = std::mem::take(&mut self.wanted);
-            self.wanted = wanted
-                .into_iter()
-                .filter_map(|i| self.follow(&edit, i))
-                .collect();
-            let retry = std::mem::take(&mut self.retry);
-            self.retry = retry
-                .into_iter()
-                .filter_map(|i| self.follow(&edit, i))
-                .collect();
-            self.asking = self
-                .asking
-                .and_then(|(at, i)| self.follow(&edit, i).map(|i| (at, i)));
-        }
-        match &edit {
-            RowEdit::Splice {
-                at,
-                removed,
-                inserted,
-            } => {
-                let (at, removed, inserted) = (*at, *removed, *inserted);
-                if at.checked_add(removed).is_none_or(|end| end > self.count) {
-                    core_bug(id, format!("{edit:?} of {} rows", self.count));
-                }
-                self.anchor = self.anchor.map(|(a, d)| {
-                    if a < at {
-                        (a, d)
-                    } else if a >= at + removed {
-                        (a - removed + inserted, d)
-                    } else if at + removed < self.count {
-                        // Removed: the nearest surviving row below, at its
-                        // place on screen.
-                        (at + inserted, self.top_of(at + removed) - self.offset)
-                    } else if at > 0 {
-                        (at - 1, self.top_of(at - 1) - self.offset)
-                    } else {
-                        (0, 0.0)
-                    }
-                });
-                let shift = |i: u32| -> Option<u32> {
-                    if i < at {
-                        Some(i)
-                    } else if i < at + removed {
-                        None
-                    } else {
-                        Some(i - removed + inserted)
-                    }
-                };
-                self.rows = std::mem::take(&mut self.rows)
-                    .into_values()
-                    .filter_map(|mut r| {
-                        shift(r.index).map(|i| {
-                            r.index = i;
-                            (i, r)
-                        })
-                    })
-                    .collect();
-                self.heights = std::mem::take(&mut self.heights)
-                    .into_iter()
-                    .filter_map(|(i, h)| shift(i).map(|i| (i, h)))
-                    .collect();
-                self.count = self.count - removed + inserted;
-                self.shift_selection(&edit);
-            }
-            RowEdit::Move { from, count, to } => {
-                let (from, n, to) = (*from, *count, *to);
-                let fits = from.checked_add(n).is_some_and(|e| e <= self.count)
-                    && to.checked_add(n).is_some_and(|e| e <= self.count);
-                if !fits {
-                    core_bug(id, format!("{edit:?} of {} rows", self.count));
-                }
-                let moved = |i: u32| match map_index(&edit, i) {
-                    Mapped::Index(i) => i,
-                    _ => unreachable!("a move keeps every row"),
-                };
-                self.anchor = self.anchor.map(|(a, d)| (moved(a), d));
-                self.rows = std::mem::take(&mut self.rows)
-                    .into_values()
-                    .map(|mut r| {
-                        r.index = moved(r.index);
-                        (r.index, r)
-                    })
-                    .collect();
-                self.heights = std::mem::take(&mut self.heights)
-                    .into_iter()
-                    .map(|(i, h)| (moved(i), h))
-                    .collect();
-                self.shift_selection(&edit);
-            }
-            RowEdit::Reset { count, held } => {
-                let count = *count;
-                for (row, index) in held {
-                    if *index >= count {
-                        core_bug(id, format!("Reset keeps {row:?} at {index} of {count}"));
-                    }
-                    if self.index_of(*row).is_none() {
-                        core_bug(
-                            id,
-                            format!("Reset keeps {row:?}, which the table does not hold"),
-                        );
-                    }
-                }
-                // The anchor: the old one if it stays, else the nearest
-                // old successor that stays, else the nearest predecessor,
-                // each at its place; else the old offset, clamped.
-                let new_index = |row: RowId| held.iter().find(|(r, _)| *r == row).map(|(_, i)| *i);
-                let mut anchor = None;
-                if let Some((a, d)) = self.anchor {
-                    let staying: Vec<(u32, u32)> = self
-                        .rows
-                        .values()
-                        .filter_map(|r| new_index(r.id).map(|n| (r.index, n)))
-                        .collect();
-                    if let Some(&(_, n)) = staying.iter().find(|(old, _)| *old == a) {
-                        anchor = Some((n, d));
-                    } else if let Some(&(old, n)) = staying.iter().find(|(old, _)| *old > a) {
-                        anchor = Some((n, self.top_of(old) - self.offset));
-                    } else if let Some(&(old, n)) = staying.iter().rev().find(|(old, _)| *old < a) {
-                        anchor = Some((n, self.top_of(old) - self.offset));
-                    }
-                }
-                let old_rows = std::mem::take(&mut self.rows);
-                let old_heights = std::mem::take(&mut self.heights);
-                for mut r in old_rows.into_values() {
-                    if let Some(n) = new_index(r.id) {
-                        if let Some(h) = old_heights.get(&r.index) {
-                            self.heights.insert(n, *h);
-                        }
-                        r.index = n;
-                        self.rows.insert(n, r);
-                    }
-                }
-                self.count = count;
-                self.selection.clear();
-                self.lead = None;
-                self.selection_anchor = None;
-                self.anchor = anchor;
-            }
-        }
-        self.revision = revision;
-        match rule {
-            AnchorRule::Start => self.go_to_start(),
-            AnchorRule::StartIfAtStart if at_start => self.go_to_start(),
-            AnchorRule::KeepOffset => {
-                self.offset = self.offset.clamp(0.0, self.max_offset());
-                self.anchor_from_offset();
-            }
-            _ => {
-                if self.anchor.is_none() {
-                    self.offset = self.offset.clamp(0.0, self.max_offset());
-                    self.anchor_from_offset();
-                }
-                self.restore_anchor();
-            }
-        }
-        self.dirty = true;
-    }
-
-    fn go_to_start(&mut self) {
-        self.offset = 0.0;
-        self.pending_scroll = None;
-        self.anchor_from_offset();
-    }
-
-    /// A `Splice` or `Move` shifts the selection; removed rows leave it.
-    fn shift_selection(&mut self, edit: &RowEdit) {
-        self.selection = map_ranges(edit, &self.selection).unwrap_or_default();
-        self.lead = self.lead.and_then(|l| match map_index(edit, l) {
-            Mapped::Index(i) => Some(i),
-            _ => None,
-        });
-        self.selection_anchor = self
-            .selection_anchor
-            .and_then(|a| match map_index(edit, a) {
-                Mapped::Index(i) => Some(i),
-                _ => None,
-            });
-    }
-
-    fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
-        let Some(model) = &self.model else {
-            core_bug(id, "PutRows before TableModel");
-        };
-        let columns = model.columns.len();
-        self.ensure_anchor();
-        for row in rows {
-            if row.index >= self.count {
-                core_bug(id, format!("PutRows row {} of {}", row.index, self.count));
-            }
-            if row.cells.len() != columns {
-                core_bug(
-                    id,
-                    format!(
-                        "row {} has {} cells for {columns} columns",
-                        row.index,
-                        row.cells.len()
-                    ),
-                );
-            }
-            if let Some(other) = self.index_of(row.id).filter(|i| *i != row.index) {
-                core_bug(
-                    id,
-                    format!("{:?} put at {} while held at {other}", row.id, row.index),
-                );
-            }
-            // Only the exceptions to the estimate: geometry stays O(log n)
-            // in the rows given, however far the table has scrolled.
-            if row.height == self.estimate() {
-                self.heights.remove(&row.index);
-            } else {
-                self.heights.insert(row.index, row.height);
-            }
-            self.rows.insert(row.index, row);
-        }
-        self.restore_anchor();
-        self.dirty = true;
-    }
-
-    fn release(&mut self, rows: &[RowId]) {
-        self.rows.retain(|_, r| !rows.contains(&r.id));
-        self.dirty = true;
-    }
-
-    fn forget_heights(&mut self) {
-        self.ensure_anchor();
-        self.heights.clear();
-        self.forgotten += 1;
-        self.restore_anchor();
-        self.dirty = true;
     }
 
     /// How often it was told to forget the heights (`ForgetRowHeights`).
@@ -665,72 +97,11 @@ impl HeadlessTable {
         self.forgotten
     }
 
-    fn select(&mut self, id: WidgetId, ranges: Vec<RowRange>, lead: Option<u32>) {
-        for r in &ranges {
-            if r.end().is_none_or(|end| end > self.count) {
-                core_bug(id, format!("SelectRows {r:?} of {} rows", self.count));
-            }
-        }
-        if lead.is_some_and(|l| l >= self.count) {
-            core_bug(
-                id,
-                format!("SelectRows lead {lead:?} of {} rows", self.count),
-            );
-        }
-        self.selection = normalize(ranges);
-        self.lead = lead;
-        let anchored = self
-            .selection_anchor
-            .is_some_and(|a| self.selection.iter().any(|r| r.contains(a)));
-        if !anchored {
-            self.selection_anchor = lead;
-        }
-        self.dirty = true;
-    }
-
-    /// The offset that shows row `index` as `align` asks, by the heights
-    /// known now.
-    fn offset_for(&self, index: u32, align: RowAlign) -> f64 {
-        let top = self.top_of(index);
-        let height = f64::from(self.height_of(index));
-        let target = match align {
-            RowAlign::Start => top,
-            RowAlign::End => top + height - self.viewport,
-            RowAlign::Center => top + height / 2.0 - self.viewport / 2.0,
-            _ => {
-                if top < self.offset {
-                    top
-                } else if top + height > self.offset + self.viewport {
-                    top + height - self.viewport
-                } else {
-                    self.offset
-                }
-            }
-        };
-        target.clamp(0.0, self.max_offset())
-    }
-
-    fn scroll_to_row(&mut self, id: WidgetId, index: u32, align: RowAlign) {
-        if index >= self.count {
-            core_bug(id, format!("ScrollToRow {index} of {} rows", self.count));
-        }
-        self.offset = self.offset_for(index, align);
-        self.anchor_from_offset();
-        self.pending_scroll = Some((index, align));
-        self.dirty = true;
-    }
-
-    /// The user scrolled: the topmost row in view is the anchor.
-    pub(super) fn scroll_to_offset(&mut self, offset: f64) {
-        self.offset = offset.clamp(0.0, self.max_offset());
-        self.anchor_from_offset();
-        self.pending_scroll = None;
-        self.dirty = true;
-    }
-
-    /// The viewport from the frame, less the header if one is shown.
+    /// The viewport from the frame, less the header if one is shown. The
+    /// reference does not scroll sideways: it has no width.
     fn fit_viewport(&mut self) {
-        self.set_viewport((self.frame_height - self.shown_header()).max(0.0));
+        let height = (self.frame_height - self.shown_header()).max(0.0);
+        self.state.set_viewport(0.0, height);
     }
 
     /// The height the header takes; 0 without one.
@@ -739,101 +110,6 @@ impl HeadlessTable {
             Some(m) if m.header => self.header_height,
             _ => 0.0,
         }
-    }
-
-    fn set_viewport(&mut self, height: f64) {
-        if (height - self.viewport).abs() > f64::EPSILON {
-            self.ensure_anchor();
-            self.viewport = height;
-            self.restore_anchor();
-            self.dirty = true;
-        }
-    }
-
-    // ---- the row step --------------------------------------------------
-
-    /// The next request of this round, if any: a pending `LocateRow`, then
-    /// a `RowWanted`, then `RowsVisible` if the range or the revision
-    /// differs from the last one sent.
-    fn next_request(&mut self, id: WidgetId, sent_visible: &mut bool) -> Option<Event> {
-        if let Some((request, query)) = self.locates.pop_front() {
-            return Some(Event::LocateRow { id, request, query });
-        }
-        while let Some(index) = self.wanted.pop_front() {
-            if index < self.count && !self.rows.contains_key(&index) {
-                self.asking = Some((self.revision, index));
-                return Some(Event::RowWanted {
-                    id,
-                    revision: self.revision,
-                    index,
-                });
-            }
-        }
-        if !*sent_visible {
-            if let Some(range) = self.visible() {
-                if self.last_sent != Some((self.revision, range)) {
-                    *sent_visible = true;
-                    self.last_sent = Some((self.revision, range));
-                    return Some(Event::RowsVisible {
-                        id,
-                        revision: self.revision,
-                        rows: range,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    /// The next round begins: align a pending scroll with the heights the
-    /// batch brought, and ask again for the rows whose requests were
-    /// overtaken by an edit.
-    fn begin_round(&mut self) {
-        self.refresh();
-        self.wanted.extend(std::mem::take(&mut self.retry));
-    }
-
-    /// The step is over and the frame is next: an anchor that was for one
-    /// edit gives way to the topmost row in view.
-    fn end_step(&mut self) {
-        self.refresh();
-        if self.anchor_for_one_edit {
-            self.anchor_from_offset();
-        }
-    }
-
-    /// After a reply: keep a wanted row the model's edit overtook for the
-    /// next round, and align a pending scroll again with the real heights.
-    fn refresh(&mut self) {
-        if let Some((at, index)) = self.asking.take() {
-            if at != self.revision && index < self.count && !self.rows.contains_key(&index) {
-                self.retry.push(index);
-            }
-        }
-        if let Some((index, align)) = self.pending_scroll {
-            if index < self.count {
-                self.offset = self.offset_for(index, align);
-                self.anchor_from_offset();
-                if self.rows.contains_key(&index) {
-                    self.pending_scroll = None;
-                }
-            } else {
-                self.pending_scroll = None;
-            }
-        }
-    }
-
-    /// Whether the row step has something to send now.
-    fn has_pending(&self) -> bool {
-        !self.locates.is_empty()
-            || self
-                .wanted
-                .iter()
-                .chain(&self.retry)
-                .any(|i| *i < self.count && !self.rows.contains_key(i))
-            || self
-                .visible()
-                .is_some_and(|r| self.last_sent != Some((self.revision, r)))
     }
 }
 
@@ -852,9 +128,8 @@ pub struct RowStepReport {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RowPress {
     table: WidgetId,
-    /// The revision, the index and, unless it was a placeholder, the id.
-    row: (u64, u32, Option<RowId>),
     modifiers: Modifiers,
+    /// Which click of a series on this row it is; 0 for none.
     count: u32,
 }
 
@@ -956,7 +231,7 @@ impl HeadlessUi {
             .flat_map(|m| m.columns.iter().map(|c| c.id))
             .collect();
         let pad = |depth: usize| "  ".repeat(depth);
-        for row in state.rows.values() {
+        for row in state.rows() {
             let role = if list { "list-item" } else { "row" };
             let _ = write!(
                 out,
@@ -1001,7 +276,7 @@ impl HeadlessUi {
                 }
             }
         }
-        let more = (state.count as usize).saturating_sub(state.rows.len());
+        let more = (state.count as usize).saturating_sub(state.held());
         if more > 0 {
             let _ = writeln!(out, "{}… {more} more rows", pad(depth));
         }
@@ -1017,7 +292,7 @@ impl HeadlessUi {
         let x = table.column_x(key.column);
         let y = table
             .index_of(key.row)
-            .map_or(0.0, |i| table.top_of(i) - table.offset);
+            .map_or(0.0, |i| table.top_of(i) - table.offset());
         (x, (table.shown_header() + y) as f32)
     }
 
@@ -1040,8 +315,7 @@ impl HeadlessUi {
                 table.fit_viewport();
             }
             Prop::TableLook(look) => {
-                table.look = look.as_deref().cloned();
-                table.dirty = true;
+                table.set_look(look.as_deref().cloned());
             }
             Prop::TableActivates(on) => table.activates = *on,
             _ => return false,
@@ -1053,7 +327,8 @@ impl HeadlessUi {
     /// name a row the table holds.
     pub(super) fn table_created(&mut self, id: WidgetId, kind: WidgetKind, parent: NativeParent) {
         if kind == WidgetKind::Table {
-            self.tables.insert(id, HeadlessTable::default());
+            let policy = TablePolicy::headless(self.core.keyboard_platform());
+            self.tables.insert(id, HeadlessTable::new(policy));
         }
         if let NativeParent::TableCell(key) = parent {
             let table = self
@@ -1152,15 +427,9 @@ impl HeadlessUi {
                     .edit(*id, *revision, edit.clone(), *anchor);
             }
             Mutation::PutRows { id, rows } => {
-                let table = self.table_mut(*id);
-                table.puts += 1;
-                table.put_rows += rows.len() as u64;
-                table.put(*id, rows.clone())
+                self.table_mut(*id).put(*id, rows.clone());
             }
             Mutation::ReleaseRows { id, rows } => {
-                let table = self.table_mut(*id);
-                table.releases += 1;
-                table.released_rows += rows.len() as u64;
                 for row in rows {
                     let hosts = self.hosts_of(*id, *row);
                     if !hosts.is_empty() {
@@ -1172,7 +441,11 @@ impl HeadlessUi {
                 }
                 self.table_mut(*id).release(rows);
             }
-            Mutation::ForgetRowHeights { id } => self.table_mut(*id).forget_heights(),
+            Mutation::ForgetRowHeights { id } => {
+                let table = self.table_mut(*id);
+                table.forgotten += 1;
+                table.forget_heights();
+            }
             Mutation::SelectRows { id, ranges, lead } => {
                 self.table_mut(*id).select(*id, ranges.clone(), *lead)
             }
@@ -1185,9 +458,7 @@ impl HeadlessUi {
                 revision,
                 row,
             } => {
-                self.table_mut(*id)
-                    .located
-                    .insert(*request, (*revision, *row));
+                self.table_mut(*id).set_located(*request, *revision, *row);
             }
             _ => return false,
         }
@@ -1199,13 +470,12 @@ impl HeadlessUi {
         let table = self.table(id);
         match edit {
             RowEdit::Splice { at, removed, .. } => table
-                .rows
-                .range(*at..at.saturating_add(*removed))
-                .map(|(_, r)| r.id)
+                .rows()
+                .filter(|r| (*at..at.saturating_add(*removed)).contains(&r.index))
+                .map(|r| r.id)
                 .collect(),
             RowEdit::Reset { held, .. } => table
-                .rows
-                .values()
+                .rows()
                 .map(|r| r.id)
                 .filter(|id| !held.iter().any(|(h, _)| h == id))
                 .collect(),
@@ -1222,10 +492,11 @@ impl HeadlessUi {
         let key = self.cell_around(self.widgets.get(&id)?.parent)?;
         let table = self.tables.get(&key.table)?;
         let index = table.index_of(key.row)?;
-        let y = table.top_of(index) - table.offset;
+        let y = table.top_of(index) - table.offset();
         let h = f64::from(table.height_of(index));
-        let inside =
-            table.visible().is_some_and(|r| r.contains(index)) && y + h > 0.0 && y < table.viewport;
+        let inside = table.visible().is_some_and(|r| r.contains(index))
+            && y + h > 0.0
+            && y < table.viewport();
         let mut frame = self.absolute_frame(id);
         let origin = self.absolute_frame(key.table);
         frame.x -= origin.x;
@@ -1255,7 +526,7 @@ impl HeadlessUi {
     /// row step.
     pub fn scroll_table_by(&mut self, id: WidgetId, dy: f64) {
         let table = self.table_mut(id);
-        let offset = table.offset + dy;
+        let offset = table.offset() + dy;
         table.scroll_to_offset(offset);
         self.run_row_step();
     }
@@ -1263,16 +534,16 @@ impl HeadlessUi {
     /// An accessibility client or a scroll needs row `index`: it is asked
     /// for with `RowWanted` in the row step.
     pub fn want_row(&mut self, id: WidgetId, index: u32) {
-        self.table_mut(id).wanted.push_back(index);
+        self.table_mut(id).want(index);
         self.run_row_step();
     }
 
     /// Look a row up (`LocateRow`); the answer is
-    /// [`HeadlessTable::located`] with the returned request id.
+    /// [`TableState::located`] with the returned request id.
     pub fn locate_row(&mut self, id: WidgetId, query: RowQuery) -> u64 {
         self.next_request += 1;
         let request = self.next_request;
-        self.table_mut(id).locates.push_back((request, query));
+        self.table_mut(id).locate(request, query);
         self.run_row_step();
         request
     }
@@ -1288,7 +559,7 @@ impl HeadlessUi {
         }
         let table = self.table_mut(id);
         table.misses += 1;
-        table.wanted.push_back(index);
+        table.want(index);
         if self.dispatching || self.apply_depth > 0 {
             return None;
         }
@@ -1381,17 +652,13 @@ impl HeadlessUi {
     }
 
     fn set_clicked(&mut self, id: WidgetId, index: u32) {
-        let row = self.row_id(id, index);
         let table = self.table_mut(id);
         assert!(
             index < table.count,
             "click on row {index} of {}",
             table.count
         );
-        table.clicked = Some(ClickedRow {
-            index: Some(index),
-            id: row,
-        });
+        table.set_clicked(index);
     }
 
     /// Whether `id` is a text field in a table's cell, which a press focuses
@@ -1408,7 +675,7 @@ impl HeadlessUi {
     }
 
     /// The row a press at `at` in the window starts on, if `id` is a table
-    /// with a row there. A first click forgets the row clicked before it.
+    /// with a row there. The table remembers it, or that there was none.
     pub(super) fn row_press(
         &mut self,
         id: WidgetId,
@@ -1416,13 +683,10 @@ impl HeadlessUi {
         modifiers: Modifiers,
         count: u32,
     ) -> Option<RowPress> {
-        let index = self.row_under(id, at)?;
-        if count < 2 {
-            self.table_mut(id).clicked = None;
-        }
-        Some(RowPress {
+        let index = self.row_under(id, at);
+        let count = self.tables.get_mut(&id)?.click_of(index, count);
+        index.map(|_| RowPress {
             table: id,
-            row: (self.table(id).revision, index, self.row_id(id, index)),
             modifiers,
             count,
         })
@@ -1433,23 +697,10 @@ impl HeadlessUi {
     /// clicks of one row: the second does not activate another row that the
     /// first click's handlers brought there, it only selects it.
     pub(super) fn release_row(&mut self, press: RowPress, at: (f32, f32)) {
-        let RowPress { table, row, .. } = press;
-        let Some(index) = self.row_under(table, at) else {
-            return;
-        };
-        // A row put or edited meanwhile is known by its id; a placeholder
-        // only by its place at the same revision.
-        let id = self.row_id(table, index);
-        let same = match row {
-            (_, _, Some(pressed)) => id == Some(pressed),
-            (revision, pressed, None) => (revision, pressed) == (self.table(table).revision, index),
-        };
-        if same {
-            let t = self.table(table);
-            let another = press.count > 1 && t.clicked.is_some() && t.clicked_row() != Some(index);
-            let count = if another { 0 } else { press.count };
-            self.set_clicked(table, index);
-            self.click_row_counted(table, press.modifiers, count);
+        let RowPress { table, .. } = press;
+        let row = self.row_under(table, at);
+        if self.tables.get(&table).is_some_and(|t| t.released_on(row)) {
+            self.click_row_counted(table, press.modifiers, press.count);
         }
     }
 
@@ -1461,12 +712,7 @@ impl HeadlessUi {
         if y < 0.0 {
             return None;
         }
-        let y = y + table.offset;
-        let index = table.index_at(y);
-        let top = table.top_of(index);
-        let inside =
-            index < table.count && (top..top + f64::from(table.height_of(index))).contains(&y);
-        inside.then_some(index)
+        table.row_at(y)
     }
 
     fn row_id(&self, id: WidgetId, index: u32) -> Option<RowId> {
@@ -1489,21 +735,26 @@ impl HeadlessUi {
         if !self.widgets.get(&id).is_some_and(|w| w.enabled) {
             return;
         }
-        let Some(index) = self.table(id).clicked_row() else {
+        let Some(index) = self.table(id).clicked_now() else {
             return;
         };
-        let activates = modifiers.is_empty()
-            && match self.activation(id) {
-                Some(RowActivation::SingleClick) => count == 1,
-                Some(_) => count == 2,
-                None => false,
-            };
+        let activates = self.table(id).click_activates(modifiers, count);
         // As the user saw it, before the selection's own handler runs: the
         // core maps it to where the row is by then.
         let revision = self.table(id).revision;
         let row = RowRef::new(index, self.row_id(id, index));
-        self.select_by_click(id, index, modifiers);
-        let stays = |t: &HeadlessTable| t.clicked_row().is_some();
+        let table = self.table_mut(id);
+        // The primary modifier is the test's here: the host's.
+        let mut held = Modifiers::NONE;
+        if modifiers.contains(Modifiers::SHIFT) {
+            held |= Modifiers::SHIFT;
+        }
+        if modifiers.contains(Modifiers::PRIMARY) {
+            held |= table.policy.primary;
+        }
+        let selected = table.click_selection(id, index, held);
+        self.event(selected);
+        let stays = |t: &HeadlessTable| t.clicked_now().is_some();
         if activates && self.tables.get(&id).is_some_and(stays) {
             self.event(Event::RowsActivated {
                 id,
@@ -1513,91 +764,17 @@ impl HeadlessUi {
         }
     }
 
-    fn select_plainly(&mut self, id: WidgetId, index: u32) {
-        let table = self.table_mut(id);
-        let selects = table
-            .model
-            .as_ref()
-            .is_some_and(|m| m.selection != TableSelection::None);
-        let ranges = if selects {
-            RowRange::new(index, 1).into_iter().collect()
-        } else {
-            Vec::new()
-        };
-        table.selection = ranges.clone();
-        table.lead = Some(index);
-        table.selection_anchor = Some(index);
-        let event = Event::RowSelectionChanged {
-            id,
-            revision: table.revision,
-            ranges,
-            lead: Some(RowRef::new(index, table.row(index).map(|r| r.id))),
-        };
-        self.event(event);
-    }
-
-    fn select_by_click(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) {
-        let table = self.table(id);
-        let multiple = table
-            .model
-            .as_ref()
-            .is_some_and(|m| m.selection == TableSelection::Multiple);
-        let from = table.selection_anchor.or(table.lead);
-        let extend = modifiers.contains(Modifiers::SHIFT) && from.is_some();
-        let toggle = modifiers.contains(Modifiers::PRIMARY);
-        if !multiple || !(extend || toggle) {
-            return self.select_plainly(id, index);
-        }
-        let ranges = if extend {
-            let from = from.unwrap_or(index);
-            let (first, last) = (from.min(index), from.max(index));
-            RowRange::new(first, last - first + 1).into_iter().collect()
-        } else if table.selection.iter().any(|r| r.contains(index)) {
-            let mut kept = Vec::new();
-            for r in &table.selection {
-                if !r.contains(index) {
-                    kept.push(*r);
-                    continue;
-                }
-                kept.extend(RowRange::new(r.first, index - r.first));
-                kept.extend(RowRange::new(index + 1, r.first + r.count - index - 1));
-            }
-            normalize(kept)
-        } else {
-            let mut all = table.selection.clone();
-            all.extend(RowRange::new(index, 1));
-            normalize(all)
-        };
-        let table = self.table_mut(id);
-        table.selection = ranges.clone();
-        table.lead = Some(index);
-        if !extend {
-            table.selection_anchor = Some(index);
-        }
-        let event = Event::RowSelectionChanged {
-            id,
-            revision: table.revision,
-            ranges,
-            lead: Some(RowRef::new(index, table.row(index).map(|r| r.id))),
-        };
-        self.event(event);
-    }
-
     /// The user presses Return in focused table `id`: while
     /// `TableActivates` is true it activates the selected rows, or the row
     /// last clicked in a table that does not select. Returns whether the
     /// table claimed the key.
     pub fn press_return_in_table(&mut self, id: WidgetId) -> bool {
         let table = self.table(id);
-        if !table.activates || !self.widgets[&id].enabled {
+        if !self.widgets[&id].enabled {
             return false;
         }
-        let row = |i: u32| ActivationTargets::Row(RowRef::new(i, table.row(i).map(|r| r.id)));
-        let targets = match (table.selection.as_slice(), table.lead) {
-            ([one], _) if one.count == 1 => row(one.first),
-            ([], Some(lead)) if table.selects() == TableSelection::None => row(lead),
-            ([], _) => return false,
-            (ranges, _) => ActivationTargets::Ranges(ranges.to_vec()),
+        let Some(targets) = table.return_targets() else {
+            return false;
         };
         let event = Event::RowsActivated {
             id,
@@ -1624,50 +801,24 @@ impl HeadlessUi {
     /// A key pressed while table `id` has the focus (`WAVE6.md` §3.5).
     /// Returns whether the table took it.
     pub(super) fn table_key(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) -> bool {
-        let table = self.table(id);
-        let multiple = table.selects() == TableSelection::Multiple;
-        let platform = self.core.keyboard_platform();
-        let extend = modifiers == Modifiers::SHIFT;
-        let step = match key {
-            Key::Enter if modifiers.is_empty() => return self.press_return_in_table(id),
-            Key::Character('a') if multiple && modifiers == Modifiers::primary_for(platform) => {
-                self.select_intent(id, SelectIntent::All);
-                return true;
+        if key == Key::Enter && !self.widgets[&id].enabled {
+            return false;
+        }
+        let now = self.chrome.clock_ms;
+        let policy = TablePolicy::headless(self.core.keyboard_platform());
+        let table = self.table_mut(id);
+        table.policy = policy;
+        // Left and Right are not its keys: it does not scroll sideways.
+        if matches!(key, Key::ArrowLeft | Key::ArrowRight) {
+            return false;
+        }
+        match table.key(id, key, modifiers, now, 0.0) {
+            KeyOutcome::Send(event) => {
+                self.event(event);
+                true
             }
-            Key::Space
-                if multiple
-                    && modifiers == Modifiers::CONTROL
-                    && platform != crate::theme::Platform::MacOS =>
-            {
-                self.select_intent(id, SelectIntent::ToggleLead);
-                return true;
-            }
-            // Typing collects a prefix until a pause, as the platforms
-            // do, and sends all of it.
-            Key::Character(c) if modifiers.is_empty() || extend => {
-                let now = self.chrome.clock_ms;
-                let pause = crate::components::content::TYPEAHEAD_TIMEOUT_MS;
-                let typed = &mut self.table_mut(id).typed;
-                if now.saturating_sub(typed.1) >= pause {
-                    typed.0.clear();
-                }
-                typed.0.push(c);
-                typed.1 = now;
-                let text = typed.0.clone();
-                self.event(Event::TableTypeSelect { id, text });
-                return true;
-            }
-            _ if !(modifiers.is_empty() || extend) => return false,
-            Key::ArrowUp => RowStep::Up,
-            Key::ArrowDown => RowStep::Down,
-            Key::PageUp => RowStep::PageUp(table.page()),
-            Key::PageDown => RowStep::PageDown(table.page()),
-            Key::Home => RowStep::Home,
-            Key::End => RowStep::End,
-            _ => return false,
-        };
-        self.select_intent(id, SelectIntent::Move { step, extend });
-        true
+            _ => false,
+        }
     }
 
     /// A key that moves or extends the selection, or Select All.
@@ -1687,7 +838,8 @@ impl HeadlessUi {
         self.event(Event::RowHeld { id, row, held });
     }
 
-    /// The frames of table or grid `id` drawn since the last call.
+    /// The frames of table or grid `id` drawn since the last call, all of
+    /// them.
     pub fn take_presented(&mut self, id: WidgetId) -> Vec<PresentedFrame> {
         if let Some(table) = self.tables.get_mut(&id) {
             return table.take_frames();
@@ -1755,17 +907,16 @@ impl HeadlessUi {
         {
             let mut offsets = self.scroll_offsets.borrow_mut();
             for (id, table) in &self.tables {
-                offsets.insert(*id, (0.0, (table.offset - table.shown_header()) as f32));
+                offsets.insert(*id, (0.0, (table.offset() - table.shown_header()) as f32));
             }
         }
-        report.left_over = self.tables.values().any(HeadlessTable::has_pending);
+        report.left_over = self.tables.values().any(|t| t.has_pending());
         self.row_step = report;
         // The frame.
         let mut drew = false;
         for table in self.tables.values_mut() {
             if table.dirty && table.model.is_some() {
-                let frame = table.present();
-                table.frames.push(frame);
+                table.presented();
                 table.dirty = false;
                 drew = true;
             }

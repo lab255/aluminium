@@ -63,6 +63,8 @@ const mutants = {
   'only a window is tried again with what is in it': [RENDERER, 'homeOf(inst).broken || inst.broken || inst.node === null', 'homeOf(inst).broken || inst.node === null', 'repair', 'tried again with the next change beside it: append'],
   'the handle of what is gone waits': [RENDERER, '    seam.endHandle(inst.handle);\n', '', 'review', 'a late call on the handle'],
   'the handle of what is gone keeps it': [RENDERER, "    Object.assign(inst, new Instance(inst.kind, null, NOWHERE), { handle: inst.handle, portals: inst.portals });\n", '', 'review', 'a late call on the handle'],
+  'every handle is kept': [RENDERER, '      byHandle.set(inst.handle, inst);\n', '      byHandle.set(inst.handle, inst);\n      (globalThis.everyHandle ??= []).push(inst.handle);\n', 'review', 'a late call on the handle'],
+  'a root that is closed keeps its component': [RENDERER, 'this._element = this._win', 'this._win', 'review', 'a root that is closed'],
   'what goes from a window that waits is not taken out again': [RENDERER, '  if (home.broken) goes(inst);\n', '', 'repair', 'a node that was put nowhere'],
   'nor what a repair took out': [RENDERER, '  goes(inst);\n  eachIn', '  eachIn', 'repair', 'a node that was put nowhere'],
   'nor what it was to empty the window of': [RENDERER, '[...home.emptied, ...home.gone]', 'home.gone', 'repair', 'a node that was put nowhere'],
