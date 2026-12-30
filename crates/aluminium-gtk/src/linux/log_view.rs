@@ -83,6 +83,8 @@ impl LogView {
         view.set_editable(false);
         view.set_cursor_visible(false);
         view.set_monospace(true);
+        // Even read-only, a `GtkTextView` keeps Tab otherwise.
+        view.set_accepts_tab(false);
         view.set_wrap_mode(gtk4::WrapMode::WordChar);
         view.add_css_class("alu-log");
         let buffer = view.buffer();

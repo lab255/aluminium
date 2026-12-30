@@ -341,6 +341,8 @@ pub(crate) struct WidgetState {
     /// sensitive (a surface's children keep their own enabled state), so
     /// a disabled role surface never takes Return or Escape.
     disabled: bool,
+    /// Text areas: what Tab does (`Prop::TextTabKey`).
+    tab_key: aluminium_core::protocol::TextTabKey,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
     /// Images: the semantic icon shown (`Prop::Icon`) and its tint.

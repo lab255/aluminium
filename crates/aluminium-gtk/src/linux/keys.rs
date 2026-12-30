@@ -43,7 +43,7 @@
 use super::native::Native;
 use super::{dispatch, focus, Shared};
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
+    ButtonRole, Event, Key, Modifiers, Shortcut, TextTabPress, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 use gtk4::gdk;
@@ -313,7 +313,7 @@ pub(super) fn on_key(
     let return_to_focused =
         key == Key::Enter && plain && shared.core.return_key() == ReturnKey::FocusedControl;
     if let Some((id, kind)) = focused {
-        let (focusable, clickable, disabled, destructive, entry_widget) = {
+        let (focusable, clickable, disabled, destructive, tab_key, entry_widget) = {
             let state = shared.state.borrow();
             let Some(entry) = state.widgets.get(&id) else {
                 return false;
@@ -338,6 +338,7 @@ pub(super) fn on_key(
                 entry.state.clickable,
                 entry.state.disabled,
                 entry.state.button_role == ButtonRole::Destructive,
+                entry.state.tab_key,
                 entry_widget,
             )
         };
@@ -353,6 +354,19 @@ pub(super) fn on_key(
         );
         if text_entry && is_editing_key(key, modifiers) {
             return false;
+        }
+        if kind == WidgetKind::TextArea {
+            match tab_key.press(key, modifiers, !disabled) {
+                // The view types it (`accepts-tab`).
+                Some(TextTabPress::Types) => return false,
+                Some(TextTabPress::Nothing) => return true,
+                Some(TextTabPress::LeavesFirst { forward }) => {
+                    leave(shared, window, scope.as_ref(), forward);
+                    return true;
+                }
+                // GTK's own bindings, once the shortcuts have had it.
+                Some(TextTabPress::Leaves { .. }) | None => {}
+            }
         }
         match kind {
             // W6-I: a focused table's keys (`WAVE6.md` §3.5): moving the
@@ -537,6 +551,22 @@ fn native_focus(shared: &Shared, window: WindowId) -> Option<(gtk4::Widget, Opti
     let focus = gtk4::prelude::RootExt::focus(&gtk_window)?;
     let id = focus::widget_for(&state, &focus);
     Some((focus, id))
+}
+
+/// Move the focus on (`forward`) or back, as Tab does from a control that
+/// leaves it to GTK.
+fn leave(shared: &Rc<Shared>, window: WindowId, scope: Option<&Scope>, forward: bool) {
+    if scope.is_some_and(|scope| tab_into_modal(shared, window, scope, forward)) {
+        return;
+    }
+    let gtk_window = {
+        let state = shared.state.borrow();
+        state.windows.get(&window).map(|w| w.window.clone())
+    };
+    if let Some(gtk_window) = gtk_window {
+        gtk4::prelude::GtkWindowExt::set_focus_visible(&gtk_window, true);
+        gtk_window.emit_move_focus(super::canvas::tab(forward));
+    }
 }
 
 /// Tab under a modal surface, where GTK's own walk would leave it: from

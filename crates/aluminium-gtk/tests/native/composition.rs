@@ -11,6 +11,8 @@ use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::TextTabKey;
+use aluminium_core::view::{LogHandle, LogView};
 use aluminium_core::{AluError, Event, TextEdit, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::{GtkBackend, GtkTestDriver};
 use gtk4::gio;
@@ -55,6 +57,14 @@ pub const CASES: &[Case] = &[
     (
         "a_composition_over_the_selection_replaces_it",
         a_composition_over_the_selection_replaces_it,
+    ),
+    (
+        "tab_leaves_a_control_with_several_lines",
+        tab_leaves_a_control_with_several_lines,
+    ),
+    (
+        "an_editor_types_tabs_and_ctrl_tab_leaves_it",
+        an_editor_types_tabs_and_ctrl_tab_leaves_it,
     ),
     (
         "a_cancel_over_a_selection_reports_what_gtk_left",
@@ -729,4 +739,122 @@ fn a_builder_panic_ends_run_with_its_message() {
         .run_with(GtkBackend::new());
     guard.remove();
     expect_panic_error(result, "boom from a builder");
+}
+
+/// A field, a text area with `tab` (or no choice at all), a log view and a
+/// field; a button counts the presses of Ctrl-Shift-Tab, the window's own
+/// shortcut.
+fn several_lines(tab: Option<TextTabKey>) -> App {
+    App::new().window(Window::new("Lines", move || {
+        let text = signal("kept".to_string());
+        let hits = signal(0);
+        let output = LogHandle::new();
+        output.append("a line\n");
+        let area = TextArea::new().height(60.0).bind(text);
+        Column::new()
+            .child(TextInput::new().placeholder("before"))
+            .child(match tab {
+                Some(tab) => area.tab_key(tab),
+                None => area,
+            })
+            .child(LogView::new(&output).height(60.0))
+            .child(TextInput::new().placeholder("after"))
+            .child(
+                Button::new("Next page")
+                    .shortcut(Shortcut::new(
+                        Key::Tab,
+                        Modifiers::CONTROL | Modifiers::SHIFT,
+                    ))
+                    .on_click(move || hits.update(|n| *n += 1)),
+            )
+            .child(Text::dynamic(move || {
+                format!("value {:?} hits {}", text.get(), hits.get())
+            }))
+            .into()
+    }))
+}
+
+/// The kind of the widget GTK's focus is in: a log view is never reported
+/// focused.
+fn focus_kind(driver: &GtkTestDriver) -> Option<WidgetKind> {
+    let window = driver.window(MAIN)?;
+    let focus = gtk4::prelude::RootExt::focus(&window)?;
+    let (_, kind) = driver.widgets().into_iter().find(|(id, kind)| {
+        let stop = matches!(
+            kind,
+            WidgetKind::TextInput | WidgetKind::TextArea | WidgetKind::LogView
+        );
+        stop && driver
+            .native_widget(*id)
+            .is_some_and(|w| focus == w || focus.is_ancestor(&w))
+    })?;
+    Some(kind)
+}
+
+/// Put the focus in the text area, the caret behind its text.
+fn into_area(driver: &mut GtkTestDriver) -> WidgetId {
+    let area = only(driver, WidgetKind::TextArea);
+    driver.perform(area, NativeAction::Focus);
+    driver.pump(SETTLE);
+    area
+}
+
+/// Tab and Shift-Tab leave a text area and a log view, as every other
+/// control, and so does Ctrl-Tab; Ctrl-Shift-Tab is the window's shortcut's
+/// first. None types a tab, which `GtkTextView` does by itself, or keeps.
+fn tab_leaves_a_control_with_several_lines() {
+    use WidgetKind::{LogView, TextArea, TextInput};
+    let mut driver = boot(several_lines(None));
+    into_area(&mut driver);
+    for (held, next) in [
+        (Modifiers::NONE, LogView),
+        (Modifiers::NONE, TextInput),
+        (Modifiers::SHIFT, LogView),
+        (Modifiers::SHIFT, TextArea),
+        (Modifiers::SHIFT, TextInput),
+        (Modifiers::NONE, TextArea),
+        (Modifiers::CONTROL, LogView),
+        (Modifiers::CONTROL, TextInput),
+    ] {
+        press(&mut driver, Key::Tab, held);
+        assert_eq!(focus_kind(&driver), Some(next), "{held:?}");
+    }
+    let area = into_area(&mut driver);
+    press(&mut driver, Key::Tab, Modifiers::CONTROL | Modifiers::SHIFT);
+    assert_eq!(driver.focused(), Some(area));
+    assert_eq!(value_label(&driver), "value \"kept\" hits 1");
+}
+
+/// With `TextTabKey::InsertsTab`: Tab types a tab, Shift-Tab changes
+/// nothing, and Ctrl-Tab and Ctrl-Shift-Tab leave, before the window's
+/// shortcut. A composition has them all first.
+fn an_editor_types_tabs_and_ctrl_tab_leaves_it() {
+    let mut driver = boot(several_lines(Some(TextTabKey::InsertsTab)));
+    let both = Modifiers::CONTROL | Modifiers::SHIFT;
+    let area = into_area(&mut driver);
+    press(&mut driver, Key::Tab, Modifiers::NONE);
+    assert_eq!(driver.focused(), Some(area));
+    let typed = value_label(&driver);
+    assert!(
+        typed.contains("\\t") && typed.replace("\\t", "") == "value \"kept\" hits 0",
+        "{typed}"
+    );
+    press(&mut driver, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(driver.focused(), Some(area));
+    assert_eq!(value_label(&driver), typed);
+    press(&mut driver, Key::Tab, Modifiers::CONTROL);
+    assert_eq!(focus_kind(&driver), Some(WidgetKind::LogView));
+    into_area(&mut driver);
+    press(&mut driver, Key::Tab, both);
+    assert_eq!(focus_kind(&driver), Some(WidgetKind::TextInput));
+    assert_eq!(value_label(&driver), typed);
+
+    into_area(&mut driver);
+    let composed = format!("{}か", text_of(&driver, area));
+    driver.compose_text(area, &composed).expect("compose");
+    for held in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::CONTROL, both] {
+        press(&mut driver, Key::Tab, held);
+        assert_eq!(driver.focused(), Some(area), "{held:?}");
+    }
+    assert!(value_label(&driver).ends_with("hits 0"));
 }
