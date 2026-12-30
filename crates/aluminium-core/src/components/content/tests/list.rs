@@ -146,6 +146,7 @@ fn arrow_keys_move_a_single_selection_and_return_activates_it() {
             Some(list),
             "{name}: the click focuses the list"
         );
+        click(&mut ui, "vm 2", Modifiers::NONE, 1);
         click(&mut ui, "vm 2", Modifiers::NONE, 2);
         assert_eq!(log.borrow().activated, vec![vec![1], vec![2]], "{name}");
         // In single selection, Command-click and Shift-click just select.
@@ -609,6 +610,85 @@ fn arrow_keys_start_from_a_selection_the_app_changed() {
             "{name}: extends from the new selection"
         );
     }
+}
+
+/// A double click is two clicks of one row. When the first one's handler
+/// brings another row under the pointer, the second selects that row and
+/// does not activate it, also if the change rebuilt the list. The next
+/// double click there activates it.
+#[test]
+fn the_second_click_of_another_row_is_no_double_click() {
+    for rebuilt in [false, true] {
+        let items = signal(vms(5));
+        let selection = signal(None::<u32>);
+        let log = Shared::default();
+        let l = log.clone();
+        let mut ui = ui_for(Theme::system(), move || {
+            crate::reactive::effect(move || {
+                if selection.get() == Some(3) {
+                    items.update(|items| items.retain(|vm| vm.id != 3));
+                }
+            });
+            let l = l.clone();
+            if !rebuilt {
+                return single_list(items, selection, l);
+            }
+            crate::view::Dyn::new(move || {
+                let now = signal(items.get());
+                single_list(now, selection, l.clone())
+            })
+            .into()
+        });
+        click(&mut ui, "vm 2", Modifiers::NONE, 1);
+        click(&mut ui, "vm 2", Modifiers::NONE, 2);
+        assert_eq!(log.borrow().activated, [[2]], "rebuilt: {rebuilt}");
+        let third = ui.absolute_frame(row_widget(&ui, "vm 3"));
+        click(&mut ui, "vm 3", Modifiers::NONE, 1);
+        assert_eq!(ui.absolute_frame(row_widget(&ui, "vm 4")), third);
+        click(&mut ui, "vm 4", Modifiers::NONE, 2);
+        assert_eq!(selection.get(), Some(4), "rebuilt: {rebuilt}");
+        assert_eq!(log.borrow().activated, [[2]], "rebuilt: {rebuilt}");
+        click(&mut ui, "vm 4", Modifiers::NONE, 1);
+        click(&mut ui, "vm 4", Modifiers::NONE, 2);
+        assert_eq!(log.borrow().activated, [[2], [4]], "rebuilt: {rebuilt}");
+    }
+}
+
+/// The first press is on the blank space below the rows, and a row comes
+/// under the pointer before the second: it was pressed once.
+#[test]
+fn a_press_on_blank_space_is_no_first_click_of_a_double_click() {
+    let items = signal(vms(4));
+    let selection = signal(None::<u32>);
+    let log = Shared::default();
+    let l = log.clone();
+    let mut ui = ui_for(Theme::system(), move || {
+        single_list(items, selection, l.clone())
+    });
+    let row = row_widget(&ui, "vm 4");
+    let (f, window) = (ui.absolute_frame(row), ui.window_of(row));
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    // Clicked before, row 4 is forgotten when it leaves the list.
+    for before in [false, true] {
+        if before {
+            click(&mut ui, "vm 4", Modifiers::NONE, 1);
+        }
+        items.set(vms(3));
+        ui.flush();
+        ui.pointer_down_with(window, x, y, PointerButton::Primary, Modifiers::NONE, 1);
+        ui.pointer_up(window, x, y, PointerButton::Primary);
+        items.set(vms(4));
+        ui.flush();
+        click(&mut ui, "vm 4", Modifiers::NONE, 2);
+        assert_eq!(selection.get(), Some(4));
+        assert!(
+            log.borrow().activated.is_empty(),
+            "clicked before: {before}"
+        );
+    }
+    click(&mut ui, "vm 4", Modifiers::NONE, 1);
+    click(&mut ui, "vm 4", Modifiers::NONE, 2);
+    assert_eq!(log.borrow().activated, [[4]]);
 }
 
 /// A modified double click edits the selection and activates nothing.

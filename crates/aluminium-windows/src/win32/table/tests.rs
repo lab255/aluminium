@@ -2,14 +2,19 @@
 //! message delivery, readbacks from what the table holds and drew, and UI
 //! Automation as a client sees it.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aluminium_core::components::content::{BuildRows, Cell, Table, TableColumn};
+use aluminium_core::components::content::{Activation, BuildRows, Cell, Table, TableColumn};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     CornerRadii, Event, Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId,
 };
+
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
 
 use super::super::driver::Win32TestDriver;
 use super::super::tests::{native, nth, serial, start, SETTLE};
@@ -504,6 +509,74 @@ fn a_hosted_view_lies_on_its_rows_fill() {
     assert_ne!(on(row), table, "the selection has a fill of its own");
     assert_eq!(behind(selected), on(row), "the selected row's view");
     assert_eq!(behind(other), on(look.row.background), "another row's view");
+}
+
+/// With one click to activate: a press dragged to another row, or let go
+/// outside the table, activates nothing, and neither does one whose row was
+/// taken out while the button was down.
+#[test]
+fn a_row_is_activated_at_the_release_on_it() {
+    let _serial = serial();
+    let activated = Rc::new(RefCell::new(Vec::<u32>::new()));
+    let heard = activated.clone();
+    let list = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+    let given = list.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..10u32).collect::<Vec<_>>());
+                *given.borrow_mut() = Some(rows);
+                let heard = heard.clone();
+                Table::new(move || rows.get(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .selection(signal(None::<u32>))
+                    .activation(Activation::SingleClick)
+                    .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&driver);
+    let row = |d: &Win32TestDriver, index: u32| {
+        let shared = &d.session().shared;
+        super::driver::row_point(shared, id, index).expect("in view")
+    };
+    let send = |d: &mut Win32TestDriver, at: (POINT, HWND), msg: u32| {
+        let (point, root) = at;
+        d.held_buttons = usize::from(msg != WM_LBUTTONUP); // `MK_LBUTTON`
+        d.mouse_at(root, point, msg, Modifiers::NONE).unwrap();
+        d.pump(SETTLE);
+    };
+    let (three, seven) = (row(&driver, 3), row(&driver, 7));
+    send(&mut driver, three, WM_LBUTTONDOWN);
+    assert!(activated.borrow().is_empty(), "the button is down");
+    send(&mut driver, three, WM_LBUTTONUP);
+    assert_eq!(*activated.borrow(), [3]);
+
+    let mut outside = three;
+    outside.0.x -= 200;
+    for end in [seven, outside] {
+        send(&mut driver, three, WM_LBUTTONDOWN);
+        send(&mut driver, end, WM_MOUSEMOVE);
+        send(&mut driver, end, WM_LBUTTONUP);
+        assert_eq!(*activated.borrow(), [3], "a drag activated a row");
+    }
+
+    let five = row(&driver, 5);
+    send(&mut driver, five, WM_LBUTTONDOWN);
+    let rows = list.borrow().expect("built");
+    rows.update(|rows| rows.retain(|r| *r != 5));
+    let batch = driver.core().flush();
+    driver.apply_mutations(batch).unwrap();
+    super::super::dispatch::pump(&driver.session().shared);
+    driver.pump(SETTLE);
+    send(&mut driver, five, WM_LBUTTONUP);
+    assert_eq!(*activated.borrow(), [3], "the row that came was activated");
+    assert!(driver.take_error().is_none());
 }
 
 /// The middle of the thumb of `slider`, in its window.

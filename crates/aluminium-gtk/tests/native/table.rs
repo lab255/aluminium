@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
+    Activation, BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -42,6 +42,10 @@ pub const CASES: &[Case] = &[
         shift_click_extends_from_the_anchor_and_ctrl_click_toggles,
     ),
     (
+        "table_a_ctrl_click_beside_the_selection_moves_the_anchor_through_an_edit",
+        a_ctrl_click_beside_the_selection_moves_the_anchor_through_an_edit,
+    ),
+    (
         "table_ctrl_space_toggles_the_lead_and_space_continues_a_typed_prefix",
         ctrl_space_toggles_the_lead_and_space_continues_a_typed_prefix,
     ),
@@ -52,6 +56,18 @@ pub const CASES: &[Case] = &[
     (
         "table_a_double_click_activates_its_row",
         a_double_click_activates_its_row,
+    ),
+    (
+        "table_a_double_click_is_two_clicks_of_one_row",
+        a_double_click_is_two_clicks_of_one_row,
+    ),
+    (
+        "table_a_row_is_activated_at_the_release_on_it",
+        a_row_is_activated_at_the_release_on_it,
+    ),
+    (
+        "table_a_press_on_blank_space_is_no_first_click",
+        a_press_on_blank_space_is_no_first_click,
     ),
     (
         "table_a_hosted_field_keeps_text_focus_and_preedit_out_of_view",
@@ -495,6 +511,206 @@ fn a_double_click_activates_its_row() {
         .borrow()
         .is_empty()));
     assert_eq!(*activated.borrow(), vec![6]);
+}
+
+/// A Ctrl-click next to the selected row makes one range of the two, and
+/// its row is where a Shift-click extends from, also once an edit has made
+/// GTK take the model's anchor.
+fn a_ctrl_click_beside_the_selection_moves_the_anchor_through_an_edit() {
+    let more = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+    let given = more.clone();
+    let mut d = boot(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..20u32).collect::<Vec<_>>());
+                *given.borrow_mut() = Some(rows);
+                Table::new(move || rows.get(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .multi_selection(signal(Vec::<u32>::new()))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    d.click_table_row(id, 3, Modifiers::NONE).unwrap();
+    d.click_table_row(id, 4, Modifiers::CONTROL).unwrap();
+    assert_eq!(selection(&d, id), (vec![range(3, 2)], Some(4)));
+    let rows = more.borrow().expect("built");
+    rows.update(|rows| {
+        rows.remove(0);
+    });
+    d.flush();
+    d.pump(SETTLE);
+    assert_eq!(selection(&d, id), (vec![range(2, 2)], Some(3)));
+    d.click_table_row(id, 6, Modifiers::SHIFT).unwrap();
+    assert_eq!(selection(&d, id), (vec![range(3, 4)], Some(6)));
+}
+
+/// Between two clicks the app takes the row out, and another one comes
+/// under the pointer: the second click selects that one, and does not
+/// activate it. Without the edit the same two clicks activate the row.
+fn a_double_click_is_two_clicks_of_one_row() {
+    for removed in [false, true] {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let heard = activated.clone();
+        let list = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+        let given = list.clone();
+        let mut d = boot(
+            App::new().window(
+                Window::new("Machines", move || {
+                    let rows = signal((0..10u32).collect::<Vec<_>>());
+                    *given.borrow_mut() = Some(rows);
+                    let heard = heard.clone();
+                    Table::new(move || rows.get(), |i: &u32| *i)
+                        .label("Machines")
+                        .column(TableColumn::new("name", "Name", |i: &u32| {
+                            Cell::text(format!("Machine {i}"))
+                        }))
+                        .selection(signal(None::<u32>))
+                        .activation(Activation::DoubleClick)
+                        .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                        .into()
+                })
+                .size(420.0, 400.0),
+            ),
+        );
+        let id = table_of(&d);
+        // Two clicks with a pause between them are a double click here.
+        let settings = gtk4::Settings::default().expect("settings");
+        let usual = settings.gtk_double_click_time();
+        settings.set_gtk_double_click_time(10_000);
+        d.click_table_row(id, 5, Modifiers::NONE).unwrap();
+        if removed {
+            let rows = list.borrow().expect("built");
+            rows.update(|rows| rows.retain(|r| *r != 5));
+            d.flush();
+        }
+        d.pump(SETTLE);
+        let title = d.table_rows(id).unwrap()[5].title.clone();
+        assert_eq!(title, format!("Machine {}", 5 + u32::from(removed)));
+        d.click_table_row(id, 5, Modifiers::NONE).unwrap();
+        d.pump(SETTLE);
+        settings.set_gtk_double_click_time(usual);
+        let expected: &[u32] = if removed { &[] } else { &[5] };
+        assert_eq!(*activated.borrow(), expected, "removed: {removed}");
+        assert_eq!(selection(&d, id), (vec![range(5, 1)], Some(5)));
+    }
+}
+
+/// `count` rows whose activations go to `activated`, and their signal.
+fn activating(
+    count: u32,
+    activation: Activation,
+    activated: &Rc<RefCell<Vec<u32>>>,
+) -> (GtkTestDriver, Signal<Vec<u32>>) {
+    let heard = activated.clone();
+    let list = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+    let given = list.clone();
+    let d = boot(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..count).collect::<Vec<_>>());
+                *given.borrow_mut() = Some(rows);
+                let heard = heard.clone();
+                Table::new(move || rows.get(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .selection(signal(None::<u32>))
+                    .activation(activation)
+                    .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let rows = list.borrow().expect("built");
+    (d, rows)
+}
+
+/// With one click to activate, the app hears of it at the release: never
+/// while the button is down, and not if the pointer has gone to another row
+/// or the row pressed is not there any more.
+fn a_row_is_activated_at_the_release_on_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Meanwhile {
+        Nothing,
+        Drag,
+        Remove,
+        Replace,
+        Move,
+    }
+    use Meanwhile::*;
+    // GTK selects at the release: the first round finds the row there.
+    let mut under = None;
+    for meanwhile in [Nothing, Drag, Remove, Replace, Move] {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let (mut d, rows) = activating(12, Activation::SingleClick, &activated);
+        let id = table_of(&d);
+        let view = d.table_scrolled(id).unwrap();
+        let point = |d: &mut GtkTestDriver, y: f32| {
+            d.pointer_move_over(view.upcast_ref(), 12.0, y).unwrap();
+        };
+        point(&mut d, 115.0);
+        d.pointer_button(1, true).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(*activated.borrow(), [0u32; 0], "the button is down");
+        let at = under.map_or(0, |row: u32| row as usize);
+        match meanwhile {
+            Nothing => {}
+            Drag => point(&mut d, 200.0),
+            Remove => rows.update(|v| {
+                v.remove(at);
+            }),
+            Replace => rows.update(|v| v[at] = 91),
+            Move => rows.update(|v| v.swap(at, 8)),
+        }
+        d.flush();
+        d.pump(SETTLE);
+        assert_eq!(*activated.borrow(), [0u32; 0], "the button is down");
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+        if meanwhile == Nothing {
+            let row = selection(&d, id).1.expect("the click hit no row");
+            assert!((1..8).contains(&row), "row {row} is under the pointer");
+            assert_eq!(*activated.borrow(), [row]);
+            under = Some(row);
+        } else {
+            assert_eq!(*activated.borrow(), [0u32; 0], "{meanwhile:?}");
+        }
+    }
+}
+
+/// A press on the blank space below the rows, and rows come under the
+/// pointer before the next one: GTK counts two, the row was clicked once.
+fn a_press_on_blank_space_is_no_first_click() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let (mut d, rows) = activating(1, Activation::DoubleClick, &activated);
+    let id = table_of(&d);
+    let settings = gtk4::Settings::default().expect("settings");
+    let usual = settings.gtk_double_click_time();
+    settings.set_gtk_double_click_time(10_000);
+    let view = d.table_scrolled(id).unwrap();
+    let click = |d: &mut GtkTestDriver| {
+        d.pointer_move_over(view.upcast_ref(), 12.0, 115.0).unwrap();
+        d.pointer_button(1, true).unwrap();
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+    };
+    click(&mut d);
+    assert_eq!(selection(&d, id), (vec![], None), "it was on a row");
+    rows.set((0..12).collect());
+    d.flush();
+    d.pump(SETTLE);
+    click(&mut d);
+    settings.set_gtk_double_click_time(usual);
+    let row = selection(&d, id).1.expect("the second click hit no row");
+    assert_eq!(*activated.borrow(), [0u32; 0], "row {row} was clicked once");
 }
 
 // ---------------------------------------------------------------------------
