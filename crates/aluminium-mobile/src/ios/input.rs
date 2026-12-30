@@ -557,6 +557,18 @@ impl Shared {
         self.widgets.borrow()[&first.0].input.modal.then_some(first)
     }
 
+    /// The focused text control of `window`, with the input method not
+    /// composing in it, and what the text is typed into.
+    pub(super) fn editor_in(&self, window: WindowId) -> Option<(WidgetKind, Retained<UIView>)> {
+        let id = self.focused.get()?;
+        if !self.order(window).contains(&id) {
+            return None;
+        }
+        let widgets = self.widgets.borrow();
+        let entry = widgets.get(&id.0).filter(|entry| !entry.marked())?;
+        Some((entry.kind, entry.editor()?))
+    }
+
     pub(super) fn key_press(self: &Rc<Self>, window: WindowId, key: Key, mods: Modifiers) -> bool {
         // UIKit gives a dialog its keys itself.
         if self.is_covered(window) {
