@@ -60,8 +60,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOPMOST, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    WM_SYSCOMMAND,
+    GetDlgCtrlID, SetWindowPos, BN_CLICKED, HWND_TOPMOST, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, WM_SYSCOMMAND,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -1186,7 +1186,11 @@ impl BackendTestDriver for Win32TestDriver {
                 // inactive dialog-style window (one created later is
                 // active).
                 activate_root(hwnd);
-                self.press_button(hwnd);
+                if kind == K::Button && self.composes() {
+                    self.press_without_focus(hwnd);
+                } else {
+                    self.press_button(hwnd);
+                }
             }
             (NativeAction::SetText(text), K::TextInput | K::SecureInput | K::NumberInput) => {
                 self.type_into(hwnd, &text);
@@ -1340,6 +1344,27 @@ impl BackendTestDriver for Win32TestDriver {
 }
 
 impl Win32TestDriver {
+    /// Whether a composition is open in some text field.
+    fn composes(&self) -> bool {
+        let st = self.session.shared.state.borrow();
+        st.widgets.values().any(|w| w.composing)
+    }
+
+    /// Tell the app of a press on a live button that leaves the focus where
+    /// it is. A pointer's would take it, and end the composition that a
+    /// scenario goes on with; the reference's takes none either.
+    fn press_without_focus(&self, hwnd: HWND) {
+        // SAFETY: the button's own notification, to its live parent.
+        unsafe {
+            if let Ok(parent) = GetParent(hwnd) {
+                let what = (BN_CLICKED as usize) << 16 | (GetDlgCtrlID(hwnd) as usize & 0xFFFF);
+                let from = LPARAM(hwnd.0 as isize);
+                SendMessageW(parent, WM_COMMAND, Some(WPARAM(what)), Some(from));
+            }
+        }
+        super::dispatch::pump(&self.session.shared);
+    }
+
     /// Press and release a live button with `BM_CLICK`, as a pointer click:
     /// the focus the press gives it is reported as a press's, which does
     /// not scroll it into view (R5-W1), as a real click delivered through
