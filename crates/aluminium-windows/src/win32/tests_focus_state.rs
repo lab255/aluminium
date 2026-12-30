@@ -24,6 +24,7 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId;
 use windows::Win32::UI::Accessibility::{
     AccessibleObjectFromWindow, CUIAutomation, IAccessible, IUIAutomation, IUIAutomationElement,
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
@@ -44,7 +45,8 @@ struct Element {
     /// Its window, or that of the control it is a part of.
     hwnd: isize,
     name: String,
-    control: String,
+    /// Its control type, a number: the type has a name in the user's language.
+    control: i32,
     focused: bool,
     focusable: bool,
     enabled: bool,
@@ -115,7 +117,7 @@ impl Reader {
                 elements.push(Element {
                     hwnd: f[1].parse().unwrap(),
                     name: f[2].to_string(),
-                    control: f[3].to_string(),
+                    control: f[3].parse().unwrap(),
                     focused: f[4] == "1",
                     focusable: f[5] == "1",
                     enabled: f[6] == "1",
@@ -197,7 +199,7 @@ fn print_tree(walker: &IUIAutomationTreeWalker, element: &IUIAutomationElement, 
         println!(
             "\n{ELEMENT}\t{hwnd}\t{}\t{}\t{}\t{}\t{}\t{toggled}\t{selected}\t{state}",
             element.CurrentName().unwrap_or_default(),
-            element.CurrentLocalizedControlType().unwrap_or_default(),
+            element.CurrentControlType().map_or(0, |t| t.0),
             flag(element.CurrentHasKeyboardFocus()),
             flag(element.CurrentIsKeyboardFocusable()),
             flag(element.CurrentIsEnabled()),
@@ -360,38 +362,50 @@ fn a_selected_combo_box_says_whether_its_list_is_open() {
 fn an_unavailable_day_with_the_focus_is_focusable() {
     let name = "win32::tests_focus_state::an_unavailable_day_with_the_focus_is_focusable";
     in_a_child(name, || {
-        let day = |d| Date::new(2026, 3, d).unwrap();
-        let mut driver = start(super::tests::window(move || {
-            Column::new()
-                .child(TextInput::new().a11y_label("Field"))
-                .child(
-                    DatePicker::new(signal(day(5)))
-                        .range(day(1)..=day(6))
-                        .style(DatePickerStyle::Calendar),
-                )
-                .into()
-        }));
-        let main = driver.window_hwnd(W).unwrap();
-        let mut reader = Reader::start();
-        driver.perform(nth(&driver, WidgetKind::TextInput, 0), NativeAction::Focus);
-        driver.pump(SETTLE);
-        // Back from the first stop, past the calendar's two buttons.
-        for _ in 0..3 {
-            driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
-            driver.pump(SETTLE);
-        }
-        for (date, enabled) in [("5", true), ("6", true), ("7", false), ("8", false)] {
-            let (now, session) = reader.read(&mut driver, main);
-            let named = format!("{date} March 2026");
-            let e = now.iter().find(|e| e.name == named).unwrap();
-            assert_eq!((e.focused, session), (true, e.hwnd), "{}", list(&now));
-            assert_eq!((e.enabled, e.focusable), (enabled, true), "{e:?}");
-            driver
-                .key_press(W, Key::ArrowRight, Modifiers::NONE)
-                .unwrap();
-            driver.pump(SETTLE);
+        for name in [None, Some("en-GB"), Some("en-US"), Some("de-DE")] {
+            super::locale::simulate(name);
+            arrows_past_the_last_day();
         }
     });
+}
+
+fn arrows_past_the_last_day() {
+    let day = |d| Date::new(2026, 3, d).unwrap();
+    let mut driver = start(super::tests::window(move || {
+        Column::new()
+            .child(TextInput::new().a11y_label("Field"))
+            .child(
+                DatePicker::new(signal(day(5)))
+                    .range(day(1)..=day(6))
+                    .style(DatePickerStyle::Calendar),
+            )
+            .into()
+    }));
+    let main = driver.window_hwnd(W).unwrap();
+    let mut reader = Reader::start();
+    driver.perform(nth(&driver, WidgetKind::TextInput, 0), NativeAction::Focus);
+    driver.pump(SETTLE);
+    // Back from the first stop, past the calendar's two buttons.
+    for _ in 0..3 {
+        driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
+        driver.pump(SETTLE);
+    }
+    for (date, enabled) in [(5, true), (6, true), (7, false), (8, false)] {
+        let (now, session) = reader.read(&mut driver, main);
+        let named = name_of(day(date));
+        let e = now.iter().find(|e| e.name == named).unwrap();
+        assert_eq!((e.focused, session), (true, e.hwnd), "{}", list(&now));
+        assert_eq!((e.enabled, e.focusable), (enabled, true), "{e:?}");
+        driver
+            .key_press(W, Key::ArrowRight, Modifiers::NONE)
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+}
+
+/// What a calendar calls `day`, in the user's language or the simulated one.
+fn name_of(day: Date) -> String {
+    super::locale::current().long_date(day)
 }
 
 /// The window that has the keyboard's focus.
@@ -408,8 +422,12 @@ fn another_process_is_told_which_drawn_control_has_the_focus() {
     let name =
         "win32::tests_focus_state::another_process_is_told_which_drawn_control_has_the_focus";
     in_a_child(name, || {
+        // The runner's, where a date is written another way than in Britain.
+        super::locale::simulate(Some("en-US"));
         let on = signal(true);
         let mut driver = start(app(on));
+        let fifth = name_of(Date::new(2026, 3, 5).unwrap());
+        let fifth = fifth.as_str();
         let other = nth(&driver, WidgetKind::TextInput, 1);
         let main = driver.window_hwnd(W).unwrap();
         let mut reader = Reader::start();
@@ -435,7 +453,7 @@ fn another_process_is_told_which_drawn_control_has_the_focus() {
             ("Left", true, true, None, Some(true)),
             ("Right", true, true, None, Some(false)),
             ("Card", true, true, None, None),
-            ("5 March 2026", true, true, None, None),
+            (fifth, true, true, None, None),
             ("Native", true, true, None, None),
             ("Ticked", true, true, Some(true), None),
         ] {
@@ -458,7 +476,7 @@ fn another_process_is_told_which_drawn_control_has_the_focus() {
             for (now, then) in now.iter().zip(&still) {
                 // A calendar has one stop, which moves.
                 let (mut now, mut then) = (now.unfocused(), then.clone());
-                if now.control == "button" {
+                if now.control == UIA_ButtonControlTypeId.0 {
                     (now.focusable, then.focusable) = (true, true);
                 }
                 if now != then {
@@ -483,7 +501,7 @@ fn another_process_is_told_which_drawn_control_has_the_focus() {
             driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
             driver.pump(SETTLE);
         }
-        let day = one(&at_first, "5 March 2026").hwnd;
+        let day = one(&at_first, fifth).hwnd;
         assert_eq!(focus(), day);
         for key in [Key::ArrowRight, Key::ArrowDown] {
             driver.key_press(W, key, Modifiers::NONE).unwrap();
