@@ -1,6 +1,6 @@
 //! Labels and text entry: `Label`, `TextInput`, `SecureInput`, `TextArea`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
@@ -8,7 +8,7 @@ use aluminium_core::protocol::{
     Truncation, WidgetId,
 };
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak as ObjcWeak};
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
 use objc2::{
     define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
@@ -17,11 +17,12 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSControl, NSEvent, NSFocusRingType, NSFontAttributeName,
     NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSResponder,
     NSScrollView, NSSearchField, NSSecureTextField, NSSecureTextFieldCell, NSText, NSTextAlignment,
-    NSTextField, NSTextFieldCell, NSTextInputClient, NSTextView, NSView,
+    NSTextDelegate, NSTextDidChangeNotification, NSTextField, NSTextFieldCell, NSTextInputClient,
+    NSTextView, NSView,
 };
 use objc2_foundation::{
-    ns_string, NSAttributedString, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRange,
-    NSRect, NSSize, NSString,
+    ns_string, NSAttributedString, NSDictionary, NSNotification, NSObject, NSObjectProtocol,
+    NSPoint, NSRange, NSRect, NSSize, NSString, NSUndoManager,
 };
 
 use super::app::Shared;
@@ -165,6 +166,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 // Same rule for the text area.
                 NativeWidget::TextArea { text: view, .. } if view.string().to_string() != text => {
                     view.setString(&NSString::from_str(&text));
+                    if let Some(view) = view.downcast_ref::<AluTextView>() {
+                        view.forget_history();
+                    }
                 }
                 _ => {}
             }
@@ -647,6 +651,13 @@ pub(super) struct AluTextViewIvars {
     /// `Prop::TextTabKey` of a text area. A field editor has no choice to
     /// make: AppKit moves on from it.
     tab_key: Cell<TextTabKey>,
+    /// What the user can undo in a text area; see [`AluTextView::history`].
+    history: OnceCell<Retained<NSUndoManager>>,
+    /// Whether the delegate has heard of a change since this was cleared.
+    told: Cell<bool>,
+    /// The history is of another text, and goes once the change it is
+    /// making is over.
+    stale: Cell<bool>,
 }
 
 define_class!(
@@ -740,15 +751,122 @@ define_class!(
     }
 );
 
+struct TextHistoryIvars {
+    view: ObjcWeak<AluTextView>,
+}
+
+define_class!(
+    // SAFETY: NSUndoManager has no subclassing requirements; `TextHistory`
+    // has no `Drop` impl.
+    #[unsafe(super = NSUndoManager)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTextHistory"]
+    #[ivars = TextHistoryIvars]
+    /// A text area's undo manager. AppKit sends no `textDidChange:` for what
+    /// is undone in a text view that is not being edited; this one does.
+    struct TextHistory;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for TextHistory {}
+
+    impl TextHistory {
+        // SAFETY: overrides the NSUndoManager method with the same signature.
+        #[unsafe(method(undoNestedGroup))]
+        fn undo_nested_group(&self) {
+            // SAFETY: the superclass implementation, no arguments.
+            self.telling(|| unsafe { msg_send![super(self), undoNestedGroup] });
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(redo))]
+        fn redo(&self) {
+            // SAFETY: the superclass implementation, no arguments.
+            self.telling(|| unsafe { msg_send![super(self), redo] });
+        }
+    }
+);
+
+impl TextHistory {
+    fn new(view: &AluTextView) -> Retained<Self> {
+        let this = Self::alloc(view.mtm()).set_ivars(TextHistoryIvars {
+            view: ObjcWeak::new(view),
+        });
+        // SAFETY: `NSUndoManager`'s initializer, called on an allocated
+        // instance with initialized ivars.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Run `change`, AppKit's undo or redo, and tell the text view's delegate
+    /// of it when AppKit has not.
+    fn telling(&self, change: impl FnOnce()) {
+        let Some(view) = self.ivars().view.load() else {
+            return change();
+        };
+        let before = view.string().to_string();
+        view.ivars().told.set(false);
+        change();
+        let missed = !view.ivars().told.get() && view.string().to_string() != before;
+        if let Some(delegate) = view.delegate().filter(|_| missed) {
+            // SAFETY: the notification's name and object are those of the one
+            // AppKit sends.
+            let notification = unsafe {
+                NSNotification::notificationWithName_object(
+                    NSTextDidChangeNotification,
+                    Some(&view),
+                )
+            };
+            delegate.textDidChange(&notification);
+        }
+        if view.ivars().stale.get() {
+            view.forget_history();
+        }
+    }
+}
+
 impl AluTextView {
     pub(super) fn new(mtm: MainThreadMarker, shared: Weak<Shared>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(AluTextViewIvars {
             shared,
             tab_key: Cell::default(),
+            history: OnceCell::new(),
+            told: Cell::new(false),
+            stale: Cell::new(false),
         });
         // SAFETY: `NSTextView`'s designated initializer, called on an
         // allocated instance with initialized ivars.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// A text area's own undo manager; `None` in a field editor, whose edits
+    /// the window's has until the field loses the focus. A text area's stay
+    /// for as long as it lives, and in the window's any Undo in the window
+    /// would take them back: one behind a dialog, or in another field.
+    pub(super) fn history(&self) -> Option<Retained<NSUndoManager>> {
+        if self.isFieldEditor() {
+            return None;
+        }
+        let new = || TextHistory::new(self).into_super();
+        Some(self.ivars().history.get_or_init(new).clone())
+    }
+
+    /// The app has set the text. AppKit's edits are positions in the text
+    /// before: undoing one would fail with an exception, or change some
+    /// other place.
+    fn forget_history(&self) {
+        let Some(history) = self.ivars().history.get() else {
+            return;
+        };
+        let busy = history.isUndoing() || history.isRedoing();
+        self.ivars().stale.set(busy);
+        if !busy {
+            self.breakUndoCoalescing();
+            history.removeAllActions();
+        }
+    }
+
+    /// The delegate has heard of a change (see [`TextHistory`]).
+    pub(super) fn told(&self) {
+        self.ivars().told.set(true);
     }
 
     /// What Tab does here; `None` in a field editor, whose Tab is AppKit's.

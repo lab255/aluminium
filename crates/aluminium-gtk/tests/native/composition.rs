@@ -13,13 +13,15 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::TextTabKey;
-use aluminium_core::view::{show_modal_overlay, LogHandle, LogView, OverlayPlacement};
+use aluminium_core::view::{
+    show_modal_overlay, LogHandle, LogView, OverlayHandle, OverlayPlacement,
+};
 use aluminium_core::{AluError, Event, TextEdit, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::{GtkBackend, GtkTestDriver};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -70,6 +72,10 @@ pub const CASES: &[Case] = &[
     (
         "tab_from_an_editor_stays_in_the_modal_surface",
         tab_from_an_editor_stays_in_the_modal_surface,
+    ),
+    (
+        "the_menu_edits_nothing_behind_a_dialog",
+        the_menu_edits_nothing_behind_a_dialog,
     ),
     (
         "tab_leaves_an_editor_in_a_cell_of_a_table",
@@ -883,6 +889,59 @@ fn editor_in_a_modal(tab: Option<TextTabKey>) -> App {
         })
         .size(400.0, 300.0),
     )
+}
+
+/// A dialog with nothing that takes the focus leaves it in the field behind,
+/// but the menu's Select All and Delete do nothing there until it closes.
+fn the_menu_edits_nothing_behind_a_dialog() {
+    let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let (open, close) = (shown.clone(), shown.clone());
+    let app = App::new()
+        .window(Window::new("Menu", move || {
+            let open = open.clone();
+            let show = move || {
+                let notice = || Text::new("Notice").into();
+                let notice = show_modal_overlay(OverlayPlacement::Center, notice);
+                *open.borrow_mut() = Some(notice);
+            };
+            let open = Button::new("Open").shortcut(Shortcut::new(Key::F(5), Modifiers::NONE));
+            let field = TextInput::new();
+            Column::new().child(field).child(open.on_click(show)).into()
+        }))
+        .menu_bar(move || {
+            let close = close.clone();
+            let close = MenuItem::new("Close", move || {
+                let notice = close.borrow_mut().take();
+                notice.unwrap().close();
+            });
+            let edit = Menu::new("Edit").item(close);
+            let edit = edit.item(MenuItem::role(MenuRole::SelectAll));
+            MenuBar::new().menu(edit.item(MenuItem::role(MenuRole::Delete)))
+        });
+    let mut driver = boot(app);
+    let field = only(&driver, WidgetKind::TextInput);
+    driver.perform(field, NativeAction::Focus);
+    driver.type_text(MAIN, "kept");
+    driver.pump(SETTLE);
+    assert_eq!(text_of(&driver, field), "kept");
+    let edit = |driver: &mut GtkTestDriver| {
+        for item in ["Select All", "Delete"] {
+            driver.choose_menu_item(MAIN, &["Edit", item]).unwrap();
+            driver.pump(SETTLE);
+        }
+    };
+    driver.key_press(MAIN, Key::F(5), Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert!(shown.borrow().is_some(), "no dialog");
+    assert_eq!(driver.focused(), Some(field));
+    edit(&mut driver);
+    assert_eq!(text_of(&driver, field), "kept", "behind the dialog");
+    let close = driver.choose_menu_item(MAIN, &["Edit", "Close"]);
+    close.unwrap();
+    driver.pump(SETTLE);
+    assert!(shown.borrow().is_none(), "the dialog stays");
+    edit(&mut driver);
+    assert_eq!(text_of(&driver, field), "");
 }
 
 /// A table of three rows, each a field, a text area of `tab` and a field,

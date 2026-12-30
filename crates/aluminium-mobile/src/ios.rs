@@ -420,6 +420,8 @@ struct Shared {
     page_dialogs_due: Cell<bool>,
     /// What had the focus before a page's `prompt`.
     kept_focus: kept_focus::KeptFocus,
+    /// What had the keyboard before a dialog of the app's.
+    set_aside: kept_focus::SetAside,
     /// A `prompt` is taking it right now.
     taking_focus: Cell<bool>,
     timers: RefCell<HashMap<u64, Retained<objc2_foundation::NSTimer>>>,
@@ -577,6 +579,7 @@ impl Shared {
             page_dialogs: RefCell::default(),
             page_dialogs_due: Cell::new(false),
             kept_focus: RefCell::default(),
+            set_aside: RefCell::default(),
             taking_focus: Cell::new(false),
             timers: RefCell::default(),
             system_appearance: Cell::new(test_driver.then_some(Appearance::Light)),
@@ -655,6 +658,11 @@ impl Shared {
                         }
                         continue;
                     }
+                }
+                self.keep_in_reach();
+                // A field says what was typed as it loses the keyboard.
+                if !self.pending_events.borrow().is_empty() {
+                    continue;
                 }
                 break;
             };
@@ -2345,8 +2353,9 @@ impl EventProxy {
                 if !focused {
                     state.edited(id);
                 }
-                // A page's `prompt` only borrows the focus.
-                if focused || !state.is_kept(sender) {
+                // A page's `prompt` only borrows the focus, and so does a
+                // dialog of the app's in which nothing can have it.
+                if focused || !(state.is_kept(sender) || state.is_set_aside(sender)) {
                     state.focus_changed(id, focused);
                 }
             }

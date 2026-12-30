@@ -151,6 +151,8 @@ the contract's invariants on every batch.
   mappings.
 * [docs/TYPESCRIPT.md](docs/TYPESCRIPT.md) — the TS runtime, `alu` CLI, and
   editor setup.
+* [docs/WINUI.md](docs/WINUI.md) — packaging WinUI's runtime beside an app
+  (the backend that will use it is not released).
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a

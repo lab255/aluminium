@@ -24,6 +24,7 @@ mod macos {
     mod announce;
     mod app_menu;
     mod appearance;
+    mod behind;
     mod cell_grid;
     mod chrome;
     mod colors;
@@ -147,6 +148,7 @@ mod macos {
         tests.extend_from_slice(context_menu::TESTS);
         tests.extend_from_slice(date_picker::TESTS);
         tests.extend_from_slice(dialogs::TESTS);
+        tests.extend_from_slice(behind::TESTS);
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(fonts::TESTS);
         tests.extend_from_slice(hooks::TESTS);
@@ -218,7 +220,10 @@ mod macos {
         let mut leftovers = common::Leftovers::default();
         for (name, test) in &selected {
             watchdog.watch(Some(name));
-            let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
+            // What AppKit autoreleased in it, whole windows among it, goes with
+            // it, as at the end of an event in an app.
+            let passed =
+                objc2::rc::autoreleasepool(|_| catch_unwind(AssertUnwindSafe(test)).is_ok());
             watchdog.watch(None);
             // Its driver is gone, and so must everything it put on screen
             // be: the next tests ask AppKit for this app's windows.
