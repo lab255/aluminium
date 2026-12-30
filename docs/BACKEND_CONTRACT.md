@@ -638,9 +638,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
    order (themed buttons carry their shortcut so). Without the capability
    the core sends none on a surface, and under `ControlStyle::Auto` keeps a
    button with a shortcut native.
-   Buttons in the cells of a table count too, here and in step 4, in reading
-   order, where the table is. On macOS those of the rows in view do. (Win32
-   does not look in cells yet.)
+   Buttons in the cells of a table count too, here and in step 4, where the
+   table is, in reading order: those of the rows in view, if only in part.
+   Rows kept ready outside the view don't count. (Where a table is composed,
+   as on iPad, its rows are in a scroll view, and all of them count.)
    Then **menu shortcuts**: the first enabled menu bar item whose shortcut
    matches is chosen (see
    [Menu shortcuts in keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch)).
@@ -685,11 +686,13 @@ consumes it ends dispatch. "Plain" means no modifiers.
    inert until it closes. A control behind the dialog that still has
    focus gets no key at all (step 2 is skipped for it, so Return does not
    press a focused button or submit a field beneath the dialog), and the
-   key goes on to the dialog's roles. That holds for every way the platform
-   has to a focused control: its Edit menu, an input method. (AppKit gives
-   those to the first responder, so there a control behind a dialog is none
-   until the dialog closes. It keeps the focus for the core, and has its
-   selection back.) Where nothing in the dialog has the focus, what the user
+   key goes on to the dialog's roles. That is meant for every way the platform
+   has to a focused control: its Edit menu, an input method. (AppKit and
+   UIKit give those to the first responder, so there a control behind a
+   dialog is none until the dialog closes. It keeps the focus for the core;
+   on macOS it has its selection back. GTK and Win32 let no key and no menu
+   item through, but an input method, its emoji panel included, still
+   writes there.) Where nothing in the dialog has the focus, what the user
    types goes on macOS to the dialog's first text field, after what is there,
    and Tab to its first control; without a field the key does nothing.
    One key has one owner: if a handler

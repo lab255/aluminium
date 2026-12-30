@@ -359,7 +359,18 @@ pub(super) fn document_order(
         return Vec::new();
     };
     let mut out = Vec::new();
-    walk(&state, &root, visible_only, &mut out);
+    walk(&state, &root, visible_only, false, &mut out);
+    out
+}
+
+/// The visible widgets of [`document_order`], without those in the rows a
+/// table keeps ready outside its view.
+pub(super) fn order_in_view(shared: &Shared, window: WindowId) -> Vec<WidgetId> {
+    let state = shared.state.borrow();
+    let mut out = Vec::new();
+    if let Some(entry) = state.windows.get(&window) {
+        walk(&state, &entry.root, true, true, &mut out);
+    }
     out
 }
 
@@ -367,6 +378,7 @@ fn walk(
     state: &State,
     canvas: &super::canvas::Canvas,
     visible_only: bool,
+    rows_in_view: bool,
     out: &mut Vec<WidgetId>,
 ) {
     for child in canvas.children() {
@@ -397,13 +409,13 @@ fn walk(
             .filter_map(|parent| entry.native.child_canvas(parent))
             .collect();
         if let super::native::Native::Table(table) = &entry.native {
-            contents.extend(table.hosts_in_order());
+            contents.extend(table.hosts_in_order(rows_in_view));
         }
         for content in contents {
             if visible_only && !content.is_visible() {
                 continue;
             }
-            walk(state, &content, visible_only, out);
+            walk(state, &content, visible_only, rows_in_view, out);
         }
     }
 }

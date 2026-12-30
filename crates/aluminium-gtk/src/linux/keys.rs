@@ -682,13 +682,16 @@ fn still_focused(shared: &Shared, id: WidgetId) -> bool {
     has_focus && focus::can_take_focus(entry)
 }
 
-/// The visible widgets of `window` in document order, only those in `scope`
+/// The widgets of `window` whose keys count, in document order: the visible
+/// ones, in tables only those of the rows in view, and only those in `scope`
 /// when there is one.
 fn in_order(shared: &Shared, window: WindowId, scope: Option<&Scope>) -> Vec<WidgetId> {
-    match scope {
-        Some(scope) => scope.reach.clone(),
-        None => focus::document_order(shared, window, true),
+    let mut order = focus::order_in_view(shared, window);
+    if let Some(scope) = scope {
+        let modal = order.iter().position(|id| *id == scope.modal);
+        order.drain(..modal.unwrap_or(order.len()));
     }
+    order
 }
 
 /// The visible, enabled buttons of `window` (in `scope` when there is one),
