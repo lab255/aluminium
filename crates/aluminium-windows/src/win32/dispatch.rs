@@ -58,6 +58,77 @@ pub(super) fn dispatch_event(shared: &Rc<Shared>, event: Event) {
     pump(shared);
 }
 
+/// Queue `event` and return: it is delivered after the message being handled,
+/// whoever sent that message. For what a field tells from the middle of
+/// something else: a focus change, or an input method's call.
+pub(super) fn queue_event(shared: &Shared, event: Event) {
+    if shared.quit.get() {
+        return;
+    }
+    shared.pending.borrow_mut().push_back(event);
+    wake_for_pending(shared);
+}
+
+/// The loop comes to what is in `pending`, though the message that put it
+/// there was sent from outside and the loop has none to go on with. A
+/// dispatch in progress comes to it by itself.
+fn wake_for_pending(shared: &Shared) {
+    let waits = !shared.dispatching.get() && shared.leaving.get() == 0;
+    if waits && !shared.pending.borrow().is_empty() {
+        wake_loop(shared);
+    }
+}
+
+/// A field is losing the focus (`WM_KILLFOCUS`): for the guard's lifetime
+/// events are queued and nothing is delivered. Windows is in the middle of the
+/// focus change, so an app's handler that ran now, and moved the focus itself,
+/// would be overruled by what Windows has yet to do.
+pub(super) struct Leaving<'a> {
+    shared: &'a Shared,
+}
+
+impl<'a> Leaving<'a> {
+    pub(super) fn enter(shared: &'a Shared) -> Self {
+        shared.leaving.set(shared.leaving.get() + 1);
+        Leaving { shared }
+    }
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.shared.leaving.set(self.shared.leaving.get() - 1);
+        wake_for_pending(self.shared);
+    }
+}
+
+/// `event` as the core gets it, now that its turn has come. What the app wrote
+/// into a field while the field's last word was still in the queue has waited
+/// for it (`widgets.rs`, `command_bar.rs`), as it does during a composition:
+/// the user's committed text or number wins, and a cancelled composition
+/// leaves the app's. `None` when that is all there is to it.
+fn when_told(shared: &Rc<Shared>, event: Event) -> Option<Event> {
+    match event {
+        Event::TextEdited(edit) if !edit.composing => {
+            let mut st = shared.state.borrow_mut();
+            let held = st.widgets.get_mut(&edit.id.0).is_some_and(|w| {
+                std::mem::take(&mut w.end_queued) && !w.composing && w.held_text.take().is_some()
+            });
+            let discarded = edit.discarded_text || held;
+            Some(Event::TextEdited(edit.discarded_text(discarded)))
+        }
+        Event::ValueChanged { id, .. } => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.value_queued = false;
+            }
+            Some(event)
+        }
+        Event::ToolbarSearchChanged { window, item, .. } => {
+            super::command_bar::search_told(shared, window, item).then_some(event)
+        }
+        event => Some(event),
+    }
+}
+
 /// Marks the core as mid-dispatch (`Shared::dispatching`) for the guard's
 /// lifetime and restores the previous state when dropped — on unwind too,
 /// so a panicking app handler (caught at the window procedure boundary)
@@ -85,13 +156,16 @@ impl Drop for Dispatching<'_> {
 /// (WAVE6.md §2.1), then the windows the batches created, then focus reports
 /// (`focus.rs`), until there is nothing left.
 pub(super) fn pump(shared: &Rc<Shared>) {
-    if shared.dispatching.get() {
+    if shared.dispatching.get() || shared.leaving.get() > 0 {
         return;
     }
     let _dispatching = Dispatching::enter(shared);
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
         let batch = if let Some(event) = next {
+            let Some(event) = when_told(shared, event) else {
+                continue;
+            };
             handle(shared, event)
         } else if menus::take_bar_ended(shared) {
             shared.core.menu_bar_closed()

@@ -156,6 +156,8 @@ mod tests_input_contexts;
 #[cfg(test)]
 mod tests_interaction;
 #[cfg(test)]
+mod tests_leaving;
+#[cfg(test)]
 mod tests_lifecycle;
 #[cfg(test)]
 mod tests_list_focus;
@@ -391,6 +393,7 @@ impl Session {
             cut: Default::default(),
             printing: Cell::new(false),
             dispatching: Cell::new(false),
+            leaving: Cell::new(0),
             pending: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
@@ -655,6 +658,12 @@ fn release_leftovers(shared: &Rc<Shared>) {
 /// dispatched as usual. Focus changes are reported afterwards. A panic caught in any window procedure becomes the
 /// session's error and stops the loop.
 fn process_message(shared: &Rc<Shared>, msg: &MSG) {
+    // What a message from outside left behind (the focus going to another
+    // app) came before this one.
+    if !shared.pending.borrow().is_empty() {
+        pump(shared);
+        absorb_panic(shared);
+    }
     let _delivering = drawn_menu::Delivering::enter();
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).

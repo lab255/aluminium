@@ -26,7 +26,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
-use super::dispatch::dispatch_event;
+use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::procs::{guarded, panicked, usable};
 use super::state::Shared;
 use super::widgets::{commit_number_edit, get_window_text};
@@ -169,6 +169,8 @@ unsafe fn edit_subclass(
             OnEnter::Run(f) => Some(f),
             OnEnter::Stock => None,
         };
+        // Nothing of the app's runs until this message is done with.
+        let _leaving = (shared.as_deref().filter(|_| msg == WM_KILLFOCUS)).map(Leaving::enter);
         let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
             // alert disabled. The backend's own come under `suppress`, and
@@ -544,23 +546,25 @@ fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
 /// `cancelled` if the input method delivered no result string (the core
 /// then applies the held write; after a commit the user's text wins).
 fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
-    let (was, held, kind, committed) = {
+    let (held, kind, committed) = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let was = std::mem::replace(&mut w.composing, false);
         let committed = std::mem::replace(&mut w.ime_result, false);
-        (was, w.held_text.take(), w.kind, committed)
+        if !was {
+            return;
+        }
+        w.end_queued = true;
+        (w.held_text.take(), w.kind, committed)
     };
-    if !was {
-        return;
-    }
     let mut text = get_window_text(hwnd);
     if kind == WidgetKind::TextArea {
         text = text.replace("\r\n", "\n");
     }
-    dispatch_event(
+    // An input method may be in the middle of a call of its own.
+    queue_event(
         shared,
         Event::TextEdited(
             TextEdit::new(id, text)
@@ -575,7 +579,7 @@ fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
 /// tell the window that has the focus now), or the app's writes would wait for
 /// its end for good. A number field that was composing commits now, when it has
 /// the whole text (`EN_KILLFOCUS` waited, `procs.rs`); one that has committed
-/// has no edit left.
+/// has no edit left. The app hears of both after the message.
 fn left(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
     end_composition(shared, id, hwnd);
     commit_number_edit(shared, id);

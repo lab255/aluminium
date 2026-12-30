@@ -875,7 +875,11 @@ which does so itself.
 input method says so to that input: some tell the end to whatever has the
 focus next. The end is reported once, and before the focus is. A number
 input, which commits when it loses the focus, commits then once, with the
-text the composition left.
+text the composition left. The app hears of all this when the focus change is
+done, not in the middle of it: its handler may move the focus itself. A `Text`
+that arrives before the core has heard the end is held like one during the
+composition, and a `Value` that arrives before it has heard a committed number
+is dropped: the user's number is the later one.
 
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
