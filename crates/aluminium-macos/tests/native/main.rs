@@ -220,7 +220,10 @@ mod macos {
         let mut leftovers = common::Leftovers::default();
         for (name, test) in &selected {
             watchdog.watch(Some(name));
-            let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
+            // What AppKit autoreleased in it, whole windows among it, goes with
+            // it, as at the end of an event in an app.
+            let passed =
+                objc2::rc::autoreleasepool(|_| catch_unwind(AssertUnwindSafe(test)).is_ok());
             watchdog.watch(None);
             // Its driver is gone, and so must everything it put on screen
             // be: the next tests ask AppKit for this app's windows.

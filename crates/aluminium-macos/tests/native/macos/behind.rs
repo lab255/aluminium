@@ -776,7 +776,7 @@ fn a_text_the_app_sets_has_no_old_edits_to_undo() {
         clear.into()
     };
     let (mut driver, window) = covered(behind, content);
-    let both = |driver: &MacosTestDriver| {
+    let both = |driver: &MacosTestDriver, value: Signal<String>| {
         let native = text(driver, "behind");
         assert_eq!(native, value.get_untracked());
         native
@@ -788,34 +788,35 @@ fn a_text_the_app_sets_has_no_old_edits_to_undo() {
     click(&mut driver, "Done");
     assert!(!edit_menu(false).0);
     undo(&mut driver, &window, Sender::Key, false);
-    assert_eq!(both(&driver), "");
+    assert_eq!(both(&driver, value), "");
     press(&mut driver, &window, "y", 16, PLAIN);
-    assert_eq!(both(&driver), "y");
+    assert_eq!(both(&driver, value), "y");
     undo(&mut driver, &window, Sender::Key, false);
-    assert_eq!(both(&driver), "");
+    assert_eq!(both(&driver, value), "");
     drop(driver);
 
-    // An app that has every edit end in a dot.
-    let value = signal("one.".to_string());
+    // An app that takes no text without an "x": it answers the Undo.
+    let value = signal("seed".to_string());
     let behind = move || {
         let area = TextArea::new().a11y_label("behind");
+        let answer = |to: String| if to.contains('x') { to } else { "-".into() };
         let area = area.text(move || value.get());
-        area.on_input(move |to| value.set(format!("{}.", to.replace('.', ""))))
-            .into()
+        area.on_input(move |to| value.set(answer(to))).into()
     };
     let (mut driver, window) = covered(behind, || Text::new("Notice").into());
-    let id = enter(&mut driver, &window, "behind");
+    enter(&mut driver, &window, "behind");
     press(&mut driver, &window, "x", 7, PLAIN);
-    press(&mut driver, &window, "y", 16, PLAIN);
-    let view = driver.input_view(id).unwrap();
-    let history = view.undoManager().expect("a history");
-    for _ in 0..3 {
-        undo(&mut driver, &window, Sender::Key, false);
-        history.undo();
-        undo(&mut driver, &window, Sender::Key, true);
-        driver.pump(SETTLE);
-        assert_eq!(text(&driver, "behind"), value.get_untracked());
-        press(&mut driver, &window, "z", 6, PLAIN);
-        assert!(value.get_untracked().contains('z'));
+    assert!(value.get_untracked().contains('x'));
+    undo(&mut driver, &window, Sender::Key, false);
+    for redo in [true, false] {
+        assert!(!edit_menu(redo).0, "redo {redo}");
+        undo(&mut driver, &window, Sender::Key, redo);
+        assert_eq!(both(&driver, value), "-");
     }
+    press(&mut driver, &window, "x", 7, PLAIN);
+    let written = both(&driver, value);
+    assert!(written.contains('x'));
+    undo(&mut driver, &window, Sender::Key, false);
+    undo(&mut driver, &window, Sender::Key, true);
+    assert_eq!(both(&driver, value), written);
 }
