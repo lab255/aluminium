@@ -195,6 +195,8 @@ pub struct Sidebar<K: 'static> {
     /// The `actions` slot: controls at the very foot of the sidebar ("New
     /// Folder"), after the footer items.
     pub actions: Vec<View>,
+    /// Every destination is shown as disabled (`Op::SetRecord`).
+    pub(crate) unavailable: bool,
 }
 
 impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
@@ -206,6 +208,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             footer: Vec::new(),
             context_menu: None,
             actions: Vec::new(),
+            unavailable: false,
         }
     }
 
@@ -264,6 +267,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             footer,
             context_menu,
             actions,
+            unavailable,
         } = self;
         let of = context_menu.is_some().then(|| Collection::new(source));
         // The item's menu, for a list's context click (on no item: none).
@@ -345,6 +349,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
                     row.test_id = test_id;
+                    row.disabled = unavailable;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
@@ -383,6 +388,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
                     row.test_id = test_id;
+                    row.disabled = unavailable;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();

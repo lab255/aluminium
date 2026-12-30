@@ -26,6 +26,9 @@ export function register(run) {
 
 export const callbackOf = (id) => callbacks.get(id);
 
+/** The ids of the callbacks that `is` is true of. */
+export const callbacksWhere = (is) => [...callbacks].filter(([, run]) => is(run)).map(([id]) => id);
+
 export function retire(ids) {
   for (const id of ids) callbacks.delete(id);
 }
@@ -434,7 +437,7 @@ export function settle(ops, within) {
       for (const name of STANDARD) if (source.standard?.[name]) standard[name] = true;
     }
     for (const id of [...registered.keys()]) if (!items.has(id)) registered.delete(id);
-    for (const m of partial) ops.push(...menuFor(m));
+    for (const m of partial) ops.push({ SetContextMenu: { id: m.id, entries: menuOf(m) } });
     const op = {
       SetCommands: { commands: [...items.values()].map(wireCommand), groups: [...groups.values()], standard },
     };
@@ -525,19 +528,17 @@ export function configureMenu(m, value, rows) {
 const partial = new Set();
 
 /**
- * The menu of the rows of `m`, for the batch that says of which record they
- * are: the user reads its titles, and those of its submenus, as that record's.
- * One sent before may have been refused. The core takes none that names a
- * command which is gone: it is without that until there is one again.
+ * The entries of the menu of `m`. The core takes none that names a command
+ * which is gone: it is without that until there is one again.
  */
-export function menuFor(m) {
+export function menuOf(m) {
   if (!m.menu) return [];
   const all = commands();
   const whole = JSON.parse(m.menu.sent);
   const entries = namedOnly(whole, (id) => all.has(id));
   if (JSON.stringify(entries) === m.menu.sent) partial.delete(m);
   else partial.add(m);
-  return [{ SetContextMenu: { id: m.id, entries } }];
+  return entries;
 }
 
 /** The rows of `m` are of another record now. */
@@ -570,7 +571,6 @@ function withdraw(m) {
 function chosenRows({ node, subject, keys }) {
   const m = I.nodes.get(node);
   if (!m?.menu || m.menu.withdrawn || m.subject !== subject) return null;
-  I.heard(m);
   if (m.rows) return m.rows.mayActOn(keys) ? m.rows.raws(keys) : null;
   // A sidebar's; a record without a key goes by its place.
   const keyOf = (record, i) => String(record.key ?? i);
@@ -589,7 +589,7 @@ const namesRows = ({ node, subject, keys }) =>
  * and says the same, on the object it has now; else `callback`, if that was
  * made for the record that they are of now. An open menu is a snapshot, so one
  * that was replaced since runs, but not one that another record's rows had.
- * The core may have refused what the app sent for these rows. `null`: nothing.
+ * `null`: nothing.
  */
 function runOf(m, id, callback) {
   const { switched } = m;
@@ -814,7 +814,8 @@ function toolbarEvent(window, id, role, name, value) {
 // ---------------------------------------------------------------------------
 // Requests: what the app asks for and the core answers once.
 
-/** The requests without an answer, by id. */
+/** The requests without an answer, by id. Each has the `op` that asks, and the
+ *  number of the `batch` that it went in. */
 const requests = new Map();
 let nextRequest = 1;
 
@@ -825,9 +826,10 @@ let nextRequest = 1;
  */
 export function ask(what, by, win, make, settle) {
   const id = nextRequest++;
-  requests.set(id, { win, settle, by: I.dev()?.asking(by) });
+  const request = { win, settle, by: I.dev()?.asking(by) };
+  requests.set(id, request);
   // Of code that was replaced: it goes away without an answer.
-  send(what, by, win, () => make(id), () => answer(id, null));
+  send(what, by, win, () => (request.op = make(id)), () => answer(id, null));
   return id;
 }
 
@@ -858,23 +860,35 @@ export function dropRequests(gone) {
 function send(what, by, win, make, gone) {
   const show = () => {
     const op = make();
-    if (!op) return;
-    I.flushOps(true);
-    I.host().send(JSON.stringify([op]));
+    if (op) I.sendAlone(op);
   };
   I.act(what, by, () => (win?.afterOpen ? win.afterOpen.push(show) : show()), gone);
 }
 
-function answer(id, value) {
+function answer(id, value, refused = false) {
   const request = requests.get(id);
   if (!request) return;
   requests.delete(id);
-  request.settle(value);
+  request.settle(value, refused);
 }
 
 /** Settle, without an answer, the requests whose window or app is gone. */
 export function settleRequests(gone) {
   for (const [id, request] of [...requests]) if (gone(request)) answer(id, null);
+}
+
+/** The core refused the request `id`: it is settled without an answer. */
+export const refusedRequest = (id) => answer(id, null, true);
+
+/** The requests among `ops` go in the batch `number`. */
+export function requestsIn(ops, number) {
+  if (requests.size === 0) return;
+  for (const request of requests.values()) if (request.op && ops.includes(request.op)) request.batch = number;
+}
+
+/** So is each request of the batch `number`, of which nothing was read. */
+export function refusedRequests(number) {
+  for (const [id, request] of [...requests]) if (request.batch === number) refusedRequest(id);
 }
 
 /** The window an option names, or else the one the app is busy with. */
@@ -1006,9 +1020,10 @@ export function showDialog(options) {
     requests.get(id).dialog = true;
     return { ShowDialog: { id, window: win.id, dialog: wire, content: content.id } };
   };
-  ask('showDialog()', options.window?._by, win, make, (action) => {
-    // The core removes the content with the dialog.
-    if (content) I.forget(content);
+  ask('showDialog()', options.window?._by, win, make, (action, refused) => {
+    // The core removes the content with the dialog, if there was one.
+    if (content && refused) I.remove(content);
+    else if (content) I.forget(content);
     if (scope) I.dispose(scope, 'a dialog');
     dialog._settle(action);
   });
@@ -1062,7 +1077,7 @@ export function announce(message, options = {}) {
     if (!heard()) said = false;
     // Sent without the capability too: the core says once, in debug builds,
     // what is missing.
-    else I.host().send(JSON.stringify([{ Announce: { window: win ? win.id : null, message, priority } }]));
+    else I.sendAlone({ Announce: { window: win ? win.id : null, message, priority } });
   };
   const later = () => (win?.afterOpen ? win.afterOpen.push(show) : show());
   I.act('announce()', options.window?._by, later, () => (said = false));

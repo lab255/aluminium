@@ -984,6 +984,7 @@ jobs:
         run: |
           bun packages/aluminium-ts/test/reactive.test.mjs
           bun packages/aluminium-ts/test/matching.test.mjs
+          bun packages/aluminium-ts/test/batches.test.mjs
 
   # The rebaseline rule (docs/TESTING.md, "Changing a native golden"): a
   # pull request that changes a native golden (tests/visual/baselines/

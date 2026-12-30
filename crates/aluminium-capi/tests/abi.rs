@@ -159,6 +159,82 @@ fn a_wire_client_speaks_the_binary_encoding() {
     unsafe { alu_app_free(app) };
 }
 
+/// Of a batch with a name only the op is lost that is refused, or that nobody
+/// can decode, and the client hears which it was. One whose outer form is
+/// broken changes nothing.
+#[test]
+fn a_named_batch_loses_only_the_refused_op() {
+    static HEARD: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn record(_: *mut c_void, bytes: *const u8, len: usize) {
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let events: Vec<serde_json::Value> = serde_json::from_slice(bytes).unwrap();
+        HEARD.lock().unwrap().extend(events);
+    }
+    fn named(number: u64, ops: &str) -> Vec<u8> {
+        let head = serde_json::json!({ "Batch": { "id": { "generation": 1, "number": number } } });
+        format!("[{head},{}", ops.trim_start().strip_prefix('[').unwrap()).into_bytes()
+    }
+    let app = new_app(ALU_FORMAT_JSON);
+    // SAFETY: a live app.
+    unsafe { alu_app_set_event_callback(app, Some(record), std::ptr::null_mut()) };
+    assert_eq!(apply(app, &named(1, COUNTER)), AluStatus::Ok);
+    let core = unsafe { &*app }.core().clone();
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+
+    let text = |n: u32| format!(r#"{{"SetProp":{{"id":2,"prop":{{"Text":"count {n}"}}}}}}"#);
+    let wrong = [
+        r#"{"RemoveNode":{"id":9}}"#,
+        r#"{"SetProp":{"id":2,"prop":{"Text":7}}}"#,
+        r#"{"Nope":{}}"#,
+    ];
+    let [refused, unreadable, unknown] = wrong;
+    let batch = format!("[{refused},{unreadable},{unknown},{}]", text(2));
+    assert_eq!(apply(app, &named(2, &batch)), AluStatus::Ok);
+    ui.flush();
+    assert!(ui.has_text("count 2"), "texts: {:?}", ui.texts());
+    // Broken outside, after an op that is good.
+    let broken = format!("[{},", text(3));
+    assert_eq!(apply(app, &named(3, &broken)), AluStatus::Decode);
+    ui.flush();
+    assert!(ui.has_text("count 2"), "texts: {:?}", ui.texts());
+    // A batch that is refused whole is an error of the call too.
+    let old = format!("[{}]", text(4));
+    assert_eq!(apply(app, &named(2, &old)), AluStatus::Op);
+    ui.flush();
+    assert!(ui.has_text("count 2"), "texts: {:?}", ui.texts());
+
+    let heard = HEARD.lock().unwrap();
+    let refusals: Vec<_> = heard.iter().filter_map(|e| e.get("Rejected")).collect();
+    let about: Vec<_> = refusals
+        .iter()
+        .map(|r| {
+            (
+                r["batch"]["number"].as_u64(),
+                r["op"].as_u64(),
+                r["node"].as_u64(),
+            )
+        })
+        .collect();
+    let want = [
+        (Some(2), Some(1), Some(9)),
+        (Some(2), Some(2), Some(2)),
+        (Some(2), Some(3), None),
+        (Some(2), Some(0), None),
+    ];
+    assert_eq!(about, want);
+    assert_eq!(
+        refusals[0]["error"],
+        serde_json::json!({ "UnknownNode": 9 })
+    );
+    assert!(refusals[1]["error"].get("Unreadable").is_some());
+    drop(heard);
+    drop(ui);
+    // SAFETY: a live app, freed once.
+    unsafe { alu_app_free(app) };
+}
+
 #[test]
 fn bad_batches_are_reported_not_applied() {
     let app = new_app(ALU_FORMAT_JSON);

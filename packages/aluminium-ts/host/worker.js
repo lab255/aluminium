@@ -224,8 +224,10 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
         // false: the app is over; its last ops have nowhere to go.
         native.post(handle, String(batch));
       } catch (e) {
-        report('the core rejected an op batch (a bug in aluminium)', e);
+        report('the core cannot read an op batch (a bug in aluminium)', e);
+        return false;
       }
+      return undefined;
     },
     report,
     // A font registered by a relative path is found beside the entry

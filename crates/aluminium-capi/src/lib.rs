@@ -103,8 +103,8 @@ pub mod platform;
 pub mod schema;
 pub mod ui;
 
-use aluminium_core::tree::{wire, AppEvent, Op, OpError};
-use aluminium_core::{UiCore, UiHandle};
+use aluminium_core::tree::{wire, AppEvent, NodeId, Op, OpError};
+use aluminium_core::{UiCore, UiHandle, WindowId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
@@ -291,11 +291,63 @@ fn check_format(format: u32) -> Result<(), Failure> {
     }
 }
 
-/// Decode an op batch in `format`.
+/// Decode an op batch in `format`. An error is about the batch as a whole:
+/// nothing of it was applied, and the client has to hear of it.
+///
+/// In JSON, one op of a named batch that cannot be decoded is no such error:
+/// it becomes an [`Op::Unreadable`] in its place, which the core refuses as it
+/// does any other.
 pub fn decode_ops(format: u32, bytes: &[u8]) -> Result<Vec<Op>, String> {
-    match format {
-        ALU_FORMAT_WIRE => wire::decode(bytes).map_err(|e| e.to_string()),
-        _ => serde_json::from_slice(bytes).map_err(|e| format!("invalid op batch JSON: {e}")),
+    if format == ALU_FORMAT_WIRE {
+        return wire::decode(bytes).map_err(|e| e.to_string());
+    }
+    serde_json::from_slice(bytes)
+        .or_else(|e| decode_each(bytes).ok_or_else(|| format!("invalid op batch JSON: {e}")))
+}
+
+/// The ops of a named batch in JSON, each by itself. `None` where that is no
+/// list of values, or has no name.
+fn decode_each(bytes: &[u8]) -> Option<Vec<Op>> {
+    let items: Vec<serde_json::Value> = serde_json::from_slice(bytes).ok()?;
+    let ops: Vec<Op> = items
+        .into_iter()
+        .map(|item| serde_json::from_value(item.clone()).unwrap_or_else(|e| unreadable(&item, &e)))
+        .collect();
+    matches!(ops.first(), Some(Op::Batch { .. })).then_some(ops)
+}
+
+/// What can be read of the op `item`, which is none.
+fn unreadable(item: &serde_json::Value, error: &serde_json::Error) -> Op {
+    let (op, fields) = match item {
+        serde_json::Value::Object(map) if map.len() == 1 => {
+            let (name, fields) = map.iter().next().expect("one entry");
+            (name.as_str(), Some(fields))
+        }
+        item => (item.as_str().unwrap_or_default(), None),
+    };
+    let number = |name: &str| fields?.get(name)?.as_u64();
+    let node = match op {
+        // Theirs is the number of what they ask for.
+        "ShowAlert" | "ShowFileDialog" | "ShowDialog" | "CloseDialog" => None,
+        "StartTimer" | "StopTimer" | "Batch" => None,
+        "InsertChild" | "InsertSlotChild" => number("child"),
+        "AttachCell" => number("content"),
+        _ => number("id"),
+    };
+    let request = match op {
+        "ShowAlert" | "ShowFileDialog" | "ShowDialog" => number("id"),
+        _ => None,
+    };
+    let prop = fields.and_then(|fields| fields.get("name")?.as_str());
+    Op::Unreadable {
+        op: op.to_string(),
+        prop: prop.filter(|_| op == "SetCompositeProp").map(Into::into),
+        node: node.map(NodeId),
+        window: number("window")
+            .and_then(|n| u32::try_from(n).ok())
+            .map(WindowId),
+        request,
+        error: error.to_string(),
     }
 }
 
