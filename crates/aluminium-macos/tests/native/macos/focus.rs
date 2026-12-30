@@ -154,7 +154,7 @@ pub fn key(
 
 /// Press a key through `-[NSApplication sendEvent:]`, the path a real key
 /// press takes from the event queue.
-fn press(
+pub fn press(
     driver: &mut MacosTestDriver,
     window: &NSWindow,
     characters: &str,
@@ -166,7 +166,7 @@ fn press(
     driver.run_for(QUIET);
 }
 
-const PLAIN: NSEventModifierFlags = NSEventModifierFlags::empty();
+pub const PLAIN: NSEventModifierFlags = NSEventModifierFlags::empty();
 
 /// The text of the label starting with `prefix`.
 fn label(driver: &MacosTestDriver, prefix: &str) -> String {
@@ -860,6 +860,7 @@ fn keys_stay_inside_the_topmost_modal_surface() {
 
 const TAB: &str = "\t";
 const BACKTAB: &str = "\u{19}";
+pub const COMMAND: NSEventModifierFlags = NSEventModifierFlags::Command;
 const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
 const CONTROL: NSEventModifierFlags = NSEventModifierFlags::Control;
 
@@ -984,7 +985,7 @@ fn ways_out(tab: Option<TextTabKey>) -> Vec<(bool, &'static str, NSEventModifier
 }
 
 /// The widget labelled `label`.
-fn labelled(driver: &MacosTestDriver, label: &str) -> WidgetId {
+pub fn labelled(driver: &MacosTestDriver, label: &str) -> WidgetId {
     let ids = driver.widget_ids();
     let named = |id: &WidgetId| driver.snapshot(*id).unwrap().a11y_label.as_deref() == Some(label);
     ids.into_iter().find(named).expect("a widget of that name")
@@ -1121,7 +1122,7 @@ fn area(name: &str, tab: Option<TextTabKey>) -> TextArea {
 
 /// Where the focus is: the name of the widget, or "search" for the toolbar's
 /// field.
-fn place(driver: &MacosTestDriver, window: &NSWindow) -> String {
+pub fn place(driver: &MacosTestDriver, window: &NSWindow) -> String {
     if let Some(id) = focused(driver) {
         let widget = driver.snapshot(id).unwrap();
         return widget.a11y_label.unwrap_or(format!("a {:?}", widget.kind));
@@ -1167,13 +1168,13 @@ fn tab_from(
 }
 
 /// A window with a search field in its toolbar.
-fn with_search(content: impl Fn() -> View + 'static) -> App {
+pub fn with_search(content: impl Fn() -> View + 'static) -> App {
     let window = Window::new("Search", content).size(600.0, 400.0);
     App::new().window(window.toolbar(|| Toolbar::new().item(ToolbarItem::search("Search"))))
 }
 
 /// A table of one row: `cells`, each in a column.
-fn one_row(cells: Vec<Rc<dyn Fn() -> View>>) -> View {
+pub fn one_row(cells: Vec<Rc<dyn Fn() -> View>>) -> View {
     use aluminium_core::components::content::{Cell, Table, TableColumn};
     let mut table = Table::new(|| vec![0u32], |i: &u32| *i).label("table");
     for (n, cell) in cells.into_iter().enumerate() {

@@ -22,6 +22,11 @@
 //! The app hears nothing of the focus that a `prompt` takes and gives back, as
 //! with an `alert`: for the app the control has it all the time. So no handler
 //! of the app's runs for it, which could answer with a change of its own.
+//!
+//! The same goes for the app's own dialogs, drawn in the window's content
+//! (`Prop::Modal`), where nothing in one can take the focus: what is behind it
+//! has the focus for the app still, but not the keyboard
+//! ([`Shared::keep_in_reach`]).
 
 use super::input::is_hidden;
 use super::prompt::PromptView;
@@ -33,7 +38,89 @@ use objc2::Message;
 /// for as long as something keeps the focus from its views, also with none.
 pub(super) type KeptFocus = RefCell<HashMap<u32, Vec<WeakView<UIView>>>>;
 
+/// By window, what had the keyboard when a modal surface came over it.
+pub(super) type SetAside = RefCell<HashMap<u32, WeakView<UIView>>>;
+
 impl Shared {
+    /// Nothing behind a modal surface is the first responder: that has what
+    /// the on-screen keyboard types, and what the edit menu pastes, without a
+    /// key that passes the dispatcher. It is it again when nothing is over it
+    /// any more, unless something else took the focus.
+    pub(super) fn keep_in_reach(&self) {
+        let windows: Vec<_> = self.windows.borrow().keys().copied().collect();
+        for window in windows.into_iter().map(WindowId) {
+            // UIKit's dialogs and a `prompt` see to it themselves.
+            if self.is_covered(window) || self.kept_focus.borrow().contains_key(&window.0) {
+                continue;
+            }
+            self.keep_window_in_reach(window);
+        }
+    }
+
+    fn keep_window_in_reach(&self, window: WindowId) {
+        let Some(native) = self.native_window(window) else {
+            self.set_aside.borrow_mut().remove(&window.0);
+            return;
+        };
+        let has = first_responder(&native);
+        let has = has.filter(|view| !std::ptr::eq::<UIView>(&**view, &**native));
+        let aside = self.set_aside.borrow().get(&window.0).map(WeakView::load);
+        if has.is_none() && aside.is_none() {
+            return;
+        }
+        let order = self.order(window);
+        let modal = self.top_modal(&order).is_some();
+        let reached = |id| !modal || order.contains(&id);
+        if let Some(view) = has {
+            let behind = self.widget_around(&view).is_some_and(|id| !reached(id));
+            // Before UIKit says that it lost the focus: see `is_set_aside`.
+            let mut aside = self.set_aside.borrow_mut();
+            aside.remove(&window.0);
+            if behind {
+                aside.insert(window.0, WeakView::from_retained(&view));
+                drop(aside);
+                native.becomeFirstResponder();
+            }
+            return;
+        }
+        let view = aside.flatten().filter(|view| is_in(view, &native));
+        let its = view.and_then(|view| Some((self.widget_around(&view)?, view)));
+        // A field has the focus for the app too, a page never has.
+        let still = its.filter(|(id, view)| {
+            let field = self.widgets.borrow()[&id.0].editor().is_some();
+            !is_hidden(view) && self.focused.get() == field.then_some(*id)
+        });
+        match still {
+            Some((id, _)) if !reached(id) => {}
+            still => {
+                self.set_aside.borrow_mut().remove(&window.0);
+                if let Some((_, view)) = still {
+                    view.becomeFirstResponder();
+                }
+            }
+        }
+    }
+
+    /// Whether `view` lost the keyboard to a modal surface over it only.
+    pub(super) fn is_set_aside(&self, view: &UIView) -> bool {
+        let aside = self.set_aside.borrow();
+        let mut aside = aside.values().filter_map(WeakView::load);
+        aside.any(|other| std::ptr::eq(&*other, view))
+    }
+
+    /// The widget that `view` is, or is in.
+    fn widget_around(&self, view: &UIView) -> Option<WidgetId> {
+        let views = self.by_ptr.borrow();
+        let mut up = Some(view.retain());
+        while let Some(view) = up {
+            if let Some(id) = views.get(&ptr_key(&view)) {
+                return Some(*id);
+            }
+            up = view.superview();
+        }
+        None
+    }
+
     /// A `prompt` is about to take the focus of `window`.
     pub(super) fn keep_focus(&self, window: WindowId) {
         let Some(native) = self.native_window(window) else {
@@ -157,6 +244,8 @@ impl Shared {
         let free = left.is_some() || has.is_none_or(|has| std::ptr::eq::<UIView>(&*has, &**native));
         let back = now.first().filter(|_| free);
         if back.is_some_and(|view| view.becomeFirstResponder()) {
+            // A dialog of the app's may have come over it meanwhile.
+            self.keep_in_reach();
             return;
         }
         if let Some(left) = left {

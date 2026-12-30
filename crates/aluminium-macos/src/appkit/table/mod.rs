@@ -1760,6 +1760,31 @@ impl Shared {
         of_row.into_iter().map(|(_, host)| host).collect()
     }
 
+    /// The tables, each with the hosts of its cells whose rows are in view,
+    /// in reading order.
+    pub(in crate::appkit) fn hosts_in_view(&self) -> Vec<(WidgetId, Vec<Retained<NSView>>)> {
+        let in_view = |view: &AluTableView| {
+            let hosts = view.ivars().hosts.borrow();
+            let Ok(inner) = view.ivars().inner.try_borrow() else {
+                return Vec::new();
+            };
+            let mut shown: Vec<_> = hosts
+                .iter()
+                .filter_map(|(key, host)| {
+                    let row = inner.state.index_of(key.row)?;
+                    let column = inner.state.column_at(key.column)?;
+                    let cell = view.frameOfCellAtColumn_row(column as NSInteger, row as NSInteger);
+                    let at = (row, column, key.mount);
+                    row_in_view(view, cell).then(|| (at, host.clone().into_super()))
+                })
+                .collect();
+            shown.sort_by_key(|(at, _)| *at);
+            shown.into_iter().map(|(_, host)| host).collect()
+        };
+        let tables = self.table_views();
+        tables.iter().map(|t| (t.ivars().id, in_view(t))).collect()
+    }
+
     /// The cell around widget `id`, at any depth.
     pub(in crate::appkit) fn cell_around(&self, id: WidgetId) -> Option<CellKey> {
         let st = self.state.try_borrow().ok()?;
@@ -1828,6 +1853,15 @@ pub(super) fn place_hosts(view: &AluTableView) {
     }
 }
 
+/// Whether the row of a cell at `cell` shows, if only in part, under the
+/// header.
+fn row_in_view(view: &AluTableView, cell: NSRect) -> bool {
+    let visible = view.visibleRect();
+    let header = native_header_height(view);
+    cell.origin.y + cell.size.height > visible.origin.y + header
+        && cell.origin.y < visible.origin.y + visible.size.height
+}
+
 /// Place one host at its cell's content box, or away when its row is out
 /// of view or not held.
 fn place_host(view: &AluTableView, key: CellKey, host: &FlippedView) {
@@ -1866,11 +1900,7 @@ fn place_host(view: &AluTableView, key: CellKey, host: &FlippedView) {
             );
         }
     }
-    let visible = view.visibleRect();
-    let header = native_header_height(view);
-    let shown = cell.origin.y + cell.size.height > visible.origin.y + header
-        && cell.origin.y < visible.origin.y + visible.size.height;
-    if !shown {
+    if !row_in_view(view, cell) {
         away(frame.size);
         return;
     }

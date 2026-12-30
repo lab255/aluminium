@@ -60,6 +60,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         table_splice_while_scrolled(),
         table_anchor(),
         table_return(),
+        table_dialog_buttons(),
     ]
 }
 
@@ -328,4 +329,55 @@ fn table_return() -> Scenario {
     .click_row(table(), "m4", Modifiers::NONE)
     .key(Key::Enter)
     .expect_shown("activated 4")
+}
+
+/// The buttons in a table's rows answer their shortcut, Return and Escape in
+/// a dialog: those of the first row in view. A row scrolled out does not,
+/// though the table keeps it ready and nothing else has its key.
+fn table_dialog_buttons() -> Scenario {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    Scenario::new("table-dialog-buttons", || {
+        window("Table dialog buttons", || {
+            let pressed = signal(String::new());
+            let button = move |name: &'static str, role: ButtonRole| {
+                move |i: &u32| {
+                    let name = format!("{name} {i}");
+                    let first = *i == 0;
+                    Cell::view(move || {
+                        let label = name.clone();
+                        let button = Button::new(name.clone()).role(role);
+                        let button = match role {
+                            ButtonRole::Default => button.shortcut(Shortcut::primary('j')),
+                            _ if first => button.shortcut(Shortcut::primary('k')),
+                            _ => button,
+                        };
+                        button.on_click(move || pressed.update(|all| *all += &format!("{label}, ")))
+                    })
+                }
+            };
+            show_modal_overlay(OverlayPlacement::Center, move || {
+                let table = Table::new(|| (0..20u32).collect(), |i: &u32| *i)
+                    .label(TABLE)
+                    .column(TableColumn::new(
+                        "a",
+                        "A",
+                        button("ok", ButtonRole::Default),
+                    ))
+                    .column(TableColumn::new("b", "B", button("no", ButtonRole::Cancel)));
+                Column::new().width(300.0).height(160.0).child(table).into()
+            });
+            Text::dynamic(move || format!("pressed {}", pressed.get())).into()
+        })
+    })
+    .key_with(Key::Character('j'), Modifiers::PRIMARY)
+    .key(Key::Enter)
+    .key(Key::Escape)
+    .key_with(Key::Character('k'), Modifiers::PRIMARY)
+    .expect_shown("pressed ok 0, ok 0, no 0, no 0, ")
+    .scroll_table(table(), 2)
+    .key_with(Key::Character('j'), Modifiers::PRIMARY)
+    .key(Key::Enter)
+    .key(Key::Escape)
+    .key_with(Key::Character('k'), Modifiers::PRIMARY)
+    .expect_shown("pressed ok 0, ok 0, no 0, no 0, ok 2, ok 2, no 2, ")
 }

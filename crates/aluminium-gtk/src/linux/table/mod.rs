@@ -1495,10 +1495,18 @@ impl Table {
     }
 
     /// What the cells host, in reading order: by row, then by column. Rows
-    /// out of view count too, as a field there keeps the focus.
-    pub(crate) fn hosts_in_order(&self) -> Vec<Canvas> {
+    /// out of view count too, as a field there keeps the focus, unless only
+    /// those `in_view`, if only in part, are asked for.
+    pub(crate) fn hosts_in_order(&self, in_view: bool) -> Vec<Canvas> {
         let inner = self.inner.borrow();
+        let view = inner.state.visible();
+        let shown = |row| {
+            let at = inner.state.index_of(row);
+            at.zip(view)
+                .is_some_and(|(at, view)| at >= view.first && at - view.first < view.count)
+        };
         let mut hosts: Vec<_> = inner.hosts.iter().collect();
+        hosts.retain(|(key, _)| !in_view || shown(key.row));
         hosts.sort_by_key(|(key, _)| {
             let (row, column) = (key.row, key.column);
             let at = (inner.state.index_of(row), inner.state.column_at(column));
@@ -1526,6 +1534,7 @@ impl Table {
             return;
         }
         let target: gtk4::Widget = self.clip.clone().upcast();
+        let mut came_or_went = false;
         for (key, host) in hosts {
             if host.first_child().is_none() {
                 self.clip.canvas().remove(&host);
@@ -1572,12 +1581,19 @@ impl Table {
                     Rect::new(old.x, AWAY, old.width, old.height)
                 }
             };
-            if self.clip.canvas().frame_of(&host) != Some(frame) {
+            let old = self.clip.canvas().frame_of(&host);
+            if old != Some(frame) {
+                came_or_went |= old.is_none_or(|old| (old.y == AWAY) != (frame.y == AWAY));
                 self.clip.canvas().set_frame(&host, frame);
             }
         }
         if let Some(shared) = self.shared() {
             super::ring::scrolled(&shared);
+            // A row's default button is one while the row is in view.
+            if came_or_went {
+                shared.defaults_dirty.set(true);
+                super::keys::refresh_defaults(&shared);
+            }
         }
     }
 

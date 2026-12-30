@@ -191,6 +191,27 @@ impl HeadlessUi {
         cells.into_iter().map(NativeParent::TableCell).collect()
     }
 
+    /// Whether `id` is in a table's row that is in view, if only in part, or
+    /// in no table.
+    pub(super) fn row_in_view(&self, id: WidgetId) -> bool {
+        let mut parent = self.widgets[&id].parent;
+        loop {
+            if let NativeParent::TableCell(key) = parent {
+                let shown = self.tables.get(&key.table).is_some_and(|table| {
+                    let at = table.index_of(key.row).zip(table.visible());
+                    at.is_some_and(|(at, view)| at >= view.first && at - view.first < view.count)
+                });
+                if !shown {
+                    return false;
+                }
+            }
+            match parent.container() {
+                Some(id) => parent = self.widgets[&id].parent,
+                None => return true,
+            }
+        }
+    }
+
     /// `table`'s rows in `a11y_tree` (`WAVE6.md` §3.6): each built row with
     /// its name, ` row=i/n` and its state, then its cells (a table's) with
     /// their text and their hosted views, then one line for the rows not
