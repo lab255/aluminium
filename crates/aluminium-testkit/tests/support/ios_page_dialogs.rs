@@ -1084,14 +1084,17 @@ fn ask_later(driver: &mut IosTestDriver, id: WidgetId, ask: &str) {
 /// field behind a dialog or beside a page, though it is the app's focused one.
 fn a_key_goes_only_to_what_has_the_keyboard() {
     let (mut driver, field, webs) = field_and_pages(|_| ());
-    let typed = |d: &IosTestDriver| d.snapshot(field).unwrap().text.unwrap();
+    let native = driver.view(field).and_then(|view| first_responder(&view));
+    let native = native.unwrap().downcast::<UITextField>().unwrap();
+    let typed = |_: &IosTestDriver| native.text().unwrap().to_string();
     let seven = Key::Character('7');
     driver.key_press(WINDOW, seven, Modifiers::NONE).unwrap();
-    let before = typed(&driver);
-    assert!(before.contains('7'), "{before}");
+    assert!(typed(&driver).contains('7'), "{}", typed(&driver));
     ask_later(&mut driver, webs[0], "prompt('Name', 'Ada')");
     let ready = |d: &IosTestDriver| d.page_dialog_ready(WINDOW) && prompt_has_focus(d);
     assert!(driver.pump_until(WAIT, ready), "never ready");
+    // Read now: the field shows its number afresh once its editing ends.
+    let before = typed(&driver);
     assert_not_ours(&mut driver, seven, "a page's prompt");
     let shown = driver.page_dialog(WINDOW).unwrap().field.unwrap();
     assert_eq!((shown.0.as_str(), typed(&driver)), ("Ada", before.clone()));

@@ -585,8 +585,10 @@ impl Shared {
         if self.is_covered(window) {
             return has("a dialog");
         }
-        let Some(view) = super::kept_focus::first_responder(&native) else {
-            // A button or a surface has the focus for us alone.
+        // A button or a surface has the focus for us alone: the first
+        // responder is the window then, or nothing.
+        let first = super::kept_focus::first_responder(&native);
+        let Some(view) = first.filter(|view| !std::ptr::eq::<UIView>(&**view, &**native)) else {
             return Ok(None);
         };
         if !native.isKeyWindow() {
