@@ -1,0 +1,614 @@
+// The React renderer: React's elements become Aluminium's components.
+//
+// - React alone matches. An `Instance` is a record in JavaScript until what it
+//   is in is placed under a node that is there. Then its nodes are made detached
+//   and attached last. A render that React throws away sends nothing.
+// - Props are checked while React renders, by the `aluminium` package. Which are
+//   handlers, which are two-way, what they are on the wire and what a slot takes
+//   is known there alone (`__renderer` in its index.js).
+// - A commit queues ops; they go in one batch at the end of the turn. An op
+//   that the core refuses is skipped alone; where it was a part of a record,
+//   that package sends the whole record again.
+// - A window or a dialog owns what is in it. When it goes, so does all of that,
+//   and none of it is taken out one by one.
+import * as React from 'react';
+import Reconciler from 'react-reconciler';
+import { ConcurrentRoot, DefaultEventPriority, DiscreteEventPriority, NoEventPriority } from 'react-reconciler/constants.js';
+import * as aluminium from 'aluminium';
+
+const seam = aluminium.__renderer;
+
+const WORDS = '#text'; // a string in a <Text>: a part of that Text's `text`
+/** The children of a slot that is a prop. Its only props are `name` and `children`. */
+export const SLOT = '#slot';
+
+class Instance {
+  constructor(kind, props) {
+    this.kind = kind;
+    this.props = props;
+    this.parent = null;
+    this.children = [];
+    this.node = null; // the binding's, while there is one
+    this.view = null; // what that shows
+    this.listeners = null; // one function for each event, for its life
+    this.answering = null; // two-way props the user changed, which are not written yet
+    this.first = null; // two-way props that only had a first value, and it
+    this.handle = null; // for refs
+    this.portals = null; // what is shown in it from elsewhere, by slot
+    this.hidden = false; // by Suspense or Activity
+  }
+}
+
+/**
+ * Where React puts the children of a root or a portal: a node of the core's,
+ * once there is one, or a slot of an instance. Without a node, what is put in
+ * is only kept.
+ */
+export class Container {
+  constructor(owner = null, slot = undefined) {
+    this.owner = owner; // the instance whose slot it is
+    this.slot = slot;
+    this.id = null; // the node of a window or a dialog
+    this.win = null;
+    this.children = [];
+    this.fills = false; // whether what is in it fills a window
+  }
+  /** The node `id` of the window `win` is there: what waited is put in. */
+  open(id, win) {
+    this.id = id;
+    this.win = win;
+    for (const child of this.children) place(this, child, null);
+  }
+  /** It is going, and takes its nodes along. */
+  close() {
+    this.id = null;
+    for (const child of this.children) forget(child);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Props to the package's component.
+
+/** By props object, what they were checked to be: the commit takes it. */
+const checked = new WeakMap();
+
+/** The component of these props, and the first values that `default…` props give. */
+function componentOf(kind, props) {
+  const known = checked.get(props);
+  if (known?.kind === kind) return known;
+  if (!(kind in aluminium.ui)) throw new TypeError(`<${kind}> is nothing that Aluminium shows: its components are the exports of @aluminium/react`);
+  const { reported } = seam.events(kind);
+  const given = {};
+  const first = new Map();
+  for (const name in props) if (!NOT_ITS_OWN.has(name) && props[name] !== undefined) given[name] = props[name];
+  for (const { name } of reported.values()) {
+    const byDefault = `default${name[0].toUpperCase()}${name.slice(1)}`;
+    if (!(byDefault in given)) continue;
+    if (given[name] === undefined) first.set(name, given[byDefault]);
+    delete given[byDefault];
+  }
+  // Its words are children, which are not there yet.
+  if (kind === 'Text' && given.text === undefined) given.text = '';
+  const made = { kind, first, view: seam.component(kind, Object.assign(given, Object.fromEntries(first))) };
+  if (props[THEME] !== undefined) made.view.theme = props[THEME];
+  checked.set(props, made);
+  return made;
+}
+/** The theme of the scope around, given by the component to its element. */
+export const THEME = '#theme';
+const NOT_ITS_OWN = new Set(['children', 'ref', 'autoFocus', THEME]);
+
+/** What `inst` shows now, with what is the instance's own. */
+function viewOf(inst) {
+  const { view, first } = componentOf(inst.kind, inst.props);
+  // An element may be shown twice, with one props object.
+  checked.delete(inst.props);
+  const { reported } = seam.events(inst.kind);
+  for (const event of view.user.keys()) view.user.set(event, listener(inst, event));
+  for (const [event, { name }] of reported) {
+    if (first.has(name)) {
+      // Only its first value counts: from then on it is the user's.
+      inst.first ??= new Map();
+      if (inst.first.has(name)) view.values.set(name, inst.first.get(name));
+      else inst.first.set(name, first.get(name));
+    } else {
+      inst.first?.delete(name);
+      // One that shows what the app says has to hear of the user, also where the app does not.
+      if (view.values.has(name) && !view.writeback.has(event)) view.writeback.set(event, () => changed(inst, event, name));
+    }
+  }
+  if (inst.kind === 'Text' && inst.children.length > 0) view.values.set('text', wordsOf(inst));
+  if (inst.hidden && canHide(inst.kind)) view.client.set('Hidden', true);
+  if (inst.handle !== null) view.handle = inst.handle;
+  return inst.parent instanceof Container && inst.parent.fills ? seam.fill(view) : view;
+}
+
+const wordsOf = (inst) => inst.children.filter((c) => !c.hidden).map((c) => c.props.text).join('');
+
+const hideable = new Map();
+function canHide(kind) {
+  if (!hideable.has(kind)) hideable.set(kind, takesProp(kind, 'hidden', true));
+  return hideable.get(kind);
+}
+function takesProp(kind, name, value) {
+  try {
+    seam.component(kind, { [name]: value });
+    return true;
+  } catch (e) {
+    return !String(e.message).includes(`has no prop '${name}'`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Events.
+
+/** How many handlers run now: what they ask for is rendered after them. */
+let handling = 0;
+
+/**
+ * One function for each event of an instance: it calls what the committed props
+ * have. What that asks for is rendered and committed before the next event.
+ */
+function listener(inst, event) {
+  inst.listeners ??= new Map();
+  let run = inst.listeners.get(event);
+  if (run === undefined) {
+    const [[prop]] = [...seam.events(inst.kind).handlers].filter(([, e]) => e === event);
+    run = (value, more) => {
+      const before = priority;
+      priority = DiscreteEventPriority;
+      handling++;
+      try {
+        return inst.props[prop]?.(value, more);
+      } finally {
+        handling--;
+        priority = before;
+        if (handling === 0) flush();
+        answer(inst);
+      }
+    };
+    inst.listeners.set(event, run);
+  }
+  return run;
+}
+
+/** The user changed the two-way prop `name`, which shows what the app says. */
+function changed(inst, event, name) {
+  (inst.answering ??= new Set()).add(name);
+  if (!inst.view.user.has(event)) answer(inst);
+}
+
+/** The control shows what the props say, whatever the user did and the app made of it. */
+function answer(inst) {
+  const names = inst.answering;
+  inst.answering = null;
+  if (names !== null && names.size > 0 && inst.node !== null) seam.patch(inst.node, inst.view, names);
+}
+
+// ---------------------------------------------------------------------------
+// Nodes.
+
+/** Where the children of `parent` go: `{ id, slot }`, or null while that is not there. */
+function placeOf(parent) {
+  if (parent instanceof Container) {
+    if (parent.owner === null) return parent.id === null ? null : { id: parent.id, slot: undefined, win: parent.win };
+    return inside(parent.owner, parent.slot);
+  }
+  return parent.kind === SLOT ? inside(parent.parent, parent.props.name) : inside(parent, seam.slots(parent.kind).main);
+}
+const inside = (inst, slot) => (inst === null || inst.node === null ? null : { id: inst.node.id, slot, win: inst.node.win });
+
+/** Make the nodes of `inst` and of all that is in it, detached. */
+function make(inst, win) {
+  if (inst.kind !== SLOT) {
+    inst.view = viewOf(inst);
+    inst.node = seam.mount(inst.view, win);
+  }
+  for (const child of inst.children) if (child.kind !== WORDS) place(inst, child, null);
+  for (const portal of inst.portals?.values() ?? []) for (const child of portal.children) place(portal, child, null);
+}
+
+/** Put `child` in `parent`, or move it. Its nodes are made if there are none. */
+function place(parent, child, before) {
+  const at = placeOf(parent);
+  if (at === null) return;
+  if (child.kind === SLOT) {
+    if (child.children.some((c) => c.node === null)) make(child, at.win);
+    return;
+  }
+  if (child.node === null) {
+    try {
+      make(child, at.win);
+    } catch (e) {
+      // Nothing of a commit that failed stays, in the core or here.
+      if (child.node !== null) seam.remove(child.node);
+      forget(child);
+      throw e;
+    }
+  }
+  seam.place(at.id, at.slot, child.node, before);
+}
+
+/** The node of `inst` is gone in the core, with all that was in it. */
+function forget(inst) {
+  for (const child of inst.children) forget(child);
+  for (const portal of inst.portals?.values() ?? []) for (const child of portal.children) forget(child);
+  if (inst.node === null) return;
+  seam.forget(inst.node);
+  inst.node = null;
+  inst.answering = null;
+}
+
+function unplace(child) {
+  if (child.kind === SLOT) child.children.forEach(unplace);
+  else if (child.node !== null) {
+    seam.remove(child.node);
+    forget(child);
+  }
+}
+
+/** The next in its slot that has a node, after `inst`. */
+function nextOf(inst) {
+  const { children } = inst.parent;
+  return children.slice(children.indexOf(inst) + 1).find((c) => c.node !== null)?.node ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Updates: once for each instance, at the end of the commit.
+
+const dirty = new Set();
+
+function update(inst) {
+  if (inst.node === null) return;
+  const view = viewOf(inst);
+  const names = inst.answering;
+  inst.answering = null;
+  if (seam.fits(inst.node, view)) {
+    inst.view = view;
+    seam.patch(inst.node, view, names);
+    return;
+  }
+  // The core has settled what it is (a surface that is a button): another node
+  // takes its place. React's part of what is in it stays.
+  const [{ id, slot, win }, before] = [placeOf(inst.parent), nextOf(inst)];
+  seam.remove(inst.node);
+  forget(inst);
+  make(inst, win);
+  seam.place(id, slot, inst.node, before);
+}
+
+function updateAll() {
+  for (const inst of dirty) {
+    dirty.delete(inst);
+    try {
+      update(inst);
+    } catch (e) {
+      seam.report(`error in <${inst.kind}>`, e);
+    }
+  }
+}
+
+const said = new Set();
+function hide(inst, hidden) {
+  inst.hidden = hidden;
+  if (inst.kind === WORDS) return dirty.add(inst.parent);
+  if (inst.kind !== SLOT && canHide(inst.kind)) return dirty.add(inst);
+  // What cannot be hidden itself has what is in it hidden.
+  if (inst.kind !== SLOT && !said.has(inst.kind)) {
+    said.add(inst.kind);
+    console.warn(`<${inst.kind}> cannot be hidden: Suspense and Activity hide what is in it, and what it shows itself stays`);
+  }
+  for (const child of inst.children) hide(child, hidden);
+}
+
+// ---------------------------------------------------------------------------
+// Who may be in whom: refused before the first op.
+
+function link(parent, child, before) {
+  const from = parent.children.indexOf(child);
+  if (from >= 0) parent.children.splice(from, 1);
+  else if (!(parent instanceof Container)) check(parent, child);
+  else if (parent.owner !== null) single(parent.owner, parent.slot, child);
+  child.parent = parent;
+  parent.children.splice(before === null ? parent.children.length : parent.children.indexOf(before), 0, child);
+}
+
+function check(parent, child) {
+  if (child.kind === WORDS) return;
+  // The owner of a slot is not known before it is put there: then it is checked.
+  if (parent.kind === SLOT) return parent.parent && single(parent.parent, parent.props.name, child);
+  const { all, main } = seam.slots(parent.kind);
+  if (child.kind === SLOT) {
+    const { name } = child.props;
+    if (main !== null || !all.some((slot) => slot.name === name)) throw new TypeError(`<${parent.kind}> has no slot '${name}'`);
+    if (child.children.filter(isShown).length > 1) single(parent, name, null, child.children);
+    return;
+  }
+  if (main === null) throw new TypeError(`<${parent.kind}> takes no children`);
+  single(parent, main, child);
+}
+
+const isShown = (inst) => !inst.hidden;
+
+/** A slot for one view takes one that is not hidden, whoever gives it. */
+function single(owner, name, child, there = []) {
+  const slot = seam.slots(owner.kind).all.find((s) => s.name === name);
+  if (slot === undefined) throw new TypeError(`<${owner.kind}> has no slot '${name}'`);
+  if (!slot.single) return;
+  const own = seam.slots(owner.kind).main === name ? owner.children : (owner.children.find((c) => c.kind === SLOT && c.props.name === name)?.children ?? []);
+  const all = new Set([...own, ...(owner.portals?.get(name)?.children ?? []), ...there, ...(child === null ? [] : [child])]);
+  const count = [...all].filter(isShown).length;
+  if (count > 1) throw new TypeError(`<${owner.kind}> shows one view as its ${name}, got ${count}: put them in a VStack`);
+}
+
+function add(parent, child, before = null) {
+  link(parent, child, before);
+  if (child.kind === WORDS) dirty.add(parent);
+  else place(parent, child, nextOf(child));
+}
+
+function take(parent, child) {
+  const at = parent.children.indexOf(child);
+  if (at < 0) return; // it was refused
+  parent.children.splice(at, 1);
+  dirty.delete(child);
+  if (child.kind === WORDS) dirty.add(parent);
+  else if (placeOf(parent) !== null) unplace(child);
+}
+
+// ---------------------------------------------------------------------------
+// The host config. test/host-config.test.mjs holds it against what the pinned
+// reconciler reads.
+
+let priority = NoEventPriority;
+/** What is not marked as a transition renders in the turn it was asked in. */
+let ordinary = DiscreteEventPriority;
+export const renderAsReactDoes = () => void (ordinary = DefaultEventPriority);
+
+export const hostConfig = {
+  rendererPackageName: '@aluminium/react',
+  rendererVersion: '0.1.0',
+  extraDevToolsConfig: null,
+  isPrimaryRenderer: true,
+  warnsIfNotActing: false,
+  supportsMutation: true,
+  supportsPersistence: false,
+  supportsHydration: false,
+  supportsResources: false,
+  supportsSingletons: false,
+  supportsTestSelectors: false,
+  supportsMicrotasks: true,
+  /** What React does at the end of the turn is in the turn's batch. */
+  scheduleMicrotask(f) {
+    queueMicrotask(f);
+    seam.beforeFlush('react', flushBeforeBatch);
+  },
+  scheduleTimeout: setTimeout,
+  cancelTimeout: clearTimeout,
+  noTimeout: -1,
+
+  // While React renders: records only.
+  getRootHostContext: () => '', // the kind around, or nothing
+  getChildHostContext: (_, kind) => kind,
+  /** Called at each render of a component, new or not: the place to check its props. */
+  shouldSetTextContent(kind, props) {
+    if (kind !== SLOT) componentOf(kind, props);
+    return false;
+  },
+  createInstance(kind, props, root, around) {
+    refuseIn(around, kind);
+    return new Instance(kind, props);
+  },
+  createTextInstance(text, root, around) {
+    if (around === 'Text') return new Instance(WORDS, { text });
+    refuseIn(around, WORDS);
+    return new Instance('Text', { text }); // as in the signals API
+  },
+  appendInitialChild: (parent, child) => link(parent, child, null),
+  finalizeInitialChildren: (inst, kind, props) => props.autoFocus === true,
+
+  // While React commits.
+  prepareForCommit: () => null,
+  resetAfterCommit: updateAll,
+  appendChild: add,
+  insertBefore: add,
+  removeChild: take,
+  appendChildToContainer: add,
+  insertInContainerBefore: add,
+  removeChildFromContainer: take,
+  clearContainer() {},
+  commitUpdate(inst, kind, old, props) {
+    inst.props = props;
+    if (kind !== SLOT) dirty.add(inst);
+  },
+  commitTextUpdate(inst, old, text) {
+    inst.props = { text };
+    dirty.add(inst.kind === WORDS ? inst.parent : inst);
+  },
+  commitMount: (inst) => hostConfig.getPublicInstance(inst).focus(),
+  hideInstance: (inst) => hide(inst, true),
+  unhideInstance: (inst) => hide(inst, false),
+  hideTextInstance: (inst) => hide(inst, true),
+  unhideTextInstance: (inst) => hide(inst, false),
+  /** A ref gives the component's handle: `focus()`, and what its kind adds. */
+  getPublicInstance(inst) {
+    if (inst.kind === SLOT || inst.kind === WORDS) return null;
+    if (inst.handle === null) {
+      inst.handle = seam.makeHandle(inst.kind);
+      byHandle.set(inst.handle, inst);
+      if (inst.node !== null) seam.handle(inst.node, inst.handle);
+    }
+    return inst.handle;
+  },
+
+  setCurrentUpdatePriority(p) {
+    priority = p;
+  },
+  getCurrentUpdatePriority: () => priority,
+  resolveUpdatePriority: () => (priority === NoEventPriority ? ordinary : priority),
+  shouldAttemptEagerTransition: () => false,
+  resolveEventType: () => null,
+  resolveEventTimeStamp: () => -1.1,
+  trackSchedulerEvent() {},
+  requestPostPaintCallback() {},
+
+  // Nothing holds a commit back.
+  maySuspendCommit: () => false,
+  maySuspendCommitOnUpdate: () => false,
+  maySuspendCommitInSyncRender: () => false,
+  preloadInstance: () => true,
+  startSuspendingCommit: () => null,
+  suspendInstance() {},
+  suspendOnActiveViewTransition() {},
+  waitForCommitToBeReady: () => null,
+  getSuspendedCommitReason: () => null,
+
+  // <ViewTransition>: the change is made, and nothing moves.
+  startViewTransition(state, root, types, mutate, layout, afterMutation, spawned) {
+    mutate();
+    layout();
+    spawned();
+    return null;
+  },
+  createViewTransitionInstance: () => null,
+  measureInstance: () => null,
+  wasInstanceInViewport: () => false,
+  hasInstanceChanged: () => false,
+  hasInstanceAffectedParent: () => false,
+  applyViewTransitionName() {},
+  cancelViewTransitionName() {},
+  restoreViewTransitionName() {},
+  cancelRootViewTransitionName() {},
+  restoreRootViewTransitionName() {},
+  createFragmentInstance() {
+    throw new TypeError('a <Fragment> has nothing of its own to refer to: put the ref on a component in it');
+  },
+
+  detachDeletedInstance() {},
+  getInstanceFromNode: () => null,
+  getInstanceFromScope: () => null,
+  prepareScopeUpdate() {},
+  beforeActiveInstanceBlur() {},
+  preparePortalMount() {},
+  NotPendingTransition: null,
+  HostTransitionContext: React.createContext(null),
+  resetFormInstance() {},
+  bindToConsole: (name, args) => console[name].bind(console, ...args),
+};
+
+/** The component of a handle, for portals. */
+const byHandle = new WeakMap();
+
+function refuseIn(around, kind) {
+  if (around === '' || around === SLOT || kind === SLOT || seam.slots(around).main !== null) return;
+  throw new TypeError(`<${around}> takes no children${around === 'Text' ? ' but text' : ''}`);
+}
+
+const react = Reconciler(hostConfig);
+
+/** Render what was asked for, and what its effects ask for. */
+export function flush() {
+  react.flushSyncWork();
+}
+function flushBeforeBatch() {
+  // A handler that has something sent at once (a toast) goes on: its state is rendered after it.
+  if (handling > 0) seam.beforeFlush('react', flushBeforeBatch);
+  else flush();
+}
+
+/** Run `f`, and render what it asks for before this returns. */
+export function flushSync(f) {
+  const before = priority;
+  priority = DiscreteEventPriority;
+  try {
+    return f?.();
+  } finally {
+    priority = before;
+    // While React commits it renders that after the commit.
+    if (!react.isAlreadyRendering()) flush();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Roots and portals.
+
+/** What a window shows of React. */
+export class Root {
+  /** `around(element, win)`: what the package puts around it. */
+  constructor(element, around) {
+    this._element = element;
+    this._around = around;
+    this._win = null;
+    this._container = new Container();
+    this._container.fills = true;
+    this._fiber = null;
+    this._closed = false;
+  }
+  /** Show `element` instead: what is the same in it stays. */
+  render(element) {
+    if (this._closed) throw new Error('render(): the window of this root is closed');
+    this._element = element;
+    if (this._fiber !== null) this._show(element);
+  }
+  _open(id, win) {
+    this._win = win;
+    this._container.open(id, win);
+    const uncaught = (error, { componentStack }) => seam.report('uncaught error in a React component', withStack(error, componentStack));
+    // A boundary shows it: the app goes on.
+    const caught = (error, { componentStack }) => console.error(withStack(error, componentStack));
+    this._fiber = react.createContainer(this._container, ConcurrentRoot, null, false, null, '', uncaught, caught, (error) => console.warn(error), null);
+    this._show(this._element);
+  }
+  /** Whole when this returns, its effects too. */
+  _show(element) {
+    react.updateContainerSync(element === null ? null : this._around(element, this._win), this._fiber, null, null);
+    // From an effect React does it after the commit that it is in.
+    if (react.isAlreadyRendering()) return;
+    flush();
+    while (react.flushPassiveEffects());
+  }
+  _close() {
+    this._closed = true;
+    this._container.close();
+    if (this._fiber !== null) this._show(null);
+  }
+}
+
+function withStack(error, stack) {
+  if (!(error instanceof Error) || !stack) return error;
+  const more = new Error(error.message, { cause: error });
+  more.stack = `${error.stack ?? error}\nin the components${stack}`;
+  return more;
+}
+
+/** What a window of React's shows, for the package's `run`. */
+export const contentOf = (root) => seam.outside({ open: (id, win) => root._open(id, win), close: () => root._close() });
+
+/** The same for a container alone, whose children a portal gives. */
+export const containerView = (container) =>
+  seam.outside({
+    open(id, win) {
+      container.open(id, win);
+      this.id = id;
+    },
+    close() {
+      // It may show in another node by now.
+      if (container.id === this.id) container.close();
+    },
+  });
+
+export const portalInto = (children, container, key = null) => react.createPortal(children, container, null, key);
+
+/** The container that is the slot `name` of the component with `handle`. */
+export function slotOf(handle, name) {
+  const inst = byHandle.get(handle);
+  if (inst === undefined) throw new TypeError("createPortal(): its place is a component's ref, or { in: ref, slot: name }");
+  const { all, main } = seam.slots(inst.kind);
+  const slot = name ?? main;
+  if (!all.some((s) => s.name === slot)) {
+    throw new TypeError(slot === null ? `createPortal(): <${inst.kind}> takes no children: name a slot` : `createPortal(): <${inst.kind}> has no slot '${slot}'`);
+  }
+  inst.portals ??= new Map();
+  if (!inst.portals.has(slot)) inst.portals.set(slot, new Container(inst, slot));
+  return inst.portals.get(slot);
+}

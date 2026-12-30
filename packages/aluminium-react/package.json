@@ -1,0 +1,57 @@
+{
+  "name": "@aluminium/react",
+  "version": "0.1.0",
+  "private": true,
+  "description": "React for Aluminium apps: components with hooks that show native windows and the design system",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "host.js",
+    "renderer.js",
+    "types.d.ts",
+    "ui.js",
+    "ui.d.ts",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p test/tsconfig.json && node test/docs.mjs",
+    "build:examples": "tsc -p examples/tsconfig.json",
+    "test": "node test/all.mjs",
+    "test:node": "node test/all.mjs",
+    "test:bun": "bun test/all.mjs"
+  },
+  "dependencies": {
+    "react-reconciler": "0.34.0",
+    "scheduler": "0.28.0"
+  },
+  "peerDependencies": {
+    "@types/react": "19.3.4",
+    "aluminium": "0.1.0",
+    "react": "19.3.1"
+  },
+  "peerDependenciesMeta": {
+    "@types/react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@tanstack/react-query": "5.109.0",
+    "@types/react": "19.3.4",
+    "aluminium": "file:../aluminium-ts",
+    "jotai": "3.1.1",
+    "react": "19.3.1",
+    "typescript": "7.0.2",
+    "zustand": "5.1.1"
+  }
+}
