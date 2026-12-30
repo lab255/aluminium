@@ -17,7 +17,7 @@
 //! brings the alert back to the front; scrolling, gestures and pointer moves
 //! there are dropped silently, and a surface's hover is reported once the
 //! alert is gone, if it changed. What reaches a control without an event is refused
-//! where it arrives ([`Shared::refuse_input`]), the control put
+//! where it arrives ([`Shared::refuse_change`]), the control put
 //! back as it was: an accessibility press, text dropped, dictated or set
 //! by an assistive app;
 //! an alert sheet's buttons and the windows' title-bar buttons, whose
@@ -62,8 +62,8 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
     NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification, NSButton,
     NSEvent, NSEventMask, NSEventType, NSFloatingWindowLevel, NSModalPanelWindowLevel,
-    NSModalResponse, NSModalResponseAbort, NSNormalWindowLevel, NSPanel, NSView, NSWindow,
-    NSWindowButton, NSWindowOrderingMode,
+    NSModalResponse, NSModalResponseAbort, NSNormalWindowLevel, NSPanel, NSWindow, NSWindowButton,
+    NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes,
@@ -160,8 +160,8 @@ pub(super) struct AppAlertUp {
     title_buttons: Vec<(Retained<NSButton>, bool)>,
 }
 
-/// The controls of the blocked windows as they were after the last batch:
-/// what a refused action restores.
+/// The controls of the blocked windows, and those behind a modal surface, as
+/// they were after the last batch: what a refused action restores.
 #[derive(Default)]
 pub(super) struct BlockedValues {
     values: HashMap<WidgetId, f64>,
@@ -585,25 +585,20 @@ impl Shared {
         refused
     }
 
-    /// [`refuse_input`](Self::refuse_input) for the view `sender`'s window.
-    pub(super) fn refuse_action(&self, sender: &AnyObject) -> bool {
-        let view = sender.downcast_ref::<NSView>();
-        self.refuse_input(view.and_then(|view| view.window()))
-    }
-
     /// Whether an alert blocks `window`, so its hover changes wait.
     pub(super) fn is_blocked(&self, window: Option<Retained<NSWindow>>) -> bool {
         self.state.borrow().blocks(window)
     }
 
-    /// As an alert goes up and after each batch under it: what a refused
-    /// action restores.
+    /// As an alert goes up and after each batch under it, or with a modal
+    /// surface over something: what a refused action restores.
     pub(super) fn remember_control_values(&self) {
+        let covered = self.covered();
         let mut st = self.state.borrow_mut();
         let mut blocked = BlockedValues::default();
-        if st.app_alert.is_some() || !st.sheets_up.is_empty() {
+        if st.app_alert.is_some() || !st.sheets_up.is_empty() || !covered.is_empty() {
             for (&id, entry) in &st.widgets {
-                if !st.blocks(entry.view().window()) {
+                if !covered.contains(&id) && !st.blocks(entry.view().window()) {
                     continue;
                 }
                 if let Some(value) = control_value(&entry.widget) {

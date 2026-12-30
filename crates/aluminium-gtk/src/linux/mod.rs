@@ -923,7 +923,11 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     for id in after.focus {
         focus::request(shared, id);
     }
+    // The toolbar can take the focus again before it is given back, and is
+    // insensitive once it is set aside.
+    chrome::sync_covered(shared, false);
     focus::sync(shared);
+    chrome::sync_covered(shared, true);
     for id in after.scroll {
         scroll::scroll_to_visible(shared, id);
     }

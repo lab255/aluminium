@@ -875,7 +875,7 @@ impl Shared {
     /// what comes after it, which is above it (a popover opened from a
     /// dialog). The core's rule (`HeadlessUi::press_key`); not whether a view
     /// is inside the modal's.
-    fn position_of(&self, modal: &NSView, order: &[WidgetId]) -> usize {
+    pub(super) fn position_of(&self, modal: &NSView, order: &[WidgetId]) -> usize {
         let st = self.state.borrow();
         let is_modal = |id: &WidgetId| {
             let entry = st.widgets.get(id);
