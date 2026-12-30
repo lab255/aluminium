@@ -1,4 +1,10 @@
 // What the package has beside its components: hooks, dialogs, portals, themes, refs, `run`.
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { assert, click, labelled, open, queued, shown, sound, test, texts, type, until, widgets } from './kit.mjs';
 
 const scene = (name) => open(`package.mjs?scene=${name}`);
@@ -240,3 +246,17 @@ test('a dialog that goes in the turn it came in is never shown', async () => {
   assert.ok(!texts(s).includes('in it'));
   await sound(s);
 });
+
+for (const name of ['aluminium-react', 'aluminium-ts']) {
+  test(`the project's licence is in the package ${name}`, async () => {
+    const dir = new URL(`../../${name}/`, import.meta.url);
+    const text = (url) => readFileSync(url, 'utf8').replaceAll('\r\n', '\n');
+    assert.equal(text(new URL('LICENSE', dir)), text(new URL('../../LICENSE', dir)));
+    const [command, first] = process.platform === 'win32' ? ['cmd.exe', ['/c', 'npm']] : ['npm', []];
+    const cache = mkdtempSync(join(tmpdir(), 'npm-pack-'));
+    const env = { ...process.env, npm_config_cache: cache, npm_config_update_notifier: 'false' };
+    const { stdout } = await promisify(execFile)(command, [...first, 'pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: fileURLToPath(dir), env })
+      .finally(() => rmSync(cache, { recursive: true, force: true }));
+    assert.ok(JSON.parse(stdout)[0].files.some((file) => file.path === 'LICENSE'));
+  });
+}

@@ -22,6 +22,7 @@
     "types.d.ts",
     "ui.js",
     "ui.d.ts",
+    "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
