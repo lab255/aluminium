@@ -1005,6 +1005,8 @@ struct State<K: 'static> {
     anchor: Signal<Option<K>>,
     /// The row the keyboard moves from.
     cursor: Signal<Option<K>>,
+    /// The row last pressed: a double click is two presses of one row.
+    pressed: RefCell<Pressed<K>>,
     /// Whether the list has keyboard focus.
     focused: Signal<bool>,
     /// Whether `focused` has been read from the bound widget once: a list
@@ -1186,6 +1188,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         if self.primary != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
             return;
         }
+        // The platform counts presses by place and time. What the first
+        // one's handlers did may have brought another row there: that one
+        // is pressed once.
+        let same_row = match self.pressed.replace(Pressed::Row(key.clone())) {
+            Pressed::Nothing => true,
+            Pressed::Row(before) => before == *key,
+            Pressed::Gone => false,
+        };
         // The list takes focus, as a native table does (W6-C), but a
         // disabled row takes no click.
         self.focus.focus();
@@ -1227,7 +1237,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         let activating = if self.single_click {
             clicks == 1
         } else {
-            clicks >= 2 // the second press of a double click
+            clicks >= 2 && same_row // the second press of a double click
         };
         if activating && !modified {
             let targets = match self.mode() {
@@ -1502,8 +1512,8 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
     }
 
-    /// Pick up the cursor and anchor a previous build of this list left
-    /// for its widget (see [`Memory`]).
+    /// Pick up the cursor, the anchor and the row pressed a previous build
+    /// of this list left for its widget (see [`Memory`]).
     fn adopt_memory(&self) {
         // Taken, so the old build's keys are released here whatever
         // happens to them.
@@ -1520,7 +1530,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         let Ok(memory) = memory.downcast::<Memory<K>>() else {
             return;
         };
-        let (cursor, anchor) = memory.borrow().clone();
+        let (cursor, anchor, pressed) = memory.borrow().clone();
         let present = |k: &Option<K>| k.as_ref().is_some_and(|k| self.index_of(k).is_some());
         if present(&cursor) && untrack(|| self.cursor.get()).is_none() {
             self.cursor.set(cursor);
@@ -1528,12 +1538,21 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         if present(&anchor) && untrack(|| self.anchor.get()).is_none() {
             self.anchor.set(anchor);
         }
+        let pressed = match pressed {
+            Pressed::Row(key) if self.index_of(&key).is_none() => Pressed::Gone,
+            other => other,
+        };
+        let mut now = self.pressed.borrow_mut();
+        if matches!(*now, Pressed::Nothing) {
+            *now = pressed;
+        }
     }
 
-    /// Leave the cursor and anchor for the next build of this list's
-    /// widget (see [`Memory`]).
+    /// Leave the cursor, the anchor and the row pressed for the next build
+    /// of this list's widget (see [`Memory`]).
     fn leave_memory(&self) {
-        let remembered = untrack(|| (self.cursor.get(), self.anchor.get()));
+        let pressed = self.pressed.borrow().clone();
+        let remembered = untrack(|| (self.cursor.get(), self.anchor.get(), pressed));
         let memory: Rc<Memory<K>> = Rc::new(RefCell::new(remembered));
         self.focus.set_carried(memory);
     }
@@ -1565,6 +1584,11 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             }
             Selection::None => {}
         }
+        let mut pressed = self.pressed.borrow_mut();
+        if matches!(&*pressed, Pressed::Row(key) if gone.contains(key)) {
+            *pressed = Pressed::Gone;
+        }
+        drop(pressed);
         for slot in [self.anchor, self.cursor] {
             if untrack(|| slot.with(|k| k.as_ref().is_some_and(|k| gone.contains(k)))) {
                 slot.set(None);
@@ -1584,12 +1608,22 @@ impl<K: Eq + Hash + Clone + 'static> table::HandleTarget<K> for State<K> {
 }
 
 /// What a list remembers for its widget across rebuilds: the row last
-/// clicked or moved to (the cursor) and the range anchor. An ancestor
+/// clicked or moved to (the cursor), the range anchor and the row last
+/// pressed. An ancestor
 /// rebuilding the list reuses its native widget but makes a new list with
 /// new state, so the list leaves these on its focus handle, which hands
 /// them to the next handle bound to the same widget
 /// ([`FocusHandle::set_carried`]); they are dropped with the widget.
-type Memory<K> = RefCell<(Option<K>, Option<K>)>;
+type Memory<K> = RefCell<(Option<K>, Option<K>, Pressed<K>)>;
+
+/// What a list's last press was of.
+#[derive(Clone)]
+enum Pressed<K> {
+    Nothing,
+    Row(K),
+    /// A row that has left the list since, and whose key is released.
+    Gone,
+}
 
 // ---------------------------------------------------------------------------
 // Presentation
@@ -2083,6 +2117,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         selection,
         anchor: signal(None),
         cursor: signal(None),
+        pressed: RefCell::new(Pressed::Nothing),
         focused: signal(false),
         focus_synced: Cell::new(false),
         memory_expired: Cell::new(false),

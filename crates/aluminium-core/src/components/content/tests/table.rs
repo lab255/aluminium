@@ -365,6 +365,7 @@ fn with_tables_off_a_table_is_composed_and_still_selects_and_activates() {
     assert_eq!(selection.get(), Some(3));
     list::key(&mut ui, Key::Enter, Modifiers::NONE);
     assert_eq!(*activated.borrow(), vec![vec![3]]);
+    list::click(&mut ui, "vm 5", Modifiers::NONE, 1);
     list::click(&mut ui, "vm 5", Modifiers::NONE, 2);
     assert_eq!(selection.get(), Some(5));
     assert_eq!(activated.borrow().last(), Some(&vec![5]));

@@ -27,7 +27,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSString};
 
-use super::common::{driver, make_key, SETTLE};
+use super::common::{driver, find_text, make_key, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -45,6 +45,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "table::a_double_click_is_two_clicks_of_one_row",
         a_double_click_is_two_clicks_of_one_row,
+    ),
+    (
+        "table::a_double_click_in_a_composed_list_is_two_clicks_of_one_row",
+        a_double_click_in_a_composed_list_is_two_clicks_of_one_row,
     ),
     (
         "table::a_click_whose_row_its_handler_removed_activates_nothing",
@@ -464,6 +468,57 @@ fn a_double_click_is_two_clicks_of_one_row() {
     click_nth(&mut d, id, 5, 2);
     assert_eq!(*activated.borrow(), [3], "it activated the row that came");
     assert_eq!(d.table_selection(id).unwrap().lead, Some(5));
+}
+
+/// The same in a list whose rows are views: there too AppKit counts the
+/// clicks by place alone.
+fn a_double_click_in_a_composed_list_is_two_clicks_of_one_row() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let heard = activated.clone();
+    let mut d = driver(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..6u32).collect::<Vec<_>>());
+                let selected = signal(None::<u32>);
+                effect(move || {
+                    if selected.get() == Some(3) {
+                        rows.update(|rows| rows.retain(|r| *r != 3));
+                    }
+                });
+                let heard = heard.clone();
+                List::new(
+                    move || rows.get(),
+                    |i: &u32| *i,
+                    |i: &u32| ListRow::new(format!("Machine {i}")),
+                )
+                .label("Machines")
+                .selection(selected)
+                .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    make_key(&mut d, W);
+    let mut click = |row: &str, count: u32| {
+        let text = find_text(&d, row);
+        let view = d.view(text).expect("a view");
+        let rect = view.convertRect_toView(view.bounds(), None);
+        let content = d.window(W).unwrap().contentView().unwrap();
+        let x = (rect.origin.x + 4.0) as f32;
+        let y = (content.frame().size.height - rect.origin.y - rect.size.height / 2.0) as f32;
+        d.pointer_down_with(W, x, y, PointerButton::Primary, Modifiers::NONE, count)
+            .unwrap();
+        d.pointer_up(W, x, y, PointerButton::Primary).unwrap();
+        d.pump(SETTLE);
+        (x, y)
+    };
+    click("Machine 1", 1);
+    click("Machine 1", 2);
+    assert_eq!(*activated.borrow(), [1], "a double click of one row");
+    let place = click("Machine 3", 1);
+    assert_eq!(click("Machine 4", 2), place, "it came under the pointer");
+    assert_eq!(*activated.borrow(), [1], "it activated the row that came");
 }
 
 /// With one click to activate: the row that took the place of the one
