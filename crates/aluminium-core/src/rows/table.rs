@@ -866,52 +866,47 @@ impl TableState {
         self.selection_anchor = map(self.selection_anchor);
     }
 
-    pub fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
+    /// Why a `PutRows` cannot be applied, if it cannot. Costs by its rows.
+    fn refuses_put(&self, rows: &[TableRow]) -> Option<String> {
         let Some(model) = &self.model else {
-            return bug(self, id, "PutRows before TableModel".into());
+            return Some("PutRows before TableModel".into());
         };
         let columns = model.columns.len();
-        let mut named = BTreeSet::new();
-        if let Some(twice) = rows.iter().find(|r| !named.insert(r.id)) {
-            let what = format!("PutRows names {:?} twice", twice.id);
+        let (mut ids, mut places) = (BTreeSet::new(), BTreeSet::new());
+        for row in rows {
+            let (at, cells) = (row.index, row.cells.len());
+            if at >= self.count {
+                return Some(format!("PutRows row {at} of {}", self.count));
+            }
+            if cells != columns {
+                return Some(format!("row {at} has {cells} cells for {columns} columns"));
+            }
+            if !ids.insert(row.id) {
+                return Some(format!("PutRows names {:?} twice", row.id));
+            }
+            if !places.insert(at) {
+                return Some(format!("PutRows has two rows at {at}"));
+            }
+        }
+        // A row held elsewhere, unless another takes that place now.
+        rows.iter().find_map(|row| {
+            let other = self.index_of(row.id).filter(|i| *i != row.index)?;
+            (!places.contains(&other))
+                .then(|| format!("{:?} put at {} while held at {other}", row.id, row.index))
+        })
+    }
+
+    /// One `PutRows`, whole or not at all.
+    pub fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
+        if let Some(what) = self.refuses_put(&rows) {
             return bug(self, id, what);
         }
         self.puts += 1;
         self.put_rows += rows.len() as u64;
         self.ensure_anchor();
         for row in rows {
-            if row.index >= self.count {
-                bug(
-                    self,
-                    id,
-                    format!("PutRows row {} of {}", row.index, self.count),
-                );
-                continue;
-            }
-            if row.cells.len() != columns {
-                bug(
-                    self,
-                    id,
-                    format!(
-                        "row {} has {} cells for {columns} columns",
-                        row.index,
-                        row.cells.len()
-                    ),
-                );
-                continue;
-            }
-            if let Some(other) = self.index_of(row.id).filter(|i| *i != row.index) {
-                bug(
-                    self,
-                    id,
-                    format!("{:?} put at {} while held at {other}", row.id, row.index),
-                );
-                continue;
-            }
             self.heights.set(row.index, row.height);
-            if let Some(old) = self.rows.insert(row.index, row) {
-                self.ids.remove(&old.id);
-            }
+            self.rows.insert(row.index, row);
         }
         self.reindex();
         self.restore_anchor();

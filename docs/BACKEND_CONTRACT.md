@@ -3304,7 +3304,8 @@ its own.
 
 **A core bug** (an index out of range, an empty column list, a wrong cell
 count, a revision that skips) panics in the headless reference. Native
-backends log once and ignore the message.
+backends log once and ignore the message: an `EditRows` or a `PutRows` is
+checked whole first, and applied whole or not at all.
 
 ## Date and colour pickers
 

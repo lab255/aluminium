@@ -943,6 +943,43 @@ fn an_edit_that_is_refused_changes_nothing(p: TablePolicy) {
     }
 }
 
+/// A put that cannot be applied changes nothing either, whichever of its
+/// rows is wrong.
+fn a_put_with_one_wrong_row_changes_nothing(p: TablePolicy) {
+    let mut cells = row(8, 9, 24.0);
+    cells.cells.pop();
+    let wrong = [
+        row(100, 9, 24.0),
+        cells,
+        // Held at 2.
+        row(8, 1002, 24.0),
+        // At the place of the first.
+        row(1, 9, 24.0),
+        // The first one again.
+        row(8, 5, 24.0),
+    ];
+    for wrong in wrong {
+        for first in [false, true] {
+            let mut t = table(p, 100, 24.0, 240.0);
+            put(&mut t, 0..3);
+            let before = format!("{t:?}");
+            let mut rows = vec![row(1, 5, 40.0), row(7, 6, 40.0)];
+            let say = format!("{wrong:?}, first: {first}");
+            rows.insert(if first { 0 } else { 2 }, wrong.clone());
+            t.put(T, rows);
+            assert_eq!(t.bugs.len(), 1, "{say}");
+            t.bugs.clear();
+            assert_eq!(format!("{t:?}"), before, "{say}");
+        }
+    }
+    // Two rows that change places are in no wrong one.
+    let mut t = table(p, 100, 24.0, 240.0);
+    put(&mut t, 0..3);
+    t.put(T, vec![row(1, 1002, 24.0), row(2, 1001, 24.0)]);
+    let places = [1001, 1002].map(|id| t.index_of(RowId(id)));
+    assert_eq!((places, t.bugs.len()), ([Some(2), Some(1)], 0));
+}
+
 /// One row cannot be in two places: the rows stay as they were.
 fn a_put_that_names_a_row_twice_is_refused(p: TablePolicy) {
     let mut t = table(p, 100, 24.0, 240.0);
@@ -1095,6 +1132,7 @@ on_every_platform! {
     a_new_estimate_leaves_the_heights_of_the_rows_held,
     a_released_row_follows_an_estimate_that_equals_its_height,
     an_edit_that_is_refused_changes_nothing,
+    a_put_with_one_wrong_row_changes_nothing,
     a_put_that_names_a_row_twice_is_refused,
     the_second_click_of_another_row_is_no_double_click,
     a_second_click_after_one_on_no_row_is_no_double_click,
