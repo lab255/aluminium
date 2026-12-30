@@ -1,6 +1,7 @@
-// A turn that changes a bit of everything, with an op that the core refuses
+// A turn that changes a bit of everything, with an op more that the core refuses
 // at every place of its batch: beside a session of the same app whose core
-// refuses nothing, it has to show the same, at once.
+// refuses nothing, it has to show the same. Then with an op of its own that the
+// core cannot read: only that is missing, and nothing of a record is.
 
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,13 @@ function shown(session) {
   const plain = widgets.map(({ id, parent, ...w }) => w);
   const focused = session.command({ cmd: 'editing' });
   return { plain, focused: focused?.label };
+}
+
+/** What the list and the select show, and what is selected in them. */
+function records(session) {
+  const rows = session.command({ cmd: 'a11y' }).split('\n').filter((l) => /^ +list-item "/.test(l)).map((l) => l.trim());
+  const size = session.command({ cmd: 'dump' }).widgets.find((w) => w.a11yLabel === 'Size');
+  return { rows, items: size.items, selected: size.selected };
 }
 
 export async function runRefusals(open, host) {
@@ -32,26 +40,35 @@ export async function runRefusals(open, host) {
   } finally {
     await Promise.all([spoilt.close(), clean.close()]);
   }
-  const [twice, once] = await Promise.all([open(app), open(app)]);
+  const [lossy, whole] = await Promise.all([open(app), open(app)]);
   try {
+    let errors = 0;
     for (let i = 0; i < 40; i++) {
-      await Promise.all([twice.act({ cmd: 'click', label: 'Its repair too' }), once.act({ cmd: 'click', label: 'Accepted' })]);
-      assert.equal(twice.errors, 2 * (i + 1));
-      assert.deepEqual(shown(twice), shown(once), `refused twice at ${i}`);
+      await Promise.all([lossy.act({ cmd: 'click', label: 'Next op is spoilt' }), whole.act({ cmd: 'click', label: 'Accepted' })]);
+      assert.ok(lossy.errors > errors, `an error at ${i}`);
+      errors = lossy.errors;
+      assert.deepEqual(records(lossy), records(whole), `the records at ${i}`);
     }
-    // An alert and a toast on their way at the refusal.
-    await Promise.all([twice.act({ cmd: 'click', label: 'With an alert' }), once.act({ cmd: 'click', label: 'Accepted' })]);
-    assert.deepEqual(twice.command({ cmd: 'alerts' }).map((a) => a.title), ['Alert 41']);
-    const texts = () => twice.command({ cmd: 'dump' }).widgets.map((w) => w.text);
-    assert.equal(texts().filter((t) => t === 'Toast 41').length, 1);
-    await twice.act({ cmd: 'alert', title: 'Alert 41', button: 0 });
-    assert.ok(texts().includes('answers 41:0'));
+    // An op that arrives brings what it says, whatever was lost before it.
+    await Promise.all([lossy, whole].map((s) => s.act({ cmd: 'click', label: 'Accepted' })));
+    assert.equal(lossy.errors, errors);
+    const says = (s) => s.command({ cmd: 'dump' }).widgets.map((w) => w.text).filter((t) => /^(turn|state) /.test(t));
+    assert.deepEqual(says(lossy), says(whole));
+    console.log(`ok   ${host} each op of a turn lost in its turn: the records are whole`);
+
+    // An alert and a toast in a batch with a refused op.
+    await lossy.act({ cmd: 'click', label: 'With an alert' });
+    assert.deepEqual(lossy.command({ cmd: 'alerts' }).map((a) => a.title), ['Alert 42']);
+    const texts = () => lossy.command({ cmd: 'dump' }).widgets.map((w) => w.text);
+    assert.equal(texts().filter((t) => t === 'Toast 42').length, 1);
+    await lossy.act({ cmd: 'alert', title: 'Alert 42', button: 0 });
+    assert.ok(texts().includes('answers 42:0'));
     // One that is refused itself is answered: with nothing, and an error.
-    await twice.act({ cmd: 'click', label: 'No alert' });
-    assert.ok(texts().includes('answers 41:0 never:null'), String(texts()));
-    assert.equal(twice.errors, 82);
-    console.log(`ok   ${host} a repair refused as well, an alert and a toast on their way`);
+    await lossy.act({ cmd: 'click', label: 'No alert' });
+    assert.ok(texts().includes('answers 42:0 never:null'), String(texts()));
+    assert.equal(lossy.errors, errors + 2);
+    console.log(`ok   ${host} an alert and a toast beside a refused op, and an alert refused itself`);
   } finally {
-    await Promise.all([twice.close(), once.close()]);
+    await Promise.all([lossy.close(), whole.close()]);
   }
 }

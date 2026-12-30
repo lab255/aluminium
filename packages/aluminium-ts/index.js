@@ -450,21 +450,24 @@ function emit(op) {
   schedule();
 }
 
-/** An op that is written as JSON already. */
+/** An op that is written as JSON already. What is none throws here: in a batch
+ *  it would be the core that finds out, and the batch that is lost. */
 class RawOp {
-  constructor(json) {
+  constructor(json, rowsOf, edits) {
+    JSON.parse(json);
     this.json = json;
+    /** The widget whose record it writes to; `edits`: of its rows, as JSON. */
+    this.rowsOf = rowsOf;
+    this.edits = edits;
   }
 }
 
 /**
  * Queue the op `json` (long lists and cell frames, written once). `rowsOf`:
- * the list whose rows it writes.
+ * the list whose rows it writes, by `edits` or, without, all of them.
  */
-function emitRaw(json, rowsOf) {
-  const op = new RawOp(json);
-  op.rowsOf = rowsOf;
-  emit(op);
+function emitRaw(json, rowsOf, edits) {
+  emit(new RawOp(json, rowsOf, edits));
 }
 
 /**
@@ -483,13 +486,14 @@ function emitSelection(id, op) {
 /** Tell the core once more that `value` is what `m` has selected: the user
  *  chose a row that the app has taken away meanwhile. */
 function selectAgain(m, value) {
+  m.told.set('selected', value);
   emitSelection(m.id, { SetCompositeProp: { id: m.id, name: 'selected', value } });
 }
 
 /** Ops for a batch of their own, after the one that is queued. */
 let apart = [];
 
-/** Queue `op` where no other op the core refuses can take it along. */
+/** Queue `op` for after what is queued: by then the core has had all that. */
 function emitApart(op) {
   apart.push(op);
   schedule();
@@ -514,14 +518,110 @@ function beforeFlush(who, f) {
 }
 
 /**
- * The nodes that are of something else since the last batch (see `ofAnother`).
- * The core hears of it after all the rest and in the same batch: it takes a
- * batch in order, up to the op it refuses, and each batch by itself. What is
- * shown has to be of what the number says.
+ * What a widget of each kind shows and acts on, as one: its record. A record
+ * that is another goes to the core as one op (`Op::SetRecord`), whole or not at
+ * all, so nothing on the screen is of one record and acts on another.
  */
+const RECORDS = new Map(schema.composites.filter((c) => c.record.length > 0).map((c) => [c.name, new Set(c.record)]));
+
+/** The widgets whose record goes with the next batch as one op (see `ofAnother`). */
 const others = new Set();
-/** The nodes that are to be told all again, and are what they were (see `sendAgain`). */
-const again = new Set();
+
+/** Those whose record was sent once more, as the core refused a part of it, and
+ *  that did nothing since. */
+const repaired = new Set();
+
+/** The widget whose record `op` writes to, if it is one that has any. */
+function recordOf(op) {
+  const write = op.SetCompositeProp;
+  const id = op.rowsOf ?? write?.id ?? op.SetContextMenu?.id;
+  const m = id === undefined ? undefined : nodes.get(id);
+  const parts = m && RECORDS.get(m.view.spec?.name);
+  return parts && (!write || parts.has(write.name)) ? m : undefined;
+}
+
+/** Send the whole record of `m`, whatever the core has of it. */
+function sendWhole(m) {
+  m.again = true;
+  others.add(m);
+  schedule();
+}
+
+/** Take out of `ops` what they write to the records of `others`, and put in one
+ *  op for each of these, where the first of them was. */
+function withRecords(ops) {
+  const parts = new Map();
+  for (const m of others) {
+    // One that is gone again is no node of the core's.
+    if (nodes.get(m.id) !== m) continue;
+    m.again ||= !!m.whole?.waits;
+    parts.set(m, { at: -1, all: m.again || !!m.rows?.partial, edits: [], selects: false });
+  }
+  others.clear();
+  if (parts.size === 0) return ops;
+  const out = [];
+  for (const op of ops) {
+    const part = parts.get(recordOf(op));
+    if (!part) {
+      out.push(op);
+      continue;
+    }
+    if (part.at < 0) part.at = out.push(null) - 1;
+    if (op.edits !== undefined) part.edits.push(op.edits);
+    else if (op.rowsOf !== undefined) part.all = true;
+    if (op.SetCompositeProp?.name === 'selected') part.selects = true;
+  }
+  for (const [m, part] of parts) {
+    const op = recordOp(m, part);
+    if (part.at < 0) out.push(op);
+    else out[part.at] = op;
+  }
+  return out;
+}
+
+/** The op that gives the core the record of `m`: `all` its rows, or the `edits`
+ *  that make them of those it has. */
+function recordOp(m, { all, edits, selects }) {
+  const { rows, again, surely } = m;
+  const props = [];
+  for (const name of RECORDS.get(m.view.spec.name)) {
+    if (name === 'items' && rows) {
+      props.push(all ? `["items",{"List":[${rows.whole()}]}]` : `["rows",{"List":[${edits.join(',')}]}]`);
+      continue;
+    }
+    let value = m.told.get(name);
+    if (name === 'selected') {
+      // What the user chose meanwhile may be on its way here. What repairs a
+      // record has it always, as the core may not have read the last one.
+      if (!again && (value === undefined || !(selects || surely))) continue;
+    }
+    value ??= 'Null';
+    props.push(JSON.stringify([name, value]));
+  }
+  if (rows && !all) {
+    if (m.whole) m.whole.changed = true;
+  } else {
+    // The next batch to go is this one.
+    m.whole = { batch: batchesSent + 1, again, changed: false, waits: false };
+    if (again) repaired.add(m);
+  }
+  m.again = m.surely = false;
+  const menu = JSON.stringify(shell.menuOf(m));
+  return new RawOp(`{"SetRecord":{"id":${m.id},"subject":${m.subject},"maybe":${!surely},"props":[${props.join(',')}],"menu":${menu}}}`, m.id);
+}
+
+/** The app's data changed in widgets whose record was sent once more. Where the
+ *  core refused that too, the next one may do better. */
+function changesOf(ops) {
+  for (const op of ops) {
+    // A menu may have named one that was not there.
+    if (op.SetCommands) for (const m of repaired) if (m.whole.waits && m.menu) sendWhole(m);
+    const m = recordOf(op);
+    if (!repaired.has(m)) continue;
+    m.whole.changed = true;
+    if (m.whole.waits) sendWhole(m);
+  }
+}
 
 let turns = 0;
 let inTurn = false;
@@ -532,14 +632,8 @@ const batchNow = () => batches;
 /** The flush that runs what `beforeFlush` queued, by its number; else 0. */
 const flushTurn = () => (inTurn ? turns : 0);
 
-/** Whether the queued `op` writes what one of `others` shows. */
-function ofOthers(op) {
-  return others.has(nodes.get(op.rowsOf ?? op.SetCompositeProp?.id));
-}
-
 /** Send what is queued. `within` a turn, the rest of it may still have rows to
- *  write, so what says whose rows they are waits for the end, and with it the
- *  rows that are queued already. */
+ *  write, so a record that is another waits for the end, whole. */
 function flushOps(within = false) {
   flushQueued = false;
   // What one of them queues for another waits for the next flush, and so
@@ -557,98 +651,43 @@ function flushOps(within = false) {
       inTurn = false;
     }
   }
-  if (!within) {
-    for (const m of others) {
-      // One that is gone again is no node of the core's.
-      if (nodes.get(m.id) !== m) others.delete(m);
-      // What is told of another number has to show all that this is of.
-      else if (m.unsure) sendAgain(m);
-    }
-    for (const m of again) if (m.unsure && nodes.get(m.id) === m) sendAgain(m);
-    again.clear();
-  }
   sendFocus();
   let ops = pending;
   pending = [];
   batches++;
-  if (within && others.size > 0) {
-    pending = ops.filter(ofOthers);
-    ops = ops.filter((op) => !ofOthers(op));
-  }
   shell.settle(ops, within);
-  if (!within) {
-    const menus = [...others].filter((m) => ROW_MENUS.has(m.view.spec.name)).flatMap(shell.menuFor);
-    const has = new Set(menus.map((op) => op.SetContextMenu.id));
-    if (menus.length > 0) ops = ops.filter((op) => !has.has(op.SetContextMenu?.id)).concat(menus);
-    for (const m of others) ops.push({ SetCompositeProp: { id: m.id, name: m.surely ? 'subject' : 'maybeSubject', value: { Int: m.subject } } });
-    for (const m of others) m.surely = false;
-    others.clear();
+  if (repaired.size > 0) changesOf(ops);
+  if (within && others.size > 0) {
+    const waits = (op) => others.has(recordOf(op));
+    pending = ops.filter(waits);
+    ops = ops.filter((op) => !waits(op));
   }
+  if (!within && others.size > 0) ops = withRecords(ops);
   sendBatch(ops);
   const alone = apart;
   apart = [];
   sendBatch(alone);
 }
 
-// The journal: every batch the core has not answered for yet. The core stops
-// a batch at the op it refuses, says which one that was, and skips the batches
-// that were on their way (`Op::Batch` in docs/BINDINGS.md). So what it has is
-// known, and what it lost is sent again: each op once, in order, whatever it
-// is, a prop as well as an alert or a focus.
+/** What this client calls itself: after a reload in dev mode the core drops what
+ *  the code before it has still queued and would show (`Op::Batch`). */
+let generation = 1;
+let batchesSent = 0;
 
-/** This runtime's batches. One host has one runtime. */
-const GENERATION = 1;
-/** `{ number, body }`: the ops as they were sent, as JSON without the brackets. */
-let journal = [];
-let journalSize = 0;
-let sentBatches = 0;
-/** Whether the core was asked how far it is, and has not said. */
-let asked = false;
-/** The number of the refused batch that the next one goes on from, or null. */
-let resumes = null;
-/** What the core lost, ahead of what is queued. */
-let lost = [];
-/** How much goes unanswered before the core is asked: batches, and characters. */
-const MOST_BATCHES = 64;
-const MOST_UNANSWERED = 1 << 16;
-
-function sendBatch(ops) {
-  if (lost.length > 0) {
-    ops = lost.concat(ops);
-    lost = [];
-  }
-  while (ops.length > 0 || resumes !== null) {
-    if (sendNow(ops)) return;
-    // The host cannot read it, for one op in it that has no wire form. Those
-    // before that one are sent, each by itself. It is as if the core had
-    // refused that one: what counts on it is not sent either.
-    const at = ops.length === 1 ? 0 : ops.findIndex((op) => !sendNow([op]));
-    if (at < 0) return;
-    const [op, ...rest] = ops.slice(at).map((op) => (op instanceof RawOp ? JSON.parse(op.json) : op));
-    lost = rest;
-    refusedOp(op);
-    ops = lost;
-    lost = [];
-  }
+function newGeneration() {
+  generation++;
 }
 
-/** Send `ops` as one batch. Whether the host could read it. */
-function sendNow(ops) {
+/** Send `ops` as one batch with a name, by which the core says what it refused. */
+function sendBatch(ops) {
+  if (ops.length === 0) return;
   let body = bodyOf(ops);
   const instead = watchSent?.(`[${body}]`);
   if (typeof instead === 'string') body = instead.slice(1, -1);
-  const number = ++sentBatches;
-  journal.push({ number, body });
-  journalSize += body.length;
-  const confirm = !asked && (journal.length > MOST_BATCHES || journalSize > MOST_UNANSWERED);
-  const head = JSON.stringify({ Batch: { id: { generation: GENERATION, number }, resumes, confirm } });
-  if (host().send(body === '' ? `[${head}]` : `[${head},${body}]`) === false) {
-    journalSize -= journal.pop().body.length;
-    return false;
-  }
-  asked ||= confirm;
-  resumes = null;
-  return true;
+  const number = ++batchesSent;
+  if (host().send(`[{"Batch":{"id":{"generation":${generation},"number":${number}}}},${body}]`) !== false) return;
+  // The host has said why. None of it is there.
+  for (const m of new Set(ops.map(recordOf))) if (m) missed(m, number);
 }
 
 /** Send `op` now, in a batch of its own, after what is queued. */
@@ -657,43 +696,17 @@ function sendAlone(op) {
   sendBatch([op]);
 }
 
-/** The core has answered for every batch up to `number`. */
-function accepted({ generation, number }) {
-  if (generation !== GENERATION) return;
-  asked = false;
-  const next = journal.findIndex((b) => b.number > number);
-  journal = next < 0 ? [] : journal.slice(next);
-  journalSize = journal.reduce((size, b) => size + b.body.length, 0);
-}
-
 /**
- * The core refused op `at` of the batch `number`: what it did not get of that
- * batch and of the later ones goes with the next. Returns the refused op, or
- * undefined where the batch is none that waits for an answer.
+ * A part of the record of `m`, in the batch `number`, did not arrive: until it
+ * has the whole one, the widget does nothing for the user. If that was the whole
+ * one, sent for this very reason, it waits for a change of the app's data.
  */
-function lostAfter(number, at) {
-  const from = journal.findIndex((b) => b.number === number);
-  if (from < 0) return undefined;
-  const [first, ...later] = journal.slice(from).map(({ body }) => JSON.parse(`[${body}]`));
-  journal = [];
-  journalSize = 0;
-  asked = false;
-  resumes = number;
-  // The header is op 0, and right: only the app's own ops can be wrong.
-  const op = first[at - 1];
-  lost = first.slice(at).concat(...later);
-  schedule();
-  return op ?? null;
+function missed(m, number) {
+  const { whole } = m;
+  if (whole && number < whole.batch) return; // a newer one is on its way
+  if (whole?.batch === number && whole.again && !whole.changed) whole.waits = true;
+  else sendWhole(m);
 }
-
-/** Whether `op` is about the node `id`, and so nothing where that was never made. */
-function isOfNode(op, id) {
-  const [[name, fields]] = Object.entries(op);
-  if (name === 'InsertChild' || name === 'InsertSlotChild') return fields.parent === id || fields.child === id;
-  if (name === 'SetTheme') return fields.target.Node === id;
-  return ON_NODES.has(name) && fields.id === id;
-}
-const ON_NODES = new Set(['SetProp', 'SetStyle', 'RemoveNode', 'Listen', 'SetText', 'Focus', 'SetCompositeProp', 'SetContextMenu', 'UpdateCells']);
 
 /** Sees the ops of each batch before it is sent, and may give others (tests; `__coverage.watchSent`). */
 let watchSent = null;
@@ -1026,12 +1039,9 @@ function stop() {
   shell.clear();
   beforeNextFlush.clear();
   others.clear();
-  again.clear();
+  repaired.clear();
+  kept.clear();
   pending = [];
-  journal = [];
-  journalSize = 0;
-  lost = [];
-  resumes = null;
 }
 
 /**
@@ -2226,118 +2236,25 @@ let switched = 0;
 const switches = () => switched;
 const switchOver = () => ++switched;
 
-/** The next batch gives `m` another number: what the user does until then, and
+/** The next batch gives `m` another record: what the user does until then, and
  *  has open, is for nothing. `surely`: the views in its rows go too. */
 function renumber(m, surely = true) {
   m.surely ||= surely;
-  m.unheard ||= surely;
-  if (m.edited) m.loose = true;
-  m.edited = false;
   m.subject++;
   others.add(m);
   schedule();
 }
 
-/** The core named the number of `m`: what came before it has arrived. */
-function heard(m) {
-  m.heard = m.subject;
-  m.unheard = false;
-  m.loose = false;
-}
-
-/** Edits of the rows of `m` are queued. Those that come with a number are of the same batch. */
-function edited(m) {
-  if (!others.has(m)) m.edited = true;
-}
-
-/** Set a prop of the component `m`, which may be unsure (see `refused`). */
+/** Set a prop of the component `m`. */
 function setProp(m, name, value) {
   m.told?.set(name, value);
   emit({ SetCompositeProp: { id: m.id, name, value } });
-  if (m.unsure && !others.has(m)) again.add(m);
-}
-
-/** Tell the core all that `m` shows. What it has may be of what `m` was before,
- *  if it never named the last number of `m`: then with another number, that
- *  says for sure what one it may not have heard of did. If it
- *  did, `m` is what it was, and so is what the user types there. */
-function sendAgain(m) {
-  if (others.has(m)) m.surely ||= m.unheard;
-  else if (m.heard !== m.subject) renumber(m, m.unheard);
-  m.unsure = false;
-  if (m.rows) m.rows.sendAll();
-  else for (const [name, value] of m.told) emit({ SetCompositeProp: { id: m.id, name, value } });
-}
-
-/**
- * The core refused `op`, or the host could not read it; all that was lost
- * beside that is on its way again. What the core does not have is that op, and
- * what counts on it: nothing goes out that says the node shows a record whose
- * rows did not arrive.
- */
-function refusedOp(op) {
-  const [name, fields] = Object.entries(op)[0];
-  if (name === 'CreateNode') lost = lost.filter((later) => !isOfNode(later, fields.id));
-  // The app waits for an answer that nobody can give.
-  if (name === 'ShowAlert' || name === 'ShowFileDialog' || name === 'ShowDialog') shell.refusedRequest(fields.id);
-  // The menu it has was for the rows before.
-  if (name === 'SetContextMenu' && fields.entries.length > 0) lost.unshift(noMenu(fields.id));
-  const m = name === 'SetCompositeProp' ? nodes.get(fields.id) : undefined;
-  if (!m) return;
-  // So was the selection.
-  if (m.rows && fields.name === 'selected') return deselect(m, fields.value);
-  const edits = fields.name === 'rows';
-  if (!(m.rows ? edits || fields.name === 'items' : m.told)) return;
-  // The node shows what it was before, or a part of both. With the number of
-  // what it is now, a choice in that would reach the new record: so the number
-  // comes with the next thing that brings all the rest (see `sendAgain`), and
-  // so do the menu, the selection and the other parts of the new record.
-  const number = ({ SetCompositeProp: p }) => p?.id === m.id && (p.name === 'subject' || p.name === 'maybeSubject');
-  const another = lost.some(number);
-  const isRest = ({ SetCompositeProp: p, SetContextMenu: menu }) =>
-    (another && menu?.id === m.id) || (p?.id === m.id && (m.rows ? ['items', 'rows', ...(another ? ['selected'] : [])].includes(p.name) : another && m.told.has(p.name)));
-  lost = lost.filter((later) => !number(later) && !isRest(later));
-  m.unsure = true;
-  if (another) {
-    deselect(m);
-    // The menu it has names commands, and those are the new record's by now.
-    if (ROW_MENUS.has(m.view.spec.name)) lost.unshift(noMenu(m.id));
-  }
-  // Edits of rows count on the ones before. All rows say the same, at once;
-  // where those are what was refused, the next ones may do better.
-  if (edits) renumber(m, m.unheard);
-}
-
-const noMenu = (id) => ({ SetContextMenu: { id, entries: [] } });
-
-/** The core has nothing selected in `m`: what it had was of other rows than it
- *  shows. `refused`: the selection that it did not take. */
-function deselect(m, refused) {
-  const none = m.rows ? { List: [] } : 'Null';
-  if (JSON.stringify(refused) === JSON.stringify(none)) return;
-  if (m.rows ? m.rows.selected === undefined : m.view.spec.name !== 'Sidebar' || !m.told.has('selected')) return;
-  if (m.rows && refused === undefined) m.rows.reselects = true;
-  lost.unshift({ SetCompositeProp: { id: m.id, name: 'selected', value: none } });
-}
-
-/**
- * The core refused a batch, and nobody knows which: a node that goes on as
- * something else may show what it was, or a part of both. What it is told next
- * comes with all the rest (see `sendAgain`), and until then its events are
- * dropped if they are not of its number. That one may have arrived without what
- * was sent before it, which was refused (another number, or edits of rows that
- * it counts on): then no number is right.
- */
-function refused() {
-  for (const m of nodes.values()) {
-    if (!m.rows && !m.told) continue;
-    m.unsure = true;
-    if (m.subject - m.heard > 1 || m.loose) m.subject++;
-  }
 }
 
 /** What an event of a select or picker is of, where it is a choice or a value. */
 const OF_SUBJECT = new Set(['SelectionChanged', 'DateChanged', 'ColorChanged', 'TextChanged']);
+/** The events by which the user changes a widget's record. */
+const OF_RECORD = new Set(['Selected', 'SelectionChanged', 'DateChanged', 'ColorChanged']);
 
 /**
  * Whether the core produced an event, `subject` in it, before it heard that
@@ -2371,7 +2288,7 @@ function configureComponent(m, view, win, fresh, content) {
   const { spec } = view;
   const old = fresh ? null : m.view;
   m.view = view;
-  if (spec.name === 'Sidebar' || spec.name === 'WebView' || EDITED.has(spec.name)) m.told ??= new Map();
+  if (RECORDS.has(spec.name)) m.told ??= new Map();
   if (old && editsAnother(old, view)) ofAnother(m);
 
   // Layout: one style, sent when it is not the one the node has.
@@ -2508,11 +2425,8 @@ function componentEvent(m, seq, kind, subject = m.subject) {
   m.rows?.acted(event, payload);
   // Each command chosen in it names its rows (see `chosenRows` in shell.js).
   if (event === 'RowMenuShown' || isLate(m, event, subject)) return;
-  // The rows on the screen are not those the app has now: the keys name others.
-  if (m.unsure && subject !== m.subject && (event === 'Selected' || event === 'Activated')) {
-    if (m.rows) m.rows.reselects = true;
-    return;
-  }
+  // The cells of a widget come and go also while it does nothing for the user.
+  if (event !== 'CellsWanted' && event !== 'CellsReleased') repaired.delete(m);
   if (view.adapter && view.adapter.event(m, event, payload)) return;
   if (event === 'Selected' && view.spec.name === 'Sidebar' && !payload.every((key) => hasDestination(m, key))) {
     // The core keeps a destination that goes, and says no more of it.
@@ -2541,6 +2455,11 @@ function componentEvent(m, seq, kind, subject = m.subject) {
     value = { sizes: payload.sizes, collapsed: payload.collapsed };
   } else if (event === 'LoadFailed') {
     value = { ...payload, reason: apiName(payload.reason) };
+  }
+  const own = event === 'Selected' ? 'selected' : EDITED.get(view.spec.name);
+  // Where the app gave one, that is what the core has now.
+  if (own !== undefined && OF_RECORD.has(event) && m.told?.has(own)) {
+    m.told.set(own, value === null ? 'Null' : wireValue(view.spec.props.get(own), value, 'an event'));
   }
   // The signal first, so a handler that reads it sees the new value.
   for (const handler of [view.writeback.get(event), view.user.get(event)]) {
@@ -2764,16 +2683,6 @@ function alertOptions(o, what = 'showAlert()') {
   return wire;
 }
 
-/** The core refused a batch: a request for a window that is gone, perhaps. */
-function rejectedRequests(error) {
-  if (error === 'Quitting') {
-    shell.settleRequests(() => true);
-    return;
-  }
-  const window = error && (error.UnknownWindow ?? error.WindowNotOwned);
-  if (window !== undefined) shell.settleRequests((request) => request.win && request.win.id === window);
-}
-
 // ---------------------------------------------------------------------------
 // Mounting and reconciling.
 //
@@ -2798,13 +2707,11 @@ class M {
     this.inKeyed = false; // whether a scope round it has a part of that path
     this.subject = 0; // counts how often it went on as something else (see `ofAnother`)
     this.switched = 0; // the last time it did, or came with a menu, among all nodes (see `switches`)
-    this.heard = 0; // the last of those that the core has named
-    this.edited = false; // whether edits of its rows were sent that no number came with
-    this.loose = false; // whether some were on their way at its last number
-    this.surely = false; // whether the number on its way is of another record for sure
-    this.unheard = false; // the same, of any since the core last named one
-    this.unsure = false; // whether the core may show what it was before (see `refused`)
-    this.told = undefined; // its props as they were sent last, where they may be another record's
+    this.surely = false; // whether the record that goes next is another one for sure
+    this.again = false; // whether all of it goes, whatever the core has (see `sendWhole`)
+    this.whole = undefined; // when it last went so (see `recordOp`)
+    this.said = undefined; // why the core refused that, as it was reported
+    this.told = undefined; // its props as the core has them, if it has a record
     this.sources = new Map(); // where its rows come from, by prop
     this.parts = undefined; // of a sidebar: when the app gave each of those (see `followPart`)
     this.key = undefined; // that path among its siblings, while they are matched
@@ -3587,7 +3494,6 @@ function nodeEvent({ id, seq, subject, kind }) {
     return downloadChanged(id, kind.DownloadChanged);
   }
   if (!m) return;
-  if (subject === m.subject) heard(m);
   handlerWindow = m.win;
   if (m.view instanceof Component) return componentEvent(m, seq, kind, subject);
   if (kind === 'Clicked') return call(m, 'click');
@@ -3630,7 +3536,10 @@ const pointerEvent = ({ phase, x, y, button, modifiers, click_count }) => ({
 
 function windowEvent(id, kind) {
   const win = windows.get(id);
-  if (!win) return;
+  if (!win) {
+    if (kind === 'CloseRequested' && kept.delete(id)) emit({ CloseWindow: { window: id } });
+    return;
+  }
   handlerWindow = win;
   if (kind === 'CloseRequested') {
     let close = true;
@@ -3672,8 +3581,6 @@ function dispatch(events) {
       } else if (event.Undeliverable) {
         const { event: name, error } = event.Undeliverable;
         report('an event from the core was lost (a bug in aluminium)', `${name}: ${error}`);
-      } else if (event.Accepted) {
-        accepted(event.Accepted.batch);
       } else if (!event.Rejected) {
         shell.shellEvent(event);
       } else {
@@ -3685,18 +3592,38 @@ function dispatch(events) {
   flushOps();
 }
 
-/** The core refused a batch. A host of an earlier wire does not say which. */
-function rejected({ error, batch, op: at }) {
-  if (batch && batch.generation !== GENERATION) return; // of the runtime before this one
-  // At op 0 it is the batch as a whole: the app quits, or this runtime is not
-  // the core's any more. Sent again, it would only be refused again.
-  const op = batch && at > 0 ? lostAfter(batch.number, at) : undefined;
-  if (op) refusedOp(op);
-  else if (!batch) refused();
-  rejectedRequests(error);
-  const [name] = op ? Object.keys(op) : [];
-  report('the core rejected an op batch (a bug in aluminium)', JSON.stringify(error) + (name ? ` (op ${at}, ${name})` : ''));
+/**
+ * The core refused the op at the place `at` of a batch, and only that. What the
+ * app asked for with it has no answer, and the widgets that are `stale` for it
+ * get their record once more. A host of an earlier wire says only why.
+ */
+function rejected({ error, batch, op: at, node, request, lost, stale = [] }) {
+  if (error === 'Quitting') shell.settleRequests(() => true);
+  // The one that has the id already goes on, and so does who waits for it.
+  else if ((request ?? null) !== null && error.DuplicateRequest === undefined) shell.refusedRequest(request);
+  if (error.WindowKept !== undefined) kept.add(error.WindowKept);
+  const why = JSON.stringify(error);
+  // Whether the app heard this already, when the same record was refused before.
+  let heard = false;
+  let news = false;
+  for (const id of stale) {
+    const m = nodes.get(id);
+    if (!m) continue;
+    missed(m, batch.number);
+    const again = !!m.whole?.waits;
+    if (again && m.said === why) heard = true;
+    else news = true;
+    if (again) m.said = why;
+  }
+  if (heard && !news) return;
+  const what = nodes.get(node)?.view.spec?.name;
+  const place = batch ? ` (op ${at} of batch ${batch.number}${what ? `, ui.${what}` : ''}${lost ? `, and ${lost} for it` : ''})` : '';
+  report('the core refused an op (a bug in aluminium)', why + place);
 }
+
+/** The windows that the core did not close, as the one to follow them did not
+ *  open: they are none of the app's any more, and close when the user asks. */
+const kept = new Set();
 
 // ---------------------------------------------------------------------------
 // Startup.
@@ -3782,10 +3709,9 @@ export const __internals = {
   selectAgain,
   sendAlone,
   batchNow,
-  sendAgain,
+  newGeneration,
   renumber,
-  heard,
-  edited,
+  sendWhole,
   fillWindow,
   flushOps,
   flushTurn,
@@ -3969,8 +3895,6 @@ export const __coverage = {
     watchSent = watch;
   },
   held,
-  /** How many batches the core has not answered for, and their size. */
-  journal: () => ({ batches: journal.length, size: journalSize, lost: lost.length }),
   /**
    * The op batch that mounting `view` would send, captured instead of
    * sent: the parity test checks what each builder and setter emits.

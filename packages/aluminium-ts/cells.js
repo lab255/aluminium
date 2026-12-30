@@ -298,7 +298,12 @@ function gridHandle() {
     if (edits.length > 0) {
       const json = `{"UpdateCells":{"id":${node.id},"frame":{"edits":[${edits.join(',')}]}}}`;
       edits = [];
-      I.emitRaw(json);
+      try {
+        I.emitRaw(json);
+      } catch (e) {
+        busy = false;
+        throw e;
+      }
     }
     // It starts when the core has taken the frame: a UI that is behind is
     // sent nothing more until it has caught up. Apart from the frame, so

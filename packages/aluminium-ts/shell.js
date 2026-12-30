@@ -26,6 +26,9 @@ export function register(run) {
 
 export const callbackOf = (id) => callbacks.get(id);
 
+/** The ids of the callbacks that `is` is true of. */
+export const callbacksWhere = (is) => [...callbacks].filter(([, run]) => is(run)).map(([id]) => id);
+
 export function retire(ids) {
   for (const id of ids) callbacks.delete(id);
 }
@@ -434,7 +437,7 @@ export function settle(ops, within) {
       for (const name of STANDARD) if (source.standard?.[name]) standard[name] = true;
     }
     for (const id of [...registered.keys()]) if (!items.has(id)) registered.delete(id);
-    for (const m of partial) ops.push(...menuFor(m));
+    for (const m of partial) ops.push({ SetContextMenu: { id: m.id, entries: menuOf(m) } });
     const op = {
       SetCommands: { commands: [...items.values()].map(wireCommand), groups: [...groups.values()], standard },
     };
@@ -525,19 +528,17 @@ export function configureMenu(m, value, rows) {
 const partial = new Set();
 
 /**
- * The menu of the rows of `m`, for the batch that says of which record they
- * are: the user reads its titles, and those of its submenus, as that record's.
- * One sent before may have been refused. The core takes none that names a
- * command which is gone: it is without that until there is one again.
+ * The entries of the menu of `m`. The core takes none that names a command
+ * which is gone: it is without that until there is one again.
  */
-export function menuFor(m) {
+export function menuOf(m) {
   if (!m.menu) return [];
   const all = commands();
   const whole = JSON.parse(m.menu.sent);
   const entries = namedOnly(whole, (id) => all.has(id));
   if (JSON.stringify(entries) === m.menu.sent) partial.delete(m);
   else partial.add(m);
-  return [{ SetContextMenu: { id: m.id, entries } }];
+  return entries;
 }
 
 /** The rows of `m` are of another record now. */
@@ -570,7 +571,6 @@ function withdraw(m) {
 function chosenRows({ node, subject, keys }) {
   const m = I.nodes.get(node);
   if (!m?.menu || m.menu.withdrawn || m.subject !== subject) return null;
-  I.heard(m);
   if (m.rows) return m.rows.mayActOn(keys) ? m.rows.raws(keys) : null;
   // A sidebar's; a record without a key goes by its place.
   const keyOf = (record, i) => String(record.key ?? i);
@@ -589,7 +589,7 @@ const namesRows = ({ node, subject, keys }) =>
  * and says the same, on the object it has now; else `callback`, if that was
  * made for the record that they are of now. An open menu is a snapshot, so one
  * that was replaced since runs, but not one that another record's rows had.
- * The core may have refused what the app sent for these rows. `null`: nothing.
+ * `null`: nothing.
  */
 function runOf(m, id, callback) {
   const { switched } = m;
@@ -863,11 +863,11 @@ function send(what, by, win, make, gone) {
   I.act(what, by, () => (win?.afterOpen ? win.afterOpen.push(show) : show()), gone);
 }
 
-function answer(id, value) {
+function answer(id, value, refused = false) {
   const request = requests.get(id);
   if (!request) return;
   requests.delete(id);
-  request.settle(value);
+  request.settle(value, refused);
 }
 
 /** Settle, without an answer, the requests whose window or app is gone. */
@@ -876,7 +876,7 @@ export function settleRequests(gone) {
 }
 
 /** The core refused the request `id`: it is settled without an answer. */
-export const refusedRequest = (id) => answer(id, null);
+export const refusedRequest = (id) => answer(id, null, true);
 
 /** The window an option names, or else the one the app is busy with. */
 export function targetWindow(options, what) {
@@ -1007,9 +1007,10 @@ export function showDialog(options) {
     requests.get(id).dialog = true;
     return { ShowDialog: { id, window: win.id, dialog: wire, content: content.id } };
   };
-  ask('showDialog()', options.window?._by, win, make, (action) => {
-    // The core removes the content with the dialog.
-    if (content) I.forget(content);
+  ask('showDialog()', options.window?._by, win, make, (action, refused) => {
+    // The core removes the content with the dialog, if there was one.
+    if (content && refused) I.remove(content);
+    else if (content) I.forget(content);
     if (scope) I.dispose(scope, 'a dialog');
     dialog._settle(action);
   });

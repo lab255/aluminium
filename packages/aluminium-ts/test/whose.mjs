@@ -1,7 +1,7 @@
-// A widget never names another record than the one whose rows it shows, also
-// where an op of the switch did not arrive: the core refused it, or no host
-// could read it. Whatever is done in it then reaches the record on the screen,
-// or nothing.
+// A widget never names another record than the one it shows, also where a part
+// of that one did not arrive: the core refused it, or no host could read it.
+// Until a whole record is there nobody hears what is done in the widget; from
+// then on each thing that the user does is heard once.
 
 import assert from 'node:assert/strict';
 
@@ -9,9 +9,14 @@ const app = new URL('./sessions/whose.ts', import.meta.url);
 const NAMES = { List: 'listed', Table: 'tabled', Sidebar: 'nav' };
 const click = (label) => ({ cmd: 'click', label });
 const text = (session, prefix) => session.command({ cmd: 'dump' }).widgets.find((w) => w.text.startsWith(prefix)).text.slice(prefix.length);
+const select = (session) => session.command({ cmd: 'dump' }).widgets.find((w) => w.a11yLabel === 'Size');
 
-/** What the widget shows: whose rows, and the keys of those selected. */
+/** What the widget shows: whose rows they are, and which of them is selected. */
 function shown(session, widget) {
+  if (widget === 'Select') {
+    const { items, enabled } = select(session);
+    return { of: items[0][0], labels: items, keys: ['0', '1'], selected: [], enabled };
+  }
   const lines = session.command({ cmd: 'a11y' }).split('\n').filter((l) => /^ +(row|list-item) "/.test(l) && l.includes(`${NAMES[widget]}"`));
   const rows = lines.map((l) => /"(\w) (\d+)/.exec(l).slice(1));
   assert.ok(rows.length > 0, `no rows of the ${widget}`);
@@ -20,106 +25,132 @@ function shown(session, widget) {
   return { of: rows[0][0], labels, keys: rows.map(([, key]) => key), selected: rows.filter((_, i) => lines[i].includes(' selected')).map(([, key]) => key) };
 }
 
-const SELECTED = { A: '41', B: '42', C: '41' };
-/** The user does all there is to do on the row `key`. What reached the app is of what is shown. */
-async function acts(session, widget, { must = false, first = true } = {}) {
-  const { of, keys, labels, selected } = shown(session, widget);
-  if (first) assert.ok(must ? selected.join() === SELECTED[of] : ['', SELECTED[of]].includes(selected.join()), `${of} has ${selected} selected`);
+/** The user does all there is to do on each row. With `hears`, each is heard once, of what is shown; else none is. */
+async function acts(session, widget, hears) {
+  const { of, keys, labels } = shown(session, widget);
+  const did = async (what, key, commands) => {
+    const before = text(session, 'did ').length;
+    for (const c of commands) await session.act(c);
+    assert.equal(text(session, 'did ').slice(before), hears ? `${what} ${key} of ${of};` : '', `${what} on ${key} of ${of}`);
+  };
+  if (widget === 'Select') {
+    for (const index of [1, 0]) await did('size', index, [{ cmd: 'select', id: select(session).id, index }]);
+    return;
+  }
   for (const [i, key] of keys.entries()) {
     const label = labels[i];
-    const did = async (what, commands) => {
-      const before = text(session, 'did ').length;
-      for (const c of commands()) await session.act(c);
-      const now = text(session, 'did ').slice(before);
-      const wanted = `${what} ${key} of ${of};`;
-      assert.ok(now === wanted || (!must && now === ''), `${what} on ${label} did "${now}"`);
-    };
     const row = (how) => ({ cmd: 'row', of: 'Table', index: i, do: how });
     const menu = await session.act(widget === 'Table' ? row('menu') : { cmd: 'contextMenu', label }).catch(() => null);
     const titles = (menu?.items ?? []).map((item) => item.title);
-    assert.ok(titles.join() === `Delete of ${of}` || (!must && titles.length === 0), `the menu of ${label}: ${titles}`);
-    if (titles.length > 0) await did('delete', () => [{ cmd: 'choose', path: titles }]);
-    // One that is selected already is not selected again.
-    if (!shown(session, widget).selected.includes(key)) await did('select', () => (widget === 'Table' ? [row('click')] : ['down', 'up'].map((phase) => ({ cmd: 'pointer', label, phase }))));
+    assert.deepEqual(titles, hears ? [`Delete of ${of}`] : [], `the menu of ${label}`);
+    if (titles.length > 0) await did('delete', key, [{ cmd: 'choose', path: titles }]);
+  }
+  // The other one first: one that is selected already is not selected again.
+  const { selected } = shown(session, widget);
+  if (hears) assert.equal(selected.length, 1, `one row of ${of} is selected: ${selected}`);
+  for (const key of keys.toSorted((a, b) => selected.includes(a) - selected.includes(b))) {
+    const i = keys.indexOf(key);
+    await did('select', key, widget === 'Table' ? [{ cmd: 'row', of: 'Table', index: i, do: 'click' }] : ['down', 'up'].map((phase) => ({ cmd: 'pointer', label: labels[i], phase })));
   }
 }
 
-async function play(open, widget, op, how, { vouch = false } = {}) {
+/** Open the app with one fault. */
+async function open1(open, query) {
   const entry = new URL(app);
-  entry.search = new URLSearchParams({ widget, op, how });
-  const session = await open(entry);
+  entry.search = new URLSearchParams(query);
+  return open(entry);
+}
+
+/** The widget has a whole record again, and goes on with it. */
+async function goesOn(session, widget, of) {
+  assert.equal(shown(session, widget).of, of);
+  await acts(session, widget, true);
+}
+
+async function play(open, { widget, part, how, often, when }) {
+  const session = await open1(open, { widget, part, how, often });
   try {
-    await session.act(click('Fails at B'));
-    assert.ok(session.errors > 0, 'nothing failed');
-    assert.equal(text(session, 'at '), 'B');
-    if (vouch) await session.act(click('Vouch'));
-    if (op === 'rows') assert.equal(shown(session, widget).of, 'A');
-    await acts(session, widget);
-    // The others have all of B.
-    for (const other of Object.keys(NAMES)) if (other !== widget) assert.equal(shown(session, other).of, 'B');
-    const { errors } = session;
-    // An edit that arrives brings the rest.
-    await session.act(click('Works'));
-    await session.act(click('Edit 42'));
-    await acts(session, widget, { first: false });
-    if (op === 'rows' && widget !== 'Sidebar') assert.equal(shown(session, widget).of, 'B');
-    await session.act(click('Go to C'));
-    assert.equal(shown(session, widget).of, 'C');
-    await acts(session, widget, { must: true });
-    // A batch of that op alone.
-    if (op === 'rows' && widget !== 'Sidebar') {
-      await session.act(click('Edit 42, fails'));
-      assert.ok(session.errors > errors);
-      await acts(session, widget, { first: false });
+    await acts(session, widget, true);
+    const before = shown(session, widget);
+    const to = when === 'edit' ? 'A' : 'B';
+    await session.act(click(when === 'edit' ? 'Edit 42, fails' : 'Fails at B'));
+    if (often === 'once') {
+      // The repair was sent at the report.
+      assert.equal(session.errors, 1);
+      await goesOn(session, widget, to);
+    } else {
+      // It is refused as well, and not sent again for that. The app hears one
+      // error of the two, where they are the same.
+      assert.ok([1, 2].includes(session.errors), `${session.errors} errors`);
+      const { errors } = session;
+      assert.deepEqual(shown(session, widget).labels, before.labels, 'it stays as it was');
+      await acts(session, widget, false);
+      for (const other of Object.keys(NAMES)) if (other !== widget) assert.equal(shown(session, other).of, to);
+      await session.act({ cmd: 'flush' });
+      assert.equal(session.errors, errors, 'nothing is sent while the app does nothing');
+      // The next change of the data brings all.
       await session.act(click('Works'));
+      await acts(session, widget, false);
       await session.act(click('Edit 42'));
-      await acts(session, widget, { must: true, first: false });
+      await goesOn(session, widget, to);
     }
+    const { errors } = session;
+    await session.act(click('Edit 42'));
+    await goesOn(session, widget, to);
+    await session.act(click('Go to C'));
+    await goesOn(session, widget, 'C');
+    assert.equal(session.errors, errors);
   } finally {
     await session.close();
   }
 }
 
-/** The same of a select: its choices are those before. */
-async function playSelect(open, _, op, how) {
-  const entry = new URL(app);
-  entry.search = new URLSearchParams({ widget: 'Select', op, how });
-  const session = await open(entry);
+/** The app goes on before it hears of the refusal, and then does nothing. */
+async function playUnheard(open, { widget, part, how, next }) {
+  const session = await open1(open, { widget, part, how, often: 'once' });
   try {
-    const select = () => session.command({ cmd: 'dump' }).widgets.find((w) => w.a11yLabel === 'Size');
-    const chooses = async (must) => {
-      const of = select().items[0][0];
-      const before = text(session, 'did ').length;
-      await session.act({ cmd: 'select', id: select().id, index: 1 });
-      const now = text(session, 'did ').slice(before);
-      assert.ok(now === `size 1 of ${of};` || (!must && now === ''), `a choice of ${of} did "${now}"`);
-    };
-    await session.act(click('Fails at B'));
-    assert.ok(session.errors > 0, 'nothing failed');
-    if (op === 'items') assert.equal(select().items[0], 'A small');
-    await chooses(false);
-    await session.act(click('Works'));
-    await session.act(click('Go to C'));
-    assert.equal(select().items[0], 'C small');
-    await chooses(true);
+    await acts(session, widget, true);
+    session.command(click('Fails at B'));
+    session.command(click(next));
+    await session.act({ cmd: 'flush' });
+    assert.equal(session.errors, 1);
+    await goesOn(session, widget, next === 'Go to C' ? 'C' : 'B');
+    if (next === 'Edit 42') assert.ok(shown(session, widget).labels.some((l) => l.includes('edited') || / 1$/.test(l)));
   } finally {
     await session.close();
   }
 }
 
 export async function runWhose(open, host) {
-  const cases = Object.keys(NAMES).flatMap((widget) => ['rows', 'menu', 'selected', 'subject'].flatMap((op) => ['refused', 'unreadable'].map((how) => [widget, op, how])));
-  for (const op of ['items', 'subject']) for (const how of ['refused', 'unreadable']) cases.push(['Select', op, how]);
+  const cases = [];
+  for (const widget of [...Object.keys(NAMES), 'Select']) {
+    const parts = widget === 'Select' ? ['rows', 'selected', 'subject'] : ['rows', 'menu', 'selected', 'subject', 'other'];
+    for (const part of parts) {
+      for (const how of ['refused', 'unreadable']) {
+        for (const often of ['once', 'always']) {
+          cases.push([play, { widget, part, how, often, when: 'switch' }]);
+          if (part === 'rows') cases.push([play, { widget, part, how, often, when: 'edit' }]);
+        }
+        for (const next of ['Go to C', 'Edit 42']) cases.push([playUnheard, { widget, part, how, next }]);
+      }
+    }
+  }
   const count = cases.length;
   const failed = [];
-  await Promise.all(Array.from({ length: 4 }, async () => {
-    for (let c; (c = cases.shift()) !== undefined; ) await (c[0] === 'Select' ? playSelect : play)(open, ...c).catch((e) => failed.push(`${c.join(' ')}: ${e.message}`));
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for (let c; (c = cases.shift()) !== undefined; ) await c[0](open, c[1]).catch((e) => failed.push(`${Object.values(c[1]).join(' ')}: ${e.message}`));
   }));
   assert.deepEqual(failed, []);
-  console.log(`ok   ${host} ${count} ways for an op of a switch to be lost: no widget names another record than it shows`);
+  console.log(`ok   ${host} ${count} ways for a part of a record to be lost: nobody hears of another record, and then each act once`);
   // The test finds a binding that says the rows are the new record's all the same.
   for (const widget of Object.keys(NAMES)) {
-    await assert.rejects(play(open, widget, 'rows', 'refused', { vouch: true }), /did "|the menu of/, `${widget}: a wrong subject was not found`);
+    const session = await open1(open, { widget, part: 'rows', how: 'refused', often: 'once' });
+    try {
+      await session.act(click('Vouch'));
+      await assert.rejects(acts(session, widget, true), /of A/, `${widget}: a wrong subject was not found`);
+    } finally {
+      await session.close();
+    }
   }
   console.log(`ok   ${host} a subject without its rows is found`);
 }

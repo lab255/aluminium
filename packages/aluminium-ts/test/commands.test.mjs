@@ -6,12 +6,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { test, run } from './harness.mjs';
+import { menuIn, test, run, writes } from './harness.mjs';
 
 let runtime;
 let ops = [];
 /** The same ops, by batch. */
 let batches = [];
+let lastBatch = 0;
 /** Each command as it was sent last. */
 const known = new Map();
 const reported = [];
@@ -19,7 +20,9 @@ globalThis[Symbol.for('aluminium.host')] = {
   attach: (to) => (runtime = to),
   send: (batch) => {
     // Without the number of the batch: batches.test.mjs has those.
-    const all = JSON.parse(batch).filter((op) => !op.Batch);
+    const all = JSON.parse(batch);
+    // A font has none.
+    if (all[0].Batch) all.number = lastBatch = all.shift().Batch.id.number;
     for (const { SetCommands: c } of all) for (const command of c?.commands ?? []) known.set(command.id, command);
     batches.push(all);
     ops.push(...all);
@@ -375,7 +378,7 @@ async function listOfTwo(row = (title) => ({ title })) {
     return { Command: { id: `@${row_menu.node}/0`, callback: Number(callback), window: 1, row_menu } };
   };
   /** What the props of the list are set to in `list`, in order. */
-  const props = (list) => list.flatMap(({ SetCompositeProp: p }) => (p?.id === node && ['items', 'rows', 'subject', 'maybeSubject'].includes(p.name) ? [p.name] : []));
+  const props = (list) => list.flatMap(writes).flatMap((p) => (p.id === node && ['items', 'rows', 'subject', 'maybeSubject'].includes(p.name) ? [p.name] : []));
   return { stores, at, menu, ran, node, first, chosen, props };
 }
 
@@ -412,7 +415,7 @@ test('the core hears last whose rows they are, also when a row asks for somethin
   const now = await sent(() => at.set(1));
   assert.equal(now.filter((op) => op.ShowToast).length, 2);
   assert.deepEqual(props(now), ['rows', 'subject']);
-  assert.equal(now.at(-1).SetCompositeProp?.name, 'subject');
+  assert.ok(now.at(-1).SetRecord);
 });
 
 test('the rows of another store and their number are of one batch, whatever is asked for in between', async () => {
@@ -427,7 +430,8 @@ test('the rows of another store and their number are of one batch, whatever is a
       stores[1].push(named('dan'));
       ask();
     });
-    assert.deepEqual(props(now), ['rows', 'rows', 'rows', 'subject']);
+    assert.deepEqual(props(now), ['rows', 'subject']);
+    assert.match(JSON.stringify(now), /"rows".*0 cyd.*1 ada.*1 dan/);
     const own = batches.filter((batch) => props(batch).length > 0);
     assert.deepEqual(own.length, 1);
     assert.equal(batches.length, 3);
@@ -514,33 +518,41 @@ test('edits that failed in the middle are made once they can be', async () => {
   assert.deepEqual(props(failed), []);
   assert.equal(reported.splice(0).length, 1);
   const now = await sent(() => stores[0].update(3, (row) => Object.assign(row, { is: 'last' })));
-  assert.deepEqual(props(now), ['items']);
+  assert.deepEqual(props(now), ['items', 'maybeSubject']);
   assert.deepEqual(JSON.stringify(now).match(/(?<="title",{"Text":")\w+/g), ['new', 'ada', 'bea', 'last']);
 });
 
-const refused = { Rejected: { error: { UnknownNode: 987654321 } } };
+/** The core refused an op about the widget `node`, in the batch it had last. */
+const refusal = (node, error = { UnknownNode: 987654321 }, number = lastBatch) => ({
+  Rejected: { error, batch: { generation: 1, number }, op: 1, node, request: null, lost: 0, stale: [node] },
+});
 
 test('after a refusal the core has all rows before a menu can open for them', async () => {
-  // Nothing is sent for the refusal, all rows with the next thing that is.
+  // All rows at once, and with them the menu that there is.
   const { stores, at, menu, props, chosen, node, ran } = await listOfTwo();
   await sent(() => menu.set(false));
   await sent(() => at.set(1));
-  assert.deepEqual(props(await sent(() => runtime.dispatch([refused]))), []);
-  const now = await sent(() => menu.set(true));
+  assert.deepEqual(props(await sent(() => runtime.dispatch([refusal(node)]))), ['items', 'maybeSubject']);
+  await sent(() => menu.set(true));
+  const now = await sent(() => runtime.dispatch([refusal(node)]));
   assert.deepEqual(props(now), ['items', 'maybeSubject']);
-  const { value } = now.findLast((op) => op.SetCompositeProp?.name === 'maybeSubject').SetCompositeProp;
-  runtime.dispatch([chosen(now, { node, subject: value.Int, keys: ['ada'] })]);
+  const { subject, menu: entries } = now.find((op) => op.SetRecord).SetRecord;
+  assert.deepEqual(entries, [{ Command: `@${node}/0` }]);
+  runtime.dispatch([{ Command: { id: `@${node}/0`, callback: known.get(`@${node}/0`).callback, window: 1, row_menu: { node, subject, keys: ['ada'] } } }]);
   assert.deepEqual(ran, ['1/ada']);
   // And from then on what changed.
   assert.deepEqual(props(await sent(() => stores[1].push(named('cyd')))), ['rows']);
-  assert.equal(reported.splice(0).length, 1);
+  assert.equal(reported.splice(0).length, 2);
 });
 
 test('after a refusal an edit in the same store sends all rows once', async () => {
-  const { stores, props } = await listOfTwo();
-  runtime.dispatch([refused]);
-  // The rows are what they were, and so is what the user types in one: no number.
-  assert.deepEqual(props(await sent(() => stores[0].push(named('cyd')))), ['items']);
+  const { stores, props, node } = await listOfTwo();
+  const now = await sent(() => {
+    runtime.dispatch([refusal(node)]);
+    stores[0].push(named('cyd'));
+  });
+  // The core has the first of them on its way, so the second is an edit.
+  assert.deepEqual(props(now), ['items', 'maybeSubject', 'rows']);
   assert.deepEqual(props(await sent(() => stores[0].push(named('dan')))), ['rows']);
   assert.equal(reported.splice(0).length, 1);
 });
@@ -549,46 +561,66 @@ test('after a refusal the core has the rows of another store, also if they read 
   const at = signal(0);
   const stores = ['one', 'two', 'two'].map((title) => new RowStore([{ key: 'ada', title }]));
   const contextMenu = [{ title: 'Remove', onInvoke: () => {} }];
-  await sent(() => shown.set(() => ui.List({ items: () => stores[at.get()], key: ({ key }) => key, row: ({ title }) => ({ title }), contextMenu })));
+  const first = await sent(() => shown.set(() => ui.List({ items: () => stores[at.get()], key: ({ key }) => key, row: ({ title }) => ({ title }), contextMenu })));
+  const { id } = first.find((op) => op.SetContextMenu).SetContextMenu;
   await sent(() => at.set(1));
-  runtime.dispatch([refused]);
-  // Nothing differs from the rows that were sent, but those may not be there.
-  const now = await sent(() => at.set(2));
-  assert.deepEqual(now.flatMap((op) => op.SetCompositeProp?.name ?? []), ['items', 'subject']);
+  runtime.dispatch([refusal(id)]);
+  // Nothing differs from the rows that were sent, but the core has none of those yet.
+  const now = await sent(() => {
+    at.set(2);
+    runtime.dispatch([refusal(id)]);
+  });
+  assert.deepEqual(now.flatMap(writes).map((p) => p.name), ['items', 'selected', 'accessoryKeys', 'subject']);
   assert.match(JSON.stringify(now), /two/);
-  assert.equal(reported.splice(0).length, 1);
+  assert.equal(reported.splice(0).length, 2);
 });
 
 test('after a refusal nothing is sent for a list that is gone again', async () => {
   const { at, node } = await listOfTwo();
-  runtime.dispatch([refused]);
   const now = await sent(() => {
-    batch(() => at.set(1));
-    shown.set(() => Text(''));
+    batch(() => {
+      at.set(1);
+      shown.set(() => Text(''));
+    });
+    runtime.dispatch([refusal(node)]);
   });
   // It goes with what it is in, so any op for it would be refused.
   assert.ok(now.some((op) => op.RemoveNode));
-  const after = now.filter((op) => op.SetCompositeProp?.id === node);
-  assert.deepEqual(after, []);
+  assert.deepEqual(now.flatMap(writes).filter((p) => p.id === node), []);
   assert.equal(reported.splice(0).length, 1);
 });
 
-test('of two switches on their way at a refusal neither is known to have arrived', async () => {
-  const { at, node, first, chosen, ran } = await listOfTwo();
-  const choose = (subject) => runtime.dispatch([chosen(first, { node, subject, keys: ['ada'] })]);
-  at.set(1);
-  await sent(() => at.set(0));
-  runtime.dispatch([refused]);
-  choose(1);
-  choose(2);
-  assert.deepEqual(ran, []);
-  // Not where the core named the last one since.
+test('a refusal that is older than the whole record is over', async () => {
+  const { at, node, props } = await listOfTwo();
   await sent(() => at.set(1));
-  choose(4);
-  runtime.dispatch([refused]);
-  choose(4);
-  assert.deepEqual(ran, ['1/ada', '1/ada']);
+  const [older, newer] = [lastBatch, (await sent(() => at.set(0)), lastBatch)];
+  // Both refused: the first report has the record sent as it is now.
+  assert.deepEqual(props(await sent(() => runtime.dispatch([refusal(node, undefined, older)]))), ['items', 'maybeSubject']);
+  assert.deepEqual(props(await sent(() => runtime.dispatch([refusal(node, undefined, newer)]))), []);
   assert.equal(reported.splice(0).length, 2);
+});
+
+test('a record that is refused again waits for a change, and the app hears of it once', async () => {
+  const { stores, node, props } = await listOfTwo();
+  const error = { BadRecord: 'List: no' };
+  assert.deepEqual(props(await sent(() => runtime.dispatch([refusal(node, error)]))), ['items', 'maybeSubject']);
+  // That one was refused as well. Nothing changed, so nothing is sent.
+  assert.deepEqual(await sent(() => runtime.dispatch([refusal(node, error)])), []);
+  assert.equal(reported.splice(0).length, 2);
+  for (const name of ['cyd', 'dan']) {
+    assert.deepEqual(props(await sent(() => stores[0].push(named(name)))), ['items', 'maybeSubject'], name);
+    assert.deepEqual(await sent(() => runtime.dispatch([refusal(node, error)])), []);
+  }
+  assert.deepEqual(reported.splice(0), [], 'the same again');
+  // The change came before the report of the refusal: that state is a newer one.
+  await sent(() => stores[0].push(named('eve')));
+  const whole = lastBatch;
+  assert.deepEqual(props(await sent(() => stores[0].push(named('fay')))), ['rows']);
+  assert.deepEqual(props(await sent(() => runtime.dispatch([refusal(node, error, whole)]))), ['items', 'maybeSubject']);
+  // And then it is there.
+  runtime.dispatch([{ Node: { id: node, seq: 0, subject: 0, kind: { Activated: ['ada'] } } }]);
+  assert.deepEqual(props(await sent(() => stores[0].push(named('gus')))), ['rows']);
+  reported.splice(0);
 });
 
 test('a scope at the root of a window has its content fill it, and takes no layout', async () => {
@@ -606,51 +638,48 @@ test('a scope at the root of a window has its content fill it, and takes no layo
   }
 });
 
-test('edits on their way before the switch at a refusal make its number no proof', async () => {
-  const { stores, at, node, first, chosen, ran } = await listOfTwo();
-  const choose = (subject) => runtime.dispatch([chosen(first, { node, subject, keys: ['ada'] })]);
-  await sent(() => stores[0].push(named('cyd')));
-  await sent(() => at.set(1));
-  runtime.dispatch([refused]);
-  choose(1);
-  assert.deepEqual(ran, []);
-  // The core named that number before the refusal: all before it arrived.
-  await sent(() => stores[1].push(named('cyd')));
-  await sent(() => stores[1].push(named('dan')));
-  const last = 3;
-  await sent(() => at.set(0));
-  choose(last + 1);
-  assert.deepEqual(ran.splice(0), ['0/ada']);
-  runtime.dispatch([refused]);
-  choose(last + 1);
-  assert.deepEqual(ran, ['0/ada']);
-  assert.equal(reported.splice(0).length, 2);
-});
-
 /**
  * What the core has of the last window's commands, menus and rows, where it
- * refuses the batches that `refuses` says.
+ * refuses the ops that `refuses` says, and those that name a command it has not.
  */
 function coreOf(refuses = () => false) {
-  const core = { commands: new Map(), menus: new Map(), subjects: new Map(), refused: 0 };
+  const core = { commands: new Map(), menus: new Map(), subjects: new Map(), stale: new Set(), refused: 0 };
+  const known = (entries) => entries.every(({ Command: id }) => core.commands.has(id));
+  const PARTS = ['items', 'rows', 'columns', 'footer', 'selected', 'accessoryKeys'];
+  /** Carry `op` out. Whether it could be. */
+  const apply = (op) => {
+    const { SetCommands: c, SetCommandState: s, SetContextMenu: m, SetRecord: r } = op;
+    if (refuses(op) || (m && !known(m.entries)) || (r && !known(r.menu))) return false;
+    if (c) core.commands = new Map(c.commands.map((one) => [one.id, one]));
+    else if (s) core.commands.get(s.command).enabled = s.enabled;
+    else if (m) core.menus.set(m.id, m.entries);
+    else if (r) {
+      core.menus.set(r.id, r.menu);
+      core.subjects.set(r.id, r.subject);
+      core.stale.delete(r.id);
+    }
+    return true;
+  };
   core.take = () => {
-    for (const all of batches.splice(0)) {
-      if (refuses(all)) {
+    while (batches.length > 0) {
+      const all = batches.shift();
+      const events = [];
+      for (const [i, op] of all.entries()) {
+        const id = op.SetContextMenu?.id ?? op.SetRecord?.id ?? (PARTS.includes(op.SetCompositeProp?.name) ? op.SetCompositeProp.id : undefined);
+        const edits = op.SetRecord?.props.some(([name]) => name === 'rows') ?? true;
+        if (core.stale.has(id) && edits) continue;
+        if (apply(op)) continue;
         core.refused++;
-        runtime.dispatch([refused]);
-        continue;
+        if (id !== undefined) core.stale.add(id);
+        const error = { BadBatch: 'not this one' };
+        events.push({ Rejected: { error, batch: { generation: 1, number: all.number }, op: i + 1, node: id ?? null, request: null, lost: 0, stale: id === undefined ? [] : [id] } });
       }
-      for (const { SetCommands: c, SetCommandState: s, SetContextMenu: m, SetCompositeProp: p } of all) {
-        if (c) core.commands = new Map(c.commands.map((one) => [one.id, one]));
-        else if (s) core.commands.get(s.command).enabled = s.enabled;
-        else if (m) core.menus.set(m.id, m.entries);
-        else if (p?.name === 'subject' || p?.name === 'maybeSubject') core.subjects.set(p.id, p.value.Int);
-      }
+      if (events.length > 0) runtime.dispatch(events);
     }
   };
   /** Open the menu of the row `ada` of `node`: what choosing each entry sends. */
   core.open = (node) =>
-    (core.menus.get(node) ?? []).flatMap(({ Command: id }) => {
+    (core.stale.has(node) ? [] : core.menus.get(node) ?? []).flatMap(({ Command: id }) => {
       const { callback, enabled } = core.commands.get(id);
       const row_menu = { node, subject: core.subjects.get(node) ?? 0, keys: ['ada'] };
       return enabled ? [() => runtime.dispatch([{ Command: { id, callback, window: 1, row_menu } }])] : [];
@@ -685,7 +714,7 @@ async function accounts(kind, { named: byName = false, refuses, menuFirst = fals
   }[kind];
   shown.set(build);
   runtime.dispatch([]);
-  const node = batches.flat().findLast((op) => op.SetContextMenu?.entries.length > 0).SetContextMenu.id;
+  const { id: node } = batches.flat().map(menuIn).findLast((menu) => menu?.entries.length > 0);
   core.take();
   const turn = (change) => {
     change();
@@ -724,7 +753,7 @@ test(
   everyWay(async ({ kind, named, menuFirst, way }) => {
     for (const [what, beside] of Object.entries({ toast: () => showToast({ message: 'Switched', window: one }), font: () => registerFont('Mine', new Uint8Array([1])) })) {
       let stop = false;
-      const app = await accounts(kind, { named, menuFirst, refuses: (ops) => stop && ops.some((op) => op.SetCommands) });
+      const app = await accounts(kind, { named, menuFirst, refuses: (op) => stop && op.SetCommands });
       assert.deepEqual(app.choose(), [1, '0.0'], way);
       stop = true;
       app.go(beside);
@@ -847,7 +876,7 @@ test(
   'what the turn made for the rows before, after they went, is not for the others',
   everyWay(async ({ kind, named, menuFirst, way }) => {
     let from = Infinity;
-    const app = await accounts(kind, { named, menuFirst, refuses: (ops) => ops.some((op) => op.SetCommands) && --from < 0 });
+    const app = await accounts(kind, { named, menuFirst, refuses: (op) => op.SetCommands && --from < 0 });
     from = 1; // the core has what the toast sends, and not what comes after it
     app.go(() => {
       app.version.set(1);
@@ -890,7 +919,7 @@ test('a command that was replaced before the core hears of it is for the rows it
 
 test('a list that is new knows nothing of the commands before it', async () => {
   let stop = false;
-  const app = await accounts('List', { named: true, refuses: (ops) => stop && ops.some((op) => op.SetCommands) });
+  const app = await accounts('List', { named: true, refuses: (op) => stop && op.SetCommands });
   stop = true;
   let node;
   app.turn(() => {
@@ -923,7 +952,7 @@ test('a command that says something else for other rows, or is not in their menu
         look,
         entries: (mine, by) => ((all || mine === 0) && by < 2 ? ['remove'] : []),
         // The menu goes with the number of the rows: refused, both are the old ones.
-        refuses: (ops) => stop && ops.some((op) => op.SetCommands || (!all && op.SetContextMenu)),
+        refuses: (op) => stop && (op.SetCommands || (!all && menuIn(op))),
       });
       const choose = () => {
         app.choose();
@@ -968,7 +997,7 @@ test('where two windows declare a command, the one made for other rows does not 
 
 test('a menu that was withdrawn does nothing where the core has it still', async () => {
   let stop = false;
-  const app = await accounts('List', { refuses: (ops) => stop && ops.some((op) => op.SetContextMenu) });
+  const app = await accounts('List', { refuses: (op) => stop && menuIn(op) });
   const [open] = app.core.open(app.node);
   stop = true;
   app.go(() => app.fails.set(true));
@@ -1100,12 +1129,12 @@ test('a row whose key is of another type now is another row', async () => {
       assert.equal(ids(now).filter((id) => !ids(first).includes(id)).length, 1, `${kind}, ${how}: its view`);
       choose(0, '42');
       assert.deepEqual(ran, [], `${kind}, ${how}: made for the row before`);
-      const { value } = now.at(-1).SetCompositeProp;
+      const { value } = writes(now.at(-1)).at(-1);
       choose(value.Int, '42');
       choose(value.Int, '7');
       assert.deepEqual(ran, ['42', 7], `${kind}, ${how}`);
       const later = await sent(() => store.update(1, () => ({ id: 7 })));
-      assert.ok(!later.some((op) => op.SetCompositeProp?.name === 'subject'));
+      assert.ok(!later.some((op) => op.SetRecord));
     }
   }
 });
@@ -1170,7 +1199,7 @@ test('a part of a sidebar that cannot be read stays for the same record, and goe
       };
       // The first is the same for all, and may fail before the other says that the record is another.
       const same = failing('any');
-      const last = (now, name) => now.findLast((op) => op.SetCompositeProp?.name === name)?.SetCompositeProp.value;
+      const last = (now, name) => now.flatMap(writes).findLast((p) => p.name === name)?.value;
       for (const given of [failing, () => same]) {
         at.set(0);
         fails.set(false);
@@ -1197,7 +1226,7 @@ test('a part of a sidebar that cannot be read stays for the same record, and goe
         assert.match(JSON.stringify(last(now, other)), /account 1/, what);
         if (contextMenu) {
           // Where the core shows them still, they are nothing to act on.
-          const { id } = now.findLast((op) => op.SetCompositeProp?.name === 'subject').SetCompositeProp;
+          const { id } = now.findLast((op) => op.SetRecord).SetRecord;
           const { subject } = internals.nodes.get(id);
           const { callback } = known.get(`@${id}/0`);
           for (const [key, runs] of [[part, 0], [other, 1]]) {
@@ -1230,14 +1259,14 @@ test('a list of another store is told to be of something else where its rows hav
     const cell = ({ name }) => (views ? { view: () => Text(name) } : { text: name });
     await sent(() => shown.set(() => Text('')));
     await sent(() => shown.set(() => ui.Table({ items: () => stores[at.get()], key: ({ name }) => name, columns: [{ id: 'name', title: 'Name', cell }] })));
-    const now = (await sent(() => at.set(1))).flatMap(({ SetCompositeProp: p }) => (p ? [p.name] : []));
-    assert.deepEqual(now, views ? ['rows', 'subject'] : []);
+    const now = (await sent(() => at.set(1))).flatMap(writes).map((p) => p.name);
+    assert.deepEqual(now, views ? ['columns', 'rows', 'subject'] : []);
   }
 });
 
 /** What the core is told in the turn of `change` of rows, and of whose they are. */
 const says = async (change) =>
-  (await sent(change)).flatMap(({ SetCompositeProp: p }) => (['items', 'rows', 'subject', 'maybeSubject'].includes(p?.name) ? [p.name] : []));
+  (await sent(change)).flatMap(writes).flatMap(({ name }) => (['items', 'rows', 'subject', 'maybeSubject'].includes(name) ? [name] : []));
 
 test('two plain arrays may be of one record: the menu is for nothing, and the views stay', async () => {
   const view = () => Text('view');
@@ -1252,39 +1281,15 @@ test('two plain arrays may be of one record: the menu is for nothing, and the vi
       const what = `${kind}, a menu: ${!!contextMenu}`;
       await sent(() => shown.set(() => Text('')));
       await sent(() => shown.set(() => Dyn(() => ui[kind]({ ...shape, items: items.get(), key: ({ id }) => id, contextMenu: menu.get() ? contextMenu : undefined }))));
-      assert.deepEqual(await says(() => items.set([...records])), ['maybeSubject'], what);
-      assert.deepEqual(await says(() => items.set(records.map((record) => ({ ...record })))), ['maybeSubject'], what);
+      assert.deepEqual(await says(() => items.set([...records])), ['rows', 'maybeSubject'], what);
+      assert.deepEqual(await says(() => items.set(records.map((record) => ({ ...record })))), ['rows', 'maybeSubject'], what);
       // A store, or another signal, is another's for sure; also in one turn with a doubt.
       assert.deepEqual(await says(() => items.set(new RowStore(records))), ['rows', 'subject'], what);
       assert.deepEqual(await says(() => items.set(signal(records))), ['rows', 'subject'], what);
       assert.deepEqual(await says(() => items.peek().set([...records])), [], what);
-      if (contextMenu) assert.deepEqual(await says(() => menu.set(false)), ['maybeSubject'], what);
+      if (contextMenu) assert.deepEqual(await says(() => menu.set(false)), ['rows', 'maybeSubject'], what);
     }
   }
-});
-
-test('after a refusal the number says for sure what one that may be lost said', async () => {
-  const view = () => Text('view');
-  const items = signal([named('ada')]);
-  await sent(() => shown.set(() => Text('')));
-  const first = await sent(() => shown.set(() => Dyn(() => ui.List({ items: items.get(), key: ({ name }) => name, row: () => ({ title: 'Row', accessory: view }) }))));
-  const id = first.find((op) => op.SetCompositeProp?.name === 'items').SetCompositeProp.id;
-  const store = new RowStore([named('ada')]);
-  await says(() => items.set([named('ada')]));
-  runtime.dispatch([refused]);
-  assert.deepEqual(await says(() => items.set([named('ada')])), ['items', 'maybeSubject']);
-  await says(() => items.set(store));
-  runtime.dispatch([refused]);
-  assert.deepEqual(await says(() => store.push(named('bea'))), ['items', 'subject'], 'an edit');
-  runtime.dispatch([refused]);
-  assert.deepEqual(await says(() => items.set([named('ada')])), ['items', 'subject'], 'with a doubt of its own');
-  runtime.dispatch([refused]);
-  assert.deepEqual(await says(() => items.set(items.peek().concat(named('bea')))), ['items', 'subject'], 'lost again');
-  // The core named the last one: what came before is known to have arrived.
-  const { subject } = internals.nodes.get(id);
-  runtime.dispatch([{ Node: { id, seq: 0, subject, kind: { CellsWanted: [] } } }, refused]);
-  assert.deepEqual(await says(() => items.set([named('ada')])), ['items', 'maybeSubject'], 'named');
-  assert.equal(reported.splice(0).length, 5);
 });
 
 test('a command that was chosen runs on the object it was chosen for, and a new choice on the one there is', async () => {

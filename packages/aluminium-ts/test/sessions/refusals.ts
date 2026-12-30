@@ -1,17 +1,28 @@
 // The core refuses an op at a chosen place of a turn that changes a bit of
-// everything, for refusals.mjs and refusals.json. What it lost comes with the
-// next batch: the screen is what the app's state says, and what the app asked
-// for once (an alert, a toast, the keyboard) happens once.
+// everything, for refusals.mjs and refusals.json. It skips that op and no more:
+// the screen is what the app's state says, and what the app asked for once (an
+// alert, a toast, the keyboard) happens once.
 import * as aluminium from 'aluminium';
 import { batch, createHandle, Dyn, RowStore, run, showAlert, showToast, signal, ui, useWindow, type WindowHandle } from 'aluminium';
 
 const refused = { RemoveNode: { id: 987654321 } };
-/** Where the next batches have an op that the core refuses, or none. */
+/** Where the next batches have an op more, which the core refuses. */
 const places: number[] = [];
+/** Which op of the next batch the core cannot read, by its place. */
+let spoilt = -1;
 (aluminium as any).__coverage.watchSent((json: string) => {
-  if (places.length === 0) return undefined;
+  if (places.length === 0 && spoilt < 0) return undefined;
   const ops = JSON.parse(json);
-  ops.splice(places.shift()!, 0, refused);
+  if (places.length > 0) ops.splice(places.shift()!, 0, refused);
+  else {
+    const at = Math.min(spoilt, ops.length - 1);
+    spoilt = -1;
+    const op = ops[at];
+    // Its name and node can be read still, where it has more than that.
+    const [name] = Object.keys(op);
+    const { id } = op[name];
+    ops[at] = { [name]: Object.keys(op[name]).length > 1 ? { id } : { id: 'none' } };
+  }
   return JSON.stringify(ops);
 });
 
@@ -44,12 +55,11 @@ function change(): void {
   fields[turn % 2].focus();
 }
 
-/** A turn whose batch is refused at `place`, and as many repairs as `again` says. */
-const go = (place: number, again: number[] = []) => {
-  places.push(place, ...again);
+/** A turn with a refused op more at `place` of its batch, and in those of the turns after it at `later`. */
+const go = (place: number, later: number[] = []) => {
+  places.push(place, ...later);
   change();
 };
-(globalThis as any).refusals = go;
 
 let place = 0;
 run({ title: 'Refusals', width: 500, height: 900 }, () => {
@@ -60,7 +70,10 @@ run({ title: 'Refusals', width: 500, height: 900 }, () => {
     button('Accepted', change),
     button('Next place', () => go(place++)),
     button('Same place', () => go(place)),
-    button('Its repair too', () => go(place, [place++])),
+    button('Next op is spoilt', () => {
+      spoilt = place++;
+      change();
+    }),
     button('With an alert', () => {
       go(2);
       const number = turn;

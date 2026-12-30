@@ -1,46 +1,55 @@
-// The journal of the package: what it does when the core refuses an op, beside
-// a host that answers by the rules of "The outcome of a batch" in
-// docs/BINDINGS.md. The same on the real core: refusals.mjs.
+// What the package does when the core refuses an op, beside a host that answers
+// by the rules of "When an op is refused" in docs/BINDINGS.md. The same on the
+// real core: refusals.mjs.
 
 import assert from 'node:assert/strict';
-import { test, run as runTests } from './harness.mjs';
+import { test, run as runTests, writes } from './harness.mjs';
 
 let runtime;
-/** The batches as they were sent: `{ head, ops }`. */
+/** The batches as they were sent: `{ number, ops }`. */
 let sent = [];
 /** The ops the core has carried out. */
 let done = [];
 /** What the core has to say; told by `answer`. */
 let events = [];
-let refused = null;
-/** Which ops the core refuses, and which it cannot read. */
+/** Which ops the core refuses, and why; and which batches it cannot read. */
 let wrong = () => false;
-let unreadable = () => false;
+let garbled = () => false;
 const reported = [];
+const ASKS = ['ShowAlert', 'ShowFileDialog', 'ShowDialog'];
 globalThis[Symbol.for('aluminium.host')] = {
   attach: (to) => (runtime = to),
   send(json) {
     const [{ Batch: head }, ...ops] = JSON.parse(json);
-    if (ops.some(unreadable)) return false;
-    sent.push({ head, ops });
-    const last = sent.at(-2)?.head.id.number ?? 0;
-    assert.ok(head.id.number > last, 'the numbers go up');
-    if (refused !== null && head.resumes !== refused) return true;
-    assert.equal(head.resumes, refused, 'only what follows a refusal resumes');
-    refused = null;
-    const at = ops.findIndex(wrong);
-    done.push(...(at < 0 ? ops : ops.slice(0, at)));
-    if (at >= 0) {
-      refused = head.id.number;
-      events.push({ Rejected: { error: { UnknownNode: 1 }, batch: head.id, op: at + 1 } });
-    } else if (head.confirm) events.push({ Accepted: { batch: head.id } });
+    assert.deepEqual(Object.keys(head), ['id']);
+    const { generation, number } = head.id;
+    assert.equal(generation, 1);
+    assert.ok(number > (sent.at(-1)?.number ?? 0), 'the numbers go up');
+    sent.push({ number, ops });
+    if (garbled(ops)) {
+      reported.push('the host cannot read it');
+      return false;
+    }
+    for (const [i, op] of ops.entries()) {
+      const why = wrong(op);
+      if (!why) {
+        done.push(op);
+        continue;
+      }
+      const error = why === true ? { UnknownNode: 1 } : why;
+      const [[name, fields]] = Object.entries(op);
+      const request = ASKS.includes(name) ? fields.id : null;
+      const id = writes(op)[0]?.id;
+      const stale = id !== undefined && ['items', 'rows', 'selected'].includes(writes(op)[0].name) ? [id] : [];
+      events.push({ Rejected: { error, batch: head.id, op: i + 1, node: id ?? null, request, lost: 0, stale } });
+    }
     return true;
   },
   report: (context, error) => reported.push(`${context}: ${error}`),
   teardown() {},
   platform: 'macos',
 };
-const { run, signal, showToast, useWindow, Text, ui, __coverage } = await import('../index.js');
+const { run, signal, showAlert, showDialog, showToast, useWindow, Text, ui, RowStore, __coverage, __internals } = await import('../index.js');
 
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** The core's answers arrive, and what the package does about them goes out. */
@@ -55,10 +64,11 @@ async function answer() {
 }
 
 const labels = Array.from({ length: 4 }, (_, i) => signal(`label ${i}`));
+const store = new RowStore(['ada', 'bea']);
 let window;
 run({ title: 'Batches' }, () => {
   window = useWindow();
-  return ui.VStack({}, ...labels.map((label) => Text(() => label.get())));
+  return ui.VStack({}, ...labels.map((label) => Text(() => label.get())), ui.List({ items: store, key: (key) => key, row: (title) => ({ title }) }));
 });
 runtime.start();
 await answer();
@@ -68,10 +78,9 @@ assert.deepEqual(reported, []);
 const texts = (ops) => ops.flatMap((op) => JSON.stringify(op).match(/"(?:text|toast) \d+[a-z]?"/g) ?? []).map((t) => t.slice(1, -1));
 const has = (text) => (op) => JSON.stringify(op).includes(`"${text}"`);
 function begin() {
-  sent = sent.slice(-1);
   done = [];
   reported.length = 0;
-  wrong = unreadable = () => false;
+  wrong = garbled = () => false;
   return sent.length;
 }
 
@@ -81,112 +90,148 @@ test('every batch has a name, and the numbers go up', async () => {
   await answer();
   labels[0].set('text 2');
   await answer();
-  assert.deepEqual(sent.slice(from).map(({ head }) => [head.id.generation, head.resumes]), [[1, null], [1, null]]);
+  assert.equal(sent.length, from + 2);
   assert.deepEqual(texts(done), ['text 1', 'text 2']);
 });
 
-test('what was after the refused op is sent again, once', async () => {
-  begin();
+test('nothing is sent again for a refused op, and all the rest was carried out', async () => {
+  const from = begin();
   wrong = has('text 11');
   for (const [i, label] of labels.entries()) label.set(`text 1${i}`);
+  await turn();
+  showToast({ window, message: 'toast 14' });
+  await turn();
+  labels[1].set('text 15');
   await answer();
-  assert.deepEqual(texts(done), ['text 10', 'text 12', 'text 13']);
+  assert.deepEqual(texts(done), ['text 10', 'text 12', 'text 13', 'toast 14', 'text 15']);
+  assert.equal(sent.length, from + 3, 'as they were sent');
   assert.equal(reported.length, 1, String(reported));
+  assert.match(reported[0], /the core refused an op .*UnknownNode.*op 2 of batch \d+/);
 });
 
-test('batches on their way at the refusal are sent again in order, a toast once', async () => {
-  begin();
-  wrong = has('text 20');
-  labels[0].set('text 20');
-  await turn();
-  showToast({ window, message: 'toast 21' });
-  await turn();
-  labels[1].set('text 22');
-  await answer();
-  assert.deepEqual(texts(done), ['toast 21', 'text 22']);
-  assert.equal(reported.length, 1, String(reported));
-});
-
-test('a refusal in what is sent again is made good as well', async () => {
+test('each refused op of a batch is told of', async () => {
   begin();
   wrong = (op) => ['text 30', 'text 31', 'text 33'].some((text) => has(text)(op));
   for (const [i, label] of labels.entries()) label.set(`text 3${i}`);
   await answer();
   assert.deepEqual(texts(done), ['text 32']);
   assert.equal(reported.length, 3, String(reported));
-  labels[0].set('text 34');
-  await answer();
-  assert.deepEqual(texts(done), ['text 32', 'text 34'], 'and goes on');
 });
 
-test('one op that cannot be read does not take the others with it', async () => {
+test('one that asks for something has no answer, but for the one that has the number already', async () => {
   begin();
-  unreadable = has('text 41');
-  for (const [i, label] of labels.entries()) label.set(`text 4${i}`);
+  const answers = [];
+  const ask = (name) => void showAlert({ title: name, window }).then((button) => answers.push([name, button]));
+  wrong = has('refused');
+  ask('there');
+  ask('refused');
   await answer();
-  assert.deepEqual(texts(done), ['text 40', 'text 42', 'text 43']);
+  assert.deepEqual(answers, [['refused', null]]);
+  const { id } = done.find((op) => op.ShowAlert).ShowAlert;
+  // One with its number is refused. It says nothing of the alert that is open.
+  runtime.dispatch([{ Rejected: { error: { DuplicateRequest: id }, batch: { generation: 1, number: sent.at(-1).number }, op: 1, node: null, request: id, lost: 0, stale: [] } }]);
+  await answer();
+  assert.equal(answers.length, 1);
+  runtime.dispatch([{ Alert: { id, button: 0, suppressed: false } }]);
+  await answer();
+  assert.deepEqual(answers, [['refused', null], ['there', 0]]);
 });
 
-test('one that cannot be read in what is sent again does not hold up the rest', async () => {
+test('a dialog that is refused leaves no view behind', async () => {
   begin();
-  // The core refuses 50; by the time the rest comes again, 51 is not readable.
-  wrong = has('text 50');
-  for (const [i, label] of labels.entries()) label.set(`text 5${i}`);
-  await turn();
-  unreadable = has('text 51');
+  const before = __coverage.held();
+  wrong = (op) => op.ShowDialog !== undefined;
+  const { closed } = showDialog({ title: 'Refused', window, content: () => Text('text 40') });
   await answer();
-  assert.deepEqual(texts(done), ['text 52', 'text 53']);
-  labels[0].set('text 54');
-  await answer();
-  assert.deepEqual(texts(done), ['text 52', 'text 53', 'text 54']);
+  assert.equal(await closed, null);
+  const { content } = sent.flatMap(({ ops }) => ops).findLast((op) => op.ShowDialog).ShowDialog;
+  assert.equal(done.filter((op) => op.RemoveNode?.id === content).length, 1);
+  assert.deepEqual(__coverage.held(), before);
 });
 
-test('the journal is let go of once the core has answered for it', async () => {
-  const from = begin();
-  let most = 0;
-  for (let i = 0; i < 500; i++) {
-    labels[0].set(`text ${100 + i}`);
-    await answer();
-    most = Math.max(most, __coverage.journal().batches);
-  }
-  assert.ok(most > 1 && most <= 66, `at most ${most} batches kept`);
-  const asks = sent.slice(from).filter(({ head }) => head.confirm).length;
-  assert.ok(asks > 0 && asks < 12, `${asks} asked in 500 batches`);
+test('a dialog that closed removes its own', async () => {
   begin();
-  labels[1].set('x'.repeat(1 << 17));
+  const { closed } = showDialog({ title: 'Shown', window, content: () => Text('text 41') });
   await answer();
-  assert.equal(__coverage.journal().batches, 0, 'a large batch is asked for at once');
+  const { id, content } = done.find((op) => op.ShowDialog).ShowDialog;
+  runtime.dispatch([{ Dialog: { id, action: null } }]);
+  assert.equal(await closed, null);
+  await answer();
+  assert.ok(!done.some((op) => op.RemoveNode?.id === content));
 });
 
-test('nothing waits twice for the answer', async () => {
-  const from = begin();
-  for (let i = 0; i < 200; i++) {
-    labels[0].set(`text ${100 + i}`);
-    await turn();
-  }
-  assert.equal(sent.slice(from).filter(({ head }) => head.confirm).length, 1);
+test('an op that is no JSON throws where it is made, and takes nothing with it', async () => {
+  begin();
+  labels[0].set('text 50');
+  assert.throws(() => __internals.emitRaw('{"SetProp":'), SyntaxError);
+  labels[1].set('text 51');
   await answer();
-  assert.ok(__coverage.journal().batches < 200);
+  assert.deepEqual(texts(done), ['text 50', 'text 51']);
+  assert.deepEqual(reported, []);
 });
 
-test('a refusal of another generation, or of an answered batch, changes nothing', async () => {
+test('of a batch that no host can read, the records go again, whole', async () => {
   const from = begin();
-  runtime.dispatch([{ Rejected: { error: 'NoRoot', batch: { generation: 7, number: 1 }, op: 1 } }]);
-  await answer();
-  assert.equal(sent.length, from);
+  garbled = (ops) => texts(ops).includes('text 60');
+  store.push('cyd');
   labels[0].set('text 60');
   await answer();
-  assert.deepEqual(texts(done), ['text 60']);
+  assert.equal(sent.length, from + 2);
+  const [{ SetRecord: record }, ...more] = done;
+  assert.deepEqual(more, []);
+  assert.match(JSON.stringify(record.props), /^\[\["items",.*ada.*bea.*cyd/);
+  assert.deepEqual(reported, ['the host cannot read it']);
+  // One that it can never read is not sent for ever.
+  garbled = () => true;
+  store.push('dan');
+  await answer();
+  assert.equal(sent.length, from + 4);
+  await answer();
+  assert.equal(sent.length, from + 4);
+  garbled = () => false;
+  store.push('eve');
+  await answer();
+  assert.match(JSON.stringify(done.at(-1).SetRecord.props), /^\[\["items",.*dan.*eve/);
 });
 
-test('a batch refused as a whole is not sent again', async () => {
+test('a window that the core keeps, for the one after it did not open, closes for the user', async () => {
+  begin();
+  const { id } = [...__internals.windows.values()][0];
+  const gone = id + 100;
+  runtime.dispatch([{ Rejected: { error: { WindowKept: gone }, batch: { generation: 1, number: sent.at(-1).number }, op: 4, node: null, request: null, lost: 0, stale: [] } }]);
+  await answer();
+  assert.deepEqual(done, []);
+  for (const closed of [1, 1]) {
+    runtime.dispatch([{ Window: { window: gone, kind: 'CloseRequested' } }]);
+    await answer();
+    assert.equal(done.filter((op) => op.CloseWindow?.window === gone).length, closed);
+  }
+});
+
+test('what is refused as a whole is told of, and nothing is sent for it', async () => {
   const from = begin();
   labels[0].set('text 70');
   await turn();
-  events.push({ Rejected: { error: { BadBatch: 'generation 2 has followed generation 1' }, batch: sent.at(-1).head.id, op: 0 } });
+  events.push({ Rejected: { error: { BadBatch: 'number 1 comes after 2' }, batch: { generation: 1, number: sent.at(-1).number }, op: 0, node: null, request: null, lost: 0, stale: [] } });
   await answer();
   assert.equal(sent.length, from + 1);
   assert.equal(reported.length, 1, String(reported));
+});
+
+test('a host of an earlier wire says only why', async () => {
+  const from = begin();
+  runtime.dispatch([{ Rejected: { error: 'NoRoot' } }]);
+  await answer();
+  assert.equal(sent.length, from);
+  assert.equal(reported.length, 1, String(reported));
+});
+
+test('an app that quits settles what it asked for', async () => {
+  begin();
+  const asked = showAlert({ title: 'Last', window });
+  await answer();
+  runtime.dispatch([{ Rejected: { error: 'Quitting', batch: { generation: 1, number: sent.at(-1).number }, op: 0, node: null, request: null, lost: 0, stale: [] } }]);
+  assert.equal(await asked, null);
 });
 
 await runTests('batches');
