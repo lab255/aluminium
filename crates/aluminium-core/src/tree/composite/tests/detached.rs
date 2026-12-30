@@ -268,3 +268,80 @@ fn a_closed_sidebar_shows_what_changed_when_it_opens_again() {
     set(&mut ui, &["Three"]);
     assert_eq!(titles(&ui), ["Three"]);
 }
+
+/// The widgets that have something to hear their events or to watch their
+/// frame: a component that owns them, handlers, a frame observer.
+fn heard(ui: &HeadlessUi) -> [Vec<crate::protocol::WidgetId>; 3] {
+    let inner = ui.core().inner.borrow();
+    let mut all = [
+        inner.owners.owned().collect(),
+        inner.handlers.keys().copied().collect(),
+        inner.tree.frame_observers.keys().copied().collect(),
+    ];
+    all.iter_mut().for_each(|ids: &mut Vec<_>| ids.sort());
+    all
+}
+
+/// The widget a node had before it was in no window is gone for good:
+/// nothing hears an event for it, and each closing leaves nothing behind.
+#[test]
+fn a_widget_that_is_gone_has_nothing_that_hears_it() {
+    use crate::protocol::{Event, RowQuery};
+    let (mut wrong, mut with_owner, mut with_handlers) = (Vec::new(), Vec::new(), Vec::new());
+    for spec in registry() {
+        let mut ops = filled(spec);
+        if spec.props.iter().any(|p| p.name == "buildRows") {
+            // A native table.
+            ops.push(prop(1, "buildRows", text("Visible")));
+        }
+        if spec.name == "Table" {
+            let column = [("key", text("name")), ("title", text("Name"))];
+            let column = Value::Record(column.map(|(n, v)| (n.to_string(), v)).into());
+            ops.push(prop(1, "columns", Value::List(vec![column])));
+        }
+        let mut ui = placed(ops);
+        let first = heard(&ui).map(|ids| ids.len());
+        if first[0] > 0 {
+            with_owner.push(spec.name);
+        }
+        for _ in 0..3 {
+            let [owned, handled, _] = heard(&ui);
+            away(&mut ui);
+            if handled != heard(&ui)[1] {
+                with_handlers.push(spec.name);
+            }
+            back(&mut ui);
+            let now = heard(&ui);
+            for id in now.iter().flatten() {
+                if !ui.widgets.contains_key(id) {
+                    wrong.push(format!(
+                        "{}: something hears {id}, which is gone",
+                        spec.name
+                    ));
+                }
+            }
+            if now.map(|ids| ids.len()) != first {
+                wrong.push(format!("{}: not as many as at first", spec.name));
+            }
+            for id in owned {
+                let (text, after) = ("title".to_string(), None);
+                let (request, query) = (7, RowQuery::Name { text, after });
+                let event = Event::LocateRow { id, request, query };
+                let said = ui.core().handle_event(event);
+                if !ui.widgets.contains_key(&id) && !said.is_empty() {
+                    wrong.push(format!("{}: {id} is gone, and says {said:?}", spec.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for kind in ["List", "Table", "CellGrid"] {
+        assert!(
+            with_owner.contains(&kind),
+            "{kind} is not in {with_owner:?}"
+        );
+    }
+    // Its rows are drawn, so it has no native table.
+    let sidebar = with_handlers.contains(&"Sidebar");
+    assert!(sidebar, "Sidebar is not in {with_handlers:?}");
+}

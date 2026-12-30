@@ -977,6 +977,12 @@ impl WidgetOwners {
         self.owners.get(&id).cloned()
     }
 
+    /// Every widget that has one.
+    #[cfg(test)]
+    pub(crate) fn owned(&self) -> impl Iterator<Item = WidgetId> + '_ {
+        self.owners.keys().copied()
+    }
+
     /// Register (or, with `None`, remove) the owner of a widget of the
     /// tree, for a component that owns the widget it built (W6-C's rows
     /// core). Returns the owner replaced, to drop with the core released.
