@@ -1,5 +1,5 @@
 // What reaches which component, and when: late events, closes, renders in a row.
-import { assert, click, labelled, open, queued, sound, test, texts, widgets } from './kit.mjs';
+import { assert, click, growth, labelled, open, queued, sound, test, texts, widgets } from './kit.mjs';
 
 const type = (text, label = 'Field') => ({ cmd: 'type', label, text });
 
@@ -98,6 +98,24 @@ for (const asOne of [true, false]) {
   });
 }
 
+/** Bytes that a render may leave behind. */
+const LIMIT = 20;
+
+test('R8: a step of the engine\'s own is no leak, and a small leak in every round is one', () => {
+  const MB = 1e6;
+  // From a run in CI that kept nothing: from the first to the last it is 21.7 bytes per render.
+  const flat = [13.3, 13.5, 13.5, 13.5, 13.6, 13.6, 14.6].map((h) => h * MB);
+  assert.ok(growth(flat) / 10_000 < LIMIT, `${growth(flat) / 10_000}`);
+  for (const step of [-1, 1]) {
+    for (let at = 0; at <= 7; at++) {
+      const heaps = Array.from({ length: 7 }, (_, i) => 13 * MB + (i >= at ? step * MB : 0));
+      assert.equal(growth(heaps), 0, `one step at ${at}`);
+      const leaking = heaps.map((h, i) => h + i * 10_000 * 2 * LIMIT);
+      assert.ok(growth(leaking) / 10_000 >= LIMIT, `a leak with one step at ${at}`);
+    }
+  }
+});
+
 test('R8: 70,000 renders that only make new closures send nothing and keep nothing; the newest runs', async () => {
   const s = await open('lab.mjs?scene=closures');
   const used = async () => {
@@ -109,11 +127,9 @@ test('R8: 70,000 renders that only make new closures send nothing and keep nothi
   for (let i = 0; i < 6; i++) heaps.push(await used());
   assert.equal(await s.app('mark'), mark, 'batches');
   assert.deepEqual(await s.app('held'), held);
-  // V8 frees code and makes it again, so one round says little: all of them together.
-  const grown = (heaps.at(-1) - heaps[0]) / 60_000;
-  // JavaScriptCore keeps more between two collections.
+  const grown = growth(heaps) / 10_000;
   console.log(`     the heap grew by ${grown.toFixed(1)} bytes per render (${heaps.map((h) => (h / 1e6).toFixed(1)).join(', ')} MB)`);
-  assert.ok(grown < 20, `${grown} bytes per render`);
+  assert.ok(grown < LIMIT, `${grown} bytes per render`);
   await s.act(click('Which'));
   assert.deepEqual(await s.app('log'), ['render 70000']);
   await sound(s);

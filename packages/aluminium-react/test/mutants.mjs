@@ -1,5 +1,5 @@
 // Faults put in one at a time, and the test that has to find each:
-//   node test/mutants.mjs [words of a fault's name]
+//   node test/mutants.mjs [words of a fault's name]     (or bun)
 // By hand, not in CI: after a change to the renderer, or to a test named here.
 // Each runs in a copy of the packages, in a temporary directory.
 import { spawn } from 'node:child_process';
@@ -67,6 +67,7 @@ const mutants = {
   'a commit that is under way is sent': [SEAM, '  if (within && outsider?.busy()) return schedule();\n', '', 'review', 'a commit that fails half-way'],
   'a toast in a commit sends it': [SEAM, '  if (outsider?.busy()) return emitApart(op);\n', '', 'review', 'a commit that fails half-way'],
   'a text takes elements': [RENDERER, "  if (around === '' || around === SLOT || kind === SLOT || seam.slots(around).main !== null) return;", '  return;', 'review', 'an element in a Text'],
+  'a closure of each render is kept': [RENDERER, '    inst.props = props;\n    if (kind !== SLOT) dirty.add(inst);', '    inst.props = props;\n    (inst.every ??= []).push(props.onInvoke);\n    if (kind !== SLOT) dirty.add(inst);', 'traces', 'R8: 70,000 renders'],
   'a signal is read once': [INDEX, '  return useSyncExternalStore(subscribe, () => signal.peek());', '  return signal.peek();', 'package', 'useSignal follows'],
 };
 
@@ -81,7 +82,7 @@ const dir = mkdtempSync(join(realpathSync(tmpdir()), 'react-mutants-'));
 /** A copy of the packages, with their own `aluminium`; npm's others are linked. */
 function copy(name) {
   const to = join(dir, name);
-  for (const p of ['aluminium-ts', 'aluminium-node', 'aluminium-react']) {
+  for (const p of ['aluminium-ts', 'aluminium-node', 'aluminium-bun', 'aluminium-react']) {
     cpSync(join(packages, p), join(to, p), { recursive: true, filter: (from) => !/[\\/](node_modules|npm|dist)$/.test(from) });
   }
   cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](aluminium|typescript|@typescript)$/.test(from) });
