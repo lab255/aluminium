@@ -135,7 +135,7 @@ pub(super) fn guarded(owner: Option<&Shared>, body: impl FnOnce() -> LRESULT) ->
 /// The private message that wakes a session's loop after a stop request.
 /// Registered (`RegisterWindowMessageW`), so it cannot collide with a
 /// host's own messages; `WM_NULL` if registration fails.
-fn wake_message() -> u32 {
+pub(super) fn wake_message() -> u32 {
     static WAKE: OnceLock<u32> = OnceLock::new();
     *WAKE.get_or_init(|| {
         // SAFETY: registers (or looks up) a message name; no other effect.
@@ -148,7 +148,9 @@ fn wake_message() -> u32 {
     })
 }
 
-/// Wake `shared`'s message loop so it notices a stop request. The backend
+/// Wake `shared`'s message loop so it notices a stop request, or events that
+/// wait in `Shared::pending` with no message left to deliver them after (a
+/// modal loop of Windows' delivers them too, `handle_top_level`). The backend
 /// never posts `WM_QUIT` (that is always the host's): a session stops on
 /// its own `Shared::quit` flag, which every loop checks after each message
 /// (callers set it, or `absorb_panic` does), and this posts a private
@@ -1032,6 +1034,12 @@ pub(super) fn handle_top_level(
             wparam,
             true,
         ),
+        // A modal loop of Windows' (a menu, moving the window) delivers it too:
+        // what is queued does not wait for that loop's end.
+        m if m == wake_message() => {
+            super::dispatch::pump(shared);
+            Some(LRESULT(0))
+        }
         WM_TIMER => {
             let id = wparam.0 as u64;
             if !shared.timers_held.get() && shared.state.borrow().timers.contains_key(&id) {
@@ -1221,8 +1229,14 @@ pub(super) fn control_message(
                 }
                 WidgetKind::NumberInput if code == EN_KILLFOCUS => {
                     // Focus loss commits the typed value (Enter commits via
-                    // the `number_edit_proc` subclass).
-                    commit_number_edit(shared, id);
+                    // the `number_edit_proc` subclass). While the input method
+                    // composes, the field does not have the whole number
+                    // yet: `subclass.rs` commits when it does.
+                    let composing =
+                        (shared.state.borrow().widgets.get(&id.0)).is_some_and(|w| w.composing);
+                    if !composing {
+                        commit_number_edit(shared, id);
+                    }
                 }
                 // The suppress guard skips programmatic echoes
                 // (SetWindowTextW during batch application fires EN_CHANGE

@@ -269,6 +269,12 @@ pub(super) struct WidgetData {
     /// the composition string cleared by a cancel): the edit that follows
     /// is the final text, which the end reports, not a provisional one.
     pub(super) ime_ending: bool,
+    /// The end of the composition is in `Shared::pending`: until the core
+    /// hears it, a programmatic `Text` waits in `held_text`.
+    pub(super) end_queued: bool,
+    /// The same for a number the user committed: a programmatic `Value` that
+    /// arrives before the core hears it is older news, and dropped.
+    pub(super) value_queued: bool,
 }
 
 /// The accessibility props of one widget, as applied.
@@ -464,6 +470,9 @@ pub(super) struct Shared {
     /// True while an event is being handled / a batch applied; events raised
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
+    /// Above zero while a field handles `WM_KILLFOCUS`
+    /// ([`Leaving`](super::dispatch::Leaving)): events only go to `pending`.
+    pub(super) leaving: Cell<u32>,
     pub(super) pending: RefCell<VecDeque<Event>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their

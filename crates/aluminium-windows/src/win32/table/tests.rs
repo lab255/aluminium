@@ -360,6 +360,9 @@ fn composing(driver: &Win32TestDriver, id: WidgetId) -> bool {
 #[test]
 fn a_hosted_field_keeps_text_focus_and_composition_out_of_view() {
     let _serial = serial();
+    if !super::super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(notes(200));
     let id = table_of(&driver);
     let field = hosted(&driver, WidgetKind::TextInput, 2);

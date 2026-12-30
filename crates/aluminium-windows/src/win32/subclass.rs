@@ -26,7 +26,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
-use super::dispatch::dispatch_event;
+use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::procs::{guarded, panicked, usable};
 use super::state::Shared;
 use super::widgets::{commit_number_edit, get_window_text};
@@ -169,6 +169,8 @@ unsafe fn edit_subclass(
             OnEnter::Run(f) => Some(f),
             OnEnter::Stock => None,
         };
+        // Nothing of the app's runs until this message is done with.
+        let _leaving = (shared.as_deref().filter(|_| msg == WM_KILLFOCUS)).map(Leaving::enter);
         let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
             // alert disabled. The backend's own come under `suppress`, and
@@ -330,6 +332,9 @@ unsafe fn edit_subclass(
             // SAFETY: standard forwarding along the subclass chain.
             _ => unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
         };
+        if let (WM_KILLFOCUS, Some(shared)) = (msg, &shared) {
+            left(shared, id, hwnd);
+        }
         if let Some(shared) = &shared {
             text_area_moved(shared, id, hwnd, msg, wparam);
         }
@@ -541,23 +546,25 @@ fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
 /// `cancelled` if the input method delivered no result string (the core
 /// then applies the held write; after a commit the user's text wins).
 fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
-    let (was, held, kind, committed) = {
+    let (held, kind, committed) = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let was = std::mem::replace(&mut w.composing, false);
         let committed = std::mem::replace(&mut w.ime_result, false);
-        (was, w.held_text.take(), w.kind, committed)
+        if !was {
+            return;
+        }
+        w.end_queued = true;
+        (w.held_text.take(), w.kind, committed)
     };
-    if !was {
-        return;
-    }
     let mut text = get_window_text(hwnd);
     if kind == WidgetKind::TextArea {
         text = text.replace("\r\n", "\n");
     }
-    dispatch_event(
+    // An input method may be in the middle of a call of its own.
+    queue_event(
         shared,
         Event::TextEdited(
             TextEdit::new(id, text)
@@ -565,6 +572,17 @@ fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
                 .cancelled(!committed),
         ),
     );
+}
+
+/// The field lost the focus, and Windows has told everyone. A composition is
+/// over with that, whether or not the input method told this field (it may
+/// tell the window that has the focus now), or the app's writes would wait for
+/// its end for good. A number field that was composing commits now, when it has
+/// the whole text (`EN_KILLFOCUS` waited, `procs.rs`); one that has committed
+/// has no edit left. The app hears of both after the message.
+fn left(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    end_composition(shared, id, hwnd);
+    commit_number_edit(shared, id);
 }
 
 fn submit(shared: &Rc<Shared>, id: WidgetId) {
@@ -598,7 +616,8 @@ pub(super) unsafe extern "system" fn edit_proc(
 }
 
 /// Subclass on a NumberInput's EDIT half: Enter commits the typed value
-/// (focus loss commits via EN_KILLFOCUS in `control_message`). Same
+/// (focus loss commits via EN_KILLFOCUS in `control_message`, or [`left`]
+/// while the input method composes). Same
 /// `uidsubclass`/`dwrefdata` protocol as [`edit_proc`].
 pub(super) unsafe extern "system" fn number_edit_proc(
     hwnd: HWND,

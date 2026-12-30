@@ -404,6 +404,7 @@ fn replacement(shared: &Shared, old: HWND, was: WINDOW_STYLE, wrap: bool) -> Opt
                 return None;
             }
         };
+        super::input_method::keep_out(new);
         let _ = SetWindowPos(
             new,
             Some(old),

@@ -97,6 +97,9 @@ fn selection(edit: HWND) -> (u32, u32) {
 #[test]
 fn a_toolbar_search_keeps_its_field_while_the_sidebar_collapses() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     for client in [false, true] {
         let mut driver = start(app(client));
         if client {
