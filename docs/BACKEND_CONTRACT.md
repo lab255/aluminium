@@ -690,9 +690,17 @@ consumes it ends dispatch. "Plain" means no modifiers.
    has to a focused control: its Edit menu, an input method. (AppKit and
    UIKit give those to the first responder, so there a control behind a
    dialog is none until the dialog closes. It keeps the focus for the core;
-   on macOS it has its selection back. GTK and Win32 let no key and no menu
-   item through, but an input method, its emoji panel included, still
-   writes there.) Where nothing in the dialog has the focus, what the user
+   on macOS it has its selection back where nothing in the dialog took the
+   focus. On iPadOS a web page behind a dialog can still take the keyboard
+   back if WebKit itself makes it first responder. GTK and Win32 let no key
+   and no menu item through, but an input method, its emoji panel included,
+   still writes there.) Undo and Redo, whoever sends them, change nothing
+   behind the dialog, and their menu items are disabled where the dialog has
+   nothing to undo. After it closes, what could be undone in a text area
+   still can be. (On macOS each text area and each web page has an undo
+   history of its own, not the window's; a single-line field's ends when it
+   loses the focus.) A change an Undo makes to a text is reported as an edit,
+   focused or not. Where nothing in the dialog has the focus, what the user
    types goes on macOS to the dialog's first text field, after what is there,
    and Tab to its first control; without a field the key does nothing.
    One key has one owner: if a handler

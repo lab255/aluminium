@@ -214,7 +214,10 @@ impl Shared {
         if !window.makeFirstResponder(Some(&view)) {
             return false;
         }
-        if let Some(editor) = field_editor(window) {
+        // The field editor, or a text area's own text view, which has the
+        // selection it was left with.
+        let editor = window.firstResponder();
+        if let Some(editor) = editor.and_then(|r| r.downcast::<NSTextView>().ok()) {
             editor.setSelectedRange(NSRange::new(editor.string().length(), 0));
         }
         if pastes {
