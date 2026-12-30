@@ -115,7 +115,7 @@ Windows App SDK 2.7.2, as staged on CI's Windows runners:
 
 Your program is not counted. 27 of the files are DLLs, and nearly all of the
 size is theirs, so leaving languages out saves little. `alu.exe` itself grew
-by 229 KB for `alu winui`.
+by 436 KB for `alu winui`.
 
 Microsoft's own build of the same components places a few files more; the
 list of [differences](../crates/aluminium-winui-setup/tests/reference/differences.txt)
@@ -168,6 +168,7 @@ only. We know of no other writer for the format, and we do not write one.
 So **make the file once on Windows**, take it from there, and give it to every other build with
 `.resources("resources.pri")`. For one version of the runtime it is always the
 same file, for every app and both processors, and the stage takes no other.
+`makepri.exe` of four Windows SDKs, 10.0.17763 to 10.0.26100, made it alike.
 
 Cross-building also needs a linker that embeds manifests for an `-msvc`
 target. We test builds on Windows only.
@@ -181,7 +182,7 @@ target. We test builds on Windows only.
 | resources.pri needs makepri.exe of the Windows SDK | Install the Windows 11 SDK with Visual Studio's installer |
 | resources.pri … is made by a tool that runs on Windows only | Build on Windows, or see above |
 | the resources.pri of … is not the one this version of Aluminium was tested with | It is from another version, or it was changed. Take it from a stage of the version you ship. If `makepri.exe` made it, its Windows SDK is one we have not met: please report it |
-| … is not the file this version of Aluminium was tested with, though its package was just fetched | Something on the computer changes or deletes files as they are unpacked; often a virus scanner |
+| … is not the file this version of Aluminium was tested with, though its package was just fetched | Something on the computer changes or deletes files as they are unpacked; a virus scanner may |
 | WinUI's classes cannot be added to … | The message says why: the manifest is not UTF-8 or not well-formed, asks for other common controls, names versions of Windows without Windows 10, or gives one of WinUI's classes to another DLL. Change the manifest |
 | … cannot be staged | The message says why: the program is for another processor, or it has a manifest already and `.manifest()` names another |
 | … is in the way of the WinUI runtime | A file of your own has a name the runtime needs, often `resources.pri`. It is left as it is. WinUI reads one `resources.pri` beside a program: give up your own or stage elsewhere |
