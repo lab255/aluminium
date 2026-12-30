@@ -835,6 +835,16 @@ and holds the app's writes until then. The input shows the text it reports. A
 `Text` later in the same batch is held like one during the composition. An
 input that is destroyed reports nothing.
 
+**Only widgets that take text have an input method**: the text inputs, a
+`Select` whose list is searched by typing, a cell grid and a web view, which
+look after their own. In every other widget, and in the window itself, a key
+is a key: Space presses the button, whatever input method is on, and no
+composition can begin there and lose its text when the focus moves. Windows
+gives every window but its own push buttons an input context, so a new window
+class of the Win32 backend that can take the focus calls
+`input_method::keep_out`, unless `create_widget` makes the window and so does
+it.
+
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
 `Capabilities::ime_composition` false. `HeadlessUi::compose_text`,
