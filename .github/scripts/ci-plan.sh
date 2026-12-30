@@ -47,7 +47,7 @@ changes() { grep -qE "$1" <<<"${CHANGED:-}"; }
 # Code a benchmark measures, or the benchmark machinery.
 code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
-winui_changed() { changes '^(crates/aluminium-winui-(setup|launch)/|crates/alu/(src/winui\.rs|build\.rs|alu\.manifest)$|\.github/scripts/winui-(reference\.sh|launch\.ps1)$)'; }
+winui_changed() { changes '^(crates/aluminium-winui-(setup|launch)/|crates/alu/(src/winui(\.rs|/.*)|build\.rs|alu\.manifest)$|\.github/scripts/winui-(reference\.sh|launch\.ps1)$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }

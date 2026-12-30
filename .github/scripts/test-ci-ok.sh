@@ -119,6 +119,7 @@ winui=crates/aluminium-winui-setup/pin/packages.txt
 plan "draft, WinUI pin"              "winui=true $LINUX false false false" pull_request true "" "$winui"
 plan "ready, WinUI launch script"    "winui=true $ALL true true false" pull_request false "" .github/scripts/winui-launch.ps1
 plan "push, alu winui"               "winui=true $ALL true true true" push "" "" crates/alu/src/winui.rs
+plan "push, alu winui, Windows"      "winui=true $ALL true true true" push "" "" crates/alu/src/winui/windows.rs
 plan "draft, alu's other files"      "$LINUX false false false" pull_request true "" crates/alu/src/main.rs
 plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
 plan "push ignores iPad label"       "$ALL true true true" push "" ios-simulator "$core"

@@ -135,20 +135,12 @@ only. Windows also has functions that write such files
 (`MrmCreateResourceIndexer` and its family), and they too run on Windows
 only. We know of no other writer for the format, and we do not write one.
 
-There are two ways round it:
-
-- **Make the file once on Windows** and give it to every other build with
-  `.resources("resources.pri")`. For one version of the runtime it is always
-  the same file, for x64 and arm64 alike: three builds on two kinds of
-  runner made the same bytes (SHA-256 of 2.7.2's:
-  `e0a43715d1ca0d8d357dd1f657dea5f0039b53140ac3a6aa86756aa99206c73e`).
-  Give the file of the version you ship; the stage does not check it.
-- **Take Microsoft's.** The package `Microsoft.WindowsAppSDK.Runtime` has
-  the installed runtime as `.msix` files, which are zip archives, with a
-  merged `resources.pri` in each. The one of 2.7.2 has the same values as
-  ours, and WinUI starts with it on x64 and arm64. We do not fetch it by
-  ourselves: the package is 173 MB, and it is less clear that clause §3a.i
-  above covers a file taken out of it by hand.
+So **make the file once on Windows** and give it to every other build with
+`.resources("resources.pri")`. For one version of the runtime it is always the
+same file, for x64 and arm64 alike: three builds on two kinds of runner made
+the same bytes (SHA-256 of 2.7.2's:
+`e0a43715d1ca0d8d357dd1f657dea5f0039b53140ac3a6aa86756aa99206c73e`). Give the
+file of the version you ship; the stage does not check it.
 
 Cross-building also needs a linker that embeds manifests for an `-msvc`
 target. We test builds on Windows only.
@@ -178,8 +170,14 @@ On GitHub's Windows runners, with 2.7.2:
 None of the runtime's DLLs asks for Visual C++'s runtime, only for the
 universal C runtime that is a part of Windows, and the program loaded no
 `VCRUNTIME140.dll` or `MSVCP140.dll`.
-CI checks x64 whenever these files change, and arm64's files, without
-launching them.
+
+Two limits for arm64:
+
+- No launch has shown a computer without an installed runtime, as the table
+  says: 2.7.2 was installed on the image.
+- CI launches x64 only, whenever these files change. Of arm64 it compares the
+  files. The arm64 launches in the table were
+  made outside CI's own runs, before this was merged.
 
 **Not tested:** Windows 10, and Windows 11 22H2. Microsoft supports the SDK
 from Windows 10 1809; we have run nothing older than the runners above. Nor
