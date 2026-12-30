@@ -20,7 +20,7 @@ use super::style;
 use crate::controls::Model;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
-    PointerMask, PointerPhase, Prop, Truncation,
+    PointerPhase, Prop, Truncation,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
@@ -1005,8 +1005,9 @@ struct State<K: 'static> {
     anchor: Signal<Option<K>>,
     /// The row the keyboard moves from.
     cursor: Signal<Option<K>>,
-    /// The row of the last press, while it is in the list; `None` after
-    /// one on blank space. A double click is two presses of one row.
+    /// The row last pressed, while it is in the list. A double click is two
+    /// presses of one row. The list does not hear of a press on blank space,
+    /// so a row pressed before that one stays remembered.
     pressed: RefCell<Option<K>>,
     /// Whether the list has keyboard focus.
     focused: Signal<bool>,
@@ -2249,16 +2250,6 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
     {
         let state = state.clone();
         surface = surface.on_key_press(move |key, modifiers| state.key_down(key, modifiers));
-    }
-    if state.on_activate.is_some() {
-        // What no row takes: a press on blank space, which is no first
-        // click of a row that comes there.
-        let state = state.clone();
-        surface = surface.on_pointer_events(PointerMask::PRESS, move |e: PointerEvent| {
-            if e.phase == PointerPhase::Down {
-                state.pressed.replace(None);
-            }
-        });
     }
     if let Some((of, menu)) = context_menu {
         let (state, there) = (state.clone(), state.clone());

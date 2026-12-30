@@ -668,7 +668,7 @@ fn a_press_on_blank_space_is_no_first_click_of_a_double_click() {
     let row = row_widget(&ui, "vm 4");
     let (f, window) = (ui.absolute_frame(row), ui.window_of(row));
     let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
-    // Row 4 was clicked before: the press on blank space forgets it too.
+    // Clicked before, row 4 is forgotten when it leaves the list.
     for before in [false, true] {
         if before {
             click(&mut ui, "vm 4", Modifiers::NONE, 1);
@@ -689,41 +689,6 @@ fn a_press_on_blank_space_is_no_first_click_of_a_double_click() {
     click(&mut ui, "vm 4", Modifiers::NONE, 1);
     click(&mut ui, "vm 4", Modifiers::NONE, 2);
     assert_eq!(log.borrow().activated, [[4]]);
-}
-
-/// A row is clicked, then the blank space below the rows, and the row comes
-/// there before the next press: it is pressed once since. It never left the
-/// list, so only the press on blank space can make the list forget it.
-#[test]
-fn a_press_on_blank_space_forgets_a_row_that_stays() {
-    let items = signal(vms(4));
-    let selection = signal(None::<u32>);
-    let log = Shared::default();
-    let l = log.clone();
-    let mut ui = ui_for(Theme::system(), move || {
-        single_list(items, selection, l.clone())
-    });
-    let last = row_widget(&ui, "vm 4");
-    let (f, window) = (ui.absolute_frame(last), ui.window_of(last));
-    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
-    items.set(vms(3));
-    ui.flush();
-    click(&mut ui, "vm 3", Modifiers::NONE, 1);
-    ui.pointer_down_with(window, x, y, PointerButton::Primary, Modifiers::NONE, 1);
-    ui.pointer_up(window, x, y, PointerButton::Primary);
-    let mut moved = vms(4);
-    moved.swap(2, 3);
-    items.set(moved);
-    ui.flush();
-    let there = ui.absolute_frame(row_widget(&ui, "vm 3"));
-    assert_eq!(
-        (there.x, there.y),
-        (f.x, f.y),
-        "vm 3 is where the press was"
-    );
-    click(&mut ui, "vm 3", Modifiers::NONE, 2);
-    assert_eq!(selection.get(), Some(3));
-    assert!(log.borrow().activated.is_empty());
 }
 
 /// A modified double click edits the selection and activates nothing.
