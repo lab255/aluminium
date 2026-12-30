@@ -1,21 +1,18 @@
 //! The runtime's files, put into a program's folder.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::fetch::Source;
+use crate::deliver::{deliver, Program};
+use crate::fetch::{checked, sha256_of, Source};
 use crate::manifest::{self, Server};
 use crate::pe::{self, Pe};
-use crate::pin::{self, Arch, Package, RESOURCES};
+use crate::pin::{Arch, File, Package, Pin, ENGLISH, RESOURCES};
 use crate::{resources, Error, Languages, Result, Setup};
 
-/// What `stage` put into the folder, one path a line: what an app ships
-/// beside its program.
-pub(crate) const LIST: &str = "winui-files.txt";
-
-/// XAML falls back to these texts.
-const ENGLISH: &str = "en-us";
+/// The list of classes in a package.
+const CLASSES: &str = "runtimes-framework/package.appxfragment";
 
 /// A runtime in a folder.
 #[derive(Debug)]
@@ -23,271 +20,286 @@ const ENGLISH: &str = "en-us";
 pub struct Staged {
     /// The folder.
     pub folder: PathBuf,
-    /// How many files it put or found there: Microsoft's, `resources.pri`,
-    /// licences and the list of them all. Without the program.
-    pub files: usize,
+    /// The runtime's files in it, with `/` between folders: Microsoft's,
+    /// `resources.pri`, licences and the list of them all. Without programs.
+    pub paths: Vec<String>,
     /// Their size in bytes.
     pub bytes: u64,
+    /// The program that was put there, for [`Setup::program`].
+    pub program: Option<PathBuf>,
     /// What the app's developer should know, one sentence each.
     pub notes: Vec<String>,
-    pub(crate) servers: Vec<Server>,
 }
 
 /// Where a package has what a program needs.
-pub(crate) fn runtime_folder(package: &Package, arch: Arch) -> String {
-    match package.name {
+pub(crate) fn runtime_folder(package: &str, arch: Arch) -> String {
+    match package {
         "Microsoft.Web.WebView2" => format!("runtimes/win-{}/native_uap", arch.name()),
         _ => format!("runtimes-framework/win-{}/native", arch.name()),
     }
 }
 
-/// The licences and notices, by their names in the package and beside the
-/// program. The other packages have the same licence and no notices.
-const LICENCES: [(&str, &str, &str); 4] = [
-    (
-        "Microsoft.WindowsAppSDK.WinUI",
-        "license.txt",
-        "WindowsAppSDK-license.txt",
-    ),
-    (
-        "Microsoft.WindowsAppSDK.WinUI",
-        "NOTICE.txt",
-        "WindowsAppSDK-notice.txt",
-    ),
-    (
-        "Microsoft.Web.WebView2",
-        "LICENSE.txt",
-        "WebView2-license.txt",
-    ),
-    (
-        "Microsoft.Web.WebView2",
-        "NOTICE.txt",
-        "WebView2-notice.txt",
-    ),
-];
-
-/// A stage that is being filled.
-struct Filling<'a> {
-    folder: &'a Path,
-    paths: BTreeSet<String>,
-    bytes: u64,
+/// Where a package has `file`. The licences and notices have names beside
+/// the program that say whose they are.
+fn source(file: &File, arch: Arch) -> String {
+    let notice = match file.path {
+        "WindowsAppSDK-license.txt" => "license.txt",
+        "WebView2-license.txt" => "LICENSE.txt",
+        "WindowsAppSDK-notice.txt" | "WebView2-notice.txt" => "NOTICE.txt",
+        path => return format!("{}/{path}", runtime_folder(file.package, arch)),
+    };
+    notice.into()
 }
 
-impl Filling<'_> {
-    /// Put `content` at `path`. A file that has it already is left alone: a
-    /// program that runs keeps its DLLs open, and Windows writes to none.
-    fn put(&mut self, path: &str, content: &[u8]) -> Result<()> {
-        let to = self.folder.join(path);
-        let failed = |error| Error::File(to.clone(), error);
-        if fs::read(&to).ok().as_deref() != Some(content) {
-            let parent = to.parent().expect("inside the folder");
-            fs::create_dir_all(parent).map_err(failed)?;
-            fs::write(&to, content).map_err(failed)?;
-        }
-        self.bytes += content.len() as u64;
-        self.paths.insert(path.to_string());
-        Ok(())
-    }
+/// The runtime as it will be staged, every byte checked against the pin.
+struct Runtime {
+    files: Vec<(&'static str, Vec<u8>)>,
+    servers: Vec<Server>,
 }
+
+/// Makes `resources.pri` of its parts, by name.
+type Merge<'a> = &'a dyn Fn(&[(&str, &[u8])]) -> Result<Vec<u8>>;
 
 fn read(file: &Path) -> Result<Vec<u8>> {
     fs::read(file).map_err(|error| Error::File(file.to_path_buf(), error))
 }
 
 impl Setup {
-    /// Put the runtime for `arch` into `folder`. What an earlier run put
-    /// there and this one does not is removed.
+    /// Put the runtime for `arch` into `folder`. What an earlier stage put
+    /// there and this one does not is removed; every other file stays.
+    ///
+    /// Every file is checked against the pin, wherever it came from. A
+    /// folder that is staged into while its program runs, or that has a file
+    /// of another origin in the way, is left as it was; if a stage is
+    /// stopped in its last step, the next one finishes it.
     ///
     /// # Errors
     ///
-    /// See [`Error`]. A folder may be left half filled; the program's own
-    /// check ([`check`](crate::check())) names what it lacks.
+    /// See [`Error`].
     pub fn stage(&self, folder: &Path, arch: Arch) -> Result<Staged> {
+        Ok(self.stage_official(folder, arch)?.0)
+    }
+
+    /// [`stage`](Self::stage), with the manifest for the programs of a build.
+    pub(crate) fn stage_for_build(&self, folder: &Path, arch: Arch) -> Result<(Staged, String)> {
+        self.stage_official(folder, arch)
+    }
+
+    fn stage_official(&self, folder: &Path, arch: Arch) -> Result<(Staged, String)> {
         if !self.licence {
             return Err(Error::Licence);
         }
-        // Before anything is downloaded.
-        let makepri = match &self.resources {
-            Some(_) => None,
-            None => Some(resources::makepri()?),
+        let pin = Pin::of(arch);
+        let made = pin.files.iter().find(|(file, _)| file.path == RESOURCES);
+        let (_, hash) = made.expect("pin/files.txt has the merged file");
+        // The right one may be there from an earlier stage. If it has to be
+        // made, what makes it is looked for before anything is downloaded.
+        let there = checked(&folder.join(RESOURCES), hash).ok();
+        let makepri = match (&there, &self.resources) {
+            (None, None) => Some(resources::makepri()?),
+            _ => None,
         };
-        let source = Source::nuget(self.cache.clone())?;
-        let packages: Vec<(Package, PathBuf)> = pin::packages()
-            .map(|package| Ok((package, source.package(&package)?)))
-            .collect::<Result<_>>()?;
-        self.fill(folder, arch, &packages, |parts| {
-            match (&self.resources, &makepri) {
-                (Some(file), _) => read(file),
-                (None, Some(tool)) => resources::merge(tool, parts),
-                (None, None) => unreachable!("one or the other"),
+        let from = RefCell::new(PathBuf::from("this folder"));
+        let merge = |parts: &[(&str, &[u8])]| match (&self.resources, &makepri) {
+            (Some(file), _) => {
+                from.replace(file.clone());
+                read(file)
             }
-        })
+            (None, Some(tool)) => {
+                from.replace(tool.clone());
+                resources::merge(tool, parts)
+            }
+            (None, None) => Ok(there.clone().expect("or there is a tool")),
+        };
+        self.stage_pin(
+            folder,
+            &pin,
+            &Source::nuget(self.cache.clone())?,
+            &|parts| {
+                let made = merge(parts)?;
+                let found = sha256_of(&made);
+                if found != *hash {
+                    return Err(Error::Resources(from.borrow().clone(), made.len(), found));
+                }
+                Ok(made)
+            },
+        )
     }
 
-    fn fill(
+    fn stage_pin(
         &self,
         folder: &Path,
-        arch: Arch,
-        packages: &[(Package, PathBuf)],
-        merge: impl FnOnce(&[PathBuf]) -> Result<Vec<u8>>,
-    ) -> Result<Staged> {
-        let before = fs::read_to_string(folder.join(LIST)).unwrap_or_default();
-        let mut stage = Filling {
-            folder,
-            paths: BTreeSet::new(),
-            bytes: 0,
+        pin: &Pin,
+        source: &Source,
+        merge: Merge<'_>,
+    ) -> Result<(Staged, String)> {
+        let runtime = self.runtime(pin, source, merge)?;
+        let program = self.program.as_deref();
+        let (manifest, program) = match program {
+            None => (self.merged_manifest(&runtime.servers, pin.arch)?, None),
+            Some(file) => {
+                let (manifest, program) = self.prepared(file, &runtime.servers, pin.arch)?;
+                (manifest, Some(program))
+            }
         };
-        let mut parts = Vec::new();
-        for file in pin::files(arch) {
-            let (package, unpacked) = packages
-                .iter()
-                .find(|(p, _)| p.name == file.package)
-                .expect("pin/files.txt names packages of pin/packages.txt");
-            let from = unpacked.join(runtime_folder(package, arch)).join(file.path);
-            let content = read(&from)?;
-            if content.len() as u64 != file.size {
-                return Err(Error::Pin(from, file.size));
-            }
-            stage.put(file.path, &content)?;
-            if file.path.ends_with(".pri") {
-                parts.push(from);
-            }
-        }
-        let mut servers = Vec::new();
-        let mut known = BTreeSet::new();
-        for (package, unpacked) in packages {
-            self.put_languages(
-                &mut stage,
-                &unpacked.join(runtime_folder(package, arch)),
-                &mut known,
-            )?;
-            // WinUI's has the classes of WebView2, which has none itself.
-            let fragment = unpacked.join("runtimes-framework/package.appxfragment");
-            if fragment.is_file() {
-                let text = String::from_utf8_lossy(&read(&fragment)?).into_owned();
-                servers.extend(manifest::servers(&text));
-            }
-        }
-        if let Languages::Only(wanted) = &self.languages {
-            if let Some(name) = wanted.iter().find(|w| !known.contains(&w.to_lowercase())) {
-                return Err(Error::Language(name.clone(), known.into_iter().collect()));
-            }
-        }
-        for (name, from, to) in LICENCES {
-            let found = packages.iter().find(|(p, _)| p.name == name);
-            let (_, unpacked) = found.expect("a package of pin/packages.txt");
-            stage.put(to, &read(&unpacked.join(from))?)?;
-        }
-        stage.put(RESOURCES, &merge(&parts)?)?;
-
-        stage.paths.insert(LIST.into());
-        let list: String = stage.paths.iter().map(|p| format!("{p}\n")).collect();
-        stage.put(LIST, list.as_bytes())?;
-        for old in before.lines().filter(|old| !stage.paths.contains(*old)) {
-            // Only what is inside the folder: the list is a file anyone
-            // may have edited.
-            let inside = |c| matches!(c, std::path::Component::Normal(_));
-            if !old.is_empty() && Path::new(old).components().all(inside) {
-                let _ = fs::remove_file(folder.join(old));
-                if let Some(parent) = Path::new(old).parent().filter(|p| *p != Path::new("")) {
-                    // Only if it is empty.
-                    let _ = fs::remove_dir(folder.join(parent));
-                }
-            }
-        }
-        Ok(Staged {
+        let files: Vec<_> = runtime.files.iter().map(|(p, b)| (*p, &b[..])).collect();
+        let write = |to: &Path| {
+            let program = program.as_ref().expect("one that is written");
+            embed(&program.bytes, to, &manifest, program.language)
+        };
+        let delivered = program.as_ref().map(|p| Program {
+            name: p.name.clone(),
+            in_place: same_file(&p.from, &folder.join(&p.name)),
+            write: &write,
+        });
+        let list = deliver(folder, &files, delivered.as_ref())?;
+        let mut paths: Vec<String> = files.iter().map(|(path, _)| path.to_string()).collect();
+        paths.push(crate::pin::LIST.into());
+        let bytes: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
+        let staged = Staged {
             folder: folder.to_path_buf(),
-            files: stage.paths.len(),
-            bytes: stage.bytes,
-            notes: Vec::new(),
-            servers,
-        })
+            paths,
+            bytes: (bytes + list.len()) as u64,
+            notes: program.iter().filter_map(|p| p.note.clone()).collect(),
+            program: program.map(|p| folder.join(p.name)),
+        };
+        Ok((staged, manifest))
     }
 
-    /// The texts of `runtime`, `<language>/<dll>.mui`, that the app wants.
-    /// `known` gets every language there is, in small letters.
-    fn put_languages(
-        &self,
-        stage: &mut Filling<'_>,
-        runtime: &Path,
-        known: &mut BTreeSet<String>,
-    ) -> Result<()> {
-        let list = |folder: &Path| -> Result<Vec<PathBuf>> {
-            let failed = |error| Error::File(folder.to_path_buf(), error);
-            let entries = fs::read_dir(folder).map_err(failed)?;
-            entries.map(|e| Ok(e.map_err(failed)?.path())).collect()
-        };
-        for folder in list(runtime)?.iter().filter(|p| p.is_dir()) {
-            let language = folder.file_name().unwrap_or_default().to_string_lossy();
-            for file in list(folder)? {
-                if file.extension().is_none_or(|e| e != "mui") {
-                    continue;
-                }
-                known.insert(language.to_lowercase());
-                let wanted = match &self.languages {
-                    Languages::All => true,
-                    Languages::Only(names) => {
-                        let mut names = names.iter().map(String::as_str).chain([ENGLISH]);
-                        names.any(|n| n.eq_ignore_ascii_case(&language))
-                    }
-                };
-                if wanted {
-                    let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    stage.put(&format!("{language}/{name}"), &read(&file)?)?;
-                }
+    /// Whether the app wants this file: not every language.
+    fn wants(&self, file: &File) -> bool {
+        match (&self.languages, file.language()) {
+            (Languages::Only(names), Some(language)) => {
+                let mut names = names.iter().map(String::as_str).chain([ENGLISH]);
+                names.any(|n| n.eq_ignore_ascii_case(language))
+            }
+            _ => true,
+        }
+    }
+
+    fn runtime(&self, pin: &Pin, source: &Source, merge: Merge<'_>) -> Result<Runtime> {
+        if let Languages::Only(wanted) = &self.languages {
+            let known = pin.languages();
+            let unknown = |w: &&String| !known.iter().any(|k| k.eq_ignore_ascii_case(w));
+            if let Some(name) = wanted.iter().find(unknown) {
+                let known = known.into_iter().map(String::from).collect();
+                return Err(Error::Language(name.clone(), known));
             }
         }
-        Ok(())
+        let mut runtime = Runtime {
+            files: Vec::new(),
+            servers: Vec::new(),
+        };
+        for package in &pin.packages {
+            let (files, servers) =
+                source.package(package, |folder| self.of_package(pin, package, folder))?;
+            runtime.files.extend(files);
+            runtime.servers.extend(servers);
+        }
+        let parts: Vec<_> = runtime
+            .files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".pri"))
+            .map(|(path, bytes)| (*path, &bytes[..]))
+            .collect();
+        let merged = merge(&parts)?;
+        runtime.files.push((RESOURCES, merged));
+        Ok(runtime)
+    }
+
+    /// What the unpacked `package` in `folder` has for a program.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn of_package(
+        &self,
+        pin: &Pin,
+        package: &Package,
+        folder: &Path,
+    ) -> Result<(Vec<(&'static str, Vec<u8>)>, Vec<Server>)> {
+        let wanted = pin
+            .files
+            .iter()
+            .filter(|(file, _)| file.package == package.name && self.wants(file));
+        let files = wanted.map(|(file, hash)| {
+            let from = folder.join(source(file, pin.arch));
+            Ok((file.path, checked(&from, hash)?))
+        });
+        let files = files.collect::<Result<_>>()?;
+        let servers = match package.classes {
+            None => Vec::new(),
+            Some(hash) => {
+                let from = folder.join(CLASSES);
+                let text = checked(&from, hash)?;
+                manifest::servers(&String::from_utf8_lossy(&text))
+                    .map_err(|why| Error::Manifest(from, why))?
+            }
+        };
+        Ok((files, servers))
     }
 
     /// The app's manifest with the runtime's classes.
-    pub(crate) fn merged_manifest(&self, staged: &Staged) -> Result<String> {
-        let (app, path) = match &self.manifest {
-            Some(path) => {
-                let failed = |error| Error::File(path.clone(), error);
-                let text = fs::read_to_string(path).map_err(failed)?;
-                (Some(text), path.clone())
-            }
-            None => (None, PathBuf::from("the manifest")),
+    fn merged_manifest(&self, servers: &[Server], arch: Arch) -> Result<String> {
+        let path = self.manifest.clone();
+        let path = path.unwrap_or_else(|| PathBuf::from("the manifest"));
+        let refused = |why| Error::Manifest(path.clone(), why);
+        let app = match &self.manifest {
+            Some(file) => Some(manifest::text(&read(file)?).map_err(refused)?),
+            None => None,
         };
-        manifest::merge(app.as_deref(), &staged.servers).map_err(|why| Error::Manifest(path, why))
+        manifest::merge(app.as_deref(), servers, arch).map_err(refused)
     }
 
-    /// Put a copy of `program` into the folder of `staged`, with the
-    /// runtime's classes in its manifest. The manifest is the one the
-    /// program has, or the one of [`manifest`](Setup::manifest).
-    ///
-    /// The copy is another file than `program`: sign it after this.
-    ///
-    /// # Errors
-    ///
-    /// When it is no program for `arch`, and anywhere but on Windows, which
-    /// has the functions that write a program's manifest.
-    pub fn add_program(&self, staged: &mut Staged, program: &Path, arch: Arch) -> Result<PathBuf> {
-        let wrong = |why: String| Error::Program(program.to_path_buf(), why);
-        let bytes = read(program)?;
+    /// `file`, checked, and the manifest its copy gets.
+    fn prepared(&self, file: &Path, servers: &[Server], arch: Arch) -> Result<(String, Prepared)> {
+        let wrong = |why: String| Error::Program(file.to_path_buf(), why);
+        if cfg!(not(windows)) {
+            return Err(Error::ProgramNeedsWindows);
+        }
+        let bytes = read(file)?;
         let pe = Pe::read(&bytes).ok_or_else(|| wrong("it is no Windows program".into()))?;
         if pe.arch != Some(arch) {
             return Err(wrong(format!("it is not for {}", arch.name())));
         }
-        let own = pe.manifest();
+        let name = file.file_name().and_then(|n| n.to_str());
+        let name = name.filter(|n| n.to_ascii_lowercase().ends_with(".exe"));
+        let name = name.ok_or_else(|| wrong("its name does not end in .exe".into()))?;
+        let own = pe.manifest().map_err(wrong)?;
+        if own.is_some() && self.manifest.is_some() {
+            return Err(wrong(
+                "it has a manifest already, which .manifest() would replace".into(),
+            ));
+        }
         let language = own.as_ref().map_or(0x409, |m| m.language);
-        let text = match (&self.manifest, own) {
-            (None, Some(own)) => manifest::merge(Some(&own.text), &staged.servers)
-                .map_err(|why| Error::Manifest(program.to_path_buf(), why))?,
-            _ => self.merged_manifest(staged)?,
+        let manifest = match own {
+            Some(own) => manifest::merge(Some(&own.text), servers, arch)
+                .map_err(|why| Error::Manifest(file.to_path_buf(), why))?,
+            None => self.merged_manifest(servers, arch)?,
         };
         let needed = pe.imports();
-        let needed = pe::needs_visual_cpp(&needed);
-        if !needed.is_empty() {
-            staged.notes.push(visual_cpp_note(&needed.join(", ")));
-        }
-        let name = program
-            .file_name()
-            .ok_or_else(|| wrong("it has no name".into()))?;
-        let to = staged.folder.join(name);
-        embed(&bytes, &to, &text, language)?;
-        Ok(to)
+        let needed = pe::needs_visual_cpp(&needed).join(", ");
+        let prepared = Prepared {
+            name: name.to_string(),
+            from: file.to_path_buf(),
+            language,
+            note: (!needed.is_empty()).then(|| visual_cpp_note(&needed)),
+            bytes,
+        };
+        Ok((manifest, prepared))
+    }
+}
+
+/// A program that a stage takes along.
+struct Prepared {
+    name: String,
+    from: PathBuf,
+    bytes: Vec<u8>,
+    language: u16,
+    note: Option<String>,
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -304,7 +316,7 @@ fn embed(_: &[u8], _: &Path, _: &str, _: u16) -> Result<()> {
     Err(Error::ProgramNeedsWindows)
 }
 
-/// Write `program` to `to` with `manifest` in it.
+/// Write `program` to `to` with `manifest` in it, and read it back.
 #[cfg(windows)]
 fn embed(program: &[u8], to: &Path, manifest: &str, language: u16) -> Result<()> {
     use std::ffi::c_void;
@@ -353,5 +365,146 @@ fn embed(program: &[u8], to: &Path, manifest: &str, language: u16) -> Result<()>
             return Err(failed(io::Error::last_os_error()));
         }
     }
+    let written = read(to)?;
+    let there = Pe::read(&written).and_then(|pe| pe.manifest().ok()?);
+    if there.is_none_or(|m| m.text != manifest || m.language != language) {
+        let why = "Windows did not write the manifest as it was given";
+        return Err(Error::Program(to.to_path_buf(), why.into()));
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pin::LIST;
+    use crate::scratch::Scratch;
+
+    const FRAGMENT: &str = "<Fragment xmlns='http://schemas.microsoft.com/appx/manifest/foundation\
+        /windows10'><InProcessServer><Path>a.dll</Path><ActivatableClass \
+        ActivatableClassId='A.One' ThreadingModel='both'/></InProcessServer></Fragment>";
+
+    /// A pin of a small package, whose files are in the cache.
+    fn small(root: &Path) -> (Pin, Source) {
+        let folder = root.join("cache/Some.Package.1.0");
+        let runtime = folder.join(runtime_folder("Some.Package", Arch::X64));
+        let mut files = Vec::new();
+        for path in ["a.dll", "a.pri", "b.pri", "de-DE/a.mui", "en-us/a.mui"] {
+            fs::create_dir_all(runtime.join(path).parent().unwrap()).unwrap();
+            fs::write(runtime.join(path), path).unwrap();
+            let hash: &str = sha256_of(path.as_bytes()).leak();
+            let file = File {
+                package: "Some.Package",
+                size: path.len() as u64,
+                path,
+            };
+            files.push((file, hash));
+        }
+        fs::write(folder.join(CLASSES), FRAGMENT).unwrap();
+        let pin = Pin {
+            arch: Arch::X64,
+            packages: vec![Package {
+                name: "Some.Package",
+                version: "1.0",
+                sha512: "",
+                classes: Some(sha256_of(FRAGMENT.as_bytes()).leak()),
+            }],
+            files,
+        };
+        (pin, Source::nowhere(root.join("cache")))
+    }
+
+    fn joined(parts: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+        let names: Vec<_> = parts.iter().map(|(name, _)| *name).collect();
+        Ok(names.join("+").into_bytes())
+    }
+
+    fn list(folder: &Path) -> String {
+        fs::read_to_string(folder.join(LIST)).unwrap()
+    }
+
+    #[test]
+    fn the_stage_has_the_pins_files_and_the_languages_asked_for() {
+        let root = Scratch::new();
+        let (pin, source) = small(&root);
+        let to = root.join("app");
+        let all = Setup::new();
+        let (staged, manifest) = all.stage_pin(&to, &pin, &source, &joined).unwrap();
+        assert_eq!(fs::read(to.join(RESOURCES)).unwrap(), b"a.pri+b.pri");
+        assert_eq!(staged.paths.len(), 7);
+        let bytes = staged
+            .paths
+            .iter()
+            .map(|p| fs::read(to.join(p)).unwrap().len());
+        assert_eq!(bytes.sum::<usize>() as u64, staged.bytes);
+        assert!(manifest.contains("\"A.One\""));
+        // Fewer languages, English always.
+        let none = Setup::new().languages(Languages::Only(Vec::new()));
+        none.stage_pin(&to, &pin, &source, &joined).unwrap();
+        assert_eq!(
+            list(&to),
+            "a.dll\na.pri\nb.pri\nen-us/a.mui\nresources.pri\nwinui-files.txt\n"
+        );
+        let german = Setup::new().languages(Languages::Only(vec!["DE-de".into()]));
+        german.stage_pin(&to, &pin, &source, &joined).unwrap();
+        assert!(to.join("de-DE/a.mui").exists());
+    }
+
+    /// With the error the folder stays as it was, whatever the error is.
+    #[test]
+    fn a_stage_that_cannot_be_leaves_the_folder_as_it_was() {
+        let root = Scratch::new();
+        let (pin, source) = small(&root);
+        let to = root.join("app");
+        Setup::new().stage_pin(&to, &pin, &source, &joined).unwrap();
+        fs::write(to.join("a.dll"), "of an earlier version").unwrap();
+        let unknown = Setup::new().languages(Languages::Only(vec!["xx".into()]));
+        let error = unknown.stage_pin(&to, &pin, &source, &joined);
+        assert!(matches!(error, Err(Error::Language(..))));
+        let broken = root.join("app.manifest");
+        fs::write(&broken, "<assembly>").unwrap();
+        let error = Setup::new()
+            .manifest(broken)
+            .stage_pin(&to, &pin, &source, &joined);
+        assert!(matches!(error, Err(Error::Manifest(..))));
+        let error = Setup::new().stage_pin(&to, &pin, &source, &|_| Err(Error::NoCache));
+        assert!(matches!(error, Err(Error::NoCache)));
+        // A file of the cache is wrong, and there is no network.
+        let cached = root.join("cache/Some.Package.1.0");
+        fs::write(cached.join(CLASSES), "<Fragment/>").unwrap();
+        let error = Setup::new().stage_pin(&to, &pin, &source, &joined);
+        assert!(matches!(error, Err(Error::Download { .. })));
+        let now = fs::read_to_string(to.join("a.dll")).unwrap();
+        assert_eq!(now, "of an earlier version");
+        assert_eq!(list(&to).lines().count(), 7);
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_staged_is_said() {
+        let root = Scratch::new();
+        let file = root.join("app.exe");
+        let setup = Setup::new().program(&file);
+        let prepare = |bytes: &[u8]| {
+            fs::write(&file, bytes).unwrap();
+            setup.prepared(&file, &[], Arch::X64).map(|(m, _)| m)
+        };
+        let wide: Vec<u8> = "<assembly/>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let utf16 = prepare(&pe::tests::program("a.dll", &wide));
+        if cfg!(not(windows)) {
+            assert!(matches!(utf16, Err(Error::ProgramNeedsWindows)));
+            return;
+        }
+        assert!(utf16.unwrap_err().to_string().contains("UTF-16"));
+        assert!(prepare(b"no program").is_err());
+        let own = include_bytes!("../tests/reference/app.manifest");
+        assert!(prepare(&pe::tests::program("a.dll", own)).is_ok());
+        // Neither manifest is dropped for the other.
+        let both = setup.clone().manifest("app.manifest");
+        assert!(both.prepared(&file, &[], Arch::X64).is_err());
+        let arm = setup.prepared(&file, &[], Arch::Arm64);
+        assert!(matches!(arm, Err(Error::Program(..))));
+    }
 }

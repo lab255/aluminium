@@ -30,6 +30,7 @@ pub struct Setup {
     pub(crate) manifest: Option<PathBuf>,
     pub(crate) resources: Option<PathBuf>,
     pub(crate) cache: Option<PathBuf>,
+    pub(crate) program: Option<PathBuf>,
     folder: Option<PathBuf>,
 }
 
@@ -56,7 +57,10 @@ impl Setup {
         self
     }
 
-    /// Which languages WinUI's own texts come in.
+    /// Which languages WinUI's own texts come in, for [`stage`](Self::stage)
+    /// into a folder of the app's own. [`run`](Self::run) always puts all of
+    /// them beside the program: the apps of a workspace share that folder,
+    /// and one must not take away what another wants.
     pub fn languages(mut self, languages: Languages) -> Self {
         self.languages = languages;
         self
@@ -71,14 +75,28 @@ impl Setup {
     }
 
     /// Use this `resources.pri` instead of making one, for a build that is
-    /// not on Windows. It has to be from a stage of the same version of this
-    /// crate; every app and both processors can use the same.
+    /// not on Windows. It has to be the one that a stage of the same version
+    /// of this crate makes, the same for every app and both processors; any
+    /// other is refused.
     pub fn resources(mut self, file: impl Into<PathBuf>) -> Self {
         self.resources = Some(file.into());
         self
     }
 
-    /// Where the packages are kept, unpacked: about 270 MB.
+    /// Also put a copy of this program into the folder of
+    /// [`stage`](Self::stage), with the runtime's classes in its manifest:
+    /// the one the program has, or, when it has none, that of
+    /// [`manifest`](Self::manifest). Sign the copy, not the program. On
+    /// Windows only.
+    ///
+    /// Programs staged there earlier stay.
+    pub fn program(mut self, file: impl Into<PathBuf>) -> Self {
+        self.program = Some(file.into());
+        self
+    }
+
+    /// Where the packages are kept, unpacked: about 270 MB. What is staged
+    /// from there is checked each time.
     pub fn cache(mut self, folder: impl Into<PathBuf>) -> Self {
         self.cache = Some(folder.into());
         self
@@ -92,9 +110,13 @@ impl Setup {
         self
     }
 
-    /// For `build.rs`: put the runtime beside the package's programs and
-    /// embed the merged manifest in them. On an error it ends the build with
-    /// a message that says what to do.
+    /// For `build.rs`: put the runtime, in all its languages, beside the
+    /// package's programs and embed the merged manifest in them. Cargo runs
+    /// the script again when a file of it is missing or was changed. On an
+    /// error it ends the build with a message that says what to do.
+    ///
+    /// The files are not cargo's: `cargo clean -p` leaves them, a whole
+    /// `cargo clean` does not.
     pub fn run(&self) {
         if let Err(error) = self.try_run() {
             println!("cargo::error={error}");
@@ -110,6 +132,9 @@ impl Setup {
     /// See [`Error`].
     pub fn try_run(&self) -> Result<Option<Staged>> {
         let var = |name: &str| std::env::var(name).unwrap_or_default();
+        if self.languages != Languages::All || self.program.is_some() {
+            return Err(Error::OwnFolderOnly);
+        }
         println!("cargo::rerun-if-changed=build.rs");
         println!("cargo::rerun-if-env-changed={CACHE}");
         for file in [&self.manifest, &self.resources].into_iter().flatten() {
@@ -140,10 +165,12 @@ impl Setup {
                 ))
             })?,
         };
-        let staged = self.stage(folder, arch)?;
+        let (staged, merged) = self.stage_for_build(folder, arch)?;
+        for path in &staged.paths {
+            println!("cargo::rerun-if-changed={}", folder.join(path).display());
+        }
         let manifest = out.join("winui.manifest");
-        std::fs::write(&manifest, self.merged_manifest(&staged)?)
-            .map_err(|error| Error::File(manifest.clone(), error))?;
+        std::fs::write(&manifest, merged).map_err(|error| Error::File(manifest.clone(), error))?;
         println!("cargo::rustc-link-arg-bins=/MANIFEST:EMBED");
         // The linker adds an execution level of its own otherwise, beside
         // the one the app's manifest may ask for.
@@ -159,18 +186,17 @@ impl Setup {
         Ok(Some(staged))
     }
 
-    /// A package of the pin, unpacked, for a tool that reads its metadata.
+    /// Fetch a package of the pin into `folder`, where it is unpacked as
+    /// `package`. For a tool that reads what staging does not.
     ///
     /// # Errors
     ///
     /// When it cannot be fetched, and before the licence is accepted.
-    pub fn package(&self, name: &str) -> Result<PathBuf> {
+    pub fn unpack(&self, package: &pin::Package, folder: &Path) -> Result<()> {
         if !self.licence {
             return Err(Error::Licence);
         }
-        let package = pin::packages().find(|p| p.name == name);
-        let package = package.ok_or_else(|| Error::Target(format!("no package {name}")))?;
-        Source::nuget(self.cache.clone())?.package(&package)
+        Source::nuget(self.cache.clone())?.unpack(package, folder)
     }
 }
 
@@ -213,8 +239,11 @@ pub enum Error {
     },
     /// A package could not be unpacked, and why.
     Unpack(PathBuf, String),
-    /// A file of a package does not have the size in the pin.
-    Pin(PathBuf, u64),
+    /// A file is not the pin's, though its package was just fetched.
+    Changed(PathBuf),
+    /// This `resources.pri`, given or made, is not the pin's: what it is
+    /// from, its size and SHA-256.
+    Resources(PathBuf, usize, String),
     /// `makepri.exe` is not in these folders, where the Windows SDK has it.
     NoWindowsSdk(Vec<PathBuf>),
     /// `resources.pri` is made on Windows only.
@@ -229,6 +258,19 @@ pub enum Error {
     Program(PathBuf, String),
     /// A program's manifest is changed on Windows only.
     ProgramNeedsWindows,
+    /// [`Setup::languages`] and [`Setup::program`] are for a folder of the
+    /// app's own.
+    OwnFolderOnly,
+    /// A file the runtime needs to put there is there, and no stage of ours
+    /// put it there.
+    Occupied(PathBuf),
+    /// A file cannot be replaced or deleted while programs use it.
+    InUse {
+        /// The file.
+        file: PathBuf,
+        /// The programs, as Windows names them. Empty if it does not say.
+        by: Vec<String>,
+    },
     /// A file could not be read or written.
     File(PathBuf, io::Error),
 }
@@ -270,11 +312,18 @@ impl fmt::Display for Error {
                  used: its SHA-512 is {found}, not {expected}"
             ),
             Self::Unpack(file, why) => write!(f, "cannot unpack {}: {why}", file.display()),
-            Self::Pin(file, size) => write!(
+            Self::Changed(file) => write!(
                 f,
-                "{} does not have the {size} bytes it has in the package: delete that package's \
-                 folder, and it is fetched again",
+                "{} is not the file this version of Aluminium was tested with, though its package \
+                 was just fetched: something on this computer changes or removes it",
                 file.display()
+            ),
+            Self::Resources(from, size, hash) => write!(
+                f,
+                "the resources.pri of {} is not the one this version of Aluminium was tested \
+                 with, and is not used: it has {size} bytes and the SHA-256 {hash}. Name the right \
+                 one, from a stage of this version, with .resources()",
+                from.display()
             ),
             Self::NoWindowsSdk(searched) => {
                 let searched: Vec<_> = searched.iter().map(|p| p.display().to_string()).collect();
@@ -304,6 +353,29 @@ impl fmt::Display for Error {
             Self::Program(file, why) => write!(f, "{} cannot be staged: {why}", file.display()),
             Self::ProgramNeedsWindows => {
                 write!(f, "WinUI's classes can be added to a program on Windows only")
+            }
+            Self::OwnFolderOnly => write!(
+                f,
+                "build.rs stages the whole runtime, in all languages, into a folder that every app \
+                 of the workspace shares: choose .languages() or a .program() for a folder of the \
+                 app's own, with .stage() or `alu winui stage`"
+            ),
+            Self::Occupied(file) => write!(
+                f,
+                "{} is in the way of the WinUI runtime, and no earlier stage put it there: it is \
+                 left as it is. Move it, or stage into another folder",
+                file.display()
+            ),
+            Self::InUse { file, by } => {
+                let by = match &by[..] {
+                    [] => "a program that runs from that folder".to_string(),
+                    names => names.join(", "),
+                };
+                write!(
+                    f,
+                    "{} is in use: close {by} and do this again",
+                    file.display()
+                )
             }
             Self::File(file, error) => write!(f, "{}: {error}", file.display()),
         }
@@ -349,8 +421,23 @@ mod tests {
         let setup = Setup::new().cache(folder.join("cache"));
         let error = setup.stage(&folder.join("stage"), Arch::X64).unwrap_err();
         assert!(matches!(error, Error::Licence), "{error}");
-        assert!(matches!(setup.package("x"), Err(Error::Licence)));
+        let package = crate::packages().next().unwrap();
+        assert!(matches!(
+            setup.unpack(&package, &folder),
+            Err(Error::Licence)
+        ));
         assert!(!folder.join("cache").exists() && !folder.join("stage").exists());
+    }
+
+    /// The folder beside the programs is every app's.
+    #[test]
+    fn a_build_script_chooses_no_languages() {
+        for setup in [
+            Setup::new().languages(Languages::Only(Vec::new())),
+            Setup::new().program("app.exe"),
+        ] {
+            assert!(matches!(setup.try_run(), Err(Error::OwnFolderOnly)));
+        }
     }
 
     /// Cargo shows one line of a build script's error.
@@ -374,7 +461,18 @@ mod tests {
                 expected: text(),
             },
             Error::Unpack(file(), text()),
-            Error::Pin(file(), 1),
+            Error::Changed(file()),
+            Error::Resources(file(), 1, text()),
+            Error::OwnFolderOnly,
+            Error::Occupied(file()),
+            Error::InUse {
+                file: file(),
+                by: vec![text(), text()],
+            },
+            Error::InUse {
+                file: file(),
+                by: Vec::new(),
+            },
             Error::NoWindowsSdk(vec![file(), file()]),
             Error::ResourcesNeedWindows,
             Error::Makepri(text()),

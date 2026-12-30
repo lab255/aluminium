@@ -35,18 +35,18 @@ fn stage(args: StageArgs) -> Result<(), AluError> {
         Some(program) => program,
         None => std::env::current_exe()?,
     };
-    let mut staged = setup.stage(&args.dir, arch).map_err(failed)?;
-    let program = setup
-        .add_program(&mut staged, &program, arch)
+    let staged = setup
+        .program(program)
+        .stage(&args.dir, arch)
         .map_err(failed)?;
     println!(
         "{}: Windows App SDK {}, {}, {} files, {} bytes, and {}",
         staged.folder.display(),
         version(),
         arch.name(),
-        staged.files,
+        staged.paths.len(),
         staged.bytes,
-        program.display()
+        staged.program.as_deref().unwrap_or(&args.dir).display()
     );
     for note in &staged.notes {
         eprintln!("alu: note: {note}");

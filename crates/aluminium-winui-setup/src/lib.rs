@@ -29,6 +29,8 @@ mod check;
 mod pin;
 
 #[cfg(feature = "stage")]
+mod deliver;
+#[cfg(feature = "stage")]
 mod fetch;
 #[cfg(feature = "stage")]
 mod manifest;
@@ -44,8 +46,6 @@ mod scratch;
 mod setup;
 #[cfg(feature = "stage")]
 mod stage;
-#[cfg(feature = "stage")]
-mod xml;
 
 pub use check::{check, Unusable};
 pub use pin::Arch;

@@ -223,7 +223,6 @@ version = "0.1.0"
 dependencies = [
  "aluminium-winui-setup",
  "windows",
- "windows-bindgen",
  "windows-collections 0.101.0",
  "windows-core 0.101.0",
 ]
@@ -232,6 +231,7 @@ dependencies = [
 name = "aluminium-winui-setup"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
  "sha2",
 ]
 
@@ -2443,6 +2443,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rquickjs"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3159,18 +3168,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-bindgen"
-version = "0.104.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e867aa8d7088b0ca33e438ae436aef51e8ba6d7149ffe63172baab57e5edeb5"
-dependencies = [
- "proc-macro2",
- "quote",
- "windows-default",
- "windows-metadata",
-]
-
-[[package]]
 name = "windows-collections"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3213,12 +3210,6 @@ dependencies = [
  "windows-result 0.101.0",
  "windows-strings 0.101.0",
 ]
-
-[[package]]
-name = "windows-default"
-version = "0.103.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a488f62275089623dc45deebec55c04eddc5f54c8083e65461b684847bcd132"
 
 [[package]]
 name = "windows-future"
@@ -3286,12 +3277,6 @@ name = "windows-link"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
-
-[[package]]
-name = "windows-metadata"
-version = "0.102.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2273170091edfe338bd42860f569d8714e59c25dade78e8a8e586a062aa8fe3"
 
 [[package]]
 name = "windows-numerics"

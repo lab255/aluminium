@@ -8,9 +8,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use roxmltree::{Document, Node};
+
+use crate::fetch::{sha256_of, Source};
 use crate::pe::Pe;
-use crate::pin::RESOURCES;
-use crate::xml::{parts, unescape, Part};
+use crate::pin::{Pin, RESOURCES};
 use crate::{resources, Arch, Setup};
 
 /// Something one side has and the other has not: which side, what kind of
@@ -41,11 +43,9 @@ fn files(folder: &Path) -> BTreeSet<String> {
                 walk(&path, root, found);
                 continue;
             }
-            use sha2::{Digest as _, Sha256};
             let name = path.strip_prefix(root).unwrap().to_str().unwrap();
             let name = name.replace('\\', "/").to_lowercase();
-            let hash = Sha256::digest(fs::read(&path).unwrap());
-            let hash: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+            let hash = sha256_of(&fs::read(&path).unwrap());
             found.insert(format!("{name} {hash}"));
         }
     }
@@ -54,104 +54,115 @@ fn files(folder: &Path) -> BTreeSet<String> {
     found
 }
 
+fn elements<'a>(node: Node<'a, 'a>) -> impl Iterator<Item = Node<'a, 'a>> {
+    node.children().filter(Node::is_element)
+}
+
+/// Put `line` in, marked when it is there: twice is not once.
+fn say(said: &mut BTreeSet<String>, mut line: String) {
+    while !said.insert(line.clone()) {
+        line.push_str(" (again)");
+    }
+}
+
 /// What a manifest says, whatever its prefixes, order and spelling: a line
-/// for each class and stub with its DLL, and for each setting. The name the
-/// program gives itself is left out.
+/// for each element that says something, with those around it, all by their
+/// namespaces, and its attributes and text as they are. A DLL's name has no
+/// case.
 fn meaning(manifest: &str) -> BTreeSet<String> {
-    let mut said = BTreeSet::new();
-    let mut path: Vec<String> = Vec::new();
-    let mut file = String::new();
-    for part in parts(manifest.trim_start_matches('\u{feff}')) {
-        match part {
-            Part::Close => {
-                path.pop();
-            }
-            Part::Text(text) => {
-                let name = path.last().expect("text is inside something");
-                said.insert(format!("{name} = {}", unescape(text)));
-            }
-            Part::Open(tag) => {
-                let own_name = tag.name == "assemblyIdentity" && path.len() == 1;
-                path.push(tag.name.to_string());
-                if tag.name == "file" {
-                    file = tag.attribute("name").unwrap().to_lowercase();
-                    continue;
-                }
-                let mut attributes: Vec<_> = tag
-                    .attributes()
-                    .filter(|(name, _)| !name.starts_with("xmlns") && *name != "manifestVersion")
-                    .map(|(name, value)| format!("{name}={}", unescape(value)))
-                    .collect();
-                attributes.sort();
-                if own_name || attributes.is_empty() {
-                    continue;
-                }
-                let line = format!("{} {}", tag.name, attributes.join(" "));
-                let in_file = path.iter().any(|p| p == "file");
-                said.insert(if in_file {
-                    format!("{file}: {line}")
-                } else {
-                    line
-                });
+    fn walk(node: Node<'_, '_>, around: &str, said: &mut BTreeSet<String>) {
+        let in_full = |namespace: Option<&str>, name: &str| match namespace {
+            Some(namespace) => format!("{{{namespace}}}{name}"),
+            None => name.to_string(),
+        };
+        let tag = node.tag_name();
+        let mut here = format!("{around}/{}", in_full(tag.namespace(), tag.name()));
+        let mut attributes: Vec<_> = node
+            .attributes()
+            .map(|a| (in_full(a.namespace(), a.name()), a.value().to_string()))
+            .collect();
+        attributes.sort();
+        if tag.name() == "file" {
+            for (_, value) in attributes.iter_mut().filter(|(name, _)| name == "name") {
+                value.make_ascii_lowercase();
             }
         }
+        for (name, value) in attributes {
+            here.push_str(&format!(" {name}={value:?}"));
+        }
+        // Between elements there are line ends; anything else is said.
+        let text: String = node
+            .children()
+            .filter_map(|n| n.text().filter(|_| n.is_text()))
+            .collect();
+        let leaf = elements(node).next().is_none();
+        if leaf || !text.trim().is_empty() {
+            say(said, format!("{here} = {text:?}"));
+        }
+        for child in elements(node) {
+            walk(child, &here, said);
+        }
     }
+    let mut said = BTreeSet::new();
+    let manifest = Document::parse(manifest).expect("a manifest that is XML");
+    walk(manifest.root_element(), "", &mut said);
     said
+}
+
+/// The lines about WinUI's DLLs and the others.
+fn of_dlls(manifest: BTreeSet<String>) -> (BTreeSet<String>, BTreeSet<String>) {
+    let files = |line: &String| line.contains("}file name=");
+    manifest.into_iter().partition(files)
 }
 
 /// The resources in a dump of `makepri`, a line for each candidate: its
-/// place without the program's name, what it is for, its kind and bytes.
+/// place without the program's name, what it is for, its kind and the hash
+/// of its value.
 fn resource_lines(dump: &str) -> BTreeSet<String> {
-    let mut said = BTreeSet::new();
-    let (mut place, mut candidate) = (String::new(), String::new());
-    let mut open = Vec::new();
-    for part in parts(dump.trim_start_matches('\u{feff}')) {
-        match part {
-            Part::Open(tag) => {
-                match tag.name {
-                    "NamedResource" => {
-                        let uri = tag.attribute("uri").expect("a resource's uri");
-                        let inside = uri
-                            .strip_prefix("ms-resource://")
-                            .and_then(|u| u.split_once('/'));
-                        place = inside.expect("a uri with a program's name").1.to_string();
-                    }
-                    "Candidate" | "Qualifier" => {
-                        if tag.name == "Candidate" {
-                            candidate.clear();
-                        }
-                        // `index` counts qualifiers in the order they came;
-                        // the names of languages have no case.
-                        for (name, value) in tag.attributes().filter(|(n, _)| *n != "index") {
-                            candidate.push_str(&format!(" {name}={}", value.to_lowercase()));
-                        }
-                    }
-                    _ => {}
-                }
-                open.push(tag.name.to_string());
-            }
-            Part::Text(text) => {
-                if open.iter().any(|t| t == "Candidate") {
-                    use sha2::{Digest as _, Sha256};
-                    let hash = Sha256::digest(text.as_bytes());
-                    candidate.push_str(&format!(
-                        " {:02x}{:02x}{:02x}{:02x}",
-                        hash[0], hash[1], hash[2], hash[3]
-                    ));
-                }
-            }
-            Part::Close => {
-                if open.pop().as_deref() == Some("Candidate") {
-                    said.insert(format!("{place}{candidate}"));
-                }
-            }
+    fn walk(node: Node<'_, '_>, line: &mut String) {
+        line.push_str(&format!(" <{}", node.tag_name().name()));
+        let language = node.attribute("name") == Some("Language");
+        // `index` counts the qualifiers in the order they came.
+        for attribute in node.attributes().filter(|a| a.name() != "index") {
+            let value = match attribute.name() {
+                // The names of languages have no case.
+                "value" if language => attribute.value().to_lowercase(),
+                _ => attribute.value().to_string(),
+            };
+            line.push_str(&format!(" {}={value:?}", attribute.name()));
         }
+        if elements(node).next().is_none() {
+            let text = node.text().unwrap_or_default();
+            line.push_str(&format!(" {}", sha256_of(text.as_bytes())));
+        }
+        for child in elements(node) {
+            walk(child, line);
+        }
+        line.push('>');
+    }
+    let mut said = BTreeSet::new();
+    let dump = Document::parse(dump.trim_start_matches('\u{feff}')).expect("makepri's XML");
+    let resources = dump
+        .descendants()
+        .filter(|n| n.has_tag_name("NamedResource"));
+    for resource in resources {
+        let uri = resource.attribute("uri").expect("a resource's uri");
+        let inside = uri.strip_prefix("ms-resource://");
+        let inside = inside.and_then(|u| u.split_once('/'));
+        let place = inside.expect("a uri with a program's name").1;
+        let mut any = false;
+        for candidate in elements(resource) {
+            let mut line = place.to_string();
+            walk(candidate, &mut line);
+            say(&mut said, line);
+            any = true;
+        }
+        assert!(any, "a resource without a value: {uri}");
     }
     said
 }
 
-/// A line of `differences.txt`: `side kind name: reason`. A `*` in the name
-/// stands for anything.
+/// A line of `differences.txt`: `side kind name: reason`, the name in full.
 struct Allowed<'a> {
     side: &'a str,
     kind: &'a str,
@@ -190,17 +201,7 @@ impl Allowed<'_> {
             "file" => name.rsplit_once(' ').expect("a hash").0,
             _ => name,
         };
-        self.side == *side && self.kind == *kind && like(self.name, name)
-    }
-}
-
-fn like(pattern: &str, name: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == name,
-        Some((start, rest)) => name.strip_prefix(start).is_some_and(|name| {
-            let ends = name.char_indices().map(|(at, _)| at).chain([name.len()]);
-            ends.into_iter().any(|at| like(rest, &name[at..]))
-        }),
+        self.side == *side && self.kind == *kind && self.name == name
     }
 }
 
@@ -241,13 +242,13 @@ fn explain(found: &[Difference], list: &str) -> Result<Vec<String>, Vec<String>>
 fn manifest_of(program: &Path) -> String {
     let bytes = fs::read(program).unwrap();
     let pe = Pe::read(&bytes).expect("a program");
-    pe.manifest().expect("a program with a manifest").text
+    let manifest = pe.manifest().expect("a manifest that can be read");
+    manifest.expect("a program with a manifest").text
 }
 
 /// WINUI_REFERENCE: the folder MSBuild made. WINUI_ARCH: x64 or arm64.
 /// WINUI_PROGRAMS: programs whose manifests `build.rs` or `alu winui stage`
-/// merged, separated by `;`, each from an app manifest that says the same as
-/// the reference's.
+/// merged, separated by `;`, each `program=the app's own manifest`.
 #[test]
 #[ignore = "needs MSBuild's output: .github/scripts/winui-reference.sh"]
 fn the_stage_is_what_msbuild_makes() {
@@ -257,10 +258,10 @@ fn the_stage_is_what_msbuild_makes() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference/app.manifest");
     let setup = Setup::new().accept_microsoft_licence().manifest(app);
     let folder = crate::scratch::Scratch::new();
-    let staged = setup.stage(&folder, arch).unwrap();
+    let (staged, merged) = setup.stage_for_build(&folder, arch).unwrap();
     println!(
         "{} files, {} bytes, {}, Windows App SDK {}",
-        staged.files,
+        staged.paths.len(),
         staged.bytes,
         arch.name(),
         crate::version()
@@ -268,22 +269,35 @@ fn the_stage_is_what_msbuild_makes() {
 
     let mut found = differences("file", &files(&folder), &files(&reference));
 
-    let merged = meaning(&setup.merged_manifest(&staged).unwrap());
+    let merged = meaning(&merged);
     let theirs = meaning(&manifest_of(&reference.join("Reference.exe")));
     let count = |set: &BTreeSet<String>, what| set.iter().filter(|l| l.contains(what)).count();
     for (side, set) in [("ours", &merged), ("theirs", &theirs)] {
         println!(
             "manifest, {side}: {} classes, {} stubs, {} lines",
-            count(set, ": activatableClass "),
-            count(set, ": comInterfaceProxyStub "),
+            count(set, "}activatableClass "),
+            count(set, "}comInterfaceProxyStub "),
             set.len()
         );
     }
     found.extend(differences("manifest", &merged, &theirs));
-    for program in var("WINUI_PROGRAMS").split(';').filter(|p| !p.is_empty()) {
-        let own = meaning(&manifest_of(Path::new(program)));
-        assert_eq!(differences("manifest", &own, &merged), [], "{program}");
-        println!("{program}: the same manifest");
+    // A program of ours has MSBuild's classes, and all else is its own.
+    let (classes, _) = of_dlls(theirs);
+    for pair in var("WINUI_PROGRAMS").split(';').filter(|p| !p.is_empty()) {
+        let (program, own) = pair.split_once('=').expect("program=manifest");
+        let own = meaning(&fs::read_to_string(own).unwrap());
+        let (its_classes, its_own) = of_dlls(meaning(&manifest_of(Path::new(program))));
+        assert_eq!(
+            differences("class", &its_classes, &classes),
+            [],
+            "{program}"
+        );
+        assert_eq!(differences("setting", &its_own, &own), [], "{program}");
+        println!(
+            "{program}: MSBuild's {} classes, and the {} lines of its own manifest",
+            its_classes.len(),
+            its_own.len()
+        );
     }
 
     let dump = |file: &Path| {
@@ -320,29 +334,22 @@ fn the_stage_is_what_msbuild_makes() {
 #[test]
 #[ignore = "downloads the runtime: .github/scripts/winui-reference.sh"]
 fn the_runtime_needs_no_visual_cpp() {
-    let setup = Setup::new().accept_microsoft_licence();
+    let source = Source::nuget(Setup::new().cache).unwrap();
     for arch in [Arch::X64, Arch::Arm64] {
         let mut crt = BTreeSet::new();
         let mut dlls = 0;
-        for package in crate::packages() {
-            let folder = setup.package(package.name).unwrap();
-            for file in crate::pin::files(arch).filter(|f| f.package == package.name) {
-                let path = folder
-                    .join(crate::stage::runtime_folder(&package, arch))
-                    .join(file.path);
-                if !file.path.ends_with(".dll") {
+        let pin = Pin::of(arch);
+        for package in &pin.packages {
+            let of_it = Setup::new();
+            let files = source.package(package, |folder| of_it.of_package(&pin, package, folder));
+            for (path, bytes) in files.unwrap().0 {
+                if !path.ends_with(".dll") {
                     continue;
                 }
-                let bytes = fs::read(&path).unwrap();
                 let pe = Pe::read(&bytes).expect("a DLL");
-                assert_eq!(pe.arch, Some(arch), "{}", file.path);
+                assert_eq!(pe.arch, Some(arch), "{path}");
                 let imports = pe.imports();
-                assert_eq!(
-                    crate::pe::needs_visual_cpp(&imports),
-                    [""; 0],
-                    "{}",
-                    file.path
-                );
+                assert_eq!(crate::pe::needs_visual_cpp(&imports), [""; 0], "{path}");
                 crt.extend(
                     imports
                         .into_iter()
@@ -361,26 +368,45 @@ fn the_runtime_needs_no_visual_cpp() {
 #[test]
 fn a_manifest_means_the_same_in_other_words() {
     let ours = "<assembly xmlns='a'><assemblyIdentity name='me'/>\
-        <x:file name='A.dll'><y:activatableClass name='C' threadingModel='both'/></x:file>\
-        <s><dpiAwareness>PerMonitorV2</dpiAwareness></s></assembly>";
-    let theirs = "<?xml version='1.0'?><a:assembly xmlns:a='a'><a:s><b:dpiAwareness>PerMonitorV2\
-        </b:dpiAwareness></a:s><f:file name='a.DLL'><w:activatableClass threadingModel='both' \
-        name='C'></w:activatableClass></f:file></a:assembly>";
+        <x:file xmlns:x='f' name='A.dll'><y:c xmlns:y='w' name='C' model='both'/></x:file>\
+        <s><d>PerMonitorV2</d></s></assembly>";
+    let theirs = "<?xml version='1.0'?><a:assembly xmlns:a='a'>\n <a:s><a:d>PerMonitorV2</a:d>\
+        </a:s><f:file xmlns:f='f' name='a.DLL'><c xmlns='w' model='both' name='C'></c></f:file>\n\
+        <a:assemblyIdentity name='me'/></a:assembly>";
     assert_eq!(meaning(ours), meaning(theirs));
+    let (classes, own) = of_dlls(meaning(ours));
+    let lines = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>();
     assert_eq!(
-        meaning(ours).into_iter().collect::<Vec<_>>(),
+        lines(classes),
+        ["/{a}assembly/{f}file name=\"a.dll\"/{w}c model=\"both\" name=\"C\" = \"\""]
+    );
+    assert_eq!(
+        lines(own),
         [
-            "a.dll: activatableClass name=C threadingModel=both",
-            "dpiAwareness = PerMonitorV2"
+            "/{a}assembly/{a}assemblyIdentity name=\"me\" = \"\"",
+            "/{a}assembly/{a}s/{a}d = \"PerMonitorV2\""
         ]
     );
-    // Another DLL for the class, another setting: each is a difference.
-    for other in [ours.replace("A.dll", "B.dll"), ours.replace("V2", "")] {
-        assert_eq!(
-            differences("manifest", &meaning(&other), &meaning(theirs)).len(),
-            2
-        );
+    // Each is a difference: another DLL, another setting, space in it,
+    // another namespace of an element that looks the same, another place.
+    for (from, to) in [
+        ("A.dll", "B.dll"),
+        ("V2", ""),
+        ("V2<", "V2 <"),
+        ("xmlns:y='w'", "xmlns:y='v'"),
+        ("<s><d>PerMonitorV2</d></s>", "<d>PerMonitorV2</d>"),
+    ] {
+        let other = ours.replace(from, to);
+        assert_ne!(other, ours);
+        let found = differences("manifest", &meaning(&other), &meaning(theirs));
+        assert_eq!(found.len(), 2, "{found:?}");
     }
+    // A setting that is there twice.
+    let twice = ours.replace("<d>", "<d>PerMonitorV2</d><d>");
+    assert_eq!(
+        differences("manifest", &meaning(&twice), &meaning(ours)).len(),
+        1
+    );
 }
 
 #[test]
@@ -388,22 +414,27 @@ fn resources_are_compared_by_place_and_content() {
     let dump = |name: &str, value: &str| {
         format!(
             "<PriInfo><ResourceMap name='{name}'><NamedResource name='a' uri='ms-resource://{name}/Files/a'>\
-             <Candidate type='EmbeddedData'><QualifierSet><Qualifier name='Language' value='de-DE' \
-             index='{}'/></QualifierSet><Base64Value>{value}</Base64Value></Candidate></NamedResource></ResourceMap></PriInfo>",
+             <Candidate type='String'><QualifierSet><Qualifier name='Language' value='de-DE' \
+             index='{}'/><Qualifier name='Theme' value='Dark'/></QualifierSet><Value>{value}</Value>\
+             </Candidate></NamedResource></ResourceMap></PriInfo>",
             name.len()
         )
     };
-    let lines = resource_lines(&dump("One", "AAAA"));
+    let one = dump("One", "Text");
+    let lines = resource_lines(&one);
     assert_eq!(lines.len(), 1);
-    assert_eq!(
-        lines,
-        resource_lines(&dump("Another", "AAAA").replace("de-DE", "DE-DE"))
-    );
-    assert_ne!(
-        lines,
-        resource_lines(&dump("One", "AAAA").replace("de-DE", "de-AT"))
-    );
-    assert_ne!(lines, resource_lines(&dump("One", "AAAB")));
+    let same = dump("Another", "Text").replace("de-DE", "DE-DE");
+    assert_eq!(lines, resource_lines(&same));
+    for other in [
+        one.replace("de-DE", "de-AT"),
+        one.replace("Dark", "dark"),
+        one.replace("Files/a", "Files/b"),
+        dump("One", "text"),
+        dump("One", " Text"),
+        dump("One", "Text\n"),
+    ] {
+        assert_ne!(lines, resource_lines(&other), "{other}");
+    }
 }
 
 #[test]
@@ -412,26 +443,22 @@ fn every_difference_needs_a_reason_and_every_reason_a_difference() {
         ("theirs", "file", "a/b.winmd 00".to_string()),
         ("theirs", "manifest", "stub".to_string()),
     ];
-    let list = "# note\ntheirs file *.winmd: for compilers\ntheirs manifest stub: not used\n";
+    let list = "# note\ntheirs file a/b.winmd: for compilers\ntheirs manifest stub: not used\n";
     assert_eq!(explain(&found, list).unwrap().len(), 2);
-    // One without a reason, one that explains nothing, one for another side.
-    assert_eq!(
-        explain(&found, "theirs file *.winmd: for compilers")
-            .unwrap_err()
-            .len(),
-        1
-    );
+    let faults = |list: &str| explain(&found, list).unwrap_err().len();
+    // One without a reason, one that explains nothing, one for another side,
+    // one that would cover more than it names.
+    assert_eq!(faults("theirs file a/b.winmd: for compilers"), 1);
     assert_eq!(explain(&found[..1], list).unwrap_err().len(), 1);
-    assert_eq!(
-        explain(&found, &list.replace("theirs file", "ours file"))
-            .unwrap_err()
-            .len(),
-        2
-    );
+    assert_eq!(faults(&list.replace("theirs file", "ours file")), 2);
+    assert_eq!(faults(&list.replace("a/b.winmd", "*.winmd")), 2);
 }
 
-/// The list that is checked in can be read.
+/// The list that is checked in can be read, and names each thing once.
 #[test]
 fn the_list_of_differences_has_its_form() {
-    assert!(!allowed(include_str!("../tests/reference/differences.txt")).is_empty());
+    let list = allowed(include_str!("../tests/reference/differences.txt"));
+    let names: BTreeSet<_> = list.iter().map(|a| (a.side, a.kind, a.name)).collect();
+    assert!(!list.is_empty() && names.len() == list.len());
+    assert!(list.iter().all(|a| !a.name.contains('*')));
 }

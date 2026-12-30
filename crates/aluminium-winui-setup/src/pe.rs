@@ -99,35 +99,55 @@ impl<'a> Pe<'a> {
         found
     }
 
-    /// The program's manifest, resource 1.
-    pub fn manifest(&self) -> Option<Manifest> {
-        let root = self.directory(RESOURCES)?;
+    /// The program's manifest; `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// When it has one that is not the form Windows' own linker writes
+    /// (resource 1, in one language, UTF-8), and why.
+    pub fn manifest(&self) -> Result<Option<Manifest>, String> {
+        const BROKEN: &str = "its resources cannot be read";
+        if u32_at(self.bytes, self.directories + 8 * RESOURCES).ok_or(BROKEN)? == 0 {
+            return Ok(None);
+        }
+        let root = self.directory(RESOURCES).ok_or(BROKEN)?;
         // Three levels: type, name, language.
-        let names = self.entry(root, 0, Some(RT_MANIFEST))?;
-        let languages = self.entry(root, names.1 & 0x7fff_ffff, Some(1))?;
-        let (language, data) = self.entry(root, languages.1 & 0x7fff_ffff, None)?;
-        let data = root + data as usize;
-        let start = self.place(u32_at(self.bytes, data)?)?;
-        let size = u32_at(self.bytes, data + 4)? as usize;
-        let text = self.bytes.get(start..start.checked_add(size)?)?;
-        Some(Manifest {
+        let kinds = self.entries(root, 0).ok_or(BROKEN)?;
+        let Some((_, names)) = kinds.into_iter().find(|(id, _)| *id == RT_MANIFEST) else {
+            return Ok(None);
+        };
+        let [(1, languages)] = self.entries(root, names).ok_or(BROKEN)?[..] else {
+            return Err("it has a manifest that is not resource 1, or more than one".into());
+        };
+        let [(language, data)] = self.entries(root, languages).ok_or(BROKEN)?[..] else {
+            return Err("it has manifests in more than one language".into());
+        };
+        let bytes = || {
+            let data = root.checked_add(data as usize)?;
+            let start = self.place(u32_at(self.bytes, data)?)?;
+            let size = u32_at(self.bytes, data.checked_add(4)?)? as usize;
+            self.bytes.get(start..start.checked_add(size)?)
+        };
+        let text = crate::manifest::text(bytes().ok_or(BROKEN)?)
+            .map_err(|why| format!("its manifest cannot be added to: {why}"))?;
+        Ok(Some(Manifest {
             language: language as u16,
-            text: String::from_utf8(text.to_vec()).ok()?,
-        })
+            text,
+        }))
     }
 
-    /// The entry `id`, or the first, of the resource folder at `folder`: its
-    /// number and what it points to.
-    fn entry(&self, root: usize, folder: u32, id: Option<u32>) -> Option<(u32, u32)> {
-        let at = root + folder as usize;
-        let named = u16_at(self.bytes, at + 12)? as usize;
+    /// The entries of the resource folder at `folder`: the number of each and
+    /// where it points to. One with a name has the highest bit in its number.
+    fn entries(&self, root: usize, folder: u32) -> Option<Vec<(u32, u32)>> {
+        let at = root.checked_add((folder & 0x7fff_ffff) as usize)?;
+        let named = u16_at(self.bytes, at.checked_add(12)?)? as usize;
         let count = named + u16_at(self.bytes, at + 14)? as usize;
         (0..count)
-            .filter_map(|i| {
+            .map(|i| {
                 let entry = at + 16 + 8 * i;
                 Some((u32_at(self.bytes, entry)?, u32_at(self.bytes, entry + 4)?))
             })
-            .find(|(found, _)| id.is_none_or(|id| id == *found))
+            .collect()
     }
 }
 
@@ -157,7 +177,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// A program with one section that asks for one DLL and has a manifest.
-    pub(crate) fn program(dll: &str, manifest: &str) -> Vec<u8> {
+    pub(crate) fn program(dll: &str, manifest: &[u8]) -> Vec<u8> {
         const BASE: u32 = 0x1000;
         const PLACE: usize = 0x200;
         let mut section = Vec::new();
@@ -177,7 +197,7 @@ pub(crate) mod tests {
         put(&mut section, &folder(1033, 72));
         put(&mut section, &[BASE + 168, manifest.len() as u32, 0, 0]);
         assert_eq!(section.len(), 168);
-        section.extend(manifest.as_bytes());
+        section.extend(manifest);
 
         let mut file = vec![0; PLACE];
         let mut write = |at: usize, bytes: &[u8]| file[at..at + bytes.len()].copy_from_slice(bytes);
@@ -200,23 +220,47 @@ pub(crate) mod tests {
 
     #[test]
     fn a_program_is_read() {
-        let bytes = program("VCRUNTIME140.dll", "<assembly/>");
+        let bytes = program("VCRUNTIME140.dll", b"<assembly/>");
         let pe = Pe::read(&bytes).unwrap();
         assert_eq!(pe.arch, Some(Arch::X64));
         assert_eq!(pe.imports(), ["vcruntime140.dll"]);
-        let manifest = pe.manifest().unwrap();
+        let manifest = pe.manifest().unwrap().unwrap();
         assert_eq!((manifest.language, &*manifest.text), (1033, "<assembly/>"));
     }
 
     #[test]
     fn a_file_cut_anywhere_is_no_panic() {
-        let bytes = program("a.dll", "<assembly/>");
+        let bytes = program("a.dll", b"<assembly/>");
         for length in 0..bytes.len() {
             if let Some(pe) = Pe::read(&bytes[..length]) {
                 pe.imports();
-                assert_eq!(pe.manifest(), None, "{length}");
+                assert!(!matches!(pe.manifest(), Ok(Some(_))), "{length}");
             }
         }
+    }
+
+    /// None is one thing, one we cannot read another.
+    #[test]
+    fn a_manifest_of_another_form_is_an_error() {
+        let wide: Vec<u8> = "<assembly/>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let error = Pe::read(&program("a.dll", &wide)).unwrap().manifest();
+        assert!(error.unwrap_err().contains("UTF-16"));
+        let bytes = program("a.dll", b"<assembly/>");
+        let changed = |at: usize, from: u32, to: u32| {
+            let mut bytes = bytes.clone();
+            let at = 0x200 + 80 + at;
+            assert_eq!(u32_at(&bytes, at), Some(from));
+            bytes[at..at + 4].copy_from_slice(&to.to_le_bytes());
+            bytes
+        };
+        // Another name than 1; and no manifest among the resources.
+        let other = changed(24 + 16, 1, 2);
+        assert!(Pe::read(&other).unwrap().manifest().is_err());
+        let none = changed(16, 24, 16);
+        assert_eq!(Pe::read(&none).unwrap().manifest(), Ok(None));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::pin::Package;
 use crate::{Error, Result};
@@ -35,15 +35,31 @@ impl Source {
         })
     }
 
-    /// The folder with the unpacked package. The first time it is
-    /// downloaded, or taken from the cache's folder if someone put the
-    /// package file there, and checked.
-    pub fn package(&self, package: &Package) -> Result<PathBuf> {
+    /// For a test: a cache, and no network.
+    #[cfg(test)]
+    pub fn nowhere(cache: PathBuf) -> Self {
+        Self {
+            base: "file:///nowhere".into(),
+            cache,
+        }
+    }
+
+    /// What `take` makes of the folder with the unpacked package.
+    ///
+    /// The first time it is downloaded, or taken from the cache's folder if
+    /// someone put the package file there, and checked by its SHA-512. Later
+    /// anything may have happened to the folder: when `take` finds a file
+    /// that is not the pin's ([`Error::Changed`]), the package is brought
+    /// once more, and only then is that an error.
+    pub fn package<T>(&self, package: &Package, take: impl Fn(&Path) -> Result<T>) -> Result<T> {
         let name = format!("{}.{}", package.name, package.version);
         let folder = self.cache.join(&name);
-        // Whole or not there: it is unpacked elsewhere and renamed.
-        if folder.is_dir() {
-            return Ok(folder);
+        let there = fs::symlink_metadata(&folder).is_ok();
+        if there {
+            match take(&folder) {
+                Err(Error::Changed(_)) => {}
+                done => return done,
+            }
         }
         make_folder(&self.cache)?;
         let by_hand = self.cache.join(format!("{name}.nupkg"));
@@ -53,15 +69,28 @@ impl Source {
         let _ = fs::remove_dir_all(&work);
         make_folder(&work)?;
         let done = self.bring(package, &by_hand, &work).and_then(|()| {
+            if there {
+                // Another build may have done the same already.
+                let _ = fs::rename(&folder, work.join("old"));
+            }
             match fs::rename(work.join("package"), &folder) {
-                // Another build was first.
                 Err(_) if folder.is_dir() => Ok(()),
                 Err(error) => Err(Error::File(folder.clone(), error)),
                 Ok(()) => Ok(()),
             }
         });
         let _ = fs::remove_dir_all(&work);
-        done.map(|()| folder)
+        done?;
+        take(&folder)
+    }
+
+    /// The package, fetched and checked now, unpacked into `folder`.
+    pub fn unpack(&self, package: &Package, folder: &Path) -> Result<()> {
+        make_folder(folder)?;
+        let by_hand = folder.join("package.nupkg");
+        let done = self.bring(package, &by_hand, folder);
+        let _ = fs::remove_file(folder.join("package.zip"));
+        done
     }
 
     fn bring(&self, package: &Package, by_hand: &Path, work: &Path) -> Result<()> {
@@ -182,6 +211,30 @@ fn make_folder(folder: &Path) -> Result<()> {
     fs::create_dir_all(folder).map_err(|error| Error::File(folder.to_path_buf(), error))
 }
 
+/// The file's bytes, if they are the pin's.
+pub(crate) fn checked(path: &Path, sha256: &str) -> Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) if sha256_of(&bytes) == sha256 => Ok(bytes),
+        Ok(_) => Err(Error::Changed(path.to_path_buf())),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Err(Error::Changed(path.to_path_buf()))
+        }
+        Err(error) => Err(Error::File(path.to_path_buf(), error)),
+    }
+}
+
+pub(crate) fn sha256_of(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+fn hex(hash: &[u8]) -> String {
+    let mut hex = String::new();
+    for byte in hash {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 fn sha512(path: &Path) -> Result<String> {
     let failed = |error| Error::File(path.to_path_buf(), error);
     let mut file = fs::File::open(path).map_err(failed)?;
@@ -193,11 +246,7 @@ fn sha512(path: &Path) -> Result<String> {
             n => hash.update(&part[..n]),
         }
     }
-    let mut hex = String::new();
-    for byte in hash.finalize() {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Ok(hex)
+    Ok(hex(&hash.finalize()))
 }
 
 #[cfg(test)]
@@ -216,6 +265,7 @@ mod tests {
             name: "Some.Package",
             version: "1.0",
             sha512: String::from(sha512).leak(),
+            classes: None,
         }
     }
 
@@ -237,6 +287,11 @@ mod tests {
         }
     }
 
+    /// The one file of the package, unpacked: "hello".
+    fn hello(folder: &Path) -> Result<Vec<u8>> {
+        checked(&folder.join("a.txt"), &sha256_of(b"hello"))
+    }
+
     fn left(cache: &Path) -> Vec<String> {
         let entries = fs::read_dir(cache).unwrap();
         entries
@@ -249,19 +304,51 @@ mod tests {
         let root = Scratch::new();
         let source = source(&root);
         let package = package(&hash_of(ZIP));
-        let folder = source.package(&package).unwrap();
-        assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "hello");
+        assert_eq!(source.package(&package, hello).unwrap(), b"hello");
         assert_eq!(left(&source.cache), ["Some.Package.1.0"]);
         // The second time nothing is asked for.
         fs::remove_dir_all(root.join("served")).unwrap();
-        assert_eq!(source.package(&package).unwrap(), folder);
+        assert_eq!(source.package(&package, hello).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn a_cache_that_was_changed_is_fetched_again_once() {
+        let root = Scratch::new();
+        let source = source(&root);
+        let package = package(&hash_of(ZIP));
+        let folder = source.cache.join("Some.Package.1.0");
+        // Empty, with another file's bytes, and cut short.
+        for content in [None, Some("jello"), Some("")] {
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            if let Some(content) = content {
+                fs::write(folder.join("a.txt"), content).unwrap();
+            }
+            assert_eq!(source.package(&package, hello).unwrap(), b"hello");
+            assert_eq!(left(&source.cache), ["Some.Package.1.0"]);
+        }
+        // A file instead of the folder.
+        fs::remove_dir_all(&folder).unwrap();
+        fs::write(&folder, "").unwrap();
+        assert_eq!(source.package(&package, hello).unwrap(), b"hello");
+        // The right package without the file: an error, not a third time.
+        let error = source.package(&package, |folder| {
+            checked(&folder.join("b.txt"), &sha256_of(b"hello"))
+        });
+        assert!(matches!(error, Err(Error::Changed(_))));
+        // Offline the error is the network's, and the folder stays.
+        fs::write(folder.join("a.txt"), "jello").unwrap();
+        fs::remove_dir_all(root.join("served")).unwrap();
+        let error = source.package(&package, hello).unwrap_err();
+        assert!(matches!(error, Error::Download { .. }), "{error}");
+        assert_eq!(left(&source.cache), ["Some.Package.1.0"]);
     }
 
     #[test]
     fn a_package_with_another_hash_is_refused_and_not_kept() {
         let root = Scratch::new();
         let source = source(&root);
-        let error = source.package(&package("00")).unwrap_err();
+        let error = source.package(&package("00"), hello).unwrap_err();
         let Error::Hash { found, .. } = &error else {
             panic!("{error}");
         };
@@ -276,7 +363,7 @@ mod tests {
         let mut source = source(&root);
         // A port nobody listens on.
         source.base = "http://127.0.0.1:9".into();
-        let error = source.package(&package("00")).unwrap_err();
+        let error = source.package(&package("00"), hello).unwrap_err();
         let Error::Download { url, by_hand, .. } = &error else {
             panic!("{error}");
         };
@@ -290,11 +377,11 @@ mod tests {
 
         // And doing it helps; a wrong file stays the user's.
         fs::write(by_hand, "other").unwrap();
-        let error = source.package(&package(&hash_of(ZIP))).unwrap_err();
+        let error = source.package(&package(&hash_of(ZIP)), hello).unwrap_err();
         assert!(matches!(error, Error::Hash { .. }), "{error}");
         assert!(by_hand.is_file());
         fs::write(by_hand, ZIP).unwrap();
-        source.package(&package(&hash_of(ZIP))).unwrap();
+        source.package(&package(&hash_of(ZIP)), hello).unwrap();
     }
 
     #[test]
@@ -303,7 +390,9 @@ mod tests {
         let source = source(&root);
         fs::create_dir_all(&source.cache).unwrap();
         fs::write(source.cache.join("Some.Package.1.0.nupkg"), "no zip").unwrap();
-        let error = source.package(&package(&hash_of(b"no zip"))).unwrap_err();
+        let error = source
+            .package(&package(&hash_of(b"no zip")), hello)
+            .unwrap_err();
         assert!(matches!(error, Error::Unpack(..)), "{error}");
         assert!(!source.cache.join("Some.Package.1.0").exists());
     }

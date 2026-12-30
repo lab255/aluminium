@@ -2,11 +2,24 @@
 //! classes, so that Windows finds them with nothing installed or registered.
 //!
 //! A program has one manifest, so WinUI's part goes into the app's own.
-//! Microsoft's build does the same with `mt.exe`.
+//! Microsoft's build does the same with `mt.exe`. What the app says stays as
+//! it is written. What cannot go together with WinUI's part is an error:
+//! nothing is dropped without a word.
 
 use std::fmt::Write as _;
 
-use crate::xml::{escape, parts, unescape, Part};
+use roxmltree::{Document, Node};
+
+use crate::pin::Arch;
+
+pub(crate) const V1: &str = "urn:schemas-microsoft-com:asm.v1";
+pub(crate) const V3: &str = "urn:schemas-microsoft-com:asm.v3";
+pub(crate) const WINRT: &str = "urn:schemas-microsoft-com:winrt.v1";
+const COMPATIBILITY: &str = "urn:schemas-microsoft-com:compatibility.v1";
+const SETTINGS_2005: &str = "http://schemas.microsoft.com/SMI/2005/WindowsSettings";
+const SETTINGS_2016: &str = "http://schemas.microsoft.com/SMI/2016/WindowsSettings";
+/// Of `package.appxfragment`.
+const FRAGMENT: &str = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
 
 /// The manifest of an app that has none of its own.
 const PLAIN: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -14,9 +27,11 @@ const PLAIN: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </assembly>
 "#;
 
+const WINDOWS_10: &str = "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}";
+
 /// A program whose manifest does not name Windows 10 is run as one written
 /// for Windows Vista.
-const WINDOWS_10: &str = r#"  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+const FOR_WINDOWS_10: &str = r#"  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
     </application>
@@ -24,8 +39,9 @@ const WINDOWS_10: &str = r#"  <compatibility xmlns="urn:schemas-microsoft-com:co
 "#;
 
 /// Task dialogs need it: without it a program that has one does not start
-/// (0xc0000139).
-const COMMON_CONTROLS: &str = r#"  <dependency>
+/// (0xc0000139). An app may write its manifest with a prefix for asm.v1; then
+/// a name without one is in no namespace, so this says its own.
+const COMMON_CONTROLS: &str = r#"  <dependency xmlns="urn:schemas-microsoft-com:asm.v1">
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
     </dependentAssembly>
@@ -40,11 +56,44 @@ const SCALING: &str = r#"  <application xmlns="urn:schemas-microsoft-com:asm.v3"
   </application>
 "#;
 
-/// A DLL and the classes it has.
-#[derive(Debug, PartialEq)]
+/// A DLL and the classes it has, each with its threading model.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Server {
     pub file: String,
-    pub classes: Vec<String>,
+    pub classes: Vec<(String, String)>,
+}
+
+/// The text of a manifest. Windows takes other encodings too; they are
+/// refused here, and never taken for no manifest.
+pub(crate) fn text(bytes: &[u8]) -> Result<String, String> {
+    const ONLY: &str = "Aluminium reads manifests in UTF-8 only";
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| format!("it is not UTF-8. {ONLY}"))?;
+    if text.contains('\0') {
+        return Err(format!("it is UTF-16. {ONLY}"));
+    }
+    let text = text.trim_start_matches('\u{feff}');
+    // `<?xml version="1.0" encoding="..."?>`
+    let declared = text.strip_prefix("<?xml").and_then(|t| t.split_once("?>"));
+    let encoding = declared.and_then(|(d, _)| d.split_once("encoding"));
+    if let Some((_, value)) = encoding {
+        let value = value.trim_matches(|c: char| c.is_whitespace() || c == '=');
+        let quote = value.chars().next().unwrap_or(' ');
+        let name = value.split(quote).nth(1).unwrap_or_default();
+        if !["utf-8", "us-ascii"].contains(&name.to_ascii_lowercase().as_str()) {
+            return Err(format!("it says that it is in {name}. {ONLY}"));
+        }
+    }
+    Ok(text.to_string())
+}
+
+fn document(text: &str) -> Result<Document<'_>, String> {
+    Document::parse(text).map_err(|error| format!("it is not well-formed XML: {error}"))
+}
+
+pub(crate) fn is(node: Node<'_, '_>, namespace: &str, name: &str) -> bool {
+    node.is_element()
+        && node.tag_name().name() == name
+        && node.tag_name().namespace() == Some(namespace)
 }
 
 /// The DLLs and classes in a package's `package.appxfragment`.
@@ -53,211 +102,453 @@ pub(crate) struct Server {
 /// Microsoft's rules leave out the one the pin's packages have (push
 /// notifications); that a new pin has no other is what the comparison with
 /// MSBuild's manifest finds.
-pub(crate) fn servers(fragment: &str) -> Vec<Server> {
-    let mut found: Vec<Server> = Vec::new();
-    let (mut inside, mut path) = (false, false);
-    for part in parts(fragment) {
-        match part {
-            Part::Open(tag) => {
-                match (tag.name, tag.attribute("ActivatableClassId")) {
-                    ("InProcessServer", _) => {
-                        inside = true;
-                        found.push(Server {
-                            file: String::new(),
-                            classes: Vec::new(),
-                        });
-                    }
-                    ("ProxyStub", _) => inside = false,
-                    ("ActivatableClass", Some(class)) if inside => {
-                        found.last_mut().expect("inside one").classes.push(class);
-                    }
-                    _ => {}
-                }
-                path = inside && tag.name == "Path";
-            }
-            Part::Text(text) if path => {
-                found.last_mut().expect("inside one").file = unescape(text);
-                path = false;
-            }
-            _ => {}
-        }
-    }
-    found
+pub(crate) fn servers(fragment: &str) -> Result<Vec<Server>, String> {
+    let fragment = document(fragment)?;
+    let servers = fragment
+        .descendants()
+        .filter(|n| is(*n, FRAGMENT, "InProcessServer"));
+    let server = |node: Node<'_, '_>| {
+        let path = node.children().find(|n| is(*n, FRAGMENT, "Path"))?;
+        let classes = node
+            .children()
+            .filter(|n| is(*n, FRAGMENT, "ActivatableClass"));
+        let class = |n: Node<'_, '_>| {
+            let name = n.attribute("ActivatableClassId")?;
+            Some((name.to_string(), n.attribute("ThreadingModel")?.to_string()))
+        };
+        Some(Server {
+            file: path.text()?.trim().to_string(),
+            classes: classes.map(class).collect::<Option<_>>()?,
+        })
+    };
+    servers
+        .map(|node| server(node).ok_or_else(|| "a class of it has no name, DLL or model".into()))
+        .collect()
 }
 
 /// `app`, or a plain manifest, with the classes of `servers`; and with what
 /// WinUI and Aluminium's windows need where the app says nothing of its own:
 /// Windows 10, the common controls version 6 and scaling for each monitor.
-pub(crate) fn merge(app: Option<&str>, servers: &[Server]) -> Result<String, String> {
-    let app = app.unwrap_or(PLAIN).trim_start_matches('\u{feff}');
-    let end = app
-        .rfind("</")
-        .filter(|at| {
-            let name = app[at + 2..].trim_end().trim_end_matches('>').trim_end();
-            name == "assembly" || name.ends_with(":assembly")
-        })
-        .ok_or("it does not end with </assembly>")?;
-    let mut has = Has::default();
-    for part in parts(app) {
-        if let Part::Open(tag) = part {
-            let name = tag.attribute("name").unwrap_or_default();
-            match tag.name {
-                "supportedOS" => has.windows = true,
-                "dpiAware" | "dpiAwareness" => has.scaling = true,
-                "assemblyIdentity" => has.controls |= name == "Microsoft.Windows.Common-Controls",
-                "activatableClass" => has.classes.push(name),
-                _ => {}
-            }
-        }
+pub(crate) fn merge(app: Option<&str>, servers: &[Server], arch: Arch) -> Result<String, String> {
+    let app = app.unwrap_or(PLAIN);
+    let parsed = document(app)?;
+    let root = parsed.root_element();
+    if !is(root, V1, "assembly") {
+        return Err(format!("its outer element is no <assembly> of {V1}"));
     }
 
-    // An app may write its manifest with a prefix for asm.v1. Then a name
-    // without one is in no namespace, and these need theirs.
-    let mut out = app[..end].to_string();
-    if !out.ends_with('\n') {
-        out.push('\n');
+    let mut new = String::new();
+    if !names_windows_10(root)? {
+        new.push_str(FOR_WINDOWS_10);
     }
-    if !has.windows {
-        out.push_str(WINDOWS_10);
+    if !has_common_controls(root, arch)? {
+        new.push_str(COMMON_CONTROLS);
     }
-    if !has.controls {
-        out.push_str(&COMMON_CONTROLS.replacen(
-            "<dependency>",
-            "<dependency xmlns=\"urn:schemas-microsoft-com:asm.v1\">",
-            1,
-        ));
+    if !has_scaling(root) {
+        new.push_str(SCALING);
     }
-    if !has.scaling {
-        out.push_str(SCALING);
-    }
+    let own = own_servers(root);
     for server in servers {
-        // One that is there already, from an earlier run over this manifest.
-        let new = |class: &&String| !has.classes.contains(class);
-        let mut classes = server.classes.iter().filter(new).peekable();
-        if classes.peek().is_none() {
+        if has_server(&own, server)? {
             continue;
         }
         let _ = writeln!(
-            out,
-            "  <asmv3:file xmlns:asmv3=\"urn:schemas-microsoft-com:asm.v3\" \
-             xmlns:winrtv1=\"urn:schemas-microsoft-com:winrt.v1\" name=\"{}\">",
+            new,
+            "  <asmv3:file xmlns:asmv3=\"{V3}\" xmlns:winrtv1=\"{WINRT}\" name=\"{}\">",
             escape(&server.file)
         );
-        for class in classes {
+        for (class, model) in &server.classes {
             let _ = writeln!(
-                out,
-                "    <winrtv1:activatableClass name=\"{}\" threadingModel=\"both\"/>",
-                escape(class)
+                new,
+                "    <winrtv1:activatableClass name=\"{}\" threadingModel=\"{}\"/>",
+                escape(class),
+                escape(model)
             );
         }
-        out.push_str("  </asmv3:file>\n");
+        new.push_str("  </asmv3:file>\n");
     }
-    out.push_str(&app[end..]);
+
+    // Before the end of the outer element, which may be written as an empty
+    // one. The rest stays as the app wrote it.
+    let range = root.range();
+    let element = &app[range.clone()];
+    let mut out = app[..range.start].to_string();
+    let close = match element.strip_suffix("/>").filter(|_| !root.has_children()) {
+        Some(open) => {
+            out.push_str(open.trim_end());
+            out.push('>');
+            let name = open[1..].split(|c: char| c.is_whitespace()).next();
+            format!("</{}>", name.unwrap_or_default())
+        }
+        None => {
+            let end = element.rfind("</").expect("an element that ends");
+            out.push_str(&element[..end]);
+            element[end..].to_string()
+        }
+    };
+    if !new.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&new);
+    out.push_str(&close);
+    out.push_str(&app[range.end..]);
+    // What was put together is read once more, as Windows will.
+    document(&out).map_err(|why| format!("with WinUI's classes {why}"))?;
     Ok(out)
 }
 
-#[derive(Default)]
-struct Has {
-    windows: bool,
-    controls: bool,
-    scaling: bool,
-    classes: Vec<String>,
+/// Whether the elements around `node` are these, from the inside out, the
+/// last one being the outermost.
+fn within(node: Node<'_, '_>, around: &[(&[&str], &str)]) -> bool {
+    let mut above = node.ancestors().skip(1).filter(|n| n.is_element());
+    let all = around.iter().all(|(namespaces, name)| {
+        above
+            .next()
+            .is_some_and(|n| namespaces.iter().any(|namespace| is(n, namespace, name)))
+    });
+    all && above.next().is_none()
+}
+
+const ASSEMBLY: (&[&str], &str) = (&[V1], "assembly");
+
+fn names_windows_10(root: Node<'_, '_>) -> Result<bool, String> {
+    const HERE: &[&str] = &[COMPATIBILITY];
+    let mut named = root.descendants().filter(|n| {
+        is(*n, COMPATIBILITY, "supportedOS")
+            && within(
+                *n,
+                &[(HERE, "application"), (HERE, "compatibility"), ASSEMBLY],
+            )
+    });
+    let mut any = false;
+    let ten = named.any(|n| {
+        any = true;
+        n.attribute("Id")
+            .is_some_and(|id| id.trim().eq_ignore_ascii_case(WINDOWS_10))
+    });
+    if any && !ten {
+        return Err(format!(
+            "it names the versions of Windows it supports, and not Windows 10, which WinUI needs: \
+             add <supportedOS Id=\"{WINDOWS_10}\"/>"
+        ));
+    }
+    Ok(ten)
+}
+
+fn has_common_controls(root: Node<'_, '_>, arch: Arch) -> Result<bool, String> {
+    let mut found = false;
+    let controls = root.descendants().filter(|n| {
+        is(*n, V1, "assemblyIdentity")
+            && within(
+                *n,
+                &[
+                    (&[V1], "dependentAssembly"),
+                    (&[V1], "dependency"),
+                    ASSEMBLY,
+                ],
+            )
+            && n.attribute("name")
+                .is_some_and(|n| n.eq_ignore_ascii_case("Microsoft.Windows.Common-Controls"))
+    });
+    for node in controls {
+        let says = |name: &str| {
+            node.attribute(name)
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        };
+        let processor = match arch {
+            Arch::X64 => "amd64",
+            Arch::Arm64 => "arm64",
+        };
+        if says("type") != "win32"
+            || !says("version").starts_with("6.")
+            || says("publicKeyToken") != "6595b64144ccf1df"
+            || !["*", processor].contains(&says("processorArchitecture").as_str())
+            || !["*", ""].contains(&says("language").as_str())
+        {
+            return Err(format!(
+                "it asks for other common controls than version 6, which WinUI needs: type {:?}, \
+                 version {:?}, processorArchitecture {:?}, publicKeyToken {:?}, language {:?}",
+                says("type"),
+                says("version"),
+                says("processorArchitecture"),
+                says("publicKeyToken"),
+                says("language")
+            ));
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
+fn has_scaling(root: Node<'_, '_>) -> bool {
+    root.descendants().any(|n| {
+        (is(n, SETTINGS_2005, "dpiAware") || is(n, SETTINGS_2016, "dpiAwareness"))
+            && within(
+                n,
+                &[
+                    (&[V3, SETTINGS_2005, SETTINGS_2016], "windowsSettings"),
+                    (&[V3], "application"),
+                    ASSEMBLY,
+                ],
+            )
+    })
+}
+
+/// The files the app's manifest names, with the classes it gives them.
+fn own_servers(root: Node<'_, '_>) -> Vec<Server> {
+    let files = root
+        .children()
+        .filter(|n| is(*n, V1, "file") || is(*n, V3, "file"));
+    let class = |n: Node<'_, '_>| {
+        let says = |name| n.attribute(name).unwrap_or_default().to_string();
+        (says("name"), says("threadingModel"))
+    };
+    files
+        .map(|file| Server {
+            file: file.attribute("name").unwrap_or_default().to_string(),
+            classes: file
+                .children()
+                .filter(|n| is(*n, WINRT, "activatableClass"))
+                .map(class)
+                .collect(),
+        })
+        .collect()
+}
+
+/// Whether the app's manifest has all of `server` already, from an earlier
+/// run over it. With a part of it, or with a class of it elsewhere, Windows
+/// would load the wrong thing or refuse the program.
+fn has_server(own: &[Server], server: &Server) -> Result<bool, String> {
+    for (class, model) in &server.classes {
+        let other = own.iter().find_map(|o| {
+            let (_, own_model) = o.classes.iter().find(|(name, _)| name == class)?;
+            let same = o.file.eq_ignore_ascii_case(&server.file) && own_model == model;
+            (!same).then_some((&o.file, own_model))
+        });
+        if let Some((file, own_model)) = other {
+            return Err(format!(
+                "it has the class {class} from {file} (threading model {own_model:?}), and WinUI \
+                 has it from {} ({model:?})",
+                server.file
+            ));
+        }
+    }
+    let mut same_file = own
+        .iter()
+        .filter(|o| o.file.eq_ignore_ascii_case(&server.file));
+    let Some(file) = same_file.next() else {
+        return Ok(false);
+    };
+    let sorted = |classes: &[(String, String)]| {
+        let mut classes = classes.to_vec();
+        classes.sort();
+        classes
+    };
+    if same_file.next().is_some() || sorted(&file.classes) != sorted(&server.classes) {
+        return Err(format!(
+            "it names {} already, with other classes than this version of WinUI has in it: take \
+             WinUI's part out of it",
+            server.file
+        ));
+    }
+    Ok(true)
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const FRAGMENT: &str = r#"<Fragment><Extensions>
+    const SOME: &str = r#"<Fragment xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"><Extensions>
         <Extension Category="windows.activatableClass.inProcessServer">
           <InProcessServer><Path>A.dll</Path>
             <ActivatableClass ActivatableClassId="A.One" ThreadingModel="both" />
-            <ActivatableClass ActivatableClassId="A.Two" ThreadingModel="both" />
+            <ActivatableClass ActivatableClassId="A.Two" ThreadingModel="STA" />
           </InProcessServer></Extension>
         <Extension Category="windows.activatableClass.proxyStub">
           <ProxyStub ClassId="71"><Path>P.dll</Path><Interface Name="I" InterfaceId="2" /></ProxyStub>
         </Extension>
         <Extension><InProcessServer><Path>B.dll</Path>
-          <ActivatableClass ActivatableClassId="B.One"/></InProcessServer></Extension>
+          <ActivatableClass ActivatableClassId="B.One" ThreadingModel="both"/></InProcessServer></Extension>
       </Extensions></Fragment>"#;
+
+    /// An app's own, with everything WinUI needs and more.
+    const OWN: &str = include_str!("../tests/reference/app.manifest");
+
+    fn some() -> Vec<Server> {
+        servers(SOME).unwrap()
+    }
+
+    fn with(app: &str) -> Result<String, String> {
+        merge(Some(app), &some(), Arch::X64)
+    }
+
+    fn app(inside: &str) -> String {
+        format!("<assembly xmlns='{V1}' manifestVersion='1.0'>{inside}</assembly>")
+    }
 
     fn count(text: &str, what: &str) -> usize {
         text.matches(what).count()
     }
 
+    /// How often the parts that every program needs are in `made`.
+    fn parts(made: &str) -> [usize; 4] {
+        [
+            WINDOWS_10,
+            "Microsoft.Windows.Common-Controls",
+            ">PerMonitorV2<",
+            "<winrtv1:activatableClass ",
+        ]
+        .map(|what| count(made, what))
+    }
+
     #[test]
     fn classes_are_read_by_dll_and_a_stub_is_none() {
-        let server = |file: &str, classes: &[&str]| Server {
+        let server = |file: &str, classes: &[(&str, &str)]| Server {
             file: file.into(),
-            classes: classes.iter().map(|c| c.to_string()).collect(),
+            classes: classes
+                .iter()
+                .map(|(c, m)| (c.to_string(), m.to_string()))
+                .collect(),
         };
         assert_eq!(
-            servers(FRAGMENT),
+            some(),
             [
-                server("A.dll", &["A.One", "A.Two"]),
-                server("B.dll", &["B.One"])
+                server("A.dll", &[("A.One", "both"), ("A.Two", "STA")]),
+                server("B.dll", &[("B.One", "both")])
             ]
         );
+        assert!(servers(&SOME.replace("ThreadingModel=\"STA\"", "")).is_err());
+        assert!(servers("<Fragment>").is_err());
     }
 
     #[test]
     fn an_app_without_a_manifest_gets_all_it_needs() {
-        let made = merge(None, &servers(FRAGMENT)).unwrap();
-        for (what, times) in [
-            ("{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}", 1),
-            ("Microsoft.Windows.Common-Controls", 1),
-            (">PerMonitorV2<", 1),
-            ("<winrtv1:activatableClass ", 3),
-            ("</assembly>", 1),
-        ] {
-            assert_eq!(count(&made, what), times, "{what}: {made}");
-        }
+        let made = merge(None, &some(), Arch::X64).unwrap();
+        assert_eq!(parts(&made), [1, 1, 1, 3], "{made}");
+        assert!(made.contains("name=\"A.Two\" threadingModel=\"STA\""));
     }
 
     #[test]
     fn what_the_app_says_stays_and_is_not_said_twice() {
-        let app = include_str!("../../alu/alu.manifest");
-        let made = merge(Some(app), &servers(FRAGMENT)).unwrap();
-        assert!(made.starts_with(app.trim_end().trim_end_matches("</assembly>")));
-        for what in [
-            "Microsoft.Windows.Common-Controls",
-            "<supportedOS Id=\"{8e0f",
-        ] {
-            assert_eq!(count(&made, what), 1, "{what}");
-        }
-        assert_eq!(count(&made, "<dpiAwareness"), 1);
+        let made = with(OWN).unwrap();
+        assert!(made.starts_with(OWN.trim_end().trim_end_matches("</assembly>")));
+        assert_eq!(parts(&made), [1, 1, 1, 3], "{made}");
 
-        let own = "<assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'>\
-                   <application><windowsSettings><dpiAware>false</dpiAware></windowsSettings>\
-                   </application></assembly>";
-        let made = merge(Some(own), &[]).unwrap();
-        assert!(
-            !made.contains("PerMonitorV2"),
-            "the app's choice holds: {made}"
-        );
+        let own = app(&format!(
+            "<application xmlns='{V3}'><windowsSettings><dpiAware xmlns='{SETTINGS_2005}'>false\
+             </dpiAware></windowsSettings></application>"
+        ));
+        let made = with(&own).unwrap();
+        assert_eq!(parts(&made), [1, 1, 0, 3], "the app's choice holds: {made}");
     }
 
     /// `alu winui stage` may meet a program that `build.rs` prepared.
     #[test]
     fn merging_again_changes_nothing() {
-        let once = merge(None, &servers(FRAGMENT)).unwrap();
-        assert_eq!(merge(Some(&once), &servers(FRAGMENT)).unwrap(), once);
+        for own in [None, Some(OWN)] {
+            let once = merge(own, &some(), Arch::X64).unwrap();
+            assert_eq!(with(&once).unwrap(), once);
+        }
+    }
+
+    /// Windows does not see them, so they do not count: in a comment, of
+    /// another namespace, or in another place.
+    #[test]
+    fn a_setting_windows_does_not_see_does_not_count() {
+        for inside in [
+            "<!-- <dpiAwareness/> <supportedOS/> -->".to_string(),
+            "<x:dpiAwareness xmlns:x='urn:other'>PerMonitor</x:dpiAwareness>".into(),
+            format!("<dpiAwareness xmlns='{SETTINGS_2016}'>PerMonitor</dpiAwareness>"),
+            format!("<supportedOS xmlns='{COMPATIBILITY}' Id='{WINDOWS_10}'/>")
+                .replace("8e0f", "0000"),
+            "<assemblyIdentity name='Microsoft.Windows.Common-controls'/>".into(),
+        ] {
+            let made = with(&app(&inside)).unwrap();
+            assert_eq!(parts(&made), [1, 1, 1, 3], "{made}");
+        }
     }
 
     #[test]
-    fn a_commented_setting_does_not_count() {
-        let app = "<assembly><!-- <dpiAwareness/> <supportedOS/> --></assembly>";
-        let made = merge(Some(app), &[]).unwrap();
-        assert!(made.contains(">PerMonitorV2<") && made.contains("{8e0f7a12"));
+    fn an_empty_and_a_prefixed_manifest_are_fine() {
+        let made = with(&format!(
+            "<assembly xmlns='{V1}' manifestVersion='1.0' />\n"
+        ))
+        .unwrap();
+        assert_eq!(parts(&made), [1, 1, 1, 3]);
+        assert!(made.ends_with("</assembly>\n"), "{made}");
+        let made = with(&format!("<v1:assembly xmlns:v1='{V1}'></v1:assembly >\n")).unwrap();
+        assert!(made.ends_with("</v1:assembly >\n") && parts(&made) == [1, 1, 1, 3]);
+        let made = with(&format!(
+            "<v1:assembly xmlns:v1='{V1}'/><!-- </assembly> -->"
+        ))
+        .unwrap();
+        assert!(
+            made.ends_with("</v1:assembly><!-- </assembly> -->"),
+            "{made}"
+        );
     }
 
     #[test]
-    fn a_prefixed_manifest_is_fine_and_another_file_is_not() {
-        let app =
-            "\u{feff}<v1:assembly xmlns:v1='urn:schemas-microsoft-com:asm.v1'></v1:assembly >\n";
-        let made = merge(Some(app), &servers(FRAGMENT)).unwrap();
-        assert!(made.ends_with("</v1:assembly >\n") && made.contains("A.Two"));
-        assert!(merge(Some("<html></html>"), &[]).is_err());
-        assert!(merge(Some(""), &[]).is_err());
+    fn what_is_no_manifest_is_refused() {
+        for other in [
+            "",
+            "<html></html>",
+            "<assembly></assembly>",
+            "<assembly xmlns='urn:schemas-microsoft-com:asm.v1'><unclosed></assembly>",
+            "<assembly xmlns='urn:schemas-microsoft-com:asm.v1'><x:y/></assembly>",
+        ] {
+            assert!(with(other).is_err(), "{other}");
+        }
+    }
+
+    /// Each is said, with both sides where there are two.
+    #[test]
+    fn what_does_not_go_with_winui_is_an_error() {
+        let class = |file: &str, class: &str, model: &str| {
+            app(&format!(
+                "<file name='{file}' xmlns='{V3}'><activatableClass name='{class}' \
+                 threadingModel='{model}' xmlns='{WINRT}'/></file>"
+            ))
+        };
+        let controls = OWN.replace("version=\"6.0.0.0\"", "version=\"5.82.0.0\"");
+        let token = OWN.replace("6595b64144ccf1df", "0000000000000000");
+        for (own, says) in [
+            (class("Old.dll", "A.One", "both"), &["Old.dll", "A.dll"][..]),
+            (class("A.dll", "A.One", "sta"), &["\"sta\"", "\"both\""]),
+            // A part of the DLL's classes: from another version.
+            (class("a.DLL", "A.One", "both"), &["A.dll"]),
+            (class("B.dll", "B.Two", "both"), &["B.dll"]),
+            (controls, &["5.82.0.0", "version 6"]),
+            (token, &["0000000000000000"]),
+            (OWN.replace("8e0f7a12", "4a2f28e3"), &["Windows 10"]),
+        ] {
+            let error = with(&own).unwrap_err();
+            assert!(says.iter().all(|s| error.contains(s)), "{error}");
+        }
+        // Another class of the app's own is none of these.
+        let made = with(&class("Own.dll", "Own.Class", "both")).unwrap();
+        assert_eq!(parts(&made), [1, 1, 1, 3]);
+    }
+
+    #[test]
+    fn other_encodings_are_refused_and_never_no_manifest() {
+        let wide: Vec<u8> = OWN.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let marked: Vec<u8> = [0xff, 0xfe].into_iter().chain(wide.clone()).collect();
+        for bytes in [&wide[..], &marked, b"<a>\xe4</a>"] {
+            assert!(text(bytes).unwrap_err().contains("UTF-8"));
+        }
+        for name in ["UTF-16", "windows-1252"] {
+            let said = format!("<?xml version='1.0' encoding = '{name}' ?><assembly/>");
+            assert!(text(said.as_bytes()).unwrap_err().contains(name));
+        }
+        assert_eq!(text(OWN.as_bytes()).unwrap(), OWN);
+        assert_eq!(text("\u{feff}<a/>".as_bytes()).unwrap(), "<a/>");
     }
 }

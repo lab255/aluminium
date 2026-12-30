@@ -32,7 +32,3 @@ windows = { workspace = true, features = [
 # from a XAML class (`Application`).
 windows-core = "0.101"
 windows-collections = "0.101"
-
-[dev-dependencies]
-aluminium-winui-setup = { path = "../aluminium-winui-setup", version = "0.1" }
-windows-bindgen = "0.104"

@@ -61,8 +61,8 @@ fn newest_for(tools: &Path, processor: &str) -> Option<PathBuf> {
         .map(|(_, tool)| tool)
 }
 
-/// The merged index of `parts`.
-pub(crate) fn merge(makepri: &Path, parts: &[PathBuf]) -> Result<Vec<u8>> {
+/// The merged index of `parts`, by their names.
+pub(crate) fn merge(makepri: &Path, parts: &[(&str, &[u8])]) -> Result<Vec<u8>> {
     let work = std::env::temp_dir().join(format!("aluminium-winui-pri-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     let merged = merge_in(&work, makepri, parts);
@@ -70,28 +70,26 @@ pub(crate) fn merge(makepri: &Path, parts: &[PathBuf]) -> Result<Vec<u8>> {
     merged
 }
 
-fn merge_in(work: &Path, makepri: &Path, parts: &[PathBuf]) -> Result<Vec<u8>> {
+fn merge_in(work: &Path, makepri: &Path, parts: &[(&str, &[u8])]) -> Result<Vec<u8>> {
     let failed = |path: &Path| {
         let path = path.to_path_buf();
         move |error| Error::File(path, error)
     };
     fs::create_dir_all(work).map_err(failed(work))?;
+    let write = |name: &str, content: &[u8]| {
+        let file = work.join(name);
+        fs::write(&file, content).map_err(failed(&file))
+    };
     // By their names, in one order, so that the result depends on nothing
     // of this computer.
     let mut names: Vec<&str> = Vec::new();
-    for part in parts {
-        let name = part.file_name().and_then(|n| n.to_str());
-        let name = name.expect("a name from pin/files.txt");
-        fs::copy(part, work.join(name)).map_err(failed(part))?;
+    for (name, content) in parts {
+        write(name, content)?;
         names.push(name);
     }
     names.sort_unstable();
-    let write = |name: &str, text: &str| {
-        let file = work.join(name);
-        fs::write(&file, text).map_err(failed(&file))
-    };
-    write("parts.resfiles", &(names.join("\r\n") + "\r\n"))?;
-    write("priconfig.xml", CONFIG)?;
+    write("parts.resfiles", (names.join("\r\n") + "\r\n").as_bytes())?;
+    write("priconfig.xml", CONFIG.as_bytes())?;
     let output = Command::new(makepri)
         .current_dir(work)
         .args(["new", "/pr", ".", "/cf", "priconfig.xml"])
@@ -150,6 +148,43 @@ mod tests {
         assert_eq!(newest_for(&folder, "x64"), Some(new));
         assert_eq!(newest_for(&folder, "arm64"), None);
         assert!(newest(&folder).is_some());
+    }
+
+    /// The pin has one hash for the file, whichever Windows SDK made it.
+    #[test]
+    #[ignore = "downloads the runtime: .github/scripts/winui-reference.sh"]
+    fn every_windows_sdk_makes_the_same_file() {
+        use crate::fetch::{sha256_of, Source};
+        use crate::pin::{Pin, RESOURCES};
+        use crate::{Arch, Setup};
+        let pin = Pin::of(Arch::X64);
+        let source = Source::nuget(Setup::new().cache).unwrap();
+        let mut parts = Vec::new();
+        for package in &pin.packages {
+            let all = Setup::new();
+            let files = source.package(package, |folder| all.of_package(&pin, package, folder));
+            parts.extend(files.unwrap().0);
+        }
+        parts.retain(|(path, _)| path.ends_with(".pri"));
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|(path, bytes)| (*path, &bytes[..]))
+            .collect();
+        let hash = pin.files.iter().find(|(file, _)| file.path == RESOURCES);
+        let hash = hash.unwrap().1;
+        // bin/<version>/<processor>/makepri.exe
+        let newest = makepri().unwrap();
+        let tools = newest.ancestors().nth(3).unwrap();
+        let mut other = Vec::new();
+        for version in fs::read_dir(tools).unwrap() {
+            let tool = version.unwrap().path().join("x64").join("makepri.exe");
+            if tool.is_file() {
+                let made = sha256_of(&merge(&tool, &parts).unwrap());
+                println!("{}: {made}", tool.display());
+                other.extend((made != hash).then_some(tool));
+            }
+        }
+        assert!(other.is_empty(), "not the pin's {hash}: {other:?}");
     }
 
     #[test]

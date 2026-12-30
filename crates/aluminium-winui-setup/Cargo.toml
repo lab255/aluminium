@@ -6,12 +6,23 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+# Named one by one: a runtime that was staged in this folder never gets into
+# the published crate.
+include = [
+    "/src/**/*.rs",
+    "/pin/files.txt",
+    "/pin/packages.txt",
+    "/pin/sha256.txt",
+    "/tests/reference/app.manifest",
+    "/tests/reference/differences.txt",
+]
 
 [features]
 # Fetching and staging: for a build script and for `alu`. A program that only
 # checks its own runtime (`check`) goes without, and has no dependency.
 default = ["stage"]
-stage = ["dep:sha2"]
+stage = ["dep:roxmltree", "dep:sha2"]
 
 [dependencies]
+roxmltree = { version = "0.21", optional = true }
 sha2 = { version = "0.10", optional = true }

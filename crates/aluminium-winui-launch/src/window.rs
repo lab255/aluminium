@@ -215,10 +215,11 @@ fn modules() -> Outcome<()> {
             unsafe { GetModuleFileNameExW(Some(GetCurrentProcess()), Some(module), &mut name) };
         let path = PathBuf::from(String::from_utf16_lossy(&name[..length as usize]));
         println!("module {}", path.display());
-        let lower = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
-        if lower(&path).starts_with(&lower(&own)) {
+        // Folder by folder: `C:\app2` is not in `C:\app`.
+        let lower = |p: &std::path::Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        if lower(&path).starts_with(lower(&own)) {
             beside += 1;
-        } else if !lower(&path).starts_with(&lower(&system)) {
+        } else if !lower(&path).starts_with(lower(&system)) {
             return Err(format!("{} is of another installation", path.display()).into());
         }
     }

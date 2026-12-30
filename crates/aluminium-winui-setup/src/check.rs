@@ -4,7 +4,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::pin::{self, Arch, RESOURCES};
+use crate::pin::{self, Arch, ENGLISH, LIST};
 
 /// Why this program cannot use WinUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,13 +69,18 @@ impl fmt::Display for Unusable {
 
 impl std::error::Error for Unusable {}
 
-/// Whether the runtime of the pin is beside this program and its manifest
-/// names the runtime's classes.
+/// Whether the runtime of the pin is beside this program, and whether its
+/// manifest names WinUI's application class.
 ///
-/// Cheap: it asks for the size of some thirty files and looks up one name.
-/// It reads no file, loads no DLL and starts nothing. So it does not find a
-/// file of the right size with wrong bytes, nor does it say that WinUI will
-/// start.
+/// It looks at names and sizes: every DLL, `resources.pri` and the other
+/// files XAML reads, and WinUI's texts in English and in every language that
+/// `winui-files.txt`, the list the stage wrote, has. It asks Windows for one
+/// class of the manifest. So it finds a file that was not shipped, was cut
+/// short or is of another version. It does **not** find a file of the right
+/// size with wrong bytes, or a manifest that names other classes wrongly,
+/// and it is no promise that WinUI starts. The licences are not looked at.
+///
+/// Cheap: it loads no DLL and starts nothing, and reads one short list.
 ///
 /// # Errors
 ///
@@ -101,7 +106,14 @@ fn check_files(folder: &Path, arch: Arch) -> Result<(), Unusable> {
         Ok(found) if found.is_file() => Ok(found.len()),
         _ => Err(Unusable::Missing(file.to_path_buf())),
     };
-    for expected in pin::files(arch) {
+    let list = folder.join(LIST);
+    let staged = std::fs::read_to_string(&list).map_err(|_| Unusable::Missing(list))?;
+    let is_staged = |path: &str| staged.lines().any(|line| line == path);
+    for expected in pin::files(arch).filter(|f| !f.is_notice()) {
+        let needed = expected.language().is_none_or(|l| l == ENGLISH);
+        if !needed && !is_staged(expected.path) {
+            continue;
+        }
         let file = folder.join(expected.path);
         let size = size(&file)?;
         if size != expected.size {
@@ -112,12 +124,7 @@ fn check_files(folder: &Path, arch: Arch) -> Result<(), Unusable> {
             });
         }
     }
-    // Made while staging, so its size is not the pin's to say.
-    let resources = folder.join(RESOURCES);
-    match size(&resources)? {
-        0 => Err(Unusable::Missing(resources)),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// Whether the activation context, which Windows makes from the program's
@@ -182,16 +189,23 @@ mod tests {
     use super::*;
     use crate::scratch::Scratch;
 
+    /// English and German alone, as `alu winui stage --languages de-DE`.
+    fn staged(arch: Arch) -> impl Iterator<Item = pin::File> {
+        pin::files(arch).filter(|f| f.language().is_none_or(|l| [ENGLISH, "de-DE"].contains(&l)))
+    }
+
     fn runtime(arch: Arch) -> Scratch {
         let folder = Scratch::new();
-        for file in pin::files(arch) {
+        let mut list = String::new();
+        for file in staged(arch) {
             let path = folder.join(file.path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             // Sparse: the size is all that counts.
             let made = std::fs::File::create(path).unwrap();
             made.set_len(file.size).unwrap();
+            list += &format!("{}\n", file.path);
         }
-        std::fs::write(folder.join(RESOURCES), "made").unwrap();
+        std::fs::write(folder.join(LIST), list).unwrap();
         folder
     }
 
@@ -205,8 +219,11 @@ mod tests {
     #[test]
     fn every_file_that_is_missing_is_named() {
         let folder = runtime(Arch::X64);
-        let all = pin::files(Arch::X64).map(|f| f.path);
-        for path in all.chain([RESOURCES]) {
+        let all = staged(Arch::X64).filter(|f| !f.is_notice());
+        let all: Vec<_> = all.map(|f| f.path).chain([LIST]).collect();
+        assert!(all.contains(&pin::RESOURCES));
+        assert_eq!(all.iter().filter(|p| p.starts_with("de-DE/")).count(), 2);
+        for path in all {
             let file = folder.join(path);
             let aside = folder.join("aside");
             std::fs::rename(&file, &aside).unwrap();
@@ -228,11 +245,13 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_resource_file_is_as_good_as_none() {
+    fn a_resource_file_of_another_size_is_refused() {
         let folder = runtime(Arch::X64);
-        std::fs::write(folder.join(RESOURCES), "").unwrap();
-        let error = check_files(&folder, Arch::X64).unwrap_err();
-        assert_eq!(error, Unusable::Missing(folder.join(RESOURCES)));
+        for size in [0, 1] {
+            std::fs::write(folder.join(pin::RESOURCES), vec![0; size]).unwrap();
+            let error = check_files(&folder, Arch::X64).unwrap_err();
+            assert!(matches!(error, Unusable::Other { .. }), "{error}");
+        }
     }
 
     #[test]
