@@ -10,7 +10,7 @@ use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind};
 use aluminium_core::view::{
     show_modal_overlay, Dyn, ModalOverlay, ModalToolbar, OverlayHandle, OverlayPlacement,
 };
-use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_core::{AlertOptions, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -1337,7 +1337,9 @@ fn a_dialog_may_leave_the_toolbar_alive() {
                     let text = || Text::new("Notice").into();
                     NOTICE.set(Some(show_modal_overlay(OverlayPlacement::Center, text)));
                 });
-                over.into()
+                let ask =
+                    Button::new("Ask").on_click(|| show_alert(AlertOptions::new("Sure?"), |_| ()));
+                Column::new().child(over).child(ask).into()
             };
             ModalOverlay::new(OverlayPlacement::Center, inside)
                 .toolbar(ModalToolbar::Active)
@@ -1402,6 +1404,15 @@ fn a_dialog_may_leave_the_toolbar_alive() {
     handle.run_on_ui(close).expect("it closes");
     driver.pump(SETTLE);
     assert_eq!(enabled(&driver), [true, true, false, false]);
+    assert_eq!(act(&mut driver), ["delete", "pin", "pin"]);
+    // The dialog's choice is not the alert's.
+    driver.hold_next_alert();
+    click(&mut driver, "Ask");
+    driver.run_for(SETTLE);
+    let sheet = window.attachedSheet().expect("the alert is up");
+    assert_eq!(act(&mut driver), [""; 0]);
+    window.endSheet(&sheet);
+    driver.run_for(SETTLE);
     assert_eq!(act(&mut driver), ["delete", "pin", "pin"]);
 }
 

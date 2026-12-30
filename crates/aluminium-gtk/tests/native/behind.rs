@@ -10,7 +10,7 @@ use aluminium_core::protocol::Mutation;
 use aluminium_core::view::{
     show_modal_overlay, ModalOverlay, ModalToolbar, OverlayHandle, OverlayPlacement,
 };
-use aluminium_core::{Rgba, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{AlertOptions, Rgba, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -705,7 +705,9 @@ fn a_toolbar_a_dialog_leaves_alive() {
                     let notice = || Text::new("Notice").into();
                     NOTICE.set(Some(show_modal_overlay(OverlayPlacement::Center, notice)));
                 });
-                another.into()
+                let ask =
+                    Button::new("Ask").on_click(|| show_alert(AlertOptions::new("Sure?"), |_| ()));
+                Column::new().child(another).child(ask).into()
             };
             ModalOverlay::new(OverlayPlacement::Center, inside)
                 .toolbar(ModalToolbar::Active)
@@ -784,6 +786,14 @@ fn a_toolbar_a_dialog_leaves_alive() {
     driver.flush();
     driver.pump(SETTLE);
     assert_eq!(sensitive(), [true, true, false, false, true]);
+    assert_eq!(act(&mut driver), all);
+    // The dialog's choice is not the alert's.
+    press(&mut driver, "Ask");
+    let asked = driver.alerts();
+    assert_eq!(asked.len(), 1, "the alert is up");
+    assert_eq!(act(&mut driver), [""; 0]);
+    driver.respond_to_alert(asked[0].0, Some(0)).expect("OK");
+    driver.pump(SETTLE);
     assert_eq!(act(&mut driver), all);
 }
 
