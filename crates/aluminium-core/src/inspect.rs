@@ -683,7 +683,9 @@ pub trait BackendTestDriver {
 
     /// Each frame drawn of table or cell grid `id` since the last call, in
     /// order: for a table, each visible row's id (or a placeholder), its
-    /// position and its title; for a grid, the revision shown.
+    /// position and its title; for a grid, the revision shown. A native
+    /// table keeps the last 3,072 frames at least, and no more than 4,096:
+    /// ask more often for all of them. The headless reference keeps all.
     fn presented(&mut self, id: WidgetId) -> DriverResult<Vec<PresentedFrame>> {
         let _ = id;
         Err(missing_hook("presented"))
