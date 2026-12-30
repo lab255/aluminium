@@ -587,7 +587,7 @@ fn a_toolbar_button_is_set_aside() {
 /// What the app changes in the toolbar behind a dialog shows once that is
 /// gone; the primary menu closes, and its toolbar items run nothing.
 fn the_toolbar_follows_the_app_behind_a_dialog() {
-    let (on, more) = (signal(false), signal(false));
+    let (on, more, menu_too) = (signal(false), signal(false), signal(true));
     let ran: Rc<Cell<u32>> = Rc::default();
     let runs = ran.clone();
     let content = || {
@@ -603,8 +603,11 @@ fn the_toolbar_follows_the_app_behind_a_dialog() {
         let export = ToolbarItem::button("Export").placement(ToolbarPlacement::Secondary);
         let bar = Toolbar::new()
             .item(ToolbarItem::button("One").enabled(on))
-            .item(ToolbarItem::button("Two").enabled(move || !on.get()))
-            .item(export.on_action(move || runs.set(runs.get() + 1)));
+            .item(ToolbarItem::button("Two").enabled(move || !on.get()));
+        let bar = match menu_too.get() {
+            true => bar.item(export.on_action(move || runs.set(runs.get() + 1))),
+            false => bar,
+        };
         match more.get() {
             true => bar.item(ToolbarItem::button("Three")),
             false => bar,
@@ -619,12 +622,12 @@ fn the_toolbar_follows_the_app_behind_a_dialog() {
     };
     assert_eq!(sensitive(&driver), [false, true]);
     let primary = driver.primary_menu(MAIN).expect("a primary menu");
-    let export = || {
+    let export = |primary: &gtk4::MenuButton| {
         let action = |id: u32| format!("tb.item-{id}");
-        let run = |id| WidgetExt::activate_action(&primary, &action(id), None).is_ok();
+        let run = |id| WidgetExt::activate_action(primary, &action(id), None).is_ok();
         assert!((0..50).any(run), "no action");
     };
-    export();
+    export(&primary);
     assert_eq!(ran.get(), 1);
     primary.popup();
     driver.pump(SETTLE);
@@ -636,24 +639,51 @@ fn the_toolbar_follows_the_app_behind_a_dialog() {
     let open = all.find(|(_, k)| *k == WidgetKind::Button).unwrap().0;
     let open = driver.native_widget(open).unwrap();
     let open = find(&open, &|w| w.is::<gtk4::Button>()).expect("a button");
-    open.downcast::<gtk4::Button>().unwrap().emit_clicked();
+    let open = open.downcast::<gtk4::Button>().unwrap();
+    open.emit_clicked();
     driver.pump(SETTLE);
     assert!(!menu.is_visible());
     assert!(!primary.is_sensitive());
-    export();
+    export(&primary);
     assert_eq!(ran.get(), 1);
     on.set(true);
     more.set(true);
     driver.flush();
     driver.pump(SETTLE);
     assert_eq!(sensitive(&driver), [false; 3]);
+    for there in [false, true] {
+        menu_too.set(there);
+        driver.flush();
+        driver.pump(SETTLE);
+        assert_eq!(driver.primary_menu(MAIN).is_some(), there);
+    }
+    let primary = driver.primary_menu(MAIN).expect("a new one");
+    assert!(!primary.is_sensitive());
     NOTICE.take().expect("the notice").close();
     driver.flush();
     driver.pump(SETTLE);
     assert_eq!(sensitive(&driver), [true, false, true]);
     assert!(primary.is_sensitive());
-    export();
+    export(&primary);
     assert_eq!(ran.get(), 2);
+
+    // The focus does not come back to what the app has disabled.
+    let widgets = driver.toolbar_widgets(MAIN).into_iter();
+    let mut buttons = widgets.filter_map(|(_, w)| w?.downcast::<gtk4::Button>().ok());
+    let one = buttons.next().expect("a button");
+    assert!(one.grab_focus());
+    driver.pump(SETTLE);
+    open.emit_clicked();
+    driver.pump(SETTLE);
+    on.set(false);
+    driver.flush();
+    NOTICE.take().expect("the notice").close();
+    driver.flush();
+    driver.pump(SETTLE);
+    let focus = driver
+        .window(MAIN)
+        .and_then(|w| gtk4::prelude::RootExt::focus(&w));
+    assert_eq!(focus, None);
 }
 
 /// Neither needs the focus.

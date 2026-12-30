@@ -570,7 +570,7 @@ fn a_dialog_refuses_assistive_input_behind_it() {
     COVER.with(|c| c.take()).expect("the notice").close();
     driver.flush();
     driver.pump(SETTLE);
-    assert_eq!(held(&driver), before);
+    assert_eq!(values(&driver), before);
     assistive_input(&mut driver);
     let mut now = logged();
     now.sort();

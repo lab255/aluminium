@@ -796,9 +796,7 @@ pub(crate) fn sync_covered(shared: &Shared, covered: bool) {
     }
     drop(state);
     for button in menus {
-        if covered {
-            button.popdown();
-        }
+        // An open menu closes as its button is disabled.
         super::pointer::set_sensitive(&button, !covered);
     }
 }

@@ -207,8 +207,9 @@ fn usable(shared: &Shared, window: &gtk4::Window, aside: &SetAside) -> Option<gt
     let usable = view.root().is_some_and(|root| root == *window)
         && match aside.widget {
             Some(id) => view.is_sensitive() && may_keep_focus(shared, id),
-            // The whole toolbar is insensitive under the modal surface.
-            None => view.is_mapped() && enabled_in_toolbar(shared, aside.window, &view),
+            // In the toolbar, all insensitive under the modal surface: what
+            // the app disabled there does not take the focus as it is given.
+            None => view.is_mapped(),
         };
     usable.then_some(view)
 }
@@ -284,21 +285,6 @@ fn may_keep_focus(shared: &Shared, id: WidgetId) -> bool {
                 .all(|w| w.is_visible())
         };
         (unheard.contains(&entry.kind) && shown()) || focus::can_take_focus(entry)
-    })
-}
-
-/// Whether `view`, in the header bar of `window`, is or is in an item the app
-/// has enabled, or is no item of its own.
-fn enabled_in_toolbar(shared: &Shared, window: WindowId, view: &gtk4::Widget) -> bool {
-    let state = shared.state.borrow();
-    let entry = state.windows.get(&window);
-    entry.is_some_and(|entry| {
-        let mut items = entry.chrome.items().into_iter();
-        let of = |(_, item): &(_, ItemWidget)| {
-            let item = item.widget();
-            item.is_some_and(|item| item == *view || view.is_ancestor(&item))
-        };
-        items.find(of).is_none_or(|(item, _)| item.enabled)
     })
 }
 

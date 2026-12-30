@@ -593,23 +593,32 @@ impl Shared {
     /// As an alert goes up and after each batch under it, or with a modal
     /// surface over something: what a refused action restores.
     pub(super) fn remember_control_values(&self) {
-        let covered = self.covered();
-        let mut st = self.state.borrow_mut();
         let mut blocked = BlockedValues::default();
-        if st.app_alert.is_some() || !st.sheets_up.is_empty() || !covered.is_empty() {
-            for (&id, entry) in &st.widgets {
-                if !covered.contains(&id) && !st.blocks(entry.view().window()) {
-                    continue;
-                }
-                if let Some(value) = control_value(&entry.widget) {
-                    blocked.values.insert(id, value);
-                }
-                if let Some(text) = super::text::native_text(&entry.widget) {
-                    blocked.texts.insert(id, text);
+        let mut others = Vec::new();
+        let modal = self.may_have_modal();
+        {
+            let st = self.state.borrow();
+            if modal || st.app_alert.is_some() || !st.sheets_up.is_empty() {
+                for (&id, entry) in &st.widgets {
+                    let value = control_value(&entry.widget);
+                    let text = super::text::native_text(&entry.widget);
+                    // Most widgets hold neither.
+                    if value.is_none() && text.is_none() {
+                        continue;
+                    }
+                    if !st.blocks(entry.view().window()) {
+                        others.push(id);
+                    }
+                    blocked.values.extend(value.map(|value| (id, value)));
+                    blocked.texts.extend(text.map(|text| (id, text)));
                 }
             }
         }
-        st.blocked_values = blocked;
+        for id in self.not_covered(others) {
+            blocked.values.remove(&id);
+            blocked.texts.remove(&id);
+        }
+        self.state.borrow_mut().blocked_values = blocked;
     }
 
     /// Put the text input `object`, whose edit was refused, back.

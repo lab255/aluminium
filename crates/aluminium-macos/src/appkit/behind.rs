@@ -129,7 +129,7 @@ impl Shared {
 
     /// Whether `window` shows a modal surface.
     fn has_modal(&self, window: &NSWindow) -> bool {
-        !self.modals.borrow().is_empty() && self.topmost_modal(window).is_some()
+        self.may_have_modal() && self.topmost_modal(window).is_some()
     }
 
     /// Whether widget `id` of `window` (`None`: its toolbar) is behind a modal
@@ -164,26 +164,24 @@ impl Shared {
         outer
     }
 
-    /// The widgets behind the modal surfaces of all windows.
-    pub(super) fn covered(&self) -> HashSet<WidgetId> {
-        if self.modals.borrow().is_empty() {
-            return HashSet::new();
+    /// Whether a window may show a modal surface.
+    pub(super) fn may_have_modal(&self) -> bool {
+        !self.modals.borrow().is_empty()
+    }
+
+    /// Those of the widgets `ids` that no modal surface is over.
+    pub(super) fn not_covered(&self, mut ids: Vec<WidgetId>) -> Vec<WidgetId> {
+        if ids.is_empty() || !self.may_have_modal() {
+            return ids;
         }
-        let (windows, all) = {
+        let windows: Vec<_> = {
             let st = self.state.borrow();
-            let windows = st.windows.values().map(|w| w.window.clone());
-            let all = st.widgets.keys().copied();
-            (windows.collect::<Vec<_>>(), all.collect::<Vec<_>>())
+            st.windows.values().map(|w| w.window.clone()).collect()
         };
-        let before = windows.iter().filter(|window| self.has_modal(window));
-        let before: HashSet<_> = before.flat_map(|w| self.before_modal(w)).collect();
-        if before.is_empty() {
-            return before;
-        }
-        let covered = all.into_iter();
-        covered
-            .filter(|id| before.contains(&self.outermost(*id)))
-            .collect()
+        let behind = windows.iter().flat_map(|w| self.before_modal(w));
+        let behind: HashSet<_> = behind.collect();
+        ids.retain(|id| !behind.contains(&self.outermost(*id)));
+        ids
     }
 
     /// Enable the toolbars nothing is over any more, or (`covered`) disable

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind};
 use aluminium_core::view::{show_modal_overlay, Dyn, OverlayHandle, OverlayPlacement};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
@@ -13,7 +14,7 @@ use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSButton, NSColorWell, NSControlStateValueOff,
+    NSAccessibility, NSApplication, NSButton, NSColorPanel, NSColorWell, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextDidChangeNotification, NSEventModifierFlags, NSMenu,
     NSMenuItem, NSPopUpButton, NSSearchToolbarItem, NSSlider, NSStepper, NSSwitch, NSTableView,
     NSTextField, NSTextInputClient, NSTextView, NSView, NSWindow, NSWindowButton,
@@ -999,10 +1000,11 @@ fn inside<T: objc2::DowncastTarget>(root: &NSView) -> Option<Retained<T>> {
 /// each keeps its value: what an assistive app presses, steps, selects and
 /// writes. It works again after.
 fn assistive_input_changes_nothing_behind_a_dialog() {
-    use aluminium_core::components::content::{Cell, Table, TableColumn};
+    use aluminium_core::components::content::{Cell, SortOrder, Table, TableColumn};
     let log: Rc<RefCell<Vec<String>>> = Rc::default();
     let logs = log.clone();
     let selected = signal(Some(1u32));
+    let sort = signal(None::<SortOrder>);
     let behind = move || {
         let logs = logs.clone();
         let say = move |what: &'static str| {
@@ -1015,10 +1017,17 @@ fn assistive_input_changes_nothing_behind_a_dialog() {
                 move |_| say()
             }};
         }
+        let in_cell = say("cell");
         let table = Table::new(|| (0..4u32).collect(), |i: &u32| *i)
             .label("rows")
-            .column(TableColumn::new("a", "A", |i: &u32| {
-                Cell::text(format!("Row {i}"))
+            .sort(sort)
+            .column(
+                TableColumn::new("a", "A", |i: &u32| Cell::text(format!("Row {i}")))
+                    .sort_by(|a: &u32, b: &u32| a.cmp(b)),
+            )
+            .column(TableColumn::new("b", "B", move |i: &u32| {
+                let (name, press) = (format!("Cell {i}"), in_cell.clone());
+                Cell::view(move || Button::new(name.clone()).on_click(press.clone()))
             }))
             .selection(selected);
         Column::new()
@@ -1067,11 +1076,11 @@ fn assistive_input_changes_nothing_behind_a_dialog() {
                     .child(Text::new("card")),
             )
             .child(ColorPicker::new(signal(aluminium_core::Rgba::rgb(9, 9, 9))))
-            .child(Column::new().height(80.0).child(table))
+            .child(Column::new().height(160.0).child(table))
             .into()
     };
     let (mut driver, window) = covered(behind, || Text::new("Notice").into());
-    window.setContentSize(NSSize::new(600.0, 760.0));
+    window.setContentSize(NSSize::new(600.0, 840.0));
     driver.pump(SETTLE);
     let of = |driver: &MacosTestDriver, kind| driver.view(only(driver, kind)).expect("a view");
     let button = {
@@ -1099,6 +1108,10 @@ fn assistive_input_changes_nothing_behind_a_dialog() {
     let card = driver.view(labelled(&driver, "card")).expect("the card");
     let well: Retained<NSColorWell> = of(&driver, WidgetKind::ColorWell).downcast().unwrap();
     let rows: Retained<NSTableView> = inside(&of(&driver, WidgetKind::Table)).expect("a table");
+    let in_cell = {
+        let id = super::common::find_text(&driver, "Cell 1");
+        driver.view(id).expect("the button in a cell")
+    };
     let step = |value: f64| {
         stepper.setDoubleValue(value);
         // SAFETY: what the stepper does as it is stepped.
@@ -1129,6 +1142,13 @@ fn assistive_input_changes_nothing_behind_a_dialog() {
         }
         large.accessibilityPerformPress();
         card.accessibilityPerformPress();
+        in_cell.accessibilityPerformPress();
+        let column = rows.tableColumns().firstObject().expect("a column");
+        // SAFETY: what a press of the column's header sends.
+        unsafe {
+            let delegate = rows.delegate().expect("a delegate");
+            let _: () = msg_send![&*delegate, tableView: &*rows, didClickTableColumn: &*column];
+        }
         well.accessibilityPerformPress();
         rows.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(3), false);
         driver.pump(SETTLE);
@@ -1148,18 +1168,21 @@ fn assistive_input_changes_nothing_behind_a_dialog() {
     assert!(!well.isActive());
     assert_eq!(rows.selectedRow(), 1);
     assert_eq!(selected.get_untracked(), Some(1));
+    assert_eq!(sort.get_untracked(), None);
     click(&mut driver, "Done");
     let through = act(&mut driver);
     let all = [
         "button", "check", "switch", "slider", "number", "text", "secure", "area", "select",
-        "radio", "card",
+        "radio", "card", "cell",
     ];
     for what in all {
         assert!(through.iter().any(|t| t == what), "{what} of {through:?}");
     }
     assert!(well.isActive());
     well.deactivate();
+    NSColorPanel::sharedColorPanel(MainThreadMarker::new().unwrap()).close();
     assert_eq!(selected.get_untracked(), Some(3));
+    assert_eq!(sort.get_untracked(), Some(SortOrder::ascending("a")));
 }
 
 /// A toolbar button and a toggle run nothing behind a dialog, and the search
@@ -1195,7 +1218,11 @@ fn the_toolbar_does_nothing_behind_a_dialog() {
     let window = make_key(&mut driver, WindowId(1));
     let item = |driver: &MacosTestDriver, title: &str| {
         let model = driver.toolbar_model(WindowId(1)).into_iter();
-        let mut ids = model.filter(|i| i.title == title).map(|i| i.id);
+        let is = |i: &NativeToolbarItem| match &i.kind {
+            ToolbarItemKind::Search { placeholder } => placeholder == title,
+            _ => i.title == title,
+        };
+        let mut ids = model.filter(is).map(|i| i.id);
         let id = ids.next().expect("the item");
         (
             id,
@@ -1204,26 +1231,19 @@ fn the_toolbar_does_nothing_behind_a_dialog() {
                 .expect("its native item"),
         )
     };
-    let (delete, delete_native) = item(&driver, "Delete");
-    let (pin, pin_native) = item(&driver, "Pin");
-    let toggle = pin_native.view().unwrap().downcast::<NSButton>().unwrap();
-    let find = item(&driver, "Find").1.downcast::<NSSearchToolbarItem>();
-    let find = find.expect("a search item").searchField();
-    window.makeFirstResponder(Some(&find));
-    driver.pump(SETTLE);
-    press(&mut driver, &window, "a", 0, PLAIN);
-    press(&mut driver, &window, "b", 11, PLAIN);
-    assert_eq!(log.take(), ["find a", "find ab"]);
-    let editor = find.currentEditor().expect("its editor");
-    editor.setSelectedRange(NSRange::new(1, 0));
+    let toggle = |driver: &MacosTestDriver| {
+        let view = item(driver, "Pin").1.view().unwrap();
+        view.downcast::<NSButton>().unwrap()
+    };
     let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
     let act = |driver: &mut MacosTestDriver| {
-        driver
-            .click_toolbar_item(WindowId(1), delete)
-            .expect("a click");
-        driver
-            .click_toolbar_item(WindowId(1), pin)
-            .expect("a click");
+        for title in ["Delete", "Pin"] {
+            let id = item(driver, title).0;
+            let clicked = driver.click_toolbar_item(WindowId(1), id);
+            clicked.expect("a click");
+            driver.pump(SETTLE);
+        }
+        let (delete_native, toggle) = (item(driver, "Delete").1, toggle(driver));
         // What comes past the disabled look.
         // SAFETY: the items' own actions, each with its item as sender.
         unsafe {
@@ -1239,11 +1259,21 @@ fn the_toolbar_does_nothing_behind_a_dialog() {
         driver.pump(SETTLE);
         log.take()
     };
-
+    let ran = ["delete", "pin", "delete", "pin"];
+    assert_eq!(act(&mut driver), ran, "before");
+    let find = item(&driver, "Find").1.downcast::<NSSearchToolbarItem>();
+    let find = find.expect("a search item").searchField();
+    window.makeFirstResponder(Some(&find));
+    driver.pump(SETTLE);
+    press(&mut driver, &window, "a", 0, PLAIN);
+    press(&mut driver, &window, "b", 11, PLAIN);
+    assert_eq!(log.take(), ["find a", "find ab"]);
+    let editor = find.currentEditor().expect("its editor");
+    editor.setSelectedRange(NSRange::new(1, 0));
     click(&mut driver, "Open");
     assert!(nothing_focused(&window));
     assert_eq!(act(&mut driver), [""; 0], "behind the dialog");
-    assert_eq!(toggle.state(), NSControlStateValueOff);
+    assert_eq!(toggle(&driver).state(), NSControlStateValueOff);
     find.setStringValue(&NSString::from_str("set"));
     // SAFETY: the notification AppKit posts for an edit of the field.
     unsafe {
@@ -1253,25 +1283,39 @@ fn the_toolbar_does_nothing_behind_a_dialog() {
     assert_eq!(find.stringValue().to_string(), "ab");
     assert_eq!(log.take(), [""; 0]);
     let handle = driver.core().handle();
+    let close = || NOTICE.take().expect("the notice").close();
+    let titles = ["Delete", "Pin", "Later", "Find", "New"];
     handle.setter(&on).set(true);
-    handle.setter(&more).set(true);
     driver.pump(SETTLE);
-    for title in ["Delete", "Pin", "Later", "Find", "New"] {
+    for title in &titles[..4] {
         assert!(!item(&driver, title).1.isEnabled(), "{title}");
     }
-    assert!(!toggle.isEnabled() && !find.isEnabled());
-    let close = window.standardWindowButton(NSWindowButton::CloseButton);
-    assert!(close.expect("a close button").isEnabled());
-
-    let close = || NOTICE.take().expect("the notice").close();
+    assert!(!toggle(&driver).isEnabled() && !find.isEnabled());
+    let button = window.standardWindowButton(NSWindowButton::CloseButton);
+    assert!(button.expect("a close button").isEnabled());
     handle.run_on_ui(close).expect("it closes");
     driver.pump(SETTLE);
-    for title in ["Delete", "Pin", "Later", "Find", "New"] {
+    for title in &titles[..4] {
         assert!(item(&driver, title).1.isEnabled(), "{title}");
     }
     let editor = find.currentEditor().expect("the focus is back");
     assert_eq!(editor.selectedRange(), NSRange::new(1, 0));
-    assert_eq!(act(&mut driver), ["delete", "pin", "delete", "pin"]);
+    assert_eq!(act(&mut driver), ran);
+
+    // A toolbar the app builds behind the dialog is behind it too.
+    click(&mut driver, "Open");
+    handle.setter(&more).set(true);
+    driver.pump(SETTLE);
+    for title in titles {
+        assert!(!item(&driver, title).1.isEnabled(), "{title}, built again");
+    }
+    assert_eq!(act(&mut driver), [""; 0], "built again");
+    handle.run_on_ui(close).expect("it closes");
+    driver.pump(SETTLE);
+    for title in titles {
+        assert!(item(&driver, title).1.isEnabled(), "{title}, built again");
+    }
+    assert_eq!(act(&mut driver), ran);
 }
 
 /// A number typed, and what an input method composed in the search field,
