@@ -757,7 +757,8 @@ jobs:
   # layout), head against the base branch on the same runner, one after the
   # other. A benchmark fails when it is more than 50% slower with 95%
   # confidence, on each of three attempts (hosted runners vary by 10-30%;
-  # .github/scripts/bench-check.sh). The self-test then runs the same check
+  # .github/scripts/bench-check.sh); the base is measured again before the
+  # second and the third. The self-test then runs the same check
   # with every iteration's work doubled (ALUMINIUM_BENCH_SLOWDOWN=2) against
   # head: that must fail, or the check could not catch a 2x regression. Base has no benchmarks
   # before WS-7 Phase C, which the comparison reports and passes.
@@ -766,9 +767,11 @@ jobs:
     needs: plan
     if: needs.plan.outputs.bench == 'true'
     runs-on: ubuntu-26.04
-    # The rows bench runs about six times (base, head, the self-test's
-    # head and its three slowed attempts), 1.5-3 minutes each.
-    timeout-minutes: 50
+    # A pass over all benches takes about 5.5 minutes. Usually there are two
+    # (base and head, with their builds 19 minutes in all), on main four
+    # more for the self-test (22). A repeated attempt adds two (11), so at
+    # most about 65 minutes.
+    timeout-minutes: 80
     env:
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
       BENCH: cargo bench -p aluminium-testkit --bench list --locked --
@@ -830,6 +833,10 @@ jobs:
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # Before a repeated attempt; the base stays built.
+          MEASURE_BASE: .github/scripts/bench-base.sh "$BASE" ../base
         run: |
           if [[ -d target/criterion ]] && find target/criterion -path '*/base/estimates.json' | grep -q .; then
             case "${BASE_BENCH:-}" in
