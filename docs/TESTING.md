@@ -286,6 +286,11 @@ A native run opens windows and moves the pointer, so it only happens when
 asked for; `native_shadow` and `preset_metrics` go by the same variable. On
 macOS it needs an unsandboxed shell (a sandboxed process gets no
 window server). On Linux it needs `DISPLAY` (for example under `xvfb-run`).
+On Windows the scenarios that compose with an input method, and the tests of
+`aluminium-windows` that do, run in CI only and say that they are skipped
+elsewhere: with the first composition Windows writes the place of its own
+composition window into the user's registry
+(`HKCU\Software\Microsoft\CTF\CUAS`). `ALUMINIUM_TEST_COMPOSITION=1` runs them.
 `--list` lists the scenarios; other arguments filter by substring.
 
 **iOS.** From an Apple Silicon Mac with a simulator:

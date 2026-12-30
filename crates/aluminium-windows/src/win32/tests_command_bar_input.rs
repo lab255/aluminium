@@ -816,6 +816,9 @@ fn each_search_item_has_its_own_field() {
 #[test]
 fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let query = signal(String::new());
     let log = Log::default();
     let l = log.clone();
@@ -881,6 +884,46 @@ fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     // Return submits again once the composition is over.
     driver.key_press(W, Key::Enter, Modifiers::NONE).unwrap();
     assert_eq!(actions(&mut driver), [search]);
+}
+
+/// The composition in a search field is over when the focus leaves it, though
+/// the input method does not say so: the text is reported once, and what the
+/// app writes afterwards does not wait.
+#[test]
+fn a_composition_in_the_search_field_is_over_with_the_focus() {
+    let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
+    let query = signal(String::new());
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Ime", || Button::new("away").into())
+                .size(640.0, 200.0)
+                .toolbar(move || {
+                    let l = l.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::search("Find")
+                            .text(query)
+                            .on_change(move |t| l.borrow_mut().push(t)),
+                    )
+                }),
+        ),
+    );
+    let search = search_id(&driver);
+    driver.compose_in_toolbar_search(W, search, "ka").unwrap();
+    assert!(log.borrow().is_empty(), "provisional text is not reported");
+    let away = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(away, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(away));
+    assert_eq!(*log.borrow(), ["ka"]);
+    driver.core().handle().setter(&query).set("x".into());
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_search_text(W, search).as_deref(), Some("x"));
+    assert_eq!(*log.borrow(), ["ka"]);
 }
 
 /// The modal check fails closed: re-entered while the backend has its
@@ -965,6 +1008,9 @@ fn commits_on_leaving(driver: &Win32TestDriver, item: ToolbarItemId, result: Opt
 #[test]
 fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let handle = FocusHandle::new();
     let log = Log::default();
     let (l, h) = (log.clone(), handle.clone());
@@ -1017,6 +1063,9 @@ fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
 #[test]
 fn the_keyboard_stays_where_the_app_put_it_while_a_search_opens() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     for by_app in [false, true] {
         let content = FocusHandle::new();
         let log = Log::default();
@@ -1150,6 +1199,9 @@ fn a_search_clicked_in_an_inactive_window_gets_the_first_character() {
 #[test]
 fn text_committed_before_a_search_was_disabled_is_reported_once() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     for removed in [false, true] {
         let (enabled, there) = (signal(true), signal(true));
         let log = Log::default();
