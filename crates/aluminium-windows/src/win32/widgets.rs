@@ -978,7 +978,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Items(items) => match kind {
             K::Select => {
-                apply_select_items(hwnd, &items);
+                apply_select_items(shared, hwnd, &items);
                 note_selection(shared, id);
             }
             K::RadioGroup => apply_radio_items(shared, id, items),
@@ -993,7 +993,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     let count = SendMessageW(hwnd, CB_GETCOUNT, None, None).0;
                     if count > 0 {
                         let sel = index.min(count as usize - 1);
-                        SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(sel)), None);
+                        choose_item(shared, hwnd, sel);
                     }
                 }
                 note_selection(shared, id);
@@ -1182,7 +1182,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             super::behind::repaint_over(&shared.state.borrow(), id, None);
             hover_prop_changed(shared, id);
             if hidden {
-                super::menus::widget_hidden(shared);
+                super::menus::close_out_of_reach(shared);
                 super::pointer::capture_hidden(shared);
             }
         }
@@ -1225,6 +1225,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.modal = on;
                 }
+                let modals = &mut shared.state.borrow_mut().modals;
+                match on {
+                    true => modals.insert(id.0),
+                    false => modals.remove(&id.0),
+                };
                 super::keyboard::sync_default_emphasis(shared);
             }
         }
@@ -1348,6 +1353,17 @@ pub(super) fn set_text(shared: &Shared, hwnd: HWND, text: &str) {
     // SAFETY: text_w is NUL-terminated and outlives the call.
     unsafe {
         let _ = SetWindowTextW(hwnd, PCWSTR(text_w.as_ptr()));
+    }
+    shared.suppress.set(shared.suppress.get() - 1);
+}
+
+/// Choose item `index` of combo box `hwnd` for the app, which may while the
+/// user may not (`clipping.rs`).
+pub(super) fn choose_item(shared: &Shared, hwnd: HWND, index: usize) {
+    shared.suppress.set(shared.suppress.get() + 1);
+    // SAFETY: a plain message to a live combobox.
+    unsafe {
+        SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(index)), None);
     }
     shared.suppress.set(shared.suppress.get() - 1);
 }
@@ -1756,7 +1772,7 @@ pub(super) fn set_progress_marquee(shared: &Rc<Shared>, id: WidgetId, on: bool) 
 /// index is still in range, clamped to the last item otherwise, and falls
 /// back to the first item when there was no selection — all silently:
 /// CB_SETCURSEL raises no CBN_SELCHANGE, so the core never sees an echo.
-pub(super) fn apply_select_items(hwnd: HWND, items: &[String]) {
+pub(super) fn apply_select_items(shared: &Shared, hwnd: HWND, items: &[String]) {
     // SAFETY: hwnd is a live combobox; the added strings are copied by the
     // control during CB_ADDSTRING.
     unsafe {
@@ -1777,7 +1793,7 @@ pub(super) fn apply_select_items(hwnd: HWND, items: &[String]) {
             } else {
                 (old as usize).min(items.len() - 1)
             };
-            SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(sel)), None);
+            choose_item(shared, hwnd, sel);
         }
     }
 }
@@ -2192,6 +2208,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush, indicator) = {
         let mut st = shared.state.borrow_mut();
+        st.modals.remove(&id.0);
         match st.widgets.remove(&id.0) {
             Some(w) => {
                 st.widget_ids.remove(&key(w.hwnd));

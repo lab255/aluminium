@@ -353,6 +353,8 @@ pub(super) struct State {
     pub(super) widgets: HashMap<u64, WidgetData>,
     /// HWND -> WidgetId reverse lookup.
     pub(super) widget_ids: HashMap<isize, WidgetId>,
+    /// The surfaces with `Prop::Modal`, shown or not.
+    pub(super) modals: std::collections::HashSet<u64>,
     /// The controls' fonts, deleted when the state drops: any control that
     /// used them is destroyed by then.
     pub(super) fonts: super::fonts::FontCache,
@@ -513,6 +515,11 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
+    pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
+    /// The window with the focus that `set_aside::keep_in_reach` found in
+    /// order, until the next batch.
+    pub(super) focus_seen: Cell<Option<isize>>,
     /// Where the focused list shows its focus visual (`list_focus.rs`).
     pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
     /// The window of a checkbox's, switch's or radio button's focus ring, while

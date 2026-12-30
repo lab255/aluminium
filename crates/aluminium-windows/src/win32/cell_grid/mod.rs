@@ -523,7 +523,13 @@ pub(super) fn take_requests(shared: &Rc<Shared>) -> Vec<Event> {
             out.push((id, Event::CellSnapshotRequested { id, have }));
         }
         for _ in 0..pastes {
-            let text = clipboard_text(shared, id);
+            // Behind a dialog the answer is empty.
+            let reached = read(shared, id, |g| g.hwnd)
+                .is_some_and(|hwnd| super::set_aside::may_change(shared, hwnd));
+            let text = match reached {
+                true => clipboard_text(shared, id),
+                false => String::new(),
+            };
             out.push((id, Event::CellPaste { id, text }));
         }
     }

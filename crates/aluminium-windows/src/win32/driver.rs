@@ -236,7 +236,8 @@ impl Win32TestDriver {
                 return Some(*id);
             }
             if st.window_ids.contains_key(&key(hwnd)) {
-                return None; // reached the top-level window
+                // The top-level window: none, or one behind a dialog.
+                return super::set_aside::focused(&self.session.shared, &st, hwnd);
             }
             // SAFETY: plain window-manager query.
             hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();

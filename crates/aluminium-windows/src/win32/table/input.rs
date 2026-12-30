@@ -136,14 +136,10 @@ fn paint_with(hwnd: HWND, msg: u32, wparam: WPARAM, paint: impl FnOnce(HDC)) -> 
     LRESULT(0)
 }
 
+/// Whether the user may change the table now.
 fn enabled(shared: &Shared, id: WidgetId) -> bool {
-    shared.state.try_borrow().is_ok_and(|st| {
-        st.widgets.get(&id.0).is_some_and(|w| {
-            // SAFETY: plain query on a live window.
-            unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(w.hwnd) }
-                .as_bool()
-        })
-    })
+    let hwnd = read(shared, id, |t| t.hwnd);
+    hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd))
 }
 
 /// Focus the table for a pointer press, and report it before the press's

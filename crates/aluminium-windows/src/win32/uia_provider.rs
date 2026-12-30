@@ -234,6 +234,8 @@ struct RangeState {
     /// Its words, where it has any.
     words: Option<String>,
     enabled: bool,
+    /// The user may change it now (`set_aside::may_change`).
+    reachable: bool,
     /// The user can reach it with the keyboard.
     focusable: bool,
     indeterminate: bool,
@@ -275,6 +277,7 @@ fn range_state(shared: &Shared, hwnd: HWND) -> Option<RangeState> {
         step: themed.adjustable.as_ref().map(|r| r.step),
         words: themed.words().map(str::to_owned),
         enabled: w.a11y.themed.enabled,
+        reachable: super::set_aside::may_change(shared, hwnd),
         focusable: w.focusable && w.a11y.themed.enabled,
         indeterminate: w.indeterminate,
         label: w.a11y.label.clone(),
@@ -500,8 +503,8 @@ impl RangeProvider {
         let Some(r) = self.state()? else {
             return Err(windows::Win32::Foundation::E_FAIL.into());
         };
-        // Behind an alert the message would be dropped: say so.
-        if !Self::writable(&r) || !super::procs::usable(self.hwnd()) {
+        // Behind an alert or a dialog the message would be dropped: say so.
+        if !Self::writable(&r) || !r.reachable {
             return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
         }
         if !value.is_finite() || value < r.min || value > r.max {

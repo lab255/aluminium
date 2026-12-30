@@ -453,12 +453,10 @@ pub(super) fn destroy(indicator: HWND) {
 }
 
 /// Whether scroll view `id` lies behind a modal surface, so its thumb takes
-/// no input.
-fn covered(shared: &Shared, id: WidgetId) -> bool {
-    shared
-        .state
-        .try_borrow()
-        .is_ok_and(|st| super::keyboard::behind_modal(&st, id))
+/// no input. With the state borrowed that cannot be told: it takes none.
+pub(super) fn covered(shared: &Shared, id: WidgetId) -> bool {
+    let state = shared.state.try_borrow();
+    state.map_or(true, |st| super::keyboard::behind_modal(&st, id))
 }
 
 /// Window procedure for indicators.

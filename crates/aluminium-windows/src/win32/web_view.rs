@@ -114,7 +114,7 @@ use windows::Win32::Foundation::{
     GetLastError, ERROR_INVALID_STATE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, IsWindowVisible,
     KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
@@ -508,6 +508,11 @@ fn show(shared: &Shared, host: HWND, visible: bool) {
 
 /// The host got focus: hand it to the page.
 fn focus_page(shared: &Shared, host: HWND) {
+    if !super::set_aside::in_reach(shared, host) {
+        // Behind a dialog the host loses the focus again (`set_aside.rs`),
+        // which the page would take after that.
+        return;
+    }
     match controller_of(shared, host) {
         Some(controller) => {
             // SAFETY: a controller of this thread.
@@ -1201,7 +1206,9 @@ fn controller_ready(
         v.webview = Some(webview.clone());
         std::mem::take(&mut v.focus_wanted)
     };
-    if focus {
+    // Unless the focus has moved on since, or a dialog came over it.
+    // SAFETY: a plain query.
+    if focus && unsafe { GetFocus() } == host {
         // SAFETY: a controller of this thread.
         let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
     }

@@ -22,6 +22,7 @@ use super::dialogs::{dialog_message, show_pending};
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::pointer;
+use super::set_aside::may_change;
 use super::state::{Shared, State};
 use super::surface_acc;
 use super::util::{
@@ -50,10 +51,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
     SendMessageW, SetPropW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW,
     WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL,
-    CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_PARENT, GA_ROOT, GWLP_USERDATA,
-    GWL_STYLE, HTCLIENT, MINMAXINFO, MSGF_MENU, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN,
-    SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO,
-    SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIF_TRACKPOS, SIZE_MINIMIZED,
+    CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_PARENT, GA_ROOT, GWLP_USERDATA, GWL_STYLE, HTCLIENT,
+    MINMAXINFO, MSGF_MENU, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SC_CLOSE,
+    SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIF_TRACKPOS, SIZE_MINIMIZED,
     SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DISPLAYCHANGE, WM_DPICHANGED,
@@ -454,7 +455,7 @@ pub(super) fn handle_surface_message(
     }
     if msg == super::uia_provider::set_value_message() {
         // A range surface's UIA SetValue (`uia_provider.rs`).
-        if usable(hwnd) {
+        if may_change(shared, hwnd) {
             super::uia_provider::set_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
         }
         return Some(LRESULT(0));
@@ -463,7 +464,7 @@ pub(super) fn handle_surface_message(
         // The default action of a clickable surface's accessible object
         // (UIA Invoke): one Clicked, if it can still be pressed.
         let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied();
-        if let (Some(id), true, true) = (id, clickable(), usable(hwnd)) {
+        if let (Some(id), true, true) = (id, clickable(), may_change(shared, hwnd)) {
             dispatch_event(shared, Event::Clicked { id });
         }
         return Some(LRESULT(0));
@@ -761,7 +762,7 @@ pub(super) fn usable(hwnd: HWND) -> bool {
     }
 }
 
-/// `control` reported a press or a choice that is refused ([`usable`]): it
+/// `control` reported a press or a choice that is refused ([`may_change`]): it
 /// shows what it showed before.
 fn refuse_change(shared: &Shared, control: HWND, id: WidgetId, kind: WidgetKind) {
     // SAFETY: plain messages to a live control, neither of which raises a
@@ -778,7 +779,7 @@ fn refuse_change(shared: &Shared, control: HWND, id: WidgetId, kind: WidgetKind)
                 let state = shared.state.borrow();
                 let shown = state.widgets.get(&id.0).map_or(-1, |w| w.selection);
                 drop(state);
-                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(shown as usize)), None);
+                super::widgets::choose_item(shared, control, shown as usize);
             }
             _ => {}
         }
@@ -801,7 +802,7 @@ pub(super) fn handle_group_message(
                 return Some(LRESULT(0));
             }
             let control = HWND(lparam.0 as *mut c_void);
-            if !usable(control) {
+            if !may_change(shared, control) {
                 return Some(LRESULT(0)); // the row does not check itself
             }
             let (id, index, buttons) = {
@@ -1107,6 +1108,14 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         .windows
         .get(&id.0)
         .map(|w| w.last_focus)?;
+    if super::set_aside::holds(shared, id) {
+        // It is behind a dialog (`set_aside.rs`), and `saved` older.
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = SetFocus(Some(hwnd));
+        }
+        return Some(LRESULT(0));
+    }
     if is_live_child(hwnd, saved) && is_shown_in(hwnd, saved) {
         // SAFETY: saved is a live child of this thread's window.
         unsafe {
@@ -1211,7 +1220,7 @@ pub(super) fn control_message(
                 (id, st.widgets.get(&id.0)?.kind)
             };
             let code = hiword_w(wparam);
-            if [BN_CLICKED, CBN_SELCHANGE].contains(&code) && !usable(control) {
+            if [BN_CLICKED, CBN_SELCHANGE].contains(&code) && !may_change(shared, control) {
                 refuse_change(shared, control, id, kind);
                 return Some(LRESULT(0));
             }
@@ -1307,7 +1316,7 @@ pub(super) fn control_message(
             // SAFETY: the code was checked above, so this NMHDR heads an
             // NMUPDOWN.
             let delta = unsafe { (*(lparam.0 as *const NMUPDOWN)).iDelta };
-            if usable(from) {
+            if may_change(shared, from) {
                 spin_number(shared, id, delta);
             }
             // Nonzero vetoes the position change: the control's parked
@@ -1331,7 +1340,7 @@ pub(super) fn control_message(
             // A slider in a table's cell holds its row while dragged: a
             // native interaction the core cannot see (W6-F, `RowHeld`).
             super::table::slider_scrolled(shared, id, loword_w(wparam) as u16);
-            if !usable(control) {
+            if !may_change(shared, control) {
                 update_trackbar_pos(shared, id);
                 return Some(LRESULT(0));
             }

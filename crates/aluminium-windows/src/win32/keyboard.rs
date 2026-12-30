@@ -164,14 +164,23 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         let owner = focus_owner(&st, focus);
-        // Focus left on a control behind a modal surface: the control
-        // gets no key at all (not even as a native message).
-        behind_modal = owner.is_some_and(|id| {
-            st.widgets.get(&id.0).is_some_and(|w| {
+        // Behind a modal surface no control gets a key at all (not even as a
+        // native message). With the focus on the window itself
+        // (`set_aside.rs`) the dialog manager would take the arrows and the
+        // letters to the controls there. The system's own go on (Alt+F4).
+        let on_window = || {
+            let window = st.window_ids.get(&super::util::key(root));
+            focus == root
+                && msg.message == WM_KEYDOWN
+                && window.is_some_and(|w| topmost_modal(&st, *w).is_some())
+        };
+        behind_modal = match owner {
+            Some(id) => st.widgets.get(&id.0).is_some_and(|w| {
                 root_matches(&st, w.window, root)
                     && reach(&st, w.window).is_some_and(|r| !r.has(&st, id))
-            })
-        });
+            }),
+            None => on_window(),
+        };
         owner
             .filter(|id| {
                 st.widgets.get(&id.0).is_some_and(|w| {
@@ -512,7 +521,9 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
         }
     }
     let mut found = None;
-    walk(st, NativeParent::Window(window), &mut found);
+    if !st.modals.is_empty() {
+        walk(st, NativeParent::Window(window), &mut found);
+    }
     found
 }
 
@@ -741,7 +752,8 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
             return false;
         }
     }
-    move_on(shared, root, modifiers.contains(Modifiers::SHIFT))
+    // With no stop in the modal the dialog manager would go behind it.
+    move_on(shared, root, modifiers.contains(Modifiers::SHIFT)) || modal.is_some()
 }
 
 /// Move the focus of the window `root` to its next tab stop, or to the one

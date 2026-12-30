@@ -605,6 +605,7 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
     }
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
+    shared.focus_seen.set(None);
     if shared.pending_show.borrow().is_empty() {
         apply_window_focus_requests(shared);
         apply_focus_request(shared);

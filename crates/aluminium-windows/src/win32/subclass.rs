@@ -28,7 +28,9 @@ use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 use super::comctl::comctl32;
 use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::procs::{guarded, panicked, usable};
+use super::set_aside::in_reach;
 use super::state::Shared;
+use super::util::key;
 use super::widgets::{commit_number_edit, get_window_text};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -53,6 +55,40 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
     WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
+
+/// Whether an `EDIT`'s text changes, or may, with `msg`.
+pub(super) fn writes(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_SETTEXT
+            | EM_REPLACESEL
+            | WM_CHAR
+            | WM_PASTE
+            | WM_CUT
+            | WM_CLEAR
+            | WM_UNDO
+            | EM_UNDO
+    )
+}
+
+/// Whether text field `hwnd` takes no edit now that is not the backend's own
+/// (those come under `suppress`): the user may not change it. What an input
+/// method commits in a window an alert disabled is from before the alert; a
+/// dialog has cancelled that (`set_aside.rs`).
+pub(super) fn refuses_edit(shared: &Shared, hwnd: HWND) -> bool {
+    shared.suppress.get() == 0
+        && (!in_reach(shared, hwnd) || !usable(hwnd) && !composes(shared, hwnd))
+}
+
+fn composes(shared: &Shared, hwnd: HWND) -> bool {
+    shared.state.try_borrow().is_ok_and(|st| {
+        let id = st.widget_ids.get(&key(hwnd));
+        id.and_then(|id| st.widgets.get(&id.0))
+            .is_some_and(|w| w.composing)
+            || super::command_bar::composing_field(&st, hwnd)
+    })
+}
 
 /// Whether widget `id`'s input method has marked text.
 fn is_composing(shared: &Shared, id: WidgetId) -> bool {
@@ -173,15 +209,8 @@ unsafe fn edit_subclass(
         let _leaving = (shared.as_deref().filter(|_| msg == WM_KILLFOCUS)).map(Leaving::enter);
         let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
-            // alert disabled. The backend's own come under `suppress`, and
-            // what the input method commits is from before the alert.
-            WM_KEYDOWN | WM_SETTEXT | EM_REPLACESEL | WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR
-            | WM_UNDO | EM_UNDO
-                if !usable(hwnd)
-                    && shared
-                        .as_deref()
-                        .is_some_and(|s| s.suppress.get() == 0 && !is_composing(s, id)) =>
-            {
+            // alert disabled, or behind a dialog.
+            _ if writes(msg) && shared.as_deref().is_some_and(|s| refuses_edit(s, hwnd)) => {
                 LRESULT(0)
             }
             // An editor without a frame is as tall as its field: its one line

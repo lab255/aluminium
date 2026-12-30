@@ -695,6 +695,10 @@ impl ITextRangeProvider_Impl for Range_Impl {
 
     fn Select(&self) -> Result<()> {
         self.with_text(|shared, id, t, ends| {
+            let hwnd = read(shared, id, |g| g.hwnd);
+            if !hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd)) {
+                return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
+            }
             let (a, b) = ordered(t, ends);
             let (start, end) = (t.point_at(a), t.point_at(b));
             super::send(shared, id, Event::CellSelectRequested { id, start, end });

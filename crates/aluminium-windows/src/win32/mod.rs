@@ -25,6 +25,8 @@
 //! * `order` — native sibling order (z-order = document order).
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
+//! * `set_aside` — what is behind a modal surface: its focus, and what may
+//!   change it.
 //! * `pointer` — click, hover and focus on surfaces, pointer events with
 //!   capture, pass-through hit testing and cursors.
 //! * `dialogs` — open and save dialogs; `alerts` — task-dialog alerts.
@@ -99,6 +101,7 @@ mod radio_paint;
 mod ring_window;
 mod selected_state;
 mod services;
+mod set_aside;
 mod spin;
 mod state;
 mod subclass;
@@ -172,7 +175,11 @@ mod tests_polish;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
+mod tests_refused_changes;
+#[cfg(test)]
 mod tests_ring;
+#[cfg(test)]
+mod tests_set_aside;
 #[cfg(test)]
 mod tests_standard_and_steps;
 #[cfg(test)]
@@ -187,6 +194,8 @@ mod tests_type;
 mod tests_web_view;
 #[cfg(test)]
 mod tests_web_view_failures;
+#[cfg(test)]
+mod tests_web_view_focus;
 #[cfg(test)]
 mod tests_window_controls;
 mod text;
@@ -363,6 +372,7 @@ impl Session {
                 window_ids: HashMap::new(),
                 widgets: HashMap::new(),
                 widget_ids: HashMap::new(),
+                modals: Default::default(),
                 fonts: fonts::FontCache::default(),
                 face,
                 timers: HashMap::new(),
@@ -409,6 +419,8 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            set_aside: Default::default(),
+            focus_seen: Cell::new(None),
             ring_window: RefCell::new(None),
             list_focus: Cell::new(None),
             host_strips: Default::default(),

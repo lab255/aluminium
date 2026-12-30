@@ -239,12 +239,10 @@ fn is_grid(shared: &Shared, id: WidgetId) -> bool {
     semantics(shared, id) == Some(TableSemantics::Table)
 }
 
+/// Whether the user may change the table now.
 fn enabled(shared: &Shared, id: WidgetId) -> bool {
-    read(shared, id, |t| {
-        // SAFETY: plain query on a live window.
-        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(t.hwnd) }.as_bool()
-    })
-    .unwrap_or(false)
+    let hwnd = read(shared, id, |t| t.hwnd);
+    hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd))
 }
 
 fn array_of(items: Vec<IRawElementProviderSimple>) -> Result<*mut SAFEARRAY> {

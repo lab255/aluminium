@@ -2529,7 +2529,11 @@ fn on_focus(shared: &Rc<Shared>, window: WindowId, previous: HWND) {
             return;
         };
         let from_bar = bar.contains(previous);
-        if !previous.0.is_null() && !from_bar {
+        // SAFETY: plain query.
+        let root = unsafe { GetAncestor(bar.hwnd, GA_ROOT) };
+        // The window itself is no place to go back to: it has the focus while
+        // a dialog is over the bar (`set_aside.rs`).
+        if !previous.0.is_null() && !from_bar && previous != root {
             bar.back_to = previous;
         }
         let order = bar.layout.focus_order(&bar.items);
@@ -3397,6 +3401,10 @@ unsafe extern "system" fn field_proc(
             return forward();
         };
         match msg {
+            // What another program writes, or assistive technology.
+            _ if super::subclass::writes(msg) && super::subclass::refuses_edit(shared, hwnd) => {
+                LRESULT(0)
+            }
             // Behind a modal surface a click does not reach the field.
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK
             | WM_MBUTTONDOWN
