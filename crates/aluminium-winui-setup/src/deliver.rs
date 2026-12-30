@@ -9,7 +9,9 @@
 //! finishes the job.
 //!
 //! A file is ours when it has the bytes the pin says, or when one of the two
-//! lists names it. Every other file is the app's.
+//! lists names it. Every other file is the app's, also one that comes while
+//! a stage runs. The folder is for Windows, so names that differ only in case
+//! are one name.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -45,10 +47,49 @@ fn is_program(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".exe")
 }
 
+/// A path in the folder. Two that differ only in (ASCII) case are the same;
+/// a set keeps the spelling that came first.
+#[derive(Debug, Clone)]
+struct Name(String);
+
+impl Name {
+    fn key(&self) -> impl Iterator<Item = u8> + '_ {
+        self.0.bytes().map(|b| b.to_ascii_lowercase())
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(other.key())
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Name {}
+
+impl From<&str> for Name {
+    fn from(path: &str) -> Self {
+        Self(path.into())
+    }
+}
+
+type Names = BTreeSet<Name>;
+
 /// A list of ours.
 struct List {
     pin: String,
-    paths: BTreeSet<String>,
+    paths: Names,
 }
 
 /// The list in `folder`, if there is one. A file of that name in any other
@@ -68,15 +109,15 @@ fn listed(folder: &Path, name: &str) -> Result<Option<List>> {
         let text = std::str::from_utf8(&bytes).ok()?.strip_suffix('\n')?;
         let mut lines = text.lines();
         let pin = lines.next()?.strip_prefix(START)?.to_string();
-        let paths: BTreeSet<String> = lines.map(String::from).collect();
-        let whole = paths.contains(LIST) && paths.iter().all(|p| inside(p));
+        let paths: Names = lines.map(Name::from).collect();
+        let whole = paths.contains(&LIST.into()) && paths.iter().all(|p| inside(&p.0));
         whole.then_some(List { pin, paths })
     };
     ours().map(Some).ok_or(Error::Occupied(file))
 }
 
-fn list(pin: &str, paths: &BTreeSet<String>) -> String {
-    let paths: String = paths.iter().map(|p| format!("{p}\n")).collect();
+fn list(pin: &str, paths: &Names) -> String {
+    let paths: String = paths.iter().map(|p| format!("{}\n", p.0)).collect();
     format!("{START}{pin}\n{paths}")
 }
 
@@ -107,7 +148,7 @@ pub(crate) fn deliver(
     let lists = [listed(folder, LIST)?, listed(folder, JOURNAL)?];
     let lists = || lists.iter().flatten();
     let replaced = lists().map(|l| &l.pin).find(|p| *p != pin).cloned();
-    let mut ours: BTreeSet<String> = lists().flat_map(|l| l.paths.iter().cloned()).collect();
+    let mut ours: Names = lists().flat_map(|l| l.paths.iter().cloned()).collect();
     for (file, hash) in others {
         if checked(&folder.join(file.path), Some(file.size), hash).is_ok() {
             ours.insert(file.path.into());
@@ -123,26 +164,46 @@ pub(crate) fn deliver(
             changed.push((path, bytes));
         }
     }
-    let new_program = program.filter(|p| !p.in_place).map(|p| p.name.as_str());
-    let new = changed.iter().map(|(path, _)| *path).chain(new_program);
-    for path in new.filter(|p| !ours.contains(*p)) {
-        if let Some(theirs) = occupied(folder, path) {
+    let moved = changed.iter().map(|(path, _)| *path);
+    let moved: Vec<&str> = moved.chain(program.map(|p| p.name.as_str())).collect();
+    // Ours under another spelling: they get the new one.
+    let spelled: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, _)| *path)
+        .chain(program.map(|p| p.name.as_str()))
+        .filter_map(|path| Some((ours.get(&path.into())?.0.as_str(), path)))
+        .filter(|(before, path)| before != path)
+        .collect();
+    // What is not there now is not ours to replace later. Looked up before
+    // the next check, so that nothing comes between the two.
+    let there = |path: &str| fs::symlink_metadata(folder.join(path)).is_ok();
+    let spelled_anew = |path: &str| spelled.iter().any(|(_, now)| *now == path);
+    let mut absent: Names = moved
+        .iter()
+        .chain(&[LIST, JOURNAL])
+        .filter(|p| !there(p) && !spelled_anew(p))
+        .map(|p| Name::from(*p))
+        .collect();
+    for path in moved.iter().filter(|p| !ours.contains(&Name::from(**p))) {
+        let in_place = program.is_some_and(|p| p.in_place && p.name == *path);
+        if let Some(theirs) = occupied(folder, path).filter(|_| !in_place) {
             return Err(Error::Occupied(theirs));
         }
     }
 
-    let mut now: BTreeSet<String> = files.iter().map(|(path, _)| path.to_string()).collect();
+    let mut now: Names = files.iter().map(|(path, _)| Name::from(*path)).collect();
     now.insert(LIST.into());
-    now.extend(program.map(|p| p.name.clone()));
+    now.extend(program.map(|p| Name(p.name.clone())));
     now.extend(
         ours.iter()
-            .filter(|p| is_program(p) && folder.join(p).is_file())
+            .filter(|p| is_program(&p.0) && folder.join(&p.0).is_file())
             .cloned(),
     );
     let text = list(pin, &now);
-    let old: Vec<&String> = ours
+    let old: Vec<&str> = ours
         .difference(&now)
-        .filter(|p| fs::symlink_metadata(folder.join(p)).is_ok())
+        .map(|p| p.0.as_str())
+        .filter(|p| there(p))
         .collect();
     let same_list = fs::read(folder.join(LIST)).is_ok_and(|t| t == text.as_bytes());
     let delivered = Delivered {
@@ -166,38 +227,77 @@ pub(crate) fn deliver(
     }
     let time = delivered.replaced.is_none().then_some(earlier);
     put(&work, LIST, text.as_bytes(), time)?;
-    let all: BTreeSet<String> = ours.union(&now).cloned().collect();
+    let all: Names = ours.union(&now).cloned().collect();
     put(&work, JOURNAL, list(pin, &all).as_bytes(), None)?;
     if let Some(program) = program {
         (program.write)(&work.join(&program.name))?;
     }
 
-    let programs = program.iter().map(|p| p.name.as_str());
-    let moved = changed.iter().map(|(path, _)| *path).chain(programs);
-    let moved: Vec<&str> = moved.collect();
-    for path in moved.iter().copied().chain(old.iter().map(|p| p.as_str())) {
-        can_change(&folder.join(path))?;
+    for path in moved
+        .iter()
+        .copied()
+        .chain(old.iter().copied())
+        .chain(spelled.iter().map(|(before, _)| *before))
+        .chain([LIST])
+    {
+        let file = folder.join(path);
+        if absent.contains(&path.into()) && there(path) {
+            return Err(Error::Occupied(file));
+        }
+        can_change(&file)?;
     }
-    can_change(&folder.join(LIST))?;
 
     // From here on the folder changes. The journal, too, is whole or not
     // there: it may be the only one that knows an earlier stage's files.
     fs::create_dir_all(folder).map_err(failed(folder))?;
-    move_in(&work, JOURNAL, folder)?;
-    for path in moved {
-        move_in(&work, path, folder)?;
-    }
-    for path in old {
-        let file = folder.join(path);
-        remove(&file)?;
-        // A language's folder, when it is empty.
-        if let Some(parent) = file.parent().filter(|p| p != folder) {
-            let _ = fs::remove_dir(parent);
+    move_in(&work, JOURNAL, folder, absent.contains(&JOURNAL.into()))?;
+    let mut change = || {
+        for (before, path) in &spelled {
+            respell(folder, before, path)?;
         }
+        for path in &moved {
+            move_in(&work, path, folder, absent.contains(&Name::from(*path)))?;
+            absent.remove(&Name::from(*path));
+        }
+        for path in &old {
+            let file = folder.join(path);
+            remove(&file)?;
+            remove_empty_parent(&file, folder);
+        }
+        move_in(&work, LIST, folder, absent.contains(&LIST.into()))
+    };
+    if let Err(error) = change() {
+        // What never got there may be the app's by the next stage, so the
+        // journal does not name it any more.
+        absent.remove(&LIST.into());
+        let came: Names = all.difference(&absent).cloned().collect();
+        let _ = put(&work, JOURNAL, list(pin, &came).as_bytes(), None)
+            .and_then(|()| move_in(&work, JOURNAL, folder, false));
+        return Err(error);
     }
-    move_in(&work, LIST, folder)?;
     remove(&folder.join(JOURNAL))?;
     Ok(delivered)
+}
+
+/// Give a file of ours the spelling it has now.
+fn respell(folder: &Path, before: &str, path: &str) -> Result<()> {
+    let (from, to) = (folder.join(before), folder.join(path));
+    let parent = to.parent().expect("inside the folder");
+    fs::create_dir_all(parent).map_err(failed(parent))?;
+    match step().and_then(|()| fs::rename(&from, &to)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(in_use(&from, error)),
+        _ => {
+            remove_empty_parent(&from, folder);
+            Ok(())
+        }
+    }
+}
+
+/// A language's folder, when it is empty.
+fn remove_empty_parent(file: &Path, folder: &Path) {
+    if let Some(parent) = file.parent().filter(|p| *p != folder) {
+        let _ = fs::remove_dir(parent);
+    }
 }
 
 /// What is in the way of `path`: a file or folder of that name, or a file
@@ -263,13 +363,24 @@ fn put(work: &Path, path: &str, bytes: &[u8], time: Option<SystemTime>) -> Resul
     Ok(())
 }
 
-fn move_in(work: &Path, path: &str, folder: &Path) -> Result<()> {
-    let to = folder.join(path);
+/// Move a file from the work folder to its place. `new`: nothing was there,
+/// and what is there now is the app's.
+fn move_in(work: &Path, path: &str, folder: &Path, new: bool) -> Result<()> {
+    let (from, to) = (work.join(path), folder.join(path));
     let parent = to.parent().expect("inside the folder");
     fs::create_dir_all(parent).map_err(failed(parent))?;
-    step()
-        .and_then(|()| fs::rename(work.join(path), &to))
-        .map_err(|error| in_use(&to, error))
+    step().map_err(|error| in_use(&to, error))?;
+    if new {
+        // A second name for the file, which the system refuses if there is
+        // one like it; then the first one goes.
+        match fs::hard_link(&from, &to) {
+            Ok(()) => return fs::remove_file(&from).map_err(failed(&from)),
+            // A disk without second names (FAT): looked at once more.
+            Err(_) if fs::symlink_metadata(&to).is_err() => {}
+            Err(_) => return Err(Error::Occupied(to)),
+        }
+    }
+    fs::rename(&from, &to).map_err(|error| in_use(&to, error))
 }
 
 fn remove(file: &Path) -> Result<()> {
@@ -422,7 +533,7 @@ mod users {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
     use crate::scratch::Scratch;
@@ -430,9 +541,12 @@ mod tests {
     thread_local! {
         /// How many changes of a folder a stage of this thread may still make.
         static STEPS: Cell<usize> = const { Cell::new(usize::MAX) };
+        /// What the app does before each of them.
+        static MEANWHILE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     }
 
     pub(super) fn step() -> io::Result<()> {
+        MEANWHILE.with_borrow(|app| app.iter().for_each(|app| app()));
         let left = STEPS.get();
         STEPS.set(left.saturating_sub(1));
         match left {
@@ -453,7 +567,7 @@ mod tests {
     }
 
     fn of(pin: &str, paths: &[&str]) -> String {
-        list(pin, &paths.iter().map(|p| p.to_string()).collect())
+        list(pin, &paths.iter().map(|p| Name::from(*p)).collect())
     }
 
     /// Every file under `folder` with its text.
@@ -615,6 +729,106 @@ mod tests {
             fs::create_dir(root.join(name)).unwrap();
             let error = deliver(&root, &[one("a", "1")], None);
             assert!(matches!(error, Err(Error::Occupied(_))));
+        }
+    }
+
+    /// The new spelling is there, on a disk that tells the two apart too.
+    #[test]
+    fn a_name_that_changed_only_in_case_is_the_same_file() {
+        let root = Scratch::new();
+        let before = [
+            one("Lang.dll", "1"),
+            one("de-de/B.mui", "1"),
+            one("Same.dll", "1"),
+        ];
+        deliver(&root, &before, None).unwrap();
+        // Another pin: the same bytes, and others.
+        let after = [
+            one("lang.dll", "1"),
+            one("de-DE/b.mui", "2"),
+            one("Same.dll", "1"),
+        ];
+        let done = super::deliver(&root, "two", &after, &[], None).unwrap();
+        assert_eq!(
+            done.list,
+            of("two", &["de-DE/b.mui", "lang.dll", "Same.dll", LIST])
+        );
+        let found = names(&root);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.contains(&"lang.dll".into()), "{found:?}");
+        for (path, bytes) in after {
+            assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_program_staged_again_in_another_spelling_is_ours() {
+        let root = Scratch::new();
+        for (name, bytes) in [("MyApp.exe", "1"), ("myapp.exe", "2")] {
+            let write = |path: &Path| fs::write(path, bytes).map_err(failed(path));
+            let program = Program {
+                name: name.into(),
+                in_place: false,
+                write: &write,
+            };
+            let text = deliver(&root, &[one("a", "1")], Some(&program)).unwrap();
+            assert_eq!(text, of(PIN, &["a", name, LIST]));
+            assert_eq!(names(&root), {
+                let mut all = vec!["a", name, LIST];
+                all.sort();
+                all
+            });
+            assert_eq!(fs::read_to_string(root.join(name)).unwrap(), bytes);
+        }
+    }
+
+    /// The app's own tool makes a file while the program is prepared.
+    #[test]
+    fn a_file_that_comes_while_a_stage_is_prepared_is_the_apps() {
+        let root = Scratch::new();
+        let theirs = root.join("resources.pri");
+        let write = |path: &Path| {
+            fs::write(&theirs, "the app's").unwrap();
+            fs::write(path, "new").map_err(failed(path))
+        };
+        let program = Program {
+            name: "app.exe".into(),
+            in_place: false,
+            write: &write,
+        };
+        let files = [one("a", "1"), one("resources.pri", "2")];
+        let error = deliver(&root, &files, Some(&program)).unwrap_err();
+        assert!(matches!(&error, Error::Occupied(file) if *file == theirs));
+        let all = all(&root);
+        assert_eq!(all, [("resources.pri".into(), "the app's".into())]);
+    }
+
+    /// And one that comes between two moves, at any of them: it stays, in the
+    /// next stage too, which finishes once it is gone.
+    #[test]
+    fn a_file_that_comes_between_two_moves_is_the_apps() {
+        let files = [one("a", "1"), one("resources.pri", "2"), one("z", "1")];
+        for path in ["a", "resources.pri", "z", LIST] {
+            let root = Scratch::new();
+            let theirs = root.join(path);
+            let (file, journal) = (theirs.clone(), root.join(JOURNAL));
+            MEANWHILE.set(Some(Box::new(move || {
+                if journal.exists() && !file.exists() {
+                    fs::write(&file, "the app's").unwrap();
+                }
+            })));
+            let first = deliver(&root, &files, None);
+            MEANWHILE.set(None);
+            for error in [first, deliver(&root, &files, None)] {
+                assert!(
+                    matches!(&error, Err(Error::Occupied(file)) if *file == theirs),
+                    "{path}"
+                );
+                assert_eq!(fs::read_to_string(&theirs).unwrap(), "the app's");
+            }
+            fs::remove_file(&theirs).unwrap();
+            deliver(&root, &files, None).unwrap();
+            assert_eq!(names(&root), ["a", "resources.pri", LIST, "z"]);
         }
     }
 

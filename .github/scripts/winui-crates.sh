@@ -4,14 +4,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# Only what this script made is deleted: mktemp makes a new folder or fails.
+stray=
+trap 'if [[ -n $stray ]]; then rm -rf "$stray"; fi' EXIT
 for crate in alu aluminium-winui-setup; do
-  stray=crates/$crate/winui-stray-$$
-  trap 'rm -rf "$stray"' EXIT
-  mkdir "$stray"
+  stray=
+  stray=$(mktemp -d "crates/$crate/winui-stray-XXXXXX")
   touch "$stray/resources.pri"
   cp crates/aluminium-winui-setup/tests/reference/app.manifest "$stray/a.rs"
   files=$(cargo package --locked --list --allow-dirty -p "$crate" | tr '\\' /)
   rm -rf "$stray"
+  stray=
   if grep winui-stray <<< "$files"; then
     echo "::error::$crate would publish what was staged in its folder"; exit 1
   fi

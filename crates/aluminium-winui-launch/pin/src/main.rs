@@ -55,18 +55,43 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Unpacked anew each time: 270 MB, gone at the end. In `target`, where
     // Microsoft's files may lie.
     let folder = std::env::current_exe()?.with_file_name(format!("pin-{}", std::process::id()));
+    let folder = Fresh::new(folder)?;
     let mut unpacked = BTreeMap::new();
     let setup = Setup::new().accept_microsoft_licence();
-    let done = packages()
+    packages()
         .try_for_each(|package| {
             let to = folder.join(package.name);
             setup.unpack(&package, &to)?;
             unpacked.insert(package.name, to.join("package"));
             Ok(())
         })
-        .and_then(|()| write(&unpacked, &folder));
-    let _ = fs::remove_dir_all(&folder);
-    done
+        .and_then(|()| write(&unpacked, &folder))
+}
+
+/// A folder that this program made, gone when it is dropped.
+struct Fresh(PathBuf);
+
+impl Fresh {
+    /// An error if it is there: then it is somebody's.
+    fn new(folder: PathBuf) -> Result<Self, String> {
+        match fs::create_dir(&folder) {
+            Ok(()) => Ok(Self(folder)),
+            Err(error) => Err(format!("{}: {error}", folder.display())),
+        }
+    }
+}
+
+impl std::ops::Deref for Fresh {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 type Unpacked = BTreeMap<&'static str, PathBuf>;
@@ -127,6 +152,14 @@ fn merged(
     }
 }
 
+/// The lines of the parts of the merged file `made` in a list of hashes.
+fn parts_in(hashes: &str, made: &str) -> BTreeSet<String> {
+    let parts = hashes.lines().filter(|l| {
+        !l.starts_with('#') && l.ends_with(".pri") && !l.ends_with(&format!(" {made}"))
+    });
+    parts.map(String::from).collect()
+}
+
 /// Which files is a decision: those of the lists stay, and a new one is
 /// added to `files.txt` by hand, with any size. The languages are what the
 /// packages have.
@@ -171,13 +204,14 @@ fn lists(unpacked: &Unpacked, work: &Path) -> Result<(), Box<dyn Error>> {
         line.map(|l| format!("{l}\n"))
     };
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut changed = false;
     // The one that is made comes last, after its parts.
     names.sort_by_key(|(package, _)| *package == "-");
     for (package, path) in names {
         if package == "-" {
             let parts: Vec<_> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
             let made = Setup::merged_resources(&parts, work).map_err(|e| e.to_string());
+            // One less is a change too.
+            let changed = parts_in(&hashes, &path) != parts_in(&new_hashes, &path);
             let lines = match merged(made, changed, &path)? {
                 Some(lines) => lines,
                 None => (
@@ -209,7 +243,6 @@ fn lists(unpacked: &Unpacked, work: &Path) -> Result<(), Box<dyn Error>> {
             if x64 != arm64 {
                 return Err(format!("{path} is not the same on x64 and arm64").into());
             }
-            changed |= old(&hashes, &path).as_ref() != Some(&line);
             parts.push((path, x64));
         }
         new_hashes.push_str(&line);
@@ -288,6 +321,32 @@ mod tests {
         assert!(classes(Path::new(env!("CARGO_MANIFEST_DIR")), "-").is_err());
         let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         assert_eq!(classes(&there, "-").unwrap().len(), 64);
+    }
+
+    #[test]
+    fn a_folder_that_was_there_is_not_deleted() {
+        let folder = std::env::current_exe().unwrap().with_file_name("pin-test");
+        let made = Fresh::new(folder.clone()).unwrap();
+        fs::write(folder.join("notes"), "").unwrap();
+        assert!(Fresh::new(folder.clone()).is_err());
+        assert!(folder.join("notes").exists());
+        drop(made);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_part_less_or_more_is_a_change() {
+        let list = "# a.pri\n1 1 a.pri\n2 2 b.pri\n3 3 c.dll\n4 4 r.pri\n";
+        let parts = |list: &str| parts_in(list, "r.pri");
+        assert_eq!(parts(list).len(), 2);
+        assert_eq!(parts(&list.replace("4 4", "5 5")), parts(list));
+        for other in [
+            list.replace("2 2 b.pri\n", ""),
+            list.replace("2 2 b.pri", "9 9 b.pri"),
+            format!("{list}7 7 d.pri\n"),
+        ] {
+            assert_ne!(parts(&other), parts(list));
+        }
     }
 
     #[test]
