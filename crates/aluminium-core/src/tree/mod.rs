@@ -202,7 +202,11 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 ///
 /// Version 24 (wave 6, W6-AN): [`Op::Announce`] is new, and
 /// `Mutation::Announce` ends with an `AnnouncementPriority`.
-pub const PROTOCOL_VERSION: u32 = 24;
+///
+/// Version 25 (W7-0): `Prop::TextTabKey` (what Tab does in a text area:
+/// `MovesFocus`, the default, or `InsertsTab`) is new. Without it Tab now
+/// moves the focus on every platform, where macOS and GNOME typed a tab.
+pub const PROTOCOL_VERSION: u32 = 25;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

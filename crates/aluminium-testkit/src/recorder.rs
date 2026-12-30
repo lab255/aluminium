@@ -19,7 +19,7 @@ use aluminium_core::headless::{headless_capabilities, never_resolves, WebMessage
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
     next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, NativeStatusItem,
-    NativeToolbar, SplitPane, StatusItemId, ToolbarItemId, ToolbarItemKind,
+    NativeToolbar, SplitPane, StatusItemId, TextTabPress, ToolbarItemId, ToolbarItemKind,
     SPLIT_DIVIDER_THICKNESS,
 };
 use aluminium_core::protocol::{
@@ -100,6 +100,8 @@ pub struct MirrorWidget {
     pub opacity: f32,
     /// `Prop::ScrollBars` (an unknown presentation as `Auto`).
     pub scroll_bars: aluminium_core::protocol::ScrollBars,
+    /// `Prop::TextTabKey` (an unknown choice as `MovesFocus`).
+    pub tab_key: aluminium_core::protocol::TextTabKey,
     /// `Prop::ContextMenu`.
     pub context_menu: bool,
     /// `Prop::PointerEvents`.
@@ -387,6 +389,7 @@ impl Mirror {
                         indeterminate: false,
                         opacity: 1.0,
                         scroll_bars: aluminium_core::protocol::ScrollBars::Auto,
+                        tab_key: aluminium_core::protocol::TextTabKey::MovesFocus,
                         context_menu: false,
                         pointer_events: PointerMask::NONE,
                         max_lines: 0,
@@ -1271,6 +1274,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Indeterminate(on) => w.indeterminate = *on,
         Prop::Opacity(o) => w.opacity = *o,
         Prop::ScrollBars(bars) => w.scroll_bars = bars.known(),
+        Prop::TextTabKey(tab) => w.tab_key = tab.known(),
         Prop::ContextMenu(on) => w.context_menu = *on,
         Prop::PointerEvents(mask) => w.pointer_events = *mask,
         Prop::MaxLines(n) => {
@@ -2542,6 +2546,30 @@ impl ScenarioTarget for RecordingTarget {
                     .mirror
                     .focused
                     .is_some_and(|id| self.mirror.grids.contains_key(&id));
+                // A text area's Tab, by the rule of its `TextTabKey`.
+                let area = self.mirror.focused.and_then(|id| {
+                    let w = self.mirror.widgets.get(&id)?;
+                    (w.kind == WidgetKind::TextArea && !self.composing_in(*window))
+                        .then(|| w.tab_key.press(*key, modifiers, w.enabled))?
+                        .map(|press| (id, press))
+                });
+                match area {
+                    Some((id, TextTabPress::Types)) => {
+                        // The mirror keeps no caret: at the end, where it is
+                        // after typing.
+                        let w = self.mirror.widgets.get_mut(&id).expect("focused");
+                        w.text.push('\t');
+                        let text = w.text.clone();
+                        self.event(Event::TextChanged { id, text });
+                        return self.answer_pending();
+                    }
+                    Some((_, TextTabPress::Nothing)) => return Ok(()),
+                    Some((_, TextTabPress::LeavesFirst { forward })) => {
+                        self.tab(*window, forward);
+                        return self.answer_pending();
+                    }
+                    _ => {}
+                }
                 match tab_direction(*key, modifiers) {
                     // A cell grid has the first say on Tab (see the headless
                     // driver).

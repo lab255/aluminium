@@ -634,6 +634,7 @@ TextArea::new()   // no arguments; multi-line
 | `on_input(f)` | — | `Fn(String)`, full new value after every edit. TS: `onInput` |
 | `enabled(v)` | either | `bool`, closure or signal; disables editing only — see quirks |
 | `font_size(f32)` | no | |
+| `tab_key(v)` | either | `TextTabKey::MovesFocus` (default) or `InsertsTab`; see below. TS: `tabKey('movesFocus' \| 'insertsTab')` |
 
 Events: `TextChanged { text }` → `on_input`. There is **no `Submitted`
 event and no `on_submit`** — Enter inserts a newline (with Control or
@@ -644,6 +645,20 @@ either; that is TextInput-only.
 let notes = signal(String::new());
 TextArea::new().bind(notes)
 ```
+
+**Tab** leaves a text area, as every other field, on every platform. An
+editor of code or tables asks for the key:
+
+| | `MovesFocus` (default) | `InsertsTab` |
+|---|---|---|
+| Tab | Moves the focus on | Types a tab |
+| Shift-Tab | Moves the focus back | Changes nothing |
+| Ctrl-Tab, Ctrl-Shift-Tab | Leave, unless a shortcut takes them | Leave, before any shortcut |
+
+An input method that is composing has the key first, and a disabled text
+area always lets Tab leave. A [LogView](#logview) always does too. A cell
+grid has a choice of its own, `TabKey`, and the opposite default: a
+terminal's program needs Tab.
 
 Unconstrained, a text area is 240×96. Lines word-wrap to the frame width,
 and content scrolls vertically once it outgrows the height — there is

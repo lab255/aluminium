@@ -454,6 +454,7 @@ const PROPS: Record<string, [string, unknown[]]> = {
   Borderless: ['TextInput', [true]],
   ScrollBars: ['Scroll', ['classic']],
   Figures: ['Text', ['tabular']],
+  TextTabKey: ['TextArea', ['insertsTab']],
 };
 // Handler hosts by node event.
 const EVENTS: Record<string, string> = {

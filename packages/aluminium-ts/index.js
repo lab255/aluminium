@@ -1208,6 +1208,7 @@ class V {
   placeholder(s) { return this._set('Placeholder', s, String); }
   borderless(b = true) { return this._set('Borderless', b, (v) => !!v); }
   scrollBars(b) { return this._set('ScrollBars', b, (v) => wireEnum('ScrollBars', v, 'scroll bars')); }
+  tabKey(t) { return this._set('TextTabKey', t, (v) => wireEnum('TextTabKey', v, 'Tab key')); }
   checked(f) { return this._set('Checked', f, (v) => !!v); }
   value(f) {
     if (EDITABLE.has(this.kind)) return this._controlled(f);
@@ -3755,6 +3756,7 @@ export const __coverage = {
     Borderless: 'borderless',
     ScrollBars: 'scrollBars',
     Figures: 'figures',
+    TextTabKey: 'tabKey',
     Gradient: 'gradient',
     AccessibilityRange: 'accessibilityRange',
   },

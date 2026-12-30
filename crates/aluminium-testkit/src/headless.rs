@@ -336,13 +336,6 @@ impl HeadlessTarget {
         }
     }
 
-    /// Whether the focused widget of `window` has marked text.
-    fn composing_in(&self, window: WindowId) -> bool {
-        self.ui.focused().is_some_and(|id| {
-            self.ui.widgets.get(&id).is_some_and(|w| w.composing) && self.ui.window_of(id) == window
-        })
-    }
-
     fn widget(&self, id: WidgetId) -> Result<&FakeWidget, String> {
         self.ui
             .widgets
@@ -625,23 +618,9 @@ impl ScenarioTarget for HeadlessTarget {
                     return Err(format!("no window {}", window.0));
                 }
                 // The input method has first refusal on every key, Tab
-                // included: with marked text, it consumes the key and focus
-                // stays put.
-                match tab_direction(*key, *modifiers) {
-                    // A cell grid has the first say on Tab, which is its
-                    // program's unless it moves the focus (WAVE6.md §6.4);
-                    // a Tab it does not take moves the focus as usual.
-                    Some(forward) if !self.composing_in(*window) && self.grid_focused() => {
-                        self.ui.press_key(*window, *key, *modifiers);
-                        if !self.ui.core().key_consumed() {
-                            self.ui.tab(*window, forward);
-                        }
-                    }
-                    Some(forward) if !self.composing_in(*window) => self.ui.tab(*window, forward),
-                    _ => {
-                        self.ui.press_key(*window, *key, *modifiers);
-                    }
-                }
+                // included; then a cell grid or a text area; and Tab nothing
+                // took moves the focus (`HeadlessUi::press_key`).
+                self.ui.press_key(*window, *key, *modifiers);
             }
             // A cell grid's input method (WAVE6.md §6.4): marked text, then
             // a commit or a cancel.
@@ -987,10 +966,6 @@ impl HeadlessTarget {
             WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => Ok(w),
             kind => Err(format!("IME composition does not apply to a {kind:?}")),
         }
-    }
-
-    fn grid_focused(&self) -> bool {
-        self.ui.focused().is_some_and(|id| self.is_grid(id))
     }
 
     fn is_grid(&self, id: WidgetId) -> bool {

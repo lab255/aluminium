@@ -268,6 +268,14 @@ impl TextArea {
         self.el.push_reactive(bars, Prop::ScrollBars);
         self
     }
+    /// What Tab does here ([`TextTabKey`](crate::protocol::TextTabKey)): by
+    /// default it moves the focus on, and Shift-Tab back, as in every other
+    /// field. With `InsertsTab` it types a tab, for an editor of code or
+    /// tables, and Ctrl-Tab and Ctrl-Shift-Tab leave the field.
+    pub fn tab_key(mut self, tab: impl super::IntoReactive<crate::protocol::TextTabKey>) -> Self {
+        self.el.push_reactive(tab, Prop::TextTabKey);
+        self
+    }
     /// A plain editor with no frame or background: the text sits on the
     /// content behind it, as a note's body does. Needs
     /// `Capabilities::borderless_text` (else the editor keeps its frame).

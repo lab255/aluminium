@@ -1477,6 +1477,8 @@ impl Capabilities {
 /// `Surface` takes `AccessibilityRange`; `CellGrid` takes `CellMetrics`,
 /// `CellInput`, `OptionAsMeta` and `PointerEvents`.
 ///
+/// Added before wave 7 (W7-0, wire 25): `TextArea` takes `TextTabKey`.
+///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -1751,6 +1753,91 @@ pub enum Prop {
     /// never sent. Text kinds that take `FontFamily` take it. Added in
     /// version 17.
     Figures(Figures),
+    /// What Tab does in a `TextArea` ([`TextTabKey`]); `MovesFocus` when
+    /// never sent. Added in version 25.
+    TextTabKey(TextTabKey),
+}
+
+/// What Tab does in a multi-line text field ([`Prop::TextTabKey`],
+/// [`TextArea::tab_key`](crate::view::TextArea::tab_key)).
+///
+/// Whatever is chosen, an input method that is composing has the key first,
+/// a field that takes no typing (disabled) always lets Tab leave, and
+/// Ctrl-Tab and Ctrl-Shift-Tab leave. A read-only log view always lets Tab
+/// leave and takes no such choice. A cell grid has its own,
+/// [`TabKey`](crate::cells::TabKey), whose default is the other way round:
+/// a terminal's program needs Tab.
+///
+/// More may be added, so the wire leaves room: a value this build does not
+/// know reads as `MovesFocus`, which never traps the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum TextTabKey {
+    /// Tab and Shift-Tab move the focus, as in every other field. The
+    /// default.
+    #[default]
+    MovesFocus,
+    /// Tab types a tab, for an editor of code or tables. Shift-Tab stays in
+    /// the field and changes nothing. Ctrl-Tab and Ctrl-Shift-Tab leave, and
+    /// the field has them before the window's shortcuts.
+    InsertsTab,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `MovesFocus` ([`known`](Self::known)). Stays last: new
+    /// variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+/// What a press of Tab does in a text area ([`TextTabKey::press`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TextTabPress {
+    /// Not the field's: shortcuts and menus have their turn, and then the
+    /// focus moves on (`forward`) or back.
+    Leaves { forward: bool },
+    /// The field's own way out: the focus moves on or back at once, before
+    /// any shortcut.
+    LeavesFirst { forward: bool },
+    /// A tab is typed.
+    Types,
+    /// The field takes the press and nothing changes.
+    Nothing,
+}
+
+impl TextTabKey {
+    /// This value, or `MovesFocus` for one this build does not know,
+    /// warning once (in debug builds) when it is so.
+    pub fn known(self) -> Self {
+        if self != Self::Unknown {
+            return self;
+        }
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) && cfg!(debug_assertions) {
+            eprintln!("aluminium: a Tab choice this build does not know was read as `MovesFocus`");
+        }
+        Self::MovesFocus
+    }
+
+    /// The rule every backend follows for `key` in a text area that is not
+    /// composing. `editable`: the field takes typing. `None`: not Tab, or
+    /// Tab with a modifier that has no meaning here (Alt, Command).
+    pub fn press(self, key: Key, modifiers: Modifiers, editable: bool) -> Option<TextTabPress> {
+        if key != Key::Tab
+            || (modifiers | Modifiers::CONTROL | Modifiers::SHIFT)
+                != (Modifiers::CONTROL | Modifiers::SHIFT)
+        {
+            return None;
+        }
+        let forward = !modifiers.contains(Modifiers::SHIFT);
+        let types = editable && self.known() == Self::InsertsTab;
+        Some(match (types, modifiers.contains(Modifiers::CONTROL)) {
+            (false, _) => TextTabPress::Leaves { forward },
+            (true, true) => TextTabPress::LeavesFirst { forward },
+            (true, false) if forward => TextTabPress::Types,
+            (true, false) => TextTabPress::Nothing,
+        })
+    }
 }
 
 /// How a scroll view or text area shows its scroll bars

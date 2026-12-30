@@ -197,6 +197,8 @@ Two rules that trip up newcomers:
   throws a `TypeError`. It composes with `onInput`/`onToggle`/`onChange`/
   `onSelect` in either call order: the signal is written first, then your
   handler runs and sees the new value.
+* **Tab in a `TextArea`** moves the focus. `.tabKey('insertsTab')` makes it
+  type a tab, and Ctrl-Tab leaves ([WIDGETS.md](WIDGETS.md#textarea)).
 
 **Window hooks** — call while building UI (inside the `run` root or a `Dyn`
 builder), keep the result, and `get()` a signal inside any reactive closure:
