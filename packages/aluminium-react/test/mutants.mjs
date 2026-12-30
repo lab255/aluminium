@@ -59,7 +59,7 @@ const mutants = {
   'a node that is in no other stays there': [RENDERER, '  seam.empty(home.id, home.emptied);\n', '  seam.empty(home.id, []);\n', 'repair', 'props, creates, inserts, moves and removes: each op is lost, nameless'],
   'a lost removal is forgotten': [SEAM, "error.Unreadable !== undefined && !ABOUT_NO_NODE.has(name)", 'false', 'repair', 'a removal is lost, named'],
   'the first in a slot for one view shows, hidden or not': [RENDERER, '      if (count > 0) for (const one of here) if (one.hidden) seam.place(owner.node.id, name, one.node, null);\n', '', 'review', 'Suspense in a slot'],
-  'the last one shown keeps what had the keyboard': [RENDERER, 'focused = { id, batch: number }', 'focused = { id, inst, batch: number }', 'review', 'a root that is closed'],
+  'the last one shown keeps what had the keyboard': [RENDERER, 'focused = { id, batch: number }', 'focused = { id, props: inst.props, batch: number }', 'review', 'a root that is closed'],
   'what comes back stays behind the others': [RENDERER, '  if (inst.kind !== SLOT) crowd(inst);\n', '', 'review', 'of several Activities'],
   'what may be hidden counts at once': [RENDERER, '(inst) => !inst.hidden && !inst.mayGo;', '(inst) => !inst.hidden;', 'review', 'Activity in a slot'],
   'several in a slot for one, and nobody says so': [RENDERER, '      if (count > 1) seam.report(', '      if (false) seam.report(', 'review', 'several that are not hidden'],
