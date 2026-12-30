@@ -22,6 +22,7 @@ class Boundary extends Component {
   state = { error: null };
   static getDerivedStateFromError = (error) => ({ error });
   render() {
+    if (this.state.error && this.props.quiet) return null;
     return this.state.error ? h(ui.Text, null, `caught: ${this.state.error.message}`) : this.props.children;
   }
 }
@@ -134,6 +135,7 @@ const scenes = {
       h(ui.Select, { a11yLabel: 'Size', items: ['S'], selected: what === 'fraction' ? 0.5 : 0 }),
       what === 'child' && h(ui.Button, { label: 'x' }, h(ui.Text, null, 'in a button')),
       what === 'prop' && h(ui.Button, { label: 'x', onClick: () => {} }),
+      what === 'nested' && h(ui.Text, null, 'before ', h(ui.Text, null, 'inside')),
       what === 'text' && h(ui.Slider, null, 'text'),
       what === 'slot' && h(ui.StatusBar, { middle: 'x' }),
       what === 'commit' && h(ui.VStack, null, h(ui.Text, null, 'made'), h(ui.VStack, null, h(ui.Text, null, 'made too')), h(ui.Button, { label: turnsBad() }))));
@@ -180,6 +182,60 @@ const scenes = {
       } })
       : h(ui.TextInput, { key: name, a11yLabel: name, defaultText: name })), h(ui.Text, null, 'state: ', text));
   },
+  // First values that change, that are taken away, and that the app takes over.
+  first() {
+    const [props, set] = useState({ text: { defaultText: 'seed' }, check: { defaultChecked: true } });
+    api.show = set;
+    return h(ui.VStack, null, h(ui.TextInput, { a11yLabel: 'Entry', ...props.text }), h(ui.Checkbox, { label: 'Check', ...props.check }));
+  },
+  // A slot for one view, and in it something that waits, or that is put away.
+  slot() {
+    const [on, setOn] = useState(true);
+    const [wait, setWait] = useState(null);
+    const waiting = useRef(null);
+    api.suspend = () => ((waiting.current = later()), setWait(waiting.current.promise));
+    api.resolve = (text) => waiting.current.resolve(text);
+    api.show = setOn;
+    const draft = h(ui.VStack, null, h(ui.TextInput, { a11yLabel: 'Draft', defaultText: 'draft' }), h(ui.Checkbox, { label: 'Tick', defaultChecked: false }), h(Words, { of: wait }));
+    const inside = {
+      suspense: () => h(Suspense, { fallback: h(ui.Text, null, 'waiting') }, draft),
+      first: () => h(Suspense, { fallback: h(ui.Text, null, 'waiting') }, h(Words, { of: wait ?? (api.suspend(), waiting.current.promise) })),
+      activity: () => h(React.Fragment, null, h(React.Activity, { mode: on ? 'visible' : 'hidden' }, draft), !on && h(ui.Text, null, 'instead')),
+      before: () => h(React.Fragment, null, !on && h(ui.Text, null, 'instead'), h(React.Activity, { mode: on ? 'visible' : 'hidden' }, draft)),
+      bad: () => h(React.Fragment, null,
+        h(Boundary, { quiet: true }, !on && h(Suspense, null, h(ui.VStack, null, h(ui.Button, { label: turnsBad() })))),
+        !on && h(Suspense, null, h(ui.Text, null, 'beside it'))),
+      two: () => h(React.Fragment, null, [0, 1, 2].map((i) => h(React.Activity, { key: i, mode: on === 'all' || on === i || (on === true && i === 0) ? 'visible' : 'hidden' }, h(ui.TextInput, { a11yLabel: `Draft ${i}`, defaultText: `${i}` })))),
+    }[params.get('what')]();
+    if (params.has('named')) return h(ui.NavigationSplit, { sidebar: h(Pulse), detail: inside });
+    return h(ui.VStack, null, h(ui.Inset, null, params.has('stacked') ? h(ui.VStack, null, inside) : inside), h(Pulse));
+  },
+  // What one op says, beside another component, inside a boundary.
+  label() {
+    const [n, setN] = useState(0);
+    api.next = () => setN(n + 1);
+    return h(Boundary, null, h(ui.VStack, null, h(ui.Text, { text: `step ${n}` }), h(Pulse),
+      h(ui.TextInput, { a11yLabel: 'Field', placeholder: n % 2 ? 'odd' : undefined, a11yRequired: n % 2 === 0 || undefined, defaultText: 'mine' }),
+      (params.has('stays') ? n >= 2 : n % 2 === 0) && h(ui.VStack, null, h(ui.Text, null, `even ${n}`), h(ui.Checkbox, { label: 'in it' }))));
+  },
+  // Many that come and go, and one that stays.
+  churn() {
+    const [n, setN] = useState(0);
+    api.renders = async (count) => {
+      for (let i = 0; i < count; i++) {
+        step(setN);
+        if (i % 50 === 49) await new Promise((done) => setImmediate(done));
+      }
+    };
+    api.next = () => step(setN);
+    return h(React.Fragment, null, h(ui.Text, { key: n }, `generation ${n}`), h(Pulse));
+  },
+  // A commit that fails when some of it is queued, and has something else sent at once.
+  half() {
+    const [n, setN] = useState(0);
+    api.next = () => setN(n + 1);
+    return h(ui.VStack, null, h(Tells, { n }), h(Boundary, null, h(ui.VStack, null, n > 0 && h(ui.Text, null, 'never seen'), h(ui.Inset, null, h(ui.Text, null, 'one'), n > 0 && h(ui.Text, null, 'two')))));
+  },
   // What React 19.3 has besides: `Activity`, `ViewTransition`, a ref of a fragment.
   newer() {
     const [n, setN] = useState(0);
@@ -220,6 +276,16 @@ function Asks({ id }) {
       setGone(true);
     } }));
 }
+function Pulse() {
+  const [n, setN] = useState(0);
+  return h(ui.Button, { label: `pulse ${n}`, onInvoke: () => setN(n + 1) });
+}
+function Tells({ n }) {
+  React.useLayoutEffect(() => {
+    if (n > 0) (params.has('announce') ? ui.announce : ui.showToast)('at once');
+  }, [n]);
+  return h(ui.Text, null, `tells ${n}`);
+}
 function Words({ of }) {
   return of === null ? 'now' : use(of);
 }
@@ -247,7 +313,7 @@ function Results({ query }) {
 }
 
 const scene = params.get('scene');
-const root = run({ title: scene, width: 500, height: 600 }, h(StrictMode, null, h(scenes[scene])));
+const root = run({ title: scene, width: params.has('named') ? 1100 : 500, height: 600 }, h(StrictMode, null, h(scenes[scene])));
 if (params.has('second')) {
   // R6: a second window, declared at the start as the binding asks.
   function Second() {

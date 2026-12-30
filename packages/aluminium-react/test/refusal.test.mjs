@@ -107,8 +107,8 @@ test('6: an op of a turn does not arrive, whichever it is: the app goes on, and 
     assert.deepEqual([a, b, order.length], [3, 3, 3]);
     await s.app('unmount');
     assert.deepEqual(widgets(s), [], `after ${at} was lost`);
-    const { here, lost } = await s.app('audit');
-    assert.deepEqual([here, lost], [empty, []], `after ${at} was lost`);
+    const { here, lost, leaked } = await s.app('audit');
+    assert.deepEqual([here, lost, leaked], [empty, [], []], `after ${at} was lost`);
     await s.close();
   }
 });

@@ -128,10 +128,16 @@ elements such as `<button>`.
 
 * **Children** are what a container shows: `<VStack>`, `<Page>`, `<Form>`. A
   string or number among them is a `Text`. In a `<Text>`, children are its
-  text: `<Text>Count: {n}</Text>`.
+  text: `<Text>Count: {n}</Text>`. It has one style, so it takes strings and
+  numbers only, not elements: put two `Text`s in an `HStack`.
 * **Slots** of a component with several are props:
   `<StatusBar leading={<Text>Ready</Text>} />`. One that shows a single view
-  refuses two; put them in a `VStack`.
+  refuses two; put them in a `VStack`. `<Suspense>` and `<Activity>` work there
+  too: the one that is not hidden shows. (If several are not, one shows and the
+  error is reported.) What is hidden keeps its state and
+  values, but in such a slot its native controls are made anew when it comes
+  back, so a caret, a scroll position and the undo history are lost. Put the
+  `<Suspense>` in a `VStack` in the slot to keep those.
 * **A prop takes a value, not a closure.** React renders again when something
   changes. A signal is taken for any prop but a slot, and then updates that prop
   without a render.
@@ -169,7 +175,8 @@ export function Profile() {
 * With the value given (`text`, `checked`, `on`, `selected`, `value`, …) the
   control shows that value after every event. If the handler does not take what
   the user did, or there is none, the control goes back.
-* With `default…` instead, it keeps what the user did.
+* With `default…` instead, it keeps what the user did. That is a first value: to
+  change it or take it away later does nothing.
 * With a signal given, it writes into that signal.
 
 The app runs beside the window, not in it, so the user can type while a handler
@@ -305,8 +312,18 @@ React renders in the app's worker. At the end of a turn the renderer sends what
 changed to the core as one batch of the ops that the signals API sends too
 ([BINDINGS.md](BINDINGS.md)). Each component's props are checked by the
 `aluminium` package while React renders, so a render that throws, or that React
-drops, changes nothing on screen. If the core refuses an op of a batch, only
-that op is missing, and the error is reported. If it was a part of the record
+drops, changes nothing on screen.
+
+If the core refuses an op of a batch, only that op is missing. That is a fault
+of ours or of the host, not of a component, so no error boundary sees it. The
+renderer repairs it once, at once, from what React shows by then: a component
+that is there gets all its values again and keeps its caret and scroll position;
+one that did not arrive is made again with all that is in it; one that should be
+gone is removed again. If the repair is refused as well, the error that is
+reported names the component and the op, once, and the renderer tries again when
+that component next changes. Until then it may show something old.
+
+If the op was a part of the record
 that a widget shows (the items of a `Select`, say), the widget does nothing for
 the user until its whole record has arrived; the package sends that again
 ([When an op is refused](BINDINGS.md#when-an-op-is-refused)).

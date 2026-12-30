@@ -7,8 +7,8 @@
 //   handlers, which are two-way, what they are on the wire and what a slot takes
 //   is known there alone (`__renderer` in its index.js).
 // - A commit queues ops; they go in one batch at the end of the turn. An op
-//   that the core refuses is skipped alone; where it was a part of a record,
-//   that package sends the whole record again.
+//   that the core refuses is skipped alone. What it was about is made good once,
+//   from what React has by then ("Refused ops" below).
 // - A window or a dialog owns what is in it. When it goes, so does all of that,
 //   and none of it is taken out one by one.
 import * as React from 'react';
@@ -34,8 +34,14 @@ class Instance {
     this.answering = null; // two-way props the user changed, which are not written yet
     this.first = null; // two-way props that only had a first value, and it
     this.handle = null; // for refs
+    this.mayGo = false; // see `madeFor`
     this.portals = null; // what is shown in it from elsewhere, by slot
     this.hidden = false; // by Suspense or Activity
+    this.made = 0; // the number of the batch that made its node
+    this.sent = 0; // and of the last one that had an op for it
+    this.repair = null; // the last one it had: { batch, anew }
+    this.broken = null; // that, if it was refused as well
+    this.said = null; // what the app was told of that
   }
 }
 
@@ -106,13 +112,16 @@ function viewOf(inst) {
   const { reported } = seam.events(inst.kind);
   for (const event of view.user.keys()) view.user.set(event, listener(inst, event));
   for (const [event, { name }] of reported) {
-    if (first.has(name)) {
-      // Only its first value counts: from then on it is the user's.
+    if (first.has(name) || (inst.first?.has(name) && !view.values.has(name))) {
+      // Only its first value counts, also when that is taken away: from then on
+      // it is the user's. What the app said until now goes on as that.
       inst.first ??= new Map();
-      if (inst.first.has(name)) view.values.set(name, inst.first.get(name));
-      else inst.first.set(name, first.get(name));
+      const last = inst.node === null ? undefined : inst.view.values.get(name);
+      if (!inst.first.has(name)) inst.first.set(name, last === undefined || typeof last?.get === 'function' ? first.get(name) : last);
+      view.values.set(name, inst.first.get(name));
     } else {
-      inst.first?.delete(name);
+      // The app says it from now on, also where that is what it was at first.
+      if (inst.first?.delete(name)) (inst.answering ??= new Set()).add(name);
       // One that shows what the app says has to hear of the user, also where the app does not.
       if (view.values.has(name) && !view.writeback.has(event)) view.writeback.set(event, () => changed(inst, event, name));
     }
@@ -203,10 +212,13 @@ function make(inst, win) {
   if (inst.kind !== SLOT) {
     inst.view = viewOf(inst);
     inst.node = seam.mount(inst.view, win);
+    shownBy.set(inst.node.id, inst);
   }
-  for (const child of inst.children) if (child.kind !== WORDS) place(inst, child, null);
-  for (const portal of inst.portals?.values() ?? []) for (const child of portal.children) place(portal, child, null);
+  for (const child of inst.children) if (child.kind !== WORDS) placeNew(inst, child);
+  for (const portal of inst.portals?.values() ?? []) for (const child of portal.children) placeNew(portal, child);
 }
+/** Put `child` last among those that are there. */
+const placeNew = (parent, child) => place(parent, child, forOne(parent) === null ? null : nextOf(child));
 
 /** Put `child` in `parent`, or move it. Its nodes are made if there are none. */
 function place(parent, child, before) {
@@ -221,12 +233,21 @@ function place(parent, child, before) {
       make(child, at.win);
     } catch (e) {
       // Nothing of a commit that failed stays, in the core or here.
-      if (child.node !== null) seam.remove(child.node);
-      forget(child);
+      unplace(child);
       throw e;
     }
   }
   seam.place(at.id, at.slot, child.node, before);
+  if (!child.hidden) sinkOthers(child);
+}
+
+/** Of several that are hidden beside `inst`, all come after it. */
+function sinkOthers(inst) {
+  const others = besides(inst);
+  if (others.length > 0) crowded.set(...forOne(inst.parent));
+  if (others.length < 2) return;
+  const { id, slot } = placeOf(inst.parent);
+  for (const other of others) seam.place(id, slot, other.node, null);
 }
 
 /** The node of `inst` is gone in the core, with all that was in it. */
@@ -234,52 +255,354 @@ function forget(inst) {
   for (const child of inst.children) forget(child);
   for (const portal of inst.portals?.values() ?? []) for (const child of portal.children) forget(child);
   if (inst.node === null) return;
+  shownBy.delete(inst.node.id);
   seam.forget(inst.node);
   inst.node = null;
   inst.answering = null;
+  inst.repair = inst.broken = null;
 }
 
 function unplace(child) {
   if (child.kind === SLOT) child.children.forEach(unplace);
   else if (child.node !== null) {
-    seam.remove(child.node);
+    leave(child);
     forget(child);
   }
 }
 
-/** The next in its slot that has a node, after `inst`. */
-function nextOf(inst) {
-  const { children } = inst.parent;
-  return children.slice(children.indexOf(inst) + 1).find((c) => c.node !== null)?.node ?? null;
+/** Whether the core has a node for it, as far as anybody knows. */
+const isThere = (inst) => inst.node !== null && !inst.broken?.anew;
+
+/** The slot for one view that is `parent`, or that it is in: `[owner, name]`; else null. */
+function forOne(parent) {
+  const [owner, name] =
+    parent instanceof Container ? [parent.owner, parent.slot] : parent.kind === SLOT ? [parent.parent, parent.props.name] : [parent, seam.slots(parent.kind).main];
+  return owner !== null && seam.slots(owner.kind).all.find((slot) => slot.name === name)?.single ? [owner, name] : null;
 }
+
+/** All that React has in the slot `name` of `owner`, whoever gives it. */
+function allIn(owner, name) {
+  const own = seam.slots(owner.kind).main === name ? owner.children : (owner.children.find((c) => c.kind === SLOT && c.props.name === name)?.children ?? []);
+  return [...own, ...(owner.portals?.get(name)?.children ?? [])];
+}
+
+/** Those beside `inst` in a slot for one view, which are hidden or going; none elsewhere. */
+function besides(inst) {
+  const slot = forOne(inst.parent);
+  return slot === null ? [] : allIn(...slot).filter((c) => c !== inst && isThere(c));
+}
+
+/**
+ * The node that `inst` goes before, or null: the next in its slot. The core
+ * shows the first in a slot for one view: that is the one that is not hidden.
+ */
+function nextOf(inst) {
+  if (forOne(inst.parent) !== null) return inst.hidden ? null : (besides(inst)[0]?.node ?? null);
+  const { children } = inst.parent;
+  return children.slice(children.indexOf(inst) + 1).find(isThere)?.node ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Refused ops. That is a fault of ours or of the host, never of a component. The
+// binding reports it; here what it was about is made good, once and at once:
+// - nodes made in that batch are made anew, with all that is in them;
+// - a node that was there has all its values and its place written again;
+// - a node that was to go is taken out again.
+// A record is the binding's to repair. If the repair is refused as well, the app
+// is told what is not right, and the next change of it tries again.
+//
+// The core says which batch and mostly which node. Where it cannot read the
+// node, all that the batch was about is repaired: each instance has the number
+// of its last batch, so nothing is kept of the batches themselves.
+
+/** What the nodes show, by id. */
+const shownBy = new Map();
+/** The ops of the batches with a repair: what each was about, by its place. */
+const repairs = new Map();
+/** What is to be repaired before the next batch, and the oldest batch refused. */
+const faulty = new Map();
+/** Of these the core did not say what was lost. */
+const inDoubt = new Set();
+/** The containers whose children are to be put in order again. */
+const untidy = new Set();
+/** The nodes that were taken out, by the outermost, until the core has had that:
+ *  { batch, ids, tried, stuck, said }. */
+const leaving = new Map();
+let left = 0; // how many ids that keeps
+const MANY = 1000;
+/** For tests. */
+export const keptOfLeaving = () => left;
+/** The last op that gave the keyboard to one: { inst, batch }. */
+let focused = null;
+
+function eachIn(inst, f) {
+  for (const child of inst.children) eachIn(child, f);
+  for (const portal of inst.portals?.values() ?? []) for (const child of portal.children) eachIn(child, f);
+  f(inst);
+}
+
+/** Take the nodes of `inst` out. What is in it goes with it, unless the core
+ *  never put it there: then it is taken out by itself (`whole`). */
+function leave(inst, whole = false) {
+  const ids = [];
+  eachIn(inst, (one) => one.node !== null && ids.push(one.node.id));
+  for (const id of whole ? ids : ids.slice(-1)) seam.remove(id);
+  leaving.set(ids.at(-1), { batch: Infinity, ids, tried: whole, stuck: false, said: false });
+  if (whole) repairing++;
+  left += ids.length;
+  if (left >= MANY && fencing === 0) fence();
+  for (const entry of leaving.size > 1 && stuck > 0 ? leaving.values() : []) if (entry.stuck) leaveAgain(entry);
+}
+let stuck = 0;
+
+function leaveAgain(entry) {
+  if (entry.stuck) stuck--;
+  entry.stuck = false;
+  entry.tried = true;
+  entry.batch = Infinity;
+  for (const id of entry.ids) seam.remove(id);
+}
+
+/** The batch `number` goes. */
+function sent(ops, number) {
+  let about = null;
+  const note = (at, what, op) => (about ??= new Map()).set(at, { ...what, op: nameOf(op) });
+  ops.forEach((op, i) => {
+    const id = seam.nodeOf(op);
+    if (id === undefined) return;
+    const inst = shownBy.get(id);
+    if (inst !== undefined) {
+      inst.sent = number;
+      if (op.CreateNode) inst.made = number;
+      if (op.Focus) focused = { inst, batch: number };
+      if (inst.repair?.batch === Infinity) inst.repair.batch = number;
+      if (inst.repair?.batch === number) note(i + 1, { inst }, op);
+    }
+    if (!op.RemoveNode) return;
+    const entry = leaving.get(id);
+    if (entry !== undefined) entry.batch = number;
+    if (inst === undefined) for (const one of retried()) if (one.ids.includes(id)) note(i + 1, { entry: one }, op);
+  });
+  if (about !== null) repairs.set(number, about);
+  if (fencing === Infinity) fencing = number;
+}
+const retried = () => [...(repairing > 0 ? leaving.values() : [])].filter((entry) => entry.tried);
+let repairing = 0;
+
+/** The batch whose timer is to come back (Infinity: the next one), or 0. */
+let fencing = 0;
+let fenceNext = false;
+/** Find out when the core has had what is queued now. */
+function fence() {
+  if (fencing !== 0) return void (fenceNext = true);
+  fencing = Infinity;
+  seam.fence(heard);
+}
+
+/** All that was refused of the batches up to the one with the timer was heard. */
+function heard() {
+  const number = fencing;
+  fencing = 0;
+  for (const batch of repairs.keys()) if (batch <= number) repairs.delete(batch);
+  for (const [id, entry] of leaving) {
+    if (entry.batch > number || entry.stuck) continue;
+    gone(id, entry);
+  }
+  const more = fenceNext || left >= MANY;
+  fenceNext = false;
+  if (more) fence();
+}
+function gone(id, entry) {
+  leaving.delete(id);
+  left -= entry.ids.length;
+  if (entry.stuck) stuck--;
+  if (entry.tried) repairing--;
+}
+
+/** What `op` says, for the app's developer. */
+function nameOf(op) {
+  if (op.json !== undefined) return Object.keys(JSON.parse(op.json))[0];
+  const [name, fields] = Object.entries(op)[0];
+  return [name, fields.name ?? (name === 'SetProp' ? Object.keys(fields.prop)[0] : null)].filter(Boolean).join(' ');
+}
+
+/** The core refused an op (see `outsider` in the binding). Whether the app need
+ *  not hear of it. */
+function refused({ error, batch, at, node, stale = [] }) {
+  const known = repairs.get(batch)?.get(at);
+  if (node === null) {
+    if (known?.entry) return refusedToGo(known.entry, batch, error);
+    if (known?.inst.node) return refusedFor(known.inst, batch, error, known.op);
+    if (fencing === batch) fencing = 0;
+    // Nobody can say which it was.
+    for (const inst of shownBy.values()) {
+      if (inst.sent !== batch) continue;
+      repair(inst, batch);
+      inDoubt.add(inst);
+    }
+    for (const entry of [...leaving.values()]) if (entry.batch >= batch && entry.batch !== Infinity) refusedToGo(entry, batch, error);
+    return false;
+  }
+  const inst = shownBy.get(node);
+  if (inst !== undefined) {
+    if (stale.includes(node)) return false; // a part of its record
+    return refusedFor(inst, batch, error, known?.inst === inst ? known.op : 'an op');
+  }
+  const entry = [...leaving.values()].find(({ ids }) => ids.includes(node));
+  if (entry === undefined) return false;
+  // What was to go is gone, or never was.
+  return error.UnknownNode === node || refusedToGo(entry, batch, error);
+}
+
+function refusedToGo(entry, batch, error) {
+  if (entry.stuck || batch < entry.batch && entry.tried) return false; // it was sent again since
+  if (entry.tried) {
+    entry.stuck = true;
+    stuck++;
+    if (!entry.said) seam.report('a component that was removed is still shown', `the core refused RemoveNode twice (a bug in aluminium): ${JSON.stringify(error)}`);
+    return (entry.said = true);
+  }
+  repairing++;
+  leaveAgain(entry);
+  fence();
+  return false;
+}
+
+function refusedFor(inst, batch, error, op) {
+  // Of what it is in, or goes before: that is reported by itself.
+  const follows = error.UnknownNode !== undefined;
+  if (inst.broken !== null) return true;
+  if (inst.repair === null || batch > inst.repair.batch) {
+    repair(inst, batch);
+    return follows;
+  }
+  if (batch < inst.repair.batch) return follows; // it was made good since
+  // It goes before, or in, one that is not there: that is told by itself.
+  const without = shownBy.get(error.NotAChild?.child ?? error.UnknownNode);
+  if (without !== undefined && without !== inst && without.broken?.anew) return true;
+  inst.broken = inst.repair;
+  if (inst.broken.anew) {
+    untidy.add(inst.parent);
+    seam.beforeFlush(faulty, repairAll);
+  }
+  const why = JSON.stringify(error);
+  if (inst.said === why) return true;
+  inst.said = why;
+  seam.report(`<${inst.kind}> does not show what it should until it changes again`, `the core refused ${op} twice (a bug in aluminium): ${why}`);
+  return true;
+}
+
+function repair(inst, batch) {
+  if (inst.repair !== null && batch < inst.repair.batch && inst.repair.batch !== Infinity) return;
+  faulty.set(inst, Math.min(batch, faulty.get(inst) ?? batch));
+  seam.beforeFlush(faulty, repairAll);
+}
+
+const around = (it) => (it instanceof Instance ? it.parent : it.owner);
+
+/** Something of `inst` changes: what is broken there is tried again. */
+function retry(inst) {
+  let top = null;
+  for (let up = inst; up; up = around(up)) if (up.broken && (up === inst || up.broken.anew)) top = up;
+  if (top === null) return false;
+  faulty.set(top, Infinity);
+  seam.beforeFlush(faulty, repairAll);
+  return true;
+}
+
+function repairAll() {
+  const all = new Map([...faulty].filter(([inst]) => inst.node !== null));
+  faulty.clear();
+  const isNew = (inst) => inst.repair?.batch === Infinity ? inst.repair.anew : inst.broken !== null ? inst.broken.anew : inst.made >= all.get(inst);
+  const news = new Set([...all.keys()].filter(isNew));
+  const inNew = (inst) => {
+    for (let up = inst.parent; up; up = around(up)) if (news.has(up)) return true;
+    return false;
+  };
+  const parents = new Set(untidy);
+  untidy.clear();
+  for (const [inst, batch] of all) {
+    if (inNew(inst)) continue;
+    const focus = focused !== null && focused.batch >= batch ? focused.inst : null;
+    const isAnew = news.has(inst);
+    let hasFocus = false;
+    eachIn(isAnew ? inst : { children: [], node: null }, (one) => (hasFocus ||= one === focus));
+    try {
+      if (isAnew) {
+        const at = placeOf(inst.parent);
+        leave(inst, true);
+        forget(inst);
+        make(inst, at.win);
+      } else update(inst, batch);
+      parents.add(inst.parent);
+    } catch (e) {
+      seam.report(`error in <${inst.kind}>`, e);
+    }
+    const mended = (one) => {
+      one.repair = { batch: Infinity, anew: isAnew };
+      one.broken = null;
+    };
+    if (isAnew) eachIn(inst, mended);
+    else mended(inst);
+    if ((hasFocus || inst === focus) && focus.node !== null) seam.focus(focus.node);
+  }
+  inDoubt.clear();
+  for (const parent of parents) arrange(parent);
+  fence();
+}
+
+/** Give all in `parent` their place again. Where that is as it was, the core
+ *  does nothing. */
+function arrange(parent) {
+  const at = placeOf(parent);
+  if (at === null) return;
+  const slot = forOne(parent);
+  const here = (slot === null ? parent.children : allIn(...slot).toSorted((a, b) => a.hidden - b.hidden)).filter(isThere);
+  // The children that portals put here come after its own.
+  let before = (parent instanceof Instance && slot === null && (parent.kind === SLOT ? parent.parent : parent).portals?.get(at.slot)?.children.find(isThere)?.node) || null;
+  for (const child of here.toReversed()) {
+    seam.place(at.id, at.slot, child.node, before);
+    before = child.node;
+  }
+}
+
+seam.watch({ sent, refused, busy: () => react.isAlreadyRendering() });
 
 // ---------------------------------------------------------------------------
 // Updates: once for each instance, at the end of the commit.
 
 const dirty = new Set();
 
-function update(inst) {
+/** `lost`: the batch of which something did not arrive. All is written again. */
+function update(inst, lost = null) {
   if (inst.node === null) return;
   const view = viewOf(inst);
   const names = inst.answering;
   inst.answering = null;
-  if (seam.fits(inst.node, view)) {
-    inst.view = view;
-    seam.patch(inst.node, view, names);
-    return;
-  }
   // The core has settled what it is (a surface that is a button): another node
-  // takes its place. React's part of what is in it stays.
-  const [{ id, slot, win }, before] = [placeOf(inst.parent), nextOf(inst)];
-  seam.remove(inst.node);
+  // takes its place.
+  if (!seam.fits(inst.node, view)) return anew(inst);
+  inst.view = view;
+  if (lost !== null) seam.patch(inst.node, view, names, new Set(inst.first?.keys()), inDoubt.has(inst) ? lost : null);
+  else seam.patch(inst.node, view, names);
+}
+
+/** Other nodes take the place of those of `inst` and of all that is in it.
+ *  React's part of these stays. */
+function anew(inst) {
+  const at = placeOf(inst.parent);
+  const before = nextOf(inst);
+  leave(inst);
   forget(inst);
-  make(inst, win);
-  seam.place(id, slot, inst.node, before);
+  make(inst, at.win);
+  seam.place(at.id, at.slot, inst.node, before);
 }
 
 function updateAll() {
+  if (crowded.size > 0) uncrowd();
   for (const inst of dirty) {
     dirty.delete(inst);
+    if (retry(inst)) continue;
     try {
       update(inst);
     } catch (e) {
@@ -292,6 +615,7 @@ const said = new Set();
 function hide(inst, hidden) {
   inst.hidden = hidden;
   if (inst.kind === WORDS) return dirty.add(inst.parent);
+  if (inst.kind !== SLOT && inst.node !== null && besides(inst).length > 0) place(inst.parent, inst, nextOf(inst));
   if (inst.kind !== SLOT && canHide(inst.kind)) return dirty.add(inst);
   // What cannot be hidden itself has what is in it hidden.
   if (inst.kind !== SLOT && !said.has(inst.kind)) {
@@ -328,23 +652,48 @@ function check(parent, child) {
   single(parent, main, child);
 }
 
-const isShown = (inst) => !inst.hidden;
+const OFFSCREEN = 22; // the tag of what Suspense and Activity hide, in the pinned reconciler
+const HOSTS = new Set([3, 4, 5]); // a root, a portal, a component of the core
+
+/** `inst`, just made for `fiber` in `around`: whether Suspense or Activity may
+ *  hide it. That counts only in a slot for one view. */
+function madeFor(fiber, around, inst) {
+  if (around !== '' && around !== SLOT && !seam.slots(around).all[0]?.single) return inst;
+  let up = fiber.return;
+  while (up !== null && up.tag !== OFFSCREEN && !HOSTS.has(up.tag)) up = up.return;
+  inst.mayGo = up?.tag === OFFSCREEN;
+  return inst;
+}
+/** React hides after it has put in what is new, so of what may be hidden this is
+ *  known at the end of the commit only (`uncrowd`). */
+const isShown = (inst) => !inst.hidden && !inst.mayGo;
+
+/** The owners of slots for one view that had another put in, or shown again. */
+const crowded = new Map();
+function uncrowd() {
+  for (const [owner, name] of crowded) {
+    const count = owner.node === null ? 0 : allIn(owner, name).filter((c) => !c.hidden).length;
+    if (count > 1) seam.report('a component shows one of several views', tooMany(owner, name, count));
+  }
+  crowded.clear();
+}
+const tooMany = (owner, name, count) => new TypeError(`<${owner.kind}> shows one view as its ${name}, got ${count}: put them in a VStack`);
 
 /** A slot for one view takes one that is not hidden, whoever gives it. */
 function single(owner, name, child, there = []) {
   const slot = seam.slots(owner.kind).all.find((s) => s.name === name);
   if (slot === undefined) throw new TypeError(`<${owner.kind}> has no slot '${name}'`);
   if (!slot.single) return;
-  const own = seam.slots(owner.kind).main === name ? owner.children : (owner.children.find((c) => c.kind === SLOT && c.props.name === name)?.children ?? []);
-  const all = new Set([...own, ...(owner.portals?.get(name)?.children ?? []), ...there, ...(child === null ? [] : [child])]);
+  const all = new Set([...allIn(owner, name), ...there, ...(child === null ? [] : [child])]);
   const count = [...all].filter(isShown).length;
-  if (count > 1) throw new TypeError(`<${owner.kind}> shows one view as its ${name}, got ${count}: put them in a VStack`);
+  if (count > 1) throw tooMany(owner, name, count);
 }
 
 function add(parent, child, before = null) {
   link(parent, child, before);
   if (child.kind === WORDS) dirty.add(parent);
   else place(parent, child, nextOf(child));
+  retry(child);
 }
 
 function take(parent, child) {
@@ -354,6 +703,7 @@ function take(parent, child) {
   dirty.delete(child);
   if (child.kind === WORDS) dirty.add(parent);
   else if (placeOf(parent) !== null) unplace(child);
+  retry(parent);
 }
 
 // ---------------------------------------------------------------------------
@@ -395,14 +745,14 @@ export const hostConfig = {
     if (kind !== SLOT) componentOf(kind, props);
     return false;
   },
-  createInstance(kind, props, root, around) {
+  createInstance(kind, props, root, around, fiber) {
     refuseIn(around, kind);
-    return new Instance(kind, props);
+    return madeFor(fiber, around, new Instance(kind, props));
   },
-  createTextInstance(text, root, around) {
+  createTextInstance(text, root, around, fiber) {
     if (around === 'Text') return new Instance(WORDS, { text });
     refuseIn(around, WORDS);
-    return new Instance('Text', { text }); // as in the signals API
+    return madeFor(fiber, around, new Instance('Text', { text })); // as in the signals API
   },
   appendInitialChild: (parent, child) => link(parent, child, null),
   finalizeInitialChildren: (inst, kind, props) => props.autoFocus === true,
@@ -571,6 +921,8 @@ export class Root {
     this._closed = true;
     this._container.close();
     if (this._fiber !== null) this._show(null);
+    // The app may keep this. What it showed is not to stay for that.
+    this._element = this._win = this._fiber = this._container = null;
   }
 }
 

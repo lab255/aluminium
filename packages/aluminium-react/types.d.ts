@@ -39,8 +39,8 @@ export interface Parent<P, TwoWay extends keyof P = never> {
   (props: ReactProps<P, TwoWay> & { children?: ReactNode }): ReactElement;
 }
 
-/** Text, or components that give text. */
-type Words = string | number | bigint | boolean | null | undefined | ReactElement | Iterable<Words>;
+/** Text: no elements, as a `Text` has one style. */
+type Words = string | number | bigint | boolean | null | undefined | readonly Words[];
 
 /** `Text`: its text is its children, or the prop `text`. */
 export interface TextOf<P extends { text: unknown }> {

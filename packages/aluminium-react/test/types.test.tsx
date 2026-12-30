@@ -19,7 +19,7 @@ export function Takes({ children }: { children?: ReactNode }) {
   const four: number = flushSync(() => 4);
   return (
     <Page>
-      <Text role="largeTitle">Count: {n}{four > 3 && <Text>more</Text>}</Text>
+      <Text role="largeTitle">Count: {n}{four > 3 && ' more'}{[1, ' two']}</Text>
       <Text text="as a prop" />
       <Text text={name} />
       <Form>
@@ -60,6 +60,8 @@ export const refused = [
   <Text role="huge">x</Text>,
   // @ts-expect-error either the prop or children
   <Text text="x">x</Text>,
+  // @ts-expect-error a text has one style: no elements in it
+  <Text>before <Text>inside</Text></Text>,
   // @ts-expect-error the handler gets a number
   <Select items={['a']} onSelect={(i: string) => void i} />,
   // @ts-expect-error a first value of the prop's type

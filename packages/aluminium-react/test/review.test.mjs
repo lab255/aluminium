@@ -1,5 +1,5 @@
 // The cases of the review of the experiment (RX-0), on the package.
-import { assert, click, labelled, open, queued, sound, test, texts, type, widgets } from './kit.mjs';
+import { assert, click, labelled, open, queued, sound, test, texts, type, until, widgets } from './kit.mjs';
 
 const enter = (query) => open(`review.mjs?${query}`);
 const order = (s) => widgets(s).filter((w) => w.kind === 'Button' && w.parent.window === 1).sort((a, b) => a.frame[1] - b.frame[1]);
@@ -111,4 +111,140 @@ test('a refusal after a long life: a node that was replaced a thousand times', a
     assert.equal((await s.app('since', mark)).length, 1);
     await s.close();
   }
+});
+
+// The cases of the review of the package (RX-1).
+
+test('a first value that is changed or taken away leaves the user\'s, and sends nothing', async () => {
+  const s = await open('lab.mjs?scene=first');
+  await s.act(type('Entry', 'mine'));
+  await s.act({ cmd: 'toggle', label: 'Check' });
+  const now = () => [labelled(s, 'Entry').text, widgets(s).find((w) => w.text === 'Check').checked];
+  const mark = await s.app('mark');
+  await s.app('show', { text: { defaultText: 'other' }, check: { defaultChecked: true } });
+  await s.app('show', {});
+  await s.app('show', { text: { defaultText: 'third' }, check: { defaultChecked: true } });
+  await s.app('show', {});
+  assert.deepEqual(now(), ['mine', false]);
+  assert.deepEqual((await s.app('since', mark)).flat(), []);
+  // The app takes over, also with what it was at first; and leaves it to the user again.
+  await s.app('show', { text: { text: 'seed' }, check: { checked: true } });
+  assert.deepEqual(now(), ['seed', true]);
+  await s.app('show', { text: { text: 'the app\'s' }, check: { checked: false } });
+  await s.app('show', { text: { defaultText: 'later' }, check: { defaultChecked: true } });
+  assert.deepEqual(now(), ['the app\'s', false]);
+  await sound(s);
+});
+
+for (const where of ['', '&named']) {
+  test(`Suspense in a slot for one view shows its fallback, and what waits comes back as it was${where && ', a slot that is a prop'}`, async () => {
+    const s = await open(`lab.mjs?scene=slot&what=suspense${where}`);
+    await s.act(type('Draft', 'typed'));
+    await s.act({ cmd: 'toggle', label: 'Tick' });
+    const mark = await s.app('mark');
+    for (const answer of ['one', 'two']) {
+      await s.app('suspend');
+      assert.deepEqual(texts(s).filter((t) => !t.startsWith('pulse')), ['waiting']);
+      await sound(s);
+      await s.app('resolve', answer);
+      await until(s, () => texts(s).includes(answer), 'it comes back');
+      assert.deepEqual(texts(s).filter((t) => !t.startsWith('pulse')), ['typed', 'Tick', answer]);
+      assert.equal(widgets(s).find((w) => w.text === 'Tick').checked, true);
+    }
+    // Its nodes stay: all that is made and removed is the fallback, once for each time.
+    const ops = (await s.app('since', mark)).flat();
+    assert.equal(ops.filter((op) => op.CreateNode).length, 2);
+    const made = ops.filter((op) => op.CreateNode).map((op) => op.CreateNode.id);
+    assert.deepEqual(ops.filter((op) => op.RemoveNode).map((op) => op.RemoveNode.id), made);
+    await sound(s);
+  });
+
+  test(`what waits from the start in a slot for one view${where && ' that is a prop'}`, async () => {
+    const s = await open(`lab.mjs?scene=slot&what=first${where}`);
+    assert.ok(texts(s).includes('waiting'));
+    await s.app('resolve', 'there');
+    await until(s, () => texts(s).includes('there'), 'it comes');
+    assert.ok(!texts(s).includes('waiting'));
+    await sound(s);
+  });
+
+  for (const what of ['activity', 'before']) test(`Activity in a slot for one view${where && ' that is a prop'}, ${what}: what is put away keeps its state, and what is beside it shows`, async () => {
+    const s = await open(`lab.mjs?scene=slot&what=${what}${where}`);
+    await s.act(type('Draft', 'typed'));
+    await s.app('show', false);
+    assert.deepEqual(texts(s).filter((t) => !t.startsWith('pulse')), ['instead']);
+    await s.app('show', true);
+    assert.deepEqual(texts(s).filter((t) => !t.startsWith('pulse')), ['typed', 'Tick', 'now']);
+    await sound(s);
+  });
+}
+
+test('what waits in a VStack in such a slot keeps its native controls too', async () => {
+  const s = await open('lab.mjs?scene=slot&what=suspense&stacked');
+  await s.act(type('Draft', 'typed'));
+  const { id } = labelled(s, 'Draft');
+  await s.app('suspend');
+  assert.ok(texts(s).includes('waiting'));
+  await s.app('resolve', 'one');
+  await until(s, () => texts(s).includes('one'), 'it comes back');
+  assert.deepEqual([labelled(s, 'Draft').id, labelled(s, 'Draft').text], [id, 'typed']);
+  await sound(s);
+});
+
+test('of several Activities in a slot for one view the one that is not hidden shows', async () => {
+  const s = await open('lab.mjs?scene=slot&what=two');
+  for (const i of [2, 1, 0, 2, 0, 1]) {
+    await s.app('show', i);
+    assert.deepEqual(texts(s).filter((t) => !t.startsWith('pulse')), [`${i}`]);
+  }
+  await sound(s);
+});
+
+test('several that are not hidden in a slot for one view: the app is told, and one shows', async () => {
+  const s = await open('lab.mjs?scene=slot&what=two');
+  await s.app('show', 'all');
+  assert.equal(texts(s).filter((t) => !t.startsWith('pulse')).length, 1);
+  const reported = await s.app('reported');
+  assert.equal(reported.length, 1);
+  assert.match(reported[0], /<Inset> shows one view as its content, got 3: put them in a VStack/);
+  await s.app('show', 1);
+  assert.deepEqual(texts(s).filter((t) => !t.startsWith('pulse')), ['1']);
+});
+
+test('one that fails in a slot for one view: what comes beside it in that commit is put in at once', async () => {
+  const s = await open('lab.mjs?scene=slot&what=bad');
+  await s.app('show', false);
+  assert.deepEqual(texts(s).filter((t) => !t.startsWith('pulse')), ['beside it']);
+  assert.deepEqual(await s.app('refusals'), []);
+  await sound(s, await s.app('told'));
+});
+
+test('a root that is closed keeps nothing of what it showed', async () => {
+  const s = await open('retained.mjs');
+  await s.act({ cmd: 'close', window: 2 });
+  assert.deepEqual(await s.app('alive'), { reachable: false, kept: [] });
+  await assert.rejects(s.app('lateRender'), /the window of this root is closed/);
+  await sound(s);
+});
+
+for (const what of ['', '&announce']) test(`a commit that fails half-way, and has ${what ? 'something announced' : 'a toast shown'} at once: one batch, which takes back what it queued`, async () => {
+  const s = await open(`lab.mjs?scene=half${what}`);
+  const mark = await s.app('mark');
+  await s.app('next');
+  assert.deepEqual(texts(s), ['tells 1', 'caught: <Inset> shows one view as its content, got 2: put them in a VStack', ...(what ? [] : ['at once'])]);
+  const batches = await s.app('since', mark);
+  const withNodes = batches.filter((ops) => ops.some((op) => op.CreateNode || op.RemoveNode));
+  assert.equal(withNodes.length, 1, JSON.stringify(batches.map((ops) => ops.map((op) => Object.keys(op)[0]))));
+  // Where it is queued at all it goes again in that very batch.
+  const [ops] = withNodes;
+  const made = ops.find((op) => op.SetCompositeProp?.value.Text === 'never seen')?.SetCompositeProp.id;
+  const inIt = ops.find((op) => op.InsertSlotChild?.child === made)?.InsertSlotChild.parent;
+  if (made !== undefined) assert.ok(ops.some((op) => [made, inIt].includes(op.RemoveNode?.id)));
+  await sound(s, await s.app('told'));
+});
+
+test('an element in a Text is refused: it has one style', async () => {
+  const s = await open('lab.mjs?scene=invalid');
+  await s.app('show', 'nested');
+  assert.deepEqual(texts(s), ['outside', 'caught: <Text> takes no children but text']);
 });

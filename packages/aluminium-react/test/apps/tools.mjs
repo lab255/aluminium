@@ -5,6 +5,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { parentPort, workerData } from 'node:worker_threads';
 import { __coverage } from 'aluminium';
+import { keptOfLeaving } from '../../renderer.js';
 
 /** What the test asked for in the entry's query. */
 export const params = new URL(workerData.entry).searchParams;
@@ -35,8 +36,23 @@ let probing = null; // refusals that `audit` asks for
 const NOBODY = 987654321;
 const REFUSED = { RemoveNode: { id: NOBODY } };
 
+/** An op in place of `op`, which the host cannot read: 'named', it can still read which node that is about. */
+function unread(op, how) {
+  const [[name, fields]] = Object.entries(op);
+  const id = name.startsWith('Insert') ? fields.child : name.includes('Timer') ? undefined : fields.id;
+  return { NoSuchOp: how === 'named' && id !== undefined ? { id } : {} };
+}
+let lost = null; // { text, how, times, seen }
+
 __coverage.watchSent((json) => {
   sent.push(json);
+  if (lost !== null && lost.times > 0 && json.includes(lost.text)) {
+    const { text, how } = lost;
+    let found = false;
+    const ops = JSON.parse(json).map((op) => (JSON.stringify(op).includes(text) ? ((found = true), unread(op, how)) : op));
+    if (found) lost.times--;
+    return JSON.stringify(ops);
+  }
   if (spoilt !== null) {
     const { prop, how } = spoilt;
     const bad = how === 'refused' ? { Number: -0.5 } : { InvalidVariant: 1 };
@@ -52,7 +68,8 @@ __coverage.watchSent((json) => {
   if (inject === null || inject.skip-- > 0) return undefined;
   const ops = JSON.parse(json);
   injected ??= [...ops];
-  ops.splice(inject.at, inject.lose ? 1 : 0, inject.lose ? { NoSuchOp: {} } : REFUSED);
+  if (inject.lose) ops.splice(inject.at, 1, unread(ops[inject.at], inject.lose));
+  else ops.splice(inject.at, 0, REFUSED);
   if (--inject.times === 0) inject = null;
   return JSON.stringify(ops);
 });
@@ -116,14 +133,18 @@ const api = {
   },
   waiting: () => holding.length,
   /** Refuse op `at` of the batch after the next `skip`, and of the `times` - 1 after it.
-   *  `lose`: the op that is there does not arrive. */
-  inject(skip, at, times = 1, lose = false) {
+   *  `lose`: the op that is there does not arrive: see `unread`. */
+  inject(skip, at, times = 1, lose = null) {
     inject = { skip, at, times, lose };
     injected = null;
   },
   /** The next `times` batches that write `prop` do not bring it: 'refused' by the core, or 'unreadable' for the host. */
   spoil(prop, how, times = Infinity) {
     spoilt = prop && { prop, how, times };
+  },
+  /** In the next `times` batches with such ops, no op that has `text` in its JSON arrives. */
+  lose(text, how, times = Infinity) {
+    lost = text && { text, how, times };
   },
   /** The batch that was refused, without the op put in it; or null. */
   injected: () => injected,
@@ -132,6 +153,7 @@ const api = {
   refusals: () => refusals,
   audit,
   held: __coverage.held,
+  leaving: keptOfLeaving,
   told: () => told,
   reported: () => reported,
   log: () => log,
