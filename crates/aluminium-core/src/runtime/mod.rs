@@ -169,6 +169,8 @@ pub(crate) struct CoreInner {
     next_task: u64,
     /// Events for the ops client, held until the batch finishes.
     app_events: Vec<AppEvent>,
+    /// The ops client's named batches ([`Op::Batch`](tree::Op::Batch)).
+    batches: batches::Batches,
     /// Where finished batches' app events go; `None` keeps them for
     /// [`UiCore::take_app_events`].
     app_event_sink: Option<AppEventSink>,
@@ -203,6 +205,10 @@ impl CoreInner {
             let lost = tree::composite::host::orphans_without_owner(self, &removed);
             let mut doomed = Vec::new();
             for node in &removed.nodes {
+                for callback in self.composite.forget_stale(*node) {
+                    // No row will name it any more.
+                    drop(self.shell_ops.registration(callback));
+                }
                 doomed.extend(self.composite.forget_node(*node));
                 doomed.extend(self.shell_ops.forget_node(*node));
             }
@@ -363,6 +369,7 @@ struct PendingFileDialog {
     callback: Box<dyn FnOnce(Vec<PathBuf>)>,
 }
 
+mod batches;
 mod client;
 mod context;
 pub mod downloads;
@@ -473,6 +480,7 @@ impl UiCore {
             tasks: HashMap::new(),
             next_task: 1,
             app_events: Vec::new(),
+            batches: batches::Batches::default(),
             app_event_sink: None,
             presentation: Default::default(),
             key_consumed: false,

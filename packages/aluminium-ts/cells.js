@@ -298,7 +298,12 @@ function gridHandle() {
     if (edits.length > 0) {
       const json = `{"UpdateCells":{"id":${node.id},"frame":{"edits":[${edits.join(',')}]}}}`;
       edits = [];
-      I.emitRaw(json);
+      try {
+        I.emitRaw(json);
+      } catch (e) {
+        busy = false;
+        throw e;
+      }
     }
     // It starts when the core has taken the frame: a UI that is behind is
     // sent nothing more until it has caught up. Apart from the frame, so
@@ -313,6 +318,7 @@ function gridHandle() {
     const mine = [];
     write(new CellFrame(mine));
     I.actOn('CellGridHandle.update()', handle._by, () => {
+      if (handle._over) return;
       for (const edit of mine) edits.push(edit);
       due();
     });
@@ -320,6 +326,7 @@ function gridHandle() {
   handle.requestFrame = (write) => {
     if (typeof write !== 'function') throw new TypeError('requestFrame() expects a function');
     I.actOn('CellGridHandle.requestFrame()', handle._by, () => {
+      if (handle._over) return;
       draw = write;
       askedIn = I.flushTurn();
       due();

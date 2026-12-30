@@ -64,6 +64,23 @@ The runner never uses its own clock for this, so however it is scheduled,
 it cannot pass an early exit or fail a full one. `.github/scripts/test-run-examples.sh` tests the
 runner itself against stub examples; CI runs it on Linux.
 
+Run an app in JavaScript in a real window: a text is typed and a button
+pressed through the backend's test driver, first in the signals API's
+`temperature` example, then in its React twin. What fails in both is no fault
+of React's. The driver is behind the `native-driver` feature of
+`aluminium-node`, off by default, and `packages/scripts/stage.mjs` refuses to
+stage a library that has it:
+
+```sh
+cargo build -p aluminium-node && cp target/debug/libaluminium_node.dylib target/debug/plain.node
+cargo build -p aluminium-node --features native-driver
+npm ci --prefix packages/aluminium-react
+npm run build:examples --prefix packages/aluminium-react
+ALUMINIUM_NODE_ADDON=$PWD/target/debug/plain.node \
+ALUMINIUM_NATIVE_DRIVER=target/debug/libaluminium_node.dylib \
+  node packages/aluminium-react/test/native.mjs
+```
+
 Only the test kit:
 
 ```sh
@@ -1139,9 +1156,9 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
 | `plan` | Ubuntu | yes | decides what the run builds (`.github/scripts/ci-plan.sh`, on the pull request's state read from the API; after labelling a draft, re-run its CI), after the self-tests of `ci-ok.sh` and `ci-plan.sh` (`.github/scripts/test-ci-ok.sh`) and of `apt-install.sh`. A **draft** pull request runs `check` and `test` on **Linux only**, with no native jobs and no benchmarks, until it has the **`full-ci`** label: push work in progress freely and add `full-ci` for the evidence run. A pull request that changes only `docs/` or top-level `*.md` files builds nothing. The `ios-simulator` label never expands the matrix. A ready pull request, a draft with `full-ci`, and a push to main run `check`, `test` and `native` on all three platforms. `bench` runs only when code changes (`crates/`, `examples/`, `Cargo.*`, `.github/`), and its 2x self-test only when the benchmarks or their scripts change, and on main. A `workflow_dispatch` takes `platforms` (`all`, `windows`, `macos`, `linux`): a Windows probe dispatches `windows` only. With `captures_only` as well, a dispatch is no gate but the short way to new goldens: `check` only builds the visual runner, `native` only takes the captures (uploaded as `visual-<image>`, differences and missing goldens included), and `ci-ok` fails on purpose, since nothing was tested. macOS bills ten times Linux, and a full run costs about 45 macOS minutes. |
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, the binaries that `native` runs, headless smoke of every Rust and TypeScript example (on Node and Bun too); on Linux also clippy for aluminium-core with `--features wire`, the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule; on macOS also check, clippy and rustdoc for the iOS backend |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, the binaries that `native` runs, headless smoke of every Rust and TypeScript example (on Node and Bun too), `@aluminium/react`'s own tests and examples on both, the Node addon with the native test driver for `native`; on Linux also clippy for aluminium-core with `--features wire`, the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule; on macOS also check, clippy and rustdoc for the iOS backend |
 | `test (os, part)` | macOS, Ubuntu, Windows | yes | beside `check`, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`); the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run. macOS and Windows have one part, `all`. Linux has three: `gtk` (aluminium-gtk, with libadwaita and without), `core` (aluminium-core, also with `--features wire`, that is the binary encoding and its tag table; and the build without dev mode) and `rest` (every other crate, a new one too). `ci-plan.sh` lists the parts |
-| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Runs when `plan` says so. When scheduled on a pull request with `ios-simulator`, macOS also runs iPad conformance. |
+| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then two apps in JavaScript, of the signals API and of React, typed in and pressed under Node; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Runs when `plan` says so. When scheduled on a pull request with `ios-simulator`, macOS also runs iPad conformance. |
 | `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts, the base measured again before each repeat; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |

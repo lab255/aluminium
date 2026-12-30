@@ -1,0 +1,133 @@
+// Faults put in one at a time, and the test that has to find each:
+//   node test/mutants.mjs [words of a fault's name]
+// By hand, not in CI: after a change to the renderer, or to a test named here.
+// Each runs in a copy of the packages, in a temporary directory.
+import { spawn } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const RENDERER = 'aluminium-react/renderer.js';
+const SEAM = 'aluminium-ts/index.js';
+const INDEX = 'aluminium-react/index.js';
+const mutants = {
+  'a handler of the first render': [RENDERER, 'return inst.props[prop]?.(value, more);', 'return (inst.oldest ??= inst.props)[prop]?.(value, more);', 'apps', '2, 7: counter'],
+  'an event is not rendered before the next': [RENDERER, 'if (handling === 0) flush();', '', 'apps', '2, 7: counter'],
+  'a window that closes does not unmount': [RENDERER, '    this._closed = true;', '    return;', 'traces', 'R6: a window closes'],
+  'what is removed is not forgotten here': [RENDERER, '  seam.forget(inst.node);\n  inst.node = null;', '  inst.node = null;', 'lifetimes', '4: nothing is held after teardown'],
+  'what is removed is not removed in the core': [RENDERER, '  seam.remove(inst.node.id);\n  home.sent', '  home.sent', 'lifetimes', '4: nothing is held after teardown'],
+  'what is followed is not ended': [SEAM, "    if (m.outsideScope) dispose(m.outsideScope, 'a view');\n    m.outsideScope = null;", '    m.outsideScope = null;', 'package', 'a signal given as a prop'],
+  'a refused value is not put back': [RENDERER, '        answer(inst);\n', '', 'apps', '5, 7: form: Select'],
+  'nor one that no handler answers': [RENDERER, 'if (!inst.view.user.has(event)) answer(inst);', '', 'apps', '5, 7: form: Slider'],
+  'a first value counts at each render': [RENDERER, '    if (before?.has(name)) view.values.set(name, seam.now(before.get(name)));\n    else if (before !== null) view.values.delete(name);\n', '', 'values', 'each two-way prop'],
+  'a first value that comes later is written': [RENDERER, '    inst.users.add(name);\n', '', 'values', 'each two-way prop'],
+  'what the user has is not taken back': [RENDERER, '      if (were.has(name)) (inst.answering ??= new Set()).add(name);\n', '', 'values', 'each two-way prop'],
+  'a repair writes what the user has': [SEAM, "      if (part === 'values' && users.has(name)) return true;\n", '', 'values', 'each two-way prop'],
+  'the words are written only once': [RENDERER, "if (inst.kind === 'Text' && inst.children.length > 0)", "if (inst.kind === 'Text' && inst.node === null && inst.children.length > 0)", 'apps', '2, 7: counter'],
+  'a new child is put last': [RENDERER, '  else place(parent, child, nextOf(child));', '  else place(parent, child, null);', 'apps', '1, 2, 7: editor'],
+  'a prop is not checked while rendering': [RENDERER, '    if (kind !== SLOT) componentOf(kind, props);\n', '', 'lifetimes', '5, 4: fraction'],
+  'a slot for one takes two': [RENDERER, '  if (count > 1) throw', '  if (false) throw', 'lifetimes', '5, 4: second'],
+  'the root of a closed window renders': [RENDERER, "    if (this._closed) throw new Error('render(): the window of this root is closed');\n", '', 'review', 'the root of a window'],
+  'a name of the config is missing': [RENDERER, '  suspendOnActiveViewTransition() {},\n', '', 'host-config', 'host config'],
+  'the first frame has a second batch': [RENDERER, '    this._show(this._element);\n  }', '    setTimeout(() => this._show(this._element));\n  }', 'apps', '7: counter: the first frame'],
+  'a select with other items is as before': [SEAM, 'const other = isOther(old, view);', 'const other = false;', 'refusal', 'a choice on its way'],
+  'a dialog is shown at each set-up': [INDEX, '      if (!there) return;\n', '', 'package', 'a dialog that goes in the turn'],
+  'a refused op is not repaired': [RENDERER, '    seam.beforeFlush(faulty, repairAll);\n    return false;', '    return false;', 'repair', 'a prop is lost'],
+  'a refused change makes the widget anew': [RENDERER, 'const anew = !isThere || batch === inst.whole || !!known?.anew;', 'const anew = true;', 'repair', 'a prop is lost'],
+  'a refused node is only written again': [RENDERER, 'const anew = !isThere || batch === inst.whole || !!known?.anew;', 'const anew = false;', 'repair', 'props, creates, inserts, moves and removes: each op is lost, named'],
+  'what was being made only has its values again': [RENDERER, '!isThere || batch === inst.whole || !!known?.anew', '!isThere || !!known?.anew', 'repair', 'the same back: each op is lost, named'],
+  'an op of another kind is for the node it names, there or not': [SEAM, 'if (!OPS.has(name)) return !outsider.has(node);', 'if (!OPS.has(name)) return false;', 'repair', 'a removal is lost, strange'],
+  'one of another kind is for nobody': [SEAM, 'if (!OPS.has(name)) return !outsider.has(node);', 'if (!OPS.has(name)) return true;', 'repair', 'the core names the node of an op'],
+  'one of another kind is of the record alone': [SEAM, 'OF_RECORDS.includes(name) && stale.includes(node)', 'stale.includes(node)', 'repair', 'so it is where that may have been of a record'],
+  'what comes beside it does not try again': [RENDERER, '  changedIn(parent, child);\n}\n\nfunction take', '}\n\nfunction take', 'repair', 'tried again with the next change beside it: append'],
+  'what goes beside it does not try again': [RENDERER, '  else if (placeOf(parent) !== null) unplace(child);\n  changedIn(parent, child);', '  else if (placeOf(parent) !== null) unplace(child);', 'repair', 'tried again with the next change beside it: take'],
+  'only a window is tried again with what is in it': [RENDERER, 'homeOf(inst).broken || inst.broken || inst.node === null', 'homeOf(inst).broken || inst.node === null', 'repair', 'tried again with the next change beside it: append'],
+  'the handle of what is gone waits': [RENDERER, '    seam.endHandle(inst.handle);\n', '', 'review', 'a late call on the handle'],
+  'the handle of what is gone keeps it': [RENDERER, "    Object.assign(inst, new Instance(inst.kind, null, NOWHERE), { handle: inst.handle, portals: inst.portals });\n", '', 'review', 'a late call on the handle'],
+  'what goes from a window that waits is not taken out again': [RENDERER, '  if (home.broken) goes(inst);\n', '', 'repair', 'a node that was put nowhere'],
+  'nor what a repair took out': [RENDERER, '  goes(inst);\n  eachIn', '  eachIn', 'repair', 'a node that was put nowhere'],
+  'nor what it was to empty the window of': [RENDERER, '[...home.emptied, ...home.gone]', 'home.gone', 'repair', 'a node that was put nowhere'],
+  'a repair without end': [RENDERER, '  if (batch > inst.whole || !inst.again) {', '  if (true) {', 'repair', 'a text is lost twice, named'],
+  'a broken one is not tried again': [RENDERER, '      if (top === null) return;', '      return;', 'repair', 'one that stays is lost twice, named'],
+  'a loss without a node repairs nothing': [RENDERER, '    if (batch > home.remade) {\n      makeGood(home);', '    if (batch > home.remade) {', 'repair', 'nobody can say what was lost'],
+  'every window is made anew for it': [RENDERER, 'if (home.sent < batch || batch', 'if (batch', 'repair', 'a window that had no op in that batch'],
+  'only the last batch of a window counts': [RENDERER, 'if (home.sent < batch ||', 'if (home.sent !== batch ||', 'repair', 'the app goes on for three turns before it hears of the loss, nameless'],
+  'a window is made anew without end': [RENDERER, 'if (batch > home.remade)', 'if (true)', 'repair', 'and is lost again'],
+  'nor is it tried again': [RENDERER, '    if (homeOf(inst).broken) makeGood(homeOf(inst));\n', '', 'repair', 'and is lost again'],
+  'what nobody knows of stays there': [RENDERER, '  seam.empty(home.id, home.emptied);\n', '  for (const id of home.emptied) seam.remove(id);\n', 'repair', 'a removal is lost, named'],
+  'a node that is in no other stays there': [RENDERER, '  seam.empty(home.id, home.emptied);\n', '  seam.empty(home.id, []);\n', 'repair', 'props, creates, inserts, moves and removes: each op is lost, nameless'],
+  'a lost removal is forgotten': [SEAM, "error.Unreadable !== undefined && !ABOUT_NO_NODE.has(name)", 'false', 'repair', 'a removal is lost, named'],
+  'the first in a slot for one view shows, hidden or not': [RENDERER, '      if (count > 0) for (const one of here) if (one.hidden) seam.place(owner.node.id, name, one.node, null);\n', '', 'review', 'Suspense in a slot'],
+  'the last one shown keeps what had the keyboard': [RENDERER, 'focused = { id, batch: number }', 'focused = { id, props: inst.props, batch: number }', 'review', 'a root that is closed'],
+  'what comes back stays behind the others': [RENDERER, '  if (inst.kind !== SLOT) crowd(inst);\n', '', 'review', 'of several Activities'],
+  'what may be hidden counts at once': [RENDERER, '(inst) => !inst.hidden && !inst.mayGo;', '(inst) => !inst.hidden;', 'review', 'Activity in a slot'],
+  'several in a slot for one, and nobody says so': [RENDERER, '      if (count > 1) seam.report(', '      if (false) seam.report(', 'review', 'several that are not hidden'],
+  'a closed root keeps what it had': [RENDERER, '    this._element = this._win = this._fiber = this._container = null;\n', '', 'review', 'a root that is closed'],
+  'a commit that is under way is sent': [SEAM, '  if (within && outsider?.busy()) return schedule();\n', '', 'review', 'a commit that fails half-way'],
+  'a toast in a commit sends it': [SEAM, '  if (outsider?.busy()) return emitApart(op);\n', '', 'review', 'a commit that fails half-way'],
+  'a text takes elements': [RENDERER, "  if (around === '' || around === SLOT || kind === SLOT || seam.slots(around).main !== null) return;", '  return;', 'review', 'an element in a Text'],
+  'a signal is read once': [INDEX, '  return useSyncExternalStore(subscribe, () => signal.peek());', '  return signal.peek();', 'package', 'useSignal follows'],
+};
+
+const packages = fileURLToPath(new URL('../../', import.meta.url));
+const target = join(packages, '../target/debug');
+const env = {
+  ...process.env,
+  ALUMINIUM_NODE_ADDON: process.env.ALUMINIUM_NODE_ADDON ?? join(target, { darwin: 'libaluminium_node.dylib', win32: 'aluminium_node.dll' }[process.platform] ?? 'libaluminium_node.so'),
+};
+const dir = mkdtempSync(join(realpathSync(tmpdir()), 'react-mutants-'));
+
+/** A copy of the packages, with their own `aluminium`; npm's others are linked. */
+function copy(name) {
+  const to = join(dir, name);
+  for (const p of ['aluminium-ts', 'aluminium-node', 'aluminium-react']) {
+    cpSync(join(packages, p), join(to, p), { recursive: true, filter: (from) => !/[\\/](node_modules|npm|dist)$/.test(from) });
+  }
+  cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](aluminium|typescript|@typescript)$/.test(from) });
+  symlinkSync(join(to, 'aluminium-ts'), join(to, 'aluminium-react/node_modules/aluminium'), 'junction');
+  return to;
+}
+const run = (at, file, words) =>
+  new Promise((done) => {
+    const child = spawn(process.execPath, [join(at, `aluminium-react/test/${file}.test.mjs`), ...(words ? [words] : [])], { env });
+    let said = '';
+    for (const out of [child.stdout, child.stderr]) out.setEncoding('utf8').on('data', (text) => (said += text));
+    const late = setTimeout(() => child.kill(), 90_000);
+    child.on('close', (code) => {
+      clearTimeout(late);
+      const [, passed, failed] = /^\w+: (\d+) passed, (\d+) failed$/m.exec(said) ?? [0, 0, 0];
+      done({ code, passed: +passed, failed: +failed, why: /^FAIL [^\n]*\n([^\n]*)/m.exec(said)?.[1] ?? said.trim().split('\n').at(-1) });
+    });
+  });
+
+const words = process.argv.slice(2).join(' ');
+const queue = Object.entries(mutants).filter(([name]) => name.includes(words));
+let bad = 0;
+async function worker(_, n) {
+  const at = copy(`copy${n}`);
+  for (let next; (next = queue.shift()); ) {
+    const [name, [file, from, to, test, which]] = next;
+    const path = join(at, file);
+    const text = readFileSync(path, 'utf8');
+    if (text.split(from).length !== 2) {
+      bad++;
+      console.log(`NO PLACE   ${name}: its text is there ${text.split(from).length - 1} times`);
+      continue;
+    }
+    const clean = await run(at, test, which);
+    writeFileSync(path, text.replace(from, () => to));
+    const broken = await run(at, test, which);
+    writeFileSync(path, text);
+    const found = clean.code === 0 && clean.passed > 0 && broken.code !== 0;
+    if (!found) bad++;
+    console.log(`${found ? 'found     ' : 'NOT FOUND '} ${name}: ${test}, "${which}": ${clean.passed} pass without it, ${broken.failed} fail with it. ${String(broken.why).slice(0, 110)}`);
+  }
+}
+try {
+  await Promise.all(Array.from({ length: 4 }, worker));
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+console.log(bad === 0 ? 'every fault was found' : `${bad} not found`);
+process.exitCode = bad === 0 ? 0 : 1;

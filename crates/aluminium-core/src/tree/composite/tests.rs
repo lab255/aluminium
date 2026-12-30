@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 mod detached;
 mod downloads;
+mod records;
 mod rows;
 mod split;
 mod surface;
@@ -44,6 +45,46 @@ fn prop(id: u64, name: &str, value: Value) -> Op {
 
 fn text(t: &str) -> Value {
     Value::Text(t.into())
+}
+
+/// The whole record `subject` of node 1, of the kind `kind`: what `ops` write
+/// to it, and nothing for the parts that they leave out. With the ops that
+/// write something else, where they stood.
+fn whole(kind: &str, subject: u64, maybe: bool, ops: Vec<Op>) -> Vec<Op> {
+    let spec = lookup(kind).expect("a kind");
+    let mut props: Vec<(String, Value)> = Vec::new();
+    let mut entries = Vec::new();
+    let mut out = Vec::new();
+    let mut at = None;
+    for op in ops {
+        match op {
+            Op::SetCompositeProp { id, name, value }
+                if id == NodeId(1) && spec.part(&name).is_some() =>
+            {
+                at.get_or_insert(out.len());
+                props.push((name, value));
+            }
+            Op::SetContextMenu { entries: menu, .. } => {
+                at.get_or_insert(out.len());
+                entries = menu;
+            }
+            op => out.push(op),
+        }
+    }
+    for part in spec.record.iter().filter(|part| **part != "selected") {
+        if !props.iter().any(|(name, _)| spec.part(name) == Some(part)) {
+            props.push((part.to_string(), Value::Null));
+        }
+    }
+    let record = Op::SetRecord {
+        id: NodeId(1),
+        subject,
+        maybe,
+        props,
+        menu: entries,
+    };
+    out.insert(at.unwrap_or(0), record);
+    out
 }
 
 fn slot(parent: u64, slot: &str, child: u64) -> Op {
@@ -2479,7 +2520,12 @@ fn a_picker_drops_what_was_not_written_when_it_stands_for_something_else() {
         let mut c = Colours::open(&[("update", text(update))]);
         c.key(Key::ArrowUp);
         c.told();
-        c.set("subject", Value::Int(1));
+        c.apply(&whole(
+            "ColorPicker",
+            1,
+            false,
+            vec![prop(1, "value", text("#336699"))],
+        ));
         assert!(!c.is_open(), "{update}");
         c.set("value", text("#CC3333"));
         assert!(c.told().is_empty(), "{update}");
@@ -2516,7 +2562,10 @@ fn an_event_names_the_subject_it_was_produced_for() {
     c.key(Key::Space);
     c.key(Key::ArrowUp);
     c.key(Key::Enter);
-    let subject = |number| prop(1, "subject", Value::Int(number));
+    let subject = |number| {
+        let value = vec![prop(1, "value", text("#336699"))];
+        whole("ColorPicker", number, false, value).remove(0)
+    };
     c.ui.core().apply_ops(&[subject(5)]).unwrap();
     assert_eq!(subjects(&mut c), [0, 5]);
     let batch = [Op::RemoveNode { id: NodeId(77) }, subject(6)];
@@ -2526,11 +2575,11 @@ fn an_event_names_the_subject_it_was_produced_for() {
     assert_eq!(subjects(&mut c), [7]);
 }
 
-/// Where `subject` stands in a batch says nothing. In front of a scope that
-/// builds the picker again, behind it, or behind the new value: the panel
-/// closes and nothing half typed goes to the new one.
+/// Where the record stands in a batch says nothing. In front of a scope that
+/// builds the picker again, or behind it: the panel closes and nothing half
+/// typed goes to the new one.
 #[test]
-fn subject_may_stand_anywhere_in_a_batch() {
+fn a_record_may_stand_anywhere_in_a_batch() {
     /// What there is after `ops`, on a control with something half typed.
     /// The client may send them in two parts, at `cut`, with no frame between.
     fn after(kind: &str, ops: &[Op], cut: usize) -> (String, Vec<AppEvent>) {
@@ -2605,7 +2654,6 @@ fn subject_may_stand_anywhere_in_a_batch() {
         for turn in 0..40 {
             let mut ops = vec![
                 prop(2, "controlSize", text("Small")),
-                prop(1, "value", text([same, other][turn % 2])),
                 set(1, Prop::AccessibilityLabel("Other".into())),
             ];
             // One that takes the focus away, which is when a code is applied.
@@ -2615,7 +2663,8 @@ fn subject_may_stand_anywhere_in_a_batch() {
             for i in (1..ops.len()).rev() {
                 ops.swap(i, below(i + 1));
             }
-            let subject = || prop(1, "subject", Value::Int(1));
+            let value = prop(1, "value", text([same, other][turn % 2]));
+            let subject = || whole(kind, 1, false, vec![value.clone()]).remove(0);
             let mut first = ops.clone();
             first.insert(0, subject());
             let expected = after(kind, &first, 0);
@@ -2658,9 +2707,10 @@ fn another_value_drops_what_was_half_typed_in_a_picker() {
         press(&mut ui, Key::Character('1'));
         press(&mut ui, Key::Character('9'));
         ui.core().take_app_events();
-        let subject = told.then(|| prop(1, "subject", Value::Int(1)));
-        let mut ops: Vec<Op> = subject.into_iter().collect();
-        ops.push(prop(1, "value", text("2024-05-06")));
+        let mut ops = vec![prop(1, "value", text("2024-05-06"))];
+        if told {
+            ops = whole("DatePicker", 1, false, ops);
+        }
         ui.core().apply_ops(&ops).unwrap();
         ui.flush();
         press(&mut ui, Key::ArrowRight);
@@ -3812,16 +3862,22 @@ fn no_kind_has_a_prop_called_subject() {
     }
 }
 
-/// Every kind takes it, with a number, when it is made and when it is shown,
-/// and sends the backend nothing for it. Anything else is refused.
+/// Every kind that has no record takes it, with a number, when it is made and
+/// when it is shown, and sends the backend nothing for it. Anything else is
+/// refused, and so is the number alone where a record comes with it.
 #[test]
-fn every_kind_takes_subject() {
+fn every_kind_without_a_record_takes_subject() {
     let words = [super::host::SUBJECT, super::host::MAYBE_SUBJECT];
     for (spec, word) in registry().iter().flat_map(|s| words.map(|w| (s, w))) {
         let made = [create(1, spec.name), prop(1, word, Value::Int(1))];
         let core = UiCore::new(App::new());
         core.init();
         let taken = core.apply_ops(&made);
+        if !spec.record.is_empty() {
+            let bad = matches!(&taken, Err(OpError::BadRecord(_)));
+            assert!(bad, "{}: {taken:?}", spec.name);
+            continue;
+        }
         assert!(taken.is_ok(), "{}: {taken:?}", spec.name);
 
         let mut ui = client(&filled(spec));

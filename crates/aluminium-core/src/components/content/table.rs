@@ -3769,7 +3769,7 @@ fn in_order<T, R>(
 // ---------------------------------------------------------------------------
 // The composite kind (tree ops)
 
-use crate::tree::composite::build::{Bindable, CellFactory};
+use crate::tree::composite::build::{Bindable, CellFactory, HasViews};
 use crate::tree::composite::{
     Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, SlotSpec, Value,
 };
@@ -4025,6 +4025,17 @@ impl RecordRow {
         // and for assistive technology.
         cell.props.text = self.cells.get(column).cloned().unwrap_or_default();
         cell
+    }
+}
+
+impl HasViews for RecordRow {
+    fn renew(&mut self, c: &Composite) {
+        let Some(cells) = &self.options else { return };
+        let renewed = cells.iter().cloned().map(|mut cell| {
+            cell.view = cell.view.and_then(|f| f.renewed(c));
+            cell
+        });
+        self.options = Some(renewed.collect());
     }
 }
 
@@ -4382,8 +4393,9 @@ fn record_table(c: &Composite) -> View {
     if let Some(text) = c.opt_text("sortedDescending") {
         strings.sorted_descending = text;
     }
+    let unavailable = c.is_unavailable();
     let mut table = Table::from_store(&store, |r: &RecordRow| r.key.clone())
-        .disabled(|r| r.disabled)
+        .disabled(move |r| unavailable || r.disabled)
         .row_test_id(|r| r.test_id.clone().unwrap_or_default())
         .build_rows(build_rows_of(c))
         .header(c.flag("header"))
@@ -4536,4 +4548,5 @@ pub(crate) static TABLE: CompositeSpec =
     .slots(&[SlotSpec::one("empty", "Shown instead of the rows while there are none.").aside()])
     .events(&["Selected", "Activated", "SortRequested", "ColumnsChanged"])
     .rows(|c, write| c.write_rows(write, record_row))
+    .record(&["columns", "items", "selected"])
     .takes_context_menu();

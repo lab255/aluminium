@@ -345,6 +345,16 @@ pub(super) fn request(core: &Core, mut req: WebDownloadRequest) {
         return;
     };
     let cfg = settings(&c, id);
+    // A page that may be of another record asks nobody ([`Op::SetRecord`]).
+    let gated = (cfg.node).is_some_and(|node| crate::tree::composite::record::is_gated(&c, node));
+    if gated {
+        c.tree.mutations.push(Mutation::AnswerWebDownload {
+            id,
+            download: req.download,
+            answer: WebDownloadAnswer::Refuse,
+        });
+        return;
+    }
     let d = &mut c.downloads;
     if d.next >= MAX
         || !cfg.limits.admits(

@@ -344,6 +344,17 @@ jobs:
             bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
           done
 
+      # @aluminium/react on the same libraries: its own tests, and its examples
+      # against those of the signals API. (The `typescript` job, which has no
+      # core, checks its types.)
+      - name: React on Node and Bun (headless)
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: |
+          npm ci --prefix packages/aluminium-react
+          node packages/aluminium-react/test/all.mjs
+          bun packages/aluminium-react/test/all.mjs
+
       - name: Upload the prebuilt Node and Bun libraries
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         uses: actions/upload-artifact@v4
@@ -354,6 +365,28 @@ jobs:
             packages/aluminium-bun/npm/
           if-no-files-found: error
           retention-days: 7
+
+      # The Node addon with the native test driver in it, for the native job's
+      # apps in JavaScript. Last of the hosts' steps: it replaces the library
+      # in target/debug, and stage.mjs refuses to stage it.
+      - name: Build the Node addon with the native test driver
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: |
+          cargo build -p aluminium-node --features native-driver --locked
+          mkdir -p native-driver
+          for library in libaluminium_node.dylib libaluminium_node.so aluminium_node.dll; do
+            if [[ -f "target/debug/$library" ]]; then cp "target/debug/$library" native-driver/driver.node; fi
+          done
+
+      - name: Upload the Node addon with the native test driver
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-driver-${{ runner.os }}
+          path: native-driver/
+          if-no-files-found: error
+          retention-days: 1
 
       # The iOS backend is cfg-gated to target_os = "ios", so host builds
       # compile an empty crate; it must be checked against the real target.
@@ -599,17 +632,42 @@ jobs:
       # after startup failing the run at once, and (Node) a 200 ms busy loop
       # in app code that must not block a native window resize
       # (packages/aluminium-node/test/fixtures/busy-resize.ts).
-      - name: Fetch the prebuilt Node addon (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+      - name: Fetch the prebuilt Node addon
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: prebuilt-${{ runner.os }}
           path: packages
 
       - uses: actions/setup-node@v4
-        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         with:
           node-version: lts/*
+
+      # An app in JavaScript in a real window, typed in and pressed through the
+      # backend's test driver: the signals API's, then React's.
+      - name: Fetch the Node addon with the native test driver
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: native-driver-${{ runner.os }}
+          path: native-driver
+
+      - name: A signals and a React app natively under Node
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        env:
+          ALUMINIUM_NATIVE_DRIVER: native-driver/driver.node
+          GSK_RENDERER: cairo
+        run: |
+          npm ci --prefix packages/aluminium-react
+          npm run build:examples --prefix packages/aluminium-react
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              node packages/aluminium-react/test/native.mjs
+          else
+            node packages/aluminium-react/test/native.mjs
+          fi
 
       - name: TypeScript examples natively under Node (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
@@ -1022,23 +1080,27 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json', 'packages/aluminium-react/package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-
 
       - name: npm ci
         if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: npm ci --prefix packages/aluminium-ts
+        run: |
+          npm ci --prefix packages/aluminium-ts
+          npm ci --prefix packages/aluminium-react
 
       - name: Save the npm cache (main only)
         if: hashFiles('packages/aluminium-ts/package.json') != '' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json', 'packages/aluminium-react/package-lock.json') }}
 
       - name: npm run typecheck
         if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: npm run typecheck --prefix packages/aluminium-ts
+        run: |
+          npm run typecheck --prefix packages/aluminium-ts
+          npm run typecheck --prefix packages/aluminium-react
 
       - name: Reactive unit tests (Node)
         if: hashFiles('packages/aluminium-ts/package.json') != ''
@@ -1052,6 +1114,7 @@ jobs:
         run: |
           bun packages/aluminium-ts/test/reactive.test.mjs
           bun packages/aluminium-ts/test/matching.test.mjs
+          bun packages/aluminium-ts/test/batches.test.mjs
 
   # The rebaseline rule (docs/TESTING.md, "Changing a native golden"): a
   # pull request that changes a native golden (tests/visual/baselines/

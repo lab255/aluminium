@@ -2,6 +2,9 @@
 //! adoption of slotted client nodes, op themes, and composite events.
 
 use super::build::{Composite, CompositeState, Listened};
+use super::record::{
+    before_write, counted, hear, is_gated, passes_over, set_record, Stale, Touched,
+};
 use super::{CompositeKind, ThemeTarget, Value};
 use crate::protocol::{Appearance, Size, WidgetId, WindowId};
 use crate::protocol::{ColorValue, Prop};
@@ -13,7 +16,9 @@ use crate::runtime::context::CURRENT_CORE;
 use crate::runtime::mount::{set_host, spawn_rebuild_effect, wake};
 use crate::runtime::reconcile::reconcile_children;
 use crate::runtime::tree::store::{outer_field, LKey, Removed};
-use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError};
+use crate::runtime::tree::{
+    AppEvent, CallbackId, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError,
+};
 use crate::runtime::{CoreInner, FocusHandle, HostRole};
 use crate::style::Style;
 use crate::theme::{Theme, ThemeScope, ThemeSource};
@@ -31,6 +36,10 @@ use std::rc::{Rc, Weak};
 pub(crate) struct HostState {
     /// Every live composite node.
     pub composites: HashMap<NodeId, Rc<CompositeState>>,
+    /// Those that may show another record than the client has.
+    pub(super) stale: HashMap<NodeId, Stale>,
+    /// The controls in them that the user changed.
+    pub(super) touched: HashMap<NodeId, Touched>,
     /// Owns everything the host creates outside a window's builders: the
     /// app theme is provided here, so expansions find it.
     client_scope: Option<Scope>,
@@ -225,10 +234,18 @@ impl HostState {
         self.client_windows.get(&window).map(|(size, _)| *size)
     }
 
+    /// `node` is removed: the callbacks that are to be retired with it, as they
+    /// never reached it.
+    pub(crate) fn forget_stale(&mut self, node: NodeId) -> impl Iterator<Item = CallbackId> {
+        let stale = self.stale.remove(&node);
+        stale.into_iter().flat_map(Stale::into_callbacks)
+    }
+
     /// Forget a node the tree removed. Returns slot children to remove with
     /// it (a composite's slots belong to it).
     pub(crate) fn forget_node(&mut self, node: NodeId) -> Vec<NodeId> {
         self.parked.remove(&node);
+        self.touched.remove(&node);
         self.defaulted.remove(&node);
         self.adopted.remove(&node);
         self.dimmed.remove(&node);
@@ -385,6 +402,7 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         | Op::InsertSlotChild { .. }
         | Op::SetTheme { .. }
         | Op::RemoveNode { .. }
+        | Op::RemoveChildren { .. }
         | Op::CloseWindow { .. }
         | Op::OpenWindow { .. } => true,
         Op::InsertChild { .. } => true,
@@ -433,6 +451,11 @@ impl Selections {
     pub(crate) fn of(ops: &[Op]) -> Self {
         let writes = |op: &Op, names: &[&str]| match op {
             Op::SetCompositeProp { id, name, .. } if names.contains(&name.as_str()) => Some(*id),
+            Op::Unreadable {
+                node,
+                prop: Some(name),
+                ..
+            } if names.contains(&name.as_str()) => *node,
             _ => None,
         };
         // Most batches write no selection.
@@ -466,21 +489,39 @@ impl Selections {
         waits
     }
 
-    /// Op `at` was applied, or `failed` and ends the batch: write what
-    /// waited for it.
-    pub(crate) fn after(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize, failed: bool) {
-        if self.waiting.is_empty() {
+    /// `op` is next. A whole record settles the widget's selection: one that the
+    /// client wrote before it is written before it.
+    pub(crate) fn before(&mut self, rc: &Rc<RefCell<CoreInner>>, op: &Op) {
+        let Op::SetRecord { id: widget, .. } = op else {
             return;
+        };
+        for (rows, op) in &mut self.waiting {
+            if matches!(op, Op::SetCompositeProp { id, .. } if id == widget) {
+                *rows = usize::MAX;
+            }
         }
-        let ready = |(rows, _): &(usize, Op)| failed || *rows == at;
-        let (now, later) = std::mem::take(&mut self.waiting)
-            .into_iter()
-            .partition(ready);
-        self.waiting = later;
-        let now: Vec<(usize, Op)> = now;
-        for (_, op) in now {
-            // Accepted in its place: only a node gone since refuses it.
-            let _ = apply_op(rc, op);
+        self.write(rc, |rows| rows == usize::MAX);
+    }
+
+    /// Op `at` is through, carried out or not: write what waited for it.
+    pub(crate) fn after(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize) {
+        self.write(rc, |rows| rows == at);
+    }
+
+    /// The batch ends before its rows arrive: write all that waits.
+    pub(crate) fn end(&mut self, rc: &Rc<RefCell<CoreInner>>) {
+        self.write(rc, |_| true);
+    }
+
+    fn write(&mut self, rc: &Rc<RefCell<CoreInner>>, now: impl Fn(usize) -> bool) {
+        let ready = |(rows, _): &(usize, Op)| now(*rows);
+        while let Some(i) = self.waiting.iter().position(ready) {
+            let (_, op) = self.waiting.remove(i);
+            // It would have been accepted in its place: only a node that is
+            // gone since refuses it.
+            if !passes_over(rc, &op) {
+                let _ = apply_op(rc, op);
+            }
         }
     }
 }
@@ -507,7 +548,9 @@ pub(crate) fn hold_selections<R>(rc: &Rc<RefCell<CoreInner>>, batch: impl FnOnce
     impl Drop for Release<'_> {
         fn drop(&mut self) {
             if let Ok(mut inner) = self.0.try_borrow_mut() {
-                inner.composite.selections = HeldSelections::default();
+                let selections = &mut inner.composite.selections;
+                selections.held = false;
+                selections.touched.clear();
             }
         }
     }
@@ -561,6 +604,10 @@ pub(crate) fn selection_built(core: &Weak<RefCell<CoreInner>>, id: NodeId) {
 /// asked for is looked up once (`unchecked`), unless the list had it already,
 /// or where the rows are others (`unsure`).
 fn settle_selection(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, unsure: bool) {
+    // A whole record settles it, and what the client hears then.
+    if is_gated(&rc.borrow(), state.id) {
+        return;
+    }
     // Not built, or one that does not select: there is nothing to compare.
     let Some(rows) = state.selects.borrow().clone() else {
         return;
@@ -618,6 +665,12 @@ fn selected_keys(value: &Value) -> Vec<String> {
 /// Apply one client op in the runtime: composite and theme ops here, the
 /// rest in the tree, then expand what got attached.
 pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> {
+    before_write(rc, &op);
+    let op = match op {
+        Op::SetRecord { .. } => return set_record(rc, op),
+        Op::Unreadable { error, .. } => return Err(OpError::Unreadable(error)),
+        op => op,
+    };
     // The app shell and the cell ops (W6-A2).
     if crate::runtime::shell_ops::handles(&op) {
         return crate::runtime::shell_ops::apply(rc, op);
@@ -756,6 +809,35 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             };
             rc.borrow_mut().forget(removed);
             crate::runtime::context::release_parked(rc);
+            Ok(())
+        }
+        Op::RemoveChildren { id, also } => {
+            let within = {
+                let inner = rc.borrow();
+                let key = owned(&inner, id)?;
+                match inner.composite.composites.get(&id) {
+                    Some(state) => state.slot_children(),
+                    None => {
+                        let children = inner.tree.nodes[key].children.iter();
+                        children.map(|key| inner.tree.nodes[*key].id).collect()
+                    }
+                }
+            };
+            for node in within.into_iter().chain(also) {
+                let goes = {
+                    let inner = rc.borrow();
+                    // The core's own (a window's layer for dialogs) stay, and
+                    // so does what `id` is in.
+                    owned(&inner, node).is_ok_and(|key| {
+                        let itself = inner.tree.key(id);
+                        !inner.tree.nodes[key].is_root
+                            && !itself.is_ok_and(|id| inner.tree.is_within(id, key))
+                    })
+                };
+                if goes {
+                    apply_op(rc, Op::RemoveNode { id: node })?;
+                }
+            }
             Ok(())
         }
         Op::CloseWindow { window } => {
@@ -966,6 +1048,18 @@ fn public_seq(inner: &CoreInner, state: &CompositeState) -> Option<u64> {
     Some(count.last)
 }
 
+/// The client has heard of `seq` edits of a text kind, and no more: the next one
+/// is counted from there.
+pub(super) fn recount(inner: &CoreInner, state: &CompositeState, seq: u64) {
+    let editor = editor(inner, state);
+    state.edits.set(super::build::EditCount {
+        widget: editor.map(|(widget, _)| widget),
+        at_bind: editor.map_or(0, |(_, key)| inner.tree.nodes[key].text_seq),
+        base: seq,
+        last: seq,
+    });
+}
+
 /// The key of a node the client owns.
 fn owned(inner: &CoreInner, id: NodeId) -> Result<LKey, OpError> {
     if id.0 >= NodeId::RESERVED {
@@ -974,7 +1068,7 @@ fn owned(inner: &CoreInner, id: NodeId) -> Result<LKey, OpError> {
     inner.tree.key(id)
 }
 
-fn composite_of(inner: &CoreInner, id: NodeId) -> Result<Rc<CompositeState>, OpError> {
+pub(super) fn composite_of(inner: &CoreInner, id: NodeId) -> Result<Rc<CompositeState>, OpError> {
     owned(inner, id)?;
     inner
         .composite
@@ -1044,21 +1138,20 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         granted: RefCell::default(),
         selects: RefCell::new(None),
         subjects: Rc::default(),
+        unavailable: Cell::new(false),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
     Ok(())
 }
 
-/// The prop every kind takes with which a client says that the node, though
-/// it stays, stands for something else from now on (`Op::SetCompositeProp`).
-/// Its value is a number of the client's, which the node's events name from
-/// then on (`AppEvent::Node`).
-pub(crate) const SUBJECT: &str = "subject";
+/// The prop with which a client says that a node of a kind without a record
+/// (a cell grid, say) stands for something else from now on, though it stays:
+/// a number of the client's, which its events name from then on
+/// (`AppEvent::Node`). A kind with a record has it in [`Op::SetRecord`].
+pub(super) const SUBJECT: &str = "subject";
 
-/// [`SUBJECT`] of a client that cannot tell whether the node stands for
-/// something else, as with two lists of rows: the views in rows stay, with
-/// what the user is typing there, and all the rest is as for that.
-pub(crate) const MAYBE_SUBJECT: &str = "maybeSubject";
+/// [`SUBJECT`] of a client that cannot tell whether it is something else.
+pub(super) const MAYBE_SUBJECT: &str = "maybeSubject";
 
 /// The composite `id` of the core that is current.
 fn current_composite(id: NodeId) -> Option<Rc<CompositeState>> {
@@ -1083,9 +1176,10 @@ pub(crate) fn subjects_of(id: NodeId) -> Option<Rc<Cell<u64>>> {
 }
 
 /// The composite `state` stands for something else: what the user opened on it
-/// acts on what it stood for, so that closes, with nothing chosen. `maybe`: see
-/// [`MAYBE_SUBJECT`].
-fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, maybe: bool) {
+/// acts on what it stood for, so that closes, with nothing chosen. `maybe`: the
+/// client cannot tell, so the views in rows stay, with what the user is typing
+/// there ([`Op::SetRecord`]).
+pub(super) fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, maybe: bool) {
     state.subjects.set(state.subjects.get() + 1);
     let menu = {
         let inner = rc.borrow();
@@ -1116,7 +1210,7 @@ fn is_part_of(inner: &CoreInner, widget: WidgetId, id: NodeId) -> bool {
     })
 }
 
-fn set_prop(
+pub(super) fn set_prop(
     rc: &Rc<RefCell<CoreInner>>,
     id: NodeId,
     name: &str,
@@ -1124,6 +1218,10 @@ fn set_prop(
 ) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
     if name == SUBJECT || name == MAYBE_SUBJECT {
+        if !state.spec.record.is_empty() {
+            let why = format!("{}: {name} comes with the record", state.spec.name);
+            return Err(OpError::BadRecord(why));
+        }
         let Value::Int(number @ 0..) = value else {
             return Err(OpError::BadPropValue {
                 id,
@@ -2316,6 +2414,9 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     // every edit of an editor about to be replaced.
     let state = inner.composite.composites.get(&id).cloned();
     let seq = state.as_ref().and_then(|state| public_seq(&inner, state));
+    if let (NodeEventKind::TextChanged { .. }, Some(seq)) = (&kind, seq) {
+        counted(&mut inner, id, seq);
+    }
     if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) {
         return;
     }
@@ -2331,12 +2432,13 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     };
     let seq = seq.unwrap_or(inner.tree.nodes[key].text_seq);
     let subject = inner.shell_ops.subject_of(id);
-    inner.app_events.push(AppEvent::Node {
+    let event = AppEvent::Node {
         id,
         seq,
         subject,
         kind,
-    });
+    };
+    hear(&mut inner, event);
 }
 
 /// Keep a client window's size and appearance for its composites. Call

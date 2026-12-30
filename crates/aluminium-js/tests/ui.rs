@@ -463,7 +463,8 @@ fn every_op_and_event_is_the_runtimes() {
             assert!(all.iter().any(|n| n == name), "stale {what} {name}");
         }
     };
-    check("op", variants(&schema, "Op"), &[], &|op| {
+    // `Unreadable` stands for an op that the host could not read.
+    check("op", variants(&schema, "Op"), &["Unreadable"], &|op| {
         // The timers are the host's ops on QuickJS.
         source.contains(&format!("{{ {op}: "))
             || source.contains(&format!("{{\"{op}\":"))

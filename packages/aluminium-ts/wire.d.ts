@@ -121,6 +121,13 @@ export type AppEvent =
   } }
   | { Rejected: {
     error: OpError;
+    batch: BatchId | null;
+    op: number;
+    node: NodeId | null;
+    request: number | null;
+    lost: number;
+    stale: NodeId[];
+    name: string;
   } }
   | { Alert: {
     id: number;
@@ -167,6 +174,11 @@ export type AppEvent =
 export type Appearance =
   | 'Light'
   | 'Dark';
+
+export interface BatchId {
+  generation: number;
+  number: number;
+}
 
 export type ButtonRole =
   | 'Normal'
@@ -938,6 +950,28 @@ export type Op =
     window: WindowId | null;
     message: string;
     priority: AnnouncementPriority;
+  } }
+  | { Batch: {
+    id: BatchId;
+  } }
+  | { SetRecord: {
+    id: NodeId;
+    subject: number;
+    maybe: boolean;
+    props: [string, Value][];
+    menu: MenuEntrySpec[];
+  } }
+  | { Unreadable: {
+    op: string;
+    prop: string | null;
+    node: NodeId | null;
+    window: WindowId | null;
+    request: number | null;
+    error: string;
+  } }
+  | { RemoveChildren: {
+    id: NodeId;
+    also: NodeId[];
   } };
 
 export type OpError =
@@ -985,7 +1019,11 @@ export type OpError =
   | { Font: {
     family: string;
     reason: string;
-  } };
+  } }
+  | { BadBatch: string }
+  | { BadRecord: string }
+  | { Unreadable: string }
+  | { WindowKept: WindowId };
 
 export type PaneRole =
   | 'Content'
