@@ -40,9 +40,9 @@ use std::cell::{Cell, OnceCell};
 use std::ffi::{c_uint, c_ulong};
 use std::rc::{Rc, Weak};
 
-/// The object data key holding whether a text widget has preedit text; read
-/// by keyboard dispatch, which leaves keys to the input method meanwhile.
-pub(super) const PREEDIT: &str = "alu-preedit";
+/// The object data key holding whether a text widget has preedit text
+/// ([`marked`]).
+const PREEDIT: &str = "alu-preedit";
 
 /// One input's open composition.
 #[derive(Default, Debug)]
@@ -209,10 +209,7 @@ pub(super) fn track(shared: &Rc<Shared>, id: WidgetId, native: &Native) {
     let weak = Rc::downgrade(shared);
     // `GtkText` and `GtkTextView` both have `preedit-changed`.
     text.connect_local("preedit-changed", false, move |args| {
-        let widget = args[0].get::<glib::Object>().ok()?;
-        let preedit = args[1].get::<String>().unwrap_or_default();
-        // SAFETY: the key is only ever set to a `bool`, here, and read as one.
-        unsafe { widget.set_data(PREEDIT, !preedit.is_empty()) };
+        let preedit = note(args);
         if reports {
             if let Some(shared) = weak.upgrade() {
                 preedit_changed(&shared, id, preedit);
@@ -220,6 +217,33 @@ pub(super) fn track(shared: &Rc<Shared>, id: WidgetId, native: &Native) {
         }
         None
     });
+}
+
+/// Only mark the preedit text of `text`, a text widget the core has no
+/// widget for (a toolbar's search field).
+pub(super) fn mark(text: &impl IsA<glib::Object>) {
+    text.connect_local("preedit-changed", false, |args| {
+        note(args);
+        None
+    });
+}
+
+/// A `preedit-changed`: note whether its text widget has preedit text, and
+/// return that.
+fn note(args: &[glib::Value]) -> String {
+    let preedit = args[1].get::<String>().unwrap_or_default();
+    if let Ok(widget) = args[0].get::<glib::Object>() {
+        // SAFETY: the key is only ever set to a `bool`, here, and read as
+        // one.
+        unsafe { widget.set_data(PREEDIT, !preedit.is_empty()) };
+    }
+    preedit
+}
+
+/// Whether text widget `text` has preedit text.
+pub(super) fn marked(text: &gtk4::Widget) -> bool {
+    // SAFETY: `note` only ever stores a `bool` under the key.
+    unsafe { text.data::<bool>(PREEDIT).is_some_and(|p| *p.as_ref()) }
 }
 
 fn preedit_changed(shared: &Rc<Shared>, id: WidgetId, preedit: String) {

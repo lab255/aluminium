@@ -694,6 +694,9 @@ fn build_item(
             });
             entry.connect_activate(move |_| report());
             super::refuse::guard_editable(shared, &entry, |_| false);
+            if let Some(text) = entry.delegate() {
+                super::ime::mark(&text);
+            }
             ItemWidget::Search(entry)
         }
         ToolbarItemKind::Separator => {

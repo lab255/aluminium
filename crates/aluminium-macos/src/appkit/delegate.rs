@@ -463,8 +463,9 @@ define_class!(
             let Some(object) = notification.object() else {
                 return;
             };
-            if let Some(view) = object.downcast_ref::<AluTextView>() {
-                view.told();
+            let area = object.downcast_ref::<AluTextView>();
+            if area.is_some_and(AluTextView::in_history) {
+                return;
             }
             let event = {
                 let mut st = shared.state.borrow_mut();
