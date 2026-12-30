@@ -2283,6 +2283,63 @@ fn a_double_click_activates_the_row_clicked_whatever_its_selection_handler_does(
     assert!(f.model.borrow().activated.is_empty());
 }
 
+/// The fixture's table.
+const TABLE: WidgetId = WidgetId(1);
+
+/// What `keys` say, one after the other, on a focused table that selects
+/// several rows. A focused table's keys are those of every native one
+/// (§3.5).
+fn said_by(keys: &[(Key, Modifiers)]) -> Vec<Vec<Event>> {
+    let mut f = a5_fixture();
+    let mut model = table_model(1);
+    model.selection = TableSelection::Multiple;
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::TableModel(Box::new(model)),
+    }]);
+    assert_eq!(f.table, TABLE);
+    f.ui.click_row(TABLE, 1);
+    let mut press = |(key, modifiers): &(Key, Modifiers)| {
+        let before = f.model.borrow().received.len();
+        f.ui.press_key(WINDOW, *key, *modifiers);
+        f.model.borrow().received[before..].to_vec()
+    };
+    keys.iter().map(&mut press).collect()
+}
+
+fn typed(text: &str) -> Vec<Event> {
+    let text = text.to_string();
+    vec![Event::TableTypeSelect { id: TABLE, text }]
+}
+
+#[test]
+fn space_goes_on_with_a_typed_prefix_and_is_not_the_tables_alone() {
+    let plain = [
+        Key::Space,
+        Key::Character('m'),
+        Key::Space,
+        Key::Character('2'),
+    ];
+    let said = said_by(&plain.map(|key| (key, Modifiers::NONE)));
+    assert_eq!(said, [vec![], typed("m"), typed("m "), typed("m 2")]);
+}
+
+#[test]
+fn select_all_works_with_caps_lock_on() {
+    let all = Event::RowSelectIntent {
+        id: TABLE,
+        intent: SelectIntent::All,
+    };
+    let keys = ['a', 'A'].map(|c| (Key::Character(c), Modifiers::PRIMARY));
+    assert_eq!(said_by(&keys), [vec![all.clone()], vec![all]]);
+}
+
+#[test]
+fn a_control_character_is_no_typing() {
+    let keys = ['\u{7}', 'm'].map(|c| (Key::Character(c), Modifiers::NONE));
+    assert_eq!(said_by(&keys), [vec![], typed("m")]);
+}
+
 // ---------------------------------------------------------------------------
 // Scrolling and edits, one after the other
 

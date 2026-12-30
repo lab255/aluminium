@@ -4,9 +4,9 @@
 //! table holds it, the row clicked last, the typed prefix, and the
 //! requests the row step sends.
 //!
-//! It is the headless reference's table (`headless/table.rs`) on a height
-//! index that stays fast at a million rows, and the tests run appendix A's
-//! traces against it. What differs by platform is small and named:
+//! The headless reference's table (`headless/table.rs`) holds the same. The
+//! height index stays fast at a million rows, and the tests run appendix
+//! A's traces. What differs by platform is small and named:
 //!
 //! - [`TablePolicy`] says which keys and modifiers select.
 //! - A backend whose control makes the selection reports it with
@@ -32,6 +32,7 @@ use crate::protocol::{
     RowEdit, RowId, RowQuery, RowRange, RowRef, RowStep, SelectIntent, TableLook, TableModel,
     TableRow, TableSelection, WidgetId,
 };
+use crate::theme::Platform;
 
 /// How long a pause in typing ends the typed prefix: the toolkit's
 /// interval on every platform. AppKit's type select (turned off: the core
@@ -45,6 +46,9 @@ pub const TYPE_SELECT_PAUSE_MS: u64 = crate::components::content::TYPEAHEAD_TIME
 pub struct TablePolicy {
     /// The backend, in the log of a core bug.
     pub backend: &'static str,
+    /// A core bug panics, as the headless reference has it. A native table
+    /// logs it once and ignores the message.
+    pub bugs_panic: bool,
     /// Selects every row with A, and with a click adds or removes the row.
     pub primary: Modifiers,
     /// Ctrl-Space toggles the lead row. Not on macOS, where it switches the
@@ -53,18 +57,35 @@ pub struct TablePolicy {
 }
 
 impl TablePolicy {
+    /// The headless reference's, with `platform`'s keyboard.
+    pub fn headless(platform: Platform) -> Self {
+        let keys = match platform {
+            Platform::MacOS => Self::APPKIT,
+            Platform::Windows => Self::WIN32,
+            _ => Self::GTK,
+        };
+        Self {
+            backend: "headless",
+            bugs_panic: true,
+            ..keys
+        }
+    }
+
     pub const APPKIT: Self = Self {
         backend: "aluminium-macos",
+        bugs_panic: false,
         primary: Modifiers::META,
         control_space: false,
     };
     pub const GTK: Self = Self {
         backend: "aluminium-gtk",
+        bugs_panic: false,
         primary: Modifiers::CONTROL,
         control_space: true,
     };
     pub const WIN32: Self = Self {
         backend: "aluminium-windows",
+        bugs_panic: false,
         primary: Modifiers::CONTROL,
         control_space: true,
     };
@@ -168,7 +189,7 @@ pub enum KeyOutcome {
 /// Everything a native table keeps.
 #[derive(Clone, Debug)]
 pub struct TableState {
-    policy: TablePolicy,
+    pub policy: TablePolicy,
     /// `None` until the first `TableModel`.
     pub model: Option<TableModel>,
     pub look: Option<TableLook>,
@@ -227,8 +248,12 @@ pub struct TableState {
 
 /// A core bug: the reference panics; a native table logs it once and
 /// ignores the message (`BACKEND_CONTRACT.md`, "A core bug").
+#[track_caller]
 fn bug(state: &mut TableState, table: WidgetId, what: String) {
     let what = format!("core bug in table {table}: {what}");
+    if state.policy.bugs_panic {
+        panic!("{what}");
+    }
     if !state.bugs.contains(&what) {
         eprintln!("{}: {what}", state.policy.backend);
         state.bugs.push(what);
@@ -450,6 +475,11 @@ impl TableState {
 
     pub fn row(&self, index: u32) -> Option<&TableRow> {
         self.rows.get(&index)
+    }
+
+    /// Every row held, in index order.
+    pub fn rows(&self) -> impl Iterator<Item = &TableRow> {
+        self.rows.values()
     }
 
     pub fn index_of(&self, id: RowId) -> Option<u32> {
