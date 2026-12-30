@@ -297,6 +297,72 @@ fn a_reset_brings_a_table_back_that_refused_an_edit(p: TablePolicy) {
     assert_eq!((t.revision, t.count, t.bugs.len()), (4, 30, 1));
 }
 
+/// What waits for the `Reset` is what the core holds: one row at an index,
+/// each where the edits refused meanwhile have moved it, and with no height
+/// once the core forgot them.
+fn the_rows_waiting_for_a_reset_are_those_the_core_holds(p: TablePolicy) {
+    let splice = |at, removed, inserted| RowEdit::Splice {
+        at,
+        removed,
+        inserted,
+    };
+    let held = |t: &TableState| -> Vec<(u32, u64)> {
+        let mut rows: Vec<_> = t.waiting.values().map(|r| (r.index, r.id.0)).collect();
+        rows.sort_unstable();
+        rows
+    };
+    let mut t = table(p, 20, 24.0, 240.0);
+    t.edit(T, 3, splice(0, 0, 1), AnchorRule::KeepTop);
+    for id in 100..1100 {
+        t.put(T, vec![row(4, id, 24.0)]);
+    }
+    assert_eq!(held(&t), [(4, 1099)]);
+    // Two rows change places.
+    t.put(T, vec![row(5, 7, 24.0)]);
+    t.put(T, vec![row(4, 7, 57.0), row(5, 1099, 24.0)]);
+    assert_eq!(held(&t), [(4, 7), (5, 1099)]);
+    // A row comes above them, and is put where the first one was.
+    t.edit(T, 4, splice(0, 0, 1), AnchorRule::KeepTop);
+    t.put(T, vec![row(4, 8, 24.0)]);
+    assert_eq!(held(&t), [(4, 8), (5, 7), (6, 1099)]);
+    let moved = RowEdit::Move {
+        from: 4,
+        count: 1,
+        to: 9,
+    };
+    t.edit(T, 5, moved, AnchorRule::KeepTop);
+    assert_eq!(held(&t), [(4, 7), (5, 1099), (9, 8)]);
+    // One of the past, and one out of range: neither moves a row wrongly.
+    t.edit(T, 1, splice(0, 9, 0), AnchorRule::KeepTop);
+    assert_eq!(held(&t).len(), 3);
+    t.edit(T, 6, splice(5, 1, 0), AnchorRule::KeepTop);
+    assert_eq!(held(&t), [(4, 7), (8, 8)]);
+
+    t.forget_heights();
+    let reset = RowEdit::Reset {
+        count: 30,
+        held: vec![(RowId(7), 0), (RowId(8), 1)],
+    };
+    t.edit(T, 7, reset, AnchorRule::KeepTop);
+    assert_eq!((t.revision, t.count, t.held()), (7, 30, 2));
+    assert_eq!(t.height_of(0), 24.0, "the height was forgotten");
+    // Out of all range, an edit is refused as any other.
+    let far = |from, count, to| RowEdit::Move { from, count, to };
+    t.edit(T, 9, splice(0, 0, 1), AnchorRule::KeepTop);
+    for (i, edit) in [
+        splice(0, 0, u32::MAX),
+        far(9, 1, u32::MAX),
+        far(0, u32::MAX, 5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t.put(T, vec![row(4, 9, 24.0)]);
+        t.edit(T, 10 + i as u64, edit, AnchorRule::KeepTop);
+    }
+    assert_eq!((t.revision, t.count), (7, 30));
+}
+
 fn a_native_selection_is_kept_with_its_lead_and_its_anchor(p: TablePolicy) {
     let mut t = table(p, 50, 24.0, 240.0);
     put(&mut t, 0..12);
@@ -1313,6 +1379,7 @@ on_every_platform! {
     removed_rows_leave_the_selection_and_the_ids,
     a_revision_that_skips_is_a_core_bug_logged_once_and_ignored,
     a_reset_brings_a_table_back_that_refused_an_edit,
+    the_rows_waiting_for_a_reset_are_those_the_core_holds,
     a_native_selection_is_kept_with_its_lead_and_its_anchor,
     a_click_in_a_table_that_does_not_select_names_the_row,
     shift_click_extends_from_the_anchor_and_a_primary_click_toggles,

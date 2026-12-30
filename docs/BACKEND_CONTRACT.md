@@ -3309,7 +3309,7 @@ count, a revision that skips) panics in the headless reference. Native
 backends log once and ignore the message: an `EditRows` or a `PutRows` is
 checked whole first, and applied whole or not at all. After a refused
 `EditRows` the backend is out of step: it keeps the rows it shows and logs no
-more, keeps the rows of each `PutRows` for later, and any later `Reset` that is
+more, keeps for later what the core holds of each `PutRows`, and any later `Reset` that is
 valid but for the revisions it skips brings it back.
 
 ## Date and colour pickers

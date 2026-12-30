@@ -258,8 +258,8 @@ pub struct TableState {
     /// An edit was refused: the core is ahead, and what it sends means
     /// other rows than these. A `Reset` brings the table back.
     out_of_step: bool,
-    /// Rows put while out of step, which the core takes for held: their
-    /// indexes are of the rows after the `Reset`.
+    /// Rows put while out of step, which the core takes for held, one at an
+    /// index: where the core has them, past the edits refused since.
     waiting: BTreeMap<RowId, TableRow>,
 }
 
@@ -716,6 +716,9 @@ impl TableState {
         rule: AnchorRule,
     ) -> Vec<RowId> {
         if let Some(what) = self.refuses(revision, &edit) {
+            if revision > self.revision {
+                self.move_waiting(&edit);
+            }
             bug(self, id, what);
             self.out_of_step = true;
             return Vec::new();
@@ -897,6 +900,31 @@ impl TableState {
         ended
     }
 
+    /// The core made this edit, refused here: the rows waiting go with it.
+    fn move_waiting(&mut self, edit: &RowEdit) {
+        self.waiting.retain(|id, row| {
+            let index = match edit {
+                RowEdit::Reset { held, .. } => held.iter().find(|(r, _)| r == id).map(|h| h.1),
+                // Unchecked, as it was refused: it may be out of all range.
+                RowEdit::Splice { inserted: n, .. } | RowEdit::Move { to: n, .. }
+                    if n.checked_add(row.index).is_none() =>
+                {
+                    None
+                }
+                RowEdit::Move { count, to, .. }
+                    if count.checked_add((*to).max(row.index)).is_none() =>
+                {
+                    None
+                }
+                _ => match map_index(edit, row.index) {
+                    Mapped::Index(i) => Some(i),
+                    _ => None,
+                },
+            };
+            index.inspect(|i| row.index = *i).is_some()
+        });
+    }
+
     fn go_to_start(&mut self) {
         self.offset = 0.0;
         self.pending_scroll = None;
@@ -957,6 +985,8 @@ impl TableState {
         self.puts += 1;
         self.put_rows += rows.len() as u64;
         if self.out_of_step {
+            let places: BTreeSet<u32> = rows.iter().map(|r| r.index).collect();
+            self.waiting.retain(|_, r| !places.contains(&r.index));
             self.waiting.extend(rows.into_iter().map(|r| (r.id, r)));
             return;
         }
@@ -983,6 +1013,8 @@ impl TableState {
     }
 
     pub fn forget_heights(&mut self) {
+        let estimate = self.estimate();
+        self.waiting.values_mut().for_each(|r| r.height = estimate);
         self.ensure_anchor();
         self.heights.clear();
         self.restore_anchor();
