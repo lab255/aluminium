@@ -38,6 +38,8 @@ pub struct WidgetChrome {
     /// `Prop::ScrollBars` of a scroll view or text area (`Auto` until
     /// sent).
     pub scroll_bars: crate::protocol::ScrollBars,
+    /// `Prop::TextTabKey` of a text area (`MovesFocus` until sent).
+    pub tab_key: crate::protocol::TextTabKey,
     /// `Prop::MaxRestarts`; `None` until sent (then the default).
     pub max_restarts: Option<u32>,
     /// A web view shows no page: its process ended more often than it may
@@ -229,6 +231,10 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             // A presentation this build does not know is `Auto`, as a
             // real backend reads it.
             w.chrome.scroll_bars = bars.known();
+        }
+        Prop::TextTabKey(tab) => {
+            expect_kind(w, "TextTabKey", &[WidgetKind::TextArea]);
+            w.chrome.tab_key = tab.known();
         }
         Prop::MaxRestarts(max) => {
             expect_kind(w, "MaxRestarts", &[WidgetKind::WebView]);

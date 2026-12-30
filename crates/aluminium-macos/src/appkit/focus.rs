@@ -125,7 +125,7 @@ impl Shared {
         for (window, root) in windows {
             let order: Vec<Retained<NSView>> = {
                 let st = self.state.borrow();
-                widgets_under(&root, &st.widgets)
+                widgets_under(&root, &st.widgets, &[])
                     .into_iter()
                     .flat_map(|id| key_views(&st.widgets[&id]))
                     .collect()
@@ -161,8 +161,26 @@ impl Shared {
         }
     }
 
-    /// Every widget of `window`, in document order.
+    /// Every widget of `window`, in document order; not those in the cells of
+    /// a table.
     pub(super) fn widgets_in_order(&self, window: &NSWindow) -> Vec<WidgetId> {
+        self.in_order(window, &[])
+    }
+
+    /// [`widgets_in_order`](Self::widgets_in_order), and those in the rows
+    /// that `from` is in, each after its table: a table is one stop, and only
+    /// the row someone is in has more (`WAVE6.md` §3.5).
+    pub(super) fn tab_order_around(&self, window: &NSWindow, from: WidgetId) -> Vec<WidgetId> {
+        let mut rows = Vec::new();
+        let mut at = from;
+        while let Some(cell) = self.cell_around(at) {
+            rows.push((cell.table, self.hosts_of_row(cell)));
+            at = cell.table;
+        }
+        self.in_order(window, &rows)
+    }
+
+    fn in_order(&self, window: &NSWindow, rows: &[OpenRow]) -> Vec<WidgetId> {
         let st = self.state.borrow();
         let Some(root) = st
             .windows
@@ -172,7 +190,7 @@ impl Shared {
         else {
             return Vec::new();
         };
-        widgets_under(&root, &st.widgets)
+        widgets_under(&root, &st.widgets, rows)
     }
 
     /// The window a widget's view is in.
@@ -462,14 +480,23 @@ fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
     }
 }
 
+/// A table, and what holds the content of each cell of one of its rows, in
+/// column order.
+type OpenRow = (WidgetId, Vec<Retained<NSView>>);
+
 /// The widgets under `parent`, depth first in subview order: document
 /// order, parents before their content (a split view's panes in pane
-/// order, hosted or not).
-fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> Vec<WidgetId> {
+/// order, hosted or not; a table's cells only as `rows` names them).
+fn widgets_under(
+    parent: &NSView,
+    widgets: &HashMap<WidgetId, WidgetEntry>,
+    rows: &[OpenRow],
+) -> Vec<WidgetId> {
     fn walk(
         parent: &NSView,
         by_view: &HashMap<usize, WidgetId>,
         widgets: &HashMap<WidgetId, WidgetEntry>,
+        rows: &[OpenRow],
         out: &mut Vec<WidgetId>,
     ) {
         for view in parent.subviews().iter() {
@@ -482,18 +509,24 @@ fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> V
                         // items of the controller hosting it (`sidebar.rs`).
                         NativeWidget::SplitView(split) => {
                             for pane in split.panes() {
-                                walk(&pane, by_view, widgets, out);
+                                walk(&pane, by_view, widgets, rows, out);
+                            }
+                        }
+                        NativeWidget::Table(_) => {
+                            let cells = rows.iter().find(|(table, _)| *table == id);
+                            for cell in cells.iter().flat_map(|(_, cells)| cells) {
+                                walk(cell, by_view, widgets, rows, out);
                             }
                         }
                         _ => {
                             if let Some(children) = children_view(&widgets[&id]) {
-                                walk(&children, by_view, widgets, out);
+                                walk(&children, by_view, widgets, rows, out);
                             }
                         }
                     }
                 }
                 // Not a widget: a surface's effect view, say. Look inside.
-                None => walk(&view, by_view, widgets, out),
+                None => walk(&view, by_view, widgets, rows, out),
             }
         }
     }
@@ -502,6 +535,6 @@ fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> V
         .map(|(&id, entry)| (entry.view() as *const NSView as usize, id))
         .collect();
     let mut out = Vec::new();
-    walk(parent, &by_view, widgets, &mut out);
+    walk(parent, &by_view, widgets, rows, &mut out);
     out
 }

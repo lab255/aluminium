@@ -447,7 +447,7 @@ pub(super) fn handle_surface_message(
             return Some(result);
         }
     }
-    if msg == WM_GETOBJECT && clickable() {
+    if msg == WM_GETOBJECT && surface_acc::serves(shared, hwnd) {
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
     if msg == super::uia_provider::set_value_message() {

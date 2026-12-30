@@ -1424,6 +1424,10 @@ impl Shared {
                 entry.input.role = Some(role);
                 return;
             }
+            Prop::TextTabKey(tab) => {
+                entry.input.tab_key = tab.known();
+                return;
+            }
             Prop::KeyEquivalent(key) => {
                 entry.input.shortcut = Some(key);
                 return;

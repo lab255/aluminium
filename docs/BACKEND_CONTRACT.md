@@ -232,6 +232,7 @@ debug; ignore in release).
 | `Step`          | NumberInput, Slider                 | NumberInput: arrow-click increment; `1.0` when never applied. Slider: see the slider rules below; `0.0` (every value) when never applied. Must not fire `ValueChanged`. |
 | `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
 | `ScrollBars`    | Scroll, TextArea                    | `Auto` (the platform's; Fluent's overlay bars on Windows), `Overlay` or `Classic` (a bar in a gutter of its own); `Auto` when never applied, and for a value the backend does not know. A backend that cannot draw both may treat every value as `Auto`. A measurer reports the gutter per value (`TextMeasurer::scrollbar_inset_for`). Win32 decides a text area's at creation. |
+| `TextTabKey`    | TextArea                            | What Tab does: `MovesFocus` (also when never applied, and for a value the backend does not know) or `InsertsTab`. The rule is `TextTabKey::press`; see [Focus and keyboard](#focus-and-keyboard). |
 | `Hidden`        | every kind                          | See the visibility rule below. |
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
@@ -472,6 +473,13 @@ its state, and its children in sibling (document) order.
   `HelpText`, AT-SPI description).
 * `AccessibilityHidden(true)` removes the widget and its content from the
   accessibility tree while leaving it on screen.
+* **States are live.** Whatever says that a widget is selected, checked or
+  disabled must not hide whether it has the keyboard, which can be asked at
+  any time, also of a control the core draws. An unavailable widget that
+  can have the focus (a calendar's day) says so. (On Win32 an annotated MSAA
+  state replaces the whole live one, so a surface answers for itself,
+  `win32/surface_acc.rs`, and `selected` on a native control is a server
+  that reads the live state when asked, `win32/selected_state.rs`.)
 * `AccessibilityIdentifier(s)` is a stable identifier for UI tests
   (`accessibilityIdentifier`, UIA `AutomationId`, the GTK widget name). It is
   never read aloud.
@@ -505,6 +513,21 @@ so the two can be compared.
   previous. AppKit must rebuild the key-view loop from sibling order; Win32
   uses `WS_TABSTOP` and `IsDialogMessage` (or equivalent) over z-order; GTK
   follows child order.
+* **Tab in a text area** leaves it, though the platforms' own multi-line
+  fields keep the key. `TextTabKey::press` holds the whole rule: by default
+  shortcuts and menus have their turn and then the focus moves
+  (`TextTabPress::Leaves`). With `InsertsTab`, Tab types a tab as an edit
+  the user can undo, Shift-Tab is taken and changes nothing, and Ctrl-Tab and
+  Ctrl-Shift-Tab leave before any shortcut (`LeavesFirst`). An open
+  composition has the key first. A disabled text area and a `LogView` always
+  let Tab leave.
+  Where it leaves to is where Tab goes from any other control in that place:
+  round what is in reach while a modal surface is shown (it, and what is
+  above it: a popover opened from a dialog), and from a control in a table's
+  cell to the next one of the row, then on from the table. Everywhere else
+  the platform's own chain leads, which has more in it than widgets (a
+  toolbar's search field). A native date field's parts are its own stops;
+  past the last one Tab goes on by the same rule.
 * `Focus { id }` requests focus (see [Mutations](#mutations)).
   `FocusChanged { id, focused }` reports every change, whether the user or a
   `Focus` request caused it: `focused: false` for the widget that lost focus,
@@ -3008,7 +3031,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 24: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 25: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3055,7 +3078,8 @@ were produced for. Version 23 adds [web downloads](#web-downloads) and
 appends `message` to `FileDialogOptions`. In bindings, `EventMask::ALL`
 covers reports only. Listening for downloads requires a separate bit
 because the listener owes an answer. Version 24 (W6-AN) adds `Op::Announce`
-and ends `Mutation::Announce` with an `AnnouncementPriority`.
+and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
+(W7-0) adds `Prop::TextTabKey`.
 A message with any other version is refused
 with a version error.
 

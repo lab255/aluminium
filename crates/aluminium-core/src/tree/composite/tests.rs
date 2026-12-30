@@ -15,6 +15,7 @@ use crate::UiCore;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod detached;
 mod downloads;
 mod rows;
 mod split;

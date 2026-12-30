@@ -100,7 +100,8 @@ into_reactive_for!(
     u32,
     usize,
     String,
-    crate::protocol::ScrollBars
+    crate::protocol::ScrollBars,
+    crate::protocol::TextTabKey
 );
 
 impl IntoReactive<String> for &str {

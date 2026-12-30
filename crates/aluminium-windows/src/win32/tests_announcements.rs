@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Which part a child copy of the test program plays: `app`, or a listener
 /// to the process whose id this is.
-const PART: &str = "ALU_ANNOUNCEMENTS_PART";
+pub(super) const PART: &str = "ALU_ANNOUNCEMENTS_PART";
 /// What a listener prints before each thing it hears.
 const HEARD: &str = "@heard";
 /// What it prints after that once it has subscribed.
@@ -55,7 +55,7 @@ pub(super) enum Heard {
 }
 
 /// The test `name` alone, in a copy of the test program.
-fn copy(name: &str, part: &str) -> Command {
+pub(super) fn copy(name: &str, part: &str) -> Command {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
         .args([name, "--exact", "--nocapture", "--test-threads=1"])

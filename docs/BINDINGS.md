@@ -691,6 +691,7 @@ Version 22 (W6-Q2) made that a number, and added `Node`'s `subject` and
 Version 23 adds [web downloads](#web-downloads), event mask bit 16 and
 the optional file dialog message.
 Version 24 (W6-AN) adds `Announce`, with an `AnnouncementPriority`.
+Version 25 (W7-0) adds the prop `TextTabKey` of a `TextArea`.
 
 ## Dev mode
 

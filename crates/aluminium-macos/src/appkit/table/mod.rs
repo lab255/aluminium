@@ -1679,8 +1679,24 @@ impl Shared {
         changed
     }
 
+    /// The hosts of the row of `cell`, in column order.
+    pub(in crate::appkit) fn hosts_of_row(&self, cell: CellKey) -> Vec<Retained<NSView>> {
+        let Some(view) = self.table_view(cell.table) else {
+            return Vec::new();
+        };
+        let hosts = view.ivars().hosts.borrow();
+        let of_row = hosts.iter().filter(|(key, _)| key.row == cell.row);
+        let mut of_row: Vec<_> = of_row
+            .map(|(key, host)| (*key, host.clone().into_super()))
+            .collect();
+        if let Ok(inner) = view.ivars().inner.try_borrow() {
+            of_row.sort_by_key(|(key, _)| inner.state.column_at(key.column));
+        }
+        of_row.into_iter().map(|(_, host)| host).collect()
+    }
+
     /// The cell around widget `id`, at any depth.
-    fn cell_around(&self, id: WidgetId) -> Option<CellKey> {
+    pub(in crate::appkit) fn cell_around(&self, id: WidgetId) -> Option<CellKey> {
         let st = self.state.try_borrow().ok()?;
         let mut view: Retained<NSView> = st.widgets.get(&id)?.view().retain();
         drop(st);

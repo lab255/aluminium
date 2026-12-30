@@ -317,6 +317,7 @@ pub(super) fn create_widget(
                 indicator: HWND::default(),
                 classic_bars,
                 scroll_bars,
+                tab_key: Default::default(),
                 kind,
                 parent,
                 window,
@@ -1274,6 +1275,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::ScrollBars(bars) => set_scroll_bars(shared, id, hwnd, bars),
+        Prop::TextTabKey(tab) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.tab_key = tab.known();
+            }
+        }
         Prop::Backdrop(backdrop) => {
             let changed = super::order::set_backdrop(&mut shared.state.borrow_mut(), id, backdrop);
             if changed {

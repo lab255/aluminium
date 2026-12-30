@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, NativeParent, WidgetId, WidgetKind, WindowId,
+    ButtonRole, Event, Key, Modifiers, NativeParent, TextTabPress, WidgetId, WidgetKind, WindowId,
 };
 
 use super::dispatch::dispatch_event;
@@ -41,7 +41,7 @@ use crate::logic::{
 use aluminium_core::theme::ReturnKey;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, SetFocus, MAPVK_VK_TO_CHAR, VK_CONTROL,
     VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT, VK_TAB,
@@ -269,6 +269,36 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                 super::cues::show(root);
             }
             route
+        }
+        // Tab in a text area, by its `TextTabKey`.
+        Some((id, WidgetKind::TextArea, _, _)) if key == Key::Tab => {
+            let press = shared.state.try_borrow().ok().and_then(|st| {
+                let w = st.widgets.get(&id.0)?;
+                w.tab_key.press(key, modifiers, can_take_focus(&st, id))
+            });
+            match press {
+                Some(TextTabPress::Types) => {
+                    // The EDIT would first ask a dialog that is not there.
+                    // Undoable, and reported (`EN_CHANGE`), as typing is.
+                    // SAFETY: a live window of this thread; the text
+                    // outlives the call.
+                    unsafe {
+                        let text = windows::core::w!("\t");
+                        let (undo, text) = (WPARAM(1), LPARAM(text.as_ptr() as isize));
+                        SendMessageW(GetFocus(), EM_REPLACESEL, Some(undo), Some(text));
+                    }
+                    KeyRoute::Consumed
+                }
+                Some(TextTabPress::Nothing) => KeyRoute::Consumed,
+                Some(TextTabPress::LeavesFirst { forward }) => {
+                    super::cues::show(root);
+                    move_on(shared, root, !forward);
+                    KeyRoute::Consumed
+                }
+                Some(TextTabPress::Leaves { .. }) | None => {
+                    buttons_or_normal(shared, root, key, modifiers)
+                }
+            }
         }
         Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,
@@ -670,7 +700,8 @@ pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool
     stop_after(&order, Some(from), backwards)
 }
 
-/// Tab or Shift+Tab, where the dialog manager does not move the focus as it
+/// Tab or Shift+Tab, also with Ctrl as the dialog manager takes them, where
+/// that does not move the focus as it
 /// should: while the top-level window itself has it (no control focused), in a
 /// window with a focusable surface ([`tab_order`]), and behind a modal one,
 /// whose stops are the only ones. Returns whether the key was handled.
@@ -679,7 +710,8 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
         return false;
     }
     let modifiers = modifiers_now();
-    if !(modifiers.is_empty() || modifiers == Modifiers::SHIFT) {
+    let either = Modifiers::CONTROL | Modifiers::SHIFT;
+    if (modifiers | either) != either {
         return false;
     }
     // SAFETY: plain query.
@@ -698,8 +730,18 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
             return false;
         }
     }
+    move_on(shared, root, modifiers.contains(Modifiers::SHIFT))
+}
+
+/// Move the focus of the window `root` to its next tab stop, or to the one
+/// before. Returns whether there is one, or the only one has the focus.
+fn move_on(shared: &Shared, root: HWND, backwards: bool) -> bool {
+    let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
     let from = (focus != root).then_some(focus);
-    let Some(target) = stop_after(&order, from, modifiers == Modifiers::SHIFT) else {
+    let Some(target) = stop_after(&order, from, backwards) else {
         // The only stop keeps the focus.
         return focus != root;
     };

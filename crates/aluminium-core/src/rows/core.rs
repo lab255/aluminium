@@ -400,6 +400,22 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         self.keys = RowKeys::continuing(carried.last_id.max(self.keys.last_id()));
     }
 
+    /// The table is to be mounted again, on a new widget (it was in no
+    /// window for a while), which has none of what this core sent: it starts
+    /// again from its keys. Those of the rows as they are now.
+    pub fn start_over(&mut self) -> Vec<K> {
+        let fresh = Self {
+            keys: RowKeys::continuing(self.keys.last_id()),
+            next_mount: self.next_mount,
+            columns: std::mem::take(&mut self.columns),
+            menu_selects: self.menu_selects,
+            can_activate: self.can_activate,
+            stats: self.stats,
+            ..Self::new(self.selection.mode(), self.overscan, self.build_all)
+        };
+        std::mem::replace(self, fresh).keys.keys().to_vec()
+    }
+
     /// What a core that takes the widget over carries on from.
     pub fn carried(&self) -> Carried {
         Carried {

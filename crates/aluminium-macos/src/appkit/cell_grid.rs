@@ -2573,7 +2573,7 @@ impl Shared {
             return None;
         }
         let modal = self.topmost_modal(window);
-        if modal.as_ref().is_some_and(|m| !view.isDescendantOf(m)) {
+        if !self.in_reach(window, modal.as_deref(), id) {
             // Behind a modal: the grid is inert, as any focused control.
             return None;
         }

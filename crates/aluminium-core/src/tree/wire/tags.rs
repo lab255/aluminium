@@ -384,6 +384,7 @@ pub(super) fn index_prop(value: &Prop) -> u8 {
         Prop::CellInput(..) => 81,
         Prop::OptionAsMeta(..) => 82,
         Prop::Figures(..) => 83,
+        Prop::TextTabKey(..) => 84,
     }
 }
 
@@ -854,6 +855,14 @@ fn index_standard_menu_bar(value: &StandardMenuBar) -> u8 {
     match value {
         StandardMenuBar::Auto => 0,
         StandardMenuBar::None => 1,
+    }
+}
+
+fn index_text_tab_key(value: &TextTabKey) -> u8 {
+    match value {
+        TextTabKey::MovesFocus => 0,
+        TextTabKey::InsertsTab => 1,
+        TextTabKey::Unknown => 2,
     }
 }
 
@@ -1896,8 +1905,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::CellInput(false),
         Prop::OptionAsMeta(false),
         Prop::Figures(Figures::Proportional),
+        Prop::TextTabKey(TextTabKey::MovesFocus),
     ];
-    assert_eq!(samples.len(), 84, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 85, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -2808,6 +2818,24 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_menu_presentation(value),
             "MenuPresentation tag of {value:?}"
+        );
+    }
+    let samples: Vec<TextTabKey> = vec![
+        TextTabKey::MovesFocus,
+        TextTabKey::InsertsTab,
+        TextTabKey::Unknown,
+    ];
+    assert_eq!(samples.len(), 3, "one sample per variant of TextTabKey");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_text_tab_key(value) as usize,
+            i,
+            "TextTabKey samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_text_tab_key(value),
+            "TextTabKey tag of {value:?}"
         );
     }
     let samples: Vec<ScrollBars> = vec![
@@ -3769,7 +3797,7 @@ fn download_payloads() {
             user_initiated: Some(false),
         })),
         &[
-            24, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+            25, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
         ],
     );
     check(
@@ -3781,7 +3809,7 @@ fn download_payloads() {
                 total: Some(5),
             },
         }),
-        &[24, 62, 2, 3, 0, 4, 1, 5],
+        &[25, 62, 2, 3, 0, 4, 1, 5],
     );
     check(
         Mutation::AnswerWebDownload {
@@ -3792,36 +3820,36 @@ fn download_payloads() {
                 overwrite: true,
             },
         },
-        &[24, 49, 2, 3, 0, 0, 1, b'x', 1],
+        &[25, 49, 2, 3, 0, 0, 1, b'x', 1],
     );
     check(
         Mutation::CancelWebDownload { id, download: 3 },
-        &[24, 50, 2, 3],
+        &[25, 50, 2, 3],
     );
     check(
         Mutation::DownloadNavigation { id, navigation: 4 },
-        &[24, 51, 2, 4],
+        &[25, 51, 2, 4],
     );
-    check(WebDownloadAnswer::Export, &[24, 1]);
-    check(WebDownloadAnswer::Refuse, &[24, 2]);
+    check(WebDownloadAnswer::Export, &[25, 1]);
+    check(WebDownloadAnswer::Refuse, &[25, 2]);
     check(
         WebDownloadState::Finished { path: path.clone() },
-        &[24, 1, 0, 1, b'x'],
+        &[25, 1, 0, 1, b'x'],
     );
     check(
         WebDownloadState::Failed {
             reason: WebDownloadFailure::Interrupted,
             detail: "!".into(),
         },
-        &[24, 2, 4, 1, b'!'],
+        &[25, 2, 4, 1, b'!'],
     );
-    check(WebDownloadState::Cancelled, &[24, 3]);
+    check(WebDownloadState::Cancelled, &[25, 3]);
     use WebDownloadFailure::*;
     for (index, reason) in [Exists, NotWritable, NoSpace, Network, Interrupted, Other]
         .into_iter()
         .enumerate()
     {
-        check(reason, &[24, index as u8]);
+        check(reason, &[25, index as u8]);
     }
     let id = NodeId(2);
     check(
@@ -3832,25 +3860,25 @@ fn download_payloads() {
                 name: Some("n".into()),
             },
         },
-        &[24, 30, 2, 3, 1, 1, 1, b'n'],
+        &[25, 30, 2, 3, 1, 1, 1, b'n'],
     );
     check(
         DownloadAnswer::Save {
             path,
             overwrite: false,
         },
-        &[24, 0, 0, 1, b'x', 0],
+        &[25, 0, 0, 1, b'x', 0],
     );
-    check(DownloadAnswer::Refuse, &[24, 2]);
-    check(Op::CancelDownload { id, download: 3 }, &[24, 31, 2, 3]);
-    check(Op::EndDownloads, &[24, 32]);
+    check(DownloadAnswer::Refuse, &[25, 2]);
+    check(Op::CancelDownload { id, download: 3 }, &[25, 31, 2, 3]);
+    check(Op::EndDownloads, &[25, 32]);
     check(
         Op::Announce {
             window: Some(WindowId(2)),
             message: "m".into(),
             priority: AnnouncementPriority::Assertive,
         },
-        &[24, 33, 1, 2, 1, b'm', 1],
+        &[25, 33, 1, 2, 1, b'm', 1],
     );
     check(
         Mutation::Announce {
@@ -3858,7 +3886,7 @@ fn download_payloads() {
             message: "m".into(),
             priority: AnnouncementPriority::Polite,
         },
-        &[24, 32, 0, 1, b'm', 0],
+        &[25, 32, 0, 1, b'm', 0],
     );
     check(
         NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
@@ -3872,7 +3900,7 @@ fn download_payloads() {
             user_initiated: Some(true),
         })),
         &[
-            24, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
+            25, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
         ],
     );
     check(
@@ -3880,6 +3908,6 @@ fn download_payloads() {
             download: 3,
             state: WebDownloadState::Cancelled,
         },
-        &[24, 31, 3, 3],
+        &[25, 31, 3, 3],
     );
 }

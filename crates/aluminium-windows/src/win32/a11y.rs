@@ -39,7 +39,12 @@
 //!   `Selected`): disabled → `STATE_SYSTEM_UNAVAILABLE` (UIA IsEnabled
 //!   false), checked → `STATE_SYSTEM_CHECKED` (the Toggle pattern of a
 //!   check button), and the value or selected item → the accessible value
-//!   (the Value and LegacyIAccessible patterns).
+//!   (the Value and LegacyIAccessible patterns). An annotated state
+//!   replaces the whole live one, the focus included, so a surface's is
+//!   never annotated: its accessible object adds these bits to the live
+//!   ones (`surface_acc.rs`). A native control's `AccessibilitySelected`
+//!   is, by a server that reads the live state when asked
+//!   (`selected_state.rs`).
 //!
 //! Annotation needs COM; the backend initializes it (apartment-threaded)
 //! on first use, as it does for WIC.
@@ -50,7 +55,7 @@ use aluminium_core::protocol::{
     AccessibilityRole, NativeParent, Prop, WidgetId, WidgetKind, WindowId,
 };
 
-use super::state::{A11yData, Shared, State, ThemedState};
+use super::state::{A11yData, Shared, State};
 use super::util::session_com;
 
 use windows::core::{GUID, PCWSTR};
@@ -58,10 +63,11 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServices,
+    AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServer, IAccPropServices,
     IsContentElement_Property_GUID, IsControlElement_Property_GUID,
     IsRequiredForForm_Property_GUID, LiveSetting_Property_GUID, LocalizedControlType_Property_GUID,
-    Polite, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE, PROPID_ACC_VALUE,
+    Polite, ANNO_THIS, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE,
+    PROPID_ACC_VALUE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 
@@ -177,9 +183,10 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     }
 }
 
-/// The MSAA state bits (`STATE_SYSTEM_*`) widget annotations carry: a
-/// themed control's disabled and checked state, and `selected`.
-pub(super) fn annotated_state(
+/// The MSAA state bits (`STATE_SYSTEM_*`) a surface's own props give, which
+/// its accessible object adds to the live ones of its window: a themed
+/// control's disabled and checked state, and `selected`.
+pub(super) fn own_state(
     kind: WidgetKind,
     a: &A11yData,
     role: Option<AccessibilityRole>,
@@ -369,7 +376,7 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
 /// `Focusable` or `PointerEvents` changes, which decide a surface's
 /// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, kind, a, clickable, reachable, updown, hidden, presentational) = {
+    let (hwnd, kind, a, clickable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -379,7 +386,6 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
             w.kind,
             w.a11y.clone(),
             w.clickable,
-            w.reachable_disabled(),
             w.number.as_ref().map(|n| n.updown),
             w.a11y.hidden
                 || inherited_hidden(&st, w.parent)
@@ -450,22 +456,13 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         }
     }
     set_internal_children_hidden(shared, hwnd, hidden);
-    // States: a themed control's (on its surface) and `selected`, as MSAA
-    // state bits the proxy maps to IsEnabled, the Toggle pattern and
-    // SelectionItem; its value as the accessible value (the Value and
-    // LegacyIAccessible patterns); `required` as UIA's IsRequiredForForm.
-    let themed = kind == WidgetKind::Surface && a.themed != ThemedState::default();
-    let state = annotated_state(kind, &a, role, reachable);
-    if state != 0 || themed {
-        set(
-            &services,
-            hwnd,
-            PROPID_ACC_STATE,
-            VARIANT::from(state as i32),
-        );
-    } else {
-        clear(&services, hwnd, PROPID_ACC_STATE);
-    }
+    // States. A surface's come from its own accessible object, which reads
+    // them live (`surface_acc.rs`): an annotation would replace them all,
+    // the focus included. `selected` on a native control has no other way,
+    // so what is annotated is a server that reads the live state when asked
+    // (`selected_state.rs`). The value is the accessible value (the Value
+    // and LegacyIAccessible patterns), `required` UIA's IsRequiredForForm.
+    super::selected_state::annotate(shared, hwnd, a.selected && kind != WidgetKind::Surface);
     set_str(
         &services,
         hwnd,
@@ -651,6 +648,26 @@ fn clear(services: &IAccPropServices, hwnd: HWND, prop: GUID) {
     // SAFETY: hwnd is a live window of this thread.
     unsafe {
         let _ = services.ClearHwndProps(hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, &[prop]);
+    }
+}
+
+/// Have `server` asked for `prop` of `hwnd`, if the service can be had.
+pub(super) fn serve_property(shared: &Shared, hwnd: HWND, prop: GUID, server: &IAccPropServer) {
+    if let Some(services) = services(shared) {
+        let object = OBJID_CLIENT.0 as u32;
+        // SAFETY: hwnd is a live window of this thread; the service holds a
+        // reference of its own to the server.
+        unsafe {
+            let _ =
+                services.SetHwndPropServer(hwnd, object, CHILDID_SELF, &[prop], server, ANNO_THIS);
+        }
+    }
+}
+
+/// Drop annotation `prop` of `hwnd`.
+pub(super) fn clear_property(shared: &Shared, hwnd: HWND, prop: GUID) {
+    if let Some(services) = shared.acc_props.borrow().as_ref() {
+        clear(services, hwnd, prop);
     }
 }
 

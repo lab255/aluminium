@@ -18,7 +18,8 @@
 //! would otherwise turn Enter into a default-button command for the window
 //! and never deliver it to the EDIT. Answering `WM_GETDLGCODE` with
 //! `DLGC_WANTMESSAGE` for Enter keeps it; Tab and the other navigation keys
-//! still go to the dialog manager.
+//! still go to the dialog manager. From a `TextArea` too, whose EDIT would
+//! keep Tab ([`multiline_code`]).
 
 use std::rc::Rc;
 
@@ -39,17 +40,18 @@ use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    VK_TAB,
 };
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetWindowPos,
-    DLGC_WANTMESSAGE, ES_MULTILINE, GWL_STYLE, HTBORDER, HTCLIENT, HTNOWHERE, MSG,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR,
-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
-    WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
+    DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DLGC_WANTTAB, ES_MULTILINE, GWL_STYLE,
+    HTBORDER, HTCLIENT, HTNOWHERE, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE,
+    WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
+    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
 
 /// Whether widget `id`'s input method has marked text.
@@ -73,6 +75,26 @@ fn queries_enter(lparam: LPARAM) -> bool {
     let msg = unsafe { &*msg };
     (msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_RETURN.0)
         || (msg.message == WM_CHAR && msg.wParam.0 == '\r' as usize)
+}
+
+/// What a multi-line EDIT answers to `WM_GETDLGCODE`, given its own `code`.
+///
+/// It wants every key (`DLGC_WANTALLKEYS`) and hands Tab back to its dialog
+/// (`WM_NEXTDLGCTL`), which our windows are not, so the focus never left it.
+/// It does not want Tab, then, which moves the focus as from any control (a
+/// text area that types tabs takes the key before this is asked,
+/// `keyboard.rs`). Nor is its text selected when Tab comes to it
+/// (`DLGC_HASSETSEL`): the next key typed would replace all of it.
+pub(super) fn multiline_code(code: LRESULT, lparam: LPARAM) -> LRESULT {
+    let msg = lparam.0 as *const MSG;
+    // SAFETY: for WM_GETDLGCODE, a non-null lParam points at a live MSG.
+    let is_tab = !msg.is_null() && unsafe { (*msg).wParam.0 as u16 == VK_TAB.0 };
+    let keys = if is_tab {
+        DLGC_WANTTAB | DLGC_WANTALLKEYS
+    } else {
+        0
+    };
+    LRESULT(code.0 & !((keys | DLGC_HASSETSEL) as isize))
 }
 
 /// Whether any modifier key is held with the key being processed.
@@ -241,6 +263,11 @@ unsafe fn edit_subclass(
             WM_MOUSEWHEEL if is_multiline(hwnd) => {
                 wheel_lines(hwnd, wparam);
                 LRESULT(0)
+            }
+            WM_GETDLGCODE if is_multiline(hwnd) => {
+                // SAFETY: standard forwarding along the subclass chain.
+                let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+                multiline_code(code, lparam)
             }
             WM_GETDLGCODE if enter.is_some() => {
                 // SAFETY: standard forwarding along the subclass chain.

@@ -2,6 +2,7 @@
 //! remain first responders while editing. For controls without an editor
 //! the window takes first responder and routes keys in subview order.
 use super::*;
+use aluminium_core::protocol::{TextTabKey, TextTabPress};
 use aluminium_core::{ButtonRole, Key, Modifiers, Shortcut};
 use objc2::runtime::Bool;
 use objc2_foundation::{NSDate, NSRunLoop, NSRunLoopCommonModes, NSTimer};
@@ -18,6 +19,8 @@ pub(super) struct Input {
     pub modal: bool,
     pub shortcut: Option<Shortcut>,
     pub role: Option<ButtonRole>,
+    /// `Prop::TextTabKey` of a text area.
+    pub tab_key: TextTabKey,
 }
 
 define_class!(
@@ -235,6 +238,10 @@ impl WidgetEntry {
             _ => return None,
         };
         Some(Retained::from(view))
+    }
+
+    fn is_page(&self) -> bool {
+        matches!(self.native, NativeWidget::WebView(_))
     }
 }
 
@@ -554,6 +561,52 @@ impl Shared {
         self.widgets.borrow()[&first.0].input.modal.then_some(first)
     }
 
+    /// Where a key the dispatcher gave back to UIKit goes: the text control
+    /// of ours in `window` that is the first responder, and what the text is
+    /// typed into. `None` when the key does nothing the driver knows of: no
+    /// text control has it, or the input method composes in it.
+    ///
+    /// # Errors
+    ///
+    /// Who has the keyboard, when that is nothing of ours.
+    pub(super) fn typed_into(
+        &self,
+        window: WindowId,
+    ) -> Result<Option<(WidgetKind, Retained<UIView>)>, String> {
+        let native = self.windows.borrow();
+        let native = native.get(&window.0).map(|entry| entry.window.clone());
+        let Some(native) = native else {
+            return Err(format!("there is no window {}", window.0));
+        };
+        let has = |who: &str| Err(format!("{who} has the keyboard, not window {}", window.0));
+        if self.prompt_in(window).is_some() {
+            return has("a page's prompt");
+        }
+        if self.is_covered(window) {
+            return has("a dialog");
+        }
+        // A button or a surface has the focus for us alone: the first
+        // responder is the window then, or nothing.
+        let first = super::kept_focus::first_responder(&native);
+        let Some(view) = first.filter(|view| !std::ptr::eq::<UIView>(&**view, &**native)) else {
+            return Ok(None);
+        };
+        if !native.isKeyWindow() {
+            return has("another window");
+        }
+        let widgets = self.widgets.borrow();
+        let ours = widgets.values().find(|entry| {
+            let of_ours: &UIView = entry.native.view();
+            view.isDescendantOfView(of_ours) && (entry.editor().is_some() || entry.is_page())
+        });
+        match ours {
+            Some(entry) if entry.is_page() => has("a web page"),
+            Some(entry) if entry.marked() => Ok(None),
+            Some(entry) => Ok(entry.editor().map(|editor| (entry.kind, editor))),
+            None => has(&format!("a {}", view.class().name().to_string_lossy())),
+        }
+    }
+
     pub(super) fn key_press(self: &Rc<Self>, window: WindowId, key: Key, mods: Modifiers) -> bool {
         // UIKit gives a dialog its keys itself.
         if self.is_covered(window) {
@@ -580,6 +633,26 @@ impl Shared {
                             && !mods.has_control_or_meta())
                     {
                         return false;
+                    }
+                    if kind == WidgetKind::TextArea {
+                        let tab = self.widgets.borrow()[&id.0].input.tab_key;
+                        match tab.press(key, mods, true) {
+                            // UIKit types it.
+                            Some(TextTabPress::Types) => return false,
+                            Some(TextTabPress::Nothing) => return true,
+                            Some(TextTabPress::LeavesFirst { forward }) => {
+                                return self.move_focus(&order, current, forward);
+                            }
+                            // Ctrl-Tab: a shortcut's first.
+                            Some(TextTabPress::Leaves { forward })
+                                if mods.contains(Modifiers::CONTROL) =>
+                            {
+                                return self.press_shortcut(&order, key, mods)
+                                    || self.move_focus(&order, current, forward);
+                            }
+                            // Below, as from every other control.
+                            Some(TextTabPress::Leaves { .. }) | None => {}
+                        }
                     }
                     if key == Key::Enter && mods.is_empty() && kind == WidgetKind::TextInput {
                         self.dispatch(Event::Submitted { id });
@@ -654,25 +727,36 @@ impl Shared {
             }
         }
         if key == Key::Tab && (mods.is_empty() || mods == Modifiers::SHIFT) {
-            let mut stops: Vec<_> = order
-                .iter()
-                .copied()
-                .filter(|id| self.widgets.borrow()[&id.0].focusable())
-                .collect();
-            if mods == Modifiers::SHIFT {
-                stops.reverse();
-            }
-            if stops.is_empty() {
-                return false;
-            }
-            let next = stops
-                .iter()
-                .position(|id| Some(*id) == current)
-                .map_or(0, |i| (i + 1) % stops.len());
-            return self.focus(stops[next]);
+            return self.move_focus(&order, current, mods.is_empty());
         }
         // `submitted`: do not let UITextField send a second Submitted.
         self.press_shortcut(&order, key, mods) || submitted
+    }
+
+    /// Focus the tab stop of `order` after `current`, or the one before it.
+    /// False if there is none.
+    fn move_focus(
+        self: &Rc<Self>,
+        order: &[WidgetId],
+        current: Option<WidgetId>,
+        forward: bool,
+    ) -> bool {
+        let mut stops: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|id| self.widgets.borrow()[&id.0].focusable())
+            .collect();
+        if !forward {
+            stops.reverse();
+        }
+        if stops.is_empty() {
+            return false;
+        }
+        let next = stops
+            .iter()
+            .position(|id| Some(*id) == current)
+            .map_or(0, |i| (i + 1) % stops.len());
+        self.focus(stops[next])
     }
 
     /// Press the button of `order` with this shortcut or, for a plain Return

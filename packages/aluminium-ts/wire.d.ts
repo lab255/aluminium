@@ -1130,7 +1130,8 @@ export type Prop =
   | { CellMetrics: CellMetrics }
   | { CellInput: boolean }
   | { OptionAsMeta: boolean }
-  | { Figures: Figures };
+  | { Figures: Figures }
+  | { TextTabKey: TextTabKey };
 
 export interface RadiusScale {
   base: number;
@@ -1333,6 +1334,11 @@ export type TextAlign =
   | 'Start'
   | 'Center'
   | 'End';
+
+export type TextTabKey =
+  | 'MovesFocus'
+  | 'InsertsTab'
+  | 'Unknown';
 
 export type ThemePreset =
   | 'Macos'

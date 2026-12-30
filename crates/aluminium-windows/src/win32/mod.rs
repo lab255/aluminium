@@ -96,6 +96,7 @@ mod pointer;
 mod procs;
 mod radio_paint;
 mod ring_window;
+mod selected_state;
 mod services;
 mod spin;
 mod state;
@@ -141,6 +142,8 @@ mod tests_drawn_alerts;
 mod tests_drawn_menu_bar;
 #[cfg(test)]
 mod tests_drawn_menus;
+#[cfg(test)]
+mod tests_focus_state;
 #[cfg(test)]
 mod tests_fonts;
 #[cfg(test)]

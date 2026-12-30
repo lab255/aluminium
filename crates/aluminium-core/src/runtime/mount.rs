@@ -9,7 +9,7 @@ use super::reconcile::reconcile_children;
 use super::tree::NodeId;
 use super::{CoreInner, Host, HostRole};
 use crate::protocol::Prop;
-use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
+use crate::reactive::{batch, create_scope, dispose_scope, effect, run_in_scope, signal, Scope};
 use crate::style::Style;
 use crate::view::presentation::Collection;
 use crate::view::{
@@ -165,9 +165,12 @@ pub(super) fn set_transparent(rc: &Rc<RefCell<CoreInner>>, host: NodeId, transpa
 }
 
 pub(super) fn set_host(rc: &Rc<RefCell<CoreInner>>, node: NodeId, role: HostRole) {
-    rc.borrow_mut()
-        .hosts
-        .insert(node, Host { role, scope: None });
+    let host = Host {
+        role,
+        scope: None,
+        wake: None,
+    };
+    rc.borrow_mut().hosts.insert(node, host);
 }
 
 /// The host role of a builder node (`None` for a plain element).
@@ -237,6 +240,11 @@ pub(super) fn spawn_keyed_effect(
 /// cleanups run, exactly as a full unmount — while the native widgets stay
 /// alive for the reconciler, which then patches them against the freshly
 /// built views instead of tearing the subtree down.
+///
+/// A host in no window (a client's node its composite does not show now)
+/// has nothing to build in: a run there ends the old subtree's scope and
+/// sleeps. It has read nothing the app wrote, so only [`wake`] runs it
+/// again, once the host is in a window.
 pub(super) fn spawn_rebuild_effect(
     rc: &Rc<RefCell<CoreInner>>,
     host: NodeId,
@@ -265,7 +273,7 @@ pub(super) fn spawn_rebuild_effect(
         // Rebuild inside a fresh scope. Reads inside the builder body track
         // as dependencies of *this* effect; reads inside child effects
         // don't (they switch the observer).
-        let Some((window_signal, appearance, window)) = ({
+        let found = {
             let inner = rc.borrow();
             inner.tree.window_of(host).map(|win| {
                 let state = inner.windows.iter().find(|w| w.id == win);
@@ -278,8 +286,10 @@ pub(super) fn spawn_rebuild_effect(
                     win,
                 )
             })
-        }) else {
-            return; // host was unmounted; effect will be disposed
+        };
+        let Some((window_signal, appearance, window)) = found else {
+            sleep(&rc, host, owner);
+            return;
         };
         let context = BuildContextGuard::enter(&rc, window, window_signal, appearance);
         let build = || create_scope(|| body(&rc, host));
@@ -294,6 +304,45 @@ pub(super) fn spawn_rebuild_effect(
         // Note: no unconditional relayout. Structural changes and real prop
         // or style changes each mark `layout_dirty` themselves, so a rebuild
         // that reconciles to an identical tree costs nothing further.
+    });
+}
+
+/// The running rebuild effect of `host`, which is in no window, waits for
+/// [`wake`]. `owner` is the scope the effect belongs to: what it waits on
+/// goes with it.
+fn sleep(rc: &Rc<RefCell<CoreInner>>, host: NodeId, owner: Option<Scope>) {
+    if !rc.borrow_mut().tree.sleep_until_attached(host) {
+        return; // unmounted; the effect is about to be disposed
+    }
+    let known = rc.borrow().hosts.get(&host).and_then(|h| h.wake);
+    // Reading it is the subscription. An earlier effect's may be gone with
+    // its scope.
+    if known.is_some_and(|wake| wake.try_with(|_| ()).is_ok()) {
+        return;
+    }
+    let wake = match owner {
+        Some(owner) if crate::reactive::scope_is_alive(owner) => {
+            run_in_scope(owner, || signal(0u64))
+        }
+        _ => signal(0u64),
+    };
+    wake.get();
+    if let Some(h) = rc.borrow_mut().hosts.get_mut(&host) {
+        h.wake = Some(wake);
+    }
+}
+
+/// `hosts`, asleep until now, are in a window again: each is built from what
+/// is so now, and follows it from then on. In one batch, where a host builds
+/// before those inside it, whose effects may be gone with its old subtree.
+pub(crate) fn wake(rc: &Rc<RefCell<CoreInner>>, hosts: Vec<NodeId>) {
+    batch(|| {
+        for host in hosts {
+            let wake = rc.borrow().hosts.get(&host).and_then(|h| h.wake);
+            if let Some(wake) = wake {
+                let _ = wake.try_update(|n| *n += 1);
+            }
+        }
     });
 }
 

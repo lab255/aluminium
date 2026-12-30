@@ -6682,6 +6682,9 @@ export const schema = {
       },
       {
         "ContextMenu": false
+      },
+      {
+        "TextTabKey": "MovesFocus"
       }
     ],
     "style": {
@@ -7105,9 +7108,10 @@ export const schema = {
     "CellMetrics",
     "CellInput",
     "OptionAsMeta",
-    "Figures"
+    "Figures",
+    "TextTabKey"
   ],
-  "protocolVersion": 24,
+  "protocolVersion": 25,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -11088,6 +11092,13 @@ export const schema = {
             }
           }
         },
+        "84": {
+          "TextTabKey": {
+            "NEWTYPE": {
+              "TYPENAME": "TextTabKey"
+            }
+          }
+        },
         "9": {
           "Wrap": {
             "NEWTYPE": "BOOL"
@@ -11679,6 +11690,19 @@ export const schema = {
         },
         "2": {
           "End": "UNIT"
+        }
+      }
+    },
+    "TextTabKey": {
+      "ENUM": {
+        "0": {
+          "MovesFocus": "UNIT"
+        },
+        "1": {
+          "InsertsTab": "UNIT"
+        },
+        "2": {
+          "Unknown": "UNIT"
         }
       }
     },

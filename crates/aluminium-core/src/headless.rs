@@ -2283,7 +2283,10 @@ impl HeadlessUi {
     ///      is then consumed, so the default button does not fire. Other
     ///      keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
-    ///      Page Up/Down and Space.
+    ///      Page Up/Down and Space;
+    ///    * a text area with [`TextTabKey::InsertsTab`](crate::protocol::TextTabKey) types a tab for Tab,
+    ///      takes Shift-Tab and does nothing, and is left with Ctrl-Tab and
+    ///      Ctrl-Shift-Tab ([`TextTabKey::press`](crate::protocol::TextTabKey::press)).
     /// 3. **Key equivalents.** A visible, enabled button, or clickable
     ///    surface (`surface_key_equivalents`), whose `KeyEquivalent`
     ///    matches is clicked, the first in document order.
@@ -2291,6 +2294,9 @@ impl HeadlessUi {
     ///    plain Escape the cancel button, if visible and enabled: first a
     ///    clickable surface with that role (`surface_button_roles`), the
     ///    topmost first, then a native button, in document order.
+    /// 5. **Tab** and Shift-Tab nothing took move the focus
+    ///    ([`HeadlessUi::tab`]); so do Ctrl-Tab and Ctrl-Shift-Tab in a text
+    ///    area.
     ///
     /// While a modal surface (`Prop::Modal`) is shown in `window`, every
     /// step considers only the topmost one, the widgets inside it, and those
@@ -2341,6 +2347,12 @@ impl HeadlessUi {
         {
             return None;
         }
+        // Which way the press moves the focus if nothing takes it.
+        let mut leaves = match key {
+            Key::Tab if plain => Some(true),
+            Key::Tab if modifiers == Modifiers::SHIFT => Some(false),
+            _ => None,
+        };
         if let Some(id) = focused {
             let w = &self.widgets[&id];
             let (kind, clickable, focusable, composing, checked) =
@@ -2357,6 +2369,22 @@ impl HeadlessUi {
             );
             if text_entry && is_editing_key(key, modifiers, self.core.keyboard_platform()) {
                 return None;
+            }
+            if kind == WidgetKind::TextArea {
+                use crate::protocol::TextTabPress;
+                match w.chrome.tab_key.press(key, modifiers, w.enabled) {
+                    Some(TextTabPress::Types) => {
+                        self.type_tab(id);
+                        return None;
+                    }
+                    Some(TextTabPress::Nothing) => return None,
+                    Some(TextTabPress::LeavesFirst { forward }) => {
+                        self.tab(window, forward);
+                        return None;
+                    }
+                    Some(TextTabPress::Leaves { forward }) => leaves = Some(forward),
+                    None => {}
+                }
             }
             // A dialog's destructive action the author did not make its
             // default: Return is spent on it and runs nothing.
@@ -2561,9 +2589,30 @@ impl HeadlessUi {
                 _ => {}
             }
         }
+        // 5. The platform: Tab nothing took moves the focus.
+        if let Some(forward) = leaves {
+            self.tab(window, forward);
+            return None;
+        }
         let hit = by_role()?;
         self.event(Event::Clicked { id: hit });
         Some(hit)
+    }
+
+    /// The user types a tab over the selection of the text area `id`.
+    fn type_tab(&mut self, id: WidgetId) {
+        let w = &self.widgets[&id];
+        let selection = w.text_selection.clone();
+        let mut text: Vec<char> = w.text.chars().collect();
+        text.splice(selection.clone(), ['\t']);
+        self.type_text(id, &text.into_iter().collect::<String>());
+        // A handler may have written another text meanwhile, which settled
+        // the caret itself.
+        if let Some(w) = self.widgets.get_mut(&id) {
+            let end = w.text.chars().count();
+            let caret = (selection.start + 1).min(end);
+            w.text_selection = caret..caret;
+        }
     }
 
     /// Perform a [`NativeAction`] on a widget as a user would, with the

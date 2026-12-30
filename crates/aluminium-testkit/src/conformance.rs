@@ -648,6 +648,7 @@ pub fn scenarios() -> Vec<Scenario> {
         popover_focus_return(),
         // Phase 5d-1: the scroll bar presentation.
         scroll_bars(),
+        text_area_tab(),
         // W6-K1: the drawn date pickers.
         date_field_step(),
         date_limits(),
@@ -3310,6 +3311,61 @@ fn scroll_bars() -> Scenario {
         Field::ScrollBars,
         Some("Overlay"),
     )
+}
+
+/// Tab in a multi-line text field (wire 25, W7-0): it leaves, and Shift-Tab
+/// too, as in every other field. With `TextTabKey::InsertsTab` Tab types a
+/// tab, and Shift-Tab stays and changes nothing. (Ctrl-Tab, which then
+/// leaves, is the physical Control key, which a scenario cannot press: see
+/// `cells-focus-escape`. The core's `text_tab_key.rs` and each backend's own
+/// tests press it.)
+fn text_area_tab() -> Scenario {
+    use aluminium_core::protocol::TextTabKey;
+    let area = |name: &str| Locator::Label(name.into());
+    Scenario::new("text-area-tab", || {
+        let notes = signal("kept".to_string());
+        let code = signal(String::new());
+        window("Tab", move || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(TextInput::new().a11y_label("Before").placeholder("before"))
+                .child(TextArea::new().a11y_label("Notes").height(60.0).bind(notes))
+                .child(
+                    TextArea::new()
+                        .a11y_label("Code")
+                        .height(60.0)
+                        .bind(code)
+                        .tab_key(TextTabKey::InsertsTab),
+                )
+                .child(
+                    Text::dynamic(move || format!("{:?} {:?}", notes.get(), code.get()))
+                        .test_id("texts"),
+                )
+                .into()
+        })
+    })
+    .focus(Locator::placeholder("before"))
+    .key(Key::Tab)
+    .expect_focused(area("Notes"), true)
+    .key(Key::Tab)
+    .expect_focused(area("Notes"), false)
+    .expect_focused(area("Code"), true)
+    .key(Key::Tab)
+    .expect_focused(area("Code"), true)
+    .expect(
+        Locator::test_id("texts"),
+        Expect::Text("\"kept\" \"\\t\"".into()),
+    )
+    .key_with(Key::Tab, Modifiers::SHIFT)
+    .expect_focused(area("Code"), true)
+    .expect(
+        Locator::test_id("texts"),
+        Expect::Text("\"kept\" \"\\t\"".into()),
+    )
+    .focus(area("Notes"))
+    .key_with(Key::Tab, Modifiers::SHIFT)
+    .expect_focused(Locator::placeholder("before"), true)
 }
 
 /// A popover anchored to a button far down a scrolled view opens at the

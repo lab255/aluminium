@@ -370,8 +370,9 @@ give the view another key.
 A view whose child was found is patched onto it, unless the old node has a
 prop applied that the new build does not give and that has no default (a
 conditional `.bold()` behind an `if`): reuse would freeze the stale value, so
-the node is replaced. A tooltip, an accessibility prop, a control size or a
-context menu that is not given any more is reset. A plain TypeScript view
+the node is replaced. A tooltip, an accessibility prop, a control size, a
+context menu or what Tab does in a text area that is not given any more is
+reset. A plain TypeScript view
 (`Text()`, `TextInput()`) resets the same, but for `ControlSize` and
 `AccessibilityRequired`: a component around it may give it those as well, and
 the protocol cannot say that the view has none of its own. Without one of

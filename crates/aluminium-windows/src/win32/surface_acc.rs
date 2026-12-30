@@ -1,6 +1,12 @@
-//! The accessible object of a clickable `Surface`: a button users of
-//! assistive technology can press.
+//! The accessible object of a `Surface` that can be pressed or has a state:
+//! a control we draw.
 //!
+//! **State.** Its own state (a themed control's disabled and checked state,
+//! `AccessibilitySelected`) is added to the live state of its window (the
+//! focus, whether it is shown) each time it is asked for. An annotated
+//! state would replace both with what was true when it was set.
+//!
+//! **Pressing.**
 //! A surface is a custom window class, so the system's accessible object
 //! for it (`CreateStdAccessibleObject`) has no default action, and UI
 //! Automation offers no Invoke pattern for it. For a clickable surface the
@@ -22,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::state::Shared;
+use super::state::{Shared, WidgetData};
 use super::util::key;
 use super::widgets::get_window_text;
 
@@ -57,8 +63,23 @@ pub(super) fn invoke_message() -> u32 {
     })
 }
 
-/// Answer `WM_GETOBJECT` for a clickable surface: its client object, with
-/// a default action. `None` for other object ids (and on failure), which
+/// Whether surface `hwnd` answers with an object of its own: it can be
+/// pressed, or its props give it a state.
+pub(super) fn serves(shared: &Shared, hwnd: HWND) -> bool {
+    let st = shared.state.borrow();
+    st.widget_ids
+        .get(&key(hwnd))
+        .and_then(|id| st.widgets.get(&id.0))
+        .is_some_and(|w| w.clickable || own_state(w) != 0)
+}
+
+fn own_state(w: &WidgetData) -> u32 {
+    super::a11y::own_state(w.kind, &w.a11y, w.a11y.role, w.reachable_disabled())
+}
+
+/// Answer `WM_GETOBJECT` for a surface with an object of its own
+/// ([`serves`]): its client object, with its state, and a default action if
+/// it can be pressed. `None` for other object ids (and on failure), which
 /// the window procedure passes on.
 pub(super) fn get_object(
     shared: &Rc<Shared>,
@@ -76,7 +97,7 @@ pub(super) fn get_object(
         CreateStdAccessibleObject(hwnd, OBJID_CLIENT.0, &IAccessible::IID, &mut raw).ok()?;
         IAccessible::from_raw(raw)
     };
-    let outer: IAccessible = PressableSurface {
+    let outer: IAccessible = DrawnControl {
         hwnd: hwnd.0 as isize,
         inner,
         session: super::ui_thread::session_ref(shared),
@@ -93,7 +114,7 @@ fn is_self(child: &VARIANT) -> bool {
 }
 
 #[implement(IAccessible, Agile = false)]
-struct PressableSurface {
+struct DrawnControl {
     hwnd: isize,
     inner: IAccessible,
     /// Read on the UI thread (`ui_thread.rs`), whichever thread COM calls
@@ -101,29 +122,33 @@ struct PressableSurface {
     session: super::ui_thread::SessionRef,
 }
 
-impl PressableSurface {
-    /// The state the surface's own props give (a themed control's
-    /// disabled and checked state, `AccessibilitySelected`), read live, so
-    /// it does not depend on the window's annotations.
-    fn own_state(&self) -> u32 {
+impl DrawnControl {
+    /// The state the surface's own props give, and whether it takes the
+    /// focus while it is unavailable, read live.
+    fn own_state(&self) -> (u32, bool) {
         let hwnd = self.hwnd;
         super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
             let Ok(st) = shared.state.try_borrow() else {
-                return 0;
+                return (0, false);
             };
             st.widget_ids
                 .get(&key(HWND(hwnd as *mut _)))
                 .and_then(|id| st.widgets.get(&id.0))
-                .map_or(0, |w| {
-                    super::a11y::annotated_state(
-                        w.kind,
-                        &w.a11y,
-                        w.a11y.role,
-                        w.reachable_disabled(),
-                    )
-                })
+                .map_or((0, false), |w| (own_state(w), w.reachable_disabled()))
         })
-        .unwrap_or(0)
+        .unwrap_or_default()
+    }
+
+    /// Whether the surface can be pressed.
+    fn clickable(&self) -> bool {
+        let hwnd = self.hwnd;
+        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
+            let st = shared.state.try_borrow().ok()?;
+            let id = st.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
+            st.widgets.get(&id.0).map(|w| w.clickable)
+        })
+        .flatten()
+        .unwrap_or(false)
     }
 
     /// The text inside the surface, if that is what it is called by
@@ -275,7 +300,7 @@ fn listening() -> bool {
 
 // Every method but the name, the state and the default action delegates to the standard object.
 #[allow(non_snake_case)]
-impl IDispatch_Impl for PressableSurface_Impl {
+impl IDispatch_Impl for DrawnControl_Impl {
     fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
         // SAFETY: delegation to a live COM object.
         unsafe { self.inner.GetTypeInfoCount() }
@@ -326,7 +351,7 @@ impl IDispatch_Impl for PressableSurface_Impl {
 }
 
 #[allow(non_snake_case)]
-impl IAccessible_Impl for PressableSurface_Impl {
+impl IAccessible_Impl for DrawnControl_Impl {
     fn accParent(&self) -> windows::core::Result<IDispatch> {
         // SAFETY: delegation to a live COM object (here and below).
         unsafe { self.inner.accParent() }
@@ -363,9 +388,11 @@ impl IAccessible_Impl for PressableSurface_Impl {
         // plus the surface's own state.
         const UNAVAILABLE: i32 = 0x1;
         const FOCUSABLE: i32 = 0x10_0000;
-        let own = self.own_state() as i32;
+        let (own, reachable) = self.own_state();
+        let own = own as i32;
         let mut state = i32::try_from(&inner).unwrap_or(0) | own;
-        if own & UNAVAILABLE != 0 {
+        // The arrows still go through a calendar's unavailable days.
+        if own & UNAVAILABLE != 0 && !reachable {
             state &= !FOCUSABLE;
         }
         Ok(VARIANT::from(state))
@@ -390,7 +417,7 @@ impl IAccessible_Impl for PressableSurface_Impl {
         unsafe { self.inner.accSelection() }
     }
     fn get_accDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
-        if is_self(varchild) {
+        if is_self(varchild) && self.clickable() {
             return Ok(BSTR::from(PRESS));
         }
         unsafe { self.inner.get_accDefaultAction(varchild) }
@@ -418,7 +445,7 @@ impl IAccessible_Impl for PressableSurface_Impl {
         unsafe { self.inner.accHitTest(xleft, ytop) }
     }
     fn accDoDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<()> {
-        if !is_self(varchild) {
+        if !is_self(varchild) || !self.clickable() {
             // SAFETY: as above.
             return unsafe { self.inner.accDoDefaultAction(varchild) };
         }

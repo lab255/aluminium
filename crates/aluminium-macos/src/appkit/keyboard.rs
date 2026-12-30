@@ -36,8 +36,9 @@
 //! runs menu key equivalents, and so on.
 //!
 //! While a modal surface (`Prop::Modal`) is shown in the window, steps 2
-//! to 4 consider only the widgets inside the topmost one (the last in
-//! document order, which AppKit draws over the others): a focused control
+//! to 4 consider only the topmost one (the last in document order, which
+//! AppKit draws over the others), the widgets inside it and those after it,
+//! which are above it (a popover opened from a dialog): a focused control
 //! behind it gets no key, and only its buttons answer key equivalents and
 //! roles, so a dialog's default beats the document's. A handler that shows
 //! or closes a modal while the key is dispatched ends the dispatch: one
@@ -57,7 +58,9 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{ButtonRole, Event, Key, Modifiers, Shortcut, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    ButtonRole, Event, Key, Modifiers, Shortcut, TextTabKey, TextTabPress, WidgetId, WidgetKind,
+};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -69,6 +72,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSString};
 
 use super::app::Shared;
+use super::text::AluTextView;
 use super::widget::NativeWidget;
 
 define_class!(
@@ -368,10 +372,7 @@ impl Shared {
         };
         // While a modal surface is shown, the widgets behind it are inert.
         let modal = self.topmost_modal(window);
-        let inside = |id: WidgetId| match &modal {
-            Some(modal) => self.is_inside(id, modal),
-            None => true,
-        };
+        let inside = |id: WidgetId| self.in_reach(window, modal.as_deref(), id);
         // A web page's own keyboard handling comes first (Return in a
         // textarea is a newline). WebKit answers asynchronously, and sends
         // a key the page left unhandled back through `NSApp sendEvent:`;
@@ -448,6 +449,9 @@ impl Shared {
         if self.window_key(window, key, modifiers, modal.as_deref()) || handled {
             return true;
         }
+        if self.leave_by_tab(window, key, modifiers) {
+            return true;
+        }
         // Give modified Escape to shortcuts first. If none took it, use
         // the same dismissal as plain Escape: AppKit's cancel can leave
         // the host window without the keyboard on macOS 26.
@@ -471,7 +475,7 @@ impl Shared {
 
     /// The window's steps for a key no focused widget took: a button's
     /// key equivalent, a menu shortcut, then the Default or Cancel role;
-    /// only inside `modal` when one is shown. Returns whether one of them
+    /// only in reach of `modal` when one is shown. Returns whether one of them
     /// handled the key.
     pub(super) fn window_key(
         self: &Rc<Self>,
@@ -564,6 +568,9 @@ impl Shared {
                 None => Focused::Native,
             };
         }
+        if let Some(press) = self.text_area_tab(id, key, modifiers) {
+            return press;
+        }
         match kind {
             WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
                 Focused::Native
@@ -632,6 +639,164 @@ impl Shared {
         }
     }
 
+    /// Tab in a focused text area, by its `TextTabKey`. `None`: another key
+    /// or another widget.
+    fn text_area_tab(&self, id: WidgetId, key: Key, modifiers: Modifiers) -> Option<Focused> {
+        let text = match &self.state.borrow().widgets.get(&id)?.widget {
+            NativeWidget::TextArea { text, .. } => text.clone(),
+            _ => return None,
+        };
+        let view = text.downcast_ref::<AluTextView>()?;
+        Some(
+            match view.tab_key()?.press(key, modifiers, text.isEditable())? {
+                // `insertTab:`, which types it.
+                TextTabPress::Types => Focused::Native,
+                TextTabPress::Nothing => Focused::Consumed,
+                TextTabPress::LeavesFirst { forward } => {
+                    self.leave(id, forward);
+                    Focused::Consumed
+                }
+                // Once the shortcuts have had it (`leave_by_tab`).
+                TextTabPress::Leaves { .. } => Focused::Continue,
+            },
+        )
+    }
+
+    /// Tab where the control would keep it, or AppKit's own key-view loop
+    /// does not lead out: in a text area, whose `NSTextView` would type it;
+    /// in a log view that was clicked into; and where it does not lead out
+    /// from any control ([`off_the_loop`](Self::off_the_loop)). Returns
+    /// whether the press was one of theirs.
+    fn leave_by_tab(&self, window: &NSWindow, key: Key, modifiers: Modifiers) -> bool {
+        let from = window
+            .firstResponder()
+            .and_then(|responder| self.widget_for_responder(&responder));
+        let Some(from) = from else { return false };
+        let kind = self.state.borrow().widgets.get(&from).map(|e| e.kind);
+        let control = modifiers.contains(Modifiers::CONTROL);
+        let ours = match kind {
+            Some(WidgetKind::TextArea | WidgetKind::LogView) => true,
+            // Its own Tab moves between the parts of the date, and past
+            // them asks the window to go on (`leave_view`).
+            Some(WidgetKind::DatePicker) => false,
+            // Ctrl-Tab does not leave the others anywhere.
+            _ => !control && self.off_the_loop(window, from),
+        };
+        // One that types tabs has had its turn (`text_area_tab`).
+        let press = TextTabKey::MovesFocus.press(key, modifiers, true);
+        match press {
+            Some(TextTabPress::Leaves { forward }) if ours => {
+                self.leave(from, forward);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// AppKit is about to move the focus of `window` on from `view`, or
+    /// back. Whether that was done here, where its own loop does not lead.
+    pub(super) fn leave_view(&self, window: &NSWindow, view: &NSView, forward: bool) -> bool {
+        let id = self.widget_for_responder(view);
+        let Some(id) = id.filter(|id| self.off_the_loop(window, *id)) else {
+            return false;
+        };
+        self.leave(id, forward);
+        true
+    }
+
+    /// Whether AppKit's key-view loop leads somewhere else than on from `id`:
+    /// in a table's cell, whose controls are in none, and in a modal surface
+    /// (or above it), which it goes out of.
+    fn off_the_loop(&self, window: &NSWindow, id: WidgetId) -> bool {
+        let modal = self.topmost_modal(window);
+        match modal.as_deref() {
+            Some(modal) => self.in_reach(window, Some(modal), id),
+            None => self.cell_around(id).is_some(),
+        }
+    }
+
+    /// Move the focus from widget `from` to the next control, or the one
+    /// before (not `forward`).
+    ///
+    /// AppKit's key-view loop leads there, and by way of what is not a
+    /// widget of ours (a toolbar's search field), but not everywhere:
+    ///
+    /// * it does not know of a modal surface: while one is shown the focus
+    ///   goes round what is in reach, in document order;
+    /// * the controls in a table's cells are not in it: those of the row
+    ///   come first, then the loop goes on from the table;
+    /// * nor is a log view, where Tab does not stop: the loop goes on from
+    ///   the control before it, or after it.
+    pub(super) fn leave(&self, from: WidgetId, forward: bool) {
+        let Some(window) = self.window_of(from) else {
+            return;
+        };
+        let mut order = self.tab_order_around(&window, from);
+        if let Some(modal) = self.topmost_modal(&window) {
+            order.drain(..self.position_of(&modal, &order));
+            let Some(at) = order.iter().position(|id| *id == from) else {
+                return;
+            };
+            order.rotate_left(at + 1);
+            order.pop();
+            self.focus_first_of(&window, &order, forward);
+            return;
+        }
+        let Some(mut at) = order.iter().position(|id| *id == from) else {
+            return;
+        };
+        let in_cell = |id: &WidgetId| self.cell_around(*id).is_some();
+        if in_cell(&from) {
+            // The outermost table, and behind it what is in its row.
+            let table = order[..at].iter().rposition(|id| !in_cell(id));
+            let Some(table) = table else { return };
+            let in_row = order[table + 1..].iter().take_while(|id| in_cell(id));
+            let end = table + 1 + in_row.count();
+            let row = if forward {
+                &order[at + 1..end]
+            } else {
+                &order[table..at]
+            };
+            if self.focus_first_of(&window, row, forward) {
+                return;
+            }
+            at = table;
+        }
+        // On from there as AppKit does. The root view is in its loop, at the
+        // end that is also the start.
+        let beside = if forward {
+            self.key_views_of(&order[..=at]).pop()
+        } else {
+            self.key_views_of(&order[at..]).into_iter().next()
+        };
+        let Some(beside) = beside.or_else(|| window.initialFirstResponder()) else {
+            return;
+        };
+        if forward {
+            window.selectKeyViewFollowingView(&beside);
+        } else {
+            window.selectKeyViewPrecedingView(&beside);
+        }
+    }
+
+    /// Focus the first of `widgets` that can have the focus now, or the last
+    /// (not `forward`). Whether there was one.
+    fn focus_first_of(&self, window: &NSWindow, widgets: &[WidgetId], forward: bool) -> bool {
+        let mut views = self.key_views_of(widgets);
+        if !forward {
+            views.reverse();
+        }
+        let first = views.into_iter().find(|view| view.canBecomeKeyView());
+        first.is_some_and(|view| window.makeFirstResponder(Some(&view)))
+    }
+
+    /// The views Tab stops on in `widgets`.
+    fn key_views_of(&self, widgets: &[WidgetId]) -> Vec<Retained<NSView>> {
+        let st = self.state.borrow();
+        let entries = widgets.iter().filter_map(|id| st.widgets.get(id));
+        entries.flat_map(super::focus::key_views).collect()
+    }
+
     /// A native date picker's keys: those that change its value, and with
     /// its calendar open those that close it. Return in a calendar ends the
     /// choice, then goes on to the default button.
@@ -690,15 +855,38 @@ impl Shared {
             })
     }
 
-    /// Whether widget `id`'s view is `modal` or inside it.
-    fn is_inside(&self, id: WidgetId, modal: &NSView) -> bool {
-        let view = self
-            .state
-            .borrow()
-            .widgets
-            .get(&id)
-            .map(|e| objc2::Message::retain(e.view()));
-        view.is_some_and(|view| view.isDescendantOf(modal))
+    /// What of `order`, widgets of a window in document order, the keyboard
+    /// reaches while `modal` is shown starts here: it, what is in it, and
+    /// what comes after it, which is above it (a popover opened from a
+    /// dialog). The core's rule (`HeadlessUi::press_key`); not whether a view
+    /// is inside the modal's.
+    fn position_of(&self, modal: &NSView, order: &[WidgetId]) -> usize {
+        let st = self.state.borrow();
+        let is_modal = |id: &WidgetId| {
+            let entry = st.widgets.get(id);
+            entry.is_some_and(|entry| std::ptr::eq(entry.view(), modal))
+        };
+        order.iter().position(is_modal).unwrap_or(0)
+    }
+
+    /// The widgets of `window` the keyboard reaches, in document order; not
+    /// those in the cells of a table.
+    fn reach(&self, window: &NSWindow, modal: Option<&NSView>) -> Vec<WidgetId> {
+        let mut order = self.widgets_in_order(window);
+        if let Some(modal) = modal {
+            order.drain(..self.position_of(modal, &order));
+        }
+        order
+    }
+
+    /// Whether the keyboard reaches widget `id` of `window`, in a table's
+    /// cell or not.
+    pub(super) fn in_reach(&self, window: &NSWindow, modal: Option<&NSView>, id: WidgetId) -> bool {
+        let mut outer = id;
+        while let Some(cell) = self.cell_around(outer) {
+            outer = cell.table;
+        }
+        modal.is_none() || self.reach(window, modal).contains(&outer)
     }
 
     /// Steps 3 and 4: the button or clickable surface a key equivalent
@@ -706,7 +894,7 @@ impl Shared {
     /// anything: a visible, enabled, clickable surface with the role
     /// (`surface_button_roles`; the topmost, last in document order, first:
     /// a popover's scrim), else the first visible, enabled button with it.
-    /// Only inside `modal` when one is shown.
+    /// Only what is in [`reach`](Self::reach) while `modal` is shown.
     fn buttons_for(
         &self,
         window: &NSWindow,
@@ -720,12 +908,9 @@ impl Shared {
             _ => None,
         };
         let shortcut = Shortcut::new(key, modifiers);
-        let in_order = self.widgets_in_order(window);
+        let in_order = self.reach(window, modal);
         let st = self.state.borrow();
-        let reachable = |view: &NSView| {
-            !view.isHiddenOrHasHiddenAncestor()
-                && modal.is_none_or(|modal| view.isDescendantOf(modal))
-        };
+        let reachable = |view: &NSView| !view.isHiddenOrHasHiddenAncestor();
         let surface = role.and_then(|role| {
             in_order.iter().rev().find_map(|id| {
                 let entry = st.widgets.get(id)?;

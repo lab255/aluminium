@@ -100,3 +100,64 @@ fn the_recorder_takes_an_empty_or_nan_number_range_without_panicking() {
     }
     assert!(!recorder.mirror.widgets[&id].value.is_nan());
 }
+
+/// A key goes to the window it is pressed in, and to its topmost modal
+/// surface: an editor that types tabs elsewhere gets none.
+#[test]
+fn the_recorder_types_a_tab_only_where_the_key_goes() {
+    use aluminium_core::inspect::NativeAction;
+    use aluminium_core::protocol::TextTabKey;
+    use aluminium_core::{Key, Modifiers, WidgetId, WidgetKind};
+    use aluminium_testkit::{Input, ScenarioTarget};
+    let press = |recorder: &mut RecordingTarget, window| {
+        let (key, modifiers) = (Key::Tab, Modifiers::NONE);
+        recorder
+            .input(&Input::Key {
+                window: WindowId(window),
+                key,
+                modifiers,
+            })
+            .unwrap();
+    };
+    let editor = |handle: &FocusHandle| {
+        TextArea::new()
+            .tab_key(TextTabKey::InsertsTab)
+            .focus_handle(handle)
+    };
+    let kinds = |recorder: &RecordingTarget, kind| -> Vec<WidgetId> {
+        let all = recorder.mirror.widgets.iter();
+        let mut ids: Vec<_> = all.filter(|(_, w)| w.kind == kind).collect();
+        ids.sort_by_key(|(id, _)| id.0);
+        ids.into_iter().map(|(id, _)| *id).collect()
+    };
+
+    let handle = FocusHandle::new();
+    handle.focus();
+    let app = App::new()
+        .window(Window::new("A", move || editor(&handle).into()))
+        .window(Window::new("B", || TextInput::new().into()));
+    let mut recorder = RecordingTarget::new(app);
+    let area = kinds(&recorder, WidgetKind::TextArea)[0];
+    press(&mut recorder, 1);
+    assert_eq!(recorder.mirror.widgets[&area].text, "\t", "its own window");
+    press(&mut recorder, 2);
+    assert_eq!(recorder.mirror.widgets[&area].text, "\t", "another window");
+    let field = kinds(&recorder, WidgetKind::TextInput)[0];
+    assert_eq!(recorder.mirror.focused, Some(field));
+
+    // Behind a modal surface of the same window: into that one.
+    let app = App::new().window(Window::new("A", move || {
+        aluminium_core::show_modal_overlay(aluminium_core::OverlayPlacement::Center, || {
+            TextInput::new().into()
+        });
+        editor(&FocusHandle::new()).into()
+    }));
+    let mut recorder = RecordingTarget::new(app);
+    let area = kinds(&recorder, WidgetKind::TextArea)[0];
+    recorder.perform(area, &NativeAction::Focus).unwrap();
+    assert_eq!(recorder.mirror.focused, Some(area));
+    press(&mut recorder, 1);
+    assert_eq!(recorder.mirror.widgets[&area].text, "", "behind a modal");
+    let inside = kinds(&recorder, WidgetKind::TextInput)[0];
+    assert_eq!(recorder.mirror.focused, Some(inside));
+}

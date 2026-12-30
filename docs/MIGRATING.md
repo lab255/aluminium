@@ -2,6 +2,28 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Tab leaves a text area
+
+Tab and Shift-Tab now move the focus out of a `TextArea` on every platform.
+Before, macOS and GNOME typed a tab, and on Windows Tab could not leave at
+all. An editor of code or tables asks for the old behaviour:
+
+```rust
+TextArea::new().bind(source).tab_key(TextTabKey::InsertsTab)
+```
+
+In TypeScript that is `TextArea().bind(source).tabKey('insertsTab')`. Tab
+then types a tab, and Ctrl-Tab and Ctrl-Shift-Tab leave, so the keyboard is
+never trapped. A window shortcut on those two keys gets no turn while such an
+editor has the focus. A `LogView` always lets Tab leave.
+
+On Windows, Tab no longer selects all the text of the `TextArea` it comes
+to: the caret stays where it was, as on macOS and GNOME.
+
+With wire 25, `Prop::TextTabKey` carries the choice. A backend outside this
+repository applies it to `TextArea` and moves the focus on Tab when it was
+never applied ([BACKEND_CONTRACT.md](BACKEND_CONTRACT.md#focus-and-keyboard)).
+
 ## Web view downloads on macOS
 
 Starting with wire 23, macOS 11.3 and later offer a save panel by default.

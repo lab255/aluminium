@@ -146,6 +146,8 @@ pub(super) struct WidgetData {
     /// The presentation asked for (`Prop::ScrollBars`, unknown as `Auto`):
     /// a text area keeps the one it was created with.
     pub(super) scroll_bars: aluminium_core::protocol::ScrollBars,
+    /// `Prop::TextTabKey`: what Tab does in a text area.
+    pub(super) tab_key: aluminium_core::protocol::TextTabKey,
     pub(super) kind: WidgetKind,
     pub(super) parent: NativeParent,
     /// Owning top-level window (DPI source), even for scroll children.

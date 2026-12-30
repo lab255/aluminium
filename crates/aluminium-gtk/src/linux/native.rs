@@ -415,6 +415,8 @@ fn build(
             // Word-with-char-fallback wrapping, so lines never overflow the
             // frame horizontally and only the vertical bar can appear.
             view.set_wrap_mode(gtk4::WrapMode::WordChar);
+            // Tab leaves, as from any field (`Prop::TextTabKey`).
+            view.set_accepts_tab(false);
             let scrolled = gtk4::ScrolledWindow::new();
             scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
             // Text areas are input fields; the frame makes them read as one.

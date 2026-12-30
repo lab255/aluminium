@@ -342,14 +342,73 @@ impl IosTestDriver {
             .map(|title| title.to_string())
     }
 
-    /// Route a hardware key through the window's keyboard dispatcher.
+    /// Press a hardware key: the window's keyboard dispatcher has it first,
+    /// and what that gives back to UIKit is typed, as UIKit does.
+    ///
+    /// # Errors
+    ///
+    /// When UIKit does something with the key that this does not, and the text
+    /// would not show what the user's does; or when what has the keyboard is
+    /// nothing of ours (a page, its dialog), and who that is.
     pub fn key_press(
         &mut self,
         window: WindowId,
         key: aluminium_core::Key,
         modifiers: aluminium_core::Modifiers,
-    ) {
-        self.shared.key_press(window, key, modifiers);
+    ) -> DriverResult {
+        if self.shared.key_press(window, key, modifiers) {
+            return Ok(());
+        }
+        self.type_key(window, key, modifiers)
+    }
+
+    /// What UIKit does with a key in the text control of `window` that is the
+    /// first responder; in no other of ours does it do anything the driver
+    /// knows of.
+    fn type_key(
+        &self,
+        window: WindowId,
+        key: aluminium_core::Key,
+        modifiers: aluminium_core::Modifiers,
+    ) -> DriverResult {
+        use aluminium_core::Key;
+        let Some((kind, view)) = self.shared.typed_into(window)? else {
+            return Ok(());
+        };
+        let command = modifiers.has_control_or_meta();
+        if (key, modifiers) == (Key::Character('a'), aluminium_core::Modifiers::PRIMARY) {
+            // SAFETY: a text field and a text view are responders, and this
+            // is their standard edit action.
+            let _: () = unsafe { msg_send![&*view, selectAll: None::<&AnyObject>] };
+            return Ok(());
+        }
+        let text = match key {
+            Key::Character(c) if modifiers.is_empty() => c.to_string(),
+            Key::Character(c) if modifiers == aluminium_core::Modifiers::SHIFT => {
+                c.to_uppercase().to_string()
+            }
+            Key::Space if !command => " ".into(),
+            Key::Tab if modifiers.is_empty() => "\t".into(),
+            Key::Enter if kind == WidgetKind::TextArea && !command => "\n".into(),
+            Key::Backspace if modifiers.is_empty() => String::new(),
+            // Return in a field ends the editing, which the dispatcher
+            // reported; the others are no text.
+            Key::Enter | Key::Escape | Key::Tab | Key::F(_) => return Ok(()),
+            _ => {
+                return Err(format!(
+                    "this driver cannot press {modifiers:?}+{key:?} here"
+                ))
+            }
+        };
+        // SAFETY: a text field and a text view implement `UIKeyInput`.
+        unsafe {
+            if text.is_empty() {
+                let _: () = msg_send![&*view, deleteBackward];
+            } else {
+                let _: () = msg_send![&*view, insertText: &*NSString::from_str(&text)];
+            }
+        }
+        Ok(())
     }
 
     /// Hold a translated key in the key window and let the native
@@ -368,7 +427,7 @@ impl IosTestDriver {
         let mods = aluminium_core::Modifiers::NONE;
         let code = UIKeyboardHIDUsage(0); // No physical key in the driver.
         self.shared.begin_repeat(window, code, key, mods);
-        self.key_press(window, key, mods);
+        let _ = self.key_press(window, key, mods);
         let end = Instant::now() + duration;
         while Instant::now() < end {
             self.turn(SLICE);

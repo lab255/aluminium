@@ -768,6 +768,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Selectable(_)
         | Prop::Placeholder(_)
         | Prop::Borderless(_)
+        | Prop::TextTabKey(_)
         | Prop::TextColor(_)
         | Prop::Wrap(_)
         | Prop::Align(_)

@@ -9,7 +9,7 @@ use super::shape::StrokeStyle;
 use super::{dispatch, pointer, Shared, WidgetEntry};
 use aluminium_core::protocol::{
     ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, FontFamily, FontWeight, ImageFit,
-    PointerMask, Prop, Rect, Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
+    PointerMask, Prop, Rect, Rgba, TextAlign, TextTabKey, Truncation, WidgetId, WidgetKind,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -663,6 +663,12 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                     }
                 }
                 _ => {}
+            }
+        }
+        Prop::TextTabKey(tab) => {
+            entry.state.tab_key = tab.known();
+            if let Native::TextArea { view, .. } = &entry.native {
+                view.set_accepts_tab(entry.state.tab_key == TextTabKey::InsertsTab);
             }
         }
         // WS-6E: web and log views.

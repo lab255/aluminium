@@ -793,6 +793,11 @@ struct Native<T: 'static, K: 'static> {
     /// and gap: where and how big hosted cells are.
     widths: RefCell<Vec<(ColumnId, f32)>>,
     rows_geometry: StdCell<(f32, f32)>,
+    /// The model and the look last read.
+    model: RefCell<Option<TableModel>>,
+    look: StdCell<Option<crate::protocol::TableLook>>,
+    /// Whether it had a widget already. The next is a new one.
+    mounted_before: StdCell<bool>,
     /// Each built row's reactive scope: what its building made (effects
     /// in a row closure) and the tracker of what it read. Disposed when
     /// the row is built again or released.
@@ -1527,6 +1532,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let Some(table) = self.handle.widget() else {
             return;
         };
+        if self.mounted_before.replace(true) {
+            self.start_over(table);
+        }
         let me: Rc<dyn WidgetOwner> = Rc::new(Owner(Rc::downgrade(self)));
         self.handle.own(me);
         // A widget taken over from an earlier build may have the focus.
@@ -1549,6 +1557,42 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         if !selected.is_empty() {
             self.app_selected(selected);
         }
+    }
+
+    /// Mounted again on the new widget `table`: it gets the model and the
+    /// look as they are now, not as they were when the list was built, and
+    /// then every row.
+    fn start_over(self: &Rc<Self>, table: WidgetId) {
+        // What ended with the widget before, while the core was borrowed.
+        let cells = self.cell_scopes.take().into_values();
+        let ended: Vec<_> = cells.chain(self.row_scopes.take().into_values()).collect();
+        for scope in ended {
+            crate::reactive::dispose_scope(scope);
+        }
+        self.popovers.borrow_mut().clear();
+        self.menu_target.take();
+        self.written.take();
+        self.written_keys.take();
+        self.natural.set(None);
+        let keys = self.core.borrow_mut().start_over();
+        // What changed meanwhile waits already.
+        self.pending.borrow_mut().get_or_insert(keys);
+        let (Some(model), look) = (self.model.borrow().clone(), self.look.get()) else {
+            return;
+        };
+        let columns = model.columns.iter();
+        *self.widths.borrow_mut() = columns.clone().map(|c| (c.id, c.width)).collect();
+        self.rows_geometry.set((model.row_height, model.row_gap));
+        let ids = columns.map(|c| c.id).collect();
+        let mut core = self.core.borrow_mut();
+        core.set_columns(ids, &**self, &mut Vec::new());
+        drop(core);
+        let props = [
+            Prop::TableModel(Box::new(model)),
+            Prop::TableLook(look.map(Box::new)),
+        ];
+        let send = props.map(|prop| Mutation::SetProp { id: table, prop });
+        self.handle.emit_all(send.into());
     }
 
     /// A popover opened anchored on hosted widget `widget`: its row stays
@@ -1783,10 +1827,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> crate::runtime::MountObserver f
         &self,
         handle: &FocusHandle,
         _ui: crate::runtime::UiHandle,
-        _previous: Option<Rc<dyn crate::runtime::MountObserver>>,
+        previous: Option<Rc<dyn crate::runtime::MountObserver>>,
     ) {
         let carried = handle
             .take_carried()
+            // Mounted again on a new widget, it is this table's own.
+            .filter(|_| previous.is_some())
             .and_then(|c| c.downcast::<StdCell<crate::rows::core::Carried>>().ok())
             .map(|c| c.get());
         if let Some(native) = self.0.upgrade() {
@@ -1949,6 +1995,9 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         uniform_tracker: crate::reactive::tracker(move || uniform_tick.update(|t| *t += 1)),
         widths: RefCell::new(Vec::new()),
         rows_geometry: StdCell::new((0.0, 0.0)),
+        model: RefCell::new(None),
+        look: StdCell::new(None),
+        mounted_before: StdCell::new(false),
     });
     if let Some(h) = &rows_handle {
         let target: Rc<dyn HandleTarget<K>> = native.clone();
@@ -2031,7 +2080,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         .set_columns(column_ids(&first_model), &*native, &mut Vec::new());
     {
         let native = native.clone();
-        let last = RefCell::new(first_model.clone());
+        *native.model.borrow_mut() = Some(first_model.clone());
         let last_uniform = StdCell::new(untrack(|| uniform.get()));
         effect(move || {
             let now = model();
@@ -2039,12 +2088,12 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
             let u = uniform.get();
             untrack(|| {
                 let Some(id) = native.table() else {
-                    *last.borrow_mut() = now;
+                    *native.model.borrow_mut() = Some(now);
                     native.metrics.set(m);
                     return;
                 };
-                if *last.borrow() != now {
-                    *last.borrow_mut() = now.clone();
+                if native.model.borrow().as_ref() != Some(&now) {
+                    *native.model.borrow_mut() = Some(now.clone());
                     let columns = column_ids(&now);
                     let widths: Vec<(ColumnId, f32)> = column_widths(&now);
                     let narrower_or_wider = widths.iter().any(|w| {
@@ -2096,11 +2145,11 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     {
         // A theme or appearance change sends the new look (or none).
         let native = native.clone();
-        let last = std::cell::Cell::new(first_look);
+        native.look.set(first_look);
         effect(move || {
             let now = look();
-            if last.get() != now {
-                last.set(now);
+            if native.look.get() != now {
+                native.look.set(now);
                 if let Some(id) = untrack(|| native.table()) {
                     native.handle.emit_all(vec![Mutation::SetProp {
                         id,

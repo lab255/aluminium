@@ -271,6 +271,13 @@ export type ControlSize = 'small' | 'regular' | 'large';
  */
 export type ScrollBars = 'auto' | 'overlay' | 'classic';
 
+/**
+ * What Tab does in a `TextArea`: it moves the focus, as in every other field
+ * (`movesFocus`, the default), or types a tab (`insertsTab`), and then
+ * Ctrl-Tab and Ctrl-Shift-Tab leave the field.
+ */
+export type TextTabKey = 'movesFocus' | 'insertsTab';
+
 /** Where a label that does not fit is cut. */
 export type Truncation = 'none' | 'end' | 'middle';
 
@@ -860,6 +867,12 @@ export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMet
    * presentation is fixed when it is created.
    */
   scrollBars(b: Reactive<ScrollBars>): this;
+  /**
+   * What Tab does here; `movesFocus` by default. An editor of code or tables
+   * asks for `insertsTab`, and Ctrl-Tab then leaves it. A value, or a
+   * function that the view follows.
+   */
+  tabKey(t: Reactive<TextTabKey>): this;
 }
 
 /** A `Checkbox`. */

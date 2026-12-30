@@ -61,6 +61,9 @@ struct Host {
     role: HostRole,
     /// The reactive scope owning the host's current subtree.
     scope: Option<Scope>,
+    /// Wakes the host's rebuild effect, which ran while the host was in no
+    /// window and built nothing: written once it is in one again.
+    wake: Option<Signal<u64>>,
 }
 
 /// The builder layer's state for one of its windows. Geometry (size,
@@ -206,6 +209,7 @@ impl CoreInner {
             doomed.extend(lost);
             for (node, widget) in &removed.detached {
                 self.forget_downloads(*widget);
+                self.disown(*widget);
                 let handlers = self.handlers.remove(widget);
                 let focus = self.focus_handles.remove(widget);
                 if let Some(handle) = &focus {
@@ -234,6 +238,16 @@ impl CoreInner {
         self.presentation.park(dialogs);
     }
 
+    /// Native widget `id` is gone: so are the component that owned it (W6-C)
+    /// and what watched its frame (W6-D). A node attached again registers
+    /// both for its new widget.
+    fn disown(&mut self, id: WidgetId) {
+        let owner = self.owners.own(id, None);
+        self.presentation.park(owner);
+        let observer = self.tree.frame_observers.remove(&id);
+        self.presentation.park(observer);
+    }
+
     fn forget_widgets(&mut self, removed: tree::store::Removed) {
         for node in removed.nodes {
             self.hosts.remove(&node);
@@ -248,12 +262,7 @@ impl CoreInner {
             self.forget_downloads(id);
             let handlers = self.handlers.remove(&id);
             self.presentation.park(handlers);
-            // W6-C: the owner of a widget of the tree goes with it.
-            let owner = self.owners.own(id, None);
-            self.presentation.park(owner);
-            // W6-D: so does what watches its frame.
-            let observer = self.tree.frame_observers.remove(&id);
-            self.presentation.park(observer);
+            self.disown(id);
             if let Some(handle) = self.focus_handles.remove(&id) {
                 let timer = focus::unbind(&handle, id, self);
                 self.stop_timer(timer);

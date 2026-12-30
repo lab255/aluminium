@@ -1,6 +1,6 @@
 // What the app did not change keeps its widget: a field someone is composing
 // in, while what is around it changes and changes back, for stable.json.
-import { Column, computed, Dyn, List, RowStore, run, signal, Text, TextInput, ui, createHandle } from 'aluminium';
+import { Column, computed, Dyn, List, RowStore, run, signal, Text, TextArea, TextInput, ui, createHandle } from 'aluminium';
 import type { View } from 'aluminium';
 
 const warnings = signal<string[]>([]);
@@ -75,6 +75,10 @@ const cases: Record<string, (changed: boolean) => ReturnType<typeof ui.Form>> = 
       .prop('AccessibilityIdentifier', 'card')
       .prop('AccessibilityHidden', true)
       .prop('AccessibilitySelected', true);
+  },
+  'what Tab does in an editor': (changed) => {
+    const editor = TextArea().accessibilityLabel('Kept');
+    return changed ? editor.tabKey('insertsTab') : editor;
   },
   'a label for the field': (changed) => form(ui.Field({ label: changed ? 'Name' : '' }, kept())),
   'a title for the group': (changed) => ui.Group({ title: changed ? 'Account' : null }, kept()),
