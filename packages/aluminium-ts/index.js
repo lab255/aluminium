@@ -524,6 +524,9 @@ function beforeFlush(who, f) {
  */
 const RECORDS = new Map(schema.composites.filter((c) => c.record.length > 0).map((c) => [c.name, new Set(c.record)]));
 
+/** The parts of a record that the user changes. */
+const USERS = new Set(['selected', 'value']);
+
 /** The widgets whose record goes with the next batch as one op (see `ofAnother`). */
 const others = new Set();
 
@@ -560,9 +563,11 @@ function withRecords(ops) {
   others.clear();
   if (parts.size === 0) return ops;
   const out = [];
+  let commands = -1; // where the last ones are, which a menu before them may name
   for (const op of ops) {
     const part = parts.get(recordOf(op));
     if (!part) {
+      if (op.SetCommands) commands = out.length;
       out.push(op);
       continue;
     }
@@ -572,7 +577,7 @@ function withRecords(ops) {
     if (op.SetCompositeProp?.name === 'selected') part.selects = true;
   }
   for (const [m, part] of parts) {
-    const op = recordOp(m, part);
+    const op = recordOp(m, part, part.at >= 0 && commands > part.at);
     if (part.at < 0) out.push(op);
     else out[part.at] = op;
   }
@@ -580,8 +585,9 @@ function withRecords(ops) {
 }
 
 /** The op that gives the core the record of `m`: `all` its rows, or the `edits`
- *  that make them of those it has. */
-function recordOp(m, { all, edits, selects }) {
+ *  that make them of those it has. `changed`: what it names may come after it in
+ *  the same batch. */
+function recordOp(m, { all, edits, selects }, changed) {
   const { rows, again, surely } = m;
   const props = [];
   for (const name of RECORDS.get(m.view.spec.name)) {
@@ -590,11 +596,12 @@ function recordOp(m, { all, edits, selects }) {
       continue;
     }
     let value = m.told.get(name);
-    if (name === 'selected') {
-      // What the user chose meanwhile may be on its way here. What repairs a
-      // record has it always, as the core may not have read the last one.
-      if (!again && (value === undefined || !(selects || surely))) continue;
-    }
+    // What the user chose, and the app does not hold, stays as the core has it.
+    // A selection of another record goes by itself.
+    if (value === undefined && (name === 'selected' || (USERS.has(name) && !surely))) continue;
+    // It may be on its way here. What repairs a record has it, as the core may
+    // not have read the last one.
+    if (name === 'selected' && !(again || selects || surely)) continue;
     value ??= 'Null';
     props.push(JSON.stringify([name, value]));
   }
@@ -602,9 +609,10 @@ function recordOp(m, { all, edits, selects }) {
     if (m.whole) m.whole.changed = true;
   } else {
     // The next batch to go is this one.
-    m.whole = { batch: batchesSent + 1, again, changed: false, waits: false };
+    m.whole = { batch: batchesSent + 1, again, changed: again && changed, waits: false };
     if (again) repaired.add(m);
   }
+  if (surely) m.left = batchesSent + 1;
   m.again = m.surely = false;
   const menu = JSON.stringify(shell.menuOf(m));
   return new RawOp(`{"SetRecord":{"id":${m.id},"subject":${m.subject},"maybe":${!surely},"props":[${props.join(',')}],"menu":${menu}}}`, m.id);
@@ -615,12 +623,17 @@ function recordOp(m, { all, edits, selects }) {
 function changesOf(ops) {
   for (const op of ops) {
     // A menu may have named one that was not there.
-    if (op.SetCommands) for (const m of repaired) if (m.whole.waits && m.menu) sendWhole(m);
+    if (op.SetCommands) for (const m of repaired) if (m.menu) changed(m);
     const m = recordOf(op);
-    if (!repaired.has(m)) continue;
-    m.whole.changed = true;
-    if (m.whole.waits) sendWhole(m);
+    if (repaired.has(m)) changed(m);
   }
+}
+
+/** What the record of `m` says or names is not what was sent once more. The
+ *  core's answer to that may still be on its way. */
+function changed(m) {
+  m.whole.changed = true;
+  if (m.whole.waits) sendWhole(m);
 }
 
 let turns = 0;
@@ -685,9 +698,30 @@ function sendBatch(ops) {
   const instead = watchSent?.(`[${body}]`);
   if (typeof instead === 'string') body = instead.slice(1, -1);
   const number = ++batchesSent;
+  for (const op of ops) {
+    const m = recordOf(op);
+    if (m) m.last = number;
+  }
+  shell.requestsIn(ops, number);
   if (host().send(`[{"Batch":{"id":{"generation":${generation},"number":${number}}}},${body}]`) !== false) return;
-  // The host has said why. None of it is there.
-  for (const m of new Set(ops.map(recordOf))) if (m) missed(m, number);
+  // The host has said why.
+  noneOf(number);
+}
+
+/** The ops that write to no record. One with another name may have been to. */
+const ABOUT_NO_RECORD = new Set(Object.values(schema.registry.Op.ENUM).map((op) => (typeof op === 'string' ? op : Object.keys(op)[0])));
+for (const name of ['SetCompositeProp', 'SetContextMenu', 'SetRecord']) ABOUT_NO_RECORD.delete(name);
+
+/** Nothing of the batch `number` is there: what it asked for has no answer. */
+function noneOf(number) {
+  shell.refusedRequests(number);
+  missedOf(number);
+}
+
+/** The core cannot say which widget an op of the batch `number` was for: it may
+ *  have been a part of any record that had one in it. */
+function missedOf(number) {
+  for (const m of nodes.values()) if (m.last >= number) missed(m, number, m.left >= number);
 }
 
 /** Send `op` now, in a batch of its own, after what is queued. */
@@ -701,9 +735,10 @@ function sendAlone(op) {
  * has the whole one, the widget does nothing for the user. If that was the whole
  * one, sent for this very reason, it waits for a change of the app's data.
  */
-function missed(m, number) {
+function missed(m, number, surely) {
   const { whole } = m;
   if (whole && number < whole.batch) return; // a newer one is on its way
+  if (surely) m.surely = true; // the core may not know yet that it is another one
   if (whole?.batch === number && whole.again && !whole.changed) whole.waits = true;
   else sendWhole(m);
 }
@@ -2710,6 +2745,8 @@ class M {
     this.surely = false; // whether the record that goes next is another one for sure
     this.again = false; // whether all of it goes, whatever the core has (see `sendWhole`)
     this.whole = undefined; // when it last went so (see `recordOp`)
+    this.last = 0; // the last batch with a part of its record
+    this.left = 0; // the last one that said that it is another one for sure
     this.said = undefined; // why the core refused that, as it was reported
     this.told = undefined; // its props as the core has them, if it has a record
     this.sources = new Map(); // where its rows come from, by prop
@@ -2953,6 +2990,8 @@ function remove(m) {
 function forget(m) {
   forgetDownloads(m.id);
   nodes.delete(m.id);
+  others.delete(m);
+  repaired.delete(m);
   for (const child of m.children) forget(child);
   if (m.slots) for (const slot of m.slots.values()) for (const child of slot.children) forget(child);
   if (m.view.adapter) m.view.adapter.forget(m);
@@ -3594,13 +3633,18 @@ function dispatch(events) {
 
 /**
  * The core refused the op at the place `at` of a batch, and only that. What the
- * app asked for with it has no answer, and the widgets that are `stale` for it
- * get their record once more. A host of an earlier wire says only why.
+ * app asked for with it has no answer, and the widgets that are `stale` for it,
+ * or may be, get their record once more. A host of an earlier wire says only why.
  */
-function rejected({ error, batch, op: at, node, request, lost, stale = [] }) {
+function rejected({ error, batch, op: at, node, request, lost, stale = [], name = '' }) {
   if (error === 'Quitting') shell.settleRequests(() => true);
   // The one that has the id already goes on, and so does who waits for it.
   else if ((request ?? null) !== null && error.DuplicateRequest === undefined) shell.refusedRequest(request);
+  if (batch?.generation === generation) {
+    // The place 0 is that of the whole batch.
+    if (at === 0) noneOf(batch.number);
+    else if (error.Unreadable !== undefined && (node ?? null) === null && !ABOUT_NO_RECORD.has(name)) missedOf(batch.number);
+  }
   if (error.WindowKept !== undefined) kept.add(error.WindowKept);
   const why = JSON.stringify(error);
   // Whether the app heard this already, when the same record was refused before.
@@ -3617,7 +3661,7 @@ function rejected({ error, batch, op: at, node, request, lost, stale = [] }) {
   }
   if (heard && !news) return;
   const what = nodes.get(node)?.view.spec?.name;
-  const place = batch ? ` (op ${at} of batch ${batch.number}${what ? `, ui.${what}` : ''}${lost ? `, and ${lost} for it` : ''})` : '';
+  const place = batch ? ` (${name ? `${name}, ` : ''}op ${at} of batch ${batch.number}${what ? `, ui.${what}` : ''}${lost ? `, and ${lost} for it` : ''})` : '';
   report('the core refused an op (a bug in aluminium)', why + place);
 }
 

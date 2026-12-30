@@ -56,17 +56,30 @@ export async function runRefusals(open, host) {
     assert.deepEqual(says(lossy), says(whole));
     console.log(`ok   ${host} each op of a turn lost in its turn: the records are whole`);
 
+    // Of what is in a record nobody can read which widget it was for.
+    await Promise.all([lossy.act({ cmd: 'click', label: 'Next record has no name' }), whole.act({ cmd: 'click', label: 'Accepted' })]);
+    assert.ok(lossy.errors > errors);
+    errors = lossy.errors;
+    assert.deepEqual(records(lossy), records(whole));
+    await Promise.all([lossy, whole].map((s) => s.act({ cmd: 'click', label: 'Accepted' })));
+    assert.equal(lossy.errors, errors);
+    assert.deepEqual(records(lossy), records(whole));
+    console.log(`ok   ${host} the rows and choices of a turn are lost, and for which widgets: the records are whole`);
+
     // An alert and a toast in a batch with a refused op.
     await lossy.act({ cmd: 'click', label: 'With an alert' });
-    assert.deepEqual(lossy.command({ cmd: 'alerts' }).map((a) => a.title), ['Alert 42']);
+    assert.deepEqual(lossy.command({ cmd: 'alerts' }).map((a) => a.title), ['Alert 44']);
     const texts = () => lossy.command({ cmd: 'dump' }).widgets.map((w) => w.text);
-    assert.equal(texts().filter((t) => t === 'Toast 42').length, 1);
-    await lossy.act({ cmd: 'alert', title: 'Alert 42', button: 0 });
-    assert.ok(texts().includes('answers 42:0'));
+    assert.equal(texts().filter((t) => t === 'Toast 44').length, 1);
+    await lossy.act({ cmd: 'alert', title: 'Alert 44', button: 0 });
+    assert.ok(texts().includes('answers 44:0'));
     // One that is refused itself is answered: with nothing, and an error.
-    await lossy.act({ cmd: 'click', label: 'No alert' });
-    assert.ok(texts().includes('answers 42:0 never:null'), String(texts()));
+    await lossy.act({ cmd: 'click', label: 'Unread alert' });
+    assert.ok(texts().includes('answers 44:0 unread:null'), String(texts()));
     assert.equal(lossy.errors, errors + 2);
+    await lossy.act({ cmd: 'click', label: 'No alert' });
+    assert.ok(texts().includes('answers 44:0 unread:null never:null'), String(texts()));
+    assert.equal(lossy.errors, errors + 3);
     console.log(`ok   ${host} an alert and a toast beside a refused op, and an alert refused itself`);
   } finally {
     await Promise.all([lossy.close(), whole.close()]);

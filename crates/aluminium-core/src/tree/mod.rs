@@ -211,8 +211,9 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// batch it opens: the core skips an op it refuses, and only that.
 /// [`Op::SetRecord`] is new, and the one way to say that a node of a kind with
 /// a record stands for something else: only the other kinds still take
-/// `subject` and `maybeSubject` as props. [`AppEvent::Rejected`] ends with the batch, the op's place in it and
-/// what it was about. [`Op::Unreadable`], [`OpError::BadBatch`],
+/// `subject` and `maybeSubject` as props. [`Op::RemoveChildren`] empties a
+/// node. [`AppEvent::Rejected`] ends with the batch, the op's place in it,
+/// what it was about and its name. [`Op::Unreadable`], [`OpError::BadBatch`],
 /// [`OpError::BadRecord`], [`OpError::Unreadable`] and [`OpError::WindowKept`]
 /// are new.
 pub const PROTOCOL_VERSION: u32 = 26;
@@ -771,8 +772,9 @@ pub enum Op {
     /// it has (`rows`). `menu` is the node's context menu, empty for none.
     ///
     /// With another `subject` than before (0 at first) the node stands for
-    /// something else from now on. All parts have to be there; `selected` may
-    /// be left out where the selection is the user's own. What the user has
+    /// something else from now on. All parts have to be there; `selected`, or
+    /// a picker's `value`, may be left out where it is the user's own. `Null`
+    /// is a part that is empty, never one that stays. What the user has
     /// open on it (the menu of its rows, a select's choices, a picker's
     /// flyout) closes with nothing chosen, and its events name the new number
     /// ([`AppEvent::Node`]). `maybe` is for a client that cannot tell whether
@@ -784,6 +786,8 @@ pub enum Op {
     /// client has. It stays on the screen as it is. An open menu of it closes;
     /// neither it nor anything in it reports what the user does; and writes of
     /// parts of its record are passed over, until this op brings a whole one.
+    /// What acts on it instead (a message to a page, a scroll to a row) is
+    /// refused with [`OpError::BadRecord`].
     /// That must have every part that was refused or passed over, and the rows
     /// in full. If it is refused too, the widget is shown as disabled until
     /// one is accepted. Added in version 26.
@@ -809,10 +813,21 @@ pub enum Op {
         request: Option<u64>,
         error: String,
     },
+    /// Remove all that the client has in the node `id`, in every slot of a
+    /// composite, and the nodes `also` that are there then: all as
+    /// [`Op::RemoveNode`] does, and `id` stays. For a client that is not sure
+    /// what arrived and makes the content anew: it need not know what is in
+    /// `id`, and one of `also` that is not there is no error. (`also` is for
+    /// nodes made for `id` that were perhaps never put in.) Added in version
+    /// 26.
+    RemoveChildren {
+        id: NodeId,
+        also: Vec<NodeId>,
+    },
 }
 
 /// The names of the ops, as JSON has them.
-pub(crate) const OP_NAMES: [&str; 37] = [
+pub(crate) const OP_NAMES: [&str; 38] = [
     "AnswerDownload",
     "CancelDownload",
     "EndDownloads",
@@ -825,6 +840,7 @@ pub(crate) const OP_NAMES: [&str; 37] = [
     "SetStyle",
     "InsertChild",
     "RemoveNode",
+    "RemoveChildren",
     "Listen",
     "OpenWindow",
     "CloseWindow",
@@ -868,6 +884,7 @@ impl Op {
             Op::SetStyle { .. } => "Op::SetStyle",
             Op::InsertChild { .. } => "Op::InsertChild",
             Op::RemoveNode { .. } => "Op::RemoveNode",
+            Op::RemoveChildren { .. } => "Op::RemoveChildren",
             Op::Listen { .. } => "Op::Listen",
             Op::OpenWindow { .. } => "Op::OpenWindow",
             Op::CloseWindow { .. } => "Op::CloseWindow",
@@ -932,7 +949,8 @@ pub enum AppEvent {
     /// op that fails only because a node or window was refused is not told by
     /// itself: `lost` counts those of the batch, unless it asked for an answer
     /// (a request). `stale` names the widgets that are stale for this refusal
-    /// when the batch is through ([`Op::SetRecord`]).
+    /// when the batch is through ([`Op::SetRecord`]). `name` is the op's own
+    /// (`"SetProp"`), or what could be read of it.
     ///
     /// All but `error` were added in version 26.
     Rejected {
@@ -943,6 +961,7 @@ pub enum AppEvent {
         request: Option<u64>,
         lost: u32,
         stale: Vec<NodeId>,
+        name: String,
     },
     /// The alert shown with [`Op::ShowAlert`] `id` was answered: the
     /// chosen button's index (`None`: closed without one), and whether its
@@ -1236,7 +1255,8 @@ pub enum OpError {
     /// Added in version 26.
     BadBatch(String),
     /// An [`Op::SetRecord`] that is no whole record: a part is missing or
-    /// there twice, or the kind has none. Added in version 26.
+    /// there twice, or the kind has none. Also an op that acts on a widget
+    /// whose own record was refused. Added in version 26.
     BadRecord(String),
     /// The host could not decode the op ([`Op::Unreadable`]). Added in
     /// version 26.

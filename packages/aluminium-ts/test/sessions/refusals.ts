@@ -10,7 +10,19 @@ const refused = { RemoveNode: { id: 987654321 } };
 const places: number[] = [];
 /** Which op of the next batch the core cannot read, by its place. */
 let spoilt = -1;
+/** Whether it cannot read which nodes the next rows and choices are for. */
+let nameless = false;
+/** Whether no host can read the batch with the next alert. */
+let unread = false;
 (aluminium as any).__coverage.watchSent((json: string) => {
+  if (unread && json.includes('"ShowAlert"')) {
+    unread = false;
+    return '[{"ShowAlert":]';
+  }
+  if (nameless) {
+    nameless = false;
+    return json.replace(/"id":\d+,("name":"(?:rows|items|selected)"|"subject")/g, '$1');
+  }
   if (places.length === 0 && spoilt < 0) return undefined;
   const ops = JSON.parse(json);
   if (places.length > 0) ops.splice(places.shift()!, 0, refused);
@@ -73,6 +85,14 @@ run({ title: 'Refusals', width: 500, height: 900 }, () => {
     button('Next op is spoilt', () => {
       spoilt = place++;
       change();
+    }),
+    button('Next record has no name', () => {
+      nameless = true;
+      change();
+    }),
+    button('Unread alert', () => {
+      unread = true;
+      void showAlert({ title: 'Unread', window }).then((a) => answers.update((all) => `${all} unread:${a}`));
     }),
     button('With an alert', () => {
       go(2);

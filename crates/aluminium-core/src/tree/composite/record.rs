@@ -6,12 +6,13 @@ use super::build::CompositeState;
 use super::host::{
     another_subject, bump, composite_of, selection_touched, set_prop, MAYBE_SUBJECT, SUBJECT,
 };
-use super::{Composite, RowsWrite, Value};
+use super::{Composite, CompositeSpec, RowsWrite, Value};
 use crate::reactive::{batch, untrack};
-use crate::runtime::tree::{CallbackId, NodeId, Op, OpError};
+use crate::runtime::tree::{AppEvent, CallbackId, NodeEventKind, NodeId, Op, OpError};
 use crate::runtime::CoreInner;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::mem::discriminant;
 use std::rc::Rc;
 
 type Core = Rc<RefCell<CoreInner>>;
@@ -31,6 +32,21 @@ pub(crate) struct Stale {
     /// One of those records was surely another one's. The client says so once:
     /// the record that arrives in the end is another one's too.
     sure: bool,
+    /// What the user has set the controls in its rows to since, the last event
+    /// of each kind for each: a control that stays shows that, and the client
+    /// is told once the widget is right again.
+    unheard: Vec<AppEvent>,
+}
+
+/// All parts of a record but what the user sets as well (a selection, a date):
+/// of those a client may hold none, and knows whether it does.
+fn written(spec: &CompositeSpec) -> impl Iterator<Item = &'static str> {
+    let bound = |part: &&str| spec.prop(part).is_some_and(|prop| prop.bound);
+    let parts = spec.record.iter().copied();
+    parts
+        .filter(move |part| !bound(part))
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 /// The widget whose record `op` writes to, and the part, where it is one: the
@@ -93,7 +109,7 @@ impl Stale {
         self.owed.extend(part);
         match op {
             // Of a record that the client has and did not tell.
-            Op::SetCompositeProp { .. } if part.is_none() => self.owed.extend(state.spec.record),
+            Op::SetCompositeProp { .. } if part.is_none() => self.owed.extend(written(state.spec)),
             Op::SetCompositeProp { value, .. } => callbacks_in(value, &mut self.callbacks),
             Op::SetRecord {
                 subject,
@@ -108,7 +124,7 @@ impl Stale {
                 }
             }
             Op::Unreadable { op, .. } if part.is_none() && op != "SetContextMenu" => {
-                self.owed.extend(state.spec.record);
+                self.owed.extend(written(state.spec));
                 // It may have said so.
                 self.sure = true;
             }
@@ -134,7 +150,9 @@ pub(crate) fn passes_over(rc: &Core, op: &Op) -> bool {
     };
     if let Op::SetRecord { props, .. } = op {
         // Edits are of rows that the widget may not have.
-        let edits = |(name, _): &(String, Value)| state.spec.prop(name).is_some_and(|p| p.stream);
+        let edits = |(name, value): &(String, Value)| {
+            *value != Value::Null && state.spec.prop(name).is_some_and(|p| p.stream)
+        };
         if !props.iter().any(edits) {
             return false;
         }
@@ -205,21 +223,158 @@ pub(crate) fn is_stale(inner: &CoreInner, id: NodeId) -> bool {
 /// Whether what the user does in the node `id` is for nobody: it is a stale
 /// widget, or in one.
 pub(crate) fn is_gated(inner: &CoreInner, id: NodeId) -> bool {
+    gate(inner, id).is_some()
+}
+
+/// The stale widget that the node `id` is, or is in.
+fn gate(inner: &CoreInner, id: NodeId) -> Option<NodeId> {
     if inner.composite.stale.is_empty() {
-        return false;
+        return None;
     }
-    let mut key = inner.tree.key(id).ok();
-    while let Some(at) = key {
-        let node = &inner.tree.nodes[at];
-        if is_stale(inner, node.id) {
-            return true;
+    around(inner, id).find(|node| is_stale(inner, *node))
+}
+
+/// The node `id` and what it is in, from the inside out.
+fn around(inner: &CoreInner, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let tree = &inner.tree;
+    let next = |key: &crate::tree::store::LKey| match tree.nodes[*key].slot_owner {
+        Some(owner) => tree.key(owner).ok(),
+        None => tree.nodes[*key].parent,
+    };
+    std::iter::successors(tree.key(id).ok(), next).map(|key| tree.nodes[key].id)
+}
+
+fn is_in(inner: &CoreInner, id: NodeId, widget: NodeId) -> bool {
+    around(inner, id).any(|node| node == widget)
+}
+
+/// Tell the client of `event`, unless it comes of a stale widget. What a control
+/// in the rows of one was set to is kept until the widget is right again.
+pub(crate) fn hear(inner: &mut CoreInner, event: AppEvent) {
+    let AppEvent::Node { id, ref kind, .. } = event else {
+        return inner.app_events.push(event);
+    };
+    let Some(widget) = gate(inner, id) else {
+        return inner.app_events.push(event);
+    };
+    let is_value = matches!(
+        kind,
+        NodeEventKind::TextChanged { .. }
+            | NodeEventKind::Toggled(_)
+            | NodeEventKind::ValueChanged(_)
+            | NodeEventKind::SelectionChanged(_)
+            | NodeEventKind::Selected(_)
+            | NodeEventKind::DateChanged(_)
+            | NodeEventKind::ColorChanged { .. }
+    );
+    // Its own selection or value is a part of the record that comes.
+    if widget == id || !is_value {
+        return;
+    }
+    let of = discriminant(kind);
+    if let Some(stale) = inner.composite.stale.get_mut(&widget) {
+        stale.unheard.retain(|event| match event {
+            AppEvent::Node {
+                id: other, kind, ..
+            } => *other != id || discriminant(kind) != of,
+            _ => true,
+        });
+        stale.unheard.push(event);
+    }
+}
+
+/// `op` was carried out: where it sets a control in a stale widget, what the
+/// user set that to before is not on the screen any more.
+pub(crate) fn overwritten(inner: &mut CoreInner, op: &Op) {
+    if inner.composite.stale.is_empty() {
+        return;
+    }
+    let host = &mut inner.composite;
+    let (id, answers) = match op {
+        // An answer to an older text writes nothing.
+        Op::SetText { id, seq, .. } => (*id, Some(*seq)),
+        Op::SetProp {
+            id,
+            prop:
+                crate::Prop::Text(_)
+                | crate::Prop::Checked(_)
+                | crate::Prop::Value(_)
+                | crate::Prop::Selected(_),
+        } => (*id, None),
+        Op::SetCompositeProp { id, name, .. } => {
+            let state = host.composites.get(id);
+            let prop = state.and_then(|state| state.spec.prop(name));
+            if !prop.is_some_and(|prop| prop.bound) {
+                return;
+            }
+            (*id, None)
         }
-        key = match node.slot_owner {
-            Some(owner) => inner.tree.key(owner).ok(),
-            None => node.parent,
-        };
+        Op::SetRecord { id, .. } => (*id, None),
+        _ => return,
+    };
+    for stale in host.stale.values_mut() {
+        stale.unheard.retain(|event| match event {
+            AppEvent::Node { id: of, seq, .. } => *of != id || answers.is_some_and(|a| a < *seq),
+            _ => true,
+        });
     }
-    false
+}
+
+/// Why `op` must not be carried out on a stale widget: it is no write of its
+/// record but acts on it (a message to a web view's page, a scroll to a row),
+/// so it is meant for the record that did not arrive. Every op says here which
+/// of the two it is.
+pub(crate) fn bars(inner: &CoreInner, op: &Op) -> Option<OpError> {
+    if inner.composite.stale.is_empty() {
+        return None;
+    }
+    match op {
+        Op::SetCompositeProp { id, name, .. } if is_stale(inner, *id) => {
+            let spec = inner.composite.composites.get(id)?.spec;
+            let acts = spec.prop(name)?.stream && spec.part(name).is_none();
+            let why = || format!("{}: {name} is for a record that was refused", spec.name);
+            acts.then(|| OpError::BadRecord(why()))
+        }
+        // Writes of its record are passed over or bring a whole one.
+        Op::SetCompositeProp { .. } | Op::SetRecord { .. } | Op::SetContextMenu { .. } => None,
+        // Names a question that its page has asked: of the record shown then.
+        Op::AnswerDownload { .. } | Op::CancelDownload { .. } | Op::EndDownloads => None,
+        // Moves the keyboard; what the user types is for nobody.
+        Op::Focus { .. } => None,
+        // How it looks, where it is, what is in it, and what is heard of it.
+        Op::CreateNode { .. }
+        | Op::SetProp { .. }
+        | Op::SetStyle { .. }
+        | Op::InsertChild { .. }
+        | Op::InsertSlotChild { .. }
+        | Op::AttachCell { .. }
+        | Op::RemoveNode { .. }
+        | Op::RemoveChildren { .. }
+        | Op::Listen { .. }
+        | Op::SetTheme { .. }
+        | Op::SetText { .. } => None,
+        // About no widget with a record.
+        Op::OpenWindow { .. }
+        | Op::CloseWindow { .. }
+        | Op::StartTimer { .. }
+        | Op::StopTimer { .. }
+        | Op::ShowAlert { .. }
+        | Op::ShowFileDialog { .. }
+        | Op::ShowDialog { .. }
+        | Op::CloseDialog { .. }
+        | Op::ShowToast { .. }
+        | Op::Announce { .. }
+        | Op::SetCommands { .. }
+        | Op::SetCommandState { .. }
+        | Op::SetToolbar { .. }
+        | Op::SetWindowTitle { .. }
+        | Op::SetWindowAppearance { .. }
+        | Op::FocusWindow { .. }
+        | Op::UpdateCells { .. }
+        | Op::RegisterFont { .. }
+        | Op::Batch { .. }
+        | Op::Unreadable { .. } => None,
+    }
 }
 
 /// Make every row new, as if all had been written again.
@@ -269,18 +424,37 @@ pub(super) fn set_record(rc: &Core, op: Op) -> Result<(), OpError> {
         let another = subject != inner.shell_ops.subject_of(id);
         let stale = inner.composite.stale.get(&id);
         let owed = stale.map(|stale| &stale.owed);
+        let maybe = maybe && !stale.is_some_and(|stale| stale.sure);
         for part in spec.record {
             let needs = owed.is_some_and(|owed| owed.contains(part));
-            if !given.contains(part) && (needs || (another && *part != "selected")) {
+            // What the user has set may go on, or it is known that it does not.
+            let bound = spec.prop(part).is_some_and(|prop| prop.bound);
+            let open = *part == "selected" || (maybe && bound);
+            if !given.contains(part) && (needs || (another && !open)) {
                 return bad(format!("{part} is missing"));
             }
         }
         crate::runtime::shell_ops::check_menu(&inner, id, &menu)?;
-        (another, maybe && !stale.is_some_and(|stale| stale.sure))
+        (another, maybe)
     };
     // The rows first: only edits of rows that are not there are refused now,
     // and nothing else is written then.
     let is_rows = |name: &str| spec.prop(name).is_some_and(|p| p.stream);
+    // `Null` is a part that is empty: no rows, not no edits of them.
+    for (name, value) in &mut props {
+        let edits = spec.prop(name).and_then(|prop| prop.edits);
+        if let (Value::Null, Some(rows)) = (&value, edits) {
+            *name = rows.into();
+        }
+    }
+    // The rows a list has are not among its props: they are always written.
+    let kept_apart = |name: &str| {
+        spec.rows.is_some()
+            && spec
+                .props
+                .iter()
+                .any(|p| p.edits.is_some_and(|of| of == name))
+    };
     props.sort_by_key(|(name, _)| !is_rows(name));
     let healed = batch(|| {
         let mut healed = None;
@@ -305,7 +479,7 @@ pub(super) fn set_record(rc: &Core, op: Op) -> Result<(), OpError> {
         for (name, value) in writes {
             selects |= name == "selected";
             // Most parts are as they were, and a write is a render.
-            if name != "selected" && state.value(&name) == value {
+            if name != "selected" && !kept_apart(&name) && state.value(&name) == value {
                 continue;
             }
             set_prop(rc, id, &name, value)?;
@@ -330,10 +504,22 @@ pub(super) fn set_record(rc: &Core, op: Op) -> Result<(), OpError> {
         another_subject(rc, &state, maybe);
     }
     if let Some(stale) = healed {
-        let core = rc.borrow();
-        for callback in stale.callbacks {
-            // Of those that no row names, this is the last registration.
-            drop(core.shell_ops.registration(callback));
+        {
+            let core = rc.borrow();
+            for callback in stale.callbacks {
+                // Of those that no row names, this is the last registration.
+                drop(core.shell_ops.registration(callback));
+            }
+        }
+        let mut inner = rc.borrow_mut();
+        for event in stale.unheard {
+            // With another record, or removed, the control is not what it was.
+            let AppEvent::Node { id: of, .. } = event else {
+                continue;
+            };
+            if (!another || maybe) && is_in(&inner, of, id) {
+                hear(&mut inner, event);
+            }
         }
     }
     Ok(())

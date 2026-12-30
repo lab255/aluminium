@@ -814,7 +814,8 @@ function toolbarEvent(window, id, role, name, value) {
 // ---------------------------------------------------------------------------
 // Requests: what the app asks for and the core answers once.
 
-/** The requests without an answer, by id. */
+/** The requests without an answer, by id. Each has the `op` that asks, and the
+ *  number of the `batch` that it went in. */
 const requests = new Map();
 let nextRequest = 1;
 
@@ -825,9 +826,10 @@ let nextRequest = 1;
  */
 export function ask(what, by, win, make, settle) {
   const id = nextRequest++;
-  requests.set(id, { win, settle, by: I.dev()?.asking(by) });
+  const request = { win, settle, by: I.dev()?.asking(by) };
+  requests.set(id, request);
   // Of code that was replaced: it goes away without an answer.
-  send(what, by, win, () => make(id), () => answer(id, null));
+  send(what, by, win, () => (request.op = make(id)), () => answer(id, null));
   return id;
 }
 
@@ -877,6 +879,17 @@ export function settleRequests(gone) {
 
 /** The core refused the request `id`: it is settled without an answer. */
 export const refusedRequest = (id) => answer(id, null, true);
+
+/** The requests among `ops` go in the batch `number`. */
+export function requestsIn(ops, number) {
+  if (requests.size === 0) return;
+  for (const request of requests.values()) if (request.op && ops.includes(request.op)) request.batch = number;
+}
+
+/** So is each request of the batch `number`, of which nothing was read. */
+export function refusedRequests(number) {
+  for (const [id, request] of [...requests]) if (request.batch === number) refusedRequest(id);
+}
 
 /** The window an option names, or else the one the app is busy with. */
 export function targetWindow(options, what) {

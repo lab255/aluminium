@@ -1002,3 +1002,321 @@ fn a_refusal_delays_no_report_of_another_list() {
     it.ui.core().handle().post_ops(batch).expect("it runs");
     assert_eq!(chosen(heard(&mut it.ui)), [(2, vec![])]);
 }
+
+// ---------------------------------------------------------------------------
+// What the third review of wire 26 found
+
+/// `op` with every part `Null`.
+fn empty(op: Op) -> Op {
+    with(op, |props| {
+        for (_, value) in props {
+            *value = Value::Null;
+        }
+    })
+}
+
+/// A part that is `Null` is empty: it is never what the record before had.
+#[test]
+fn a_null_part_is_empty() {
+    for way in RECORDS {
+        for maybe in [false, true] {
+            let mut it = World::new(way, A);
+            let clean = it.act(A);
+            assert!(!clean.is_empty(), "{way:?}");
+            it.send(vec![empty(set(way.0, C, maybe))]);
+            assert_eq!(it.refusals(), [[0; 0]; 0], "{way:?}");
+            assert_eq!(it.shown(), "", "{way:?}, {maybe}");
+            if has_rows(way.0) || way.0 == "Select" {
+                assert_eq!(selected_titles(&it.ui), [""; 0], "{way:?}, {maybe}");
+            }
+            if way.0 == "WebView" {
+                let told = format!("{:?}", it.ui.widgets);
+                assert!(!told.contains("a.example"), "{way:?}");
+            }
+        }
+    }
+}
+
+/// So it is where the rows come as edits: `Null` is no rows.
+#[test]
+fn null_edits_are_no_rows() {
+    for way in WAYS {
+        for stale in [false, true] {
+            let mut it = World::new(way, A);
+            if stale {
+                it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
+                assert_eq!(it.refusals(), [[1]]);
+            }
+            let op = with(set(way.0, C, true), |props| {
+                props.retain(|(name, _)| name != "items");
+                props.push(("rows".into(), Value::Null));
+            });
+            it.send(vec![op]);
+            assert_eq!(it.refusals(), [[0; 0]; 0], "{way:?}, {stale}");
+            assert_eq!(it.shown(), "", "{way:?}, {stale}");
+        }
+    }
+}
+
+/// What acts on a widget's record is refused while the widget is stale: it is
+/// meant for the one that did not arrive. Every such prop of every kind.
+#[test]
+fn nothing_acts_on_a_stale_widget() {
+    let mut acts = Vec::new();
+    for way in RECORDS {
+        let spec = lookup(way.0).unwrap();
+        for p in spec.props {
+            if !p.stream || spec.part(p.name).is_some() {
+                continue;
+            }
+            let value = match p.name {
+                "scrollTo" => record(&[("key", text("bea"))]),
+                "reload" => Value::Bool(true),
+                _ => text("message for C"),
+            };
+            acts.push((way.0, p.name));
+            let mut it = World::new(way, A);
+            let bad = unreadable("SetContextMenu", None, Some(1));
+            it.send(vec![bad, prop(1, p.name, value.clone())]);
+            assert_eq!(it.refusals(), [vec![1], vec![]], "{way:?}, {}", p.name);
+            it.send(vec![prop(1, p.name, value.clone())]);
+            assert_eq!(it.refusals(), [[0; 0]], "{way:?}, {}", p.name);
+            it.send(vec![heal(way.0, C, false), prop(1, p.name, value)]);
+            assert_eq!(it.refusals(), [[0; 0]; 0], "{way:?}, {}", p.name);
+        }
+    }
+    for one in [
+        ("WebView", "postMessage"),
+        ("WebView", "reload"),
+        ("List", "scrollTo"),
+    ] {
+        assert!(acts.contains(&one), "{one:?} of {acts:?}");
+    }
+}
+
+/// The page of A never gets the message for C.
+#[test]
+fn a_message_for_a_refused_page_reaches_no_other() {
+    let mut it = World::new(("WebView", "", true), A);
+    // What the backend is told when `ops` are carried out.
+    let mut told = |ops: Vec<Op>| {
+        it.batches += 1;
+        let id = BatchId {
+            generation: 1,
+            number: it.batches,
+        };
+        let ops = [vec![Op::Batch { id }], ops].concat();
+        it.ui.core().handle().post_ops(ops).expect("it runs");
+        let batch = it.ui.core().flush();
+        let told = format!("{batch:?}");
+        it.ui.apply_mutations(batch);
+        told
+    };
+    let message = || prop(1, "postMessage", text("message for C"));
+    let mut lost = set("WebView", C, false);
+    if let Op::SetRecord { menu, .. } = &mut lost {
+        *menu = vec![MenuEntrySpec::Command("nobody's".into())];
+    }
+    assert!(!told(vec![lost, message()]).contains("message for C"));
+    let healed = told(vec![heal("WebView", C, false), message()]);
+    assert!(healed.contains("message for C"), "{healed}");
+}
+
+/// A selection waits for the rows that its batch writes later, but not past
+/// another whole record: it was made in the one before.
+#[test]
+fn a_selection_does_not_wait_past_a_whole_record() {
+    for way in WAYS {
+        let mut it = World::new(way, A);
+        // A row of the same key.
+        let b = Record { subject: 2, ..A };
+        let op = with(set(way.0, b, false), |props| {
+            props.push(("selected".into(), Value::List(vec![text("bea")])));
+        });
+        it.send(vec![
+            select(1, "ada"),
+            op,
+            prop(1, "rows", Value::List(vec![])),
+        ]);
+        assert_eq!(it.refusals(), [[0; 0]; 0], "{way:?}");
+        assert_eq!(selected_titles(&it.ui), ["bea"], "{way:?}");
+        // One that comes after the record still waits for its row.
+        let mut it = World::new(way, A);
+        let edit = record(&[
+            ("at", Value::Int(2)),
+            ("insert", Value::List(vec![row_of(way.0, "eve", 50)])),
+        ]);
+        let eve = prop(1, "rows", Value::List(vec![edit]));
+        it.send(vec![set(way.0, b, false), select(1, "eve"), eve]);
+        assert_eq!(it.refusals(), [[0; 0]; 0], "{way:?}");
+        assert_eq!(selected_titles(&it.ui), ["eve"], "{way:?}");
+    }
+}
+
+/// A client that cannot tell whether it is another record says nothing of the
+/// selection: it stays where its row does. One that can, clears it.
+#[test]
+fn a_selection_stays_in_what_may_be_the_same_record() {
+    for way in WAYS {
+        for (names, maybe, want) in [
+            (A.names, true, vec!["bea"]),
+            (["bea", "cyd"], true, vec!["bea"]),
+            (C.names, true, vec![]),
+            (A.names, false, vec![]),
+        ] {
+            let mut it = World::new(way, A);
+            it.act(A);
+            assert_eq!(selected_titles(&it.ui), ["bea"], "{way:?}");
+            let next = Record {
+                subject: 2,
+                names,
+                ..A
+            };
+            it.send(vec![set(way.0, next, maybe)]);
+            heard(&mut it.ui);
+            assert_eq!(selected_titles(&it.ui), want, "{way:?}, {names:?}, {maybe}");
+        }
+    }
+}
+
+/// Where the core cannot tell what was lost, a client that holds no selection
+/// need not name one: the user's stays.
+#[test]
+fn a_repair_may_leave_out_a_selection_the_client_does_not_hold() {
+    for way in WAYS {
+        let mut it = World::new(way, A);
+        it.act(A);
+        it.send(vec![unreadable("SetRecord", None, Some(1))]);
+        assert_eq!(it.refusals(), [[1]], "{way:?}");
+        // It may have been of another record, so nothing of A stays; but it
+        // is accepted.
+        it.send(vec![set(way.0, A, true)]);
+        assert_eq!(it.refusals(), [[0; 0]; 0], "{way:?}");
+        assert_eq!(selected_titles(&it.ui), ["bea"], "{way:?}");
+        // One that was sent and lost has to come.
+        it.send(vec![unreadable(
+            "SetCompositeProp",
+            Some("selected"),
+            Some(1),
+        )]);
+        assert_eq!(it.refusals(), [[1]], "{way:?}");
+        it.send(vec![set(way.0, A, true)]);
+        assert_eq!(it.refusals(), [[1]], "{way:?}: selected is missing");
+    }
+}
+
+/// A date or a colour that the client does not hold may be left out of a record
+/// that may be the same one: the user's stays. Of another one it has to come.
+#[test]
+fn a_value_the_client_does_not_hold_may_be_left_out() {
+    let mut ways = 0;
+    for way in RECORDS {
+        let left_out = |maybe| {
+            let mut op = set(way.0, Record { subject: 2, ..A }, maybe);
+            let Op::SetRecord { props, .. } = &mut op else {
+                unreachable!("it is a record")
+            };
+            props.retain(|(name, _)| name != "value");
+            op
+        };
+        if left_out(true) == set(way.0, Record { subject: 2, ..A }, true) {
+            continue;
+        }
+        ways += 1;
+        for maybe in [false, true] {
+            let mut it = World::new(way, A);
+            let id = BatchId {
+                generation: 1,
+                number: 1,
+            };
+            let ops = vec![Op::Batch { id }, left_out(maybe)];
+            it.ui.core().handle().post_ops(ops).unwrap();
+            let told = heard(&mut it.ui);
+            let refused = matches!(
+                &told[..],
+                [AppEvent::Rejected {
+                    error: OpError::BadRecord(_),
+                    ..
+                }]
+            );
+            assert_eq!(
+                (refused, told.is_empty()),
+                (!maybe, maybe),
+                "{way:?}: {told:?}"
+            );
+        }
+    }
+    assert!(ways >= 4, "{ways} pickers");
+}
+
+fn texts_told(events: Vec<AppEvent>) -> Vec<(u64, u64, String)> {
+    let texts = events.into_iter().filter_map(|event| match event {
+        AppEvent::Node {
+            id,
+            seq,
+            kind: NodeEventKind::TextChanged { text, .. },
+            ..
+        } => Some((id.0, seq, text)),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// An editor in a row, typed in while its widget was stale: with a repair by
+/// the same record the client hears what the user typed, once.
+#[test]
+fn an_editor_says_after_the_repair_what_was_typed_meanwhile() {
+    let (mut stayed, mut gone) = (0, 0);
+    for way in WAYS {
+        for (of, maybe, answered) in [(A, true, false), (A, true, true), (C, false, false)] {
+            let at = format!("{way:?}, {}, {answered}", of.subject);
+            let (mut it, _) = with_views(way);
+            let input = it.ui.only(WidgetKind::TextInput);
+            it.ui.focus(input);
+            it.ui.type_text(input, "heard");
+            assert_eq!(
+                texts_told(heard(&mut it.ui)),
+                [(11, 1, "heard".into())],
+                "{at}"
+            );
+            it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
+            it.ui.type_text(input, "typ");
+            it.ui.type_text(input, "typed while stale");
+            // An answer to what it heard before writes nothing.
+            let late = |seq, text: &str| Op::SetText {
+                id: NodeId(11),
+                text: text.into(),
+                seq,
+            };
+            it.send(vec![late(1, "HEARD")]);
+            if answered {
+                it.send(vec![late(3, "the app's")]);
+            }
+            assert_eq!(texts_told(heard(&mut it.ui)), [], "{at}");
+            it.send(vec![heal(way.0, of, maybe)]);
+            let told = texts_told(heard(&mut it.ui));
+            // Another record is not what it was typed in.
+            let want = match of.subject == A.subject && !answered {
+                true => vec![(11, 3, "typed while stale".to_string())],
+                false => vec![],
+            };
+            assert_eq!(told, want, "{at}");
+            let texts = it.ui.texts();
+            let shown = |text: &str| texts.iter().any(|t| t == text);
+            match shown("typed while stale") || shown("the app's") {
+                true => {
+                    stayed += usize::from(of.subject == A.subject && shown("the app's") == answered)
+                }
+                false => gone += 1,
+            }
+            it.send(vec![]);
+            assert_eq!(texts_told(heard(&mut it.ui)), [], "{at}: once");
+        }
+    }
+    // Where all rows are built anew, the client builds the editor from what it
+    // was told just before.
+    assert!(
+        stayed >= 4 && stayed + gone == 3 * WAYS.len(),
+        "{stayed}, {gone}"
+    );
+}

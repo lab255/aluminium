@@ -136,6 +136,7 @@ impl UiCore {
     fn apply_batch(&self, ops: &[Op]) -> Result<(), Box<Refusal>> {
         let mut selections = Selections::of(ops);
         for (at, op) in ops.iter().enumerate() {
+            selections.before(&self.inner, op);
             if selections.waits(&self.inner, at, op) {
                 continue;
             }
@@ -158,13 +159,17 @@ impl UiCore {
         let mut selections = Selections::of(ops);
         let mut refusals = Refusals::default();
         for (at, op) in ops.iter().enumerate().skip(1) {
+            selections.before(&self.inner, op);
             if selections.waits(&self.inner, at, op) {
                 continue;
             }
             let barred = refusals.bars(op);
             let applied = match barred {
                 Some(error) => Err(error),
-                None if old => outdated(op).map_or(Ok(()), |op| self.apply_one(&op)),
+                None if old => {
+                    let left = outdated(&self.inner.borrow(), op);
+                    left.map_or(Ok(()), |op| self.apply_one(&op))
+                }
                 None => self.apply_one(op),
             };
             match applied {
@@ -197,7 +202,10 @@ impl UiCore {
         {
             return Ok(());
         }
+        let barred = super::tree::composite::record::bars(&self.inner.borrow(), op);
+        barred.map_or(Ok(()), Err)?;
         super::tree::composite::host::apply_op(&self.inner, op.clone())?;
+        super::tree::composite::record::overwritten(&mut self.inner.borrow_mut(), op);
         if let Op::Listen { id, events } = op {
             if !events.contains(super::tree::EventMask::DOWNLOADS) {
                 super::downloads::unlisten(&self.inner, *id);
@@ -399,12 +407,9 @@ impl UiCore {
         let before = inner.app_events.len();
         inner.tree.client_event(event, &mut inner.app_events);
         // The tree keeps up with a widget nobody listens to for now.
-        let mut told = inner.app_events.split_off(before);
-        told.retain(|event| match event {
-            AppEvent::Node { id, .. } => !super::tree::composite::record::is_gated(inner, *id),
-            _ => true,
-        });
-        inner.app_events.append(&mut told);
+        for event in inner.app_events.split_off(before) {
+            super::tree::composite::record::hear(inner, event);
+        }
     }
 }
 
