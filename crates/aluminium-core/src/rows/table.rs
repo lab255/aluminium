@@ -121,13 +121,6 @@ impl Heights {
         self.changed();
     }
 
-    fn entry_or_insert(&mut self, index: u32, height: f32) {
-        if !self.known.contains_key(&index) && height != self.estimate {
-            self.known.insert(index, height);
-            self.changed();
-        }
-    }
-
     /// The sum of `height - estimate` over the known rows before `index`.
     fn delta_before(&self, index: u32) -> f64 {
         let mut sums = self.sums.borrow_mut();
@@ -594,14 +587,17 @@ impl TableState {
             != Some((model.row_height, model.row_gap));
         if estimate_changed {
             self.ensure_anchor();
-            if self.model.is_some() {
-                let old = self.estimate();
-                let held: Vec<u32> = self.rows.keys().copied().collect();
-                for i in held {
-                    self.heights.entry_or_insert(i, old);
-                }
-            }
+            // The rows held keep the heights they were given, those given
+            // at the old estimate too: only what differs from it is stored.
+            let held: Vec<(u32, f32)> = self
+                .rows
+                .keys()
+                .map(|i| (*i, self.heights.get(*i)))
+                .collect();
             self.heights.set_estimate(model.row_height);
+            for (i, height) in held {
+                self.heights.set(i, height);
+            }
         }
         self.model = Some(model);
         if estimate_changed {

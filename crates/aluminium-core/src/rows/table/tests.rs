@@ -851,6 +851,18 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
     }
 }
 
+/// A new estimate is for the rows whose heights are not known: the rows
+/// held keep theirs, those given at the old estimate too.
+fn a_new_estimate_leaves_the_heights_of_the_rows_held(p: TablePolicy) {
+    let mut t = table(p, 100, 24.0, 240.0);
+    t.put(T, vec![row(0, 1000, 24.0), row(1, 1001, 30.0)]);
+    t.put(T, vec![row(2, 1002, 40.0)]);
+    t.set_model(T, model(30.0, TableSelection::Multiple));
+    let heights: Vec<f32> = (0..4).map(|i| t.height_of(i)).collect();
+    assert_eq!(heights, [24.0, 30.0, 40.0, 30.0]);
+    assert_eq!(t.top_of(3), 94.0);
+}
+
 /// Every test above, once with each platform's policy.
 macro_rules! on_every_platform {
     ($($test:ident,)*) => {
@@ -893,4 +905,5 @@ on_every_platform! {
     scroll_to_a_row_not_held_aligns_again_once_it_comes,
     a_column_zero_wide_fills_the_rest_of_the_viewport,
     random_messages_leave_the_table_as_they_leave_a_plain_list,
+    a_new_estimate_leaves_the_heights_of_the_rows_held,
 }
