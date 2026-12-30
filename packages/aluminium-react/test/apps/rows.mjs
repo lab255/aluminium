@@ -1,7 +1,7 @@
 // One `List` with the props that the test gives it: `rows.mjs?strict` in
 // StrictMode, `rows.mjs?with=ui` its twin with signals.
 import { computed, run, RowStore, signal, ui } from 'aluminium';
-import { collected, log, offer, params } from './tools.mjs';
+import { log, offer, params, untilCollected } from './tools.mjs';
 
 const store = new RowStore();
 const chosen = signal(null);
@@ -145,13 +145,10 @@ if (params.get('with') === 'ui') {
     unmount: () => root.render(null),
     answer: (text) => void answer.resolve(text),
     rendered: () => rendered,
-    async kept() {
+    /** How many there were, and what there is still once at most `most` are left. */
+    async kept(most) {
       const { length } = refs;
-      for (let i = 0; i < 5; i++) {
-        collected();
-        await new Promise((done) => setTimeout(done, 5));
-        refs = refs.filter((r) => r.deref() !== undefined);
-      }
+      await untilCollected(() => (refs = refs.filter((r) => r.deref() !== undefined)).length <= most);
       return { of: length, kept: refs.length };
     },
   });
@@ -168,5 +165,5 @@ offer({
   severalChosen: () => severalChosen.peek(),
   store: (how, ...args) => void store[how](...args),
   rename: (index, name, more) => void store.update(index, (it) => ({ ...it, name, ...more })),
-  kept: () => api.kept(),
+  kept: (most) => api.kept(most),
 });

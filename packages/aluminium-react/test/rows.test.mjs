@@ -402,10 +402,10 @@ test('4: nothing is held after 10,000 rows have scrolled by, nor when the list g
   assert.deepEqual(await s.app('held'), start);
   assert.equal((await s.app('audit')).here, nodes);
   // Each row was asked for its accessory once for its record, and each time that it came on screen.
-  const { of, kept } = await s.app('kept');
+  const { of, kept } = await s.app('kept', 100);
   console.log(`     of ${of} elements ${kept} are in use`);
   assert.ok(of >= 11_000, String(of));
-  assert.ok(kept < 500, `${kept} of ${of} are kept`);
+  assert.ok(kept <= 100, `${kept} of ${of} are kept`);
   await sound(s);
   await s.app('set', { shown: false });
   assert.deepEqual(widgets(s), []);
