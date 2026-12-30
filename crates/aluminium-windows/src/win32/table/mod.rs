@@ -54,7 +54,7 @@ use aluminium_core::protocol::{
 
 use super::dispatch::apply_batch;
 use super::procs::class_proc;
-use super::state::Shared;
+use super::state::{Shared, State};
 use super::util::key;
 use crate::scroll_indicator::{Axis, ScrollIndicator, Wheel};
 use crate::table_model::{TableState, ROW_STEP_ROUNDS};
@@ -620,6 +620,35 @@ pub(super) fn host_origin(shared: &Shared, key: CellKey, dpi: u32) -> Option<(HW
         -((height * scale).round() as i32) - 4096
     };
     Some((t.body, (x * scale).round() as i32, y))
+}
+
+/// The widgets in the cells of table `id`, in reading order: those in the
+/// rows in view, if only in part.
+pub(super) fn hosted_in_view(shared: &Shared, st: &State, id: WidgetId) -> Vec<WidgetId> {
+    let place = |t: &Table, key: &CellKey| {
+        let view = t.state.visible()?;
+        let row = t.state.index_of(key.row)?;
+        let shown = row >= view.first && row - view.first < view.count;
+        let column = t.state.column_at(key.column)?;
+        shown.then_some((row, column, key.mount))
+    };
+    let hosted = |t: &Table| {
+        let of_cells = st.widgets.iter().filter_map(|(raw, w)| match w.parent {
+            NativeParent::TableCell(key) if key.table == id => {
+                Some((place(t, &key)?, WidgetId(*raw), w.parent))
+            }
+            _ => None,
+        });
+        let mut hosted: Vec<_> = of_cells.collect();
+        // One cell can have more than one, in the order they were placed.
+        hosted.sort_by_key(|(at, id, parent)| {
+            let order = st.top_order.get(parent);
+            let among = order.and_then(|order| order.iter().position(|o| o == id));
+            (*at, among, id.0)
+        });
+        hosted.into_iter().map(|(_, id, _)| id).collect()
+    };
+    read(shared, id, hosted).unwrap_or_default()
 }
 
 /// Move every host of table `id` to its row's place (after a scroll, an

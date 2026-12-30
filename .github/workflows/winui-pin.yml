@@ -1,0 +1,26 @@
+name: WinUI pin
+
+# Once a week: is there a newer Windows App SDK than the one an app ships
+# with this version of Aluminium? Microsoft does not patch the files beside
+# an app, so a fix reaches users only with a new pin. This job only reports,
+# in its summary and as a warning; it changes nothing.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/scripts
+            crates/aluminium-winui-setup/pin
+      - run: .github/scripts/test-winui-pin.sh
+      - run: .github/scripts/winui-pin.sh

@@ -375,7 +375,7 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
             return false;
         };
         let mut keyed = KeyTargets::default();
-        collect_key_targets(&st, NativeParent::Window(window), &mut keyed);
+        collect_key_targets(shared, &st, NativeParent::Window(window), &mut keyed);
         // While a modal surface is shown, only what is in reach counts.
         if let Some(reach) = reach(&st, window) {
             for found in [
@@ -427,9 +427,14 @@ struct KeyTargets {
 
 /// The visible, enabled push buttons and role surfaces under `parent`, in
 /// document order (the native sibling order, which equals it), depth
-/// first.
-fn collect_key_targets(st: &State, parent: NativeParent, out: &mut KeyTargets) {
-    for id in document_children(st, parent) {
+/// first. In a table, those in the rows in view.
+fn collect_key_targets(shared: &Shared, st: &State, parent: NativeParent, out: &mut KeyTargets) {
+    collect_among(shared, st, document_children(st, parent), out);
+}
+
+/// [`collect_key_targets`] of `siblings` and what is in them.
+fn collect_among(shared: &Shared, st: &State, siblings: Vec<WidgetId>, out: &mut KeyTargets) {
+    for id in siblings {
         let Some(w) = st.widgets.get(&id.0) else {
             continue;
         };
@@ -453,7 +458,13 @@ fn collect_key_targets(st: &State, parent: NativeParent, out: &mut KeyTargets) {
                     }
                 }
             }
-            WidgetKind::Scroll => collect_key_targets(st, NativeParent::ScrollContent(id), out),
+            WidgetKind::Scroll => {
+                collect_key_targets(shared, st, NativeParent::ScrollContent(id), out)
+            }
+            WidgetKind::Table => {
+                let hosted = super::table::hosted_in_view(shared, st, id);
+                collect_among(shared, st, hosted, out);
+            }
             WidgetKind::Surface => {
                 if w.clickable && w.key_equivalent.is_some() && w.a11y.themed.enabled {
                     out.equivalents.push(KeyButton {
@@ -469,7 +480,7 @@ fn collect_key_targets(st: &State, parent: NativeParent, out: &mut KeyTargets) {
                         role: w.button_role,
                     });
                 }
-                collect_key_targets(st, NativeParent::SurfaceContent(id), out)
+                collect_key_targets(shared, st, NativeParent::SurfaceContent(id), out)
             }
             _ => {}
         }

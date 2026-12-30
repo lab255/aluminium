@@ -649,7 +649,11 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
             .and_then(gtk4::prelude::RootExt::focus)
             .filter(|f| !in_menu(f))
             .or_else(|| editor.clone());
-        if let Some(focus) = focus {
+        // What is behind a dialog is not edited by way of the menu either.
+        let behind = |focus: &gtk4::Widget| {
+            window.is_some_and(|window| super::keys::is_behind_modal(shared, window, focus))
+        };
+        if let Some(focus) = focus.filter(|focus| !behind(focus)) {
             // Looks the action up on the focus widget and its ancestors:
             // `GtkText` and `GtkTextView` (and selectable labels, for copy
             // and select-all) install these.

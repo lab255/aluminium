@@ -12,7 +12,10 @@
 //! checks both against the system's protocol when the class is registered.
 
 use objc2::rc::Retained;
-use objc2::{sel, MainThreadMarker, MainThreadOnly};
+#[cfg(target_os = "ios")]
+use objc2::MainThreadOnly;
+use objc2::{sel, MainThreadMarker};
+#[cfg(target_os = "ios")]
 use objc2_core_foundation::CGRect;
 use objc2_foundation::NSObjectProtocol;
 use objc2_web_kit::WKWebViewConfiguration;
@@ -37,10 +40,14 @@ pub fn new_web_view(
         static CHECKED: std::sync::Once = std::sync::Once::new();
         CHECKED.call_once(ios::check_declaration);
     }
-    let view = WKWebView::alloc(mtm);
+    #[cfg(target_os = "macos")]
+    let view = history::new(mtm, configuration);
+    #[cfg(target_os = "ios")]
     // SAFETY: the designated initializer, on the main thread.
-    let view =
-        unsafe { WKWebView::initWithFrame_configuration(view, CGRect::default(), configuration) };
+    let view = unsafe {
+        let view = WKWebView::alloc(mtm);
+        WKWebView::initWithFrame_configuration(view, CGRect::default(), configuration)
+    };
     if cfg!(all(debug_assertions, feature = "web-inspector"))
         && view.respondsToSelector(sel!(setInspectable:))
     {
@@ -48,6 +55,82 @@ pub fn new_web_view(
         unsafe { view.setInspectable(true) };
     }
     view
+}
+
+#[cfg(target_os = "macos")]
+mod history {
+    //! A page's edits in an undo manager of the web view's own. WebKit puts
+    //! them in the window's otherwise, where an Undo with the focus elsewhere
+    //! (in a dialog over the page) takes them back.
+
+    use std::ffi::c_void;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{define_class, ffi, msg_send, MainThreadMarker, MainThreadOnly};
+    use objc2_core_foundation::CGRect;
+    use objc2_foundation::{NSObjectProtocol, NSUndoManager};
+    use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+
+    /// Its address is the key of the associated undo manager.
+    static KEY: u8 = 0;
+
+    fn key() -> *const c_void {
+        (&raw const KEY).cast()
+    }
+
+    define_class!(
+        // The undo manager is an associated object, not an ivar: WebKit asks
+        // for it in the view's `dealloc`, when ivars are gone.
+        // SAFETY: WKWebView has no subclassing requirements beyond its
+        // designated initializer; no `Drop` impl.
+        #[unsafe(super = WKWebView)]
+        #[thread_kind = MainThreadOnly]
+        #[name = "AluminiumWebView"]
+        struct AluWebView;
+
+        // SAFETY: `NSObjectProtocol` has no safety requirements.
+        unsafe impl NSObjectProtocol for AluWebView {}
+
+        impl AluWebView {
+            // SAFETY: overrides the NSResponder method with the same
+            // signature; the manager is returned autoreleased.
+            #[unsafe(method_id(undoManager))]
+            fn undo_manager(&self) -> Option<Retained<NSUndoManager>> {
+                let me: *const Self = self;
+                // SAFETY: the object is alive, and only `new` sets this key,
+                // to an undo manager.
+                unsafe {
+                    let manager = ffi::objc_getAssociatedObject(me.cast(), key());
+                    Retained::retain(manager.cast_mut().cast())
+                }
+            }
+        }
+    );
+
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        configuration: &WKWebViewConfiguration,
+    ) -> Retained<WKWebView> {
+        let this = AluWebView::alloc(mtm).set_ivars(());
+        let manager = NSUndoManager::new(mtm);
+        // SAFETY: WKWebView's designated initializer on the main thread; then
+        // the view is alive and keeps the manager.
+        unsafe {
+            let frame = CGRect::default();
+            let view: Retained<AluWebView> =
+                msg_send![super(this), initWithFrame: frame, configuration: configuration];
+            let to: *const AluWebView = &*view;
+            let value: *const NSUndoManager = &*manager;
+            ffi::objc_setAssociatedObject(
+                to.cast_mut().cast::<AnyObject>(),
+                key(),
+                value.cast_mut().cast::<AnyObject>(),
+                ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+            );
+            view.into_super()
+        }
+    }
 }
 
 #[cfg(target_os = "ios")]

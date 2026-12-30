@@ -1347,6 +1347,10 @@ On Windows, `alu.exe` embeds an application manifest declaring Windows 8
 and later (`crates/alu/alu.manifest`). An app with its own executable should
 do the same; see `crates/aluminium-windows/README.md`.
 
+`alu winui stage <dir>` puts Microsoft's WinUI runtime and a copy of
+`alu.exe` that can load it into a folder; [WINUI.md](WINUI.md) says what that
+is for, and that no backend uses it yet.
+
 ## Differences from the Rust API
 
 Both languages drive the same core — same reactive runtime, same flexbox

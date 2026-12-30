@@ -1177,6 +1177,41 @@ fn rows_scrolled_away_are_dropped_with_visible_and_kept_with_all() {
 }
 
 #[test]
+fn only_rows_in_view_answer_the_keys_of_their_buttons() {
+    use crate::protocol::{ButtonRole, Shortcut, WindowId};
+    use crate::Button;
+    let pressed = signal(Vec::<u32>::new());
+    let mut ui = run(macos(), 480.0, 200.0, move || {
+        Table::new(|| (0..30u32).collect(), |i: &u32| *i)
+            .build_rows(BuildRows::All)
+            .column(TableColumn::new("go", "Go", move |i: &u32| {
+                let i = *i;
+                Cell::view(move || {
+                    let button = Button::new("Go").role(ButtonRole::Default);
+                    let button = button.shortcut(Shortcut::new(Key::F(5), Modifiers::NONE));
+                    button.on_click(move || pressed.update(|all| all.push(i)))
+                })
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    let mut first = |offset: f64| {
+        ui.scroll_table_to_offset(table, offset);
+        pressed.set(Vec::new());
+        ui.press_key(WindowId(1), Key::F(5), Modifiers::NONE);
+        ui.press_key(WindowId(1), Key::Enter, Modifiers::NONE);
+        let row = |i| (ui.table(table).top_of(i), ui.table(table).height_of(i));
+        (pressed.get_untracked(), row(3))
+    };
+    let (keys, (top, height)) = first(0.0);
+    assert_eq!(keys, [0, 0]);
+    assert_eq!(first(top).0, [3, 3]);
+    // In part is in view.
+    assert_eq!(first(top + f64::from(height) - 1.0).0, [3, 3]);
+    assert_eq!(first(top + f64::from(height)).0, [4, 4]);
+}
+
+#[test]
 fn lookup_finds_rows_by_name_after_a_row_and_by_identifier() {
     let items = signal(vec![
         Vm {

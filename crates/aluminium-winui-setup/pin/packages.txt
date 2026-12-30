@@ -1,0 +1,10 @@
+# The Windows App SDK an app ships with this version of Aluminium: package,
+# version, SHA-512 of the .nupkg on nuget.org, SHA-256 of the list of classes in
+# it (runtimes-framework/package.appxfragment; WebView2's are in WinUI's list).
+# One line for each component WinUI needs, as Microsoft.WindowsAppSDK.WinUI's own dependencies name them.
+# Microsoft.WindowsAppSDK.Base has build rules only, nothing for a program.
+# After a change: docs/WINUI.md, "Moving the pin".
+Microsoft.WindowsAppSDK.Foundation 2.7.2 a410994417ad3493ed3adf9c9abe26ca95fd490ec898e1c645197fb7714c526b2791c8a54d9f9b1cb55cd9fb788e8e638a815b9887a29891ad4e47b2b706b545 ecedf5e9e2ae3631d1401d0d71438c98564cedbb6de75da350f1fac59ff8420f
+Microsoft.WindowsAppSDK.InteractiveExperiences 2.7.2 7d2d92e400bc5278cd64b6cf40ae46fc97634e30bac012c786906e222ac1e199b43dd01f40c53ab6a229ccb6e5f713b0f03e6755c3497ccfbe63c27f056430d5 2b7aafe88b6865e365f561a6747055b43841035701fea1750ed41c7eb67f2553
+Microsoft.WindowsAppSDK.WinUI 2.7.2 4d61c3d1966bffa39a1e6078cc975427f8620a9521a181ab32719d4a406c6b9e10fe3218e484b10777782eae05458df2fe0e01eb5236e0666034245d5830e3b2 733092d3dd2495ee98fb6cc30041b670fff45967bcd1b792003841edda979bfa
+Microsoft.Web.WebView2 1.0.3719.77 0a9abb1068228e208dd258354654d9b99711933ca8fd4494f5c1093123e1e851b83cb8e64c4a49e4d2ae26a434e8e36755501109c4cb7f7d488e3845254ac0a7 -
