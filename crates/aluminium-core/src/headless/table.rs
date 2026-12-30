@@ -518,7 +518,7 @@ impl HeadlessUi {
     }
 
     /// Look a row up (`LocateRow`); the answer is
-    /// [`HeadlessTable::located`] with the returned request id.
+    /// [`TableState::located`] with the returned request id.
     pub fn locate_row(&mut self, id: WidgetId, query: RowQuery) -> u64 {
         self.next_request += 1;
         let request = self.next_request;
