@@ -43,8 +43,8 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::{FocusRingBands, Theme};
 
-use super::appearance::{resolve, Palette};
 use super::behind::Behind;
+use super::palette::{resolve, Palette};
 use super::state::{Shared, State, WidgetData};
 use crate::logic::{ring_px, shadow_layers, shadow_ramp};
 
@@ -1330,7 +1330,7 @@ pub(super) fn stroke_px(
 /// The two strokes of Fluent's focus visual for `palette`: outer, inner.
 fn focus_colors(palette: Palette) -> (Rgba, Rgba) {
     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT};
-    let sys = super::appearance::sys_color;
+    let sys = super::palette::sys_color;
     match palette {
         // FocusStrokeColorOuter / Inner (Windows 11 light and dark).
         Palette::Light => (Rgba::new(0, 0, 0, 228), Rgba::new(255, 255, 255, 179)),
@@ -1475,7 +1475,7 @@ pub(super) fn toggle_colors(
     use windows::Win32::Graphics::Gdi::{
         COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
     };
-    let sys = |i| color(super::appearance::sys_color(i), 1.0);
+    let sys = |i| color(super::palette::sys_color(i), 1.0);
     let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
     let dark = look.palette == Palette::Dark;
     // The Windows 11 ToggleSwitch resources, light and dark.

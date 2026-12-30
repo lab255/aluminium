@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Rgba, WidgetId, WidgetKind};
 
-use super::appearance::{sys_color, Palette};
+use super::palette::{sys_color, Palette};
 use super::state::Shared;
 use super::util::colorref;
 use crate::scroll_indicator;
@@ -245,7 +245,7 @@ fn set_prop(hwnd: HWND, name: PCWSTR, value: isize) {
 /// The indicator's colour: `ControlStrongFillColorDefault` over the page.
 pub(super) fn color(palette: Palette) -> Rgba {
     use windows::Win32::Graphics::Gdi::COLOR_WINDOWTEXT;
-    let over = |c: Rgba| super::widgets::composite(c, palette.face());
+    let over = |c: Rgba| super::palette::composite(c, palette.face());
     match palette {
         Palette::Light => over(Rgba::new(0, 0, 0, 114)),
         Palette::Dark => over(Rgba::new(255, 255, 255, 139)),

@@ -263,7 +263,7 @@ fn a_checked_item_is_drawn_with_the_accent_and_follows_its_state() {
         .unwrap();
     driver.pump(SETTLE);
     let on = sample(&driver);
-    if !super::appearance::high_contrast() {
+    if !super::palette::high_contrast() {
         assert_eq!(off, face, "an unchecked button has no fill at rest");
     }
     assert_ne!(on, off, "a checked button is filled");

@@ -39,9 +39,9 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::{ThemePlace, TypeStyle};
 
-use super::appearance::{sys_color, Palette};
 use super::draw::Mark;
 use super::drawn_menu::{self, End, Purpose, Request};
+use super::palette::{sys_color, Palette};
 use super::state::{Shared, State};
 use super::util::{colorref, key, signed_x, signed_y};
 use crate::alert_layout::Area;

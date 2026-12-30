@@ -24,11 +24,10 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{CornerRadii, NativeParent, Rgba, WidgetId, WidgetKind};
 
-use super::appearance::{resolve, Palette};
 use super::draw::{inside as inset, radii_px, ChildShadow, Clip};
+use super::palette::{composite, resolve, Palette};
 use super::state::{Shared, State, WidgetData};
 use super::util::colorref;
-use super::widgets::composite;
 use crate::logic::to_px;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};

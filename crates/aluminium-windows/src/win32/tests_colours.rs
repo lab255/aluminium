@@ -11,8 +11,8 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-use super::appearance::{high_contrast, sys_color, Palette};
 use super::driver::Win32TestDriver;
+use super::palette::{high_contrast, sys_color, Palette};
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_primitives::capture;
 use crate::logic::contrast_ratio;
@@ -171,7 +171,7 @@ fn check_placeholder(driver: &Win32TestDriver, edit: HWND, palette: Palette, wha
     // The field's own fill, at the client area's top-left corner.
     let fill = rgba(pixels[((r.top + 1) * w + r.left + 1) as usize]);
     let (ink, ratio) = strongest(w, &pixels, r, fill);
-    let want = super::widgets::composite(super::placeholder::color(palette), fill);
+    let want = super::palette::composite(super::placeholder::color(palette), fill);
     assert!(
         ratio >= 4.5,
         "{what}, {palette:?}: the placeholder {ink:?} on {fill:?} is {ratio:.2}:1"
@@ -281,8 +281,8 @@ fn a_disabled_fields_placeholder_is_dimmer_than_an_enabled_ones() {
             // W6-S2b: painted, the enabled placeholder is WindowText and
             // the disabled one GrayText.
             use windows::Win32::Graphics::Gdi::{COLOR_GRAYTEXT, COLOR_WINDOWTEXT};
-            let text = super::widgets::composite(sys_color(COLOR_WINDOWTEXT), on_fill);
-            let gray = super::widgets::composite(sys_color(COLOR_GRAYTEXT), fill);
+            let text = super::palette::composite(sys_color(COLOR_WINDOWTEXT), on_fill);
+            let gray = super::palette::composite(sys_color(COLOR_GRAYTEXT), fill);
             assert!(
                 near(on_ink, text, 24),
                 "the enabled placeholder is {on_ink:?}, want WindowText {text:?}"
@@ -292,7 +292,7 @@ fn a_disabled_fields_placeholder_is_dimmer_than_an_enabled_ones() {
                 "the disabled placeholder is {got:?}, want GrayText {gray:?}"
             );
         }
-        let want = super::widgets::composite(super::placeholder::disabled_color(palette), fill);
+        let want = super::palette::composite(super::placeholder::disabled_color(palette), fill);
         assert!(
             near(got, want, 24),
             "{palette:?}: the disabled placeholder is {got:?}, want {want:?} on {fill:?}"
@@ -346,7 +346,7 @@ fn a_contrast_theme_draws_dividers_and_placeholders_in_gray_text() {
         let [fill, _, placeholder] = super::command_bar::field_colors(hc, false, false, enabled);
         assert_eq!(
             placeholder,
-            super::widgets::composite(want, fill),
+            super::palette::composite(want, fill),
             "the search field's placeholder, enabled {enabled}"
         );
     }

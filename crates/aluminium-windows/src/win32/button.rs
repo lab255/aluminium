@@ -38,12 +38,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_THEMECHANGED, WM_UPDATEUISTATE, WS_VISIBLE,
 };
 
-use super::appearance::{sys_color, system_rgba, Palette};
 use super::comctl::comctl32;
 use super::draw::{paint_button, ButtonPaint};
+use super::palette::{composite, sys_color, system_rgba, Palette};
 use super::procs::{focus_cues_shown, guarded};
 use super::state::Shared;
-use super::widgets::{composite, get_window_text};
+use super::widgets::get_window_text;
 
 const BST_PUSHED: usize = 0x4;
 const BST_FOCUS: usize = 0x8;

@@ -75,13 +75,12 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::ReturnKey;
 
-use super::appearance::{sys_color, Palette};
 use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::draw::Mark;
 use super::keyboard::KeyRoute;
+use super::palette::{composite, sys_color, Palette};
 use super::state::{Shared, State};
 use super::util::{colorref, hiword_w, loword_w, signed_x, signed_y, wide};
-use super::widgets::composite;
 use crate::alert_layout::Area;
 use crate::command_bar_logic::{
     self as logic, BarLayout, Look, MenuEntry, Move, Reveal, Slot, BAR_HEIGHT, BUTTON_HEIGHT,

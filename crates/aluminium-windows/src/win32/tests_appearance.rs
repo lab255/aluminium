@@ -7,10 +7,11 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, WidgetKind, WindowId};
 
-use super::appearance::{high_contrast, system_rgba, Palette, DARK_CONTROL, DARK_FACE, DARK_TEXT};
 use super::driver::Win32TestDriver;
+use super::palette::{
+    composite, high_contrast, system_rgba, Palette, DARK_CONTROL, DARK_FACE, DARK_TEXT,
+};
 use super::tests::{native, nth, serial, start, SETTLE};
-use super::widgets::composite;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -280,7 +281,7 @@ fn a_short_setting_name_is_read_no_further_than_its_terminator() {
 
 #[test]
 fn a_new_accent_colour_restyles_while_the_palette_stays() {
-    use super::appearance::ACCENT_OVERRIDE;
+    use super::palette::ACCENT_OVERRIDE;
     use super::util::wide;
     use windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE;
     let _serial = serial();

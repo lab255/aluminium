@@ -41,12 +41,12 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::{MenuItemLook, MenuLook, ThemePlace, TypeStyle};
 
-use super::appearance::{self, Palette};
+use super::appearance;
 use super::draw::{paint_marks, Mark};
 use super::driver::MenuPick;
+use super::palette::{self, composite, Palette};
 use super::state::Shared;
 use super::util::{colorref, key, signed_x, signed_y, wheel_delta, wide};
-use super::widgets::composite;
 use crate::alert_layout::Area;
 use crate::drawn_menu_logic::{
     self as logic, item_of, submenu_of, Anchor, Canvas, Layout, Move, RowKind, Shadow, Spot, View,
@@ -613,7 +613,7 @@ fn look_of(shared: &Shared, purpose: &Purpose) -> Option<Look> {
             let theme = shared.core.theme_at(ThemePlace::App)?;
             (
                 theme.in_appearance(appearance).menu(),
-                appearance::palette_for(appearance),
+                palette::palette_for(appearance),
             )
         }
     };
@@ -629,8 +629,8 @@ fn colors(look: &MenuLook, palette: Palette) -> Colors {
     let over = |color: ColorValue, under: Rgba| {
         let color = match color {
             ColorValue::Rgba(rgba) => rgba,
-            ColorValue::System(system) => appearance::system_rgba(system, palette),
-            other => appearance::resolve(other, palette),
+            ColorValue::System(system) => palette::system_rgba(system, palette),
+            other => palette::resolve(other, palette),
         };
         composite(color, under)
     };
@@ -707,7 +707,7 @@ fn shadow_of(open: &Open) -> Option<Shadow> {
     let shadow = open.look.menu.shadow.as_ref()?;
     let color = match shadow.color {
         ColorValue::Rgba(c) => c,
-        other => appearance::resolve(other, open.look.palette),
+        other => palette::resolve(other, open.look.palette),
     };
     Some(Shadow {
         dx: to_px(shadow.offset_x, open.dpi),

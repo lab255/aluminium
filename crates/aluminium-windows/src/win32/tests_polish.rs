@@ -17,9 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_MOUSEWHEEL,
 };
 
-use super::appearance::high_contrast;
 use super::driver::Win32TestDriver;
 use super::list_focus::client_in;
+use super::palette::high_contrast;
 use super::table::tests::rows_window;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::Shot;
@@ -250,7 +250,7 @@ fn thumb_from_right(shot: &Shot, y: i32) -> i32 {
 
 /// The columns of the thumb along row `y`, near the right edge.
 fn thumb(shot: &Shot, y: i32) -> impl Iterator<Item = i32> + '_ {
-    let color = super::overlay_scroll::color(super::appearance::Palette::Light);
+    let color = super::overlay_scroll::color(super::palette::Palette::Light);
     let color = u32::from_be_bytes([0, color.r, color.g, color.b]);
     (shot.w - (16.0 * shot.scale) as i32..shot.w)
         .filter(move |x| apart(shot.at(*x, y), color) <= 12)

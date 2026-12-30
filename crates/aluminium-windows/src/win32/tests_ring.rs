@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetClientRect, IsWindowVisible, WindowFromPoint,
 };
 
-use super::appearance::high_contrast;
 use super::driver::Win32TestDriver;
+use super::palette::high_contrast;
 use super::tests::{screen_rect, serial, SETTLE};
 use super::tests_buttons::{on_screen, Shot};
 use super::tests_primitives::focus_cues;

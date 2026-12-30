@@ -1640,7 +1640,7 @@ fn a_focused_surface_shows_the_fluent_focus_visual_for_keyboard_focus() {
 /// track with the thumb at the left when off; toggling moves between them.
 #[test]
 fn a_switch_draws_as_a_fluent_toggle_switch() {
-    use super::appearance::{Palette, ACCENT_OVERRIDE};
+    use super::palette::{Palette, ACCENT_OVERRIDE};
     let _serial = serial();
     let accent = Rgba::rgb(200, 30, 30);
     ACCENT_OVERRIDE.with(|a| a.set(Some(accent)));
@@ -1657,7 +1657,7 @@ fn a_switch_draws_as_a_fluent_toggle_switch() {
         Palette::of(&st, W)
     };
     let on_fill = if palette == Palette::Dark {
-        super::widgets::composite(Rgba::new(255, 255, 255, 102), accent)
+        super::palette::composite(Rgba::new(255, 255, 255, 102), accent)
     } else {
         accent
     };

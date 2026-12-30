@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetWindowRect, IsWindowVisible, GA_PARENT, GA_ROOT,
 };
 
-use super::appearance::Palette;
 use super::draw::Ring;
+use super::palette::Palette;
 use super::state::{Shared, State, WidgetData};
 use super::util::key;
 use crate::logic::to_px;

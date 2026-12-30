@@ -17,9 +17,9 @@ use aluminium_core::theme::{
     focused_row, row_inset, ControlState, FocusRow, Space, TextRole, ThemePlace, ThemeSnapshot,
 };
 
-use super::super::appearance::{resolve, Palette};
 use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
 use super::super::drawn_menu::{make_font, Font};
+use super::super::palette::{resolve, Palette};
 use super::super::state::Shared;
 use super::super::util::colorref;
 use super::Table;
@@ -607,7 +607,7 @@ pub(super) enum RingAt {
 fn ring(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32) -> Ring {
     let on = super::read(shared, id, |t| t.state.look.as_ref().map(|l| l.background)).flatten();
     let on = on.map_or(palette.face(), |c| {
-        super::super::widgets::composite(resolve(c, palette), palette.face())
+        super::super::palette::composite(resolve(c, palette), palette.face())
     });
     Ring::of(shared, id, palette, dpi, on)
 }

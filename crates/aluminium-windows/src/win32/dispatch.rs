@@ -10,7 +10,7 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::AluError;
 
-use super::appearance::{apply_backdrop, update_window, Palette};
+use super::appearance::{apply_backdrop, update_window};
 use super::dialogs;
 use super::focus::{
     apply_focus_request, apply_window_focus_requests, bring_to_front, next_focus_event,
@@ -19,6 +19,7 @@ use super::focus::{
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
 use super::menus;
 use super::order::place;
+use super::palette::Palette;
 use super::procs::wake_loop;
 use super::state::{Shared, WindowData};
 use super::transactions;

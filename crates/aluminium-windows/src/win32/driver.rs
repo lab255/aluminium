@@ -1971,7 +1971,7 @@ impl Win32TestDriver {
     ) -> Option<aluminium_core::Rgba> {
         let st = self.session.shared.state.borrow();
         let palette = st.windows.get(&window.0)?.palette;
-        Some(super::appearance::resolve(
+        Some(super::palette::resolve(
             aluminium_core::protocol::ColorValue::System(color),
             palette,
         ))

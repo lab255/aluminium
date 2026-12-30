@@ -6,17 +6,18 @@ use std::rc::Rc;
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
     ButtonRole, ButtonStyle, CornerRadii, Event, Figures, FontFamily, ImageFit, LinearGradient,
-    NativeParent, PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId,
+    NativeParent, PointerMask, Prop, Rect, ScrollBars, Size, TextAlign, Truncation, WidgetId,
     WidgetKind,
 };
 use aluminium_core::AluError;
 
 use super::a11y;
-use super::appearance::{resolve, theme_subtree, Palette};
+use super::appearance::theme_subtree;
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
 use super::order::place;
+use super::palette::{composite, resolve, Palette};
 use super::pointer::hover_prop_changed;
 use super::state::{
     A11yData, ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData,
@@ -1382,17 +1383,6 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
             Some(LPARAM(end as isize)),
         );
     }
-}
-
-/// `top` composited over an opaque `under`.
-pub(super) fn composite(top: Rgba, under: Rgba) -> Rgba {
-    let a = u32::from(top.a);
-    let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
-    Rgba::rgb(
-        mix(top.r, under.r),
-        mix(top.g, under.g),
-        mix(top.b, under.b),
-    )
 }
 
 /// Recompute a Surface's colour over its parents' and a brush of it, then

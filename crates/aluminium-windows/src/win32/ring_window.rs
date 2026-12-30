@@ -23,10 +23,10 @@ use std::rc::Rc;
 use aluminium_core::protocol::{CornerRadii, NativeParent, Rect, Rgba, WidgetId, WidgetKind};
 use aluminium_core::theme::{rings_its_parts, Band, ThemePlace};
 
-use super::appearance::Palette;
 use super::behind::Behind;
 use super::draw::{Mark, Ring};
 use super::list_focus::Px;
+use super::palette::Palette;
 use super::state::{Shared, State, WidgetData};
 use super::util::key;
 use crate::logic::ring_cover;

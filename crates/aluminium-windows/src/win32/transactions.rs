@@ -33,8 +33,8 @@ use aluminium_core::protocol::{
     AnimationCurve, ColorValue, CornerRadii, Prop, Rect, Rgba, Shadow, Stroke, WidgetId,
 };
 
-use super::appearance::{resolve, Palette};
 use super::frames::{apply_frame, flush_frames};
+use super::palette::{resolve, Palette};
 use super::state::{Shared, State, WidgetData};
 use super::widgets::apply_prop;
 use crate::logic::{curve_progress, lerp, lerp_u8};

@@ -33,8 +33,8 @@ use aluminium_core::protocol::{
     Underline, WidgetId, PAINT_CURSOR, PAINT_DEFAULT, PAINT_SELECTION, PAINT_SELECTION_UNFOCUSED,
 };
 
-use super::super::appearance::{resolve, Palette};
 use super::super::draw::{self, Mark};
+use super::super::palette::{resolve, Palette};
 use super::super::state::Shared;
 use super::super::util::colorref;
 use super::{Before, Grid};

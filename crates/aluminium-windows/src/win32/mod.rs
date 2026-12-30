@@ -20,6 +20,7 @@
 //! * `frames` — frames and scrolling.
 //! * `behind` — what lies behind a child window, so it can paint it.
 //! * `images` — WIC decoding for `Image`.
+//! * `buffer` — painting into a bitmap first.
 //! * `text` — fonts and the text measurer.
 //! * `procs` and `subclass` — window procedures and `EDIT` subclasses.
 //! * `order` — native sibling order (z-order = document order).
@@ -31,7 +32,8 @@
 //! * `menus` — the menu bar, menu shortcuts and context menus.
 //! * `lifecycle` — the waker, logoff and shutdown, the broadcast window.
 //! * `environment` — motion, contrast, accent and text-size settings.
-//! * `appearance` — light/dark, high contrast, system colours, Mica.
+//! * `appearance` — light/dark and high contrast of a window, Mica;
+//!   `palette` — the colours of each.
 //! * `tooltip` and `a11y` — tooltips and accessibility annotations;
 //!   `uia` dumps the UI Automation tree for the test driver.
 //! * `util` — unit and string conversions.
@@ -93,6 +95,7 @@ mod metrics;
 mod notices;
 mod order;
 mod overlay_scroll;
+mod palette;
 mod placeholder;
 mod pointer;
 mod procs;
@@ -381,10 +384,10 @@ impl Session {
                 notes: Vec::new(),
                 closed_windows: Default::default(),
                 // SAFETY: plain GDI object creation; owned by the state.
-                light_face_brush: unsafe { CreateSolidBrush(colorref(appearance::LIGHT_FACE)) },
+                light_face_brush: unsafe { CreateSolidBrush(colorref(palette::LIGHT_FACE)) },
                 // SAFETY: as above.
-                dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
-                dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
+                dark_face_brush: unsafe { CreateSolidBrush(colorref(palette::DARK_FACE)) },
+                dark_control_brush: unsafe { CreateSolidBrush(colorref(palette::DARK_CONTROL)) },
                 brushes: Default::default(),
                 shadowed: HashMap::new(),
                 snapshots: Default::default(),

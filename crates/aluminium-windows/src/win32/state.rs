@@ -20,9 +20,9 @@ use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Accessibility::IAccPropServices;
 
-use super::appearance::Palette;
 use super::dialogs::PendingDialog;
 use super::images::CachedImage;
+use super::palette::Palette;
 use crate::logic::WheelAccumulator;
 
 // ---------------------------------------------------------------------------

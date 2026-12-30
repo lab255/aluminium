@@ -50,11 +50,10 @@ use aluminium_core::protocol::{
 };
 
 use super::alerts::{self, Answering, PendingAlert, FIRST_BUTTON};
-use super::appearance::{sys_color, Palette};
 use super::draw::{paint_marks, Mark};
+use super::palette::{composite, sys_color, Palette};
 use super::state::Shared;
 use super::util::wide;
-use super::widgets::composite;
 use crate::alert_layout::{
     card_layout, Area, CardLayout, Text, CHECK_BOX, CHECK_LABEL_GAP, CORNER,
 };
@@ -2119,7 +2118,7 @@ mod wave5_look_tests {
 
     #[test]
     fn dark_accent_fills_match_the_alerts_default_button() {
-        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
+        use super::super::palette::{system_rgba, ACCENT_OVERRIDE};
         use aluminium_core::protocol::SystemColor;
         // A fixed seed, Windows' default blue, not the machine's accent
         // (review r1 minor: the result followed the runner's setting).
@@ -2140,7 +2139,7 @@ mod wave5_look_tests {
     /// that fill.
     #[test]
     fn text_on_the_dark_accent_fill_reads_whatever_the_accent() {
-        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
+        use super::super::palette::{system_rgba, ACCENT_OVERRIDE};
         use aluminium_core::protocol::SystemColor;
         for seed in [
             Rgba::rgb(0, 120, 212),

@@ -32,11 +32,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::command_bar_logic::Slot;
 
-use super::appearance::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
 use super::button::button_proc;
 use super::comctl::comctl32;
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
+use super::palette::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
 use super::procs::focus_cues_shown;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_command_bar::{bar_app, item, Log};

@@ -30,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PRINTCLIENT, WM_TIMER,
 };
 
-use super::appearance::{sys_color, Palette};
 use super::comctl::comctl32;
 use super::draw::{color, point, rounded_path, with_target};
+use super::palette::{sys_color, Palette};
 use super::procs::{color_behind, guarded, palette_at};
 use super::state::Shared;
 

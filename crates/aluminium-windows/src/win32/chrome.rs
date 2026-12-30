@@ -534,7 +534,7 @@ fn caption_message(
         WM_PRINTCLIENT => {
             // SAFETY: plain query.
             let active = unsafe { GetActiveWindow() } == top;
-            let glyph = super::appearance::title_text_color(palette, active);
+            let glyph = super::palette::title_text_color(palette, active);
             let all = caption_rect(top, dpi);
             let hdc = HDC(wparam.0 as *mut c_void);
             // SAFETY: the caller's DC for this message; its origin is
@@ -550,7 +550,7 @@ fn caption_message(
         WM_PAINT => {
             // SAFETY: plain query.
             let active = unsafe { GetActiveWindow() } == top;
-            let glyph = super::appearance::title_text_color(palette, active);
+            let glyph = super::palette::title_text_color(palette, active);
             let all = caption_rect(top, dpi);
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: this is the window's WM_PAINT; the DC is released by
@@ -790,13 +790,13 @@ fn set_button_state(
 
 /// A caption button's fill and glyph colour in `palette`, over `face`.
 fn button_colors(
-    palette: super::appearance::Palette,
+    palette: super::palette::Palette,
     face: Rgba,
     hit: u32,
     state: CaptionButtons,
     glyph: Rgba,
 ) -> (Rgba, Rgba) {
-    use super::widgets::composite;
+    use super::palette::composite;
     let pressed = state.pressed == Some(hit) && state.hover == Some(hit);
     let hover = state.hover == Some(hit);
     if hit == HTCLOSE && (pressed || hover) {
@@ -841,7 +841,7 @@ fn paint_buttons(
     hwnd: HWND,
     hdc: HDC,
     dpi: u32,
-    palette: super::appearance::Palette,
+    palette: super::palette::Palette,
     state: CaptionButtons,
     glyph: Rgba,
 ) {
@@ -862,7 +862,7 @@ fn paint_buttons(
                 // Disabled: no hover or press, the glyph at WinUI's
                 // disabled opacity.
                 let faded = Rgba::new(glyph.r, glyph.g, glyph.b, 92);
-                (face, super::widgets::composite(faded, face))
+                (face, super::palette::composite(faded, face))
             };
             let brush = CreateSolidBrush(colorref(fill));
             FillRect(hdc, &rect, brush);
@@ -907,14 +907,14 @@ pub(super) fn paint_band(shared: &Shared, hwnd: HWND, hdc: HDC, active: bool) {
             .windows
             .get(&id.0)
             .map(|w| w.palette)
-            .unwrap_or(super::appearance::Palette::Light);
+            .unwrap_or(super::palette::Palette::Light);
         let state = st
             .windows
             .get(&id.0)
             .map(|w| w.caption_buttons)
             .unwrap_or_default();
         (
-            super::appearance::title_text_color(palette, active),
+            super::palette::title_text_color(palette, active),
             dpi,
             palette,
             state,

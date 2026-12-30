@@ -15,9 +15,9 @@ use windows::Win32::Graphics::Gdi::{
     RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
 };
 
-use super::appearance::high_contrast;
 use super::driver::Win32TestDriver;
 use super::list_focus::client_in;
+use super::palette::high_contrast;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::{click_on, on_screen, use_contrast_theme, Restore, Shot};
 use super::tests_primitives::focus_cues;
