@@ -1050,7 +1050,7 @@ impl TableState {
     // ---- input -----------------------------------------------------------
 
     /// Before a click dispatches anything (the focus first): remember the
-    /// row it is of. A first click forgets the row clicked before.
+    /// row it is of.
     pub fn set_clicked(&mut self, index: u32) {
         if index < self.count {
             self.clicked = Some(ClickedRow {
@@ -1060,15 +1060,21 @@ impl TableState {
         }
     }
 
-    /// The `count`th click of a series is of the row at `index`: remember it
-    /// ([`Self::set_clicked`]), and return which click of a series on this
-    /// row it is. A double click is two clicks of one row: 0 if the row is
-    /// not the one clicked before it, which the first click's handlers may
-    /// have moved away or removed.
-    pub fn click_of(&mut self, index: u32, count: u32) -> u32 {
-        let another = count > 1 && self.clicked.is_some() && self.clicked_now() != Some(index);
+    /// The `count`th press of a series is on the row at `index`: remember
+    /// it ([`Self::set_clicked`]), and return which press of a series on
+    /// this row it is. One on no row (`None`) forgets the row pressed
+    /// before.
+    ///
+    /// A platform counts by place and time, but a double click is two
+    /// clicks of one row. So this is 0 if the press before was not on this
+    /// row: it was on blank space, or its handlers moved its row away or
+    /// removed it.
+    pub fn click_of(&mut self, index: impl Into<Option<u32>>, count: u32) -> u32 {
+        let (index, before) = (index.into(), self.clicked_now());
+        self.clicked = None;
+        let Some(index) = index else { return 0 };
         self.set_clicked(index);
-        if another {
+        if count > 1 && before != Some(index) {
             0
         } else {
             count

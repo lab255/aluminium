@@ -121,9 +121,8 @@ pub struct RowStepReport {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RowPress {
     table: WidgetId,
-    /// The revision, the index and, unless it was a placeholder, the id.
-    row: (u64, u32, Option<RowId>),
     modifiers: Modifiers,
+    /// Which click of a series on this row it is; 0 for none.
     count: u32,
 }
 
@@ -648,7 +647,7 @@ impl HeadlessUi {
     }
 
     /// The row a press at `at` in the window starts on, if `id` is a table
-    /// with a row there. A first click forgets the row clicked before it.
+    /// with a row there. The table remembers it, or that there was none.
     pub(super) fn row_press(
         &mut self,
         id: WidgetId,
@@ -656,13 +655,10 @@ impl HeadlessUi {
         modifiers: Modifiers,
         count: u32,
     ) -> Option<RowPress> {
-        let index = self.row_under(id, at)?;
-        if count < 2 {
-            self.table_mut(id).forget_clicked();
-        }
-        Some(RowPress {
+        let index = self.row_under(id, at);
+        let count = self.tables.get_mut(&id)?.click_of(index, count);
+        index.map(|_| RowPress {
             table: id,
-            row: (self.table(id).revision, index, self.row_id(id, index)),
             modifiers,
             count,
         })
@@ -673,20 +669,12 @@ impl HeadlessUi {
     /// clicks of one row: the second does not activate another row that the
     /// first click's handlers brought there, it only selects it.
     pub(super) fn release_row(&mut self, press: RowPress, at: (f32, f32)) {
-        let RowPress { table, row, .. } = press;
+        let RowPress { table, .. } = press;
         let Some(index) = self.row_under(table, at) else {
             return;
         };
-        // A row put or edited meanwhile is known by its id; a placeholder
-        // only by its place at the same revision.
-        let id = self.row_id(table, index);
-        let same = match row {
-            (_, _, Some(pressed)) => id == Some(pressed),
-            (revision, pressed, None) => (revision, pressed) == (self.table(table).revision, index),
-        };
-        if same {
-            let count = self.table_mut(table).click_of(index, press.count);
-            self.click_row_counted(table, press.modifiers, count);
+        if self.table(table).clicked_now() == Some(index) {
+            self.click_row_counted(table, press.modifiers, press.count);
         }
     }
 

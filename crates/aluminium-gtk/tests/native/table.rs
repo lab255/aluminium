@@ -62,6 +62,10 @@ pub const CASES: &[Case] = &[
         a_double_click_is_two_clicks_of_one_row,
     ),
     (
+        "table_a_press_on_blank_space_is_no_first_click",
+        a_press_on_blank_space_is_no_first_click,
+    ),
+    (
         "table_a_hosted_field_keeps_text_focus_and_preedit_out_of_view",
         a_hosted_field_keeps_text_focus_and_preedit_out_of_view,
     ),
@@ -587,6 +591,65 @@ fn a_double_click_is_two_clicks_of_one_row() {
         assert_eq!(*activated.borrow(), expected, "removed: {removed}");
         assert_eq!(selection(&d, id), (vec![range(5, 1)], Some(5)));
     }
+}
+
+/// `count` rows whose activations go to `activated`, and their signal.
+fn activating(
+    count: u32,
+    activation: Activation,
+    activated: &Rc<RefCell<Vec<u32>>>,
+) -> (GtkTestDriver, Signal<Vec<u32>>) {
+    let heard = activated.clone();
+    let list = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+    let given = list.clone();
+    let d = boot(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..count).collect::<Vec<_>>());
+                *given.borrow_mut() = Some(rows);
+                let heard = heard.clone();
+                Table::new(move || rows.get(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .selection(signal(None::<u32>))
+                    .activation(activation)
+                    .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let rows = list.borrow().expect("built");
+    (d, rows)
+}
+
+/// A press on the blank space below the rows, and rows come under the
+/// pointer before the next one: GTK counts two, the row was clicked once.
+fn a_press_on_blank_space_is_no_first_click() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let (mut d, rows) = activating(1, Activation::DoubleClick, &activated);
+    let id = table_of(&d);
+    let settings = gtk4::Settings::default().expect("settings");
+    let usual = settings.gtk_double_click_time();
+    settings.set_gtk_double_click_time(10_000);
+    let view = d.table_scrolled(id).unwrap();
+    let click = |d: &mut GtkTestDriver| {
+        d.pointer_move_over(view.upcast_ref(), 12.0, 115.0).unwrap();
+        d.pointer_button(1, true).unwrap();
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+    };
+    click(&mut d);
+    assert_eq!(selection(&d, id), (vec![], None), "it was on a row");
+    rows.set((0..12).collect());
+    d.flush();
+    d.pump(SETTLE);
+    click(&mut d);
+    settings.set_gtk_double_click_time(usual);
+    let row = selection(&d, id).1.expect("the second click hit no row");
+    assert_eq!(*activated.borrow(), [0u32; 0], "row {row} was clicked once");
 }
 
 // ---------------------------------------------------------------------------

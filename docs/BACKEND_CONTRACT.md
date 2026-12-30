@@ -3270,6 +3270,10 @@ the viewport's top, in `f64`, never sent) and restores it after every edit
 or height change; `AnchorRule` overrides it for one edit. Offsets are
 computed in `f64`; the protocol sends indexes, never offsets.
 
+**Clicks.** A double click is two clicks of one row, whatever the platform
+counts by place and time: a first press on blank space, or on a row that its
+handlers moved or removed, does not count for the row that is there next.
+
 **Return.** A focused table claims plain Return only while `TableActivates`
 is true; otherwise the key goes on to the default button. The core updates
 the prop in the batch that changes it, so the backend never asks.

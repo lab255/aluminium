@@ -47,6 +47,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_double_click_is_two_clicks_of_one_row,
     ),
     (
+        "table::a_press_on_blank_space_is_no_first_click",
+        a_press_on_blank_space_is_no_first_click,
+    ),
+    (
         "table::a_double_click_in_a_composed_list_is_two_clicks_of_one_row",
         a_double_click_in_a_composed_list_is_two_clicks_of_one_row,
     ),
@@ -468,6 +472,67 @@ fn a_double_click_is_two_clicks_of_one_row() {
     click_nth(&mut d, id, 5, 2);
     assert_eq!(*activated.borrow(), [3], "it activated the row that came");
     assert_eq!(d.table_selection(id).unwrap().lead, Some(5));
+}
+
+/// A press on the blank space below the rows, and a row comes under the
+/// pointer before the next one: AppKit counts two, the row was clicked once.
+fn a_press_on_blank_space_is_no_first_click() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let heard = activated.clone();
+    let list = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+    let given = list.clone();
+    let mut d = driver(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..4u32).collect::<Vec<_>>());
+                *given.borrow_mut() = Some(rows);
+                let heard = heard.clone();
+                Table::new(move || rows.get(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .selection(signal(None::<u32>))
+                    .activation(Activation::DoubleClick)
+                    .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    make_key(&mut d, W);
+    let table = table_view(&d, id);
+    let rect = table.rectOfRow(3);
+    let at = table.convertPoint_toView(
+        NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0),
+        None,
+    );
+    let content = d.window(W).unwrap().contentView().unwrap();
+    let (x, y) = (at.x as f32, (content.frame().size.height - at.y) as f32);
+    let rows = list.borrow().expect("built");
+    let set = |d: &mut MacosTestDriver, count: u32| {
+        rows.set((0..count).collect());
+        let batch = d.core().flush();
+        d.apply(batch);
+        d.run_for(SETTLE);
+        assert_eq!(table.numberOfRows(), count as isize);
+    };
+    let press = |d: &mut MacosTestDriver, count: u32| {
+        d.pointer_down_with(W, x, y, PointerButton::Primary, Modifiers::NONE, count)
+            .unwrap();
+        d.pointer_up(W, x, y, PointerButton::Primary).unwrap();
+        d.pump(SETTLE);
+    };
+    set(&mut d, 3);
+    press(&mut d, 1);
+    set(&mut d, 4);
+    press(&mut d, 2);
+    assert_eq!(d.table_selection(id).unwrap().lead, Some(3), "it selects");
+    assert_eq!(*activated.borrow(), [0u32; 0], "it was clicked once");
+    press(&mut d, 1);
+    press(&mut d, 2);
+    assert_eq!(*activated.borrow(), [3]);
 }
 
 /// The same in a list whose rows are views: there too AppKit counts the

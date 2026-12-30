@@ -50,9 +50,8 @@ const MK_CONTROL: usize = 0x8;
 /// A primary press on a row, until its release.
 pub(in super::super) struct RowPress {
     pub(super) index: u32,
-    revision: u64,
-    row: Option<RowId>,
     modifiers: Modifiers,
+    /// Which click of a series on this row it is; 0 for none.
     count: u32,
 }
 
@@ -572,15 +571,10 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
     let modifiers = modifiers_of(wparam);
     let pressed = with(shared, id, |t| {
         let count = t.clicks.press(time, (x, y), 0, limits);
-        let index = row_at_px(t, y, dpi)?;
-        // A first click forgets the row clicked before it.
-        if count < 2 {
-            t.state.forget_clicked();
-        }
+        let index = row_at_px(t, y, dpi);
+        let count = t.state.click_of(index, count);
         t.press = Some(RowPress {
-            index,
-            revision: t.state.revision,
-            row: t.state.row(index).map(|r| r.id),
+            index: index?,
             modifiers,
             count,
         });
@@ -608,16 +602,7 @@ fn body_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
             return None;
         }
         let index = row_at_px(t, y, dpi)?;
-        // A row put or edited meanwhile is known by its id; a placeholder
-        // only by its place at the same revision.
-        let same = match press.row {
-            Some(pressed) => t.state.row(index).map(|r| r.id) == Some(pressed),
-            None => (press.revision, press.index) == (t.state.revision, index),
-        };
-        if !same {
-            return None;
-        }
-        Some((press.modifiers, t.state.click_of(index, press.count)))
+        (t.state.clicked_now() == Some(index)).then_some((press.modifiers, press.count))
     })
     .flatten();
     // SAFETY: this thread's capture.

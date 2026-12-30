@@ -1735,6 +1735,7 @@ impl Table {
         if button != gtk4::gdk::BUTTON_PRIMARY {
             return;
         }
+        let count = self.inner.borrow_mut().state.click_of(index, count);
         let Some(index) = index else {
             if !(view.has_focus() || view.focus_child().is_some()) {
                 view.grab_focus();
@@ -1743,10 +1744,6 @@ impl Table {
         };
         let (press, disabled, selects) = {
             let mut inner = self.inner.borrow_mut();
-            if count < 2 {
-                inner.state.forget_clicked();
-            }
-            let count = inner.state.click_of(index, count);
             let row = inner.state.row(index);
             let press = Press {
                 index,

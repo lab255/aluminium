@@ -2972,6 +2972,29 @@ fn the_second_click_of_a_double_click_activates_only_the_row_of_the_first() {
     assert_eq!(activated(&f), ["E"]);
 }
 
+/// The first press is on the blank space below the rows, and rows come
+/// under the pointer before the second: a row clicked once.
+#[test]
+fn a_press_on_blank_space_is_no_first_click_of_a_double_click() {
+    let mut f = clickable(RowActivation::DoubleClick);
+    let blank = (50.0, 270.0);
+    // A row clicked before is forgotten by it too.
+    for before in [None, Some(4)] {
+        if let Some(row) = before {
+            let at = middle(&f, row);
+            click_at(&mut f, at, Modifiers::NONE, 1);
+        }
+        click_at(&mut f, blank, Modifiers::NONE, 1);
+        let more = f.model.borrow_mut().insert_n(10, 1);
+        f.apply(vec![more]);
+        click_at(&mut f, blank, Modifiers::NONE, 2);
+        assert_eq!(f.model.borrow().selection.ranges(), [range(10, 1)]);
+        assert_eq!(activated(&f), [""; 0], "after {before:?}");
+        let less = f.model.borrow_mut().remove(10, 1);
+        f.apply(vec![less]);
+    }
+}
+
 /// Astra round 2: the editor is not the cell's direct child.
 #[test]
 fn a_row_removed_with_a_nested_focused_editor_gives_the_focus_to_the_table() {

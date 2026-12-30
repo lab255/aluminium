@@ -1182,14 +1182,8 @@ pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
     let row = view.rowAtPoint(point);
     let count = u32::try_from(event.clickCount()).unwrap_or(0);
     let mut inner = view.inner();
-    if count <= 1 {
-        inner.state.forget_clicked();
-    }
     inner.extends = event.modifierFlags().contains(NSEventModifierFlags::Shift);
-    inner.click = match u32::try_from(row) {
-        Ok(row) => inner.state.click_of(row, count),
-        Err(_) => 0,
-    };
+    inner.click = inner.state.click_of(u32::try_from(row).ok(), count);
 }
 
 /// AppKit is done with the press.
