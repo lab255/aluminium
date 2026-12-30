@@ -33,6 +33,13 @@ pub struct HeadlessTable {
     pub sent: Vec<Event>,
 }
 
+/// An empty table, with the keyboard of the platform this runs on.
+impl Default for HeadlessTable {
+    fn default() -> Self {
+        Self::new(TablePolicy::headless(crate::runtime::host_platform()))
+    }
+}
+
 impl std::ops::Deref for HeadlessTable {
     type Target = TableState;
     fn deref(&self) -> &TableState {

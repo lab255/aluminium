@@ -2972,6 +2972,14 @@ fn the_second_click_of_a_double_click_activates_only_the_row_of_the_first() {
     assert_eq!(activated(&f), ["E"]);
 }
 
+/// Made outside the crate, as before the table stood on the shared model.
+#[test]
+fn a_headless_table_has_a_default() {
+    let table = aluminium_core::headless::HeadlessTable::default();
+    assert_eq!((table.count, table.revision, table.held()), (0, 0, 0));
+    assert!(table.sent.is_empty());
+}
+
 /// The first press is on the blank space below the rows, and rows come
 /// under the pointer before the second: a row clicked once.
 #[test]
