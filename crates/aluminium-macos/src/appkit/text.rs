@@ -653,11 +653,8 @@ pub(super) struct AluTextViewIvars {
     tab_key: Cell<TextTabKey>,
     /// What the user can undo in a text area; see [`AluTextView::history`].
     history: OnceCell<Retained<NSUndoManager>>,
-    /// Whether the delegate has heard of a change since this was cleared.
-    told: Cell<bool>,
-    /// The history is of another text, and goes once the change it is
-    /// making is over.
-    stale: Cell<bool>,
+    /// See [`AluTextView::in_history`].
+    in_history: Cell<bool>,
 }
 
 define_class!(
@@ -762,8 +759,9 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "AluminiumTextHistory"]
     #[ivars = TextHistoryIvars]
-    /// A text area's undo manager. AppKit sends no `textDidChange:` for what
-    /// is undone in a text view that is not being edited; this one does.
+    /// A text area's undo manager. It sends the `textDidChange:` of an undo or
+    /// redo itself: AppKit's comes in the middle of a group, and not at all
+    /// for a text view that is not being edited.
     struct TextHistory;
 
     // SAFETY: `NSObjectProtocol` has no safety requirements.
@@ -796,17 +794,22 @@ impl TextHistory {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Run `change`, AppKit's undo or redo, and tell the text view's delegate
-    /// of it when AppKit has not.
+    /// Run `change`, AppKit's undo or redo of a whole group, then tell the
+    /// text view's delegate of it, once. Not of each edit in the group: the
+    /// app may answer with a text of its own, and the edits still to come are
+    /// positions in the one before.
     fn telling(&self, change: impl FnOnce()) {
         let Some(view) = self.ivars().view.load() else {
             return change();
         };
         let before = view.string().to_string();
-        view.ivars().told.set(false);
+        view.ivars().in_history.set(true);
         change();
-        let missed = !view.ivars().told.get() && view.string().to_string() != before;
-        if let Some(delegate) = view.delegate().filter(|_| missed) {
+        view.ivars().in_history.set(false);
+        if view.string().to_string() == before {
+            return;
+        }
+        if let Some(delegate) = view.delegate() {
             // SAFETY: the notification's name and object are those of the one
             // AppKit sends.
             let notification = unsafe {
@@ -817,9 +820,6 @@ impl TextHistory {
             };
             delegate.textDidChange(&notification);
         }
-        if view.ivars().stale.get() {
-            view.forget_history();
-        }
     }
 }
 
@@ -829,8 +829,7 @@ impl AluTextView {
             shared,
             tab_key: Cell::default(),
             history: OnceCell::new(),
-            told: Cell::new(false),
-            stale: Cell::new(false),
+            in_history: Cell::new(false),
         });
         // SAFETY: `NSTextView`'s designated initializer, called on an
         // allocated instance with initialized ivars.
@@ -856,17 +855,14 @@ impl AluTextView {
         let Some(history) = self.ivars().history.get() else {
             return;
         };
-        let busy = history.isUndoing() || history.isRedoing();
-        self.ivars().stale.set(busy);
-        if !busy {
-            self.breakUndoCoalescing();
-            history.removeAllActions();
-        }
+        self.breakUndoCoalescing();
+        history.removeAllActions();
     }
 
-    /// The delegate has heard of a change (see [`TextHistory`]).
-    pub(super) fn told(&self) {
-        self.ivars().told.set(true);
+    /// Whether the text changes by an Undo or Redo that is not finished:
+    /// [`TextHistory`] tells of it when it is.
+    pub(super) fn in_history(&self) -> bool {
+        self.ivars().in_history.get()
     }
 
     /// What Tab does here; `None` in a field editor, whose Tab is AppKit's.
