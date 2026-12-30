@@ -58,8 +58,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetParent, GetScrollInfo, GetWindowLongW, GetWindowRect,
     SendMessageW, SetWindowPos, ES_AUTOHSCROLL, GWL_STYLE, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS,
     SIF_RANGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT, WM_SETREDRAW,
-    WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED, WS_TABSTOP, WS_VISIBLE,
+    WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT,
+    WM_SETREDRAW, WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 /// Every log view of one session, by widget id.
@@ -750,6 +751,9 @@ unsafe extern "system" fn log_proc(
         let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
         if panicked(&shared) {
             return result;
+        }
+        if msg == WM_GETDLGCODE {
+            return super::subclass::multiline_code(result, lparam);
         }
         let user_scroll = match msg {
             WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR | WM_LBUTTONUP => true,

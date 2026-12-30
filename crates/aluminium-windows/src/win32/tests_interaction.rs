@@ -9,7 +9,9 @@ use std::time::Duration;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    Event, NativeParent, TextEdit, TextTabKey, WidgetId, WidgetKind, WindowId,
+};
 use aluminium_core::runtime::UiCore;
 
 use super::driver::Win32TestDriver;
@@ -338,6 +340,127 @@ fn tab_from_the_window_itself_enters_the_first_control() {
     driver.pump(SETTLE);
     assert_eq!(driver.focused(), Some(first));
     assert_eq!(focus_events(&driver.take_events()), vec![(first, true)]);
+}
+
+/// Tab and Shift+Tab leave a text area and a log view, in a window with a
+/// focusable surface (`keyboard::tab`) and in one without (the dialog
+/// manager), and none of Tab's combinations types a tab. An EDIT with several
+/// lines wants every key, and hands Tab to a dialog that is not there.
+#[test]
+fn tab_leaves_a_control_with_several_lines() {
+    let _serial = serial();
+    for surface in [false, true] {
+        let mut driver = start(window(move || {
+            let log = LogHandle::new();
+            log.append("a line\n");
+            Column::new()
+                .child(TextInput::new())
+                .child(TextArea::new().bind(signal("kept".to_string())))
+                .child(LogView::new(&log))
+                .child(TextInput::new())
+                .child(Surface::new().focusable(surface))
+                .into()
+        }));
+        let stops = [
+            nth(&driver, WidgetKind::TextInput, 0),
+            nth(&driver, WidgetKind::TextArea, 0),
+            nth(&driver, WidgetKind::LogView, 0),
+            nth(&driver, WidgetKind::TextInput, 1),
+        ];
+        let area = stops[1];
+        driver.perform(stops[0], NativeAction::Focus);
+        driver.pump(SETTLE);
+        let mut press = |key, modifiers| {
+            driver.key_press(WindowId(1), key, modifiers).unwrap();
+            driver.pump(SETTLE);
+            let text = driver.snapshot(area).unwrap().text.unwrap();
+            (driver.focused().unwrap(), text)
+        };
+        for (n, held) in [
+            (1, Modifiers::NONE),
+            (2, Modifiers::NONE),
+            (3, Modifiers::NONE),
+            (2, Modifiers::SHIFT),
+            (1, Modifiers::SHIFT),
+            (2, Modifiers::CONTROL),
+            (1, Modifiers::CONTROL | Modifiers::SHIFT),
+        ] {
+            let (now, text) = press(Key::Tab, held);
+            assert_eq!(now, stops[n], "with {held:?}, surface: {surface}");
+            assert_eq!(text, "kept");
+        }
+        // Its text is not selected on the way in: the next key would
+        // replace it.
+        let (_, text) = press(Key::Character('x'), Modifiers::NONE);
+        assert!(
+            text.contains('x') && text.replace('x', "") == "kept",
+            "{text:?}"
+        );
+        assert!(driver.take_error().is_none());
+    }
+}
+
+/// With `TextTabKey::InsertsTab`: Tab types a tab the app hears of and Undo
+/// takes back, Shift+Tab changes nothing, and Ctrl+Tab and Ctrl+Shift+Tab
+/// leave, before the window's shortcut.
+#[test]
+fn an_editor_types_tabs_and_ctrl_tab_leaves_it() {
+    let _serial = serial();
+    let both = Modifiers::CONTROL | Modifiers::SHIFT;
+    for surface in [false, true] {
+        let mut driver = start(window(move || {
+            let text = signal("kept".to_string());
+            let hits = signal(0);
+            Column::new()
+                .child(TextInput::new())
+                .child(TextArea::new().bind(text).tab_key(TextTabKey::InsertsTab))
+                .child(TextInput::new())
+                .child(Surface::new().focusable(surface))
+                .child(
+                    Button::new("Next page")
+                        .shortcut(Shortcut::new(Key::Tab, Modifiers::CONTROL))
+                        .on_click(move || hits.update(|n| *n += 1)),
+                )
+                .child(Text::dynamic(move || {
+                    format!("{:?} {}", text.get(), hits.get())
+                }))
+                .into()
+        }));
+        let (before, after) = (
+            nth(&driver, WidgetKind::TextInput, 0),
+            nth(&driver, WidgetKind::TextInput, 1),
+        );
+        let area = nth(&driver, WidgetKind::TextArea, 0);
+        let label = nth(&driver, WidgetKind::Label, 0);
+        let mut press = |from: WidgetId, key, modifiers| {
+            driver.perform(from, NativeAction::Focus);
+            driver.pump(SETTLE);
+            driver.key_press(WindowId(1), key, modifiers).unwrap();
+            driver.pump(SETTLE);
+            let app = driver.snapshot(label).unwrap().text.unwrap();
+            (driver.focused().unwrap(), app)
+        };
+        let (now, typed) = press(area, Key::Tab, Modifiers::NONE);
+        assert_eq!(now, area, "surface: {surface}");
+        assert!(
+            typed.contains("\\t") && typed.replace("\\t", "") == "\"kept\" 0",
+            "{typed}"
+        );
+        let same = |now| (now, typed.clone());
+        assert_eq!(press(area, Key::Tab, Modifiers::SHIFT), same(area));
+        assert_eq!(press(area, Key::Tab, Modifiers::CONTROL), same(after));
+        assert_eq!(press(area, Key::Tab, both), same(before));
+        let undone = press(area, Key::Character('z'), Modifiers::CONTROL);
+        assert_eq!(undone, (area, "\"kept\" 0".to_string()));
+        // A composition has the key first.
+        driver.compose_text(area, "か").unwrap();
+        for held in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::CONTROL, both] {
+            driver.key_press(WindowId(1), Key::Tab, held).unwrap();
+            driver.pump(SETTLE);
+            assert_eq!(driver.focused(), Some(area), "{held:?}");
+        }
+        assert!(driver.take_error().is_none());
+    }
 }
 
 // ---- tooltips --------------------------------------------------------------
