@@ -102,7 +102,7 @@ parts() {
     | sed -n 's/^tests=//p' | jq -r '[.[] | "\(.os)/\(.part)[\(.packages)]"] | join(" ")')
   [[ $have == "$want" ]] || fail "tests $name: '$have', expected '$want'"
 }
-linux_parts="ubuntu-26.04/gtk[-p aluminium-gtk] ubuntu-26.04/core[-p aluminium-core] ubuntu-26.04/rest[--workspace --exclude aluminium-gtk --exclude aluminium-core]"
+linux_parts="ubuntu-26.04/gtk[-p aluminium-gtk --features aluminium-core/wire] ubuntu-26.04/core[-p aluminium-core --features wire] ubuntu-26.04/rest[--workspace --exclude aluminium-gtk --exclude aluminium-core]"
 parts "on main"        "macos-26/all[--workspace] $linux_parts windows-2025/all[--workspace]" push "" x
 parts "on a draft"     "$linux_parts"                      pull_request true  Cargo.lock
 parts "on Windows"     "windows-2025/all[--workspace]"     workflow_dispatch "" "" windows

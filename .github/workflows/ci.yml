@@ -278,6 +278,12 @@ jobs:
         shell: bash
         run: .github/scripts/test-rustdoc-known.sh
 
+      # In a second: cargo resolves the features and builds nothing.
+      - name: Test parts self-test
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: .github/scripts/test-parts.sh
+
       - name: Rebaseline rule self-test
         if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         shell: bash
@@ -426,9 +432,8 @@ jobs:
         run: |
           cargo test --workspace --no-run --locked
           if [[ "$RUNNER_OS" == Linux ]]; then
-            cargo test -p aluminium-gtk --no-run --locked
+            cargo test -p aluminium-gtk --features aluminium-core/wire --no-run --locked
             cargo test -p aluminium-gtk --no-default-features --no-run --locked
-            cargo test -p aluminium-core --no-run --locked
             cargo test -p aluminium-core --features wire --no-run --locked
           fi
 
@@ -438,8 +443,9 @@ jobs:
   # is left out):
   #   gtk   aluminium-gtk, its native suite under Xvfb, with libadwaita and
   #         without
-  #   core  aluminium-core, also with `wire`, and the four crates that have
-  #         dev mode without it
+  #   core  aluminium-core, with `wire` as in a build of the whole workspace
+  #         (test-parts.sh checks that), once more as a build of its own, and
+  #         the four crates that have dev mode without it
   #   rest  every other package of the workspace
   # macOS and Windows have one part, `all`.
   test:

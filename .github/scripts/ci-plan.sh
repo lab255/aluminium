@@ -49,12 +49,13 @@ LINUX='["ubuntu-26.04"]'
 MACOS='["macos-26"]'
 
 # One part that tests everything, except on Linux, which tests three more
-# configurations: there three parts of about the same length.
+# configurations: there three parts of about the same length. A part names the
+# features that the rest of the workspace turns on (test-parts.sh).
 tests() { # oses
   jq -c 'map(. as $os
     | if startswith("ubuntu") then
-        {part: "gtk", packages: "-p aluminium-gtk"},
-        {part: "core", packages: "-p aluminium-core"},
+        {part: "gtk", packages: "-p aluminium-gtk --features aluminium-core/wire"},
+        {part: "core", packages: "-p aluminium-core --features wire"},
         {part: "rest", packages: "--workspace --exclude aluminium-gtk --exclude aluminium-core"}
       else {part: "all", packages: "--workspace"} end
     | {os: $os} + .)' <<<"$1"
