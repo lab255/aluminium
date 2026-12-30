@@ -405,6 +405,17 @@ jobs:
             bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
           done
 
+      # @aluminium/react on the same libraries: its own tests, and its examples
+      # against those of the signals API. (The `typescript` job, which has no
+      # core, checks its types.)
+      - name: React on Node and Bun (headless)
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: |
+          npm ci --prefix packages/aluminium-react
+          node packages/aluminium-react/test/all.mjs
+          bun packages/aluminium-react/test/all.mjs
+
       - name: Upload the prebuilt Node and Bun libraries
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         uses: actions/upload-artifact@v4
@@ -949,23 +960,27 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json', 'packages/aluminium-react/package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-
 
       - name: npm ci
         if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: npm ci --prefix packages/aluminium-ts
+        run: |
+          npm ci --prefix packages/aluminium-ts
+          npm ci --prefix packages/aluminium-react
 
       - name: Save the npm cache (main only)
         if: hashFiles('packages/aluminium-ts/package.json') != '' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json', 'packages/aluminium-react/package-lock.json') }}
 
       - name: npm run typecheck
         if: hashFiles('packages/aluminium-ts/package.json') != ''
-        run: npm run typecheck --prefix packages/aluminium-ts
+        run: |
+          npm run typecheck --prefix packages/aluminium-ts
+          npm run typecheck --prefix packages/aluminium-react
 
       - name: Reactive unit tests (Node)
         if: hashFiles('packages/aluminium-ts/package.json') != ''

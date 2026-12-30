@@ -151,6 +151,8 @@ the contract's invariants on every batch.
   mappings.
 * [docs/TYPESCRIPT.md](docs/TYPESCRIPT.md) — the TS runtime, `alu` CLI, and
   editor setup.
+* [docs/REACT.md](docs/REACT.md) — React components on native widgets, on Node
+  and Bun.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
