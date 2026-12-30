@@ -114,11 +114,12 @@ Windows App SDK 2.7.2, as staged on CI's Windows runners:
 
 | | Files | Bytes |
 |---|---|---|
-| x64, all languages | 209 | 57,774,055 |
-| arm64, all languages | 209 | 65,538,047 |
-| x64, English only | 39 | 54,277,661 |
+| x64, all languages | 209 | 57,774,137 |
+| arm64, all languages | 209 | 65,538,131 |
+| x64, English only | 39 | 54,277,751 |
 
-Your program is not counted. 27 of the files are DLLs, and nearly all of the
+Your program is not counted, but a program that `alu winui stage` copies is a line on
+the list, as in the last row. 27 of the files are DLLs, and nearly all of the
 size is theirs, so leaving languages out saves little. `alu.exe` itself grew
 by 436 KB for `alu winui`.
 
