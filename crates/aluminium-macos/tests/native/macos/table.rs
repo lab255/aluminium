@@ -56,6 +56,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_drag_over_rows_activates_none,
     ),
     (
+        "table::a_click_activates_by_the_modifiers_of_its_press",
+        a_click_activates_by_the_modifiers_of_its_press,
+    ),
+    (
         "table::a_press_on_blank_space_is_no_first_click",
         a_press_on_blank_space_is_no_first_click,
     ),
@@ -664,6 +668,42 @@ fn a_drag_over_rows_activates_none() {
     d.pump(SETTLE);
     assert_eq!(d.table_selection(id).unwrap().lead, Some(7), "no drag");
     assert_eq!(*activated.borrow(), [2], "the drag activated a row");
+}
+
+/// Shift let go before the button is still a Shift-click, which activates
+/// nothing; pressed only after the button, the click is a plain one.
+fn a_click_activates_by_the_modifiers_of_its_press() {
+    let shift = NSEventModifierFlags::Shift;
+    let none = NSEventModifierFlags::empty();
+    for (press, release, expected) in [(shift, none, &[][..]), (none, shift, &[3][..])] {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let mut d = driver(shrinking(Activation::SingleClick, activated.clone()));
+        let id = table_of(&d);
+        let table = table_view(&d, id);
+        let window = d.window(W).unwrap();
+        let rect = table.rectOfRow(3);
+        let at = NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0);
+        let event = |kind, flags| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                table.convertPoint_toView(at, None),
+                flags,
+                0.0,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .expect("an event")
+        };
+        let app = objc2_app_kit::NSApplication::sharedApplication(table.mtm());
+        app.postEvent_atStart(&event(NSEventType::LeftMouseUp, release), false);
+        app.sendEvent(&event(NSEventType::LeftMouseDown, press));
+        d.pump(SETTLE);
+        assert_eq!(d.table_selection(id).unwrap().lead, Some(3), "no click");
+        assert_eq!(*activated.borrow(), expected, "pressed with {press:?}");
+    }
 }
 
 /// On macOS Space toggles nothing (§3.5: Ctrl-Space toggles on Windows and

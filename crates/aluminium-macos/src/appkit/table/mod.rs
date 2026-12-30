@@ -127,6 +127,8 @@ pub(super) struct Inner {
     platform_held: BTreeSet<RowId>,
     /// Which click of a series on its row the last press is; 0 for none.
     click: u32,
+    /// The modifiers of that press: the click it ends in activates by them.
+    modifiers: Modifiers,
     /// Shift is down in the press AppKit handles now: the selection it
     /// makes is extended.
     extends: bool,
@@ -150,6 +152,7 @@ impl Inner {
             state: TableState::new(TablePolicy::APPKIT),
             platform_held: BTreeSet::new(),
             click: 0,
+            modifiers: Modifiers::NONE,
             extends: false,
             paint: None,
             pending: Pending::default(),
@@ -1194,7 +1197,8 @@ pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
     let row = row_under(view, event);
     let count = u32::try_from(event.clickCount()).unwrap_or(0);
     let mut inner = view.inner();
-    inner.extends = event.modifierFlags().contains(NSEventModifierFlags::Shift);
+    inner.modifiers = modifiers_of(event.modifierFlags());
+    inner.extends = inner.modifiers.contains(Modifiers::SHIFT);
     inner.click = inner.state.click_of(row, count);
 }
 
@@ -1236,9 +1240,6 @@ pub(super) fn clicked(view: &AluTableView, count: u32) {
     }
     let mtm = view.mtm();
     let event = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent();
-    let modifiers = event
-        .as_ref()
-        .map_or(Modifiers::NONE, |e| modifiers_of(e.modifierFlags()));
     // AppKit sends the action from the release it tracked the press to.
     let release = event.filter(|e| e.r#type() == NSEventType::LeftMouseUp);
     let released_on = match &release {
@@ -1262,18 +1263,17 @@ pub(super) fn clicked(view: &AluTableView, count: u32) {
                     .state
                     .native_selection(id, Vec::new(), Some(row), false)
             });
-        let activate =
-            inner
-                .state
-                .click_activates(modifiers, count)
-                .then(|| Event::RowsActivated {
-                    id,
-                    revision: inner.state.revision,
-                    targets: ActivationTargets::Row(RowRef::new(
-                        row,
-                        inner.state.row(row).map(|r| r.id),
-                    )),
-                });
+        let activate = inner
+            .state
+            .click_activates(inner.modifiers, count)
+            .then(|| Event::RowsActivated {
+                id,
+                revision: inner.state.revision,
+                targets: ActivationTargets::Row(RowRef::new(
+                    row,
+                    inner.state.row(row).map(|r| r.id),
+                )),
+            });
         (select_event, activate)
     };
     if let Some(e) = select_event {
