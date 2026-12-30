@@ -112,6 +112,17 @@ export async function queued(session, commands, { asOne = true } = {}) {
   await session.app('release', asOne);
 }
 
+/**
+ * How much the heap grows in a round, from what was in use after each: the median
+ * round. A leak is in every one. Where the engine keeps or frees something of its
+ * own that is a step in one round, whichever it is.
+ */
+export function growth(heaps) {
+  const rounds = heaps.slice(1).map((h, i) => h - heaps[i]).sort((a, b) => a - b);
+  const middle = rounds.length >> 1;
+  return rounds.length % 2 === 1 ? rounds[middle] : (rounds[middle - 1] + rounds[middle]) / 2;
+}
+
 export async function until(session, f, what, ms = 3000) {
   const end = Date.now() + ms;
   for (;;) {
