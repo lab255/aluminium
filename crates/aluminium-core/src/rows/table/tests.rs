@@ -981,6 +981,27 @@ fn a_second_click_after_one_on_no_row_is_no_double_click(p: TablePolicy) {
     assert_eq!(t.click_of(5, 2), 0, "blank space was");
 }
 
+/// A click ends on the row it began on, if that one is still there: not on
+/// another row, not on none, and not on the row that took its place.
+fn a_release_off_the_row_pressed_is_no_click(p: TablePolicy) {
+    let mut t = table(p, 20, 24.0, 240.0);
+    put(&mut t, 0..20);
+    t.click_of(3, 1);
+    assert!(t.released_on(Some(3)));
+    assert!(!t.released_on(Some(7)) && !t.released_on(None));
+    let splice = |inserted| RowEdit::Splice {
+        at: 3,
+        removed: 1,
+        inserted,
+    };
+    t.edit(T, 2, splice(1), AnchorRule::KeepTop);
+    t.put(T, vec![row(3, 5, 24.0)]);
+    assert!(!t.released_on(Some(3)), "replaced");
+    t.click_of(3, 1);
+    t.edit(T, 3, splice(0), AnchorRule::KeepTop);
+    assert!(!t.released_on(Some(3)) && !t.released_on(None), "removed");
+}
+
 /// Only Shift extends: a toggling click next to the selection makes one
 /// range with the old anchor in it, and is the new anchor all the same.
 fn a_toggling_click_beside_the_selection_moves_the_anchor(p: TablePolicy) {
@@ -1057,5 +1078,6 @@ on_every_platform! {
     a_put_that_names_a_row_twice_is_refused,
     the_second_click_of_another_row_is_no_double_click,
     a_second_click_after_one_on_no_row_is_no_double_click,
+    a_release_off_the_row_pressed_is_no_click,
     a_toggling_click_beside_the_selection_moves_the_anchor,
 }

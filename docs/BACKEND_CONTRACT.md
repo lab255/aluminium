@@ -3273,6 +3273,9 @@ computed in `f64`; the protocol sends indexes, never offsets.
 **Clicks.** A double click is two clicks of one row, whatever the platform
 counts by place and time: a first press on blank space, or on a row that its
 handlers moved or removed, does not count for the row that is there next.
+A click ends with the release, and only there does it activate a row: on the
+row that was pressed, if that one is still there under the same id. A drag
+never activates, whatever it selects.
 
 **Return.** A focused table claims plain Return only while `TableActivates`
 is true; otherwise the key goes on to the default button. The core updates

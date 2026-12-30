@@ -47,6 +47,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_double_click_is_two_clicks_of_one_row,
     ),
     (
+        "table::a_drag_over_rows_activates_none",
+        a_drag_over_rows_activates_none,
+    ),
+    (
         "table::a_press_on_blank_space_is_no_first_click",
         a_press_on_blank_space_is_no_first_click,
     ),
@@ -597,6 +601,42 @@ fn a_click_whose_row_its_handler_removed_activates_nothing() {
     click_nth(&mut d, id, 5, 1);
     assert_eq!(d.table_rows(id).unwrap()[5].title, "Machine 6");
     assert_eq!(*activated.borrow(), [3], "it activated the row that came");
+}
+
+/// A press on row 3 dragged to row 7: AppKit selects the row it was dragged
+/// to, and the row pressed is not activated for it.
+fn a_drag_over_rows_activates_none() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut d = driver(shrinking(Activation::SingleClick, activated.clone()));
+    let id = table_of(&d);
+    click_nth(&mut d, id, 2, 1);
+    assert_eq!(*activated.borrow(), [2], "a click activates its row");
+    let table = table_view(&d, id);
+    let window = d.window(W).unwrap();
+    let event = |kind, row| {
+        let rect = table.rectOfRow(row);
+        let at = NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0);
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            table.convertPoint_toView(at, None),
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .expect("an event")
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(table.mtm());
+    // AppKit tracks the press in a loop of its own: what follows it waits.
+    app.postEvent_atStart(&event(NSEventType::LeftMouseDragged, 7), false);
+    app.postEvent_atStart(&event(NSEventType::LeftMouseUp, 7), false);
+    app.sendEvent(&event(NSEventType::LeftMouseDown, 3));
+    d.pump(SETTLE);
+    assert_eq!(d.table_selection(id).unwrap().lead, Some(7), "no drag");
+    assert_eq!(*activated.borrow(), [2], "the drag activated a row");
 }
 
 /// On macOS Space toggles nothing (§3.5: Ctrl-Space toggles on Windows and

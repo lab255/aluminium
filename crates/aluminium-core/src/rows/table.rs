@@ -1090,6 +1090,13 @@ impl TableState {
         self.clicked_row()
     }
 
+    /// Whether a release on `row` (`None`: on none) ends a click of the row
+    /// pressed: it is on that row, which is still there. A drag to another
+    /// row is no click, and activates nothing.
+    pub fn released_on(&self, row: Option<u32>) -> bool {
+        row.is_some() && row == self.clicked_now()
+    }
+
     /// Whether the `count`th click with `modifiers` activates.
     pub fn click_activates(&self, modifiers: Modifiers, count: u32) -> bool {
         modifiers.is_empty()

@@ -1176,14 +1176,26 @@ fn modifiers_of(flags: NSEventModifierFlags) -> Modifiers {
     m
 }
 
+/// The row under the pointer at `event`: none on blank space, on a hosted
+/// view or outside what shows of the table.
+fn row_under(view: &AluTableView, event: &NSEvent) -> Option<u32> {
+    let point = view.convertPoint_fromView(event.locationInWindow(), None);
+    let shown = view.visibleRect();
+    let inside = (shown.origin.x..shown.origin.x + shown.size.width).contains(&point.x)
+        && (shown.origin.y..shown.origin.y + shown.size.height).contains(&point.y);
+    if !inside || view.host_at(point).is_some() {
+        return None;
+    }
+    u32::try_from(view.rowAtPoint(point)).ok()
+}
+
 /// A primary press: remember its row before anything is dispatched.
 pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
-    let point = view.convertPoint_fromView(event.locationInWindow(), None);
-    let row = view.rowAtPoint(point);
+    let row = row_under(view, event);
     let count = u32::try_from(event.clickCount()).unwrap_or(0);
     let mut inner = view.inner();
     inner.extends = event.modifierFlags().contains(NSEventModifierFlags::Shift);
-    inner.click = inner.state.click_of(u32::try_from(row).ok(), count);
+    inner.click = inner.state.click_of(row, count);
 }
 
 /// AppKit is done with the press.
@@ -1214,21 +1226,31 @@ pub(super) fn native_selection_changed(view: &AluTableView) {
 
 /// The table's action (`count` 1) or double action (2), sent as a click
 /// ends: a click in a table that does not select names its row, and the
-/// click that activates (by `TableModel::activation`) activates its row:
-/// the one that was pressed, wherever its handlers moved it, and nothing if
-/// they removed it.
+/// click that activates (by `TableModel::activation`) activates its row.
+/// Released off the row that was pressed (a drag, which AppKit selects by),
+/// or with that row gone, it is no click.
 pub(super) fn clicked(view: &AluTableView, count: u32) {
     let Some(shared) = view.shared() else { return };
     if view.clickedRow() < 0 {
         return;
     }
     let mtm = view.mtm();
-    let modifiers = objc2_app_kit::NSApplication::sharedApplication(mtm)
-        .currentEvent()
+    let event = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent();
+    let modifiers = event
+        .as_ref()
         .map_or(Modifiers::NONE, |e| modifiers_of(e.modifierFlags()));
+    // AppKit sends the action from the release it tracked the press to.
+    let release = event.filter(|e| e.r#type() == NSEventType::LeftMouseUp);
+    let released_on = match &release {
+        Some(release) => row_under(view, release),
+        None => u32::try_from(view.clickedRow()).ok(),
+    };
     let id = view.id();
     let (select_event, activate) = {
         let mut inner = view.inner();
+        if !inner.state.released_on(released_on) {
+            return;
+        }
         let Some(row) = inner.state.clicked_now() else {
             return;
         };

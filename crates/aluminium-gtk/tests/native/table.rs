@@ -62,6 +62,10 @@ pub const CASES: &[Case] = &[
         a_double_click_is_two_clicks_of_one_row,
     ),
     (
+        "table_a_row_is_activated_at_the_release_on_it",
+        a_row_is_activated_at_the_release_on_it,
+    ),
+    (
         "table_a_press_on_blank_space_is_no_first_click",
         a_press_on_blank_space_is_no_first_click,
     ),
@@ -623,6 +627,59 @@ fn activating(
     );
     let rows = list.borrow().expect("built");
     (d, rows)
+}
+
+/// With one click to activate, the app hears of it at the release: never
+/// while the button is down, and not if the pointer has gone to another row
+/// or the row pressed is not there any more.
+fn a_row_is_activated_at_the_release_on_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Meanwhile {
+        Nothing,
+        Drag,
+        Remove,
+        Replace,
+        Move,
+    }
+    use Meanwhile::*;
+    // GTK selects at the release: the first round finds the row there.
+    let mut under = None;
+    for meanwhile in [Nothing, Drag, Remove, Replace, Move] {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let (mut d, rows) = activating(12, Activation::SingleClick, &activated);
+        let id = table_of(&d);
+        let view = d.table_scrolled(id).unwrap();
+        let point = |d: &mut GtkTestDriver, y: f32| {
+            d.pointer_move_over(view.upcast_ref(), 12.0, y).unwrap();
+        };
+        point(&mut d, 115.0);
+        d.pointer_button(1, true).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(*activated.borrow(), [0u32; 0], "the button is down");
+        let at = under.map_or(0, |row: u32| row as usize);
+        match meanwhile {
+            Nothing => {}
+            Drag => point(&mut d, 200.0),
+            Remove => rows.update(|v| {
+                v.remove(at);
+            }),
+            Replace => rows.update(|v| v[at] = 91),
+            Move => rows.update(|v| v.swap(at, 8)),
+        }
+        d.flush();
+        d.pump(SETTLE);
+        assert_eq!(*activated.borrow(), [0u32; 0], "the button is down");
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+        if meanwhile == Nothing {
+            let row = selection(&d, id).1.expect("the click hit no row");
+            assert!((1..8).contains(&row), "row {row} is under the pointer");
+            assert_eq!(*activated.borrow(), [row]);
+            under = Some(row);
+        } else {
+            assert_eq!(*activated.borrow(), [0u32; 0], "{meanwhile:?}");
+        }
+    }
 }
 
 /// A press on the blank space below the rows, and rows come under the

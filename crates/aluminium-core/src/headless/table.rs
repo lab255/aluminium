@@ -670,10 +670,8 @@ impl HeadlessUi {
     /// first click's handlers brought there, it only selects it.
     pub(super) fn release_row(&mut self, press: RowPress, at: (f32, f32)) {
         let RowPress { table, .. } = press;
-        let Some(index) = self.row_under(table, at) else {
-            return;
-        };
-        if self.table(table).clicked_now() == Some(index) {
+        let row = self.row_under(table, at);
+        if self.tables.get(&table).is_some_and(|t| t.released_on(row)) {
             self.click_row_counted(table, press.modifiers, press.count);
         }
     }

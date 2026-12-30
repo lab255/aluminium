@@ -166,15 +166,15 @@ struct Pending {
     selection: bool,
 }
 
-/// A primary press on a row, kept until GTK has handled it.
+/// A primary press on a row.
 #[derive(Clone, Copy)]
 struct Press {
     index: u32,
-    row: Option<aluminium_core::protocol::RowId>,
-    revision: u64,
     /// Which click of a series on this row it is; 0 for none.
     count: u32,
     modifiers: Modifiers,
+    /// How far down the table was scrolled, points.
+    offset: f64,
 }
 
 struct Inner {
@@ -193,7 +193,10 @@ struct Inner {
     pushed: Option<(u32, Option<f64>, f64)>,
     /// When the frame's work began: the first change since the last frame.
     work_began: Option<Instant>,
+    /// The press, until GTK's selection has followed it.
     press: Option<Press>,
+    /// The press, until its release.
+    held: Option<Press>,
     /// The last row a click landed on (the lead GTK selected).
     clicked_lead: Option<u32>,
     /// Whether the view had the focus as a press asked for a context menu
@@ -289,6 +292,7 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
             pushed: None,
             work_began: None,
             press: None,
+            held: None,
             clicked_lead: None,
             focus_before_menu: None,
             menu_watched: None,
@@ -1596,7 +1600,15 @@ impl Table {
                         table.host_pressed(&widget, x, y);
                     }
                 }
-                gtk4::gdk::EventType::ButtonRelease => table.host_released(),
+                gtk4::gdk::EventType::ButtonRelease => {
+                    table.host_released();
+                    let button = event.downcast_ref::<gtk4::gdk::ButtonEvent>();
+                    if button.is_some_and(|e| e.button() == gtk4::gdk::BUTTON_PRIMARY) {
+                        table.released(controller.widget(), event);
+                    }
+                }
+                gtk4::gdk::EventType::TouchEnd => table.released(controller.widget(), event),
+                gtk4::gdk::EventType::TouchCancel => table.inner.borrow_mut().held = None,
                 _ => {}
             }
             glib::Propagation::Proceed
@@ -1604,22 +1616,30 @@ impl Table {
         self.root.add_controller(legacy);
     }
 
-    /// A press at `(x, y)` in the window's surface coordinates.
-    fn host_pressed(&self, widget: &gtk4::Widget, x: f64, y: f64) {
-        let Some(shared) = self.shared() else { return };
-        let Some(native) = widget.native() else {
-            return;
-        };
+    /// What takes the pointer at `(x, y)` in the window's surface
+    /// coordinates, and that point in the table's.
+    fn picked_at(
+        &self,
+        widget: &gtk4::Widget,
+        x: f64,
+        y: f64,
+    ) -> Option<(gtk4::Widget, gtk4::graphene::Point)> {
+        let native = widget.native()?;
         let (dx, dy) = native.surface_transform();
         let at = gtk4::graphene::Point::new((x - dx) as f32, (y - dy) as f32);
-        let Some(local) = native.compute_point(&self.root, &at) else {
-            return;
-        };
-        let Some(picked) = self.root.pick(
+        let local = native.compute_point(&self.root, &at)?;
+        let picked = self.root.pick(
             f64::from(local.x()),
             f64::from(local.y()),
             gtk4::PickFlags::DEFAULT,
-        ) else {
+        )?;
+        Some((picked, local))
+    }
+
+    /// A press at `(x, y)` in the window's surface coordinates.
+    fn host_pressed(&self, widget: &gtk4::Widget, x: f64, y: f64) {
+        let Some(shared) = self.shared() else { return };
+        let Some((picked, _)) = self.picked_at(widget, x, y) else {
             return;
         };
         let key = {
@@ -1703,6 +1723,7 @@ impl Table {
     /// the focus, and a press on a row that does not select is reported.
     fn pressed(self: &Rc<Self>, gesture: &gtk4::GestureClick, count: u32, x: f64, y: f64) {
         let Some(shared) = self.shared() else { return };
+        self.inner.borrow_mut().held = None;
         let button = gesture.current_button();
         let modifiers = super::pointer::modifiers(gesture.current_event_state());
         let index = self.row_at(x, y);
@@ -1742,20 +1763,19 @@ impl Table {
             }
             return;
         };
-        let (press, disabled, selects) = {
+        let (disabled, selects) = {
             let mut inner = self.inner.borrow_mut();
-            let row = inner.state.row(index);
             let press = Press {
                 index,
-                row: row.map(|r| r.id),
-                revision: inner.state.revision,
                 count,
                 modifiers,
+                offset: inner.state.offset(),
             };
-            let disabled = row.is_some_and(|r| !r.enabled);
+            let disabled = inner.state.row(index).is_some_and(|r| !r.enabled);
             inner.press = Some(press);
+            inner.held = Some(press);
             inner.clicked_lead = Some(index);
-            (press, disabled, inner.state.selects())
+            (disabled, inner.state.selects())
         };
         if !(view.has_focus() || view.focus_child().is_some()) {
             view.grab_focus();
@@ -1785,31 +1805,53 @@ impl Table {
             };
             super::dispatch(&shared, event);
         }
-        // The activation comes once GTK has handled the press (its
-        // selection first), with the row as it was at the click.
-        let activates = self
-            .inner
-            .borrow()
-            .state
-            .click_activates(press.modifiers, press.count);
-        if activates {
-            let weak = Rc::downgrade(self);
-            glib::idle_add_local_once(move || {
-                let Some(table) = weak.upgrade() else { return };
-                let Some(shared) = table.shared() else { return };
-                let stays = table.inner.borrow().state.clicked_now().is_some();
-                if stays {
-                    super::dispatch(
-                        &shared,
-                        Event::RowsActivated {
-                            id: table.id,
-                            revision: press.revision,
-                            targets: ActivationTargets::Row(RowRef::new(press.index, press.row)),
-                        },
-                    );
-                }
-            });
-        }
+    }
+
+    /// The primary button, or the finger, was let go. On the row that was
+    /// pressed it is a click, and activates the row if the model says this
+    /// click does.
+    fn released(self: &Rc<Self>, widget: Option<gtk4::Widget>, event: &gtk4::gdk::Event) {
+        let Some(press) = self.inner.borrow_mut().held.take() else {
+            return;
+        };
+        let row = widget.zip(event.position()).and_then(|(widget, (x, y))| {
+            let (picked, at) = self.picked_at(&widget, x, y)?;
+            let view = view_widget(self);
+            // Not a hosted view over the row.
+            if picked != view && !picked.is_ancestor(&view) {
+                return None;
+            }
+            let at = self.root.compute_point(&view, &at)?;
+            self.row_at(f64::from(at.x()), f64::from(at.y()))
+        });
+        let activation = {
+            let inner = self.inner.borrow();
+            let state = &inner.state;
+            // A finger that scrolls takes its row along.
+            let scrolled = event.event_type() == gtk4::gdk::EventType::TouchEnd
+                && state.offset() != press.offset;
+            let click = state.released_on(row) && !scrolled;
+            row.filter(|_| click && state.click_activates(press.modifiers, press.count))
+                .map(|index| Event::RowsActivated {
+                    id: self.id,
+                    revision: state.revision,
+                    targets: ActivationTargets::Row(RowRef::new(
+                        index,
+                        state.row(index).map(|r| r.id),
+                    )),
+                })
+        };
+        let Some(activation) = activation else { return };
+        // Once GTK has handled the release.
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(table) = weak.upgrade() else { return };
+            let Some(shared) = table.shared() else { return };
+            let stays = table.inner.borrow().state.clicked_now().is_some();
+            if stays {
+                super::dispatch(&shared, activation);
+            }
+        });
     }
 
     /// GTK's selection changed: a click or a drag the user made, reported.
