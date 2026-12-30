@@ -19,6 +19,8 @@
     "index.d.ts",
     "host.js",
     "renderer.js",
+    "rows.js",
+    "rows.d.ts",
     "types.d.ts",
     "ui.js",
     "ui.d.ts",

@@ -1,8 +1,9 @@
 // What the types take and what they refuse. Each `@ts-expect-error` has to be one.
 import { StrictMode, useRef, useState, type ReactNode } from 'react';
 import {
-  Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, LogView, NavigationSplit, Page, run, Section, Select, signal, Slider,
-  StatusBar, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView, type Handle,
+  Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Sidebar, signal, Slider,
+  StatusBar, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
+  type Handle, type ListProps, type RowsHandle,
 } from '@aluminium/react';
 
 const count = signal(0);
@@ -47,7 +48,55 @@ export function Takes({ children }: { children?: ReactNode }) {
   );
 }
 
+interface Item {
+  id: number;
+  name: string;
+  done?: boolean;
+}
+const items: readonly Item[] = [{ id: 1, name: 'one' }];
+const store = new RowStore(items);
+const one = signal<number | null>(null);
+const several = signal<number[]>([]);
+const id = (it: Item) => it.id;
+const named = (it: Item) => it.name;
+
+export const props: ListProps<Item, number> = { items, rowKey: id, row: named, selection: 1 };
+export function Lists() {
+  const [key, setKey] = useState<number | null>(null);
+  const [keys, setKeys] = useState<number[]>([]);
+  const rows = useRef<RowsHandle<number>>(null);
+  rows.current?.scrollTo(3, 'center');
+  return (
+    <VStack>
+      <List items={items} rowKey={id} row={named} ref={rows} autoFocus label="Items" buildRows="visible" />
+      <List items={store} rowKey={(it) => it.id} row={(it) => ({ title: it.name, detail: 'x' })} selection={key} onSelect={setKey} />
+      <List items={items} rowKey={id} row={named} multiSelection={keys} onSelect={(now) => setKeys(now)} onActivate={(now: number[]) => void now} />
+      <List items={items} rowKey={id} row={named} selection={one} accessory={(it) => it.done && <Button label={it.name} />} />
+      <List items={items} rowKey={id} row={named} multiSelection={several} accessory={null} empty={<Text>none</Text>} />
+      <List items={items} rowKey={id} row={named} defaultSelection={1} onSelect={(now) => void (now === 2)} />
+      <List items={items} rowKey={id} row={named} defaultMultiSelection={[1]} onSelect={(now) => void now.length} />
+      <List items={items} rowKey={id} row={named} selectionMode="multiple" onSelect={(now) => void now.length} contextMenu={[{ title: 'x', onInvoke: (now: number[]) => void now }]} />
+      <Sidebar items={[{ key: 'a', title: 'A' }]} selected="a" onSelect={(now: string | null) => void now} footerAction={<Button label="+" />} />
+      <Sidebar items={[{ key: 'a', title: 'A' }]} defaultSelected="a" />
+    </VStack>
+  );
+}
+
 export const refused = [
+  // @ts-expect-error a list needs what names its rows
+  <List items={items} row={named} />,
+  // @ts-expect-error React's `key` is not what names the rows
+  <List items={items} key={id} row={named} />,
+  // @ts-expect-error a row is data: its view is a prop of the list
+  <List items={items} rowKey={id} row={(it) => ({ title: it.name, accessory: () => <Text>x</Text> })} />,
+  // @ts-expect-error a row is data, not a component
+  <List items={items} rowKey={id} row={(it) => <Text>{it.name}</Text>} />,
+  // @ts-expect-error either one or several
+  <List items={items} rowKey={id} row={named} selection={1} multiSelection={[1]} />,
+  // @ts-expect-error the key's type
+  <List items={items} rowKey={id} row={named} selection="one" />,
+  // @ts-expect-error its rows are no children
+  <List items={items} rowKey={id} row={named}><Text>x</Text></List>,
   // @ts-expect-error a prop that no button has
   <Button label="x" onClick={() => {}} />,
   // @ts-expect-error a button without its label

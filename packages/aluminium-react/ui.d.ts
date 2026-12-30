@@ -127,6 +127,9 @@ export const Text: TextOf<ui.TextProps>;
 /** A sidebar, content, an optional detail pane and an optional inspector on a split view. With a `detail`, the content and the detail stack below `collapseBelow`: `detailShown` chooses, and its Back button clears it and reports `Toggled`. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it. */
 export const NavigationSplit: Leaf<ui.NavigationSplitProps, 'detailShown'>;
 
+/** Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one. */
+export const Sidebar: Leaf<ui.SidebarProps, 'selected'>;
+
 /** Peer views, one current. Each tab's content is kept while another is current. Reports `Selected` with the tab's key when the user switches. */
 export const Tabs: Parent<ui.TabsProps, 'selected'>;
 

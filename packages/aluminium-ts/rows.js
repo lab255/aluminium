@@ -213,11 +213,19 @@ const iconText = (icon, what) => {
 const textValue = (v) => `{"Text":${q(String(v))}}`;
 const flagValue = (v) => `{"Bool":${!!v}}`;
 
-/** What the core asks for by its callback id when a row is on screen. */
+/** Whether `id` is a factory of the row `entry` still. */
+function isOf(entry, id) {
+  for (const view of entry.views?.values() ?? []) if (view.id === id) return true;
+  return false;
+}
+
+/** What the core asks for by its callback id when a row is on screen: `build`
+ *  gives the view, or is who renders it (`rowsOf` in `__renderer`). */
 class Factory {
-  constructor(build, m) {
+  constructor(build, entry) {
     this.build = build;
-    this.m = m;
+    this.entry = entry;
+    this.m = entry.m;
   }
 }
 
@@ -234,10 +242,10 @@ function dropUnsent(entry, views, keep) {
  *  for it with. The same function keeps its id while the rows are of the same
  *  record: what it built for another one may read and write that. */
 function factory(entry, slot, build, what) {
-  if (typeof build !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
+  if (typeof build !== 'function' && typeof build?.show !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
   const known = entry.views?.get(slot);
   const { era } = entry;
-  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build, entry.m));
+  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build, entry));
   entry.next ??= new Map();
   entry.next.set(slot, { build, id, era });
   return `{"Int":${id}}`;
@@ -308,7 +316,7 @@ const ROW_FIELDS = {
 };
 
 /** The record of a list's row. */
-function listRecord(entry, { row }) {
+function listRecord(entry, { row, cells }) {
   let shown = row(entry.item);
   if (typeof shown === 'string') shown = { title: shown };
   if (!shown || typeof shown !== 'object' || shown.title === undefined) {
@@ -318,12 +326,15 @@ function listRecord(entry, { row }) {
   for (const name in shown) {
     const value = shown[name];
     if (value === undefined || value === null) continue;
+    if (name === 'accessory' && cells) throw new I.ViewError("a row has no 'accessory' here: it is a prop of the list");
     if (name === 'accessory') out += `,["accessory",${factory(entry, 0, value, "a row's accessory")}]`;
     else if (own(ROW_FIELDS, name)) out += `,["${name}",${ROW_FIELDS[name](value)}]`;
     else throw new I.ViewError(`a row has no '${name}': expected accessory, ${Object.keys(ROW_FIELDS).join(', ')}`);
   }
+  if (isShown(cells?.accessory?.(entry.item))) out += `,["accessory",${factory(entry, 0, cells.host)}]`;
   return `${out}]}`;
 }
+const isShown = (view) => view !== null && view !== undefined && typeof view !== 'boolean';
 
 // ---------------------------------------------------------------------------
 // The rows of one list or table.
@@ -421,10 +432,16 @@ class Rows {
           this.strays();
           this.leave();
         }
+        this.tellHost();
         fresh = false;
         this.warn();
       });
     });
+  }
+
+  /** Have who renders the cells look which are still a row's, and what these show. */
+  tellHost() {
+    this.how.cells?.host.settled(this.how.cells, (entry, id) => this.byKey.get(entry.key) === entry && isOf(entry, id));
   }
 
   /** The items could not be shown. The rows stay as they are, unless those are
@@ -452,7 +469,7 @@ class Rows {
   sameRows(how) {
     const old = this.how;
     const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-    const made = (h) => [h.row, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).map((c) => c.cell)];
+    const made = (h) => [h.row, h.cells?.accessory, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).map((c) => c.cell)];
     return same(made(old), made(how));
   }
 
@@ -527,8 +544,9 @@ class Rows {
   entry(item, { raw, key }) {
     // `views`: its factories; `core`: those the core has.
     // `failed`: its record is not of `item`, which could not be shown.
-    // `era`: how often it became the row of another record.
-    return { m: this.m, era: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
+    // `era`: how often it became the row of another record. `made`: how often its
+    // record was made.
+    return { m: this.m, era: 0, made: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
   }
 
   /** Whether `raw` is another key than the one of `entry` which the core has by
@@ -544,6 +562,7 @@ class Rows {
   /** Make the record of `entry`. Whether it is another than the core has.
    *  `other`: the one it has is of another source's row. */
   make(entry, other) {
+    entry.made++;
     const had = entry.json;
     if (other) entry.json = '';
     entry.followed?.dispose();
@@ -560,9 +579,12 @@ class Rows {
         createEffect(() => {
           const now = this.try(entry);
           if (first) json = now;
-          else if (this.took(entry, now)) {
-            this.dirty.add(entry);
-            I.beforeFlush(this, () => this.settle());
+          else {
+            entry.made++;
+            const changed = this.took(entry, now);
+            if (changed) this.dirty.add(entry);
+            // What `cells` give for it may read the signal alone.
+            if (changed || this.how.cells) I.beforeFlush(this, () => this.settle());
           }
           first = false;
         }),
@@ -631,9 +653,11 @@ class Rows {
   /** The rows whose own signals changed. */
   settle() {
     const { dirty } = this;
-    if (dirty.size === 0) return;
-    this.dirty = new Set();
-    this.edits(this.sets(dirty));
+    if (dirty.size > 0) {
+      this.dirty = new Set();
+      this.edits(this.sets(dirty));
+    }
+    this.tellHost();
   }
 
   /** Edits that give the core the records of `changed`, by where they are. */
@@ -1195,14 +1219,14 @@ let cells = 0;
 export const heldCells = () => cells;
 
 function buildCell(m, cell, id) {
-  const build = callbackOf(id)?.build;
+  const { build, entry } = callbackOf(id) ?? {};
   if (!build) return; // its row went: the core has released the cell too
   // The cell's own, under its window: it lives until the core releases it,
   // whatever builds the list again.
   const scope = m.win.scope.run(() => createScope());
   let content = null;
   I.guard(`error in a cell of ui.${m.view.spec.name}`, () => {
-    content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(build()), m.win));
+    content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(typeof build === 'function' ? build() : build.show(entry, id)), m.win));
   });
   m.cells ??= new Map();
   m.cells.set(cellName(cell), { scope, content });

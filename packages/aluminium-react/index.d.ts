@@ -3,6 +3,8 @@ import type { Key, ReactElement, ReactNode, ReactPortal } from 'react';
 import type { AlertButton, DialogOptions, Handle, ReadonlySignal, RunOptions, Theme, WindowHandle } from 'aluminium';
 
 export * from './ui.js';
+export { List } from './rows.js';
+export type { ListProps } from './rows.js';
 export type { Leaf, Parent, ReactProps, TextOf } from './types.js';
 export {
   announce,
@@ -14,12 +16,15 @@ export {
   invokeCommand,
   openFileDialog,
   registerFont,
+  RowStore,
   saveFileDialog,
   showAlert,
   showToast,
   signal,
 } from 'aluminium';
-export type { AlertButton, AlertOptions, CommandsOptions, Handle, MenuEntry, ReadonlySignal, RunOptions, Signal, Theme, ToastOptions, WindowHandle } from 'aluminium';
+export type {
+  AlertButton, AlertOptions, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, Theme, ToastOptions, WindowHandle,
+} from 'aluminium';
 
 /** Options for {@link run}. */
 export interface ReactRunOptions extends RunOptions {

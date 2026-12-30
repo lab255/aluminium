@@ -11,7 +11,25 @@ import { fileURLToPath } from 'node:url';
 const RENDERER = 'aluminium-react/renderer.js';
 const SEAM = 'aluminium-ts/index.js';
 const INDEX = 'aluminium-react/index.js';
+const LISTS = 'aluminium-react/rows.js';
+const ROWS = 'aluminium-ts/rows.js';
 const mutants = {
+  'a cell is made of new components when its row changes': [LISTS, '    let cell = this.shown.get(id);', '    let cell = undefined;', 'rows', 'a component in a row keeps its state'],
+  'a cell that is taken over goes with the old one': [LISTS, 'cell.view !== view || ', '', 'rows', 'a component in a row keeps its state'],
+  'a cell that is released stays': [LISTS, '      this.shown.delete(id);\n      this.changed();\n    });', '    });', 'rows', '4: nothing is held after 10,000 rows'],
+  'a cell of a row that went stays': [LISTS, '        this.shown.delete(id);\n        // The core', '        // The core', 'rows', 'an edit of a RowStore'],
+  'cells are not told of new rows': [ROWS, '    }\n    this.tellHost();\n  }', '    }\n  }', 'rows', 'a signal that `accessory` reads'],
+  'a signal that changes no record is not told of': [ROWS, 'if (changed || this.how.cells) ', 'if (changed) ', 'rows', 'a signal that `accessory` reads'],
+  'nor of new items': [ROWS, '        this.tellHost();\n        fresh = false;', '        fresh = false;', 'rows', 'a component in a row keeps its state'],
+  'every cell renders at each change': [LISTS, 'cell.made === cell.entry.made', 'false', 'rows', 'an edit of a RowStore'],
+  'the functions of the first render stay': [LISTS, '    this.accessory = accessory;', '    this.accessory ??= accessory;', 'rows', 'a theme, several views'],
+  'a cell shows an item that its row could not': [LISTS, 'cell.entry.failed || ', '', 'rows', '`row` or `accessory` that throws'],
+  'each row has a function of its own': [ROWS, 'factory(entry, 0, cells.host)', 'factory(entry, 0, () => cells.host.show(entry, 0))', 'rows', 'a render of the parent with new functions'],
+  'a row without an accessory has an empty one': [ROWS, 'if (isShown(cells?.accessory?.(entry.item)))', 'if (cells?.accessory)', 'rows', 'a row without an accessory'],
+  'a refused selection stays': [LISTS, '        selections.write(latest.current);', '', 'rows', 'a selection that the app says'],
+  'the selection of the last render is not written': [LISTS, '    selections.write(props);', '', 'rows', 'a selection that the app says'],
+  'the handler of the first render hears of a selection': [LISTS, '    latest.current = props;\n', '', 'rows', 'a selection that the app says'],
+  'the selection of the other kind stays': [LISTS, '  if (now !== undefined) for (const name in own) if (name !== now) delete own[name];\n', '', 'rows', 'several can be selected'],
   'a handler of the first render': [RENDERER, 'return inst.props[prop]?.(value, more);', 'return (inst.oldest ??= inst.props)[prop]?.(value, more);', 'apps', '2, 7: counter'],
   'an event is not rendered before the next': [RENDERER, 'if (handling === 0) flush();', '', 'apps', '2, 7: counter'],
   'a window that closes does not unmount': [RENDERER, '    this._closed = true;', '    return;', 'traces', 'R6: a window closes'],

@@ -97,6 +97,7 @@ function componentOf(kind, props) {
   const { reported } = seam.events(kind);
   const given = {};
   const first = new Map();
+  const cells = props[CELLS];
   for (const name in props) if (!NOT_ITS_OWN.has(name) && props[name] !== undefined) given[name] = props[name];
   for (const { name } of reported.values()) {
     const byDefault = `default${name[0].toUpperCase()}${name.slice(1)}`;
@@ -106,14 +107,21 @@ function componentOf(kind, props) {
   }
   // Its words are children, which are not there yet.
   if (kind === 'Text' && given.text === undefined) given.text = '';
-  const made = { kind, first, view: seam.component(kind, Object.assign(given, Object.fromEntries(first))) };
+  if (cells !== undefined) {
+    // React has a `key` of its own.
+    given.key = given.rowKey;
+    delete given.rowKey;
+  }
+  const made = { kind, first, view: seam.component(kind, Object.assign(given, Object.fromEntries(first)), cells) };
   if (props[THEME] !== undefined) made.view.theme = props[THEME];
   checked.set(props, made);
   return made;
 }
 /** The theme of the scope around, given by the component to its element. */
 export const THEME = '#theme';
-const NOT_ITS_OWN = new Set(['children', 'ref', 'autoFocus', THEME]);
+/** What renders the views in the rows of a list, given by the component too. */
+export const CELLS = '#cells';
+const NOT_ITS_OWN = new Set(['children', 'ref', 'autoFocus', THEME, CELLS]);
 
 /** What `inst` shows now, with what is the instance's own. */
 function viewOf(inst) {
@@ -125,7 +133,8 @@ function viewOf(inst) {
   const before = inst.node === null ? null : inst.view.values;
   const were = inst.users;
   inst.users = NOBODYS;
-  for (const [event, { name }] of reported) {
+  // What the user selects in rows is in a signal of the component's (rows.js).
+  for (const [event, { name }] of view.adapter === null ? reported : []) {
     if (view.values.has(name) && !first.has(name)) {
       // The app says it, whatever the user left there before.
       if (were.has(name)) (inst.answering ??= new Set()).add(name);
@@ -168,6 +177,20 @@ function takesProp(kind, name, value) {
 /** How many handlers run now: what they ask for is rendered after them. */
 let handling = 0;
 
+/** Run the handler `f`. What it asks for is rendered when this returns. */
+export function handled(f) {
+  const before = priority;
+  priority = DiscreteEventPriority;
+  handling++;
+  try {
+    return f();
+  } finally {
+    handling--;
+    priority = before;
+    if (handling === 0) flush();
+  }
+}
+
 /**
  * One function for each event of an instance: it calls what the committed props
  * have. What that asks for is rendered and committed before the next event.
@@ -178,15 +201,9 @@ function listener(inst, event) {
   if (run === undefined) {
     const [[prop]] = [...seam.events(inst.kind).handlers].filter(([, e]) => e === event);
     run = (value, more) => {
-      const before = priority;
-      priority = DiscreteEventPriority;
-      handling++;
       try {
-        return inst.props[prop]?.(value, more);
+        return handled(() => inst.props[prop]?.(value, more));
       } finally {
-        handling--;
-        priority = before;
-        if (handling === 0) flush();
         answer(inst);
       }
     };
@@ -887,7 +904,7 @@ function withStack(error, stack) {
 export const contentOf = (root) => seam.outside({ open: (id, win) => root._open(id, win), close: () => root._close() });
 
 /** The same for a container alone, whose children a portal gives. */
-export const containerView = (container) =>
+export const containerView = (container, closed) =>
   seam.outside({
     open(id, win) {
       container.open(id, win);
@@ -896,6 +913,7 @@ export const containerView = (container) =>
     close() {
       // It may show in another node by now.
       if (container.id === this.id) container.close();
+      closed?.();
     },
   });
 

@@ -3802,7 +3802,7 @@ const sameMaps = (a, b) => a.size === b.size && [...a].every(([name, value]) => 
 
 /** Whether something of `view` is followed, and needs a scope that ends with it. */
 const isFollowed = (view) =>
-  view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
+  view.adapter !== null || view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
 
 /** Whether the select or picker `now`, which was `before`, is of something else (see `patch`). */
 function isOther(before, now) {
@@ -3827,10 +3827,21 @@ export const __renderer = Object.freeze({
    * when it goes, with all that is in it: nothing in it is to be removed then.
    */
   outside: (content) => Object.assign(new V('column'), { outside: content }),
-  /** The component `kind` with `props`, checked. Its children are not given. */
-  component(kind, props) {
+  /**
+   * The component `kind` with `props`, checked. Its children are not given. Of a
+   * list, `cells` renders the views in its rows: `accessory(item)` gives what one
+   * shows, or nothing, and `host.show(entry, id)` the view that holds it, once the
+   * row is on screen. `host.settled(cells, isRow)` hears that rows changed: by
+   * then `isRow(entry, id)` says which are still there, `entry.item` is what one is
+   * of, `entry.made` counts how often that may have changed, and `entry.failed` says
+   * that its row is still of the last item, as this one could not be shown.
+   */
+  component(kind, props, cells) {
     try {
-      return new Component(specOf(kind), props, []);
+      if (cells === undefined) return new Component(specOf(kind), props, []);
+      const view = ui[kind](props);
+      view.rows.props.cells = cells;
+      return view;
     } catch (e) {
       throw e instanceof ViewError ? new TypeError(e.message) : e;
     }
@@ -3884,7 +3895,7 @@ export const __renderer = Object.freeze({
     };
     // Something followed came or went: all that is followed is followed anew.
     const anew =
-      all || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
+      all || view.adapter !== null || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
       || (old.theme !== view.theme && (isReactive(old.theme) || isReactive(view.theme)));
     if (anew) {
       if (m.outsideScope) dispose(m.outsideScope, 'a view');
@@ -3948,7 +3959,7 @@ export const __renderer = Object.freeze({
     handle._attach(m);
   },
   /** A handle for a component of the `kind`, with what that adds. */
-  makeHandle: (kind) => component(kind).handle(),
+  makeHandle: (kind) => ui[kind].handle?.() ?? component(kind).handle(),
   /** The component of `handle` is gone for good: a call on it does nothing. */
   endHandle: (handle) => handle._end(),
   /** A view that fills its window, as the only one in it does. */

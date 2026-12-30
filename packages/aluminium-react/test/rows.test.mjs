@@ -1,0 +1,455 @@
+// `List`: rows from data, with React for the views in those on screen.
+import { assert, click, open, queued, shown, sound, test, texts, until, widgets } from './kit.mjs';
+
+const some = (n, from = 1) => Array.from({ length: n }, (_, i) => ({ id: i + from, name: `n${i + from}` }));
+const FOUR = some(4);
+const renamed = (items, id, name) => items.map((it) => (it.id === id ? { ...it, name } : it));
+const rows = (props = {}, more = '') => open(`rows.mjs?props=${encodeURIComponent(JSON.stringify({ items: FOUR, ...props }))}${more}`);
+/** What the cells show, by their words. */
+const cells = (s) => texts(s).filter((t) => /: \d+$/.test(t)).sort();
+/** What is on screen, whichever native cell of a row it is in. */
+const seen = (s) => {
+  const { widgets } = s.command({ cmd: 'dump' });
+  const native = new Map(widgets.map((w) => [w.id, typeof w.parent === 'string']));
+  return native.size === 0 || ![...native.values()].includes(true) ? shown(s) : widgets.map(({ id, parent, ...w }) => JSON.stringify({ ...w, in: typeof parent === 'string' ? /row: \w+\((\d+)\)/.exec(parent)[1] : Object.keys(parent) })).sort();
+};
+const table = (s) => s.command({ cmd: 'table' });
+const select = (s, index, modifiers) => s.act({ cmd: 'row', index, do: 'click', ...(modifiers && { modifiers }) });
+/** The app's log since the last call, but for the renders and effects of cells unless they are asked for. */
+const did = async (s, all = false) => {
+  const log = await s.app('log');
+  await s.app('clearLog');
+  return all ? log : log.filter((l) => !/^(render|in|out) /.test(l));
+};
+/** The batches that `f` makes the app send. */
+const sent = async (s, f) => {
+  const mark = await s.app('mark');
+  await f();
+  return s.app('since', mark);
+};
+/** The edits of the rows in `batches`. */
+const edits = (batches) => batches.flat().flatMap(({ SetRecord: r, SetCompositeProp: p }) => (r ? r.props.filter(([name]) => name === 'rows') : p?.name === 'rows' ? [['rows', p.value]] : [])).flatMap(([, v]) => v.List.map((e) => JSON.stringify(e)));
+
+const STEPS = {
+  'one item is another object': (s, now) => s.app('set', { items: renamed(now, 2, 'X') }),
+  'all are, and say the same': (s, now) => s.app('set', { items: now.map((it) => ({ ...it })) }),
+  'the last goes first': (s, now) => s.app('set', { items: [now.at(-1), ...now.slice(0, -1)] }),
+  'one goes, two come': (s, now) => s.app('set', { items: [...now.slice(1), ...some(2, 20)] }),
+  'the other way round': (s, now) => s.app('set', { items: now.toReversed() }),
+  'rows with and without an accessory': (s) => s.app('set', { accessory: 'some' }),
+  'which change places': (s, now) => s.app('set', { items: now.map((it) => ({ ...it, id: it.id + 1 })) }),
+  'a row says more': (s) => s.app('set', { row: 'detail' }),
+  'no row has an accessory': (s) => s.app('set', { accessory: 'none' }),
+  'all have one': (s) => s.app('set', { accessory: 'count' }),
+  'no rows': (s) => s.app('set', { items: [] }),
+  'rows again': (s) => s.app('set', { items: FOUR }),
+};
+for (const buildRows of ['all', 'visible']) {
+  test(`it shows what its twin does after every change of the data, rows ${buildRows}`, async () => {
+    const [react, twin] = [await rows({ buildRows }), await rows({ buildRows }, '&with=ui')];
+    assert.deepEqual(seen(react), seen(twin), 'at first');
+    let now = FOUR;
+    for (const [name, step] of Object.entries(STEPS)) {
+      for (const s of [react, twin]) {
+        const { app } = s;
+        s.app = (what, ...args) => ((s.now = what === 'set' && args[0].items ? args[0].items : s.now), app.call(s, what, ...args));
+        await step(s, now);
+        s.app = app;
+      }
+      now = react.now ?? now;
+      assert.deepEqual(seen(react), seen(twin), name);
+      if (buildRows === 'visible') assert.deepEqual(table(react), table(twin), name);
+    }
+    await sound(react);
+    await sound(twin);
+  });
+}
+
+test('a row without an accessory has the place of one only where its twin has it', async () => {
+  for (const [accessory, buildRows] of [['some', 'all'], ['some', 'visible'], ['none', 'all'], ['none', 'visible']]) {
+    const [react, twin] = [await rows({ accessory, buildRows, row: 'detail' }), await rows({ accessory, buildRows, row: 'detail' }, '&with=ui')];
+    const at = (s) => widgets(s).filter((w) => /^d\d/.test(w.text ?? '')).map((w) => w.frame);
+    assert.equal(at(react).length, 4);
+    assert.deepEqual(at(react), at(twin));
+  }
+  // `false` and `undefined` are no accessory either.
+  const [yes, none] = [await rows({ accessory: 'yes' }), await rows({ accessory: 'nothing' })];
+  assert.deepEqual(texts(yes).filter((t) => t === 'yes').length, 2);
+  assert.deepEqual(widgets(none).filter((w) => w.kind === 'Label').map((w) => w.text).filter((t) => t === 'yes'), []);
+  assert.equal((await sent(none, () => none.app('again'))).length, 0);
+});
+
+test('a component in a row keeps its state while the row is on screen: sorted, edited, with new functions', async () => {
+  for (const buildRows of ['all', 'visible']) {
+    const s = await rows({ buildRows, inline: true });
+    await s.act(click('+2'));
+    await s.act(click('+2'));
+    await s.app('set', { items: FOUR.toReversed() });
+    assert.deepEqual(cells(s), ['n1: 0', 'n2: 2', 'n3: 0', 'n4: 0']);
+    await did(s);
+    await s.app('set', { items: renamed(FOUR, 2, 'X') });
+    assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0'], 'the row says something else: the core asks for the view again');
+    await s.app('set', { row: 'other' });
+    assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0']);
+    assert.deepEqual((await did(s, true)).filter((l) => !l.startsWith('render')), [], 'no effect ended');
+    await s.act(click('+2'));
+    assert.deepEqual(cells(s), ['X: 3', 'n1: 0', 'n3: 0', 'n4: 0'], 'its button is the new one');
+    await s.app('set', { items: FOUR.slice(2) });
+    assert.deepEqual((await did(s, true)).filter((l) => l.startsWith('out')), ['out 1', 'out 2']);
+    await sound(s);
+  }
+});
+
+test('a field in a row keeps the keyboard and what is typed while its row changes', async () => {
+  const s = await rows({ accessory: 'field' });
+  await s.act({ cmd: 'focus', label: 'field 2' });
+  await s.act({ cmd: 'type', label: 'field 2', text: 'typed' });
+  const before = s.command({ cmd: 'editing' });
+  await s.app('set', { items: renamed(FOUR, 2, 'X') });
+  await s.app('set', { items: renamed(FOUR, 2, 'Y').toReversed() });
+  assert.deepEqual(s.command({ cmd: 'editing' }), before);
+  assert.equal(before.text, 'typed');
+  await sound(s);
+});
+
+test('what a component in a row keeps goes when the row scrolls away, and its effects end', async () => {
+  const s = await rows({ items: some(200) });
+  await s.act(click('+2'));
+  assert.ok(cells(s).includes('n2: 1'));
+  await did(s);
+  await s.act({ cmd: 'scrollRows', top: 100 });
+  assert.ok((await did(s, true)).includes('out 2'));
+  assert.ok(cells(s).length < 60 && cells(s).includes('n101: 0'), cells(s).join());
+  await s.act({ cmd: 'scrollRows', top: 0 });
+  assert.ok(cells(s).includes('n2: 0'));
+  await sound(s);
+});
+
+test('a render of the parent with new functions sends nothing, one item one record, for 10,000 rows', async () => {
+  const items = some(10_000);
+  const s = await rows({ items, inline: true, row: 'detail' });
+  assert.equal((await sent(s, () => s.app('again'))).flat().length, 0);
+  assert.equal((await s.app('log')).filter((l) => l === 'render 1').length, 2, 'the cells on screen have the new function');
+  const batches = await sent(s, () => s.app('set', { items: renamed(items, 2, 'X') }));
+  assert.equal(edits(batches).length, 1, edits(batches).join('\n').slice(0, 500));
+  assert.match(edits(batches)[0], /^.{0,60}"set".*"X"/);
+  assert.ok(JSON.stringify(batches[0]).length < 1000);
+  await sound(s);
+});
+
+test('an edit of a RowStore renders the cells of the rows it changed, and nothing else', async () => {
+  const s = await rows({ items: 'store' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}`);
+  await s.act(click('+2'));
+  await did(s);
+  const before = await s.app('rendered');
+  await s.app('rename', 1, 'X');
+  assert.deepEqual(cells(s), ['X: 1', 'n1: 0', 'n3: 0', 'n4: 0']);
+  assert.deepEqual(await did(s, true), ['render 2']);
+  await s.app('store', 'moveRow', 1, 1, 0);
+  assert.deepEqual(await did(s, true), []);
+  await s.app('store', 'push', { id: 9, name: 'n9' });
+  assert.deepEqual(await did(s, true), ['render 9', 'in 9']);
+  // At once, and not when the core has answered: what is in it could no longer read its item.
+  await s.app('hold');
+  await s.app('store', 'remove', 0);
+  assert.deepEqual(await did(s, true), ['out 2']);
+  await s.app('release', true);
+  assert.equal(await s.app('rendered'), before, 'the parent has not');
+  await sound(s);
+});
+
+test('a signal that `accessory` reads is followed, and one that `row` reads or a component in it', async () => {
+  const alone = await rows({ accessory: 'follows' });
+  await alone.app('word', 'z');
+  assert.deepEqual(texts(alone).filter((t) => / is /.test(t)), ['n1 is z', 'n2 is z', 'n3 is z', 'n4 is z']);
+  assert.equal(await alone.app('rendered'), 1);
+  await sound(alone);
+  const s = await rows({ row: 'follows', accessory: 'reads', around: 'context', buildRows: 'all' });
+  assert.ok(texts(s).includes('n1 w') && texts(s).includes('context w n1'), texts(s).join());
+  await s.app('word', 'z');
+  assert.ok(texts(s).includes('n1 z') && texts(s).includes('context z n1'), texts(s).join());
+  await s.app('set', { around: 'other' });
+  assert.ok(texts(s).includes('other z n4'), 'the context around the list');
+  await sound(s);
+});
+
+// ---------------------------------------------------------------------------
+// The selection.
+
+const selected = (s) => table(s).selected;
+
+test('a selection that the app says is what is shown, whatever the user does', async () => {
+  const s = await rows({ selection: 1 });
+  assert.deepEqual(selected(s), [0]);
+  await select(s, 2);
+  assert.deepEqual(selected(s), [0], 'nobody took it');
+  await s.app('set', { onSelect: 'refuses' });
+  await select(s, 2);
+  assert.deepEqual([selected(s), await did(s)], [[0], ['select 3 in render 0']]);
+  await s.app('set', { onSelect: 'takes' });
+  await select(s, 3);
+  assert.deepEqual([selected(s), await did(s)], [[3], ['select 4 in render 0']]);
+  await s.app('set', { selection: null });
+  assert.deepEqual(selected(s), []);
+  await s.app('again');
+  await select(s, 1);
+  assert.deepEqual([selected(s), await did(s)], [[1], ['select 2 in render 1']], 'the newest handler');
+  // Taken away: it stays, and is the user's.
+  await s.app('set', { selection: undefined, onSelect: undefined });
+  await select(s, 0);
+  assert.deepEqual(selected(s), [0]);
+  await sound(s);
+});
+
+test('a first selection is the user\'s from then on; none at all is the user\'s too with a handler', async () => {
+  const s = await rows({ defaultSelection: 2 });
+  assert.deepEqual(selected(s), [1]);
+  await select(s, 2);
+  await s.app('set', { defaultSelection: 1 });
+  assert.deepEqual(selected(s), [2]);
+  await s.app('set', { items: FOUR.toReversed() });
+  assert.deepEqual(selected(s), [1], 'the row, not the place');
+  await sound(s);
+  const free = await rows({ onSelect: 'hears' });
+  await select(free, 1);
+  assert.deepEqual([selected(free), await did(free)], [[1], ['select 2 in render 0']]);
+  const none = await rows();
+  await select(none, 1);
+  assert.deepEqual(selected(none), [], 'nothing can be selected');
+});
+
+test('several can be selected: said by the app, by a first value, by the mode', async () => {
+  const s = await rows({ multiSelection: [1], onSelect: 'takes' });
+  await select(s, 2, 'primary');
+  assert.deepEqual([selected(s), await did(s)], [[0, 2], ['select [1,3] in render 0']]);
+  await s.app('set', { onSelect: 'refuses' });
+  await select(s, 1);
+  assert.deepEqual(selected(s), [0, 2]);
+  await sound(s);
+  const free = await rows({ defaultMultiSelection: [1, 2] });
+  await select(free, 3, 'primary');
+  assert.deepEqual(selected(free), [0, 1, 3]);
+  const mode = await rows({ selectionMode: 'multiple', onSelect: 'hears' });
+  await select(mode, 0);
+  await select(mode, 3, 'primary');
+  assert.deepEqual([selected(mode), (await did(mode)).at(-1)], [[0, 3], 'select [1,4] in render 0']);
+  // From one to several, in the same list.
+  const both = await rows({ selection: 1, onSelect: 'takes' });
+  await both.app('set', { selection: undefined, multiSelection: [2, 3] });
+  assert.deepEqual(selected(both), [1, 2]);
+  await both.app('set', { selection: 4, multiSelection: undefined });
+  assert.deepEqual(selected(both), [3]);
+  await sound(both);
+});
+
+test('a signal as the selection is written to, and followed', async () => {
+  const s = await rows({ selection: 'signal', onSelect: 'hears' });
+  await select(s, 2);
+  assert.deepEqual([await s.app('chosen'), await did(s)], [3, ['select 3 in render 0']]);
+  await s.app('chosen', 1);
+  assert.deepEqual(selected(s), [0]);
+  const several = await rows({ multiSelection: 'signal' });
+  await select(several, 0);
+  await select(several, 1, 'primary');
+  assert.deepEqual(await several.app('severalChosen'), [1, 2]);
+  await sound(s);
+});
+
+// ---------------------------------------------------------------------------
+// Late events.
+
+test('late: what the user pressed in a row that is gone is for nothing, in one that is there for its item', async () => {
+  for (const asOne of [true, false]) {
+    const s = await rows({ accessory: 'late' });
+    // The first takes its row away; the app hears of the second click on it after.
+    await queued(s, [click('late 2'), click('late 2'), click('late 3')], { asOne });
+    assert.deepEqual(await did(s), ['late 2', 'late 3']);
+    assert.equal(table(s).count, 2);
+    await sound(s);
+  }
+});
+
+test('late: a selection is of the rows it was made among', async () => {
+  // Two in a row, each taken: the last counts.
+  const s = await rows({ selection: 1, onSelect: 'takes' });
+  await queued(s, [{ cmd: 'row', index: 1, do: 'click' }, { cmd: 'row', index: 2, do: 'click' }]);
+  assert.deepEqual([selected(s), await did(s)], [[2], ['select 2 in render 0', 'select 3 in render 0']]);
+  // The app shows the rows of another record, in another list.
+  await queued(s, [{ cmd: 'row', index: 3, do: 'click' }, () => s.app('set', { listKey: 'b', items: some(4, 11), selection: 11 })]);
+  assert.deepEqual([selected(s), await did(s)], [[0], []], 'the key drops it');
+  await sound(s);
+});
+
+// ---------------------------------------------------------------------------
+// What React does.
+
+test('StrictMode: the cells are there once, and so are their effects at the end', async () => {
+  const s = await rows({ selection: 1, onSelect: 'takes' }, '&strict');
+  await s.act(click('+2'));
+  assert.deepEqual(await did(s), ['+2']);
+  await select(s, 2);
+  assert.deepEqual(selected(s), [2]);
+  await s.app('set', { items: renamed(FOUR, 2, 'X') });
+  assert.deepEqual(cells(s), ['X: 1', 'n1: 0', 'n3: 0', 'n4: 0']);
+  await sound(s);
+  await s.app('unmount');
+  assert.deepEqual(widgets(s), []);
+  await s.close();
+});
+
+test('Suspense in a row: the row waits by itself', async () => {
+  const s = await rows({ accessory: 'waits', items: FOUR.map((it) => ({ ...it, waits: it.id === 2 })) });
+  const seen = () => texts(s).filter((t) => /now|waiting|done/.test(t)).sort();
+  assert.deepEqual(seen(), ['n1 now', 'n3 now', 'n4 now', 'waiting']);
+  await s.app('answer', 'done');
+  await until(s, () => seen().includes('n2 done'), 'what it waited for');
+  assert.deepEqual(seen(), ['n1 now', 'n2 done', 'n3 now', 'n4 now']);
+  await sound(s);
+});
+
+test('a component in a row that throws is for the boundary around it: in the row, or around the list', async () => {
+  const items = FOUR.map((it) => ({ ...it, bad: it.id === 2 }));
+  const inside = await rows({ accessory: 'kept', items });
+  assert.deepEqual(texts(inside).filter((t) => /good|caught/.test(t)).sort(), ['caught: cell n2', 'good n1', 'good n3', 'good n4']);
+  await sound(inside, [['error', 'cell n2']]);
+  const around = await rows({ accessory: 'bad', items: FOUR });
+  await around.app('set', { items });
+  assert.deepEqual(texts(around), ['caught: cell n2']);
+  await sound(around, [['error', 'cell n2']]);
+});
+
+test('`row` or `accessory` that throws is reported: its row is empty, and the others are as they are', async () => {
+  const bad = renamed(FOUR, 2, 'X').map((it) => ({ ...it, bad: it.id === 2 }));
+  for (const props of [{ row: 'throws', accessory: 'count' }, { accessory: 'throws' }]) {
+    const s = await rows({ ...props, buildRows: 'all' });
+    const all = texts(s).sort();
+    await s.app('set', { items: bad });
+    assert.deepEqual(texts(s).sort(), all.filter((t) => !/n2|\+2/.test(t)));
+    const said = await s.app('reported');
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], /no (row|accessory) for X/);
+    await s.app('set', { items: FOUR });
+    assert.deepEqual(texts(s).sort(), all, 'and it comes back');
+    await sound(s);
+  }
+  // Rows of a store are the same data still: there it stays as it was.
+  const s = await rows({ items: 'store', row: 'throws', buildRows: 'all' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}`);
+  const before = texts(s);
+  await s.app('rename', 1, 'X', { bad: true });
+  assert.deepEqual(texts(s), before);
+  await sound(s);
+});
+
+test('a theme, several views and bare words in a row', async () => {
+  const s = await rows({ accessory: 'two' });
+  assert.deepEqual(texts(s).filter((t) => / 1$/.test(t)), ['one 1', 'two 1']);
+  await s.app('set', { accessory: 'words' });
+  assert.deepEqual(texts(s).filter((t) => /^w/.test(t)), ['w1', 'w2', 'w3', 'w4']);
+  await s.app('set', { accessory: 'themed' });
+  assert.ok(texts(s).includes('t3'));
+  await sound(s);
+});
+
+// ---------------------------------------------------------------------------
+// The rest of its props.
+
+test('a ref scrolls, `empty` shows, a menu and an activation get the keys', async () => {
+  const s = await rows({ items: some(200), empty: true, menu: 'one', selectionMode: 'single' });
+  await s.app('scrollTo', 150);
+  assert.ok(table(s).top > 0 && cells(s).includes('n150: 0'), String(table(s).top));
+  await s.app('scrollTo', 1);
+  await s.act({ cmd: 'row', index: 1, do: 'doubleClick' });
+  assert.deepEqual(await did(s), ['open 2']);
+  s.command({ cmd: 'row', index: 2, do: 'menu' });
+  await s.act({ cmd: 'choose', path: ['Say'] });
+  assert.deepEqual(await did(s), ['menu 3']);
+  await s.app('set', { items: [] });
+  assert.ok(texts(s).includes('Nothing here'));
+  await s.app('set', { items: FOUR });
+  assert.ok(!texts(s).includes('Nothing here'));
+  await sound(s);
+});
+
+test('what is wrong with its props throws while React renders', async () => {
+  const s = await rows();
+  for (const [props, said] of [
+    [{ selection: 1, multiSelection: [1] }, /not both/],
+    [{ defaultSelection: 1, defaultMultiSelection: [1] }, /not both/],
+    [{ sort: 1 }, /has no prop 'sort'/],
+    [{ children: 'x' }, /takes its views as props/],
+  ]) {
+    const at = await rows({ ...props, listKey: 'x' });
+    assert.match(texts(at).join(), said);
+    assert.deepEqual(widgets(at).filter((w) => w.kind === 'Table' || w.kind === 'Scroll'), []);
+  }
+  await sound(s);
+});
+
+// ---------------------------------------------------------------------------
+// Lifetimes and repairs.
+
+test('4: nothing is held after 10,000 rows have scrolled by, nor when the list goes', async () => {
+  const s = await rows({ items: some(1000), accessory: 'one', shown: true, height: 280 });
+  const start = await s.app('held');
+  const nodes = (await s.app('audit')).here;
+  // The same thousand ten times over: a step takes the core longer for each row that it has measured.
+  for (let step = 0; step < 500; step++) {
+    s.command({ cmd: 'scrollRows', top: (step * 22) % 990 });
+    await s.settle();
+  }
+  s.command({ cmd: 'scrollRows', top: 0 });
+  await s.settle();
+  assert.deepEqual(await s.app('held'), start);
+  assert.equal((await s.app('audit')).here, nodes);
+  // Each row was asked for its accessory once for its record, and each time that it came on screen.
+  const { of, kept } = await s.app('kept');
+  console.log(`     of ${of} elements ${kept} are in use`);
+  assert.ok(of >= 11_000, String(of));
+  assert.ok(kept < 500, `${kept} of ${of} are kept`);
+  await sound(s);
+  await s.app('set', { shown: false });
+  assert.deepEqual(widgets(s), []);
+  assert.equal((await s.app('held')).cells, 0);
+  await sound(s);
+  const { held } = await s.close();
+  assert.ok(Object.values(held).every((n) => n === 0), JSON.stringify(held));
+});
+
+const TURNS = {
+  'an item changes, with its text': (s) => s.app('set', { items: renamed(FOUR, 2, 'X') }),
+  'rows come, go and move': (s) => s.app('set', { items: [...some(2, 20), ...FOUR.slice(1).toReversed()] }),
+  'other accessories': (s) => s.app('set', { accessory: 'some' }),
+};
+for (const [name, turn] of Object.entries(TURNS)) {
+  test(`6: ${name}: an op refused at any place of any batch of it leaves the same on screen`, async () => {
+    const play = async (batch, at) => {
+      const s = await rows({ buildRows: 'all' });
+      await s.act(click('+3'));
+      const mark = await s.app('mark');
+      if (batch !== null) await s.app('inject', batch, at);
+      await turn(s);
+      const seen = { after: shown(s), sizes: (await s.app('since', mark)).map((b) => b.length) };
+      await s.app('set', { items: renamed(FOUR, 3, 'Z') });
+      seen.next = shown(s);
+      await sound(s);
+      await s.close();
+      return seen;
+    };
+    const good = await play(null);
+    const wrong = [];
+    for (const [batch, size] of good.sizes.entries()) {
+      for (let at = 0; at <= size; at++) {
+        const bad = await play(batch, at);
+        for (const what of ['after', 'next']) {
+          try {
+            assert.deepEqual(bad[what], good[what]);
+          } catch (e) {
+            wrong.push(`op ${at} of ${size} in batch ${batch}, ${what}: ${e.message.slice(0, 600)}`);
+          }
+        }
+      }
+    }
+    assert.ok(good.sizes.length > 1 || name !== 'an item changes, with its text', String(good.sizes));
+    assert.deepEqual(wrong, []);
+  });
+}
