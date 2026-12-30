@@ -51,6 +51,8 @@ pub(super) fn index_op(value: &Op) -> u8 {
         Op::EndDownloads => 32,
         Op::Announce { .. } => 33,
         Op::Batch { .. } => 34,
+        Op::SetRecord { .. } => 35,
+        Op::Unreadable { .. } => 36,
     }
 }
 
@@ -69,7 +71,6 @@ pub(super) fn index_app_event(value: &AppEvent) -> u8 {
         AppEvent::ToolbarChoice { .. } => 10,
         AppEvent::ToastAction { .. } => 11,
         AppEvent::Undeliverable { .. } => 12,
-        AppEvent::Accepted { .. } => 13,
     }
 }
 
@@ -146,6 +147,9 @@ pub(super) fn index_op_error(value: &OpError) -> u8 {
         OpError::Unsupported(..) => 22,
         OpError::Font { .. } => 23,
         OpError::BadBatch(..) => 24,
+        OpError::BadRecord(..) => 25,
+        OpError::Unreadable(..) => 26,
+        OpError::WindowKept(..) => 27,
     }
 }
 
@@ -1048,11 +1052,34 @@ fn every_variant_encodes_as_its_declaration_index() {
                 generation: 1,
                 number: 1,
             },
-            resumes: None,
-            confirm: false,
+        },
+        Op::SetRecord {
+            id: NodeId(1),
+            subject: 0,
+            maybe: false,
+            props: Vec::new(),
+            menu: Vec::new(),
+        },
+        Op::Unreadable {
+            op: String::new(),
+            prop: None,
+            node: None,
+            window: None,
+            request: None,
+            error: String::new(),
         },
     ];
-    assert_eq!(samples.len(), 35, "one sample per variant of Op");
+    assert_eq!(samples.len(), 37, "one sample per variant of Op");
+    let names = crate::tree::OP_NAMES;
+    for value in &samples {
+        // The variant's name is the one in JSON, as no variant is renamed.
+        let debug = format!("{value:?}");
+        let key = debug.split([' ', '{', '(']).next().unwrap();
+        let name = value.name();
+        assert!(names.contains(&key), "{key}");
+        assert_eq!(name.strip_prefix("Op::"), Some(key));
+    }
+    assert_eq!(names.len(), samples.len());
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -1077,6 +1104,10 @@ fn every_variant_encodes_as_its_declaration_index() {
             error: OpError::ZeroDuration,
             batch: None,
             op: 0,
+            node: None,
+            request: None,
+            lost: 0,
+            stale: Vec::new(),
         },
         AppEvent::Alert {
             id: 0,
@@ -1119,14 +1150,8 @@ fn every_variant_encodes_as_its_declaration_index() {
             event: String::new(),
             error: String::new(),
         },
-        AppEvent::Accepted {
-            batch: BatchId {
-                generation: 1,
-                number: 1,
-            },
-        },
     ];
-    assert_eq!(samples.len(), 14, "one sample per variant of AppEvent");
+    assert_eq!(samples.len(), 13, "one sample per variant of AppEvent");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_app_event(value) as usize,
@@ -1290,8 +1315,11 @@ fn every_variant_encodes_as_its_declaration_index() {
             reason: String::new(),
         },
         OpError::BadBatch(String::new()),
+        OpError::BadRecord(String::new()),
+        OpError::Unreadable(String::new()),
+        OpError::WindowKept(WindowId(0)),
     ];
-    assert_eq!(samples.len(), 25, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 28, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,
@@ -3904,23 +3932,47 @@ fn download_payloads() {
         generation: 2,
         number: 300,
     };
+    check(Op::Batch { id: batch }, &[26, 34, 2, 0xac, 2]);
     check(
-        Op::Batch {
-            id: batch,
-            resumes: Some(7),
-            confirm: true,
+        Op::SetRecord {
+            id,
+            subject: 300,
+            maybe: true,
+            props: vec![("p".into(), Value::Bool(true))],
+            menu: vec![MenuEntrySpec::Separator],
         },
-        &[26, 34, 2, 0xac, 2, 1, 7, 1],
+        &[26, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
+    );
+    check(
+        Op::Unreadable {
+            op: "o".into(),
+            prop: Some("p".into()),
+            node: Some(id),
+            window: Some(WindowId(3)),
+            request: Some(4),
+            error: "e".into(),
+        },
+        &[26, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
     );
     check(
         AppEvent::Rejected {
             error: OpError::BadBatch("w".into()),
             batch: Some(batch),
             op: 5,
+            node: Some(id),
+            request: Some(6),
+            lost: 7,
+            stale: vec![id, NodeId(3)],
         },
-        &[26, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5],
+        &[26, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3],
     );
-    check(AppEvent::Accepted { batch }, &[26, 13, 2, 0xac, 2]);
+    for (error, bytes) in [
+        (OpError::BadRecord("w".into()), [25, 1, b'w'].as_slice()),
+        (OpError::Unreadable("w".into()), &[26, 1, b'w']),
+        (OpError::WindowKept(WindowId(9)), &[27, 9]),
+    ] {
+        check(error, &[&[26], bytes].concat());
+    }
     check(
         Mutation::Announce {
             window: None,

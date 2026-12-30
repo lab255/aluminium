@@ -27,6 +27,7 @@
 //! `List`'s or `Table`'s row asks for its cells as they are mounted
 //! ([`want_cell`]) and shows what `Op::AttachCell` brings.
 
+use super::tree::composite::record::is_gated;
 use super::tree::{
     AppEvent, CallbackId, CellRequest, CommandGroupSpec, CommandSpec, MenuEntrySpec, NodeEventKind,
     NodeId, Op, OpError, RowMenuChoice, StandardCommandsSpec, ToolbarItemRoleSpec, ToolbarItemSpec,
@@ -419,6 +420,11 @@ impl ShellOps {
         };
         self.subjects.remove(&id);
         contents
+    }
+
+    /// A registration of `callback` for as long as the caller has it.
+    pub(crate) fn registration(&self, callback: CallbackId) -> Rc<Registration> {
+        self.ledger.register(callback)
     }
 
     /// The client gave the composite `id` this `subject`.
@@ -1501,23 +1507,12 @@ fn toolbar_items(
 // ---------------------------------------------------------------------------
 // Context menus
 
-fn set_context_menu(
+pub(crate) fn set_context_menu(
     rc: &Rc<RefCell<CoreInner>>,
     id: NodeId,
     entries: Vec<MenuEntrySpec>,
 ) -> Result<(), OpError> {
-    {
-        let inner = rc.borrow();
-        inner.tree.owned(id)?;
-        let composite = inner.composite.composites.get(&id);
-        if composite.is_some_and(|c| !c.spec.context_menu) {
-            return Err(OpError::UnknownProp {
-                id,
-                name: "ContextMenu".into(),
-            });
-        }
-        check_entries(&entries, &|c| is_known(&inner, c), true)?;
-    }
+    check_menu(&rc.borrow(), id, &entries)?;
     let has = !entries.is_empty();
     {
         let mut inner = rc.borrow_mut();
@@ -1543,6 +1538,23 @@ fn set_context_menu(
     Ok(())
 }
 
+/// Whether the node `id` can have the menu `entries`.
+pub(crate) fn check_menu(
+    inner: &CoreInner,
+    id: NodeId,
+    entries: &[MenuEntrySpec],
+) -> Result<(), OpError> {
+    inner.tree.owned(id)?;
+    let composite = inner.composite.composites.get(&id);
+    if composite.is_some_and(|c| !c.spec.context_menu) && !entries.is_empty() {
+        return Err(OpError::UnknownProp {
+            id,
+            name: "ContextMenu".into(),
+        });
+    }
+    check_entries(entries, &|c| is_known(inner, c), true)
+}
+
 /// The context menu the ops client gave the composite `id`, if any: built
 /// anew from its entries each time it opens.
 pub(crate) fn client_menu(
@@ -1557,8 +1569,11 @@ pub(crate) fn client_menu(
         let Some(rc) = weak.upgrade() else {
             return menu;
         };
+        if is_gated(&rc.borrow(), id) {
+            return menu;
+        }
         let entries = rc.borrow().shell_ops.context_menus.get(&id).cloned();
-        context_entries(&rc, menu, &entries.unwrap_or_default(), rows.as_ref())
+        context_entries(&rc, menu, &entries.unwrap_or_default(), id, rows.as_ref())
     }))
 }
 
@@ -1594,17 +1609,19 @@ pub(crate) fn context_menu_source(
     rc: &Rc<RefCell<CoreInner>>,
     widget: crate::protocol::WidgetId,
 ) -> Option<crate::view::presentation::ContextMenuSource> {
-    let entries = {
+    let (node, entries) = {
         let inner = rc.borrow();
         let node = inner.tree.node_of(widget)?;
-        inner.shell_ops.context_menus.get(&node)?.clone()
+        (node, inner.shell_ops.context_menus.get(&node)?.clone())
     };
     let weak = Rc::downgrade(rc);
     Some(crate::view::presentation::ContextMenuSource {
         build: crate::view::presentation::menu_of_widget(move || {
             let mut menu = crate::view::Menu::new("");
             if let Some(rc) = weak.upgrade() {
-                menu = context_entries(&rc, menu, &entries, None);
+                if !is_gated(&rc.borrow(), node) {
+                    menu = context_entries(&rc, menu, &entries, node, None);
+                }
             }
             menu
         }),
@@ -1617,6 +1634,7 @@ fn context_entries(
     rc: &Rc<RefCell<CoreInner>>,
     mut menu: crate::view::Menu,
     entries: &[MenuEntrySpec],
+    node: NodeId,
     rows: Option<&RowMenuChoice>,
 ) -> crate::view::Menu {
     let shell = rc
@@ -1630,15 +1648,21 @@ fn context_entries(
             MenuEntrySpec::Command(id) => {
                 if let (Some(found), Some(shell)) = (registered(rc, id), &shell) {
                     let mut command = found.command;
-                    if let Some(rows) = rows.cloned() {
-                        command = command.on_invoke(move || (found.run)(Some(rows.clone())));
-                    }
+                    let (weak, rows) = (Rc::downgrade(rc), rows.cloned());
+                    command = command.on_invoke(move || {
+                        // Its widget may be stale since it opened.
+                        let gated = |rc: Rc<RefCell<CoreInner>>| is_gated(&rc.borrow(), node);
+                        if !weak.upgrade().is_some_and(gated) {
+                            (found.run)(rows.clone());
+                        }
+                    });
                     menu = menu.item(shell.menu_item(&command));
                 }
             }
             MenuEntrySpec::Separator => menu = menu.separator(),
             MenuEntrySpec::Submenu { title, entries } => {
-                let sub = context_entries(rc, crate::view::Menu::new(title.clone()), entries, rows);
+                let sub = crate::view::Menu::new(title.clone());
+                let sub = context_entries(rc, sub, entries, node, rows);
                 menu = menu.submenu(sub);
             }
         }

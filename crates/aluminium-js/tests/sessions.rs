@@ -156,7 +156,7 @@ fn rejected() {
 #[test]
 fn refusals() {
     let reported = play_with("refusals", "refusals");
-    assert_eq!(reported.len(), 26, "{reported:?}");
+    assert_eq!(reported.len(), 18, "{reported:?}");
 }
 
 /// Each refusal comes with a toast or a font in the turn, which the core has in

@@ -857,8 +857,18 @@ fn encoded() -> Vec<(&'static str, String)> {
         ]
         .into_iter()
         .map(|error| {
-            let (batch, op) = (None, 0);
-            one("OpError", &AppEvent::Rejected { error, batch, op })
+            one(
+                "OpError",
+                &AppEvent::Rejected {
+                    error,
+                    batch: None,
+                    op: 0,
+                    node: None,
+                    request: None,
+                    lost: 0,
+                    stale: Vec::new(),
+                },
+            )
         }),
     );
     out
@@ -1194,19 +1204,19 @@ const GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "OpError",
-        "1a03130c636f6e746163742e6e6f70650000",
+        "1a03130c636f6e746163742e6e6f7065000000000000",
     ),
     (
         "OpError",
-        "1a03140b0000",
+        "1a03140b000000000000",
     ),
     (
         "OpError",
-        "1a03150b150000",
+        "1a03150b15000000000000",
     ),
     (
         "OpError",
-        "1a03160d4f703a3a53686f77546f6173740000",
+        "1a03160d4f703a3a53686f77546f617374000000000000",
     ),
 ];
 

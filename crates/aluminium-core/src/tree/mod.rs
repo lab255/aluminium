@@ -207,10 +207,14 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// `MovesFocus`, the default, or `InsertsTab`) is new. Without it Tab now
 /// moves the focus on every platform, where macOS and GNOME typed a tab.
 ///
-/// Version 26 (wave 7, RX-1): the outcome of a batch. [`Op::Batch`] numbers
-/// the batch it opens, [`AppEvent::Rejected`] ends with the batch and the
-/// place of the refused op in it, and [`AppEvent::Accepted`] and
-/// [`OpError::BadBatch`] are new.
+/// Version 26 (wave 7, RX-1): the outcome of a batch. [`Op::Batch`] names the
+/// batch it opens: the core skips an op it refuses, and only that.
+/// [`Op::SetRecord`] is new, and the one way to say that a node of a kind with
+/// a record stands for something else: only the other kinds still take
+/// `subject` and `maybeSubject` as props. [`AppEvent::Rejected`] ends with the batch, the op's place in it and
+/// what it was about. [`Op::Unreadable`], [`OpError::BadBatch`],
+/// [`OpError::BadRecord`], [`OpError::Unreadable`] and [`OpError::WindowKept`]
+/// are new.
 pub const PROTOCOL_VERSION: u32 = 26;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
@@ -596,19 +600,9 @@ pub enum Op {
     /// slider's `value`) updates the control in place; any other prop
     /// re-renders the composite, patching its native widgets.
     ///
-    /// Every kind takes `subject`, an `Int` of the client's that is not
-    /// negative: the node stays, and stands for something else from now on. What the user has open on it
-    /// (the menu of its rows, a select's choices, a picker's flyout) was for
-    /// what it stood for, and closes with nothing chosen. Send it in the batch
-    /// that has the props of the new one, at any place: nothing that a
-    /// rebuild in front of it keeps for the control goes to the node. Each one
-    /// says so, whatever its number, which tells the client what an event is of
-    /// ([`AppEvent::Node`]): give a node another each time.
-    ///
-    /// `maybeSubject` is the same number, from a client that cannot tell
-    /// whether the node stands for something else: what is open closes, and
-    /// the events name the number, but the views in the rows of a list or
-    /// table stay as within one record, with the focus and what is typed.
+    /// A part of a widget's record (its rows, say) is written with this while
+    /// the node stands for the same thing; [`Op::SetRecord`] makes it stand
+    /// for another.
     SetCompositeProp {
         id: NodeId,
         name: String,
@@ -751,26 +745,112 @@ pub enum Op {
         message: String,
         priority: AnnouncementPriority,
     },
-    /// Names the batch it is the first op of, so that the client can tell
-    /// which of its batches was refused, and what became of the later ones.
-    /// Anywhere else in a batch it fails with [`OpError::BadBatch`], as does
-    /// a number that is not greater than the last one of its generation.
+    /// Names the batch it is the first op of. An op of such a batch that the
+    /// core refuses is skipped, with an [`AppEvent::Rejected`] that says which
+    /// it was; the others, and the later batches, are carried out. In a batch
+    /// without a name the first refusal ends the batch.
     ///
-    /// **After a refusal** ([`AppEvent::Rejected`] with this id) the core
-    /// skips every later batch of the generation, whole and without another
-    /// word, until one whose `resumes` is the refused number: so the client
-    /// knows what the core has, and sends what was lost, in order, once. A
-    /// batch without this op is not skipped, and its refusal holds up nothing.
+    /// A refused part of a widget's record makes the widget **stale**: see
+    /// [`Op::SetRecord`].
     ///
-    /// `confirm` asks for an [`AppEvent::Accepted`] once the batch is
-    /// applied. A batch of this op alone changes nothing, and can ask too.
+    /// Anywhere else in a batch it fails with [`OpError::BadBatch`]. So does a
+    /// whole batch whose number is not greater than the last one of its
+    /// generation, or whose generation another one has followed. Of a batch
+    /// that waits when the first one of a newer generation is posted, the core
+    /// still builds the tree, and drops what it would show or do: alerts, file
+    /// panels, dialogs with their content, toasts, announcements and focus.
     /// Added in version 26.
     Batch {
         id: BatchId,
-        resumes: Option<u64>,
-        confirm: bool,
+    },
+    /// Give the composite `id` a whole record: what it shows and acts on. It
+    /// is checked first, and applied whole or not at all. `props` are the
+    /// parts of the record that the kind has
+    /// ([`CompositeSpec::record`](composite::CompositeSpec::record)), each
+    /// once: a list may have its rows in full (`items`) or as edits of those
+    /// it has (`rows`). `menu` is the node's context menu, empty for none.
+    ///
+    /// With another `subject` than before (0 at first) the node stands for
+    /// something else from now on. All parts have to be there; `selected` may
+    /// be left out where the selection is the user's own. What the user has
+    /// open on it (the menu of its rows, a select's choices, a picker's
+    /// flyout) closes with nothing chosen, and its events name the new number
+    /// ([`AppEvent::Node`]). `maybe` is for a client that cannot tell whether
+    /// it is another record: then the views in the rows of a list or table
+    /// stay, with the focus and what is typed there.
+    ///
+    /// **A stale widget.** Where an op of a named batch that writes a part of
+    /// the record is refused, the widget may show another record than the
+    /// client has. It stays on the screen as it is. An open menu of it closes;
+    /// neither it nor anything in it reports what the user does; and writes of
+    /// parts of its record are passed over, until this op brings a whole one.
+    /// That must have every part that was refused or passed over, and the rows
+    /// in full. If it is refused too, the widget is shown as disabled until
+    /// one is accepted. Added in version 26.
+    SetRecord {
+        id: NodeId,
+        subject: u64,
+        maybe: bool,
+        props: Vec<(String, composite::Value)>,
+        menu: Vec<MenuEntrySpec>,
+    },
+    /// An op of a named batch that a host could not decode, in its place: it
+    /// is refused with [`OpError::Unreadable`]. `op` is its name, `prop` the
+    /// composite prop it writes, and `node`, `window` and `request` what it is
+    /// about, each as far as it can be read. Where that does not tell whether
+    /// it is a part of a widget's record, or of which widget's, every widget
+    /// with a record that the batch writes to is stale ([`Op::SetRecord`]).
+    /// Added in version 26.
+    Unreadable {
+        op: String,
+        prop: Option<String>,
+        node: Option<NodeId>,
+        window: Option<WindowId>,
+        request: Option<u64>,
+        error: String,
     },
 }
+
+/// The names of the ops, as JSON has them.
+pub(crate) const OP_NAMES: [&str; 37] = [
+    "AnswerDownload",
+    "CancelDownload",
+    "EndDownloads",
+    "Batch",
+    "SetRecord",
+    "Unreadable",
+    "Announce",
+    "CreateNode",
+    "SetProp",
+    "SetStyle",
+    "InsertChild",
+    "RemoveNode",
+    "Listen",
+    "OpenWindow",
+    "CloseWindow",
+    "StartTimer",
+    "StopTimer",
+    "SetText",
+    "Focus",
+    "SetCompositeProp",
+    "InsertSlotChild",
+    "SetTheme",
+    "ShowAlert",
+    "ShowFileDialog",
+    "ShowDialog",
+    "CloseDialog",
+    "ShowToast",
+    "SetCommands",
+    "SetCommandState",
+    "SetToolbar",
+    "SetContextMenu",
+    "SetWindowTitle",
+    "SetWindowAppearance",
+    "FocusWindow",
+    "UpdateCells",
+    "AttachCell",
+    "RegisterFont",
+];
 
 impl Op {
     /// The op's name, `"Op::SetProp"`, for errors and logs.
@@ -780,6 +860,8 @@ impl Op {
             Op::CancelDownload { .. } => "Op::CancelDownload",
             Op::EndDownloads => "Op::EndDownloads",
             Op::Batch { .. } => "Op::Batch",
+            Op::SetRecord { .. } => "Op::SetRecord",
+            Op::Unreadable { .. } => "Op::Unreadable",
             Op::Announce { .. } => "Op::Announce",
             Op::CreateNode { .. } => "Op::CreateNode",
             Op::SetProp { .. } => "Op::SetProp",
@@ -823,8 +905,8 @@ pub enum AppEvent {
     /// A node the client listens to reported an event. `seq` numbers the
     /// node's text edits: it is the count of [`NodeEventKind::TextChanged`]
     /// events the node has had, including this one (see [`Op::SetText`]).
-    /// `subject` is the last number the client gave the node as its `subject`
-    /// or `maybeSubject` ([`Op::SetCompositeProp`]) when the core produced the event, and 0
+    /// `subject` is the last number the client gave the node
+    /// ([`Op::SetRecord`], or the prop `subject` of a kind without a record) when the core produced the event, and 0
     /// before the first: where the client has sent another since, the event is
     /// of what the node stood for before.
     Node {
@@ -840,18 +922,27 @@ pub enum AppEvent {
     },
     /// A timer started with [`Op::StartTimer`] fired.
     Timer { id: u64 },
-    /// A batch failed, one posted through a
-    /// [`UiHandle`](crate::runtime::UiHandle) or one with an [`Op::Batch`]:
-    /// `error` is the first failing op's, and `op` its place in the batch as it
-    /// was sent, from 0 (an [`Op::Batch`] is op 0). The ops before it are
-    /// applied, a selection that waited for its rows too; it and those after
-    /// it are not. `batch` is the batch's own name, if it has one: then the
-    /// later ones are skipped until the client resumes ([`Op::Batch`]).
-    /// `batch` and `op` were added in version 26.
+    /// The core refused an op of a batch that was posted through a
+    /// [`UiHandle`](crate::runtime::UiHandle), or that has a name
+    /// ([`Op::Batch`]). `op` is its place in the batch as it was sent, from 0
+    /// (an [`Op::Batch`] is op 0, and stands for the whole batch). In a batch
+    /// with a name only that op was skipped; without one, those after it too.
+    ///
+    /// `node` and `request` are what the op was about, if it was about one. An
+    /// op that fails only because a node or window was refused is not told by
+    /// itself: `lost` counts those of the batch, unless it asked for an answer
+    /// (a request). `stale` names the widgets that are stale for this refusal
+    /// when the batch is through ([`Op::SetRecord`]).
+    ///
+    /// All but `error` were added in version 26.
     Rejected {
         error: OpError,
         batch: Option<BatchId>,
         op: u32,
+        node: Option<NodeId>,
+        request: Option<u64>,
+        lost: u32,
+        stale: Vec<NodeId>,
     },
     /// The alert shown with [`Op::ShowAlert`] `id` was answered: the
     /// chosen button's index (`None`: closed without one), and whether its
@@ -909,11 +1000,6 @@ pub enum AppEvent {
     /// (`"FileDialog"`, ...) and `error` says why. A binding should log it:
     /// it is a bug in the core.
     Undeliverable { event: String, error: String },
-    /// The core has applied `batch`, which asked for this
-    /// ([`Op::Batch`]'s `confirm`), and has answered for every earlier one of
-    /// its generation: each was applied, or its [`AppEvent::Rejected`] came
-    /// before this. Added in version 26.
-    Accepted { batch: BatchId },
 }
 
 impl AppEvent {
@@ -1149,6 +1235,15 @@ pub enum OpError {
     /// was used or passed, or whose generation another one has followed.
     /// Added in version 26.
     BadBatch(String),
+    /// An [`Op::SetRecord`] that is no whole record: a part is missing or
+    /// there twice, or the kind has none. Added in version 26.
+    BadRecord(String),
+    /// The host could not decode the op ([`Op::Unreadable`]). Added in
+    /// version 26.
+    Unreadable(String),
+    /// The window stays open: one that the same batch was to open before was
+    /// refused, and this one may be the only one left. Added in version 26.
+    WindowKept(WindowId),
 }
 
 impl fmt::Display for OpError {
@@ -1193,6 +1288,12 @@ impl fmt::Display for OpError {
                 write!(f, "cannot register font family {family:?}: {reason}")
             }
             OpError::BadBatch(why) => write!(f, "bad batch: {why}"),
+            OpError::BadRecord(why) => write!(f, "not a whole record: {why}"),
+            OpError::Unreadable(why) => write!(f, "cannot read the op: {why}"),
+            OpError::WindowKept(window) => write!(
+                f,
+                "window {window:?} stays open, as the one before it was refused"
+            ),
         }
     }
 }

@@ -12,7 +12,7 @@ use crate::components::content::{
 };
 use crate::protocol::ColumnId;
 use crate::theme::{FormContext, FormStyle};
-use crate::tree::composite::build::CellFactory;
+use crate::tree::composite::build::{CellFactory, HasViews};
 use crate::tree::composite::{
     Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, SlotChild,
     SlotSpec, Value,
@@ -373,6 +373,12 @@ struct RecordItem {
     accessory: Option<CellFactory>,
 }
 
+impl HasViews for RecordItem {
+    fn renew(&mut self, c: &Composite) {
+        self.accessory = self.accessory.as_ref().and_then(|f| f.renewed(c));
+    }
+}
+
 /// A list row from a record of `ROW_FIELDS`.
 fn list_item(c: &Composite, i: usize, record: &Record) -> RecordItem {
     let title = record.text("title").unwrap_or_default();
@@ -405,6 +411,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         let (title_lines, subtitle_lines) = (lines(c, "titleLines"), lines(c, "subtitleLines"));
         let store = c.row_store::<RecordItem>();
         let rows = rows_props(c);
+        let unavailable = c.is_unavailable();
         // Each accessory slot child is the trailing view of the row whose
         // key is at its index in `accessoryKeys`.
         let accessories: Rc<Vec<(String, Rc<SlotChild>)>> = Rc::new(
@@ -419,6 +426,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
             move |data: &RecordItem| {
                 let mut row = ListRow::new("");
                 row.props = data.item.row.clone();
+                row.props.disabled |= unavailable;
                 row.props.title_lines = data.title_lines.unwrap_or(title_lines);
                 row.props.subtitle_lines = data.subtitle_lines.unwrap_or(subtitle_lines);
                 row.accessory = accessories
@@ -575,6 +583,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
 ])
 .events(&["Selected", "Activated"])
 .rows(|c, write| c.write_rows(write, list_item))
+.record(&["items", "selected", "accessoryKeys"])
 .takes_context_menu();
 
 // --- Feedback -----------------------------------------------------------------

@@ -3080,8 +3080,8 @@ covers reports only. Listening for downloads requires a separate bit
 because the listener owes an answer. Version 24 (W6-AN) adds `Op::Announce`
 and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
 (W7-0) adds `Prop::TextTabKey`. Version 26 (RX-1) adds `Op::Batch`,
-`AppEvent::Accepted` and `OpError::BadBatch`, and names the batch and the op
-in `AppEvent::Rejected`; backends see none of it.
+`Op::SetRecord`, `Op::Unreadable` and four errors, and has `AppEvent::Rejected`
+say more; backends see none of it.
 A message with any other version is refused
 with a version error.
 

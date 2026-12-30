@@ -2,6 +2,7 @@
 //! adoption of slotted client nodes, op themes, and composite events.
 
 use super::build::{Composite, CompositeState, Listened};
+use super::record::{is_gated, passes_over, set_record, Stale};
 use super::{CompositeKind, ThemeTarget, Value};
 use crate::protocol::{Appearance, Size, WidgetId, WindowId};
 use crate::protocol::{ColorValue, Prop};
@@ -13,7 +14,9 @@ use crate::runtime::context::CURRENT_CORE;
 use crate::runtime::mount::{set_host, spawn_rebuild_effect, wake};
 use crate::runtime::reconcile::reconcile_children;
 use crate::runtime::tree::store::{outer_field, LKey, Removed};
-use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError};
+use crate::runtime::tree::{
+    AppEvent, CallbackId, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError,
+};
 use crate::runtime::{CoreInner, FocusHandle, HostRole};
 use crate::style::Style;
 use crate::theme::{Theme, ThemeScope, ThemeSource};
@@ -31,6 +34,8 @@ use std::rc::{Rc, Weak};
 pub(crate) struct HostState {
     /// Every live composite node.
     pub composites: HashMap<NodeId, Rc<CompositeState>>,
+    /// Those that may show another record than the client has.
+    pub(super) stale: HashMap<NodeId, Stale>,
     /// Owns everything the host creates outside a window's builders: the
     /// app theme is provided here, so expansions find it.
     client_scope: Option<Scope>,
@@ -223,6 +228,13 @@ impl HostState {
     /// The size of a window the ops client opened.
     pub(crate) fn client_window_size(&self, window: WindowId) -> Option<Signal<Size>> {
         self.client_windows.get(&window).map(|(size, _)| *size)
+    }
+
+    /// `node` is removed: the callbacks that are to be retired with it, as they
+    /// never reached it.
+    pub(crate) fn forget_stale(&mut self, node: NodeId) -> impl Iterator<Item = CallbackId> {
+        let stale = self.stale.remove(&node);
+        stale.into_iter().flat_map(Stale::into_callbacks)
     }
 
     /// Forget a node the tree removed. Returns slot children to remove with
@@ -433,6 +445,11 @@ impl Selections {
     pub(crate) fn of(ops: &[Op]) -> Self {
         let writes = |op: &Op, names: &[&str]| match op {
             Op::SetCompositeProp { id, name, .. } if names.contains(&name.as_str()) => Some(*id),
+            Op::Unreadable {
+                node,
+                prop: Some(name),
+                ..
+            } if names.contains(&name.as_str()) => *node,
             _ => None,
         };
         // Most batches write no selection.
@@ -466,21 +483,25 @@ impl Selections {
         waits
     }
 
-    /// Op `at` was applied, or `failed` and ends the batch: write what
-    /// waited for it.
-    pub(crate) fn after(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize, failed: bool) {
-        if self.waiting.is_empty() {
-            return;
-        }
-        let ready = |(rows, _): &(usize, Op)| failed || *rows == at;
-        let (now, later) = std::mem::take(&mut self.waiting)
-            .into_iter()
-            .partition(ready);
-        self.waiting = later;
-        let now: Vec<(usize, Op)> = now;
-        for (_, op) in now {
-            // Accepted in its place: only a node gone since refuses it.
-            let _ = apply_op(rc, op);
+    /// Op `at` is through, carried out or not: write what waited for it.
+    pub(crate) fn after(&mut self, rc: &Rc<RefCell<CoreInner>>, at: usize) {
+        self.write(rc, |rows| rows == at);
+    }
+
+    /// The batch ends before its rows arrive: write all that waits.
+    pub(crate) fn end(&mut self, rc: &Rc<RefCell<CoreInner>>) {
+        self.write(rc, |_| true);
+    }
+
+    fn write(&mut self, rc: &Rc<RefCell<CoreInner>>, now: impl Fn(usize) -> bool) {
+        let ready = |(rows, _): &(usize, Op)| now(*rows);
+        while let Some(i) = self.waiting.iter().position(ready) {
+            let (_, op) = self.waiting.remove(i);
+            // It would have been accepted in its place: only a node that is
+            // gone since refuses it.
+            if !passes_over(rc, &op) {
+                let _ = apply_op(rc, op);
+            }
         }
     }
 }
@@ -493,28 +514,11 @@ pub(crate) struct HeldSelections {
     held: bool,
     /// Each list, and whether its selection may name rows it does not have.
     touched: Vec<(NodeId, bool)>,
-    /// Those of a refused batch whose client has not gone on from there yet
-    /// ([`Op::Batch`]): what it sends next may be the rows, or the selection.
-    unfinished: Vec<(NodeId, bool)>,
-}
-
-impl HeldSelections {
-    fn touch(touched: &mut Vec<(NodeId, bool)>, id: NodeId, unsure: bool) {
-        match touched.iter_mut().find(|(of, _)| *of == id) {
-            Some((_, was)) => *was |= unsure,
-            None => touched.push((id, unsure)),
-        }
-    }
 }
 
 /// Run `batch`, then tell the client of each list whose selection is not
-/// the one it asked for, once, with what the list has. Where the client has
-/// more to say first (`unfinished`), they wait for the next batch.
-pub(crate) fn hold_selections<R>(
-    rc: &Rc<RefCell<CoreInner>>,
-    unfinished: impl FnOnce(&R) -> bool,
-    batch: impl FnOnce() -> R,
-) -> R {
+/// the one it asked for, once, with what the list has.
+pub(crate) fn hold_selections<R>(rc: &Rc<RefCell<CoreInner>>, batch: impl FnOnce() -> R) -> R {
     // The batch that runs already ends with it.
     if std::mem::replace(&mut rc.borrow_mut().composite.selections.held, true) {
         return batch();
@@ -532,18 +536,7 @@ pub(crate) fn hold_selections<R>(
     }
     let release = Release(rc);
     let out = batch();
-    let unfinished = unfinished(&out);
-    let touched = {
-        let selections = &mut rc.borrow_mut().composite.selections;
-        let mut all = std::mem::take(&mut selections.unfinished);
-        for (id, unsure) in std::mem::take(&mut selections.touched) {
-            HeldSelections::touch(&mut all, id, unsure);
-        }
-        if unfinished {
-            selections.unfinished = std::mem::take(&mut all);
-        }
-        all
-    };
+    let touched = std::mem::take(&mut rc.borrow_mut().composite.selections.touched);
     for (id, unsure) in touched {
         let state = rc.borrow().composite.composites.get(&id).cloned();
         if let Some(state) = state {
@@ -564,7 +557,10 @@ pub(crate) fn selection_touched(core: &Weak<RefCell<CoreInner>>, id: NodeId, uns
         let mut inner = rc.borrow_mut();
         let selections = &mut inner.composite.selections;
         if selections.held {
-            HeldSelections::touch(&mut selections.touched, id, unsure);
+            match selections.touched.iter_mut().find(|(of, _)| *of == id) {
+                Some((_, was)) => *was |= unsure,
+                None => selections.touched.push((id, unsure)),
+            }
             return;
         }
         inner.composite.composites.get(&id).cloned()
@@ -588,6 +584,10 @@ pub(crate) fn selection_built(core: &Weak<RefCell<CoreInner>>, id: NodeId) {
 /// asked for is looked up once (`unchecked`), unless the list had it already,
 /// or where the rows are others (`unsure`).
 fn settle_selection(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, unsure: bool) {
+    // A whole record settles it, and what the client hears then.
+    if rc.borrow().composite.stale.contains_key(&state.id) {
+        return;
+    }
     // Not built, or one that does not select: there is nothing to compare.
     let Some(rows) = state.selects.borrow().clone() else {
         return;
@@ -645,6 +645,11 @@ fn selected_keys(value: &Value) -> Vec<String> {
 /// Apply one client op in the runtime: composite and theme ops here, the
 /// rest in the tree, then expand what got attached.
 pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> {
+    let op = match op {
+        Op::SetRecord { .. } => return set_record(rc, op),
+        Op::Unreadable { error, .. } => return Err(OpError::Unreadable(error)),
+        op => op,
+    };
     // The app shell and the cell ops (W6-A2).
     if crate::runtime::shell_ops::handles(&op) {
         return crate::runtime::shell_ops::apply(rc, op);
@@ -1001,7 +1006,7 @@ fn owned(inner: &CoreInner, id: NodeId) -> Result<LKey, OpError> {
     inner.tree.key(id)
 }
 
-fn composite_of(inner: &CoreInner, id: NodeId) -> Result<Rc<CompositeState>, OpError> {
+pub(super) fn composite_of(inner: &CoreInner, id: NodeId) -> Result<Rc<CompositeState>, OpError> {
     owned(inner, id)?;
     inner
         .composite
@@ -1071,21 +1076,20 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         granted: RefCell::default(),
         selects: RefCell::new(None),
         subjects: Rc::default(),
+        unavailable: Cell::new(false),
     });
     rc.borrow_mut().composite.composites.insert(id, state);
     Ok(())
 }
 
-/// The prop every kind takes with which a client says that the node, though
-/// it stays, stands for something else from now on (`Op::SetCompositeProp`).
-/// Its value is a number of the client's, which the node's events name from
-/// then on (`AppEvent::Node`).
-pub(crate) const SUBJECT: &str = "subject";
+/// The prop with which a client says that a node of a kind without a record
+/// (a cell grid, say) stands for something else from now on, though it stays:
+/// a number of the client's, which its events name from then on
+/// (`AppEvent::Node`). A kind with a record has it in [`Op::SetRecord`].
+pub(super) const SUBJECT: &str = "subject";
 
-/// [`SUBJECT`] of a client that cannot tell whether the node stands for
-/// something else, as with two lists of rows: the views in rows stay, with
-/// what the user is typing there, and all the rest is as for that.
-pub(crate) const MAYBE_SUBJECT: &str = "maybeSubject";
+/// [`SUBJECT`] of a client that cannot tell whether it is something else.
+pub(super) const MAYBE_SUBJECT: &str = "maybeSubject";
 
 /// The composite `id` of the core that is current.
 fn current_composite(id: NodeId) -> Option<Rc<CompositeState>> {
@@ -1110,9 +1114,10 @@ pub(crate) fn subjects_of(id: NodeId) -> Option<Rc<Cell<u64>>> {
 }
 
 /// The composite `state` stands for something else: what the user opened on it
-/// acts on what it stood for, so that closes, with nothing chosen. `maybe`: see
-/// [`MAYBE_SUBJECT`].
-fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, maybe: bool) {
+/// acts on what it stood for, so that closes, with nothing chosen. `maybe`: the
+/// client cannot tell, so the views in rows stay, with what the user is typing
+/// there ([`Op::SetRecord`]).
+pub(super) fn another_subject(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, maybe: bool) {
     state.subjects.set(state.subjects.get() + 1);
     let menu = {
         let inner = rc.borrow();
@@ -1143,7 +1148,7 @@ fn is_part_of(inner: &CoreInner, widget: WidgetId, id: NodeId) -> bool {
     })
 }
 
-fn set_prop(
+pub(super) fn set_prop(
     rc: &Rc<RefCell<CoreInner>>,
     id: NodeId,
     name: &str,
@@ -1151,6 +1156,10 @@ fn set_prop(
 ) -> Result<(), OpError> {
     let state = composite_of(&rc.borrow(), id)?;
     if name == SUBJECT || name == MAYBE_SUBJECT {
+        if !state.spec.record.is_empty() {
+            let why = format!("{}: {name} comes with the record", state.spec.name);
+            return Err(OpError::BadRecord(why));
+        }
         let Value::Int(number @ 0..) = value else {
             return Err(OpError::BadPropValue {
                 id,
@@ -2343,7 +2352,7 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     // every edit of an editor about to be replaced.
     let state = inner.composite.composites.get(&id).cloned();
     let seq = state.as_ref().and_then(|state| public_seq(&inner, state));
-    if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) {
+    if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) || is_gated(&inner, id) {
         return;
     }
     let editor = state.as_ref().and_then(|state| editor(&inner, state));
@@ -2437,8 +2446,7 @@ pub(crate) fn ready(rc: &Rc<RefCell<CoreInner>>, capabilities_changed: bool) {
             Vec::new()
         }
     };
-    let unfinished = |_: &_| rc.borrow().batches.is_refused();
-    hold_selections(rc, unfinished, || {
+    hold_selections(rc, || {
         batch(|| {
             for id in expanded {
                 bump(rc, id);

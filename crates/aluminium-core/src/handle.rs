@@ -31,7 +31,7 @@ use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
@@ -56,6 +56,9 @@ struct Queue {
 pub(crate) struct Shared {
     queue: Mutex<Queue>,
     waker: Mutex<Option<WakerFn>>,
+    /// The newest generation of the ops client that a batch was posted for
+    /// ([`Op::Batch`]).
+    generation: AtomicU64,
     /// The UI thread: the one that created the core (a core is `!Send`, so
     /// it never leaves it).
     ui_thread: std::thread::ThreadId,
@@ -69,6 +72,7 @@ impl Shared {
                 closed: false,
             }),
             waker: Mutex::new(None),
+            generation: AtomicU64::new(0),
             ui_thread: std::thread::current().id(),
         })
     }
@@ -102,6 +106,13 @@ impl Shared {
             if queue.closed {
                 return Err(UiClosed);
             }
+            if let Message::Ops(ops) = &message {
+                if let Some(id) = super::batches::name(ops) {
+                    // Known at once: what is ahead of it in the queue may be
+                    // of the generation before.
+                    self.generation.fetch_max(id.generation, Ordering::SeqCst);
+                }
+            }
             queue.items.push_back(message);
         }
         self.rewake();
@@ -113,6 +124,11 @@ impl Shared {
     /// same drain, in order.
     pub(crate) fn pop(&self) -> Option<Message> {
         self.queue().items.pop_front()
+    }
+
+    /// The newest generation of the ops client so far.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -169,8 +185,8 @@ pub struct UiHandle {
 impl UiHandle {
     /// Queue ops for the tree. They apply in order; if one fails, the rest
     /// of this batch is dropped and the client hears an
-    /// [`AppEvent::Rejected`](super::tree::AppEvent::Rejected). Name the batch
-    /// with an [`Op::Batch`] to be told which one it was.
+    /// [`AppEvent::Rejected`](super::tree::AppEvent::Rejected). Of a batch
+    /// that starts with an [`Op::Batch`] only the one that fails is.
     pub fn post_ops(&self, ops: Vec<Op>) -> Result<(), UiClosed> {
         self.shared.post(Message::Ops(ops))
     }

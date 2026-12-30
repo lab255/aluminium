@@ -263,7 +263,8 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
     "LoadFailed",
     "DownloadRequested",
     "DownloadChanged",
-]);
+])
+.record(&["url"]);
 
 pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
     // Kept across renders: it holds what was appended before the log was

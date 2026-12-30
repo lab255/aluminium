@@ -727,9 +727,13 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                     batch: None,
                     op: 0,
+                    node: None,
+                    request: None,
+                    lost: 0,
+                    stale: Vec::new(),
                 })
                 .unwrap(),
-                "1a0300040000",
+                "1a030004000000000000",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
@@ -783,9 +787,13 @@ mod tests {
                     },
                     batch: None,
                     op: 0,
+                    node: None,
+                    request: None,
+                    lost: 0,
+                    stale: Vec::new(),
                 })
                 .unwrap(),
-                "1a0317014601780000",
+                "1a031701460178000000000000",
             ),
         ];
         for (bytes, want) in cases {
@@ -1741,6 +1749,10 @@ mod tests {
                         number: self.next(),
                     }),
                     op: self.next() as u32,
+                    node: (self.below(2) == 0).then(|| self.node()),
+                    request: (self.below(2) == 0).then(|| self.next()),
+                    lost: self.next() as u32,
+                    stale: (0..self.below(3)).map(|_| self.node()).collect(),
                 },
             }
         }

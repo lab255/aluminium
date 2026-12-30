@@ -205,6 +205,10 @@ impl CoreInner {
             let lost = tree::composite::host::orphans_without_owner(self, &removed);
             let mut doomed = Vec::new();
             for node in &removed.nodes {
+                for callback in self.composite.forget_stale(*node) {
+                    // No row will name it any more.
+                    drop(self.shell_ops.registration(callback));
+                }
                 doomed.extend(self.composite.forget_node(*node));
                 doomed.extend(self.shell_ops.forget_node(*node));
             }

@@ -66,7 +66,7 @@ fn all_observes_without_taking_over_and_panels_share_the_apps_queue() {
     };
     apply(&mut ui, &[panel(101, "before")]);
     let n = start(&mut ui);
-    apply(&mut ui, &[prop(1, "subject", Value::Int(1))]);
+    apply(&mut ui, &whole("WebView", 1, false, vec![]));
     assert_eq!(ui.file_dialogs.len(), 1);
     let (&before, p) = ui.file_dialogs.iter().next().unwrap();
     assert_eq!(p.options.title, "before");
@@ -185,7 +185,7 @@ fn questions_are_numbered_and_changes_follow_them_across_subjects() {
         &[
             save(1),
             answer(1, DownloadAnswer::Refuse),
-            prop(1, "subject", Value::Int(4)),
+            whole("WebView", 4, false, vec![]).remove(0),
         ],
     );
     ui.download_progress(n, u64::MAX, Some(1 << 53));

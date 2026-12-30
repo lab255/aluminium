@@ -74,6 +74,8 @@ pub(crate) struct CompositeState {
     pub selects: RefCell<Option<Selects>>,
     /// How often the client said that the node stands for something else.
     pub subjects: Rc<Cell<u64>>,
+    /// Shown as disabled: no whole record came to it ([`super::host::Stale`]).
+    pub unavailable: Cell<bool>,
 }
 
 /// The keys, of those given, that a list can have selected.
@@ -98,6 +100,9 @@ pub(crate) struct EditCount {
 impl CompositeState {
     /// The current value of `name`, with the default filled in.
     pub(crate) fn value(&self, name: &str) -> Value {
+        if name == "enabled" && self.unavailable.get() {
+            return Value::Bool(false);
+        }
         let Some(spec) = self.spec.prop(name) else {
             return Value::Null;
         };
@@ -170,6 +175,13 @@ impl Composite {
             Some(theme) => super::host::themed(theme, view),
             None => view(),
         }
+    }
+
+    /// Whether the kind shows itself as disabled: the client's record for it
+    /// was refused ([`Op::SetRecord`](super::super::Op::SetRecord)). One with
+    /// an `enabled` prop finds that `false`.
+    pub(crate) fn is_unavailable(&self) -> bool {
+        self.state.unavailable.get()
     }
 
     /// The composite's kind.
@@ -404,7 +416,13 @@ impl Composite {
         let spec =
             spec.unwrap_or_else(|| panic!("{} has no live prop {name:?}", self.state.spec.name));
         let source = self.state.bound[spec.name];
+        let state = self.state.clone();
+        let switches = spec.name == "enabled";
         Rc::new(move || {
+            // Told of by the version.
+            if switches && state.version.with(|_| state.unavailable.get()) {
+                return read(Value::Bool(false));
+            }
             read(match source.get() {
                 Value::Null => spec.default.value(),
                 value => value,
@@ -477,7 +495,7 @@ impl Composite {
     /// Carry a write to `items` or `rows` out on the kind's row store,
     /// making each new row with `make(composite, index, record)`. `false`
     /// refuses the write: an edit in it names rows that are not there.
-    pub(crate) fn write_rows<T: Clone + 'static>(
+    pub(crate) fn write_rows<T: HasViews + 'static>(
         &self,
         write: RowsWrite,
         make: fn(&Composite, usize, &Record) -> T,
@@ -489,6 +507,12 @@ impl Composite {
                 let records = Record::list(items).unwrap_or_default();
                 let rows = records.iter().enumerate().map(|(i, r)| make(i, r));
                 store.set_all(rows.collect());
+                true
+            }
+            RowsWrite::Again => {
+                let mut rows: Vec<T> = (0..store.len()).filter_map(|i| store.get(i)).collect();
+                rows.iter_mut().for_each(|row| row.renew(self));
+                store.set_all(rows);
                 true
             }
             RowsWrite::Edits(edits) => {
@@ -784,6 +808,11 @@ impl FactoryState {
 }
 
 impl CellFactory {
+    /// Another one of the same callback, with a cell of its own.
+    pub(crate) fn renewed(&self, c: &Composite) -> Option<CellFactory> {
+        c.cell_factory(self.0.factory.0)
+    }
+
     /// The view of the cell. Mounted, it asks the client for its content
     /// (`CellsWanted`) and shows it once it is attached; unmounted, it ends
     /// the cell (`CellsReleased`), whose content is disposed then, or when
@@ -829,6 +858,14 @@ pub enum RowsWrite {
     Items(Value),
     /// To the prop that edits them: a list of edits.
     Edits(Value),
+    /// The rows that are there, with new views.
+    Again,
+}
+
+/// A row that names the views in it.
+pub(crate) trait HasViews: Clone {
+    /// Give it views of its own in place of those it has.
+    fn renew(&mut self, c: &Composite);
 }
 
 /// One node in a composite's slot.

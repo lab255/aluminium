@@ -64,6 +64,7 @@
 pub(crate) mod build;
 pub(crate) mod host;
 pub(crate) mod kinds;
+pub(crate) mod record;
 pub(crate) mod values;
 
 #[cfg(test)]
@@ -617,6 +618,8 @@ pub struct CompositeSpec {
     /// Carries out the client's writes to its rows, for a kind that has
     /// them (see [`CompositeSpec::rows`]).
     pub rows: Option<fn(&Composite, build::RowsWrite) -> bool>,
+    /// The props that make up its record (see [`CompositeSpec::record`]).
+    pub record: &'static [&'static str],
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -642,6 +645,7 @@ impl CompositeSpec {
             outer_layout: true,
             context_menu: false,
             rows: None,
+            record: &[],
             build,
         }
     }
@@ -701,6 +705,21 @@ impl CompositeSpec {
     pub const fn rows(mut self, write: fn(&Composite, build::RowsWrite) -> bool) -> Self {
         self.rows = Some(write);
         self
+    }
+
+    /// The kind shows something it acts on, a record: the props `names` say
+    /// what, with the node's menu if it takes one. Its events are about that,
+    /// so another one comes whole ([`Op::SetRecord`](super::Op::SetRecord)).
+    pub const fn record(mut self, names: &'static [&'static str]) -> Self {
+        self.record = names;
+        self
+    }
+
+    /// The part of the kind's record that a write to the prop `name` is.
+    pub(crate) fn part(&self, name: &str) -> Option<&'static str> {
+        let prop = self.prop(name)?;
+        let name = prop.edits.unwrap_or(prop.name);
+        self.record.iter().find(|part| **part == name).copied()
     }
 
     /// The prop named `name`.

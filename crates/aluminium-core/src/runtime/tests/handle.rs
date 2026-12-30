@@ -246,6 +246,10 @@ fn a_failing_batch_is_reported_and_the_rest_of_it_skipped() {
             error: OpError::UnknownNode(NodeId(9)),
             batch: None,
             op: 1,
+            node: Some(NodeId(9)),
+            request: None,
+            lost: 0,
+            stale: Vec::new(),
         }]
     );
     assert_eq!(

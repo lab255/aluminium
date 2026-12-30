@@ -123,6 +123,10 @@ export type AppEvent =
     error: OpError;
     batch: BatchId | null;
     op: number;
+    node: NodeId | null;
+    request: number | null;
+    lost: number;
+    stale: NodeId[];
   } }
   | { Alert: {
     id: number;
@@ -164,9 +168,6 @@ export type AppEvent =
   | { Undeliverable: {
     event: string;
     error: string;
-  } }
-  | { Accepted: {
-    batch: BatchId;
   } };
 
 export type Appearance =
@@ -951,8 +952,21 @@ export type Op =
   } }
   | { Batch: {
     id: BatchId;
-    resumes: number | null;
-    confirm: boolean;
+  } }
+  | { SetRecord: {
+    id: NodeId;
+    subject: number;
+    maybe: boolean;
+    props: [string, Value][];
+    menu: MenuEntrySpec[];
+  } }
+  | { Unreadable: {
+    op: string;
+    prop: string | null;
+    node: NodeId | null;
+    window: WindowId | null;
+    request: number | null;
+    error: string;
   } };
 
 export type OpError =
@@ -1001,7 +1015,10 @@ export type OpError =
     family: string;
     reason: string;
   } }
-  | { BadBatch: string };
+  | { BadBatch: string }
+  | { BadRecord: string }
+  | { Unreadable: string }
+  | { WindowKept: WindowId };
 
 export type PaneRole =
   | 'Content'
