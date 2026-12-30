@@ -2140,7 +2140,8 @@ class Handle {
   /** Give the component's control the keyboard. */
   focus() {
     // One request waits, until its component is mounted in an open window.
-    this._act('Handle.focus()', () => {
+    actOn('Handle.focus()', this._by, () => {
+      if (this._over) return;
       this._asked = ++asked;
       if (this._node) this._queue();
     });
@@ -2149,12 +2150,8 @@ class Handle {
     waitingFocus.add(this);
     schedule();
   }
-  /** What a call on the handle does. */
-  _act(what, effect) {
-    actOn(what, this._by, () => this._over || effect());
-  }
   _write(name, value) {
-    this._act('Handle.write()', () => this._set(name, value));
+    actOn('Handle.write()', this._by, () => this._over || this._set(name, value));
   }
   _set(name, value) {
     if (this._node) {

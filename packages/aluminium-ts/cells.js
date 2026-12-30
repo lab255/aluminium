@@ -317,14 +317,16 @@ function gridHandle() {
     // All of it or, if it throws, nothing.
     const mine = [];
     write(new CellFrame(mine));
-    handle._act('CellGridHandle.update()', () => {
+    I.actOn('CellGridHandle.update()', handle._by, () => {
+      if (handle._over) return;
       for (const edit of mine) edits.push(edit);
       due();
     });
   };
   handle.requestFrame = (write) => {
     if (typeof write !== 'function') throw new TypeError('requestFrame() expects a function');
-    handle._act('CellGridHandle.requestFrame()', () => {
+    I.actOn('CellGridHandle.requestFrame()', handle._by, () => {
+      if (handle._over) return;
       draw = write;
       askedIn = I.flushTurn();
       due();
