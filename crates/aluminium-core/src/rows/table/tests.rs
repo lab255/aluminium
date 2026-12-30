@@ -739,17 +739,92 @@ fn a_column_zero_wide_fills_the_rest_of_the_viewport(p: TablePolicy) {
 struct Plain {
     tag: u64,
     held: Option<RowId>,
+    /// `None`: it has the estimate, whatever that is.
     height: Option<f32>,
     selected: bool,
 }
 
+/// A viewport over a plain list: where it is, and the row whose place on
+/// the screen no edit may move, by its tag, with its distance from the top
+/// edge. Worked out here, from the rows' heights one by one.
+#[derive(Clone, Debug, Default)]
+struct PlainView {
+    offset: f64,
+    anchor: Option<(u64, f64)>,
+}
+
+const PLAIN_GAP: f32 = 3.0;
+const PLAIN_VIEWPORT: f64 = 200.0;
+
+/// The top of every row, and the end of the last.
+fn plain_tops(list: &[Plain], estimate: f32) -> (Vec<f64>, f64) {
+    let mut end = 0.0;
+    let mut tops = Vec::new();
+    for (i, row) in list.iter().enumerate() {
+        let top = if i == 0 {
+            0.0
+        } else {
+            end + f64::from(PLAIN_GAP)
+        };
+        end = top + f64::from(row.height.unwrap_or(estimate));
+        tops.push(top);
+    }
+    (tops, end)
+}
+
+impl PlainView {
+    fn go_to(&mut self, offset: f64, list: &[Plain], estimate: f32) {
+        let (_, end) = plain_tops(list, estimate);
+        self.offset = offset.clamp(0.0, (end - PLAIN_VIEWPORT).max(0.0));
+    }
+
+    /// The first row any part of which is below the top edge.
+    fn take_anchor(&mut self, list: &[Plain], estimate: f32) {
+        let (tops, _) = plain_tops(list, estimate);
+        let below = |i: &usize| {
+            let height = list[*i].height.unwrap_or(estimate);
+            tops[*i] + f64::from(height) > self.offset
+        };
+        let row = (0..list.len()).find(below).or(list.len().checked_sub(1));
+        self.anchor = row.map(|i| (list[i].tag, tops[i] - self.offset));
+    }
+
+    /// The rows changed: the anchor is where it was, as far as they reach.
+    fn follow(&mut self, list: &[Plain], estimate: f32) {
+        let (tops, _) = plain_tops(list, estimate);
+        let place = self.anchor.and_then(|(tag, distance)| {
+            let at = list.iter().position(|r| r.tag == tag)?;
+            Some(tops[at] - distance)
+        });
+        self.go_to(place.unwrap_or(self.offset), list, estimate);
+        if place.is_none() {
+            self.take_anchor(list, estimate);
+        }
+    }
+
+    /// The anchor's row left `old`: of the rows that `stay`, the next one
+    /// after it stands in for it, or else the last one before it, where it
+    /// is on the screen.
+    fn replace_anchor(&mut self, old: &[Plain], estimate: f32, stay: impl Fn(&Plain) -> bool) {
+        let Some((tag, _)) = self.anchor else { return };
+        let at = old.iter().position(|r| r.tag == tag).expect("in the list");
+        if stay(&old[at]) {
+            return;
+        }
+        let (tops, _) = plain_tops(old, estimate);
+        let next = (at..old.len()).find(|i| stay(&old[*i]));
+        let near = next.or_else(|| (0..at).rev().find(|i| stay(&old[*i])));
+        self.anchor = near.map(|i| (old[i].tag, tops[i] - self.offset));
+    }
+}
+
 /// The table against a plain list of its rows through every kind of
 /// message: what it holds, its heights and tops, the row at an offset, the
-/// selection, the lead, the row clicked, the rows an edit ends, and the
-/// anchor, which no edit may move on the screen.
+/// selection, the lead, the row clicked, the rows an edit ends, and where it
+/// is scrolled to, which keeps a row in its place through edits, heights and
+/// new estimates.
 fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
-    const ESTIMATE: f32 = 20.0;
-    const GAP: f32 = 3.0;
+    const HEIGHTS: [f32; 3] = [20.0, 31.5, 44.0];
     for seed in 1..=40u64 {
         let mut rng = Rng::new(seed * 7919);
         let mut tag = 0u64;
@@ -767,22 +842,33 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
                 .collect()
         };
         let mut t = TableState::new(p);
-        let mut m = model(ESTIMATE, TableSelection::Multiple);
-        m.row_gap = GAP;
-        t.set_model(T, m);
-        t.set_viewport(400.0, 200.0);
+        let mut estimate = HEIGHTS[0];
+        let look = |estimate| {
+            let mut m = model(estimate, TableSelection::Multiple);
+            m.row_gap = PLAIN_GAP;
+            m
+        };
+        t.set_model(T, look(estimate));
+        t.set_viewport(400.0, PLAIN_VIEWPORT);
         let mut list: Vec<Plain> = Vec::new();
+        let mut view = PlainView::default();
         let (mut lead, mut clicked) = (None::<u64>, None::<u64>);
         let mut revision = 0u64;
         for step in 0..400 {
             let say = format!("seed {seed}, step {step}");
-            let anchor = t.anchor().map(|(i, d)| (list[i as usize].tag, d));
+            let before = list.clone();
             let mut ended = Vec::new();
             let mut edit = None;
-            match rng.below(9) {
+            match rng.below(10) {
                 0 | 1 => {
-                    let at = rng.below(list.len() + 1);
-                    let removed = rng.below((list.len() - at).min(6) + 1);
+                    // Now and then every row goes.
+                    let all = rng.below(12) == 0;
+                    let at = if all { 0 } else { rng.below(list.len() + 1) };
+                    let removed = if all {
+                        list.len()
+                    } else {
+                        rng.below((list.len() - at).min(6) + 1)
+                    };
                     let inserted = if list.len() > 120 { 0 } else { rng.below(12) };
                     let gone = list.splice(at..at + removed, fresh(inserted));
                     ended.extend(gone.filter_map(|r| r.held));
@@ -791,6 +877,12 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
                         removed: removed as u32,
                         inserted: inserted as u32,
                     });
+                    let stays = |r: &Plain| list.iter().any(|now| now.tag == r.tag);
+                    view.replace_anchor(&before, estimate, stays);
+                    // Nothing it could stay at: the new rows from the top.
+                    if view.anchor.is_none() {
+                        view.offset = 0.0;
+                    }
                 }
                 2 if !list.is_empty() => {
                     let count = 1 + rng.below(list.len().min(5));
@@ -827,6 +919,8 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
                         count: list.len() as u32,
                         held,
                     });
+                    let stays = |r: &Plain| list.iter().any(|now| now.tag == r.tag);
+                    view.replace_anchor(&before, estimate, stays);
                 }
                 4 | 5 if !list.is_empty() => {
                     let at = rng.below(list.len());
@@ -835,18 +929,20 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
                     for (i, plain) in list.iter_mut().enumerate().take(to).skip(at) {
                         // A row has one id for good, as the core gives them.
                         let id = *plain.held.get_or_insert(RowId(plain.tag));
-                        let height = [ESTIMATE, 31.5, 44.0][rng.below(3)];
+                        let height = HEIGHTS[rng.below(3)];
                         plain.height = Some(height);
                         rows.push(row(i as u32, id.0, height));
                     }
                     t.put(T, rows);
                 }
                 6 => {
-                    // A released row keeps its height.
+                    // A released row keeps its height, if it was another
+                    // than the estimate.
                     let mut gone = Vec::new();
                     for plain in &mut list {
-                        if rng.below(4) == 0 {
+                        if plain.held.is_some() && rng.below(4) == 0 {
                             gone.extend(plain.held.take());
+                            plain.height = plain.height.filter(|h| *h != estimate);
                         }
                     }
                     t.release(&gone);
@@ -865,17 +961,32 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
                     clicked = Some(list[at].tag);
                     t.set_clicked(at as u32);
                 }
+                8 if rng.below(3) == 0 => {
+                    // The rows held stay as tall as they are; of the others,
+                    // one as tall as the new estimate follows it from now on.
+                    let new = HEIGHTS[rng.below(3)];
+                    for plain in &mut list {
+                        plain.height = match plain.held {
+                            Some(_) => Some(plain.height.unwrap_or(estimate)),
+                            None => plain.height.filter(|h| *h != new),
+                        };
+                    }
+                    estimate = new;
+                    t.set_model(T, look(new));
+                }
                 _ => {
                     if rng.below(8) == 0 {
                         list.iter_mut().for_each(|r| r.height = None);
                         t.forget_heights();
                     } else {
-                        t.scroll_to_offset(rng.below(4000) as f64);
+                        let to = rng.below(4000) as f64;
+                        t.scroll_to_offset(to);
+                        view.go_to(to, &list, estimate);
+                        view.take_anchor(&list, estimate);
                     }
                 }
             }
             let reset = matches!(edit, Some(RowEdit::Reset { .. }));
-            let edited = edit.is_some();
             if let Some(edit) = edit {
                 revision += 1;
                 let mut got = t.edit(T, revision, edit, AnchorRule::KeepTop);
@@ -895,10 +1006,10 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
             }
             assert_eq!(t.lead, place(lead), "{say}: the lead");
             assert_eq!(t.clicked_now(), place(clicked), "{say}: the row clicked");
-            let mut top = 0.0;
-            for (i, plain) in list.iter().enumerate() {
+            let (tops, end) = plain_tops(&list, estimate);
+            for (i, (plain, top)) in list.iter().zip(tops).enumerate() {
                 let i = i as u32;
-                let height = plain.height.unwrap_or(ESTIMATE);
+                let height = plain.height.unwrap_or(estimate);
                 assert_eq!(t.row(i).map(|r| r.id), plain.held, "{say}: row {i}");
                 assert_eq!(t.height_of(i), height, "{say}: the height of {i}");
                 assert!((t.top_of(i) - top).abs() < 1e-6, "{say}: the top of {i}");
@@ -908,19 +1019,17 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
                 }
                 let middle = top + f64::from(height) / 2.0;
                 assert_eq!(t.index_at(middle), i, "{say}: the row at {middle}");
-                top += f64::from(height) + f64::from(GAP);
             }
             assert_eq!(t.held(), list.iter().filter(|r| r.held.is_some()).count());
-            let content = (top - f64::from(GAP)).max(0.0);
-            assert!((t.content_height() - content).abs() < 1e-6, "{say}");
-            // The anchor, if its row is still there, is where it was, as far
-            // as the content reaches.
-            if let Some((tag, distance)) = anchor.filter(|_| edited) {
-                if let Some(i) = place(Some(tag)).filter(|i| !reset || t.row(*i).is_some()) {
-                    let offset = (t.top_of(i) - distance).clamp(0.0, t.max_offset());
-                    assert!((t.offset() - offset).abs() < 1e-6, "{say}: the anchor");
-                }
-            }
+            assert!((t.content_height() - end).abs() < 1e-6, "{say}");
+            view.follow(&list, estimate);
+            assert!(
+                (t.offset() - view.offset).abs() < 1e-6,
+                "{say}: scrolled to {}, not {}, by {:?}",
+                t.offset(),
+                view.offset,
+                view.anchor
+            );
         }
     }
 }
