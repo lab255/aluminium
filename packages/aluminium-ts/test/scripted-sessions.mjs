@@ -79,7 +79,7 @@ export async function playSession(open, name, app = name, errors = 0) {
   }
 }
 
-export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable', 'late', 'gone', 'keyed', 'mixed', 'placed', 'drafts', 'inplace'];
+export const SCRIPTED = ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs', 'races', 'kept', 'stable', 'late', 'gone', 'keyed', 'mixed', 'placed', 'drafts', 'inplace', 'closed'];
 
 /** Sessions of an app that fails, or whose ops do: `[name, app, errors reported]`. */
 export const FAILING = [

@@ -194,6 +194,12 @@ fn drafts() {
     play("drafts");
 }
 
+/// What changed while the sidebar was closed is there when it opens again.
+#[test]
+fn closed() {
+    play("closed");
+}
+
 /// What the app changes in what it declared is what runs and is shown.
 #[test]
 fn inplace() {

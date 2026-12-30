@@ -170,6 +170,9 @@ pub(crate) struct Node {
     /// The node is a composite (WS-3 Phase B): the runtime expands it
     /// when it is attached.
     pub composite: bool,
+    /// What the node hosts was to be rebuilt while it was detached: the
+    /// runtime does so when it is attached.
+    pub asleep: bool,
     /// The composite whose slot holds this node. Such a node is placed by
     /// that composite's expansion, which may move it: removing the
     /// expansion detaches it (keeping the node, its props and children)
@@ -499,6 +502,9 @@ pub(crate) struct Tree {
     /// Composite nodes attached to a window since the runtime last looked
     /// (it expands them).
     pub attached_composites: Vec<NodeId>,
+    /// The nodes asleep ([`Node::asleep`]) until they were attached, since
+    /// the runtime last looked.
+    pub woken: Vec<NodeId>,
     /// The font registry's [`generation`](crate::fonts::generation) the
     /// measurements were taken at (see [`Tree::refresh_fonts`]).
     pub fonts_seen: u64,
@@ -848,6 +854,7 @@ impl Tree {
             focus_moves: 0,
             focus_left: false,
             attached_composites: Vec::new(),
+            woken: Vec::new(),
             fonts_seen: crate::fonts::generation(),
         }
     }
@@ -1225,6 +1232,7 @@ impl Tree {
             index_seen: 0,
             overlay_layer: false,
             composite: false,
+            asleep: false,
             slot_owner: None,
         });
         self.ids.insert(id, key);
@@ -1341,6 +1349,13 @@ impl Tree {
         }
     }
 
+    /// Report the detached node `id` in [`Tree::woken`] once it is attached.
+    /// Whether there is such a node.
+    pub(crate) fn sleep_until_attached(&mut self, id: NodeId) -> bool {
+        let node = self.ids.get(&id).and_then(|k| self.nodes.get_mut(*k));
+        node.map(|node| node.asleep = true).is_some()
+    }
+
     /// Give a detached subtree its window: create its widgets in document
     /// order, each `Create` carrying the props set so far.
     pub(crate) fn attach(&mut self, key: LKey, native_parent: NativeParent, window: WindowId) {
@@ -1349,6 +1364,9 @@ impl Tree {
         node.window = Some(window);
         if node.composite {
             self.attached_composites.push(node.id);
+        }
+        if std::mem::take(&mut node.asleep) {
+            self.woken.push(node.id);
         }
         let node = &self.nodes[key];
         let kind = node.kind;

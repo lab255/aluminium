@@ -61,6 +61,9 @@ struct Host {
     role: HostRole,
     /// The reactive scope owning the host's current subtree.
     scope: Option<Scope>,
+    /// Wakes the host's rebuild effect, which ran while the host was in no
+    /// window and built nothing: written once it is in one again.
+    wake: Option<Signal<u64>>,
 }
 
 /// The builder layer's state for one of its windows. Geometry (size,

@@ -1,0 +1,25 @@
+[
+  { "name": "it opens with what it has", "do": [
+    { "cmd": "toolbarClick", "window": 1, "title": "Show Sidebar" },
+    { "check": "text", "is": "0 new" },
+    { "check": "text", "is": "Drafts" },
+    { "cmd": "table", "of": "Folders", "is": { "count": 2 } }] },
+  { "name": "a press beside it closes it", "do": [
+    { "cmd": "pointer", "label": "Beside", "phase": "down" },
+    { "cmd": "pointer", "label": "Beside", "phase": "up" },
+    { "check": "count", "of": "Inbox", "is": 0 }] },
+  { "name": "opened again it shows every change since, not the first alone", "do": [
+    { "cmd": "click", "label": "More" },
+    { "cmd": "click", "label": "More" },
+    { "check": "count", "of": "Folder", "is": 0 },
+    { "cmd": "toolbarClick", "window": 1, "title": "Show Sidebar" },
+    { "check": "text", "is": "2 new" },
+    { "check": "text", "is": "Folder 1" },
+    { "check": "text", "is": "Folder 2" },
+    { "cmd": "table", "of": "Folders", "is": { "count": 4 } }] },
+  { "name": "and it follows what comes after", "do": [
+    { "cmd": "click", "label": "More" },
+    { "check": "text", "is": "3 new" },
+    { "check": "text", "is": "Folder 3" },
+    { "cmd": "table", "of": "Folders", "is": { "count": 5 } }] }
+]

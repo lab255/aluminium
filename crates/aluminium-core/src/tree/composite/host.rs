@@ -10,7 +10,7 @@ use crate::reactive::{
     without_scope, Scope, Signal,
 };
 use crate::runtime::context::CURRENT_CORE;
-use crate::runtime::mount::{set_host, spawn_rebuild_effect};
+use crate::runtime::mount::{set_host, spawn_rebuild_effect, wake};
 use crate::runtime::reconcile::reconcile_children;
 use crate::runtime::tree::store::{outer_field, LKey, Removed};
 use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, OpError};
@@ -1557,15 +1557,25 @@ pub(crate) fn op_theme_of_window(
 // Expansion
 
 /// Expand every composite the tree attached since the last call that is
-/// not expanded yet.
+/// not expanded yet, and rebuild every host that was to be rebuilt while it
+/// was in no window.
 pub(crate) fn expand_attached(rc: &Rc<RefCell<CoreInner>>) {
     if !rc.borrow().composite.ready {
         return; // `ready` expands what attached meanwhile
     }
     loop {
-        let attached = std::mem::take(&mut rc.borrow_mut().tree.attached_composites);
-        if attached.is_empty() {
+        let (attached, woken) = {
+            let tree = &mut rc.borrow_mut().tree;
+            (
+                std::mem::take(&mut tree.attached_composites),
+                std::mem::take(&mut tree.woken),
+            )
+        };
+        if attached.is_empty() && woken.is_empty() {
             return;
+        }
+        if !woken.is_empty() {
+            wake(rc, woken);
         }
         for id in attached {
             let state = {
