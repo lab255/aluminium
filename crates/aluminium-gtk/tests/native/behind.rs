@@ -78,6 +78,10 @@ pub const CASES: &[Case] = &[
         a_typed_number_is_taken_and_no_other,
     ),
     (
+        "behind_a_second_assistive_number_is_refused",
+        a_second_assistive_number_is_refused,
+    ),
+    (
         "behind_a_colour_well_opens_nothing",
         a_colour_well_opens_nothing,
     ),
@@ -92,7 +96,7 @@ pub const CASES: &[Case] = &[
 ];
 
 /// The menu's items, and the F key of each.
-const KEYS: [(&str, u8); 2] = [("Close", 6), ("Switch", 7)];
+const KEYS: [(&str, u8); 4] = [("Close", 6), ("Switch", 7), ("Ask", 8), ("Another", 9)];
 
 struct Covered {
     driver: GtkTestDriver,
@@ -106,12 +110,21 @@ struct Covered {
 }
 
 /// A window with a field of `kind` that has the focus and "a kept text", and
-/// a menu that opens a notice over it, closes that, and disables the field.
+/// a button that opens a notice over it. A menu closes the last notice,
+/// disables the field, asks for the focus for the button and opens another
+/// notice.
 fn covered(kind: WidgetKind) -> Covered {
     let (value, enabled) = (signal("a kept text".to_string()), signal(true));
     let heard: Rc<RefCell<Vec<bool>>> = Rc::default();
     let hears = heard.clone();
-    let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let shown: Rc<RefCell<Vec<OverlayHandle>>> = Rc::default();
+    let show = move |shown: &RefCell<Vec<OverlayHandle>>| {
+        let notice = || Text::new("Notice").into();
+        let notice = show_modal_overlay(OverlayPlacement::Center, notice);
+        shown.borrow_mut().push(notice);
+    };
+    let wanted = FocusHandle::new();
+    let bound = wanted.clone();
     let pressed: Rc<Cell<u32>> = Rc::default();
     let presses = pressed.clone();
     let open = shown.clone();
@@ -136,11 +149,8 @@ fn covered(kind: WidgetKind) -> Covered {
                 };
                 let open = open.clone();
                 // Clicked by the driver, which leaves the focus alone.
-                let open = Button::new("Open").on_click(move || {
-                    let notice = || Text::new("Notice").into();
-                    let notice = show_modal_overlay(OverlayPlacement::Center, notice);
-                    *open.borrow_mut() = Some(notice);
-                });
+                let open = Button::new("Open").on_click(move || show(&open));
+                let open = open.focus_handle(&bound);
                 Column::new().child(field).child(open).into()
             })
             .toolbar(move || {
@@ -156,12 +166,18 @@ fn covered(kind: WidgetKind) -> Covered {
         .menu_bar(move || {
             let close = shown.clone();
             let close = MenuItem::new("Close", move || {
-                close.borrow_mut().take().expect("a notice").close();
+                let last = close.borrow_mut().pop();
+                last.expect("a notice").close();
             });
             let switch = MenuItem::new("Switch", move || enabled.update(|on| *on = !*on));
+            let (wanted, shown) = (wanted.clone(), shown.clone());
+            let ask = MenuItem::new("Ask", move || wanted.focus());
+            let another = MenuItem::new("Another", move || show(&shown));
             let key = |n: usize| Shortcut::new(Key::F(KEYS[n].1), Modifiers::NONE);
-            let (close, switch) = (close.shortcut(key(0)), switch.shortcut(key(1)));
-            MenuBar::new().menu(Menu::new("Test").item(close).item(switch))
+            let menu = Menu::new("Test").item(close.shortcut(key(0)));
+            let menu = menu.item(switch.shortcut(key(1)));
+            let menu = menu.item(ask.shortcut(key(2)));
+            MenuBar::new().menu(menu.item(another.shortcut(key(3))))
         });
     let mut driver = GtkTestDriver::new(app).expect("GTK test driver");
     driver.pump(SETTLE);
@@ -489,18 +505,35 @@ fn a_click_does_not_choose_what_has_the_focus_after() {
     assert_eq!(on.focus(), None);
 }
 
-/// What the app itself asks the focus for has it once the dialog is gone.
+/// What the app itself asks the focus for has it once the dialog is gone,
+/// by its handle or through the backend, and with a second dialog between.
 fn the_app_may_choose_what_has_the_focus_after() {
-    let mut on = covered(WidgetKind::TextInput);
-    on.open();
-    let mut all = on.driver.widgets().into_iter();
-    let button = all.find(|(_, k)| *k == WidgetKind::Button).unwrap().0;
-    on.driver.perform(button, NativeAction::Focus);
-    on.driver.pump(SETTLE);
-    assert_eq!(on.focus(), None);
-    assert_eq!(on.driver.focused(), Some(button));
-    on.choose("Close");
-    assert_eq!(on.focus(), on.driver.native_widget(button));
+    for (by_handle, again) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut on = covered(WidgetKind::TextInput);
+        on.open();
+        let mut all = on.driver.widgets().into_iter();
+        let button = all.find(|(_, k)| *k == WidgetKind::Button).unwrap().0;
+        let what = format!("by handle {by_handle}, again {again}");
+        if by_handle {
+            on.choose("Ask");
+            // The core keeps it to itself until then.
+            assert_eq!(on.driver.focused(), Some(on.field), "{what}");
+        } else {
+            on.driver.perform(button, NativeAction::Focus);
+            on.driver.pump(SETTLE);
+            assert_eq!(on.driver.focused(), Some(button), "{what}");
+        }
+        assert_eq!(on.focus(), None, "{what}");
+        if again {
+            // In the place of the first, or over it.
+            on.choose("Another");
+            on.choose("Close");
+            assert_eq!(on.focus(), None, "{what}");
+        }
+        on.choose("Close");
+        assert_eq!(on.focus(), on.driver.native_widget(button), "{what}");
+        assert_eq!(on.driver.focused(), Some(button), "{what}");
+    }
 }
 
 /// It has no focus behind a dialog, and no key presses it. A click does, and
@@ -608,6 +641,40 @@ fn a_typed_number_is_taken_and_no_other() {
         assert_eq!(value.get_untracked(), 7.0, "focusable {focusable}");
         assert_eq!(spin.text(), "7", "focusable {focusable}");
     }
+}
+
+/// Two writes of assistive technology are waiting, and what the app does for
+/// the first opens a dialog: the second comes too late.
+fn a_second_assistive_number_is_refused() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let value = signal(1.0);
+    let heard: Rc<RefCell<Vec<f64>>> = Rc::default();
+    let hears = heard.clone();
+    let (mut driver, _) = under_a_notice(move || {
+        let hears = hears.clone();
+        let field = NumberInput::new(0.0, 10.0).value(move || value.get());
+        let field = field.on_change(move |to| {
+            hears.borrow_mut().push(to);
+            value.set(to);
+            show_modal_overlay(OverlayPlacement::Center, || Text::new("Notice").into());
+        });
+        field.into()
+    });
+    let mut all = driver.widgets().into_iter();
+    let field = all.find(|(_, k)| *k == WidgetKind::NumberInput).unwrap().0;
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.a11y_set_values(field, &[7.0, 9.0]).expect("AT-SPI");
+    driver.pump(SETTLE);
+    assert_eq!(*heard.borrow(), [7.0]);
+    assert_eq!(value.get_untracked(), 7.0);
+    let spin = driver.native_widget(field).unwrap();
+    let spin = find(&spin, &|w| w.is::<gtk4::SpinButton>()).unwrap();
+    let spin = spin.downcast::<gtk4::SpinButton>().unwrap();
+    assert_eq!(spin.text(), "7");
+    assert_eq!(spin.adjustment().value(), 7.0);
 }
 
 /// A window with `content` and a button that opens a notice over it, which

@@ -757,7 +757,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
      order first. What the app focuses in the same batch wins.
      What the app asks for behind an open dialog, or as it opens it, does
      not take the focus from the dialog, but has it when that closes; so
-     too a toolbar's search field. The last request counts.
+     too a toolbar's search field. The last request counts, whether or not
+     the dialog ever had the focus, and waits for every dialog over what it
+     is for. If that cannot take the focus by then, what had it does. In a
+     window the user has left, nothing is asked for.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the

@@ -74,7 +74,7 @@ pub(super) fn covered(shared: &Shared) -> HashSet<WidgetId> {
 /// nothing to it: it is in the content, or a search field of the toolbar.
 /// The toolbar's buttons take clicks.
 pub(super) fn is_covered(shared: &Shared, widget: &gtk4::Widget) -> bool {
-    if !has_modals(shared) || number::settles(widget) {
+    if !has_modals(shared) || number::shows(widget) {
         return false;
     }
     let window = {
@@ -106,8 +106,7 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
             .collect()
     };
     for (id, window) in windows {
-        // GTK leaves the focus in a menu that has closed.
-        let focus = gtk4::prelude::RootExt::focus(&window).filter(|focus| focus.is_mapped());
+        let focus = gtk4::prelude::RootExt::focus(&window).filter(|f| !in_closed_menu(f));
         if focus.as_ref().is_some_and(|f| over_all(shared, id, f)) {
             continue;
         }
@@ -150,6 +149,20 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
         };
         shared.set_aside.borrow_mut().extend(now);
     }
+}
+
+/// Whether GTK left `focus` in a menu that has closed, or on its title in a
+/// menu bar.
+fn in_closed_menu(focus: &gtk4::Widget) -> bool {
+    let title = || {
+        let mut children = successors(focus.first_child(), |w| w.next_sibling());
+        let open = children.any(|w| w.is::<gtk4::Popover>() && w.is_visible());
+        focus
+            .parent()
+            .is_some_and(|bar| bar.is::<gtk4::PopoverMenuBar>())
+            && !open
+    };
+    !focus.is_mapped() || title()
 }
 
 /// The app asks for the focus for widget `id`, whose control is `target`:
@@ -284,13 +297,16 @@ fn may_keep_focus(shared: &Shared, id: WidgetId) -> bool {
 /// modal surface is over. The menu of a text field is that field's.
 fn over_all(shared: &Shared, window: WindowId, focus: &gtk4::Widget) -> bool {
     let has = |kind| focus.ancestor(kind).is_some();
+    #[cfg(feature = "libadwaita")]
+    let in_alert = has(libadwaita::Dialog::static_type());
+    // GTK's own is a window.
+    #[cfg(not(feature = "libadwaita"))]
+    let in_alert = false;
     let of_a_control = || {
         focus::widget_for(&shared.state.borrow(), focus).is_some()
             || in_search_field(shared, window, focus)
     };
-    (has(libadwaita::Dialog::static_type())
-        || has(gtk4::PopoverMenu::static_type())
-        || has(gtk4::PopoverMenuBar::static_type()))
+    (in_alert || has(gtk4::PopoverMenu::static_type()) || has(gtk4::PopoverMenuBar::static_type()))
         && !of_a_control()
 }
 
