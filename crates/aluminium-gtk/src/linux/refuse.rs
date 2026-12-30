@@ -99,11 +99,12 @@ fn may_change(
 
 /// Whether input to widget `id` is refused ([`may_change`]).
 pub(super) fn widget_refused(shared: &Shared, id: WidgetId) -> bool {
-    let root = {
-        let state = shared.state.borrow();
-        state.widgets.get(&id).map(|entry| entry.native.root())
-    };
-    root.is_some_and(|root| !may_change(shared, &root, || false))
+    root(shared, id).is_some_and(|root| !may_change(shared, &root, || false))
+}
+
+fn root(shared: &Shared, id: WidgetId) -> Option<gtk4::Widget> {
+    let state = shared.state.borrow();
+    state.widgets.get(&id).map(|entry| entry.native.root())
 }
 
 /// Whether widget `id` is a surface that is disabled and stays sensitive.
@@ -147,15 +148,7 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::ValueChanged { id, .. }
         | Event::SelectionChanged { id, .. }
         | Event::DateChanged { id, .. }
-        | Event::ColorChanged { id, .. } => {
-            let refused = widget_refused(shared, id);
-            if refused {
-                restore(shared, id);
-            } else {
-                keep(shared, id);
-            }
-            refused
-        }
+        | Event::ColorChanged { id, .. } => settle(shared, id, widget_refused(shared, id)),
         Event::ToolbarAction { window, item } => {
             let refused = toolbar_refused(shared, window);
             if refused {
@@ -171,6 +164,25 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::WindowCloseRequested { window } => window_blocked(shared, window),
         _ => false,
     }
+}
+
+/// [`refuses`] for the number that was typed in field `id`, which it takes as
+/// the focus goes: one from before a modal surface came over it is in time.
+pub(super) fn refuses_typed(shared: &Rc<Shared>, id: WidgetId) -> bool {
+    let root = root(shared, id);
+    let refused = root.is_some_and(|root| disabled(&root) || blocked(shared, &root));
+    settle(shared, id, refused)
+}
+
+/// Undo the change of widget `id`'s value if it is `refused`, which it
+/// returns.
+fn settle(shared: &Rc<Shared>, id: WidgetId, refused: bool) -> bool {
+    if refused {
+        restore(shared, id);
+    } else {
+        keep(shared, id);
+    }
+    refused
 }
 
 /// Give widget `id` the value back that it had when the block began (or it
@@ -226,19 +238,26 @@ fn value(entry: &WidgetEntry) -> Option<Prop> {
 /// under one that blocks the whole app.
 pub(super) fn sync(shared: &Shared) {
     let blocking = shared.sheets.borrow().any();
-    let covered = behind::covered(shared);
-    if blocking || shared.any_disabled.get() || !covered.is_empty() {
+    let looks_disabled = shared.any_disabled.get();
+    if blocking || looks_disabled || behind::has_modals(shared) {
         let state = shared.state.borrow();
         let mut any_disabled = false;
         let mut values = std::collections::HashMap::new();
+        // Most widgets have no value, and what is behind a dialog is asked
+        // for only once one has.
+        let covered = std::cell::OnceCell::new();
         for (id, entry) in &state.widgets {
+            let value = value(entry);
+            if value.is_none() && (!looks_disabled || any_disabled) {
+                continue;
+            }
             let root = entry.native.root();
             let off = disabled(&root);
             any_disabled |= off;
-            if off || covered.contains(id) || (blocking && blocked(shared, &root)) {
-                if let Some(value) = value(entry) {
-                    values.insert(*id, value);
-                }
+            let Some(value) = value else { continue };
+            let covered = || covered.get_or_init(|| behind::covered(shared));
+            if off || covered().contains(id) || (blocking && blocked(shared, &root)) {
+                values.insert(*id, value);
             }
         }
         shared.any_disabled.set(any_disabled);

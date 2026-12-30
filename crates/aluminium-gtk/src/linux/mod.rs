@@ -822,9 +822,19 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
 /// echoes emitted while a batch is being applied, and `refuse` the input of
 /// a window under an alert.
 pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
-    if shared.suppress.get() || refuse::refuses(shared, &event) {
-        return;
+    if !shared.suppress.get() && !refuse::refuses(shared, &event) {
+        deliver(shared, event);
     }
+}
+
+/// [`dispatch`] for the number typed in field `id` that it now takes.
+pub(crate) fn dispatch_typed(shared: &Rc<Shared>, id: WidgetId, event: Event) {
+    if !shared.suppress.get() && !refuse::refuses_typed(shared, id) {
+        deliver(shared, event);
+    }
+}
+
+fn deliver(shared: &Rc<Shared>, event: Event) {
     if let Some(log) = shared.event_log.borrow_mut().as_mut() {
         log.push(event.clone());
     }

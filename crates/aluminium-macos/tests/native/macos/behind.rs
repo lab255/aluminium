@@ -45,6 +45,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_field_disabled_behind_a_dialog_has_lost_the_focus,
     ),
     (
+        "behind::the_app_may_choose_what_has_the_focus_after",
+        the_app_may_choose_what_has_the_focus_after,
+    ),
+    (
         "behind::the_app_and_its_menu_keep_their_shortcuts",
         the_app_and_its_menu_keep_their_shortcuts,
     ),
@@ -374,6 +378,33 @@ fn a_field_disabled_behind_a_dialog_has_lost_the_focus() {
     click(&mut driver, "Switch");
     assert!(!driver.snapshot(id).unwrap().focused);
     assert_eq!(*heard.borrow(), [true, false]);
+}
+
+/// What the app asks for behind a dialog that never has the focus has it once
+/// that is gone, and not before.
+fn the_app_may_choose_what_has_the_focus_after() {
+    let wanted = FocusHandle::new();
+    let bound = wanted.clone();
+    let behind = move || {
+        let second = field("second").focus_handle(&bound);
+        Column::new().child(field("behind")).child(second).into()
+    };
+    let content = move || {
+        let wanted = wanted.clone();
+        Button::new("Ask").on_click(move || wanted.focus()).into()
+    };
+    let (mut driver, window) = covered(behind, content);
+    let first = enter(&mut driver, &window, "behind");
+    click(&mut driver, "Open");
+    click(&mut driver, "Ask");
+    assert!(nothing_focused(&window));
+    assert!(driver.snapshot(first).unwrap().focused);
+    click(&mut driver, "Done");
+    let second = labelled(&driver, "second");
+    assert!(driver.snapshot(second).unwrap().focused);
+    press(&mut driver, &window, "x", 7, PLAIN);
+    assert_eq!(text(&driver, "second"), "x");
+    assert_eq!(text(&driver, "behind"), "behind");
 }
 
 /// A key of the app's menu runs over a dialog as before; the key of a button
