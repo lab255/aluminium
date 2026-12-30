@@ -7,7 +7,7 @@
 #   winui-reference.sh <x64|arm64> <folder of its own> [programs]
 #
 # programs: those whose manifests to compare, `program=its own manifest`,
-# separated by `;`. Everything of Microsoft's, .NET's packages too, is in that
+# or `program=the program before it was staged`, separated by `;`. Everything of Microsoft's, .NET's packages too, is in that
 # folder and is deleted at the end, whatever that is.
 set -euo pipefail
 

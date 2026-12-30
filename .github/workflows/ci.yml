@@ -1055,7 +1055,7 @@ jobs:
         shell: bash
         run: |
           launch="target/debug/aluminium-winui-launch.exe=crates/aluminium-winui-setup/tests/reference/app.manifest"
-          alu="$OWN/alu/alu.exe=crates/alu/alu.manifest"
+          alu="$OWN/alu/alu.exe=target/debug/alu.exe"
           .github/scripts/winui-reference.sh x64 "$OWN" "$launch;$alu"
       - name: Compare with MSBuild's output, arm64
         shell: bash

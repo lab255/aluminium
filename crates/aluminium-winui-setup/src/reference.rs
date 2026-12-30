@@ -248,8 +248,9 @@ fn manifest_of(program: &Path) -> String {
 
 /// WINUI_REFERENCE: the folder MSBuild made. WINUI_ARCH: x64 or arm64.
 /// WINUI_PROGRAMS: programs whose manifests `build.rs` or `alu winui stage`
-/// merged, separated by `;`, each `program=the app's own manifest`, from the
-/// repository's folder.
+/// merged, separated by `;`, each `program=its own manifest`, from the
+/// repository's folder. For a program that had one before it was staged, that
+/// program is named: its linker may have added to the file it was built from.
 #[test]
 #[ignore = "needs MSBuild's output: .github/scripts/winui-reference.sh"]
 fn the_stage_is_what_msbuild_makes() {
@@ -286,8 +287,12 @@ fn the_stage_is_what_msbuild_makes() {
     let (classes, _) = of_dlls(theirs);
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for pair in var("WINUI_PROGRAMS").split(';').filter(|p| !p.is_empty()) {
-        let (program, own) = pair.split_once('=').expect("program=manifest");
-        let own = meaning(&fs::read_to_string(repository.join(own)).unwrap());
+        let (program, own_name) = pair.split_once('=').expect("program=manifest");
+        let own = repository.join(own_name);
+        let own = meaning(&match own.extension() {
+            Some(exe) if exe == "exe" => manifest_of(&own),
+            _ => fs::read_to_string(&own).unwrap(),
+        });
         let (its_classes, its_own) = of_dlls(meaning(&manifest_of(&repository.join(program))));
         assert_eq!(
             differences("class", &its_classes, &classes),
@@ -296,7 +301,7 @@ fn the_stage_is_what_msbuild_makes() {
         );
         assert_eq!(differences("setting", &its_own, &own), [], "{program}");
         println!(
-            "{program}: MSBuild's {} classes, and the {} lines of its own manifest",
+            "{program}: MSBuild's {} classes, and the {} lines of {own_name}",
             its_classes.len(),
             its_own.len()
         );
