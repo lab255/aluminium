@@ -205,7 +205,7 @@ impl UiCore {
         let barred = super::tree::composite::record::bars(&self.inner.borrow(), op);
         barred.map_or(Ok(()), Err)?;
         super::tree::composite::host::apply_op(&self.inner, op.clone())?;
-        super::tree::composite::record::overwritten(&mut self.inner.borrow_mut(), op);
+        super::tree::composite::record::settle(&self.inner);
         if let Op::Listen { id, events } = op {
             if !events.contains(super::tree::EventMask::DOWNLOADS) {
                 super::downloads::unlisten(&self.inner, *id);
@@ -404,6 +404,7 @@ impl UiCore {
         super::tree::composite::host::window_event(&self.inner, &event);
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
+        super::tree::composite::record::user_changes(inner, &event);
         let before = inner.app_events.len();
         inner.tree.client_event(event, &mut inner.app_events);
         // The tree keeps up with a widget nobody listens to for now.

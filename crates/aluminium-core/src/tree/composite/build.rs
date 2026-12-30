@@ -331,9 +331,11 @@ impl Composite {
         });
         // Compared as `T`: an unset source already means its default, so
         // the first read (`Null` as `[]`) is no change to write or report.
+        let (core, id, name) = (self.core.clone(), self.state.id, spec.name);
         effect(move || {
             let typed_value = typed.get();
             if untrack(|| source.with(read) != typed_value) {
+                super::record::control_writes(&core, id, name, || untrack(|| source.get()));
                 source.set(typed_value.to_value());
                 untrack(|| report(typed_value));
             }

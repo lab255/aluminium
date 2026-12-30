@@ -2502,6 +2502,7 @@ impl HeadlessUi {
         if let Some(at) = modal.and_then(|m| in_order.iter().position(|id| *id == m)) {
             in_order.drain(..at);
         }
+        in_order.retain(|id| self.row_in_view(*id));
         // Role surfaces (a popover's scrim, a themed default or cancel
         // button): visible, enabled and clickable ones only, the topmost
         // (last in document order) first.

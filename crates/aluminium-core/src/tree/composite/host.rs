@@ -2,7 +2,9 @@
 //! adoption of slotted client nodes, op themes, and composite events.
 
 use super::build::{Composite, CompositeState, Listened};
-use super::record::{hear, passes_over, set_record, Stale};
+use super::record::{
+    before_write, counted, hear, is_gated, passes_over, set_record, Stale, Touched,
+};
 use super::{CompositeKind, ThemeTarget, Value};
 use crate::protocol::{Appearance, Size, WidgetId, WindowId};
 use crate::protocol::{ColorValue, Prop};
@@ -36,6 +38,8 @@ pub(crate) struct HostState {
     pub composites: HashMap<NodeId, Rc<CompositeState>>,
     /// Those that may show another record than the client has.
     pub(super) stale: HashMap<NodeId, Stale>,
+    /// The controls in them that the user changed.
+    pub(super) touched: HashMap<NodeId, Touched>,
     /// Owns everything the host creates outside a window's builders: the
     /// app theme is provided here, so expansions find it.
     client_scope: Option<Scope>,
@@ -241,6 +245,7 @@ impl HostState {
     /// it (a composite's slots belong to it).
     pub(crate) fn forget_node(&mut self, node: NodeId) -> Vec<NodeId> {
         self.parked.remove(&node);
+        self.touched.remove(&node);
         self.defaulted.remove(&node);
         self.adopted.remove(&node);
         self.dimmed.remove(&node);
@@ -600,7 +605,7 @@ pub(crate) fn selection_built(core: &Weak<RefCell<CoreInner>>, id: NodeId) {
 /// or where the rows are others (`unsure`).
 fn settle_selection(rc: &Rc<RefCell<CoreInner>>, state: &CompositeState, unsure: bool) {
     // A whole record settles it, and what the client hears then.
-    if rc.borrow().composite.stale.contains_key(&state.id) {
+    if is_gated(&rc.borrow(), state.id) {
         return;
     }
     // Not built, or one that does not select: there is nothing to compare.
@@ -660,6 +665,7 @@ fn selected_keys(value: &Value) -> Vec<String> {
 /// Apply one client op in the runtime: composite and theme ops here, the
 /// rest in the tree, then expand what got attached.
 pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> {
+    before_write(rc, &op);
     let op = match op {
         Op::SetRecord { .. } => return set_record(rc, op),
         Op::Unreadable { error, .. } => return Err(OpError::Unreadable(error)),
@@ -1040,6 +1046,18 @@ fn public_seq(inner: &CoreInner, state: &CompositeState) -> Option<u64> {
     count.last = count.base + own.saturating_sub(count.at_bind);
     state.edits.set(count);
     Some(count.last)
+}
+
+/// The client has heard of `seq` edits of a text kind, and no more: the next one
+/// is counted from there.
+pub(super) fn recount(inner: &CoreInner, state: &CompositeState, seq: u64) {
+    let editor = editor(inner, state);
+    state.edits.set(super::build::EditCount {
+        widget: editor.map(|(widget, _)| widget),
+        at_bind: editor.map_or(0, |(_, key)| inner.tree.nodes[key].text_seq),
+        base: seq,
+        last: seq,
+    });
 }
 
 /// The key of a node the client owns.
@@ -2396,6 +2414,9 @@ pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventK
     // every edit of an editor about to be replaced.
     let state = inner.composite.composites.get(&id).cloned();
     let seq = state.as_ref().and_then(|state| public_seq(&inner, state));
+    if let (NodeEventKind::TextChanged { .. }, Some(seq)) = (&kind, seq) {
+        counted(&mut inner, id, seq);
+    }
     if !inner.tree.nodes[key].listen.contains(mask_of(&kind)) {
         return;
     }

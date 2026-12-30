@@ -39,7 +39,8 @@
 //! to 4 consider only the topmost one (the last in document order, which
 //! AppKit draws over the others), the widgets inside it and those after it,
 //! which are above it (a popover opened from a dialog): a focused control
-//! behind it gets no key, and only its buttons answer key equivalents and
+//! behind it gets no key, and is not first responder either (`behind.rs`),
+//! and only its buttons answer key equivalents and
 //! roles, so a dialog's default beats the document's. A handler that shows
 //! or closes a modal while the key is dispatched ends the dispatch: one
 //! key has one owner. Menu shortcuts are the app's, not the window's, and
@@ -72,6 +73,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSString};
 
 use super::app::Shared;
+use super::behind::nothing_focused;
 use super::text::AluTextView;
 use super::widget::NativeWidget;
 
@@ -368,7 +370,9 @@ impl Shared {
             }
         }
         let Some((key, modifiers)) = key_of(event) else {
-            return native();
+            // A dead key, or an input method's.
+            let modal = self.topmost_modal(window);
+            return self.type_into_modal(window, modal.as_deref(), event, None) || native();
         };
         // While a modal surface is shown, the widgets behind it are inert.
         let modal = self.topmost_modal(window);
@@ -463,7 +467,8 @@ impl Shared {
         {
             return true;
         }
-        native()
+        let pressed = Some((key, modifiers));
+        self.type_into_modal(window, modal.as_deref(), event, pressed) || native()
     }
 
     /// The web view holding the first responder of `window`, if any.
@@ -671,9 +676,24 @@ impl Shared {
         let from = window
             .firstResponder()
             .and_then(|responder| self.widget_for_responder(&responder));
-        let Some(from) = from else { return false };
-        let kind = self.state.borrow().widgets.get(&from).map(|e| e.kind);
+        // One that types tabs has had its turn (`text_area_tab`).
+        let press = TextTabKey::MovesFocus.press(key, modifiers, true);
+        let Some(TextTabPress::Leaves { forward }) = press else {
+            return false;
+        };
         let control = modifiers.contains(Modifiers::CONTROL);
+        let Some(from) = from else {
+            // From nothing, AppKit goes to the window's first control, which
+            // is behind a dialog.
+            let modal = self.topmost_modal(window);
+            let ours = modal.is_some() && nothing_focused(window) && !control;
+            if ours {
+                let order = self.reach(window, modal.as_deref());
+                self.focus_first_of(window, &order, forward);
+            }
+            return ours;
+        };
+        let kind = self.state.borrow().widgets.get(&from).map(|e| e.kind);
         let ours = match kind {
             Some(WidgetKind::TextArea | WidgetKind::LogView) => true,
             // Its own Tab moves between the parts of the date, and past
@@ -682,15 +702,10 @@ impl Shared {
             // Ctrl-Tab does not leave the others anywhere.
             _ => !control && self.off_the_loop(window, from),
         };
-        // One that types tabs has had its turn (`text_area_tab`).
-        let press = TextTabKey::MovesFocus.press(key, modifiers, true);
-        match press {
-            Some(TextTabPress::Leaves { forward }) if ours => {
-                self.leave(from, forward);
-                true
-            }
-            _ => false,
+        if ours {
+            self.leave(from, forward);
         }
+        ours
     }
 
     /// AppKit is about to move the focus of `window` on from `view`, or
@@ -869,18 +884,18 @@ impl Shared {
         order.iter().position(is_modal).unwrap_or(0)
     }
 
-    /// The widgets of `window` the keyboard reaches, in document order; not
-    /// those in the cells of a table.
-    fn reach(&self, window: &NSWindow, modal: Option<&NSView>) -> Vec<WidgetId> {
-        let mut order = self.widgets_in_order(window);
+    /// The widgets of `window` the keyboard reaches, in document order; of
+    /// those in the cells of a table, the ones in view.
+    pub(super) fn reach(&self, window: &NSWindow, modal: Option<&NSView>) -> Vec<WidgetId> {
+        let mut order = self.widgets_in_view(window);
         if let Some(modal) = modal {
             order.drain(..self.position_of(modal, &order));
         }
         order
     }
 
-    /// Whether the keyboard reaches widget `id` of `window`, in a table's
-    /// cell or not.
+    /// Whether the keyboard reaches widget `id` of `window`: in a table's
+    /// cell, in view or not, when it reaches the table.
     pub(super) fn in_reach(&self, window: &NSWindow, modal: Option<&NSView>, id: WidgetId) -> bool {
         let mut outer = id;
         while let Some(cell) = self.cell_around(outer) {

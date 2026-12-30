@@ -955,6 +955,10 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     }
     drop(target);
     #[cfg(target_os = "ios")]
+    if scenario.name == "window-focus" && result.is_ok() {
+        ios_page_dialogs::run_windows();
+    }
+    #[cfg(target_os = "ios")]
     if scenario.name == "web-view" && result.is_ok() {
         ios_page_dialogs::run();
     }

@@ -23,7 +23,8 @@ needs() {
       msrv: { result: $msrv, outputs: {} },
       deny: { result: $deny, outputs: {} },
       typescript: { result: $ts, outputs: {} },
-      rebaseline: { result: $rebaseline, outputs: {} } }'
+      rebaseline: { result: $rebaseline, outputs: {} },
+      winui: { result: "skipped", outputs: {} } }'
 }
 
 # ok <name> <expected exit> <needs json>
@@ -59,6 +60,13 @@ ok "msrv failed"                          1 "$(needs success "$ALL" true true su
 ok "deny cancelled"                       1 "$(needs success "$ALL" true true success success success success cancelled)"
 ok "typescript skipped"                   1 "$(needs success "$ALL" true true success success success success success skipped)"
 ok "rebaseline rule failed"               1 "$(needs success "$ALL" true true success success success success success success failure)"
+winui() { jq --arg planned "$1" --arg result "$2" '.plan.outputs.winui = $planned | .winui.result = $result' \
+  <<<"$(needs success "$ALL" true true success success)"; }
+ok "WinUI planned, succeeds"              0 "$(winui true success)"
+ok "WinUI planned, failed"                1 "$(winui true failure)"
+ok "WinUI planned, skipped"               1 "$(winui true skipped)"
+ok "WinUI not planned, failed"            1 "$(winui '' failure)"
+ok "WinUI missing"                        1 "$(winui '' skipped | jq 'del(.winui)')"
 ok "a job missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.deny)')"
 ok "bench missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.bench)')"
 ok "plan missing"                         1 "$(needs success "$ALL" true true success success | jq 'del(.plan)')"
@@ -79,7 +87,7 @@ core=$'crates/aluminium-core/src/lib.rs\ndocs/x.md'
 backend=$'crates/aluminium-gtk/src/lib.rs'
 benches=$'crates/aluminium-testkit/benches/rows.rs'
 ci=$'.github/scripts/bench-check.sh'
-plan "push to main"                  "$ALL true true true"            push              ""    ""              "$docs"
+plan "push to main"                  "winui=true $ALL true true true"            push              ""    ""              "$docs"
 plan "dispatch, default"             "$ALL true false false"          workflow_dispatch ""    ""              ""
 plan "dispatch, all"                 "$ALL true false false"          workflow_dispatch ""    ""              ""   all
 plan "dispatch, windows"             '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows
@@ -107,7 +115,16 @@ plan "draft, full and iPad"          "ios=true $ALL true true false" pull_reques
 plan "draft, iPad"                   "$LINUX false false false" pull_request true ios-simulator "$core"
 plan "docs only, iPad"               "[] false false false" pull_request false ios-simulator "$docs"
 plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'full-ci\nios-simulator' "$docs"
-plan "push ignores iPad label"       "$ALL true true true" push "" ios-simulator "$core"
+winui=crates/aluminium-winui-setup/pin/packages.txt
+plan "draft, WinUI pin"              "winui=true $LINUX false false false" pull_request true "" "$winui"
+plan "ready, WinUI launch script"    "winui=true $ALL true true false" pull_request false "" .github/scripts/winui-launch.ps1
+for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml} .github/workflows/ci.yml \
+  .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
+  plan "draft, $file" "winui=true $LINUX false false false" pull_request true "" "$file"
+done
+plan "draft, not WinUI's"            "$LINUX false false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
+plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
+plan "push ignores iPad label"       "winui=true $ALL true true true" push "" ios-simulator "$core"
 plan "dispatch ignores iPad label"   "$ALL true false false" workflow_dispatch "" ios-simulator ""
 
 # Notices go to the log. Only the plan itself goes to GITHUB_OUTPUT.
@@ -152,7 +169,7 @@ fi
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline]' <<<"$block" \
+grep -qxF '    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline, winui]' <<<"$block" \
   || fail "ci-ok does not need every required job"
 grep -qF 'ci-ok.sh' <<<"$block" || fail "ci-ok does not run ci-ok.sh"
 if grep -nE 'github\.event\.(label|action)' "$workflow"; then

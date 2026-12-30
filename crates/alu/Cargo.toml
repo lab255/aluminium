@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+# Named one by one: a runtime that was staged in this folder never gets into
+# the published crate.
+include = ["/src/**/*.rs", "/build.rs", "/alu.manifest", "/tests/*.rs"]
 
 [[bin]]
 name = "alu"
@@ -22,6 +25,9 @@ aluminium-js = { path = "../aluminium-js", version = "0.1", default-features = f
 aluminium-capi = { path = "../aluminium-capi", version = "0.1", default-features = false }
 clap = { workspace = true }
 serde_json = { version = "1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+aluminium-winui-setup = { path = "../aluminium-winui-setup", version = "0.1" }
 
 [dev-dependencies]
 serde_json = "1"

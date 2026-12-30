@@ -638,6 +638,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
    order (themed buttons carry their shortcut so). Without the capability
    the core sends none on a surface, and under `ControlStyle::Auto` keeps a
    button with a shortcut native.
+   Buttons in the cells of a table count too, here and in step 4, where the
+   table is, in reading order: those of the rows in view, if only in part.
+   Rows kept ready outside the view don't count. (Where a table is composed,
+   as on iPad, its rows are in a scroll view, and all of them count.)
    Then **menu shortcuts**: the first enabled menu bar item whose shortcut
    matches is chosen (see
    [Menu shortcuts in keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch)).
@@ -682,7 +686,24 @@ consumes it ends dispatch. "Plain" means no modifiers.
    inert until it closes. A control behind the dialog that still has
    focus gets no key at all (step 2 is skipped for it, so Return does not
    press a focused button or submit a field beneath the dialog), and the
-   key goes on to the dialog's roles. One key has one owner: if a handler
+   key goes on to the dialog's roles. That is meant for every way the platform
+   has to a focused control: its Edit menu, an input method. (AppKit and
+   UIKit give those to the first responder, so there a control behind a
+   dialog is none until the dialog closes. It keeps the focus for the core;
+   on macOS it has its selection back where nothing in the dialog took the
+   focus. On iPadOS a web page behind a dialog can still take the keyboard
+   back if WebKit itself makes it first responder. GTK and Win32 let no key
+   and no menu item through, but an input method, its emoji panel included,
+   still writes there.) Undo and Redo, whoever sends them, change nothing
+   behind the dialog, and their menu items are disabled where the dialog has
+   nothing to undo. After it closes, what could be undone in a text area
+   still can be. (On macOS each text area and each web page has an undo
+   history of its own, not the window's; a single-line field's ends when it
+   loses the focus.) A change an Undo makes to a text is reported as an edit,
+   focused or not. A text the app sets has no earlier edits to undo. Where nothing in the dialog has the focus, what the user
+   types goes on macOS to the dialog's first text field, after what is there,
+   and Tab to its first control; without a field the key does nothing.
+   One key has one owner: if a handler
    run for the key (a field's `Submitted`, a surface's `KeyDown`) shows or
    closes a modal surface, dispatch of that key ends there, so it neither
    clicks the surface behind the new dialog nor presses the dialog's

@@ -58,6 +58,10 @@ pub const CASES: &[Case] = &[
         a_hosted_field_keeps_text_focus_and_preedit_out_of_view,
     ),
     (
+        "table_the_default_button_is_in_a_row_in_view",
+        the_default_button_is_in_a_row_in_view,
+    ),
+    (
         "table_a_hosted_slider_mid_drag_holds_its_row",
         a_hosted_slider_mid_drag_holds_its_row,
     ),
@@ -583,6 +587,40 @@ fn a_hosted_field_keeps_text_focus_and_preedit_out_of_view() {
     assert_eq!(d.marked_text(field), None);
     assert_eq!(text(&d).as_deref(), Some("kept仮名"));
     assert!(focused(&d, field));
+}
+
+/// The button that looks like the default one is the one Return presses: in
+/// the first row in view.
+fn the_default_button_is_in_a_row_in_view() {
+    let app = App::new().window(
+        Window::new("Default", || {
+            Table::new(|| (0..40u32).collect(), |i: &u32| *i)
+                .label("table")
+                .column(TableColumn::new("a", "A", |i: &u32| {
+                    let i = *i;
+                    Cell::view(move || Button::new(format!("Go {i}")).role(ButtonRole::Default))
+                }))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let mut d = GtkTestDriver::new(app).expect("GTK test driver");
+    d.pump(Duration::from_millis(400));
+    let table = table_of(&d);
+    let is_default = |d: &GtkTestDriver, row: u32| {
+        let name = format!("Go {row}");
+        let mut all = d.widgets().into_iter();
+        let button = all.find(|(id, _)| d.snapshot(*id).and_then(|s| s.text) == Some(name.clone()));
+        let button = button.and_then(|(id, _)| d.native_widget(id));
+        let default = d.window(WindowId(1)).expect("window").default_widget();
+        button.is_some() && default == button
+    };
+    assert!(is_default(&d, 0));
+    for row in [2, 9, 1] {
+        d.scroll_table(table, row).unwrap();
+        d.pump(Duration::from_millis(400));
+        assert!(is_default(&d, row), "row {row} is at the top");
+    }
 }
 
 /// A hosted slider held mid-drag holds its row (`RowHeld`) while the
