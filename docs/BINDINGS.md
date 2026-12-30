@@ -49,7 +49,7 @@ any failing op (below).
 | `SetStyle { id, style }` | Replace the node's layout `Style`. |
 | `InsertChild { parent, child, before }` | Insert `child` before `before` (last when `None`). A child already under `parent` moves (its widgets get a `Reorder`). |
 | `RemoveNode { id }` | Remove the node and its subtree; their widgets are destroyed, leaves first. |
-| `RemoveChildren { id, also }` | Remove all that the binding has in the node, which stays, and the nodes `also` that are there then. For content that is made anew where the binding cannot be sure what arrived (see [When an op is refused](#when-an-op-is-refused)). |
+| `RemoveChildren { id, also }` | Remove all that the binding has in the node, which stays, and the nodes `also` that are there then. A view in a row of a list or a table stays until its cell is released (`CellsReleased`), and `also` must not name a node that `id` is in. For content that is made anew where the binding cannot be sure what arrived (see [When an op is refused](#when-an-op-is-refused)). |
 | `Listen { id, events }` | Which events the node reports (`EventMask::CLICKED \| EventMask::TEXT`, ...). Replaces the previous mask. On a `Surface`, also turns on its clickability, hover and focus. |
 | `OpenWindow { window, options, root }` | A window whose content is the detached node `root`. |
 | `CloseWindow { window }` | Close it and destroy its widgets. |
@@ -179,8 +179,12 @@ menu closes, nothing that the user does in it or in its rows is reported, and
 writes to its record are passed over. An op that acts on it (`postMessage`,
 `scrollTo`, `reload`) is refused, as it is meant for the record that did not
 arrive; only a `Focus` still moves the keyboard, as nothing that is typed there
-is reported. The next whole record heals it. If a control in its rows stays then,
-and the user changed it meanwhile, its value is reported once.
+is reported. The next whole record heals it. What the user did in it before that is
+never reported, and does not stay on the screen: each control in it that the user
+changed shows again what it did before, and so does a picker whose value you leave
+out. If you write to such a control before that, your value counts, and a `SetText`
+that answers the last edit you heard of is not too old. So a few letters may go;
+they never end up in another record.
 
 **What to send at a report.**
 

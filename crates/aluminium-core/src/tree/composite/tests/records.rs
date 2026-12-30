@@ -1262,10 +1262,11 @@ fn texts_told(events: Vec<AppEvent>) -> Vec<(u64, u64, String)> {
     texts.collect()
 }
 
-/// An editor in a row, typed in while its widget was stale: with a repair by
-/// the same record the client hears what the user typed, once.
+/// What the user types in a row's editor while its widget is stale is told to
+/// nobody, and is taken back: when the widget is healed, whichever record does
+/// that, or when the client writes to the editor.
 #[test]
-fn an_editor_says_after_the_repair_what_was_typed_meanwhile() {
+fn an_editor_loses_what_was_typed_while_stale() {
     let (mut stayed, mut gone) = (0, 0);
     for way in WAYS {
         for (of, maybe, answered) in [(A, true, false), (A, true, true), (C, false, false)] {
@@ -1282,41 +1283,194 @@ fn an_editor_says_after_the_repair_what_was_typed_meanwhile() {
             it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
             it.ui.type_text(input, "typ");
             it.ui.type_text(input, "typed while stale");
-            // An answer to what it heard before writes nothing.
-            let late = |seq, text: &str| Op::SetText {
-                id: NodeId(11),
-                text: text.into(),
-                seq,
-            };
-            it.send(vec![late(1, "HEARD")]);
+            let shown = |ui: &HeadlessUi, text: &str| ui.texts().iter().any(|t| t == text);
+            assert!(shown(&it.ui, "typed while stale"), "{at}");
             if answered {
-                it.send(vec![late(3, "the app's")]);
+                // To the last edit that it heard: it knows of no other.
+                it.send(vec![Op::SetText {
+                    id: NodeId(11),
+                    text: "HEARD".into(),
+                    seq: 1,
+                }]);
+                assert!(shown(&it.ui, "HEARD"), "{at}");
+                it.ui.type_text(input, "typed again");
             }
             assert_eq!(texts_told(heard(&mut it.ui)), [], "{at}");
             it.send(vec![heal(way.0, of, maybe)]);
-            let told = texts_told(heard(&mut it.ui));
-            // Another record is not what it was typed in.
-            let want = match of.subject == A.subject && !answered {
-                true => vec![(11, 3, "typed while stale".to_string())],
-                false => vec![],
-            };
-            assert_eq!(told, want, "{at}");
-            let texts = it.ui.texts();
-            let shown = |text: &str| texts.iter().any(|t| t == text);
-            match shown("typed while stale") || shown("the app's") {
-                true => {
-                    stayed += usize::from(of.subject == A.subject && shown("the app's") == answered)
-                }
-                false => gone += 1,
-            }
             it.send(vec![]);
-            assert_eq!(texts_told(heard(&mut it.ui)), [], "{at}: once");
+            assert_eq!(texts_told(heard(&mut it.ui)), [], "{at}");
+            let typed = ["typ", "typed while stale", "typed again"];
+            assert!(!typed.iter().any(|t| shown(&it.ui, t)), "{at}");
+            if !shown(&it.ui, if answered { "HEARD" } else { "heard" }) {
+                // All rows are built anew, and the client builds the editor.
+                gone += 1;
+                continue;
+            }
+            stayed += 1;
+            assert_eq!(of.subject, A.subject, "{at}");
+            // The next edit is the second that it hears.
+            it.ui.type_text(input, "after");
+            let told = texts_told(heard(&mut it.ui));
+            assert_eq!(told, [(11, 2, "after".into())], "{at}");
         }
     }
-    // Where all rows are built anew, the client builds the editor from what it
-    // was told just before.
     assert!(
         stayed >= 4 && stayed + gone == 3 * WAYS.len(),
         "{stayed}, {gone}"
     );
+}
+
+/// The same for each kind of control, below a sidebar (they stay, whatever
+/// record comes): a primitive and a composite, given a value or none.
+#[test]
+fn a_control_shows_again_what_it_did_before() {
+    let field = |name: &str| CompositeKind::named(name);
+    let set = |id, name: &str, value| Op::SetCompositeProp {
+        id: NodeId(id),
+        name: name.into(),
+        value,
+    };
+    let of = |id, prop| Op::SetProp {
+        id: NodeId(id),
+        prop,
+    };
+    let (text, on) = (|t: &str| Value::Text(t.into()), Value::Bool(true));
+    let controls = [
+        NodeKind::TextInput,
+        NodeKind::Checkbox,
+        NodeKind::Slider,
+        NodeKind::TextInput,
+        NodeKind::Checkbox,
+        NodeKind::Composite(field("TextInput")),
+        NodeKind::Composite(field("Checkbox")),
+        NodeKind::Composite(field("Slider")),
+        NodeKind::Composite(field("TextInput")),
+        NodeKind::Composite(field("Checkbox")),
+    ];
+    let values = vec![
+        of(20, Prop::Text("given".into())),
+        of(21, Prop::Checked(true)),
+        of(22, Prop::Value(0.5)),
+        set(25, "text", text("given")),
+        set(26, "checked", on),
+        set(27, "value", Value::Number(0.5)),
+    ];
+    for (of, maybe) in [(A, true), (C, false)] {
+        let mut ops = vec![
+            commands(vec![command(A.command, 101), command(C.command, 103)]),
+            create(1, "Sidebar"),
+            self::set("Sidebar", A, false),
+            new_node(2, NodeKind::Column),
+        ];
+        for (id, kind) in (20..).zip(controls) {
+            ops.extend([
+                new_node(id, kind),
+                listen(id),
+                Op::InsertChild {
+                    parent: NodeId(2),
+                    child: NodeId(id),
+                    before: None,
+                },
+            ]);
+        }
+        ops.extend(values.clone());
+        ops.push(Op::InsertSlotChild {
+            parent: NodeId(1),
+            slot: "footerAction".into(),
+            child: NodeId(2),
+            before: None,
+        });
+        ops.push(open(1));
+        let mut it = World {
+            ui: client_on(WAYS[0].2, &ops),
+            way: WAYS[0],
+            batches: 0,
+        };
+        heard(&mut it.ui);
+        let state = |ui: &HeadlessUi| {
+            let mut all: Vec<_> = (ui.widgets.iter())
+                .filter(|(_, w)| {
+                    use WidgetKind::{Checkbox, Slider, TextInput};
+                    matches!(w.kind, TextInput | Checkbox | Slider)
+                })
+                .map(|(id, w)| (*id, w.kind, w.text.clone(), w.checked, w.value))
+                .collect();
+            all.sort_by_key(|w| w.0);
+            all
+        };
+        let use_all = |ui: &mut HeadlessUi, typed: &str| {
+            for (id, kind, _, _, value) in state(ui) {
+                match kind {
+                    WidgetKind::TextInput => ui.type_text(id, typed),
+                    WidgetKind::Checkbox => ui.perform(id, &NativeAction::Toggle).unwrap(),
+                    _ => ui.set_slider(id, 0.9 - value),
+                };
+            }
+        };
+        let before = state(&it.ui);
+        assert_eq!(before.len(), controls.len());
+        it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
+        assert_eq!(it.refusals(), [[1]]);
+        use_all(&mut it.ui, "a");
+        use_all(&mut it.ui, "b");
+        use_all(&mut it.ui, "c");
+        let changed = state(&it.ui);
+        assert!(before.iter().zip(&changed).all(|(a, b)| a != b));
+        it.send(vec![heal("Sidebar", of, maybe)]);
+        assert_eq!(state(&it.ui), before);
+        assert_eq!(log(&heard(&mut it.ui)), [""; 0]);
+        // They are heard again, and the client's writes count.
+        use_all(&mut it.ui, "d");
+        let told = heard(&mut it.ui);
+        assert_eq!(log(&told).len(), controls.len(), "{told:?}");
+        let seqs: Vec<u64> = texts_told(told).iter().map(|t| t.1).collect();
+        assert_eq!(seqs, [1; 4]);
+    }
+}
+
+/// A date that the user picks while the picker itself is stale goes the same way.
+#[test]
+fn a_date_picked_while_stale_is_taken_back() {
+    let record = |maybe, value: Option<&str>| Op::SetRecord {
+        id: NodeId(1),
+        subject: 1,
+        maybe,
+        props: value
+            .map(|v| ("value".to_string(), Value::Text(v.into())))
+            .into_iter()
+            .collect(),
+        menu: Vec::new(),
+    };
+    for refused_again in [false, true] {
+        let ops = [
+            create(1, "DatePicker"),
+            record(false, Some("2026-01-01")),
+            listen(1),
+            open(1),
+        ];
+        let mut it = World {
+            ui: client_on(WAYS[0].2, &ops),
+            way: WAYS[0],
+            batches: 0,
+        };
+        heard(&mut it.ui);
+        let picker = it.ui.only(WidgetKind::DatePicker);
+        let date = |ui: &HeadlessUi| ui.widgets[&picker].wave6.date;
+        let before = date(&it.ui);
+        it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
+        assert_eq!(it.refusals(), [[1]]);
+        let other = DateTime::new(Date::new(2026, 2, 3).unwrap(), Time::default());
+        it.ui.set_date(picker, other);
+        assert_ne!(date(&it.ui), before);
+        assert_eq!(log(&heard(&mut it.ui)), [""; 0]);
+        if refused_again {
+            // It looks disabled from then on.
+            it.send(vec![unreadable("SetRecord", None, Some(1))]);
+            assert_eq!(it.refusals(), [[1]]);
+        }
+        // What was refused has to be there: the value as the client has it.
+        it.send(vec![record(true, (refused_again).then_some("2026-01-01"))]);
+        assert_eq!(date(&it.ui), before);
+        assert_eq!(log(&heard(&mut it.ui)), [""; 0]);
+    }
 }

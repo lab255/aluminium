@@ -787,7 +787,9 @@ pub enum Op {
     /// neither it nor anything in it reports what the user does; and writes of
     /// parts of its record are passed over, until this op brings a whole one.
     /// What acts on it instead (a message to a page, a scroll to a row) is
-    /// refused with [`OpError::BadRecord`].
+    /// refused with [`OpError::BadRecord`]. A control in it that the user
+    /// changed shows again what it did before once the widget is healed, or
+    /// what the client writes to it until then.
     /// That must have every part that was refused or passed over, and the rows
     /// in full. If it is refused too, the widget is shown as disabled until
     /// one is accepted. Added in version 26.
@@ -818,8 +820,10 @@ pub enum Op {
     /// [`Op::RemoveNode`] does, and `id` stays. For a client that is not sure
     /// what arrived and makes the content anew: it need not know what is in
     /// `id`, and one of `also` that is not there is no error. (`also` is for
-    /// nodes made for `id` that were perhaps never put in.) Added in version
-    /// 26.
+    /// nodes made for `id` that were perhaps never put in, and must not name
+    /// one that `id` is in.) A view in a row of a list or a table stays until
+    /// its cell is released ([`NodeEventKind::CellsReleased`]). Added in
+    /// version 26.
     RemoveChildren {
         id: NodeId,
         also: Vec<NodeId>,

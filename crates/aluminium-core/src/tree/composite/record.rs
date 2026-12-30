@@ -4,16 +4,18 @@
 
 use super::build::CompositeState;
 use super::host::{
-    another_subject, bump, composite_of, selection_touched, set_prop, MAYBE_SUBJECT, SUBJECT,
+    another_subject, bump, composite_of, recount, selection_touched, set_prop, MAYBE_SUBJECT,
+    SUBJECT,
 };
 use super::{Composite, CompositeSpec, RowsWrite, Value};
+use crate::protocol::{Event, Prop};
 use crate::reactive::{batch, untrack};
-use crate::runtime::tree::{AppEvent, CallbackId, NodeEventKind, NodeId, Op, OpError};
+use crate::runtime::tree::{AppEvent, CallbackId, NodeId, Op, OpError};
 use crate::runtime::CoreInner;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::mem::discriminant;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 type Core = Rc<RefCell<CoreInner>>;
 
@@ -32,10 +34,16 @@ pub(crate) struct Stale {
     /// One of those records was surely another one's. The client says so once:
     /// the record that arrives in the end is another one's too.
     sure: bool,
-    /// What the user has set the controls in its rows to since, the last event
-    /// of each kind for each: a control that stays shows that, and the client
-    /// is told once the widget is right again.
-    unheard: Vec<AppEvent>,
+}
+
+/// A control in a stale widget that the user changed, and what it showed before.
+/// Nobody hears of the change, and it does not stay ([`settle`]).
+#[derive(Default)]
+pub(super) struct Touched {
+    props: Vec<Prop>,
+    values: Vec<(&'static str, Value)>,
+    /// The number of its text edits then: that is what the client answers to.
+    seq: Option<u64>,
 }
 
 /// All parts of a record but what the user sets as well (a selection, a date):
@@ -244,79 +252,146 @@ fn around(inner: &CoreInner, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
     std::iter::successors(tree.key(id).ok(), next).map(|key| tree.nodes[key].id)
 }
 
-fn is_in(inner: &CoreInner, id: NodeId, widget: NodeId) -> bool {
-    around(inner, id).any(|node| node == widget)
-}
-
-/// Tell the client of `event`, unless it comes of a stale widget. What a control
-/// in the rows of one was set to is kept until the widget is right again.
+/// Tell the client of `event`, unless it comes of a stale widget.
 pub(crate) fn hear(inner: &mut CoreInner, event: AppEvent) {
-    let AppEvent::Node { id, ref kind, .. } = event else {
-        return inner.app_events.push(event);
-    };
-    let Some(widget) = gate(inner, id) else {
-        return inner.app_events.push(event);
-    };
-    let is_value = matches!(
-        kind,
-        NodeEventKind::TextChanged { .. }
-            | NodeEventKind::Toggled(_)
-            | NodeEventKind::ValueChanged(_)
-            | NodeEventKind::SelectionChanged(_)
-            | NodeEventKind::Selected(_)
-            | NodeEventKind::DateChanged(_)
-            | NodeEventKind::ColorChanged { .. }
-    );
-    // Its own selection or value is a part of the record that comes.
-    if widget == id || !is_value {
-        return;
-    }
-    let of = discriminant(kind);
-    if let Some(stale) = inner.composite.stale.get_mut(&widget) {
-        stale.unheard.retain(|event| match event {
-            AppEvent::Node {
-                id: other, kind, ..
-            } => *other != id || discriminant(kind) != of,
-            _ => true,
-        });
-        stale.unheard.push(event);
+    let gated = matches!(event, AppEvent::Node { id, .. } if is_gated(inner, id));
+    if !gated {
+        inner.app_events.push(event);
     }
 }
 
-/// `op` was carried out: where it sets a control in a stale widget, what the
-/// user set that to before is not on the screen any more.
-pub(crate) fn overwritten(inner: &mut CoreInner, op: &Op) {
+/// The record of what the user changes in the control `id`, if that is, or is in,
+/// a stale widget.
+fn touch(inner: &mut CoreInner, id: NodeId) -> Option<&mut Touched> {
+    gate(inner, id)?;
+    Some(inner.composite.touched.entry(id).or_default())
+}
+
+/// The user changes a control of the client's with `event`: it still shows what it
+/// did before.
+pub(crate) fn user_changes(inner: &mut CoreInner, event: &Event) {
     if inner.composite.stale.is_empty() {
         return;
     }
-    let host = &mut inner.composite;
-    let (id, answers) = match op {
-        // An answer to an older text writes nothing.
-        Op::SetText { id, seq, .. } => (*id, Some(*seq)),
-        Op::SetProp {
-            id,
-            prop:
-                crate::Prop::Text(_)
-                | crate::Prop::Checked(_)
-                | crate::Prop::Value(_)
-                | crate::Prop::Selected(_),
-        } => (*id, None),
-        Op::SetCompositeProp { id, name, .. } => {
-            let state = host.composites.get(id);
-            let prop = state.and_then(|state| state.spec.prop(name));
-            if !prop.is_some_and(|prop| prop.bound) {
-                return;
-            }
-            (*id, None)
-        }
-        Op::SetRecord { id, .. } => (*id, None),
+    let (widget, prop) = match event {
+        Event::TextEdited(edit) => (edit.id, Prop::Text(String::new())),
+        Event::Toggled { id, value } => (*id, Prop::Checked(!value)),
+        Event::ValueChanged { id, .. } => (*id, Prop::Value(0.0)),
+        Event::SelectionChanged { id, .. } => (*id, Prop::Selected(0)),
         _ => return,
     };
-    for stale in host.stale.values_mut() {
-        stale.unheard.retain(|event| match event {
-            AppEvent::Node { id: of, seq, .. } => *of != id || answers.is_some_and(|a| a < *seq),
-            _ => true,
-        });
+    let Some(key) = inner.tree.widget_lookup.get(&widget).copied() else {
+        return;
+    };
+    let node = &inner.tree.nodes[key];
+    let (id, seq) = (node.id, node.text_seq);
+    let shown = match prop {
+        Prop::Text(_) => inner.tree.native_text.get(&widget).cloned().map(Prop::Text),
+        _ => {
+            let same = |p: &&Prop| discriminant(*p) == discriminant(&prop);
+            node.applied_props.iter().find(same).cloned()
+        }
+    };
+    let Some(touched) = touch(inner, id) else {
+        return;
+    };
+    let shown = shown.unwrap_or(prop);
+    if matches!(shown, Prop::Text(_)) {
+        touched.seq.get_or_insert(seq);
+    }
+    let kind = discriminant(&shown);
+    if !touched.props.iter().any(|p| discriminant(p) == kind) {
+        touched.props.push(shown);
+    }
+}
+
+/// The control of the composite `id` writes its bound prop `name`, which was
+/// `before`.
+pub(super) fn control_writes(
+    core: &Weak<RefCell<CoreInner>>,
+    id: NodeId,
+    name: &'static str,
+    before: impl FnOnce() -> Value,
+) {
+    let Some(rc) = core.upgrade() else {
+        return;
+    };
+    let mut inner = rc.borrow_mut();
+    // What is selected in the stale widget itself is a part of its record.
+    if name == "selected" && is_stale(&inner, id) {
+        return;
+    }
+    if let Some(touched) = touch(&mut inner, id) {
+        if !touched.values.iter().any(|(of, _)| *of == name) {
+            touched.values.push((name, before()));
+        }
+    }
+}
+
+/// The text composite `id` counts an edit of the user's as `seq`.
+pub(super) fn counted(inner: &mut CoreInner, id: NodeId, seq: u64) {
+    if let Some(touched) = touch(inner, id) {
+        touched.seq.get_or_insert(seq.saturating_sub(1));
+    }
+}
+
+/// `op` is next. Where it writes to a control that the user changed unheard, it
+/// counts, as the client does not know of the change.
+pub(super) fn before_write(rc: &Core, op: &Op) {
+    if rc.borrow().composite.touched.is_empty() {
+        return;
+    }
+    if let Op::SetText { id, .. }
+    | Op::SetProp { id, .. }
+    | Op::SetCompositeProp { id, .. }
+    | Op::SetRecord { id, .. } = op
+    {
+        let touched = rc.borrow_mut().composite.touched.remove(id);
+        if let Some(touched) = touched {
+            undo(rc, *id, touched);
+        }
+    }
+}
+
+/// An op was carried out: the controls that are in no stale widget any more show
+/// again what they did before the user changed them unheard.
+pub(crate) fn settle(rc: &Core) {
+    if rc.borrow().composite.touched.is_empty() {
+        return;
+    }
+    let mut free: Vec<NodeId> = {
+        let inner = rc.borrow();
+        let ids = inner.composite.touched.keys().copied();
+        ids.filter(|id| !is_gated(&inner, *id)).collect()
+    };
+    free.sort();
+    for id in free {
+        let touched = rc.borrow_mut().composite.touched.remove(&id);
+        undo(rc, id, touched.unwrap_or_default());
+    }
+}
+
+fn undo(rc: &Core, id: NodeId, touched: Touched) {
+    let mut inner = rc.borrow_mut();
+    let Ok(key) = inner.tree.key(id) else {
+        return;
+    };
+    let Some(state) = inner.composite.composites.get(&id).cloned() else {
+        for prop in touched.props {
+            inner.tree.set_prop(key, prop);
+        }
+        if let Some(seq) = touched.seq {
+            inner.tree.nodes[key].text_seq = seq;
+        }
+        return;
+    };
+    if let Some(seq) = touched.seq {
+        recount(&inner, &state, seq);
+    }
+    drop(inner);
+    for (name, value) in touched.values {
+        // It was accepted before.
+        let _ = set_prop(rc, id, name, value);
     }
 }
 
@@ -504,22 +579,10 @@ pub(super) fn set_record(rc: &Core, op: Op) -> Result<(), OpError> {
         another_subject(rc, &state, maybe);
     }
     if let Some(stale) = healed {
-        {
-            let core = rc.borrow();
-            for callback in stale.callbacks {
-                // Of those that no row names, this is the last registration.
-                drop(core.shell_ops.registration(callback));
-            }
-        }
-        let mut inner = rc.borrow_mut();
-        for event in stale.unheard {
-            // With another record, or removed, the control is not what it was.
-            let AppEvent::Node { id: of, .. } = event else {
-                continue;
-            };
-            if (!another || maybe) && is_in(&inner, of, id) {
-                hear(&mut inner, event);
-            }
+        let core = rc.borrow();
+        for callback in stale.callbacks {
+            // Of those that no row names, this is the last registration.
+            drop(core.shell_ops.registration(callback));
         }
     }
     Ok(())
