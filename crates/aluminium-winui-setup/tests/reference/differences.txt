@@ -1,0 +1,39 @@
+# What MSBuild's output of tests/reference/ and our stage do not share, each
+# with its reason: side, kind (file, manifest, resource), name, reason. A `*`
+# stands for anything. The comparison (src/reference.rs) fails for a
+# difference that is not here, and for a line here that explains none.
+#
+# Same packages, processor, mode and component on both sides, so what is left
+# is the reference's own program, .NET's, and what no program of ours calls.
+
+# The two programs.
+theirs file reference.exe: the reference program
+theirs file reference.dll: the reference program
+theirs file reference.pdb: the reference program
+theirs file reference.deps.json: .NET's list of the reference program's parts
+theirs file reference.runtimeconfig.json: which .NET the reference program runs on
+theirs file reference.pri: the merged resources under the program's name; ours are resources.pri, and the resources in them are compared below
+ours file resources.pri: the merged resources; MSBuild names them after the program
+
+# For .NET: ours is a native program.
+theirs file *.projection.dll: the classes for .NET programs
+theirs file microsoft.winui.dll: WinUI's classes for .NET programs
+theirs file microsoft.windows.sdk.net.dll: Windows' classes for .NET programs
+theirs file winrt.runtime.dll: .NET's bridge to WinRT
+theirs file microsoft.windowsappruntime.bootstrap.net.dll: .NET's way to an installed runtime; ours is beside the program
+
+# Not for a program that shows WinUI beside its own copy of the runtime.
+theirs file microsoft.windowsappruntime.bootstrap.dll: finds an installed runtime; ours is beside the program, and no DLL of the runtime names this one
+theirs file *.winmd: describes the classes to compilers and to languages that look them up while running; ours is compiled with them. Microsoft's helper for Rust (windows-reactor-setup) leaves them out too
+theirs file restartagent.exe: starts an app again for AppInstance.Restart, which Aluminium does not call
+theirs file pushnotificationslongrunningtask.proxystub.dll: for push notifications through an installed runtime; MSBuild copies it and leaves it out of the manifest, so nothing finds it
+theirs file microsoft.windows.applicationmodel.background.universalbgtask.dll: for background tasks of apps in a package
+theirs file webview2loader.dll: for programs that call WebView2's C functions; Microsoft.Web.WebView2.Core.dll does not name it
+theirs file microsoft.ui.xaml/assets/map.html: the page of the map control, which Aluminium does not use
+
+# Ours alone.
+ours file windowsappsdk-license.txt: Microsoft's licence, unchanged, from the package
+ours file windowsappsdk-notice.txt: Microsoft's notices, unchanged, from the package
+ours file webview2-license.txt: WebView2's licence, unchanged, from the package
+ours file webview2-notice.txt: WebView2's notices, unchanged, from the package
+ours file winui-files.txt: the list of what was staged

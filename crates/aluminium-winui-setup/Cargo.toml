@@ -1,0 +1,17 @@
+[package]
+name = "aluminium-winui-setup"
+description = "Puts Microsoft's WinUI 3 runtime beside a Windows program, from its build script, and checks at the start that it is there"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Fetching and staging: for a build script and for `alu`. A program that only
+# checks its own runtime (`check`) goes without, and has no dependency.
+default = ["stage"]
+stage = ["dep:sha2"]
+
+[dependencies]
+sha2 = { version = "0.10", optional = true }

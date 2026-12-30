@@ -1,0 +1,36 @@
+# What goes beside a program, of the packages in packages.txt: package, size in
+# bytes on x64 and on arm64, path in the package's folder of runtime files.
+# The texts in other languages (<language>/*.mui) go too and are not listed.
+# What a package has and this list does not is left out for a reason:
+# tests/reference/differences.txt.
+Microsoft.WindowsAppSDK.Foundation 158048 171832 Microsoft.Windows.ApplicationModel.Resources.dll
+Microsoft.WindowsAppSDK.Foundation 2639672 3109176 Microsoft.WindowsAppRuntime.dll
+Microsoft.WindowsAppSDK.Foundation 11296 11296 Microsoft.WindowsAppRuntime.pri
+Microsoft.WindowsAppSDK.Foundation 290104 318304 MRM.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 1298200 1437472 CoreMessagingXP.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 3217184 4126528 dcompi.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 3426096 3598120 dwmcorei.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 2679584 3018016 DwmSceneI.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 545096 586544 marshal.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 568624 636712 Microsoft.DirectManipulation.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 204600 209216 Microsoft.Graphics.Display.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 448816 507184 Microsoft.InputStateManager.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 451336 541448 Microsoft.Internal.FrameworkUdk.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 52016 51992 Microsoft.UI.Composition.OSSupport.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 103192 105248 Microsoft.UI.Designer.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 131376 127768 Microsoft.UI.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 1509168 1941800 Microsoft.UI.Input.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 101520 101520 Microsoft.UI.pri
+Microsoft.WindowsAppSDK.InteractiveExperiences 621856 729368 Microsoft.UI.Windowing.Core.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 670512 779568 Microsoft.UI.Windowing.dll
+Microsoft.WindowsAppSDK.InteractiveExperiences 484128 508696 wuceffectsi.dll
+Microsoft.WindowsAppSDK.WinUI 7446328 10092344 Microsoft.UI.Xaml.Controls.dll
+Microsoft.WindowsAppSDK.WinUI 2278344 2278344 Microsoft.UI.Xaml.Controls.pri
+Microsoft.WindowsAppSDK.WinUI 15192376 16896312 Microsoft.ui.xaml.dll
+Microsoft.WindowsAppSDK.WinUI 893280 853856 Microsoft.UI.Xaml.Internal.dll
+Microsoft.WindowsAppSDK.WinUI 1093984 1137976 Microsoft.UI.Xaml.Phone.dll
+Microsoft.WindowsAppSDK.WinUI 1120608 1120568 Microsoft.ui.xaml.resources.19h1.dll
+Microsoft.WindowsAppSDK.WinUI 55096 55136 Microsoft.ui.xaml.resources.common.dll
+Microsoft.WindowsAppSDK.WinUI 3364664 3454304 WinUIEdit.dll
+Microsoft.WindowsAppSDK.WinUI 3241 3241 Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png
+Microsoft.Web.WebView2 793704 1108072 Microsoft.Web.WebView2.Core.dll

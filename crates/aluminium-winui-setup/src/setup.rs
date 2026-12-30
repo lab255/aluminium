@@ -1,0 +1,390 @@
+//! What an app asks for, and what can go wrong.
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::fetch::Source;
+use crate::pin::{self, Arch};
+use crate::stage::{visual_cpp_note, Staged};
+
+/// The result of staging.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The languages of WinUI's own texts, such as those a screen reader says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Languages {
+    /// All that Microsoft has (86).
+    #[default]
+    All,
+    /// These, by names such as `de-DE`, and English, which WinUI falls back
+    /// to. Saves 3.5 MB with English alone.
+    Only(Vec<String>),
+}
+
+/// The WinUI runtime an app wants beside its program.
+#[derive(Debug, Clone, Default)]
+pub struct Setup {
+    pub(crate) licence: bool,
+    pub(crate) languages: Languages,
+    pub(crate) manifest: Option<PathBuf>,
+    pub(crate) resources: Option<PathBuf>,
+    pub(crate) cache: Option<PathBuf>,
+    folder: Option<PathBuf>,
+}
+
+/// The environment variable for [`Setup::cache`].
+const CACHE: &str = "ALUMINIUM_WINUI_CACHE";
+
+impl Setup {
+    /// The runtime of the pin with all its languages. The cache is the
+    /// folder in `ALUMINIUM_WINUI_CACHE`, or one of the user's.
+    pub fn new() -> Self {
+        Self {
+            cache: std::env::var_os(CACHE)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
+    /// Say that you have read Microsoft's licence and that your app keeps
+    /// its terms: nothing is fetched before. `docs/WINUI.md` names the
+    /// duties; this call does not discharge them.
+    pub fn accept_microsoft_licence(mut self) -> Self {
+        self.licence = true;
+        self
+    }
+
+    /// Which languages WinUI's own texts come in.
+    pub fn languages(mut self, languages: Languages) -> Self {
+        self.languages = languages;
+        self
+    }
+
+    /// The app's own manifest, which WinUI's part is added to: a program has
+    /// one. Its settings stay. Where it says nothing of them, Windows 10,
+    /// the common controls version 6 and scaling for each monitor are added.
+    pub fn manifest(mut self, file: impl Into<PathBuf>) -> Self {
+        self.manifest = Some(file.into());
+        self
+    }
+
+    /// Use this `resources.pri` instead of making one, for a build that is
+    /// not on Windows. It has to be from a stage of the same version of this
+    /// crate; every app and both processors can use the same.
+    pub fn resources(mut self, file: impl Into<PathBuf>) -> Self {
+        self.resources = Some(file.into());
+        self
+    }
+
+    /// Where the packages are kept, unpacked: about 270 MB.
+    pub fn cache(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.cache = Some(folder.into());
+        self
+    }
+
+    /// Where the package's programs are built, for [`run`](Self::run).
+    /// Needed only where cargo keeps what build scripts make apart from
+    /// them (`build.build-dir`): it does not tell a script the folder.
+    pub fn programs(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.folder = Some(folder.into());
+        self
+    }
+
+    /// For `build.rs`: put the runtime beside the package's programs and
+    /// embed the merged manifest in them. On an error it ends the build with
+    /// a message that says what to do.
+    pub fn run(&self) {
+        if let Err(error) = self.try_run() {
+            println!("cargo::error={error}");
+            std::process::exit(1);
+        }
+    }
+
+    /// [`run`](Self::run), with the error for the caller. `None` when the
+    /// build is not for Windows, or only for docs.rs.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn try_run(&self) -> Result<Option<Staged>> {
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        println!("cargo::rerun-if-changed=build.rs");
+        println!("cargo::rerun-if-env-changed={CACHE}");
+        for file in [&self.manifest, &self.resources].into_iter().flatten() {
+            println!("cargo::rerun-if-changed={}", file.display());
+        }
+        if var("CARGO_CFG_TARGET_OS") != "windows" || !var("DOCS_RS").is_empty() {
+            return Ok(None);
+        }
+        if var("CARGO_CFG_TARGET_ENV") != "msvc" {
+            return Err(Error::Target(format!(
+                "{}: build for one that ends in -msvc, whose linker embeds a manifest",
+                var("TARGET")
+            )));
+        }
+        let arch = Arch::named(&var("CARGO_CFG_TARGET_ARCH")).ok_or_else(|| {
+            Error::Target(format!(
+                "{}: there is a runtime for x86_64 and aarch64",
+                var("TARGET")
+            ))
+        })?;
+        let out = PathBuf::from(var("OUT_DIR"));
+        let folder = match &self.folder {
+            Some(folder) => folder,
+            None => programs(&out).ok_or_else(|| {
+                Error::Target(format!(
+                    "{}: name the programs' folder with .programs()",
+                    out.display()
+                ))
+            })?,
+        };
+        let staged = self.stage(folder, arch)?;
+        let manifest = out.join("winui.manifest");
+        std::fs::write(&manifest, self.merged_manifest(&staged)?)
+            .map_err(|error| Error::File(manifest.clone(), error))?;
+        println!("cargo::rustc-link-arg-bins=/MANIFEST:EMBED");
+        // The linker adds an execution level of its own otherwise, beside
+        // the one the app's manifest may ask for.
+        println!("cargo::rustc-link-arg-bins=/MANIFESTUAC:NO");
+        println!(
+            "cargo::rustc-link-arg-bins=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
+        let features = var("CARGO_CFG_TARGET_FEATURE");
+        if !features.split(',').any(|f| f == "crt-static") {
+            println!("cargo::warning={}", visual_cpp_note("VCRUNTIME140.dll"));
+        }
+        Ok(Some(staged))
+    }
+
+    /// A package of the pin, unpacked, for a tool that reads its metadata.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be fetched, and before the licence is accepted.
+    pub fn package(&self, name: &str) -> Result<PathBuf> {
+        if !self.licence {
+            return Err(Error::Licence);
+        }
+        let package = pin::packages().find(|p| p.name == name);
+        let package = package.ok_or_else(|| Error::Target(format!("no package {name}")))?;
+        Source::nuget(self.cache.clone())?.package(&package)
+    }
+}
+
+/// Where cargo puts the programs of the build whose `OUT_DIR` is `out`:
+/// beside the folder `build`. In that is `<package>-<hash>/out`, or in newer
+/// versions of cargo `<package>/<hash>/out`. Cargo has no variable for it.
+fn programs(out: &Path) -> Option<&Path> {
+    let mut above = out.ancestors().skip(2);
+    above.find(|folder| folder.ends_with("build"))?.parent()
+}
+
+/// Why the runtime could not be staged.
+#[non_exhaustive]
+pub enum Error {
+    /// [`Setup::accept_microsoft_licence`] was not called.
+    Licence,
+    /// The build is for something there is no runtime for.
+    Target(String),
+    /// There is no folder of the user's to keep the packages in.
+    NoCache,
+    /// A program of the system is missing: `curl`, `tar` or `unzip`.
+    NoTool(&'static str),
+    /// A package could not be downloaded.
+    Download {
+        /// Its address.
+        url: String,
+        /// What `curl` said.
+        why: String,
+        /// Where a package file from elsewhere is taken from.
+        by_hand: PathBuf,
+    },
+    /// A package is not the one of the pin.
+    Hash {
+        /// Its address or file.
+        from: String,
+        /// Its SHA-512.
+        found: String,
+        /// The pin's.
+        expected: String,
+    },
+    /// A package could not be unpacked, and why.
+    Unpack(PathBuf, String),
+    /// A file of a package does not have the size in the pin.
+    Pin(PathBuf, u64),
+    /// `makepri.exe` is not in these folders, where the Windows SDK has it.
+    NoWindowsSdk(Vec<PathBuf>),
+    /// `resources.pri` is made on Windows only.
+    ResourcesNeedWindows,
+    /// `makepri.exe` failed, and what it said.
+    Makepri(String),
+    /// WinUI has no texts in this language; those it has.
+    Language(String, Vec<String>),
+    /// The app's manifest cannot be added to, and why.
+    Manifest(PathBuf, String),
+    /// The program cannot be staged, and why.
+    Program(PathBuf, String),
+    /// A program's manifest is changed on Windows only.
+    ProgramNeedsWindows,
+    /// A file could not be read or written.
+    File(PathBuf, io::Error),
+}
+
+impl fmt::Display for Error {
+    /// One line: cargo shows no more of a build script's error.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Licence => write!(
+                f,
+                "the WinUI runtime is Microsoft's, and an app that ships it has duties under \
+                 Microsoft's licence: https://www.nuget.org/packages/Microsoft.WindowsAppSDK.WinUI/{}/License \
+                 (docs/WINUI.md names them). Accept it with .accept_microsoft_licence() in \
+                 build.rs, or --accept-microsoft-licence on alu's command line",
+                pin::version()
+            ),
+            Self::Target(why) => write!(f, "WinUI: this target is not supported: {why}"),
+            Self::NoCache => write!(
+                f,
+                "there is no folder for the WinUI packages: set {CACHE} to one"
+            ),
+            Self::NoTool(name) => write!(
+                f,
+                "{name} is not installed, which fetching the WinUI runtime needs"
+            ),
+            Self::Download { url, why, by_hand } => write!(
+                f,
+                "cannot download the WinUI runtime from {url} ({why}). Connect this computer to \
+                 the network, or put that file at {}",
+                by_hand.display()
+            ),
+            Self::Hash {
+                from,
+                found,
+                expected,
+            } => write!(
+                f,
+                "{from} is not the package this version of Aluminium was tested with, and is not \
+                 used: its SHA-512 is {found}, not {expected}"
+            ),
+            Self::Unpack(file, why) => write!(f, "cannot unpack {}: {why}", file.display()),
+            Self::Pin(file, size) => write!(
+                f,
+                "{} does not have the {size} bytes it has in the package: delete that package's \
+                 folder, and it is fetched again",
+                file.display()
+            ),
+            Self::NoWindowsSdk(searched) => {
+                let searched: Vec<_> = searched.iter().map(|p| p.display().to_string()).collect();
+                write!(
+                    f,
+                    "resources.pri needs makepri.exe of the Windows SDK, which is not in {}: \
+                     install the Windows 11 SDK with Visual Studio's installer",
+                    searched.join(" or ")
+                )
+            }
+            Self::ResourcesNeedWindows => write!(
+                f,
+                "resources.pri, without which WinUI does not start, is made by a tool that runs \
+                 on Windows only: build there, or name one that was made there with .resources()"
+            ),
+            Self::Makepri(why) => write!(f, "makepri.exe could not make resources.pri: {why}"),
+            Self::Language(name, known) => write!(
+                f,
+                "WinUI has no texts in {name:?}. It has {}",
+                known.join(", ")
+            ),
+            Self::Manifest(file, why) => write!(
+                f,
+                "WinUI's classes cannot be added to {}: {why}",
+                file.display()
+            ),
+            Self::Program(file, why) => write!(f, "{} cannot be staged: {why}", file.display()),
+            Self::ProgramNeedsWindows => {
+                write!(f, "WinUI's classes can be added to a program on Windows only")
+            }
+            Self::File(file, error) => write!(f, "{}: {error}", file.display()),
+        }
+    }
+}
+
+/// As [`Display`](fmt::Display), for a `main` that returns the error.
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::File(_, error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_programs_are_beside_cargos_build_folder() {
+        for out in [
+            "/a/target/debug/build/app-0123/out",
+            "/a/target/debug/build/app/0123/out",
+        ] {
+            assert_eq!(programs(Path::new(out)), Some(Path::new("/a/target/debug")));
+        }
+        assert_eq!(programs(Path::new("/elsewhere/app/out")), None);
+        assert_eq!(programs(Path::new("")), None);
+    }
+
+    /// The first thing an app that forgot it meets, before any download.
+    #[test]
+    fn nothing_happens_before_the_licence_is_accepted() {
+        let folder = crate::scratch::Scratch::new();
+        let setup = Setup::new().cache(folder.join("cache"));
+        let error = setup.stage(&folder.join("stage"), Arch::X64).unwrap_err();
+        assert!(matches!(error, Error::Licence), "{error}");
+        assert!(matches!(setup.package("x"), Err(Error::Licence)));
+        assert!(!folder.join("cache").exists() && !folder.join("stage").exists());
+    }
+
+    /// Cargo shows one line of a build script's error.
+    #[test]
+    fn every_error_is_one_line() {
+        let file = || PathBuf::from("file");
+        let text = || String::from("why");
+        for error in [
+            Error::Licence,
+            Error::Target(text()),
+            Error::NoCache,
+            Error::NoTool("curl"),
+            Error::Download {
+                url: text(),
+                why: text(),
+                by_hand: file(),
+            },
+            Error::Hash {
+                from: text(),
+                found: text(),
+                expected: text(),
+            },
+            Error::Unpack(file(), text()),
+            Error::Pin(file(), 1),
+            Error::NoWindowsSdk(vec![file(), file()]),
+            Error::ResourcesNeedWindows,
+            Error::Makepri(text()),
+            Error::Language(text(), vec![text()]),
+            Error::Manifest(file(), text()),
+            Error::Program(file(), text()),
+            Error::ProgramNeedsWindows,
+        ] {
+            let said = error.to_string();
+            assert!(!said.contains('\n') && !said.contains("  "), "{said:?}");
+        }
+    }
+}
