@@ -780,6 +780,8 @@ pub(super) fn create_window(
     };
     let hwnd =
         created.map_err(|e| AluError::Backend(format!("CreateWindowExW(window) failed: {e}")))?;
+    // It has the focus itself when no control does.
+    super::input_method::keep_out(hwnd);
     // Keyboard cues as a dialog has them: hidden after mouse input, shown
     // once the keyboard is used (Tab, an arrow, Alt). Fluent's focus
     // visual (`draw::paint_focus_visual`) shows for keyboard focus only.

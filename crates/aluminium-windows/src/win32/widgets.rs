@@ -300,6 +300,7 @@ pub(super) fn create_widget(
             )));
         }
     };
+    super::input_method::widget_created(kind, hwnd);
     if frameless {
         super::procs::set_frameless(hwnd);
     }

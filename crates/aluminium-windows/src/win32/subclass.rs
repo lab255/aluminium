@@ -39,8 +39,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
-    VK_TAB,
+    GetFocus, GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
+    VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -324,6 +324,12 @@ unsafe fn edit_subclass(
                 let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
                 if let Some(shared) = &shared {
                     end_composition(shared, id, hwnd);
+                    // The focus left with the composition: a number field
+                    // committed its value before it had this text.
+                    // SAFETY: a plain query.
+                    if unsafe { GetFocus() } != hwnd {
+                        commit_number_edit(shared, id);
+                    }
                 }
                 result
             }

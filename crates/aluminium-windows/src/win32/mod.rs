@@ -80,6 +80,7 @@ mod focus;
 mod fonts;
 mod frames;
 mod images;
+mod input_method;
 mod keyboard;
 mod label_paint;
 mod lifecycle;
@@ -131,6 +132,8 @@ mod tests_command_bar_input;
 #[cfg(test)]
 mod tests_command_bar_stays;
 #[cfg(test)]
+mod tests_composition;
+#[cfg(test)]
 mod tests_dates;
 #[cfg(test)]
 mod tests_drawing;
@@ -170,6 +173,8 @@ mod tests_ring;
 mod tests_standard_and_steps;
 #[cfg(test)]
 mod tests_states;
+#[cfg(test)]
+mod tests_text_service;
 #[cfg(test)]
 mod tests_tray;
 #[cfg(test)]

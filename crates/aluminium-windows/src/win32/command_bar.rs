@@ -590,6 +590,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             return false;
         }
     };
+    super::input_method::keep_out(bar);
     // Made before the state is borrowed: creating it sends the window
     // messages (`WM_NOTIFYFORMAT`) its procedure reads the state for.
     let tooltip = create_tooltip(shared, hwnd);
@@ -763,6 +764,7 @@ fn create_field(shared: &Rc<Shared>, root: HWND) -> Option<HWND> {
         )
     }
     .ok()?;
+    super::input_method::take_results_at_once(edit);
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: the subclass releases `raw` on WM_NCDESTROY; if installing
     // it fails, it is released here.
