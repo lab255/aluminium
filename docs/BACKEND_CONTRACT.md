@@ -473,6 +473,11 @@ its state, and its children in sibling (document) order.
   `HelpText`, AT-SPI description).
 * `AccessibilityHidden(true)` removes the widget and its content from the
   accessibility tree while leaving it on screen.
+* **States are live.** Whatever says that a widget is selected, checked or
+  disabled must not hide whether it has the keyboard, which can be asked at
+  any time, also of a control the core draws. (On Win32 an annotated MSAA
+  state replaces the whole live one: `win32/surface_acc.rs` and
+  `win32/selected_state.rs`.)
 * `AccessibilityIdentifier(s)` is a stable identifier for UI tests
   (`accessibilityIdentifier`, UIA `AutomationId`, the GTK widget name). It is
   never read aloud.

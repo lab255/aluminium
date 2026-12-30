@@ -39,9 +39,10 @@ use windows::Win32::UI::Accessibility::{
     StructureChangeType_ChildrenInvalidated, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
     UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsRequiredForFormPropertyId, UIA_NamePropertyId, UIA_RadioButtonControlTypeId,
-    UIA_SelectionItemPatternId, UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionPatternId,
-    UiaAppendRuntimeId, UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationEvent,
+    UIA_IsKeyboardFocusablePropertyId, UIA_IsRequiredForFormPropertyId, UIA_NamePropertyId,
+    UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
+    UIA_SelectionItem_ElementSelectedEventId, UIA_SelectionPatternId, UiaAppendRuntimeId,
+    UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationEvent,
     UiaRaiseStructureChangedEvent, UiaRect, UiaReturnRawElementProvider, UiaRootObjectId,
     UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_INVALIDOPERATION, UIA_PATTERN_ID,
     UIA_PROPERTY_ID,
@@ -67,6 +68,8 @@ struct Choice {
     identifier: String,
     shown: bool,
     required: bool,
+    /// The user can reach the group with the keyboard.
+    focusable: bool,
     /// The group has the keyboard focus.
     focused: bool,
     /// The windows the options are drawn in, if there is one for each.
@@ -122,6 +125,7 @@ fn read_choice(shared: &Shared, hwnd: HWND) -> Option<Choice> {
     Some(Choice {
         selected: a.themed.selected,
         enabled: a.themed.enabled,
+        focusable: w.focusable && a.themed.enabled,
         label: a.label.clone(),
         help: a.help.clone(),
         identifier: a.identifier.clone(),
@@ -375,6 +379,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             p if p == UIA_ControlTypePropertyId => VARIANT::from(UIA_RadioButtonControlTypeId.0),
             p if p == UIA_NamePropertyId => text(&c.items[self.index]),
             p if p == UIA_IsEnabledPropertyId => VARIANT::from(c.enabled),
+            p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(c.focusable),
             p if p == UIA_HasKeyboardFocusPropertyId => {
                 VARIANT::from(c.focused && c.selected == self.index)
             }

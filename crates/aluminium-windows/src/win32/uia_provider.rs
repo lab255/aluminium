@@ -41,12 +41,13 @@ use windows::Win32::UI::Accessibility::{
     ProviderOptions_UseComThreading, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
     UIA_DocumentControlTypeId, UIA_HeadingLevelPropertyId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsRequiredForFormPropertyId, UIA_LocalizedControlTypePropertyId,
-    UIA_NamePropertyId, UIA_ProgressBarControlTypeId, UIA_RangeValuePatternId,
-    UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
-    UIA_TextControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId, UiaClientsAreListening,
-    UiaHostProviderFromHwnd, UiaRaiseAutomationPropertyChangedEvent, UiaReturnRawElementProvider,
-    UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsRequiredForFormPropertyId,
+    UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_ProgressBarControlTypeId,
+    UIA_RangeValuePatternId, UIA_RangeValueValuePropertyId, UIA_SliderControlTypeId,
+    UIA_SpinnerControlTypeId, UIA_TextControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationPropertyChangedEvent,
+    UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
+    UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -233,6 +234,8 @@ struct RangeState {
     /// Its words, where it has any.
     words: Option<String>,
     enabled: bool,
+    /// The user can reach it with the keyboard.
+    focusable: bool,
     indeterminate: bool,
     label: String,
     help: String,
@@ -272,6 +275,7 @@ fn range_state(shared: &Shared, hwnd: HWND) -> Option<RangeState> {
         step: themed.adjustable.as_ref().map(|r| r.step),
         words: themed.words().map(str::to_owned),
         enabled: w.a11y.themed.enabled,
+        focusable: w.focusable && w.a11y.themed.enabled,
         indeterminate: w.indeterminate,
         label: w.a11y.label.clone(),
         help: w.a11y.help.clone(),
@@ -466,6 +470,8 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
             p if p == UIA_HelpTextPropertyId => text(&r.help),
             p if p == UIA_AutomationIdPropertyId => text(&r.identifier),
             p if p == UIA_IsEnabledPropertyId => VARIANT::from(r.enabled),
+            // Whether it has the focus is the host provider's to say.
+            p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(r.focusable),
             p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
                 VARIANT::from(r.shown)
             }
